@@ -132,7 +132,106 @@ pub struct LandCombatCommanderTrait {
     pub relevant: u8,
     pub token: Vec<u8>,
 }
-value_struct!(LandCombatCommanderTrait { token_id: i32, definition_ordinal: i32, kind: u32, relevant: u8, token: Vec<u8> });
+replay_rows::structure!(LandCombatCommanderTrait {
+    token_id: i32,
+    definition_ordinal: i32,
+    kind: u32,
+    relevant: u8,
+    token: Vec<u8>
+});
+impl Value for LandCombatCommanderTrait {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 5;
+    const MINIMUM_ENCODED_BYTES: usize = 3;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.token)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mut size = 1
+            + replay_rows::codec::zigzag_i32_len(self.token_id)
+            + replay_rows::codec::zigzag_i32_len(self.definition_ordinal);
+        if self.kind != 0 {
+            size += replay_rows::codec::varint_u32_len(self.kind);
+        }
+        if self.relevant > 1 {
+            size += 1;
+        }
+        if !self.token.is_empty() {
+            size = allocation::add(size, replay_rows::codec::compact_bytes_len(&self.token)?)?;
+        }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self { token: Value::try_clone(&self.token)?, ..*self })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        let rel_bits = match self.relevant {
+            0 => 0_u8,
+            1 => 1_u8,
+            _ => 2_u8,
+        };
+        let flags = rel_bits
+            | (u8::from(self.kind != 0) << 2)
+            | (u8::from(!self.token.is_empty()) << 3);
+        output.push(flags);
+        replay_rows::codec::put_zigzag_i32(output, self.token_id);
+        replay_rows::codec::put_zigzag_i32(output, self.definition_ordinal);
+        if self.kind != 0 {
+            replay_rows::codec::put_varint_u32(output, self.kind);
+        }
+        if self.relevant > 1 {
+            output.push(self.relevant);
+        }
+        if !self.token.is_empty() {
+            replay_rows::codec::put_compact_bytes(output, &self.token)?;
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let flags = input.u8()?;
+        if flags & !15 != 0 || flags & 3 == 3 {
+            return Err(invalid("invalid commander trait flags"));
+        }
+        let token_id = input.zigzag_i32()?;
+        let definition_ordinal = input.zigzag_i32()?;
+        let kind = if flags & 4 != 0 {
+            let value = input.varint_u32()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero commander trait kind"));
+            }
+            value
+        } else {
+            0
+        };
+        let relevant = match flags & 3 {
+            0 => 0,
+            1 => 1,
+            2 => {
+                let value = input.u8()?;
+                if value <= 1 {
+                    return Err(invalid("noncanonical commander trait relevant"));
+                }
+                value
+            }
+            _ => unreachable!(),
+        };
+        let token = if flags & 8 != 0 {
+            let bytes = input.compact_bytes()?;
+            if bytes.is_empty() {
+                return Err(invalid("noncanonical empty commander trait token"));
+            }
+            bytes
+        } else {
+            Vec::new()
+        };
+        Ok(Self { token_id, definition_ordinal, kind, relevant, token })
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -143,7 +242,52 @@ pub struct LandCombatCommanderLearningTrait {
     pub experience: i64,
     pub token: Vec<u8>,
 }
-value_struct!(LandCombatCommanderLearningTrait { token_id: i32, definition_ordinal: i32, required_experience: i32, experience: i64, token: Vec<u8> });
+replay_rows::structure!(LandCombatCommanderLearningTrait {
+    token_id: i32,
+    definition_ordinal: i32,
+    required_experience: i32,
+    experience: i64,
+    token: Vec<u8>
+});
+impl Value for LandCombatCommanderLearningTrait {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 5;
+    const MINIMUM_ENCODED_BYTES: usize = 5;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.token)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let size = replay_rows::codec::zigzag_i32_len(self.token_id)
+            + replay_rows::codec::zigzag_i32_len(self.definition_ordinal)
+            + replay_rows::codec::zigzag_i32_len(self.required_experience)
+            + replay_rows::codec::zigzag_i64_len(self.experience);
+        allocation::add(size, replay_rows::codec::compact_bytes_len(&self.token)?)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self { token: Value::try_clone(&self.token)?, ..*self })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        replay_rows::codec::put_zigzag_i32(output, self.token_id);
+        replay_rows::codec::put_zigzag_i32(output, self.definition_ordinal);
+        replay_rows::codec::put_zigzag_i32(output, self.required_experience);
+        replay_rows::codec::put_zigzag_i64(output, self.experience);
+        replay_rows::codec::put_compact_bytes(output, &self.token)
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        Ok(Self {
+            token_id: input.zigzag_i32()?,
+            definition_ordinal: input.zigzag_i32()?,
+            required_experience: input.zigzag_i32()?,
+            experience: input.zigzag_i64()?,
+            token: input.compact_bytes()?,
+        })
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -200,7 +344,129 @@ pub struct CombatCommanderPortraitEntry {
     pub kind: u32,
     pub text: Vec<u8>,
 }
-value_struct!(CombatCommanderPortraitEntry { role: u32, size: u32, is_set: u8, kind: u32, text: Vec<u8> });
+replay_rows::structure!(CombatCommanderPortraitEntry {
+    role: u32,
+    size: u32,
+    is_set: u8,
+    kind: u32,
+    text: Vec<u8>
+});
+impl Value for CombatCommanderPortraitEntry {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 5;
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.text)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mut size = 1 + usize::from(self.is_set > 1);
+        if self.role != 0 {
+            size += replay_rows::codec::varint_u32_len(self.role);
+        }
+        if self.size != 0 {
+            size += replay_rows::codec::varint_u32_len(self.size);
+        }
+        if self.kind != 0 {
+            size += replay_rows::codec::varint_u32_len(self.kind);
+        }
+        if !self.text.is_empty() {
+            size = allocation::add(size, replay_rows::codec::compact_bytes_len(&self.text)?)?;
+        }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self { text: Value::try_clone(&self.text)?, ..*self })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        let set_bits = match self.is_set {
+            0 => 0_u8,
+            1 => 1_u8,
+            _ => 2_u8,
+        };
+        let flags = set_bits
+            | (u8::from(self.role != 0) << 2)
+            | (u8::from(self.size != 0) << 3)
+            | (u8::from(self.kind != 0) << 4)
+            | (u8::from(!self.text.is_empty()) << 5);
+        output.push(flags);
+        if self.is_set > 1 {
+            output.push(self.is_set);
+        }
+        if self.role != 0 {
+            replay_rows::codec::put_varint_u32(output, self.role);
+        }
+        if self.size != 0 {
+            replay_rows::codec::put_varint_u32(output, self.size);
+        }
+        if self.kind != 0 {
+            replay_rows::codec::put_varint_u32(output, self.kind);
+        }
+        if !self.text.is_empty() {
+            replay_rows::codec::put_compact_bytes(output, &self.text)?;
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let flags = input.u8()?;
+        if flags & !63 != 0 || flags & 3 == 3 {
+            return Err(invalid("invalid commander portrait entry flags"));
+        }
+        let is_set = match flags & 3 {
+            0 => 0,
+            1 => 1,
+            2 => {
+                let value = input.u8()?;
+                if value <= 1 {
+                    return Err(invalid("noncanonical commander portrait is_set"));
+                }
+                value
+            }
+            _ => unreachable!(),
+        };
+        let role = if flags & 4 != 0 {
+            let value = input.varint_u32()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero commander portrait role"));
+            }
+            value
+        } else {
+            0
+        };
+        let size = if flags & 8 != 0 {
+            let value = input.varint_u32()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero commander portrait size"));
+            }
+            value
+        } else {
+            0
+        };
+        let kind = if flags & 16 != 0 {
+            let value = input.varint_u32()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero commander portrait kind"));
+            }
+            value
+        } else {
+            0
+        };
+        let text = if flags & 32 != 0 {
+            let bytes = input.compact_bytes()?;
+            if bytes.is_empty() {
+                return Err(invalid("noncanonical empty commander portrait text"));
+            }
+            bytes
+        } else {
+            Vec::new()
+        };
+        Ok(Self { role, size, is_set, kind, text })
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -216,7 +482,203 @@ pub struct CombatCommanderPresentation {
     pub portraits: Vec<CombatCommanderPortraitEntry>,
     pub role_traits: Vec<LandCombatCommanderTrait>,
 }
-value_struct!(CombatCommanderPresentation { character: u64, character_state: u8, character_country: u32, character_gender: u32, character_role_leader: u64, character_fallback_leader: u64, character_role_source: u8, fallback_text: [Vec<u8>;3], portraits: Vec<CombatCommanderPortraitEntry>, role_traits: Vec<LandCombatCommanderTrait> });
+replay_rows::structure!(CombatCommanderPresentation {
+    character: u64,
+    character_state: u8,
+    character_country: u32,
+    character_gender: u32,
+    character_role_leader: u64,
+    character_fallback_leader: u64,
+    character_role_source: u8,
+    fallback_text: [Vec<u8>; 3],
+    portraits: Vec<CombatCommanderPortraitEntry>,
+    role_traits: Vec<LandCombatCommanderTrait>,
+});
+impl CombatCommanderPresentation {
+    fn flags(&self) -> u16 {
+        u16::from(self.character != 0)
+            | (u16::from(self.character_state != 0) << 1)
+            | (u16::from(self.character_country != 0) << 2)
+            | (u16::from(self.character_gender != 0) << 3)
+            | (u16::from(self.character_role_leader != 0) << 4)
+            | (u16::from(self.character_fallback_leader != 0) << 5)
+            | (u16::from(self.character_role_source != 0) << 6)
+            | (u16::from(!self.fallback_text[0].is_empty()) << 7)
+            | (u16::from(!self.fallback_text[1].is_empty()) << 8)
+            | (u16::from(!self.fallback_text[2].is_empty()) << 9)
+            | (u16::from(!self.portraits.is_empty()) << 10)
+            | (u16::from(!self.role_traits.is_empty()) << 11)
+    }
+}
+impl Value for CombatCommanderPresentation {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 10;
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.fallback_text)
+            + Value::heap_bytes(&self.portraits)
+            + Value::heap_bytes(&self.role_traits)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mut size = replay_rows::codec::varint_u32_len(u32::from(self.flags()));
+        if self.character != 0 { size += replay_rows::codec::handle_u64_len(self.character); }
+        if self.character_state != 0 { size += 1; }
+        if self.character_country != 0 { size += replay_rows::codec::varint_u32_len(self.character_country); }
+        if self.character_gender != 0 { size += replay_rows::codec::varint_u32_len(self.character_gender); }
+        if self.character_role_leader != 0 { size += replay_rows::codec::handle_u64_len(self.character_role_leader); }
+        if self.character_fallback_leader != 0 { size += replay_rows::codec::handle_u64_len(self.character_fallback_leader); }
+        if self.character_role_source != 0 { size += 1; }
+        for text in &self.fallback_text {
+            if !text.is_empty() {
+                size = allocation::add(size, replay_rows::codec::compact_bytes_len(text)?)?;
+            }
+        }
+        if !self.portraits.is_empty() {
+            let count = u32::try_from(self.portraits.len())
+                .map_err(|_| invalid("nested collection count exceeds u32"))?;
+            size = allocation::add(size, replay_rows::codec::varint_u32_len(count))?;
+            size = allocation::add(size, Value::encoded_many_bytes(&self.portraits)?)?;
+        }
+        if !self.role_traits.is_empty() {
+            let count = u32::try_from(self.role_traits.len())
+                .map_err(|_| invalid("nested collection count exceeds u32"))?;
+            size = allocation::add(size, replay_rows::codec::varint_u32_len(count))?;
+            size = allocation::add(size, Value::encoded_many_bytes(&self.role_traits)?)?;
+        }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            character: self.character,
+            character_state: self.character_state,
+            character_country: self.character_country,
+            character_gender: self.character_gender,
+            character_role_leader: self.character_role_leader,
+            character_fallback_leader: self.character_fallback_leader,
+            character_role_source: self.character_role_source,
+            fallback_text: Value::try_clone(&self.fallback_text)?,
+            portraits: Value::try_clone(&self.portraits)?,
+            role_traits: Value::try_clone(&self.role_traits)?,
+        })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        replay_rows::codec::put_varint_u32(output, u32::from(self.flags()));
+        if self.character != 0 { replay_rows::codec::put_handle_u64(output, self.character); }
+        if self.character_state != 0 { output.push(self.character_state); }
+        if self.character_country != 0 { replay_rows::codec::put_varint_u32(output, self.character_country); }
+        if self.character_gender != 0 { replay_rows::codec::put_varint_u32(output, self.character_gender); }
+        if self.character_role_leader != 0 { replay_rows::codec::put_handle_u64(output, self.character_role_leader); }
+        if self.character_fallback_leader != 0 { replay_rows::codec::put_handle_u64(output, self.character_fallback_leader); }
+        if self.character_role_source != 0 { output.push(self.character_role_source); }
+        for text in &self.fallback_text {
+            if !text.is_empty() {
+                replay_rows::codec::put_compact_bytes(output, text)?;
+            }
+        }
+        if !self.portraits.is_empty() {
+            replay_rows::codec::put_varint_usize(output, self.portraits.len())?;
+            Value::encode_many(&self.portraits, output)?;
+        }
+        if !self.role_traits.is_empty() {
+            replay_rows::codec::put_varint_usize(output, self.role_traits.len())?;
+            Value::encode_many(&self.role_traits, output)?;
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let flags = input.varint_u32()?;
+        if flags >> 12 != 0 {
+            return Err(invalid("invalid commander presentation flags"));
+        }
+        let nz_handle = |input: &mut Decoder<'_>, bit: u32| -> io::Result<u64> {
+            if flags & (1 << bit) == 0 {
+                return Ok(0);
+            }
+            let value = input.handle_u64()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero commander presentation handle"));
+            }
+            Ok(value)
+        };
+        let nz_u8 = |input: &mut Decoder<'_>, bit: u32| -> io::Result<u8> {
+            if flags & (1 << bit) == 0 {
+                return Ok(0);
+            }
+            let value = input.u8()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero commander presentation byte"));
+            }
+            Ok(value)
+        };
+        let nz_u32 = |input: &mut Decoder<'_>, bit: u32| -> io::Result<u32> {
+            if flags & (1 << bit) == 0 {
+                return Ok(0);
+            }
+            let value = input.varint_u32()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero commander presentation field"));
+            }
+            Ok(value)
+        };
+        let nz_bytes = |input: &mut Decoder<'_>, bit: u32| -> io::Result<Vec<u8>> {
+            if flags & (1 << bit) == 0 {
+                return Ok(Vec::new());
+            }
+            let bytes = input.compact_bytes()?;
+            if bytes.is_empty() {
+                return Err(invalid("noncanonical empty commander fallback text"));
+            }
+            Ok(bytes)
+        };
+        let character = nz_handle(input, 0)?;
+        let character_state = nz_u8(input, 1)?;
+        let character_country = nz_u32(input, 2)?;
+        let character_gender = nz_u32(input, 3)?;
+        let character_role_leader = nz_handle(input, 4)?;
+        let character_fallback_leader = nz_handle(input, 5)?;
+        let character_role_source = nz_u8(input, 6)?;
+        let fallback_text = [
+            nz_bytes(input, 7)?,
+            nz_bytes(input, 8)?,
+            nz_bytes(input, 9)?,
+        ];
+        let portraits = if flags & (1 << 10) != 0 {
+            let count = input.varint_count(CombatCommanderPortraitEntry::MINIMUM_ENCODED_BYTES)?;
+            if count == 0 {
+                return Err(invalid("noncanonical empty commander portraits"));
+            }
+            CombatCommanderPortraitEntry::decode_many(count, input)?
+        } else {
+            Vec::new()
+        };
+        let role_traits = if flags & (1 << 11) != 0 {
+            let count = input.varint_count(LandCombatCommanderTrait::MINIMUM_ENCODED_BYTES)?;
+            if count == 0 {
+                return Err(invalid("noncanonical empty commander role traits"));
+            }
+            LandCombatCommanderTrait::decode_many(count, input)?
+        } else {
+            Vec::new()
+        };
+        Ok(Self {
+            character,
+            character_state,
+            character_country,
+            character_gender,
+            character_role_leader,
+            character_fallback_leader,
+            character_role_source,
+            fallback_text,
+            portraits,
+            role_traits,
+        })
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -278,137 +740,326 @@ impl LandCombatSideDetails {
             .iter()
             .fold(0_i64, |sum, value| sum.wrapping_add(*value))
     }
-}
 
-const MARKED_COMMITTED: u32 = u32::MAX / 2;
-
-fn encode_committed(divisions: &[u64], output: &mut Vec<u8>) -> io::Result<()> {
-    let count = u32::try_from(divisions.len())
-        .map_err(|_| invalid("nested collection count exceeds u32"))?;
-    if count <= MARKED_COMMITTED {
-        output.extend_from_slice(&(!count).to_le_bytes());
-    } else {
-        return Err(invalid("committed division count exceeds the marked range"));
+    fn flags(&self) -> u32 {
+        let mut flags = 0_u32;
+        if !self.committed.is_empty() { flags |= 1 << 0; }
+        if !self.reserves.is_empty() { flags |= 1 << 1; }
+        if self.tactic_id != 0 { flags |= 1 << 2; }
+        if self.tactic_kind != 0 { flags |= 1 << 3; }
+        if self.tactic_counter_id != 0 { flags |= 1 << 4; }
+        if !self.tactic_token.is_empty() { flags |= 1 << 5; }
+        if !self.air_counts.is_empty() { flags |= 1 << 6; }
+        if self.air_kills != 0 { flags |= 1 << 7; }
+        if self.damage[0] != 0 { flags |= 1 << 8; }
+        if self.damage[1] != 0 { flags |= 1 << 9; }
+        if self.organisation_loss_sum != 0 { flags |= 1 << 10; }
+        if self.organisation_loss_count != 0 { flags |= 1 << 11; }
+        if self.commander != 0 { flags |= 1 << 12; }
+        if self.commander_skill != 0 { flags |= 1 << 13; }
+        if self.commander_category != 0 { flags |= 1 << 14; }
+        if self.commander_country != 0 { flags |= 1 << 15; }
+        if !self.commander_name_token.is_empty() { flags |= 1 << 16; }
+        if self.commander_formation != 0 { flags |= 1 << 17; }
+        if self.presentation != CombatCommanderPresentation::default() { flags |= 1 << 18; }
+        if !self.traits.is_empty() { flags |= 1 << 19; }
+        flags
     }
-    <u64 as Value>::encode_many(divisions, output)
 }
 
-fn decode_committed(input: &mut Decoder<'_>) -> io::Result<Vec<u64>> {
-    let stored = input.u32()?;
-    if stored <= MARKED_COMMITTED {
-        return Err(invalid("committed divisions are not marked"));
+impl Value for LandCombatSideDetails {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 26;
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.committed)
+            + Value::heap_bytes(&self.reserves)
+            + Value::heap_bytes(&self.tactic_token)
+            + Value::heap_bytes(&self.air_counts)
+            + Value::heap_bytes(&self.anti_air_attack)
+            + Value::heap_bytes(&self.prevented_damage)
+            + Value::heap_bytes(&self.commander_name_token)
+            + Value::heap_bytes(&self.presentation)
+            + Value::heap_bytes(&self.traits)
     }
-    <u64 as Value>::decode_many(!stored as usize, input)
-}
 
-macro_rules! side_value {
-    ([$($before:ident: $before_ty:ty),* $(,)?], [$($after:ident: $after_ty:ty),* $(,)?]) => {
-        impl Value for LandCombatSideDetails {
-            fn heap_bytes(&self) -> usize {
-                <Vec<u64> as Value>::heap_bytes(&self.committed)
-                    $(+ <$before_ty as Value>::heap_bytes(&self.$before))*
-                    + <i64 as Value>::heap_bytes(&self.organisation_loss_sum)
-                    $(+ <$after_ty as Value>::heap_bytes(&self.$after))*
-            }
-            #[cfg(any(test, feature = "test-support"))]
-            const STRUCT_FIELDS: usize =
-                2 + [$(stringify!($before)),*].len() + [$(stringify!($after)),*].len();
-            const MINIMUM_ENCODED_BYTES: usize = <Vec<u64> as Value>::MINIMUM_ENCODED_BYTES
-                $(.saturating_add(<$before_ty as Value>::MINIMUM_ENCODED_BYTES))*
-                .saturating_add(<i64 as Value>::MINIMUM_ENCODED_BYTES)
-                $(.saturating_add(<$after_ty as Value>::MINIMUM_ENCODED_BYTES))*;
-            const HAS_STEPS: bool = replay_rows::value::any(&[
-                $(<$before_ty as Value>::HAS_STEPS,)*
-                $(<$after_ty as Value>::HAS_STEPS,)*
-            ]);
-
-            fn round_display(&mut self) {
-                $(replay_rows::value::round_field(&mut self.$before, None);)*
-                $(replay_rows::value::round_field(&mut self.$after, None);)*
-            }
-            fn recorded_bytes(&self) -> io::Result<usize> {
-                let size = Value::recorded_bytes(&self.committed)?;
-                $(let size = allocation::add(size, Value::recorded_bytes(&self.$before)?)?;)*
-                let size = allocation::add(size, loss_bytes())?;
-                $(let size = allocation::add(size, Value::recorded_bytes(&self.$after)?)?;)*
-                Ok(size)
-            }
-            fn encoded_bytes(&self) -> io::Result<usize> {
-                let size = Value::encoded_bytes(&self.committed)?;
-                $(let size = allocation::add(size, Value::encoded_bytes(&self.$before)?)?;)*
-                let size = allocation::add(size, loss_bytes())?;
-                $(let size = allocation::add(size, Value::encoded_bytes(&self.$after)?)?;)*
-                Ok(size)
-            }
-            fn try_clone(&self) -> io::Result<Self> {
-                Ok(Self {
-                    committed: Value::try_clone(&self.committed)?,
-                    $($before: Value::try_clone(&self.$before)?,)*
-                    organisation_loss_sum: self.organisation_loss_sum,
-                    $($after: Value::try_clone(&self.$after)?,)*
-                })
-            }
-            fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
-                encode_committed(&self.committed, output)?;
-                $(self.$before.encode_reserved(output)?;)*
-                self.organisation_loss_sum.encode_reserved(output)?;
-                $(self.$after.encode_reserved(output)?;)*
-                Ok(())
-            }
-            fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
-                let committed = decode_committed(input)?;
-                $(let $before = <$before_ty as Value>::decode(input)?;)*
-                let organisation_loss_sum = <i64 as Value>::decode(input)?;
-                $(let $after = <$after_ty as Value>::decode(input)?;)*
-                Ok(Self {
-                    committed,
-                    $($before,)*
-                    organisation_loss_sum,
-                    $($after,)*
-                })
-            }
-            fn visit_field_gaps(&self, visit: &mut dyn FnMut(&'static str)) {
-                $(Value::visit_field_gaps(&self.$before, visit);)*
-                $(Value::visit_field_gaps(&self.$after, visit);)*
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let flags = self.flags();
+        let mut size = replay_rows::codec::varint_u32_len(flags);
+        if !self.committed.is_empty() {
+            size = allocation::add(size, replay_rows::codec::handle_list_len(&self.committed)?)?;
+        }
+        if !self.reserves.is_empty() {
+            size = allocation::add(size, replay_rows::codec::handle_list_len(&self.reserves)?)?;
+        }
+        if self.tactic_id != 0 { size += replay_rows::codec::zigzag_i32_len(self.tactic_id); }
+        if self.tactic_kind != 0 { size += 1; }
+        if self.tactic_counter_id != 0 { size += replay_rows::codec::varint_u32_len(self.tactic_counter_id); }
+        if !self.tactic_token.is_empty() {
+            size = allocation::add(size, replay_rows::codec::compact_bytes_len(&self.tactic_token)?)?;
+        }
+        if !self.air_counts.is_empty() {
+            let count = u32::try_from(self.air_counts.len())
+                .map_err(|_| invalid("nested collection count exceeds u32"))?;
+            size = allocation::add(size, replay_rows::codec::varint_u32_len(count))?;
+            for &value in &self.air_counts {
+                size = allocation::add(size, replay_rows::codec::zigzag_i32_len(value))?;
             }
         }
-    };
-}
+        if self.air_kills != 0 { size += replay_rows::codec::varint_u32_len(self.air_kills); }
+        if self.damage[0] != 0 { size += replay_rows::codec::zigzag_i64_len(self.damage[0]); }
+        if self.damage[1] != 0 { size += replay_rows::codec::zigzag_i64_len(self.damage[1]); }
+        if self.organisation_loss_sum != 0 { size += replay_rows::codec::zigzag_i64_len(self.organisation_loss_sum); }
+        if self.organisation_loss_count != 0 { size += replay_rows::codec::varint_u32_len(self.organisation_loss_count); }
+        if self.commander != 0 { size += replay_rows::codec::handle_u64_len(self.commander); }
+        if self.commander_skill != 0 { size += replay_rows::codec::zigzag_i32_len(self.commander_skill); }
+        if self.commander_category != 0 { size += replay_rows::codec::zigzag_i32_len(self.commander_category); }
+        if self.commander_country != 0 { size += replay_rows::codec::varint_u32_len(self.commander_country); }
+        if !self.commander_name_token.is_empty() {
+            size = allocation::add(size, replay_rows::codec::compact_bytes_len(&self.commander_name_token)?)?;
+        }
+        if self.commander_formation != 0 { size += replay_rows::codec::handle_u64_len(self.commander_formation); }
+        if flags & (1 << 18) != 0 {
+            size = allocation::add(size, Value::encoded_bytes(&self.presentation)?)?;
+        }
+        if !self.traits.is_empty() {
+            let count = u32::try_from(self.traits.len())
+                .map_err(|_| invalid("nested collection count exceeds u32"))?;
+            size = allocation::add(size, replay_rows::codec::varint_u32_len(count))?;
+            size = allocation::add(size, Value::encoded_many_bytes(&self.traits)?)?;
+        }
+        Ok(size)
+    }
 
-fn loss_bytes() -> usize {
-    size_of::<i64>()
-}
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            committed: Value::try_clone(&self.committed)?,
+            reserves: Value::try_clone(&self.reserves)?,
+            tactic_id: self.tactic_id,
+            tactic_kind: self.tactic_kind,
+            tactic_counter_id: self.tactic_counter_id,
+            tactic_token: Value::try_clone(&self.tactic_token)?,
+            air_counts: Value::try_clone(&self.air_counts)?,
+            anti_air_attack: Value::try_clone(&self.anti_air_attack)?,
+            air_kills: self.air_kills,
+            damage: self.damage,
+            ground_damage: self.ground_damage,
+            prevented_damage: Value::try_clone(&self.prevented_damage)?,
+            organisation_loss_sum: self.organisation_loss_sum,
+            organisation_loss_count: self.organisation_loss_count,
+            commander: self.commander,
+            commander_skill: self.commander_skill,
+            commander_category: self.commander_category,
+            commander_country: self.commander_country,
+            commander_experience: self.commander_experience,
+            commander_name_token: Value::try_clone(&self.commander_name_token)?,
+            commander_description_token: self.commander_description_token,
+            commander_formation: self.commander_formation,
+            presentation: Value::try_clone(&self.presentation)?,
+            traits: Value::try_clone(&self.traits)?,
+            timed_traits: self.timed_traits,
+            learning_traits: self.learning_traits,
+        })
+    }
 
-side_value!(
-    [
-        reserves: Vec<u64>,
-        tactic_id: i32,
-        tactic_kind: u8,
-        tactic_counter_id: u32,
-        tactic_token: Vec<u8>,
-        air_counts: Vec<i32>,
-        anti_air_attack: RetiredKept<i64>,
-        air_kills: u32,
-        damage: [i64; 2],
-        ground_damage: RetiredNested<[i64; 2]>,
-        prevented_damage: RetiredKept<[i64; 2]>,
-    ],
-    [
-        organisation_loss_count: u32,
-        commander: u64,
-        commander_skill: i32,
-        commander_category: i32,
-        commander_country: u32,
-        commander_experience: RetiredNested<i64>,
-        commander_name_token: Vec<u8>,
-        commander_description_token: RetiredNested<Vec<u8>>,
-        commander_formation: u64,
-        presentation: CombatCommanderPresentation,
-        traits: Vec<LandCombatCommanderTrait>,
-        timed_traits: RetiredNested<Vec<LandCombatCommanderTimedTrait>>,
-        learning_traits: RetiredNested<Vec<LandCombatCommanderLearningTrait>>,
-    ]
-);
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        let flags = self.flags();
+        replay_rows::codec::put_varint_u32(output, flags);
+        if !self.committed.is_empty() {
+            replay_rows::codec::put_handle_list(output, &self.committed)?;
+        }
+        if !self.reserves.is_empty() {
+            replay_rows::codec::put_handle_list(output, &self.reserves)?;
+        }
+        if self.tactic_id != 0 { replay_rows::codec::put_zigzag_i32(output, self.tactic_id); }
+        if self.tactic_kind != 0 { output.push(self.tactic_kind); }
+        if self.tactic_counter_id != 0 { replay_rows::codec::put_varint_u32(output, self.tactic_counter_id); }
+        if !self.tactic_token.is_empty() {
+            replay_rows::codec::put_compact_bytes(output, &self.tactic_token)?;
+        }
+        if !self.air_counts.is_empty() {
+            replay_rows::codec::put_varint_usize(output, self.air_counts.len())?;
+            for &value in &self.air_counts {
+                replay_rows::codec::put_zigzag_i32(output, value);
+            }
+        }
+        if self.air_kills != 0 { replay_rows::codec::put_varint_u32(output, self.air_kills); }
+        if self.damage[0] != 0 { replay_rows::codec::put_zigzag_i64(output, self.damage[0]); }
+        if self.damage[1] != 0 { replay_rows::codec::put_zigzag_i64(output, self.damage[1]); }
+        if self.organisation_loss_sum != 0 { replay_rows::codec::put_zigzag_i64(output, self.organisation_loss_sum); }
+        if self.organisation_loss_count != 0 { replay_rows::codec::put_varint_u32(output, self.organisation_loss_count); }
+        if self.commander != 0 { replay_rows::codec::put_handle_u64(output, self.commander); }
+        if self.commander_skill != 0 { replay_rows::codec::put_zigzag_i32(output, self.commander_skill); }
+        if self.commander_category != 0 { replay_rows::codec::put_zigzag_i32(output, self.commander_category); }
+        if self.commander_country != 0 { replay_rows::codec::put_varint_u32(output, self.commander_country); }
+        if !self.commander_name_token.is_empty() {
+            replay_rows::codec::put_compact_bytes(output, &self.commander_name_token)?;
+        }
+        if self.commander_formation != 0 { replay_rows::codec::put_handle_u64(output, self.commander_formation); }
+        if flags & (1 << 18) != 0 {
+            self.presentation.encode_reserved(output)?;
+        }
+        if !self.traits.is_empty() {
+            replay_rows::codec::put_varint_usize(output, self.traits.len())?;
+            Value::encode_many(&self.traits, output)?;
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let flags = input.varint_u32()?;
+        if flags >> 20 != 0 {
+            return Err(invalid("invalid land combat side flags"));
+        }
+        let nz_handles = |input: &mut Decoder<'_>, bit: u32| -> io::Result<Vec<u64>> {
+            if flags & (1 << bit) == 0 {
+                return Ok(Vec::new());
+            }
+            let list = input.handle_list()?;
+            if list.is_empty() {
+                return Err(invalid("noncanonical empty land combat side handle list"));
+            }
+            Ok(list)
+        };
+        let nz_i32 = |input: &mut Decoder<'_>, bit: u32| -> io::Result<i32> {
+            if flags & (1 << bit) == 0 {
+                return Ok(0);
+            }
+            let value = input.zigzag_i32()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero land combat side i32"));
+            }
+            Ok(value)
+        };
+        let nz_u8 = |input: &mut Decoder<'_>, bit: u32| -> io::Result<u8> {
+            if flags & (1 << bit) == 0 {
+                return Ok(0);
+            }
+            let value = input.u8()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero land combat side u8"));
+            }
+            Ok(value)
+        };
+        let nz_u32 = |input: &mut Decoder<'_>, bit: u32| -> io::Result<u32> {
+            if flags & (1 << bit) == 0 {
+                return Ok(0);
+            }
+            let value = input.varint_u32()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero land combat side u32"));
+            }
+            Ok(value)
+        };
+        let nz_i64 = |input: &mut Decoder<'_>, bit: u32| -> io::Result<i64> {
+            if flags & (1 << bit) == 0 {
+                return Ok(0);
+            }
+            let value = input.zigzag_i64()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero land combat side i64"));
+            }
+            Ok(value)
+        };
+        let nz_handle = |input: &mut Decoder<'_>, bit: u32| -> io::Result<u64> {
+            if flags & (1 << bit) == 0 {
+                return Ok(0);
+            }
+            let value = input.handle_u64()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero land combat side handle"));
+            }
+            Ok(value)
+        };
+        let nz_bytes = |input: &mut Decoder<'_>, bit: u32| -> io::Result<Vec<u8>> {
+            if flags & (1 << bit) == 0 {
+                return Ok(Vec::new());
+            }
+            let bytes = input.compact_bytes()?;
+            if bytes.is_empty() {
+                return Err(invalid("noncanonical empty land combat side bytes"));
+            }
+            Ok(bytes)
+        };
+
+        let committed = nz_handles(input, 0)?;
+        let reserves = nz_handles(input, 1)?;
+        let tactic_id = nz_i32(input, 2)?;
+        let tactic_kind = nz_u8(input, 3)?;
+        let tactic_counter_id = nz_u32(input, 4)?;
+        let tactic_token = nz_bytes(input, 5)?;
+        let air_counts = if flags & (1 << 6) != 0 {
+            let count = input.varint_count(1)?;
+            if count == 0 {
+                return Err(invalid("noncanonical empty land combat side air counts"));
+            }
+            let mut list = allocation::vec(count)?;
+            for _ in 0..count {
+                list.push(input.zigzag_i32()?);
+            }
+            list
+        } else {
+            Vec::new()
+        };
+        let air_kills = nz_u32(input, 7)?;
+        let damage = [nz_i64(input, 8)?, nz_i64(input, 9)?];
+        let organisation_loss_sum = nz_i64(input, 10)?;
+        let organisation_loss_count = nz_u32(input, 11)?;
+        let commander = nz_handle(input, 12)?;
+        let commander_skill = nz_i32(input, 13)?;
+        let commander_category = nz_i32(input, 14)?;
+        let commander_country = nz_u32(input, 15)?;
+        let commander_name_token = nz_bytes(input, 16)?;
+        let commander_formation = nz_handle(input, 17)?;
+        let presentation = if flags & (1 << 18) != 0 {
+            let value = CombatCommanderPresentation::decode(input)?;
+            if value == CombatCommanderPresentation::default() {
+                return Err(invalid("noncanonical default land combat side presentation"));
+            }
+            value
+        } else {
+            CombatCommanderPresentation::default()
+        };
+        let traits = if flags & (1 << 19) != 0 {
+            let count = input.varint_count(LandCombatCommanderTrait::MINIMUM_ENCODED_BYTES)?;
+            if count == 0 {
+                return Err(invalid("noncanonical empty land combat side traits"));
+            }
+            LandCombatCommanderTrait::decode_many(count, input)?
+        } else {
+            Vec::new()
+        };
+        Ok(Self {
+            committed,
+            reserves,
+            tactic_id,
+            tactic_kind,
+            tactic_counter_id,
+            tactic_token,
+            air_counts,
+            anti_air_attack: RetiredKept::default(),
+            air_kills,
+            damage,
+            ground_damage: RetiredNested::default(),
+            prevented_damage: RetiredKept::default(),
+            organisation_loss_sum,
+            organisation_loss_count,
+            commander,
+            commander_skill,
+            commander_category,
+            commander_country,
+            commander_experience: RetiredNested::default(),
+            commander_name_token,
+            commander_description_token: RetiredNested::default(),
+            commander_formation,
+            presentation,
+            traits,
+            timed_traits: RetiredNested::default(),
+            learning_traits: RetiredNested::default(),
+        })
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -417,11 +1068,45 @@ pub struct LandCombatCommanderTimedTrait {
     pub definition_ordinal: i32,
     pub remaining_days: i32,
 }
-value_struct!(LandCombatCommanderTimedTrait {
+replay_rows::structure!(LandCombatCommanderTimedTrait {
     token_id: i32,
     definition_ordinal: i32,
     remaining_days: i32
 });
+impl Value for LandCombatCommanderTimedTrait {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 3;
+    const MINIMUM_ENCODED_BYTES: usize = 3;
+
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        Ok(replay_rows::codec::zigzag_i32_len(self.token_id)
+            + replay_rows::codec::zigzag_i32_len(self.definition_ordinal)
+            + replay_rows::codec::zigzag_i32_len(self.remaining_days))
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(self.clone())
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        replay_rows::codec::put_zigzag_i32(output, self.token_id);
+        replay_rows::codec::put_zigzag_i32(output, self.definition_ordinal);
+        replay_rows::codec::put_zigzag_i32(output, self.remaining_days);
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        Ok(Self {
+            token_id: input.zigzag_i32()?,
+            definition_ordinal: input.zigzag_i32()?,
+            remaining_days: input.zigzag_i32()?,
+        })
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -729,11 +1414,45 @@ pub struct NavalCombatAirHit {
     pub count: i32,
     pub country: u32,
 }
-value_struct!(NavalCombatAirHit {
+replay_rows::structure!(NavalCombatAirHit {
     variant: u64,
     count: i32,
     country: u32
 });
+impl Value for NavalCombatAirHit {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 3;
+    const MINIMUM_ENCODED_BYTES: usize = 4;
+
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        Ok(replay_rows::codec::handle_u64_len(self.variant)
+            + replay_rows::codec::zigzag_i32_len(self.count)
+            + replay_rows::codec::varint_u32_len(self.country))
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(self.clone())
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        replay_rows::codec::put_handle_u64(output, self.variant);
+        replay_rows::codec::put_zigzag_i32(output, self.count);
+        replay_rows::codec::put_varint_u32(output, self.country);
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        Ok(Self {
+            variant: input.handle_u64()?,
+            count: input.zigzag_i32()?,
+            country: input.varint_u32()?,
+        })
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -745,7 +1464,117 @@ pub struct NavalCombatHit {
     pub denominator: i64,
     pub last_hit: u8,
 }
-value_struct!(NavalCombatHit { target_slot: u32, target_name: Vec<u8>, convoy: u8, damage: i64, denominator: i64, last_hit: u8 });
+replay_rows::structure!(NavalCombatHit {
+    target_slot: u32,
+    target_name: Vec<u8>,
+    convoy: u8,
+    damage: i64,
+    denominator: i64,
+    last_hit: u8
+});
+impl Value for NavalCombatHit {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 6;
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.target_name)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mut size = 1;
+        if self.target_slot != 0 { size += replay_rows::codec::varint_u32_len(self.target_slot); }
+        if !self.target_name.is_empty() {
+            size = allocation::add(size, replay_rows::codec::compact_bytes_len(&self.target_name)?)?;
+        }
+        if self.convoy > 1 { size += 1; }
+        if self.damage != 0 { size += replay_rows::codec::zigzag_i64_len(self.damage); }
+        if self.denominator != 0 { size += replay_rows::codec::zigzag_i64_len(self.denominator); }
+        if self.last_hit > 1 { size += 1; }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self { target_name: Value::try_clone(&self.target_name)?, ..*self })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        let convoy_bits = match self.convoy { 0 => 0_u8, 1 => 1_u8, _ => 2_u8 };
+        let last_bits = match self.last_hit { 0 => 0_u8, 1 => 1_u8, _ => 2_u8 };
+        let flags = convoy_bits
+            | (last_bits << 2)
+            | (u8::from(self.target_slot != 0) << 4)
+            | (u8::from(!self.target_name.is_empty()) << 5)
+            | (u8::from(self.damage != 0) << 6)
+            | (u8::from(self.denominator != 0) << 7);
+        output.push(flags);
+        if self.target_slot != 0 { replay_rows::codec::put_varint_u32(output, self.target_slot); }
+        if !self.target_name.is_empty() {
+            replay_rows::codec::put_compact_bytes(output, &self.target_name)?;
+        }
+        if self.convoy > 1 { output.push(self.convoy); }
+        if self.damage != 0 { replay_rows::codec::put_zigzag_i64(output, self.damage); }
+        if self.denominator != 0 { replay_rows::codec::put_zigzag_i64(output, self.denominator); }
+        if self.last_hit > 1 { output.push(self.last_hit); }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let flags = input.u8()?;
+        if (flags & 3 == 3) || ((flags >> 2) & 3 == 3) {
+            return Err(invalid("invalid naval combat hit flags"));
+        }
+        let target_slot = if flags & 16 != 0 {
+            let value = input.varint_u32()?;
+            if value == 0 { return Err(invalid("noncanonical zero naval hit target slot")); }
+            value
+        } else {
+            0
+        };
+        let target_name = if flags & 32 != 0 {
+            let bytes = input.compact_bytes()?;
+            if bytes.is_empty() { return Err(invalid("noncanonical empty naval hit target name")); }
+            bytes
+        } else {
+            Vec::new()
+        };
+        let convoy = match flags & 3 {
+            0 => 0,
+            1 => 1,
+            2 => {
+                let value = input.u8()?;
+                if value <= 1 { return Err(invalid("noncanonical naval hit convoy")); }
+                value
+            }
+            _ => unreachable!(),
+        };
+        let damage = if flags & 64 != 0 {
+            let value = input.zigzag_i64()?;
+            if value == 0 { return Err(invalid("noncanonical zero naval hit damage")); }
+            value
+        } else {
+            0
+        };
+        let denominator = if flags & 128 != 0 {
+            let value = input.zigzag_i64()?;
+            if value == 0 { return Err(invalid("noncanonical zero naval hit denominator")); }
+            value
+        } else {
+            0
+        };
+        let last_hit = match (flags >> 2) & 3 {
+            0 => 0,
+            1 => 1,
+            2 => {
+                let value = input.u8()?;
+                if value <= 1 { return Err(invalid("noncanonical naval hit last_hit")); }
+                value
+            }
+            _ => unreachable!(),
+        };
+        Ok(Self { target_slot, target_name, convoy, damage, denominator, last_hit })
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -768,12 +1597,75 @@ pub struct NavalShipModifierTerm {
     pub metadata_flags: u32,
     pub feature_selector: u32,
 }
-value_struct!(NavalShipModifierTerm {
+replay_rows::structure!(NavalShipModifierTerm {
     key: u32,
     raw: i64,
     metadata_flags: u32,
     feature_selector: u32
 });
+impl Value for NavalShipModifierTerm {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 4;
+    const MINIMUM_ENCODED_BYTES: usize = 2;
+
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mut size = 1 + replay_rows::codec::varint_u32_len(self.key);
+        if self.raw != 0 { size += replay_rows::codec::zigzag_i64_len(self.raw); }
+        if self.metadata_flags != 0 { size += replay_rows::codec::varint_u32_len(self.metadata_flags); }
+        if self.feature_selector != 0 { size += replay_rows::codec::varint_u32_len(self.feature_selector); }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(self.clone())
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        let flags = u8::from(self.raw != 0)
+            | (u8::from(self.metadata_flags != 0) << 1)
+            | (u8::from(self.feature_selector != 0) << 2);
+        output.push(flags);
+        replay_rows::codec::put_varint_u32(output, self.key);
+        if self.raw != 0 { replay_rows::codec::put_zigzag_i64(output, self.raw); }
+        if self.metadata_flags != 0 { replay_rows::codec::put_varint_u32(output, self.metadata_flags); }
+        if self.feature_selector != 0 { replay_rows::codec::put_varint_u32(output, self.feature_selector); }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let flags = input.u8()?;
+        if flags & !7 != 0 {
+            return Err(invalid("invalid naval modifier term flags"));
+        }
+        let key = input.varint_u32()?;
+        let raw = if flags & 1 != 0 {
+            let value = input.zigzag_i64()?;
+            if value == 0 { return Err(invalid("noncanonical zero naval modifier term raw")); }
+            value
+        } else {
+            0
+        };
+        let metadata_flags = if flags & 2 != 0 {
+            let value = input.varint_u32()?;
+            if value == 0 { return Err(invalid("noncanonical zero naval modifier term flags")); }
+            value
+        } else {
+            0
+        };
+        let feature_selector = if flags & 4 != 0 {
+            let value = input.varint_u32()?;
+            if value == 0 { return Err(invalid("noncanonical zero naval modifier term selector")); }
+            value
+        } else {
+            0
+        };
+        Ok(Self { key, raw, metadata_flags, feature_selector })
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -787,7 +1679,127 @@ pub struct NavalShipModifierSource {
     pub dynamic_keys: [u32; 2],
     pub terms: Vec<NavalShipModifierTerm>,
 }
-value_struct!(NavalShipModifierSource { scope: u8, index: u32, selector: u32, reference: u64, weights: [i64; 2], movement: i64, dynamic_keys: [u32; 2], terms: Vec<NavalShipModifierTerm> });
+replay_rows::structure!(NavalShipModifierSource {
+    scope: u8,
+    index: u32,
+    selector: u32,
+    reference: u64,
+    weights: [i64; 2],
+    movement: i64,
+    dynamic_keys: [u32; 2],
+    terms: Vec<NavalShipModifierTerm>
+});
+impl NavalShipModifierSource {
+    fn flags(&self) -> u16 {
+        u16::from(self.scope != 0)
+            | (u16::from(self.index != 0) << 1)
+            | (u16::from(self.selector != 0) << 2)
+            | (u16::from(self.reference != 0) << 3)
+            | (u16::from(self.weights[0] != 0) << 4)
+            | (u16::from(self.weights[1] != 0) << 5)
+            | (u16::from(self.movement != 0) << 6)
+            | (u16::from(self.dynamic_keys[0] != 0) << 7)
+            | (u16::from(self.dynamic_keys[1] != 0) << 8)
+            | (u16::from(!self.terms.is_empty()) << 9)
+    }
+}
+impl Value for NavalShipModifierSource {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 8;
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.terms)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mut size = replay_rows::codec::varint_u32_len(u32::from(self.flags()));
+        if self.scope != 0 { size += 1; }
+        if self.index != 0 { size += replay_rows::codec::varint_u32_len(self.index); }
+        if self.selector != 0 { size += replay_rows::codec::varint_u32_len(self.selector); }
+        if self.reference != 0 { size += replay_rows::codec::handle_u64_len(self.reference); }
+        if self.weights[0] != 0 { size += replay_rows::codec::zigzag_i64_len(self.weights[0]); }
+        if self.weights[1] != 0 { size += replay_rows::codec::zigzag_i64_len(self.weights[1]); }
+        if self.movement != 0 { size += replay_rows::codec::zigzag_i64_len(self.movement); }
+        if self.dynamic_keys[0] != 0 { size += replay_rows::codec::varint_u32_len(self.dynamic_keys[0]); }
+        if self.dynamic_keys[1] != 0 { size += replay_rows::codec::varint_u32_len(self.dynamic_keys[1]); }
+        if !self.terms.is_empty() {
+            let count = u32::try_from(self.terms.len())
+                .map_err(|_| invalid("nested collection count exceeds u32"))?;
+            size = allocation::add(size, replay_rows::codec::varint_u32_len(count))?;
+            size = allocation::add(size, Value::encoded_many_bytes(&self.terms)?)?;
+        }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self { terms: Value::try_clone(&self.terms)?, ..*self })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        replay_rows::codec::put_varint_u32(output, u32::from(self.flags()));
+        if self.scope != 0 { output.push(self.scope); }
+        if self.index != 0 { replay_rows::codec::put_varint_u32(output, self.index); }
+        if self.selector != 0 { replay_rows::codec::put_varint_u32(output, self.selector); }
+        if self.reference != 0 { replay_rows::codec::put_handle_u64(output, self.reference); }
+        if self.weights[0] != 0 { replay_rows::codec::put_zigzag_i64(output, self.weights[0]); }
+        if self.weights[1] != 0 { replay_rows::codec::put_zigzag_i64(output, self.weights[1]); }
+        if self.movement != 0 { replay_rows::codec::put_zigzag_i64(output, self.movement); }
+        if self.dynamic_keys[0] != 0 { replay_rows::codec::put_varint_u32(output, self.dynamic_keys[0]); }
+        if self.dynamic_keys[1] != 0 { replay_rows::codec::put_varint_u32(output, self.dynamic_keys[1]); }
+        if !self.terms.is_empty() {
+            replay_rows::codec::put_varint_usize(output, self.terms.len())?;
+            Value::encode_many(&self.terms, output)?;
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let flags = input.varint_u32()?;
+        if flags >> 10 != 0 {
+            return Err(invalid("invalid naval modifier source flags"));
+        }
+        let nz_u8 = |input: &mut Decoder<'_>, bit: u32| -> io::Result<u8> {
+            if flags & (1 << bit) == 0 { return Ok(0); }
+            let value = input.u8()?;
+            if value == 0 { return Err(invalid("noncanonical zero naval modifier source byte")); }
+            Ok(value)
+        };
+        let nz_u32 = |input: &mut Decoder<'_>, bit: u32| -> io::Result<u32> {
+            if flags & (1 << bit) == 0 { return Ok(0); }
+            let value = input.varint_u32()?;
+            if value == 0 { return Err(invalid("noncanonical zero naval modifier source u32")); }
+            Ok(value)
+        };
+        let nz_i64 = |input: &mut Decoder<'_>, bit: u32| -> io::Result<i64> {
+            if flags & (1 << bit) == 0 { return Ok(0); }
+            let value = input.zigzag_i64()?;
+            if value == 0 { return Err(invalid("noncanonical zero naval modifier source i64")); }
+            Ok(value)
+        };
+        let scope = nz_u8(input, 0)?;
+        let index = nz_u32(input, 1)?;
+        let selector = nz_u32(input, 2)?;
+        let reference = if flags & (1 << 3) != 0 {
+            let value = input.handle_u64()?;
+            if value == 0 { return Err(invalid("noncanonical zero naval modifier source handle")); }
+            value
+        } else {
+            0
+        };
+        let weights = [nz_i64(input, 4)?, nz_i64(input, 5)?];
+        let movement = nz_i64(input, 6)?;
+        let dynamic_keys = [nz_u32(input, 7)?, nz_u32(input, 8)?];
+        let terms = if flags & (1 << 9) != 0 {
+            let count = input.varint_count(NavalShipModifierTerm::MINIMUM_ENCODED_BYTES)?;
+            if count == 0 { return Err(invalid("noncanonical empty naval modifier source terms")); }
+            NavalShipModifierTerm::decode_many(count, input)?
+        } else {
+            Vec::new()
+        };
+        Ok(Self { scope, index, selector, reference, weights, movement, dynamic_keys, terms })
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -832,7 +1844,242 @@ pub struct NavalResultShip {
     pub naval_hits: Vec<NavalCombatHit>,
     pub air_hits: [Vec<NavalCombatAirHit>; 2],
 }
-value_struct!(NavalResultShip { member: u64, owner: u32, subunit_index: i32, formation_type: i32, build_cost_ic: i64, strength_ratio: i64, pride: u8, is_convoy: u8, name: Vec<u8>, type_name: Vec<u8>, sprite: Vec<u8>, sunk_by: Vec<u8>, variant: u64, convoy_client: u64, convoy_index: i32, naval_hits: Vec<NavalCombatHit>, air_hits: [Vec<NavalCombatAirHit>;2] });
+replay_rows::structure!(NavalResultShip {
+    member: u64,
+    owner: u32,
+    subunit_index: i32,
+    formation_type: i32,
+    build_cost_ic: i64,
+    strength_ratio: i64,
+    pride: u8,
+    is_convoy: u8,
+    name: Vec<u8>,
+    type_name: Vec<u8>,
+    sprite: Vec<u8>,
+    sunk_by: Vec<u8>,
+    variant: u64,
+    convoy_client: u64,
+    convoy_index: i32,
+    naval_hits: Vec<NavalCombatHit>,
+    air_hits: [Vec<NavalCombatAirHit>; 2]
+});
+impl NavalResultShip {
+    fn flags(&self) -> u32 {
+        let mut flags = 0_u32;
+        if self.member != 0 { flags |= 1 << 0; }
+        if self.owner != 0 { flags |= 1 << 1; }
+        if self.subunit_index != 0 { flags |= 1 << 2; }
+        if self.formation_type != 0 { flags |= 1 << 3; }
+        if self.build_cost_ic != 0 { flags |= 1 << 4; }
+        if self.strength_ratio != 0 { flags |= 1 << 5; }
+        if self.pride != 0 { flags |= 1 << 6; }
+        if self.is_convoy != 0 { flags |= 1 << 7; }
+        if !self.name.is_empty() { flags |= 1 << 8; }
+        if !self.type_name.is_empty() { flags |= 1 << 9; }
+        if !self.sprite.is_empty() { flags |= 1 << 10; }
+        if !self.sunk_by.is_empty() { flags |= 1 << 11; }
+        if self.variant != 0 { flags |= 1 << 12; }
+        if self.convoy_client != 0 { flags |= 1 << 13; }
+        if self.convoy_index != 0 { flags |= 1 << 14; }
+        if !self.naval_hits.is_empty() { flags |= 1 << 15; }
+        if !self.air_hits[0].is_empty() { flags |= 1 << 16; }
+        if !self.air_hits[1].is_empty() { flags |= 1 << 17; }
+        flags
+    }
+}
+impl Value for NavalResultShip {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 17;
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.name)
+            + Value::heap_bytes(&self.type_name)
+            + Value::heap_bytes(&self.sprite)
+            + Value::heap_bytes(&self.sunk_by)
+            + Value::heap_bytes(&self.naval_hits)
+            + Value::heap_bytes(&self.air_hits)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mut size = replay_rows::codec::varint_u32_len(self.flags());
+        if self.member != 0 { size += replay_rows::codec::handle_u64_len(self.member); }
+        if self.owner != 0 { size += replay_rows::codec::varint_u32_len(self.owner); }
+        if self.subunit_index != 0 { size += replay_rows::codec::zigzag_i32_len(self.subunit_index); }
+        if self.formation_type != 0 { size += replay_rows::codec::zigzag_i32_len(self.formation_type); }
+        if self.build_cost_ic != 0 { size += replay_rows::codec::zigzag_i64_len(self.build_cost_ic); }
+        if self.strength_ratio != 0 { size += replay_rows::codec::zigzag_i64_len(self.strength_ratio); }
+        if self.pride != 0 { size += 1; }
+        if self.is_convoy != 0 { size += 1; }
+        for text in [&self.name, &self.type_name, &self.sprite, &self.sunk_by] {
+            if !text.is_empty() {
+                size = allocation::add(size, replay_rows::codec::compact_bytes_len(text)?)?;
+            }
+        }
+        if self.variant != 0 { size += replay_rows::codec::handle_u64_len(self.variant); }
+        if self.convoy_client != 0 { size += replay_rows::codec::handle_u64_len(self.convoy_client); }
+        if self.convoy_index != 0 { size += replay_rows::codec::zigzag_i32_len(self.convoy_index); }
+        if !self.naval_hits.is_empty() {
+            let count = u32::try_from(self.naval_hits.len())
+                .map_err(|_| invalid("nested collection count exceeds u32"))?;
+            size = allocation::add(size, replay_rows::codec::varint_u32_len(count))?;
+            size = allocation::add(size, Value::encoded_many_bytes(&self.naval_hits)?)?;
+        }
+        for hits in &self.air_hits {
+            if !hits.is_empty() {
+                let count = u32::try_from(hits.len())
+                    .map_err(|_| invalid("nested collection count exceeds u32"))?;
+                size = allocation::add(size, replay_rows::codec::varint_u32_len(count))?;
+                size = allocation::add(size, Value::encoded_many_bytes(hits)?)?;
+            }
+        }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            member: self.member,
+            owner: self.owner,
+            subunit_index: self.subunit_index,
+            formation_type: self.formation_type,
+            build_cost_ic: self.build_cost_ic,
+            strength_ratio: self.strength_ratio,
+            pride: self.pride,
+            is_convoy: self.is_convoy,
+            name: Value::try_clone(&self.name)?,
+            type_name: Value::try_clone(&self.type_name)?,
+            sprite: Value::try_clone(&self.sprite)?,
+            sunk_by: Value::try_clone(&self.sunk_by)?,
+            variant: self.variant,
+            convoy_client: self.convoy_client,
+            convoy_index: self.convoy_index,
+            naval_hits: Value::try_clone(&self.naval_hits)?,
+            air_hits: Value::try_clone(&self.air_hits)?,
+        })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        replay_rows::codec::put_varint_u32(output, self.flags());
+        if self.member != 0 { replay_rows::codec::put_handle_u64(output, self.member); }
+        if self.owner != 0 { replay_rows::codec::put_varint_u32(output, self.owner); }
+        if self.subunit_index != 0 { replay_rows::codec::put_zigzag_i32(output, self.subunit_index); }
+        if self.formation_type != 0 { replay_rows::codec::put_zigzag_i32(output, self.formation_type); }
+        if self.build_cost_ic != 0 { replay_rows::codec::put_zigzag_i64(output, self.build_cost_ic); }
+        if self.strength_ratio != 0 { replay_rows::codec::put_zigzag_i64(output, self.strength_ratio); }
+        if self.pride != 0 { output.push(self.pride); }
+        if self.is_convoy != 0 { output.push(self.is_convoy); }
+        for text in [&self.name, &self.type_name, &self.sprite, &self.sunk_by] {
+            if !text.is_empty() {
+                replay_rows::codec::put_compact_bytes(output, text)?;
+            }
+        }
+        if self.variant != 0 { replay_rows::codec::put_handle_u64(output, self.variant); }
+        if self.convoy_client != 0 { replay_rows::codec::put_handle_u64(output, self.convoy_client); }
+        if self.convoy_index != 0 { replay_rows::codec::put_zigzag_i32(output, self.convoy_index); }
+        if !self.naval_hits.is_empty() {
+            replay_rows::codec::put_varint_usize(output, self.naval_hits.len())?;
+            Value::encode_many(&self.naval_hits, output)?;
+        }
+        for hits in &self.air_hits {
+            if !hits.is_empty() {
+                replay_rows::codec::put_varint_usize(output, hits.len())?;
+                Value::encode_many(hits, output)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let flags = input.varint_u32()?;
+        if flags >> 18 != 0 {
+            return Err(invalid("invalid naval result ship flags"));
+        }
+        let nz_handle = |input: &mut Decoder<'_>, bit: u32| -> io::Result<u64> {
+            if flags & (1 << bit) == 0 { return Ok(0); }
+            let value = input.handle_u64()?;
+            if value == 0 { return Err(invalid("noncanonical zero naval result ship handle")); }
+            Ok(value)
+        };
+        let nz_u32 = |input: &mut Decoder<'_>, bit: u32| -> io::Result<u32> {
+            if flags & (1 << bit) == 0 { return Ok(0); }
+            let value = input.varint_u32()?;
+            if value == 0 { return Err(invalid("noncanonical zero naval result ship u32")); }
+            Ok(value)
+        };
+        let nz_i32 = |input: &mut Decoder<'_>, bit: u32| -> io::Result<i32> {
+            if flags & (1 << bit) == 0 { return Ok(0); }
+            let value = input.zigzag_i32()?;
+            if value == 0 { return Err(invalid("noncanonical zero naval result ship i32")); }
+            Ok(value)
+        };
+        let nz_i64 = |input: &mut Decoder<'_>, bit: u32| -> io::Result<i64> {
+            if flags & (1 << bit) == 0 { return Ok(0); }
+            let value = input.zigzag_i64()?;
+            if value == 0 { return Err(invalid("noncanonical zero naval result ship i64")); }
+            Ok(value)
+        };
+        let nz_u8 = |input: &mut Decoder<'_>, bit: u32| -> io::Result<u8> {
+            if flags & (1 << bit) == 0 { return Ok(0); }
+            let value = input.u8()?;
+            if value == 0 { return Err(invalid("noncanonical zero naval result ship byte")); }
+            Ok(value)
+        };
+        let nz_bytes = |input: &mut Decoder<'_>, bit: u32| -> io::Result<Vec<u8>> {
+            if flags & (1 << bit) == 0 { return Ok(Vec::new()); }
+            let bytes = input.compact_bytes()?;
+            if bytes.is_empty() { return Err(invalid("noncanonical empty naval result ship text")); }
+            Ok(bytes)
+        };
+        let member = nz_handle(input, 0)?;
+        let owner = nz_u32(input, 1)?;
+        let subunit_index = nz_i32(input, 2)?;
+        let formation_type = nz_i32(input, 3)?;
+        let build_cost_ic = nz_i64(input, 4)?;
+        let strength_ratio = nz_i64(input, 5)?;
+        let pride = nz_u8(input, 6)?;
+        let is_convoy = nz_u8(input, 7)?;
+        let name = nz_bytes(input, 8)?;
+        let type_name = nz_bytes(input, 9)?;
+        let sprite = nz_bytes(input, 10)?;
+        let sunk_by = nz_bytes(input, 11)?;
+        let variant = nz_handle(input, 12)?;
+        let convoy_client = nz_handle(input, 13)?;
+        let convoy_index = nz_i32(input, 14)?;
+        let naval_hits = if flags & (1 << 15) != 0 {
+            let count = input.varint_count(NavalCombatHit::MINIMUM_ENCODED_BYTES)?;
+            if count == 0 { return Err(invalid("noncanonical empty naval result ship hits")); }
+            NavalCombatHit::decode_many(count, input)?
+        } else {
+            Vec::new()
+        };
+        let mut decode_air = |bit: u32| -> io::Result<Vec<NavalCombatAirHit>> {
+            if flags & (1 << bit) == 0 { return Ok(Vec::new()); }
+            let count = input.varint_count(NavalCombatAirHit::MINIMUM_ENCODED_BYTES)?;
+            if count == 0 { return Err(invalid("noncanonical empty naval result air hits")); }
+            NavalCombatAirHit::decode_many(count, input)
+        };
+        let air_hits = [decode_air(16)?, decode_air(17)?];
+        Ok(Self {
+            member,
+            owner,
+            subunit_index,
+            formation_type,
+            build_cost_ic,
+            strength_ratio,
+            pride,
+            is_convoy,
+            name,
+            type_name,
+            sprite,
+            sunk_by,
+            variant,
+            convoy_client,
+            convoy_index,
+            naval_hits,
+            air_hits,
+        })
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -847,7 +2094,180 @@ pub struct NavalResultPlane {
     pub naval_hits: Vec<NavalCombatHit>,
     pub air_hits: [Vec<NavalCombatAirHit>; 2],
 }
-value_struct!(NavalResultPlane { variant: u64, variant_summary_inputs: [i64; 2], initial_planes: i32, current_planes: i32, lost_planes: i32, country: u32, name: Vec<u8>, naval_hits: Vec<NavalCombatHit>, air_hits: [Vec<NavalCombatAirHit>;2] });
+replay_rows::structure!(NavalResultPlane {
+    variant: u64,
+    variant_summary_inputs: [i64; 2],
+    initial_planes: i32,
+    current_planes: i32,
+    lost_planes: i32,
+    country: u32,
+    name: Vec<u8>,
+    naval_hits: Vec<NavalCombatHit>,
+    air_hits: [Vec<NavalCombatAirHit>; 2]
+});
+impl NavalResultPlane {
+    fn flags(&self) -> u16 {
+        u16::from(self.variant != 0)
+            | (u16::from(self.variant_summary_inputs[0] != 0) << 1)
+            | (u16::from(self.variant_summary_inputs[1] != 0) << 2)
+            | (u16::from(self.initial_planes != 0) << 3)
+            | (u16::from(self.current_planes != 0) << 4)
+            | (u16::from(self.lost_planes != 0) << 5)
+            | (u16::from(self.country != 0) << 6)
+            | (u16::from(!self.name.is_empty()) << 7)
+            | (u16::from(!self.naval_hits.is_empty()) << 8)
+            | (u16::from(!self.air_hits[0].is_empty()) << 9)
+            | (u16::from(!self.air_hits[1].is_empty()) << 10)
+    }
+}
+impl Value for NavalResultPlane {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 9;
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.name)
+            + Value::heap_bytes(&self.naval_hits)
+            + Value::heap_bytes(&self.air_hits)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mut size = replay_rows::codec::varint_u32_len(u32::from(self.flags()));
+        if self.variant != 0 { size += replay_rows::codec::handle_u64_len(self.variant); }
+        if self.variant_summary_inputs[0] != 0 { size += replay_rows::codec::zigzag_i64_len(self.variant_summary_inputs[0]); }
+        if self.variant_summary_inputs[1] != 0 { size += replay_rows::codec::zigzag_i64_len(self.variant_summary_inputs[1]); }
+        if self.initial_planes != 0 { size += replay_rows::codec::zigzag_i32_len(self.initial_planes); }
+        if self.current_planes != 0 { size += replay_rows::codec::zigzag_i32_len(self.current_planes); }
+        if self.lost_planes != 0 { size += replay_rows::codec::zigzag_i32_len(self.lost_planes); }
+        if self.country != 0 { size += replay_rows::codec::varint_u32_len(self.country); }
+        if !self.name.is_empty() {
+            size = allocation::add(size, replay_rows::codec::compact_bytes_len(&self.name)?)?;
+        }
+        if !self.naval_hits.is_empty() {
+            let count = u32::try_from(self.naval_hits.len())
+                .map_err(|_| invalid("nested collection count exceeds u32"))?;
+            size = allocation::add(size, replay_rows::codec::varint_u32_len(count))?;
+            size = allocation::add(size, Value::encoded_many_bytes(&self.naval_hits)?)?;
+        }
+        for hits in &self.air_hits {
+            if !hits.is_empty() {
+                let count = u32::try_from(hits.len())
+                    .map_err(|_| invalid("nested collection count exceeds u32"))?;
+                size = allocation::add(size, replay_rows::codec::varint_u32_len(count))?;
+                size = allocation::add(size, Value::encoded_many_bytes(hits)?)?;
+            }
+        }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            variant: self.variant,
+            variant_summary_inputs: self.variant_summary_inputs,
+            initial_planes: self.initial_planes,
+            current_planes: self.current_planes,
+            lost_planes: self.lost_planes,
+            country: self.country,
+            name: Value::try_clone(&self.name)?,
+            naval_hits: Value::try_clone(&self.naval_hits)?,
+            air_hits: Value::try_clone(&self.air_hits)?,
+        })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        replay_rows::codec::put_varint_u32(output, u32::from(self.flags()));
+        if self.variant != 0 { replay_rows::codec::put_handle_u64(output, self.variant); }
+        if self.variant_summary_inputs[0] != 0 { replay_rows::codec::put_zigzag_i64(output, self.variant_summary_inputs[0]); }
+        if self.variant_summary_inputs[1] != 0 { replay_rows::codec::put_zigzag_i64(output, self.variant_summary_inputs[1]); }
+        if self.initial_planes != 0 { replay_rows::codec::put_zigzag_i32(output, self.initial_planes); }
+        if self.current_planes != 0 { replay_rows::codec::put_zigzag_i32(output, self.current_planes); }
+        if self.lost_planes != 0 { replay_rows::codec::put_zigzag_i32(output, self.lost_planes); }
+        if self.country != 0 { replay_rows::codec::put_varint_u32(output, self.country); }
+        if !self.name.is_empty() {
+            replay_rows::codec::put_compact_bytes(output, &self.name)?;
+        }
+        if !self.naval_hits.is_empty() {
+            replay_rows::codec::put_varint_usize(output, self.naval_hits.len())?;
+            Value::encode_many(&self.naval_hits, output)?;
+        }
+        for hits in &self.air_hits {
+            if !hits.is_empty() {
+                replay_rows::codec::put_varint_usize(output, hits.len())?;
+                Value::encode_many(hits, output)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let flags = input.varint_u32()?;
+        if flags >> 11 != 0 {
+            return Err(invalid("invalid naval result plane flags"));
+        }
+        let variant = if flags & 1 != 0 {
+            let value = input.handle_u64()?;
+            if value == 0 { return Err(invalid("noncanonical zero naval result plane variant")); }
+            value
+        } else {
+            0
+        };
+        let nz_i64 = |input: &mut Decoder<'_>, bit: u32| -> io::Result<i64> {
+            if flags & (1 << bit) == 0 { return Ok(0); }
+            let value = input.zigzag_i64()?;
+            if value == 0 { return Err(invalid("noncanonical zero naval result plane i64")); }
+            Ok(value)
+        };
+        let nz_i32 = |input: &mut Decoder<'_>, bit: u32| -> io::Result<i32> {
+            if flags & (1 << bit) == 0 { return Ok(0); }
+            let value = input.zigzag_i32()?;
+            if value == 0 { return Err(invalid("noncanonical zero naval result plane i32")); }
+            Ok(value)
+        };
+        let variant_summary_inputs = [nz_i64(input, 1)?, nz_i64(input, 2)?];
+        let initial_planes = nz_i32(input, 3)?;
+        let current_planes = nz_i32(input, 4)?;
+        let lost_planes = nz_i32(input, 5)?;
+        let country = if flags & (1 << 6) != 0 {
+            let value = input.varint_u32()?;
+            if value == 0 { return Err(invalid("noncanonical zero naval result plane country")); }
+            value
+        } else {
+            0
+        };
+        let name = if flags & (1 << 7) != 0 {
+            let bytes = input.compact_bytes()?;
+            if bytes.is_empty() { return Err(invalid("noncanonical empty naval result plane name")); }
+            bytes
+        } else {
+            Vec::new()
+        };
+        let naval_hits = if flags & (1 << 8) != 0 {
+            let count = input.varint_count(NavalCombatHit::MINIMUM_ENCODED_BYTES)?;
+            if count == 0 { return Err(invalid("noncanonical empty naval result plane hits")); }
+            NavalCombatHit::decode_many(count, input)?
+        } else {
+            Vec::new()
+        };
+        let mut decode_air = |bit: u32| -> io::Result<Vec<NavalCombatAirHit>> {
+            if flags & (1 << bit) == 0 { return Ok(Vec::new()); }
+            let count = input.varint_count(NavalCombatAirHit::MINIMUM_ENCODED_BYTES)?;
+            if count == 0 { return Err(invalid("noncanonical empty naval result plane air hits")); }
+            NavalCombatAirHit::decode_many(count, input)
+        };
+        let air_hits = [decode_air(9)?, decode_air(10)?];
+        Ok(Self {
+            variant,
+            variant_summary_inputs,
+            initial_planes,
+            current_planes,
+            lost_planes,
+            country,
+            name,
+            naval_hits,
+            air_hits,
+        })
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -861,7 +2281,222 @@ pub struct NavalResultSideDetails {
     pub commander_context: Option<NavalCommanderInputs>,
     pub hq_commander_context: Option<NavalCommanderInputs>,
 }
-value_struct!(NavalResultSideDetails { leader: u64, hq_leader: u64, hq_influences: Vec<u64>, ships: Vec<NavalResultShip>, planes: Vec<NavalResultPlane>, hq_modifiers: Vec<NavalShipModifierSource>, commander_context: Option<NavalCommanderInputs>, hq_commander_context: Option<NavalCommanderInputs> });
+replay_rows::structure!(NavalResultSideDetails {
+    leader: u64,
+    hq_leader: u64,
+    hq_influences: Vec<u64>,
+    ships: Vec<NavalResultShip>,
+    planes: Vec<NavalResultPlane>,
+    hq_modifiers: Vec<NavalShipModifierSource>,
+    commander_context: Option<NavalCommanderInputs>,
+    hq_commander_context: Option<NavalCommanderInputs>
+});
+impl NavalResultSideDetails {
+    fn flags(&self) -> u8 {
+        u8::from(self.leader != 0)
+            | (u8::from(self.hq_leader != 0) << 1)
+            | (u8::from(!self.hq_influences.is_empty()) << 2)
+            | (u8::from(!self.ships.is_empty()) << 3)
+            | (u8::from(!self.planes.is_empty()) << 4)
+            | (u8::from(!self.hq_modifiers.is_empty()) << 5)
+            | (u8::from(self.commander_context.is_some()) << 6)
+            | (u8::from(self.hq_commander_context.is_some()) << 7)
+    }
+}
+impl Value for NavalResultSideDetails {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 8;
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.hq_influences)
+            + Value::heap_bytes(&self.ships)
+            + Value::heap_bytes(&self.planes)
+            + Value::heap_bytes(&self.hq_modifiers)
+            + Value::heap_bytes(&self.commander_context)
+            + Value::heap_bytes(&self.hq_commander_context)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mut size = 1;
+        if self.leader != 0 { size += replay_rows::codec::handle_u64_len(self.leader); }
+        if self.hq_leader != 0 { size += replay_rows::codec::handle_u64_len(self.hq_leader); }
+        if !self.hq_influences.is_empty() {
+            size = allocation::add(size, replay_rows::codec::handle_list_len(&self.hq_influences)?)?;
+        }
+        if !self.ships.is_empty() {
+            let count = u32::try_from(self.ships.len())
+                .map_err(|_| invalid("nested collection count exceeds u32"))?;
+            size = allocation::add(size, replay_rows::codec::varint_u32_len(count))?;
+            size = allocation::add(size, Value::encoded_many_bytes(&self.ships)?)?;
+        }
+        if !self.planes.is_empty() {
+            let count = u32::try_from(self.planes.len())
+                .map_err(|_| invalid("nested collection count exceeds u32"))?;
+            size = allocation::add(size, replay_rows::codec::varint_u32_len(count))?;
+            size = allocation::add(size, Value::encoded_many_bytes(&self.planes)?)?;
+        }
+        if !self.hq_modifiers.is_empty() {
+            let count = u32::try_from(self.hq_modifiers.len())
+                .map_err(|_| invalid("nested collection count exceeds u32"))?;
+            size = allocation::add(size, replay_rows::codec::varint_u32_len(count))?;
+            size = allocation::add(size, Value::encoded_many_bytes(&self.hq_modifiers)?)?;
+        }
+        if let Some(ctx) = &self.commander_context {
+            size = allocation::add(size, Value::encoded_bytes(ctx)?)?;
+        }
+        if let Some(ctx) = &self.hq_commander_context {
+            size = allocation::add(size, Value::encoded_bytes(ctx)?)?;
+        }
+        Ok(size)
+    }
+
+    fn recorded_bytes(&self) -> io::Result<usize> {
+        let mut size = 1;
+        if self.leader != 0 { size += replay_rows::codec::handle_u64_len(self.leader); }
+        if self.hq_leader != 0 { size += replay_rows::codec::handle_u64_len(self.hq_leader); }
+        if !self.hq_influences.is_empty() {
+            size = allocation::add(size, replay_rows::codec::handle_list_len(&self.hq_influences)?)?;
+        }
+        if !self.ships.is_empty() {
+            let count = u32::try_from(self.ships.len())
+                .map_err(|_| invalid("nested collection count exceeds u32"))?;
+            size = allocation::add(size, replay_rows::codec::varint_u32_len(count))?;
+            size = allocation::add(size, Value::encoded_many_bytes(&self.ships)?)?;
+        }
+        if !self.planes.is_empty() {
+            let count = u32::try_from(self.planes.len())
+                .map_err(|_| invalid("nested collection count exceeds u32"))?;
+            size = allocation::add(size, replay_rows::codec::varint_u32_len(count))?;
+            size = allocation::add(size, Value::encoded_many_bytes(&self.planes)?)?;
+        }
+        if !self.hq_modifiers.is_empty() {
+            let count = u32::try_from(self.hq_modifiers.len())
+                .map_err(|_| invalid("nested collection count exceeds u32"))?;
+            size = allocation::add(size, replay_rows::codec::varint_u32_len(count))?;
+            size = allocation::add(size, Value::encoded_many_bytes(&self.hq_modifiers)?)?;
+        }
+        if let Some(ctx) = &self.commander_context {
+            size = allocation::add(size, Value::recorded_bytes(ctx)?)?;
+        }
+        if let Some(ctx) = &self.hq_commander_context {
+            size = allocation::add(size, Value::recorded_bytes(ctx)?)?;
+        }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            leader: self.leader,
+            hq_leader: self.hq_leader,
+            hq_influences: Value::try_clone(&self.hq_influences)?,
+            ships: Value::try_clone(&self.ships)?,
+            planes: Value::try_clone(&self.planes)?,
+            hq_modifiers: Value::try_clone(&self.hq_modifiers)?,
+            commander_context: Value::try_clone(&self.commander_context)?,
+            hq_commander_context: Value::try_clone(&self.hq_commander_context)?,
+        })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        output.push(self.flags());
+        if self.leader != 0 { replay_rows::codec::put_handle_u64(output, self.leader); }
+        if self.hq_leader != 0 { replay_rows::codec::put_handle_u64(output, self.hq_leader); }
+        if !self.hq_influences.is_empty() {
+            replay_rows::codec::put_handle_list(output, &self.hq_influences)?;
+        }
+        if !self.ships.is_empty() {
+            replay_rows::codec::put_varint_usize(output, self.ships.len())?;
+            Value::encode_many(&self.ships, output)?;
+        }
+        if !self.planes.is_empty() {
+            replay_rows::codec::put_varint_usize(output, self.planes.len())?;
+            Value::encode_many(&self.planes, output)?;
+        }
+        if !self.hq_modifiers.is_empty() {
+            replay_rows::codec::put_varint_usize(output, self.hq_modifiers.len())?;
+            Value::encode_many(&self.hq_modifiers, output)?;
+        }
+        if let Some(ctx) = &self.commander_context {
+            ctx.encode_reserved(output)?;
+        }
+        if let Some(ctx) = &self.hq_commander_context {
+            ctx.encode_reserved(output)?;
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let flags = input.u8()?;
+        let leader = if flags & 1 != 0 {
+            let value = input.handle_u64()?;
+            if value == 0 { return Err(invalid("noncanonical zero naval result leader")); }
+            value
+        } else {
+            0
+        };
+        let hq_leader = if flags & 2 != 0 {
+            let value = input.handle_u64()?;
+            if value == 0 { return Err(invalid("noncanonical zero naval result hq leader")); }
+            value
+        } else {
+            0
+        };
+        let hq_influences = if flags & 4 != 0 {
+            let list = input.handle_list()?;
+            if list.is_empty() { return Err(invalid("noncanonical empty naval result hq influences")); }
+            list
+        } else {
+            Vec::new()
+        };
+        let ships = if flags & 8 != 0 {
+            let count = input.varint_count(NavalResultShip::MINIMUM_ENCODED_BYTES)?;
+            if count == 0 { return Err(invalid("noncanonical empty naval result ships")); }
+            NavalResultShip::decode_many(count, input)?
+        } else {
+            Vec::new()
+        };
+        let planes = if flags & 16 != 0 {
+            let count = input.varint_count(NavalResultPlane::MINIMUM_ENCODED_BYTES)?;
+            if count == 0 { return Err(invalid("noncanonical empty naval result planes")); }
+            NavalResultPlane::decode_many(count, input)?
+        } else {
+            Vec::new()
+        };
+        let hq_modifiers = if flags & 32 != 0 {
+            let count = input.varint_count(NavalShipModifierSource::MINIMUM_ENCODED_BYTES)?;
+            if count == 0 { return Err(invalid("noncanonical empty naval result hq modifiers")); }
+            NavalShipModifierSource::decode_many(count, input)?
+        } else {
+            Vec::new()
+        };
+        let commander_context = if flags & 64 != 0 {
+            Some(NavalCommanderInputs::decode(input)?)
+        } else {
+            None
+        };
+        let hq_commander_context = if flags & 128 != 0 {
+            Some(NavalCommanderInputs::decode(input)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            leader,
+            hq_leader,
+            hq_influences,
+            ships,
+            planes,
+            hq_modifiers,
+            commander_context,
+            hq_commander_context,
+        })
+    }
+
+    fn visit_field_gaps(&self, visit: &mut dyn FnMut(&'static str)) {
+        Value::visit_field_gaps(&self.commander_context, visit);
+        Value::visit_field_gaps(&self.hq_commander_context, visit);
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]

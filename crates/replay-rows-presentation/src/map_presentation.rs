@@ -123,7 +123,132 @@ pub struct CharacterPortrait {
     pub kind: u32,
     pub identity: Vec<u8>,
 }
-value_struct!(CharacterPortrait {category:u32,size:u32,is_set:u8,kind:u32,identity:Vec<u8>});
+replay_rows::structure!(CharacterPortrait {
+    category: u32,
+    size: u32,
+    is_set: u8,
+    kind: u32,
+    identity: Vec<u8>
+});
+impl Value for CharacterPortrait {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 5;
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.identity)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mut size = 1 + usize::from(self.is_set > 1);
+        if self.category != 0 {
+            size += replay_rows::codec::varint_u32_len(self.category);
+        }
+        if self.size != 0 {
+            size += replay_rows::codec::varint_u32_len(self.size);
+        }
+        if self.kind != 0 {
+            size += replay_rows::codec::varint_u32_len(self.kind);
+        }
+        if !self.identity.is_empty() {
+            size = allocation::add(size, replay_rows::codec::compact_bytes_len(&self.identity)?)?;
+        }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            identity: Value::try_clone(&self.identity)?,
+            ..*self
+        })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        let set_bits = match self.is_set {
+            0 => 0_u8,
+            1 => 1_u8,
+            _ => 2_u8,
+        };
+        let flags = set_bits
+            | (u8::from(self.category != 0) << 2)
+            | (u8::from(self.size != 0) << 3)
+            | (u8::from(self.kind != 0) << 4)
+            | (u8::from(!self.identity.is_empty()) << 5);
+        output.push(flags);
+        if self.is_set > 1 {
+            output.push(self.is_set);
+        }
+        if self.category != 0 {
+            replay_rows::codec::put_varint_u32(output, self.category);
+        }
+        if self.size != 0 {
+            replay_rows::codec::put_varint_u32(output, self.size);
+        }
+        if self.kind != 0 {
+            replay_rows::codec::put_varint_u32(output, self.kind);
+        }
+        if !self.identity.is_empty() {
+            replay_rows::codec::put_compact_bytes(output, &self.identity)?;
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let flags = input.u8()?;
+        if flags & !63 != 0 || flags & 3 == 3 {
+            return Err(invalid("invalid character portrait flags"));
+        }
+        let is_set = match flags & 3 {
+            0 => 0,
+            1 => 1,
+            2 => {
+                let value = input.u8()?;
+                if value <= 1 {
+                    return Err(invalid("noncanonical character portrait is_set"));
+                }
+                value
+            }
+            _ => unreachable!(),
+        };
+        let category = if flags & 4 != 0 {
+            let value = input.varint_u32()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero character portrait category"));
+            }
+            value
+        } else {
+            0
+        };
+        let size = if flags & 8 != 0 {
+            let value = input.varint_u32()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero character portrait size"));
+            }
+            value
+        } else {
+            0
+        };
+        let kind = if flags & 16 != 0 {
+            let value = input.varint_u32()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero character portrait kind"));
+            }
+            value
+        } else {
+            0
+        };
+        let identity = if flags & 32 != 0 {
+            let bytes = input.compact_bytes()?;
+            if bytes.is_empty() {
+                return Err(invalid("noncanonical empty character portrait identity"));
+            }
+            bytes
+        } else {
+            Vec::new()
+        };
+        Ok(Self { category, size, is_set, kind, identity })
+    }
+}
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CharacterPortraitRow {
@@ -351,18 +476,25 @@ impl<'a> IntoIterator for &'a ManpowerReferences {
     }
 }
 impl Value for ManpowerReferences {
-    const MINIMUM_ENCODED_BYTES: usize = 4;
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+    const HAS_COMPACT_ZERO: bool = true;
+    fn is_compact_zero(&self) -> bool {
+        self.is_empty()
+    }
+    fn compact_zero() -> Self {
+        Self::default()
+    }
     fn heap_bytes(&self) -> usize {
         self.0.as_ref().map_or(0, |values| {
             size_of::<Vec<u64>>() + 2 * size_of::<usize>() + values.capacity() * size_of::<u64>()
         })
     }
     fn encoded_bytes(&self) -> io::Result<usize> {
+        let count =
+            u32::try_from(self.len()).map_err(|_| invalid("reference count exceeds u32"))?;
         engine_allocation::add(
-            4,
-            self.len()
-                .checked_mul(8)
-                .ok_or_else(|| invalid("reference list size overflow"))?,
+            replay_rows::codec::varint_u32_len(count),
+            <u64 as Value>::encoded_many_bytes(self)?,
         )
     }
     fn try_clone(&self) -> io::Result<Self> {
@@ -371,7 +503,7 @@ impl Value for ManpowerReferences {
     fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
         let count =
             u32::try_from(self.len()).map_err(|_| invalid("reference count exceeds u32"))?;
-        output.extend_from_slice(&count.to_le_bytes());
+        replay_rows::codec::put_varint_u32(output, count);
         <u64 as Value>::encode_many(self, output)
     }
     fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
@@ -588,13 +720,14 @@ impl replay_rows::value::Value for ReservedCountryIntelSample {
     fn heap_bytes(&self) -> usize {
         0
     }
-    const MINIMUM_ENCODED_BYTES: usize = 8;
+    const MINIMUM_ENCODED_BYTES: usize = 2;
     #[cfg(any(test, feature = "test-support"))]
     const STRUCT_FIELDS: usize = 2;
 
     fn encoded_bytes(&self) -> io::Result<usize> {
         self.check_native_count()?;
-        Ok(Self::MINIMUM_ENCODED_BYTES)
+        Ok(<i32 as replay_rows::value::Value>::encoded_bytes(&self.sample_hour)?
+            + <u32 as replay_rows::value::Value>::encoded_bytes(&self.vector_count)?)
     }
     fn try_clone(&self) -> io::Result<Self> {
         self.check_native_count()?;

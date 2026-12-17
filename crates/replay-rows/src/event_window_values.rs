@@ -181,7 +181,7 @@ impl Value for WindowVerdict {
 }
 
 impl Value for VerdictEntry {
-    const MINIMUM_ENCODED_BYTES: usize = 9;
+    const MINIMUM_ENCODED_BYTES: usize = 3;
     fn heap_bytes(&self) -> usize {
         0
     }
@@ -189,7 +189,7 @@ impl Value for VerdictEntry {
         Ok(*self)
     }
     fn encoded_bytes(&self) -> io::Result<usize> {
-        Ok(9)
+        Ok(Value::encoded_bytes(&self.sequence)? + Value::encoded_bytes(&self.verdict)?)
     }
     fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
         self.sequence.encode_reserved(output)?;
@@ -204,7 +204,7 @@ impl Value for VerdictEntry {
 }
 
 impl Value for EventPresentation {
-    const MINIMUM_ENCODED_BYTES: usize = 24;
+    const MINIMUM_ENCODED_BYTES: usize = 14;
     fn heap_bytes(&self) -> usize {
         Value::heap_bytes(&self.token)
             + Value::heap_bytes(&self.title)
@@ -224,9 +224,14 @@ impl Value for EventPresentation {
     }
     fn encoded_bytes(&self) -> io::Result<usize> {
         Ok(Value::encoded_bytes(&self.native_hour)?
-            + 18
+            + Value::encoded_bytes(&self.instance)?
+            + Value::encoded_bytes(&self.event_kind)?
+            + Value::encoded_bytes(&self.event_id)?
+            + Value::encoded_bytes(&self.actor)?
+            + Value::encoded_bytes(&self.rebuild)?
+            + Value::encoded_bytes(&self.kind)?
             + Value::encoded_bytes(&self.shown)?
-            + 4
+            + Value::encoded_bytes(&self.option_count)?
             + recorded_bytes(&self.token)?
             + recorded_bytes(&self.title)?
             + recorded_bytes(&self.description)?
@@ -327,7 +332,7 @@ fn clone_outcome<T: Value>(value: &Result<Vec<T>, Vec<u8>>) -> io::Result<Result
 }
 
 impl Value for EventWindows {
-    const MINIMUM_ENCODED_BYTES: usize = 10;
+    const MINIMUM_ENCODED_BYTES: usize = 4;
     fn heap_bytes(&self) -> usize {
         let side = |verdicts: usize, reason: Option<&Vec<u8>>| verdicts + reason.map_or(0, Vec::capacity);
         side(

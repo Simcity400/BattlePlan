@@ -20,13 +20,13 @@ impl Value for UnitCombatReference {
     fn heap_bytes(&self) -> usize {
         0
     }
-    const MINIMUM_ENCODED_BYTES: usize = 9;
+    const MINIMUM_ENCODED_BYTES: usize = 3;
     #[cfg(any(test, feature = "test-support"))]
     const STRUCT_FIELDS: usize = 2;
 
     fn encoded_bytes(&self) -> io::Result<usize> {
         self.check()?;
-        Ok(Self::MINIMUM_ENCODED_BYTES)
+        Ok(Value::encoded_bytes(&self.combat)? + Value::encoded_bytes(&self.kind)?)
     }
     fn try_clone(&self) -> io::Result<Self> {
         self.check()?;

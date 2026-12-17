@@ -328,9 +328,9 @@ fn captured(ships: u64, parts: usize, fail: Option<u64>) -> (Outcome, [TableView
 #[test]
 fn parts_follow_the_live_ship_count_and_every_range_fits() {
     assert_eq!(parts_for(0), 1);
-    assert_eq!(parts_for(512), 1);
-    assert_eq!(parts_for(513), 2);
-    assert_eq!(parts_for(2_000), 4);
+    assert_eq!(parts_for(SHIPS_PER_PART), 1);
+    assert_eq!(parts_for(SHIPS_PER_PART + 1), 2);
+    assert_eq!(parts_for(SHIPS_PER_PART * 4 - 1), 4);
     assert_eq!(parts_for(100_000), MAX_PARTS);
     for rows in [
         1_usize, 511, 512, 513, 2_048, 2_049, 3_072, 3_073, 4_096, 10_000, 16_384,

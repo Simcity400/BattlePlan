@@ -37,7 +37,12 @@ static DAILY_FLIGHTS: collector_primitives::asymmetric::FlightGate =
     collector_primitives::asymmetric::FlightGate::new(0);
 std::thread_local! {
     static REFRESHING_ORIGIN: Cell<Option<usize>> = const { Cell::new(None) };
+    static REFRESHING_ORIGIN_OWNER: Cell<Option<(usize, Result<Option<u32>, raid_mutations::Unreadable>)>> =
+        const { Cell::new(None) };
 }
+
+const VER_SITES: usize = 0;
+const VER_TEMP: usize = 1;
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static READS: [[AtomicU64; 6]; 4] = [const { [const { AtomicU64::new(0) }; 6] }; 4];
 static IDS: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
@@ -56,8 +61,7 @@ pub struct Watches {
     countries: DirtySet,
     sites: DirtySet,
     routes: DirtySet,
-    sites_version: Padded<AtomicU64>,
-    temp_version: Padded<AtomicU64>,
+    versions: CallCounters<2>,
     origin_flights: Padded<collector_primitives::asymmetric::FlightGate>,
     calls: CallCounters<SITES>,
     origin_calls: CallCounters<1>,
@@ -91,8 +95,7 @@ impl Watches {
             countries: DirtySet::new(),
             sites: DirtySet::new(),
             routes: DirtySet::new(),
-            sites_version: Padded(AtomicU64::new(1)),
-            temp_version: Padded(AtomicU64::new(1)),
+            versions: CallCounters::new(),
             origin_flights: Padded(collector_primitives::asymmetric::FlightGate::new(0)),
             calls: CallCounters::new(),
             origin_calls: CallCounters::new(),
@@ -128,19 +131,19 @@ impl Watches {
             site,
             ADD_RESOURCE_SITE | EXPIRE_TIMED_RESOURCE_SITE | DESTROY_STATE_SITE
         ) {
-            self.temp_version.0.fetch_add(1, Ordering::Release);
+            self.versions.increment(VER_TEMP);
         }
         match target {
             Target::State(id) => Some(self.mark(&self.states, id)),
             Target::Country(id) => Some(self.mark(&self.countries, id)),
             Target::Site(id) => {
                 let guard = self.mark(&self.sites, id);
-                self.sites_version.0.fetch_add(1, Ordering::Release);
+                self.versions.increment(VER_SITES);
                 Some(guard)
             }
             Target::EverySite => {
                 let guard = self.sites.notify_every();
-                self.sites_version.0.fetch_add(1, Ordering::Release);
+                self.versions.increment(VER_SITES);
                 Some(guard)
             }
             Target::Route(id) => Some(self.mark(&self.routes, id)),
@@ -218,8 +221,8 @@ impl Watches {
             .set_enabled(hooks && self.forwarder.0.load(Ordering::SeqCst));
         self.countries.set_enabled(hooks);
         self.sites.set_enabled(hooks);
-        self.sites_version.0.fetch_add(1, Ordering::SeqCst);
-        self.temp_version.0.fetch_add(1, Ordering::SeqCst);
+        self.versions.increment(VER_SITES);
+        self.versions.increment(VER_TEMP);
         self.routes.set_enabled(hooks);
     }
 
@@ -336,6 +339,16 @@ fn target_in(
             } else {
                 (receiver, first)
             };
+            if matches!(receiver, Receiver::OriginRoute)
+                && let Some((cached_origin, cached)) = REFRESHING_ORIGIN_OWNER.with(Cell::get)
+                && cached_origin == first
+            {
+                return match cached {
+                    Ok(Some(raw)) => Target::Route(Some(raw as usize)),
+                    Ok(None) => Target::Nothing,
+                    Err(raid_mutations::Unreadable) => Target::Route(None),
+                };
+            }
             match raid_mutations::route_country(memory, receiver, first, second) {
                 Ok(Some(raw)) => Target::Route(Some(raw as usize)),
                 Ok(None) => Target::Nothing,
@@ -384,8 +397,8 @@ pub fn active() -> usize {
 
 pub fn boundary(invalidate: bool) {
     if invalidate {
-        WATCHES.sites_version.0.fetch_add(1, Ordering::SeqCst);
-        WATCHES.temp_version.0.fetch_add(1, Ordering::SeqCst);
+        WATCHES.versions.increment(VER_SITES);
+        WATCHES.versions.increment(VER_TEMP);
     }
     for set in WATCHES.sets() {
         set.boundary(invalidate);
@@ -393,7 +406,7 @@ pub fn boundary(invalidate: bool) {
 }
 
 pub fn sites_quiet() -> Option<u64> {
-    let version = WATCHES.sites_version.0.load(Ordering::Acquire);
+    let version = WATCHES.versions.total(VER_SITES).wrapping_add(1);
     if !WATCHES.hooks.0.load(Ordering::Acquire)
         || WATCHES.sites.poisoned()
         || WATCHES.sites.active() != 0
@@ -401,21 +414,21 @@ pub fn sites_quiet() -> Option<u64> {
     {
         return None;
     }
-    if WATCHES.sites_version.0.load(Ordering::Acquire) != version {
+    if WATCHES.versions.total(VER_SITES).wrapping_add(1) != version {
         return None;
     }
     Some(version)
 }
 
 pub fn temporary_quiet() -> Option<u64> {
-    let version = WATCHES.temp_version.0.load(Ordering::Acquire);
+    let version = WATCHES.versions.total(VER_TEMP).wrapping_add(1);
     if !WATCHES.hooks.0.load(Ordering::Acquire)
         || WATCHES.states.poisoned()
         || WATCHES.states.active() != 0
     {
         return None;
     }
-    if WATCHES.temp_version.0.load(Ordering::Acquire) != version {
+    if WATCHES.versions.total(VER_TEMP).wrapping_add(1) != version {
         return None;
     }
     Some(version)
@@ -705,10 +718,22 @@ unsafe extern "system" fn refresh_origin_trade_route(
     let original: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
         unsafe { std::mem::transmute(ORIGINAL[ORIGIN_ROUTE_SITE].load(Ordering::Acquire)) };
     let memory = unsafe { LiveMemory::new() };
+    let cached_owner = raid_mutations::route_country(&memory, Receiver::OriginRoute, first, second);
+    struct OwnerGuard(Option<(usize, Result<Option<u32>, raid_mutations::Unreadable>)>);
+    impl Drop for OwnerGuard {
+        fn drop(&mut self) {
+            REFRESHING_ORIGIN_OWNER.with(|slot| slot.set(self.0));
+        }
+    }
+    let _owner_guard = OwnerGuard(REFRESHING_ORIGIN_OWNER.with(|slot| slot.replace(Some((first, cached_owner)))));
     WATCHES.refresh_origin(
         first,
         || raid_mutations::origin_route_kind(&memory, first),
-        || target(Receiver::OriginRoute, first, second, third),
+        || match cached_owner {
+            Ok(Some(raw)) => Target::Route(Some(raw as usize)),
+            Ok(None) => Target::Nothing,
+            Err(raid_mutations::Unreadable) => Target::Route(None),
+        },
         || timing.original(|| unsafe { original(first, second, third, fourth) }),
     )
 }
@@ -785,10 +810,61 @@ unsafe extern "system" fn set_country_pool_capacity(
         return unsafe { original(first, second, third, fourth) };
     }
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::RaidChanges);
-    let held = raid_mutations::pool_capacity(&memory, BASE.load(Ordering::Relaxed), first, third);
+    let mut raw_bytes = [0_u8; 4];
+    let mut containers_bytes = [0_u8; 16];
+    let (raw, containers) = if let Some(header) =
+        first.checked_add(engine_native_air::cair_base::COUNTRY_CONTAINERS)
+        && memory.copy_scattered(
+            [third, header],
+            &mut [&mut raw_bytes[..], &mut containers_bytes[..]],
+        ) == 2
+    {
+        (Some(u32::from_le_bytes(raw_bytes)), Array::from_header(containers_bytes, 8))
+    } else {
+        (
+            read::<u32>(&memory, third),
+            first
+                .checked_add(engine_native_air::cair_base::COUNTRY_CONTAINERS)
+                .and_then(|header| Array::read(&memory, header, 8)),
+        )
+    };
+    let held = raw.and_then(|raw| {
+        let containers = containers?;
+        let slot = if raw == 0 {
+            Some(0_u32)
+        } else {
+            let gen_id = crate::world_lifetime::token().unwrap_or(0);
+            let links = if gen_id != 0 {
+                let cached = NON_DAILY_LINKS.get();
+                if cached.0 == gen_id {
+                    cached.1
+                } else {
+                    let fresh = daily_links(&memory, BASE.load(Ordering::Relaxed));
+                    NON_DAILY_LINKS.set((gen_id, fresh));
+                    DAILY_SLOT_GEN.set(DAILY_SLOT_GEN.get().wrapping_add(1).max(1));
+                    fresh
+                }
+            } else {
+                daily_links(&memory, BASE.load(Ordering::Relaxed))
+            }?;
+            daily_slot(&memory, links, raw)
+        }?;
+        let container = read::<u64>(&memory, containers.element(slot, 8)?)?;
+        if container == 0 {
+            return None;
+        }
+        read::<i64>(
+            &memory,
+            usize::try_from(container)
+                .ok()?
+                .checked_add(engine_native_air::ccountry_air_container::CAPACITY_RAW)?,
+        )
+    });
     let changed = held != Some(second as i64);
-    let _mark = WATCHES.capacity(CAPACITY_SITE, changed, || {
-        target(MUTATIONS[CAPACITY_SITE].1, first, second, third)
+    let _mark = WATCHES.capacity(CAPACITY_SITE, changed, || match raw {
+        Some(0) => Target::Nothing,
+        Some(r) => Target::Site(Some(r as usize)),
+        None => Target::Site(None),
     });
     let _carry = changed.then(|| crate::air_base_carry_changes::capacity_written(first));
     timing.original(|| unsafe { original(first, second, third, fourth) })
@@ -831,6 +907,7 @@ unsafe extern "system" fn daily_refresh_base_capacities(
 
 thread_local! {
     static DAILY_LINKS: Cell<Option<Array>> = const { Cell::new(None) };
+    static NON_DAILY_LINKS: Cell<(u64, Option<Array>)> = const { Cell::new((0, None)) };
     static DAILY_SEEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static DAILY_UNCHANGED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static DAILY_CHANGED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -888,7 +965,7 @@ impl Drop for DailyFastPass {
         DAILY_LAST_CONTAINERS.set(None);
         DAILY_LINKS.set(self.prev_links);
         if changed != 0 {
-            WATCHES.sites_version.0.fetch_add(changed, Ordering::Release);
+            WATCHES.versions.add(VER_SITES, changed);
         }
         if unchanged != 0 {
             WATCHES.stats.add(STAT_UNCHANGED_CAPACITIES, unchanged);

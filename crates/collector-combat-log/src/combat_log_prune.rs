@@ -1,11 +1,14 @@
 use crate::{hook::Hook, opinion_changes::Padded};
-use collector_primitives::spill_stack::SpillStack;
+use collector_primitives::{
+    asymmetric::{CallCounters, FlightGate},
+    spill_stack::SpillStack,
+};
 use engine_land_inputs::{
     ncombat_log_cmanager as native, ncombat_log_cmanager::PRUNE_RVA, ncombat_log_cmanager::Row,
 };
 use engine_native_memory::{Memory, walk::Outcome};
 use std::{
-    cell::UnsafeCell,
+    cell::{Cell, UnsafeCell},
     ops::Range,
     ptr,
     sync::{
@@ -123,17 +126,37 @@ fn held() -> std::sync::MutexGuard<'static, Vec<Spilled>> {
     held
 }
 static ENABLED: AtomicBool = AtomicBool::new(false);
-static ACTIVE: Padded<AtomicUsize> = Padded(AtomicUsize::new(0));
+static FLIGHT: FlightGate = FlightGate::new(0);
 pub fn active() -> usize {
-    ACTIVE.load(Ordering::SeqCst)
+    FLIGHT.active()
 }
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static UNHOOKED: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 static CHANGED: AtomicBool = AtomicBool::new(true);
+static PRUNE_CALLS: CallCounters<1> = CallCounters::new();
 static COUNTERS: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
 static OBSERVE_TICKS: AtomicU64 = AtomicU64::new(0);
 static OBSERVE_MAX_TICKS: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    static PRUNE_MANAGER: Cell<usize> = const { Cell::new(0) };
+}
+
+struct PruneScope(usize);
+impl PruneScope {
+    #[inline]
+    fn enter(manager: usize) -> Self {
+        let previous = PRUNE_MANAGER.with(|slot| slot.replace(manager));
+        Self(previous)
+    }
+}
+impl Drop for PruneScope {
+    #[inline]
+    fn drop(&mut self) {
+        PRUNE_MANAGER.with(|slot| slot.set(self.0));
+    }
+}
 
 struct Observation(i64);
 impl Drop for Observation {
@@ -141,19 +164,6 @@ impl Drop for Observation {
         let ticks = crate::clock::qpc().saturating_sub(self.0).max(0) as u64;
         OBSERVE_TICKS.fetch_add(ticks, Ordering::Relaxed);
         OBSERVE_MAX_TICKS.fetch_max(ticks, Ordering::Relaxed);
-    }
-}
-
-struct Call;
-impl Call {
-    fn enter() -> Self {
-        ACTIVE.fetch_add(1, Ordering::SeqCst);
-        Self
-    }
-}
-impl Drop for Call {
-    fn drop(&mut self) {
-        ACTIVE.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -167,9 +177,94 @@ fn spilled(required: usize) {
     COUNTERS[4].fetch_add(1, Ordering::Relaxed);
 }
 
+#[inline]
+pub(crate) fn on_group_destroyed(group_ptr: usize) {
+    let manager = PRUNE_MANAGER.with(Cell::get);
+    if manager == 0 || !ENABLED.load(Ordering::Acquire) {
+        return;
+    }
+    observe_destroyed_group(manager, group_ptr);
+}
+
+#[inline(never)]
+fn observe_destroyed_group(manager: usize, group_ptr: usize) {
+    let _wall = Observation(crate::clock::qpc());
+    let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
+    let base = BASE.load(Ordering::Relaxed);
+    let mut inline = [Row::default(); 32];
+    let mut overflow = Vec::new();
+    let (outcome, spilled) = match native::deleted_group_with_overflow(
+        &memory,
+        base,
+        manager,
+        group_ptr,
+        &mut inline,
+        &mut overflow,
+    ) {
+        Ok((_, Outcome::Rows { len: 0 }, _)) => return,
+        Ok((_, outcome @ (Outcome::Rows { .. } | Outcome::Truncated { .. }), spilled)) => {
+            (outcome, spilled)
+        }
+        Ok((_, Outcome::Unavailable { .. }, _)) | Err(_) => return failed_read(),
+    };
+    let Some(signal) = engine_sites::at(
+        base,
+        engine_native::cgame_state::PLAY_SESSION_STARTED_AT_RVA,
+    )
+    .and_then(|address| engine_native_memory::read::<i64>(&memory, address)) else {
+        return failed_read();
+    };
+    match outcome {
+        Outcome::Rows { len } if spilled => {
+            overflow.truncate(len);
+            record_owned(signal, overflow);
+        }
+        Outcome::Rows { len } => {
+            let captured = &inline[..len];
+            record(signal, len, |rows| {
+                let copy = rows.len().min(captured.len());
+                rows[..copy].copy_from_slice(&captured[..copy]);
+                Ok(if copy == captured.len() {
+                    Outcome::Rows { len: copy }
+                } else {
+                    Outcome::Truncated {
+                        len: copy,
+                        unread_rows: (captured.len() - copy) as u32,
+                    }
+                })
+            });
+        }
+        Outcome::Truncated { len, unread_rows } => {
+            drop(overflow);
+            let demand = len.saturating_add(unread_rows as usize);
+            record(signal, demand, |rows| {
+                let mut tmp_overflow = Vec::new();
+                native::deleted_group_with_overflow(
+                    &memory,
+                    base,
+                    manager,
+                    group_ptr,
+                    rows,
+                    &mut tmp_overflow,
+                )
+                .map(|(_, outcome, spilled)| {
+                    if spilled {
+                        Outcome::Truncated {
+                            len: rows.len(),
+                            unread_rows: tmp_overflow.len().saturating_sub(rows.len()) as u32,
+                        }
+                    } else {
+                        outcome
+                    }
+                })
+            });
+        }
+        Outcome::Unavailable { .. } => unreachable!(),
+    }
+}
+
 #[inline(never)]
 fn observe(manager: usize) {
-    COUNTERS[0].fetch_add(1, Ordering::Relaxed);
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
     let base = BASE.load(Ordering::Relaxed);
     let mut inline = [Row::default(); 32];
@@ -389,7 +484,7 @@ fn install() {
         return;
     };
     HANDOFF.store(true, Ordering::SeqCst);
-    if ACTIVE.load(Ordering::SeqCst) == 0 && CURSOR.load(Ordering::SeqCst) == 0 {
+    if FLIGHT.active() == 0 && CURSOR.load(Ordering::SeqCst) == 0 {
         LOG.store(ptr::from_ref::<Log>(&next).cast_mut(), Ordering::SeqCst);
         CAPACITY.store(next.len(), Ordering::SeqCst);
         swap.retired = swap.current.replace(next);
@@ -406,7 +501,7 @@ fn install() {
 pub unsafe fn release_storage() -> Result<(), &'static str> {
     let mut swap = SWAP.lock().unwrap_or_else(PoisonError::into_inner);
     HANDOFF.store(true, Ordering::SeqCst);
-    if ACTIVE.load(Ordering::SeqCst) != 0 {
+    if FLIGHT.active() != 0 {
         HANDOFF.store(false, Ordering::SeqCst);
         return Err("combat log prune storage release before quiescence");
     }
@@ -426,7 +521,7 @@ pub unsafe fn release_storage() -> Result<(), &'static str> {
 /// while prune storage stays live and teardown is excluded.
 pub(crate) unsafe fn drain(signal: i64, output: &mut Vec<Row>) -> Result<(), &'static str> {
     COUNTERS[5].fetch_add(1, Ordering::Relaxed);
-    if ACTIVE.load(Ordering::SeqCst) != 0 {
+    if FLIGHT.active() != 0 {
         COUNTERS[7].fetch_add(1, Ordering::Relaxed);
         return Err("combat log prune running during the sample");
     }
@@ -501,11 +596,12 @@ pub fn status() -> impl serde::Serialize {
         })
     };
     let observe_total_ns = ns(&OBSERVE_TICKS);
+    let prune_calls = PRUNE_CALLS.load(0);
     crate::status::status!({
         "history_events": crate::history_events::status(),
         "unhooked": UNHOOKED.get(),
         "enabled": ENABLED.load(Ordering::SeqCst),
-        "prune_calls": c[0],
+        "prune_calls": prune_calls,
         "calls_with_deleted_logs": c[1],
         "rows_logged": c[2],
         "failed_reads": c[3],
@@ -519,7 +615,7 @@ pub fn status() -> impl serde::Serialize {
         "failed_log_offers": c[9],
         "installed_logs": c[10],
         "observe_total_ns": observe_total_ns,
-        "observe_mean_ns": observe_total_ns.and_then(|total| total.checked_div(c[0])),
+        "observe_mean_ns": observe_total_ns.and_then(|total| total.checked_div(prune_calls)),
         "observe_max_ns": ns(&OBSERVE_MAX_TICKS),
         "observe_scope": "every call's wall in observe on the executing daily task thread; includes failed and empty reads and scheduling delays; excludes the original prune; mean is not extrapolated from hook timing samples",
         "scope": "cumulative since attach; a prune call is one country's daily Combat Log prune"
@@ -605,14 +701,21 @@ impl Hooks {
 
 unsafe extern "system" fn prune(manager: usize) {
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::CombatLogPrune);
-    let _call = Call::enter();
-    if ENABLED.load(Ordering::SeqCst) {
-        let _wall = Observation(crate::clock::qpc());
-        observe(manager);
+    let _call = FLIGHT.enter(false);
+    let mut scope = None;
+    if ENABLED.load(Ordering::Acquire) {
+        PRUNE_CALLS.bump(0);
+        if crate::history_events::destroy_hook_active() {
+            scope = Some(PruneScope::enter(manager));
+        } else {
+            let _wall = Observation(crate::clock::qpc());
+            observe(manager);
+        }
     }
     let original: unsafe extern "system" fn(usize) =
         unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Acquire)) };
     timing.original(|| unsafe { original(manager) });
+    drop(scope);
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -637,7 +740,7 @@ pub(crate) fn observe_for_test(enabled: bool) {
 
 #[cfg(test)]
 fn install_for_test(rows: usize) {
-    assert_eq!(ACTIVE.load(Ordering::SeqCst), 0);
+    assert_eq!(FLIGHT.active(), 0);
     let log = Log::new(rows).unwrap();
     let mut swap = SWAP.lock().unwrap_or_else(PoisonError::into_inner);
     LOG.store(ptr::from_ref::<Log>(&log).cast_mut(), Ordering::SeqCst);
@@ -823,7 +926,7 @@ mod tests {
         std::thread::scope(|scope| {
             scope.spawn(move || {
                 for call in 0..200 {
-                    let _call = Call::enter();
+                    let _call = FLIGHT.enter(false);
                     append_for_test(SIGNAL, &burst(call));
                 }
                 done.send(()).unwrap();
@@ -875,7 +978,7 @@ mod tests {
                                 ..row(call, len(writer, call))
                             })
                             .collect();
-                        let _call = Call::enter();
+                        let _call = FLIGHT.enter(false);
                         append_for_test(SIGNAL, &rows);
                     }
                 });

@@ -186,7 +186,7 @@ fn callback_winning_the_publication_race_retains_the_original_detail_fallback() 
         .iter()
         .flatten()
         .count(),
-        3
+        collector_ship_models::ship_models::parts_for(1200)
     );
 }
 #[test]
@@ -219,7 +219,10 @@ fn rejected_detail_continuations_are_retained_and_unadopted_children_drain() {
         collector_workers::acquisition::Publication::published(&*dispatch);
         let state = dispatch.lock();
         assert!(state.dispatched);
-        assert_eq!(state.pending.iter().flatten().count(), 3);
+        assert_eq!(
+            state.pending.iter().flatten().count(),
+            collector_ship_models::ship_models::parts_for(1200)
+        );
         assert!(state.pending.iter().flatten().all(|pending| pending.parked));
     }
     let calibration = pool.executor.calibration();

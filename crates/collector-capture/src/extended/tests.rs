@@ -2032,10 +2032,10 @@ fn ship_model_parts_restore_part_zero_first_sum_ticks_and_match_the_unsplit_walk
     let expected = reference.ship_models.outcomes();
     assert!(matches!(expected[0], Outcome::Unavailable { .. }));
     for (ships, parts, stop) in [
-        (3, 1, None),
-        (1200, 3, None),
-        (2049, 5, None),
-        (1200, 3, Some(2)),
+        (3, ship_models::parts_for(3), None),
+        (1200, ship_models::parts_for(1200), None),
+        (2049, ship_models::parts_for(2049), None),
+        (1200, ship_models::parts_for(1200), Some(2)),
     ] {
         let mut captured = walked(ships);
         let requests = captured.take_ship_model_parts(&countries, 11);

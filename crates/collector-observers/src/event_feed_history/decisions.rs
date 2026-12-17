@@ -158,24 +158,45 @@ pub(crate) struct QuietPass {
     pub ordinal: u32,
 }
 
-static QUIET_PASS_RING: MpscRing<QuietPass> = MpscRing::new();
+#[derive(Clone, Copy)]
+pub(crate) struct QuietDelayedStep {
+    pub owner_serial: u64,
+    pub generation: u64,
+    pub target: CountryIdentity,
+    pub hour: i32,
+    pub count: u32,
+    pub finished: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum QuietOccurrence {
+    Pass(QuietPass),
+    Delayed(QuietDelayedStep),
+}
+
+static QUIET_RING: MpscRing<QuietOccurrence> = MpscRing::new();
 
 #[inline]
 pub(crate) fn enqueue_quiet_pass(item: QuietPass) -> bool {
-    QUIET_PASS_RING.push(item)
+    QUIET_RING.push(QuietOccurrence::Pass(item))
 }
 
 #[inline]
-pub(crate) fn quiet_passes_pending() -> u64 {
-    QUIET_PASS_RING.pending_approx()
+pub(crate) fn enqueue_quiet_delayed(item: QuietDelayedStep) -> bool {
+    QUIET_RING.push(QuietOccurrence::Delayed(item))
 }
 
-pub(crate) fn discard_quiet_passes() {
-    QUIET_PASS_RING.drain(|_| {});
+#[inline]
+pub(crate) fn quiet_pending() -> u64 {
+    QUIET_RING.pending_approx()
 }
 
-pub(crate) fn drain_quiet_passes(apply: impl FnMut(QuietPass)) {
-    QUIET_PASS_RING.drain(apply);
+pub(crate) fn discard_quiet() {
+    QUIET_RING.drain(|_| {});
+}
+
+pub(crate) fn drain_quiet(apply: impl FnMut(QuietOccurrence)) {
+    QUIET_RING.drain(apply);
 }
 use engine_decisions::decision_runtime as native;
 use engine_events::event_feed_sites::{CountryIdentity, provenance::World};
@@ -1843,5 +1864,42 @@ mod tests {
         index.certify(200, reused).unwrap();
         assert_eq!(index.recovery(200), Recovery::Certified);
         assert!(index.find(100).is_none());
+    }
+
+    #[test]
+    fn quiet_ring_preserves_interleaved_delayed_and_pass_order() {
+        let _globals = crate::event_feed_observer::test_globals();
+        discard_quiet();
+        assert!(enqueue_quiet_delayed(QuietDelayedStep {
+            owner_serial: 7,
+            generation: 1,
+            target: identity(10),
+            hour: 100,
+            count: 2,
+            finished: true,
+        }));
+        assert!(enqueue_quiet_pass(QuietPass {
+            owner_serial: 7,
+            generation: 1,
+            country: 20,
+            identity: identity(20),
+            hour: 100,
+            container: 3,
+            ordinal: 4,
+        }));
+        assert!(enqueue_quiet_delayed(QuietDelayedStep {
+            owner_serial: 7,
+            generation: 1,
+            target: identity(30),
+            hour: 101,
+            count: 1,
+            finished: true,
+        }));
+        let mut order = Vec::new();
+        drain_quiet(|occ| match occ {
+            QuietOccurrence::Delayed(d) => order.push(("delayed", d.target.id, d.hour)),
+            QuietOccurrence::Pass(p) => order.push(("pass", p.identity.id, p.hour)),
+        });
+        assert_eq!(order, vec![("delayed", 10, 100), ("pass", 20, 100), ("delayed", 30, 101)]);
     }
 }

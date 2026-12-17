@@ -44,6 +44,7 @@ fn flush_to(end: u32, finished: bool) {
     if pass.owner == 0 {
         return;
     }
+    let quiet = finished && pass.cursor == 0;
     let result = if pass.bad || crate::world_lifetime::token() != Some(pass.generation) {
         Err("delayed-event anchor crossed an unobserved native world")
     } else if finished {
@@ -52,10 +53,9 @@ fn flush_to(end: u32, finished: bool) {
         pass.advance(end)
     };
     match result {
-        Ok(count) if count != 0 || finished => feed::record_script(|world, memory, _| {
-            crate::event_feed_history::delayed::step(world, memory, pass.owner, count, finished)
-                .map(Some)
-        }),
+        Ok(count) if count != 0 || finished => {
+            feed::record_delayed_step(pass.owner, count, finished, quiet)
+        }
         Ok(_) => {}
         Err(reason) => {
             pass.bad = true;

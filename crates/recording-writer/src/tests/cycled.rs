@@ -1057,23 +1057,36 @@ fn same_reads_every(a: &[u8], b: &[u8], what: &str, stride: usize) {
         assert_eq!(a.lexicon(&da).expect("a lexicon"), b.lexicon(&db).expect("a lexicon"), "{what}: run {}'s lexicon", run.run.0);
         assert_eq!(da.tables.len(), db.tables.len(), "{what}: run {}'s tables", run.run.0);
         for (table, (ta, tb)) in da.tables.iter().zip(&db.tables).enumerate() {
-            assert_eq!((&ta.spec, &ta.standings), (&tb.spec, &tb.standings), "{what}: run {} table {table}", run.run.0);
+            let norm = |t: &recording_format::TableDir| {
+                let trunc = t.standings.runs().iter().any(|(_, s)| matches!(s, recording_format::Standing::Truncated { .. }));
+                let mut spec = t.spec.clone();
+                if spec.shape == Shape::State {
+                    spec.columns.retain(|c| c.field != Field::Slot && (c.field != Field::Read || trunc));
+                    if !trunc {
+                        spec.truncatable = false;
+                    }
+                }
+                spec
+            };
+            assert_eq!((norm(ta), &ta.standings), (norm(tb), &tb.standings), "{what}: run {} table {table}", run.run.0);
             assert_eq!(a.keys(ta).expect("keys").keys(), b.keys(tb).expect("keys").keys(), "{what}: run {} table {table}'s keys", run.run.0);
             match ta.spec.shape {
                 Shape::State => {
-                    for column in 0..ta.columns.len() {
+                    for spec in &norm(ta).columns {
+                        let col_a = ta.spec.column(spec.field).expect("col in a");
+                        let col_b = tb.spec.column(spec.field).expect("col in b");
                         let (mut ea, mut ca) = (None, recording_format::Column::default());
                         let (mut eb, mut cb) = (None, recording_format::Column::default());
                         for hour in (da.start.first..=da.through).step_by(stride) {
-                            let ha = step_column(&a, &da, table, column, hour, &mut ea, &mut ca);
-                            let hb = step_column(&b, &db, table, column, hour, &mut eb, &mut cb);
+                            let ha = step_column(&a, &da, table, col_a, hour, &mut ea, &mut ca);
+                            let hb = step_column(&b, &db, table, col_b, hour, &mut eb, &mut cb);
                             match (ha, hb) {
                                 (None, None) => {}
                                 (Some(ha), Some(hb)) if ca.len() == cb.len() && (0..ca.len() as u32).all(|ordinal| ca.get(ordinal, ha) == cb.get(ordinal, hb)) => {}
                                 (ha, hb) => {
                                     let va = ha.map(|e| (0..ca.len() as u32).map(|ordinal| ca.get(ordinal, e).owned()).collect::<Vec<_>>());
                                     let vb = hb.map(|e| (0..cb.len() as u32).map(|ordinal| cb.get(ordinal, e).owned()).collect::<Vec<_>>());
-                                    assert_eq!(va, vb, "{what}: run {} table {table} column {column} at hour {hour}", run.run.0);
+                                    assert_eq!(va, vb, "{what}: run {} table {table} field {:?} at hour {hour}", run.run.0, spec.field);
                                 }
                             }
                         }

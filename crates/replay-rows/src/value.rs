@@ -10,6 +10,14 @@ pub trait Value: Sized {
     #[cfg(any(test, feature = "test-support"))]
     const STRUCT_FIELDS: usize = 0;
     const HAS_STEPS: bool = false;
+    const HAS_COMPACT_ZERO: bool = false;
+
+    fn is_compact_zero(&self) -> bool {
+        false
+    }
+    fn compact_zero() -> Self {
+        unreachable!("compact_zero called when HAS_COMPACT_ZERO is false")
+    }
 
     fn round_display(&mut self) {}
     fn round_to(&mut self, _step: Step) {}
@@ -68,6 +76,13 @@ pub trait Value: Sized {
 
 impl<T: Value> Value for std::sync::Arc<T> {
     const MINIMUM_ENCODED_BYTES: usize = T::MINIMUM_ENCODED_BYTES;
+    const HAS_COMPACT_ZERO: bool = T::HAS_COMPACT_ZERO;
+    fn is_compact_zero(&self) -> bool {
+        (**self).is_compact_zero()
+    }
+    fn compact_zero() -> Self {
+        Self::new(T::compact_zero())
+    }
     fn encoded_bytes(&self) -> io::Result<usize> {
         if T::HAS_STEPS {
             return Err(invalid("shared nested operands must be unstepped"));
@@ -201,43 +216,136 @@ fn check_count(count: usize, minimum_item_bytes: usize, remaining: usize) -> io:
     Ok(())
 }
 
-macro_rules! integer {
-    ($($ty:ty),+ $(,)?) => {
-        $(impl Value for $ty {
-            fn heap_bytes(&self) -> usize { 0 }
-            const MINIMUM_ENCODED_BYTES: usize = size_of::<Self>();
+impl Value for i8 {
+    fn heap_bytes(&self) -> usize { 0 }
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+    const HAS_COMPACT_ZERO: bool = true;
+    fn is_compact_zero(&self) -> bool { *self == 0 }
+    fn compact_zero() -> Self { 0 }
 
-            fn encoded_bytes(&self) -> io::Result<usize> { Ok(size_of::<Self>()) }
-            fn encoded_many_bytes(values: &[Self]) -> io::Result<usize> { allocation::mul(values.len(), size_of::<Self>()) }
-            fn try_clone(&self) -> io::Result<Self> { Ok(*self) }
-            fn try_clone_many(values: &[Self]) -> io::Result<Vec<Self>> { allocation::copy_vec(values) }
-            fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
-                output.extend_from_slice(&self.to_le_bytes());
-                Ok(())
-            }
-
-            fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
-                Ok(Self::from_le_bytes(
-                    input.take(size_of::<Self>())?.try_into().unwrap(),
-                ))
-            }
-        })+
-    };
+    fn encoded_bytes(&self) -> io::Result<usize> { Ok(1) }
+    fn encoded_many_bytes(values: &[Self]) -> io::Result<usize> { Ok(values.len()) }
+    fn try_clone(&self) -> io::Result<Self> { Ok(*self) }
+    fn try_clone_many(values: &[Self]) -> io::Result<Vec<Self>> { allocation::copy_vec(values) }
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        output.push(*self as u8);
+        Ok(())
+    }
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        Ok(input.u8()? as i8)
+    }
 }
 
-integer!(i8, u16, i16, u32, i32, u64);
+impl Value for u16 {
+    fn heap_bytes(&self) -> usize { 0 }
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+    const HAS_COMPACT_ZERO: bool = true;
+    fn is_compact_zero(&self) -> bool { *self == 0 }
+    fn compact_zero() -> Self { 0 }
+
+    fn encoded_bytes(&self) -> io::Result<usize> { Ok(crate::codec::varint_u32_len(u32::from(*self))) }
+    fn try_clone(&self) -> io::Result<Self> { Ok(*self) }
+    fn try_clone_many(values: &[Self]) -> io::Result<Vec<Self>> { allocation::copy_vec(values) }
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        crate::codec::put_varint_u32(output, u32::from(*self));
+        Ok(())
+    }
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        Self::try_from(input.varint_u32()?).map_err(|_| invalid("u16 varint out of range"))
+    }
+}
+
+impl Value for i16 {
+    fn heap_bytes(&self) -> usize { 0 }
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+    const HAS_COMPACT_ZERO: bool = true;
+    fn is_compact_zero(&self) -> bool { *self == 0 }
+    fn compact_zero() -> Self { 0 }
+
+    fn encoded_bytes(&self) -> io::Result<usize> { Ok(crate::codec::zigzag_i32_len(i32::from(*self))) }
+    fn try_clone(&self) -> io::Result<Self> { Ok(*self) }
+    fn try_clone_many(values: &[Self]) -> io::Result<Vec<Self>> { allocation::copy_vec(values) }
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        crate::codec::put_zigzag_i32(output, i32::from(*self));
+        Ok(())
+    }
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        Self::try_from(input.zigzag_i32()?).map_err(|_| invalid("i16 zigzag out of range"))
+    }
+}
+
+impl Value for u32 {
+    fn heap_bytes(&self) -> usize { 0 }
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+    const HAS_COMPACT_ZERO: bool = true;
+    fn is_compact_zero(&self) -> bool { *self == 0 }
+    fn compact_zero() -> Self { 0 }
+
+    fn encoded_bytes(&self) -> io::Result<usize> { Ok(crate::codec::varint_u32_len(*self)) }
+    fn try_clone(&self) -> io::Result<Self> { Ok(*self) }
+    fn try_clone_many(values: &[Self]) -> io::Result<Vec<Self>> { allocation::copy_vec(values) }
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        crate::codec::put_varint_u32(output, *self);
+        Ok(())
+    }
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        input.varint_u32()
+    }
+}
+
+impl Value for i32 {
+    fn heap_bytes(&self) -> usize { 0 }
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+    const HAS_COMPACT_ZERO: bool = true;
+    fn is_compact_zero(&self) -> bool { *self == 0 }
+    fn compact_zero() -> Self { 0 }
+
+    fn encoded_bytes(&self) -> io::Result<usize> { Ok(crate::codec::zigzag_i32_len(*self)) }
+    fn try_clone(&self) -> io::Result<Self> { Ok(*self) }
+    fn try_clone_many(values: &[Self]) -> io::Result<Vec<Self>> { allocation::copy_vec(values) }
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        crate::codec::put_zigzag_i32(output, *self);
+        Ok(())
+    }
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        input.zigzag_i32()
+    }
+}
+
+impl Value for u64 {
+    fn heap_bytes(&self) -> usize { 0 }
+    const MINIMUM_ENCODED_BYTES: usize = 2;
+    const HAS_COMPACT_ZERO: bool = true;
+    fn is_compact_zero(&self) -> bool { *self == 0 }
+    fn compact_zero() -> Self { 0 }
+
+    fn encoded_bytes(&self) -> io::Result<usize> { Ok(crate::codec::handle_u64_len(*self)) }
+    fn try_clone(&self) -> io::Result<Self> { Ok(*self) }
+    fn try_clone_many(values: &[Self]) -> io::Result<Vec<Self>> { allocation::copy_vec(values) }
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        crate::codec::put_handle_u64(output, *self);
+        Ok(())
+    }
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        input.handle_u64()
+    }
+}
 
 impl Value for i64 {
     fn heap_bytes(&self) -> usize {
         0
     }
-    const MINIMUM_ENCODED_BYTES: usize = 8;
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+    const HAS_COMPACT_ZERO: bool = true;
+    fn is_compact_zero(&self) -> bool {
+        *self == 0
+    }
+    fn compact_zero() -> Self {
+        0
+    }
 
     fn encoded_bytes(&self) -> io::Result<usize> {
-        Ok(8)
-    }
-    fn encoded_many_bytes(values: &[Self]) -> io::Result<usize> {
-        allocation::mul(values.len(), 8)
+        Ok(crate::codec::zigzag_i64_len(*self))
     }
     fn try_clone(&self) -> io::Result<Self> {
         Ok(*self)
@@ -246,11 +354,11 @@ impl Value for i64 {
         allocation::copy_vec(values)
     }
     fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
-        output.extend_from_slice(&self.to_le_bytes());
+        crate::codec::put_zigzag_i64(output, *self);
         Ok(())
     }
     fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
-        Ok(Self::from_le_bytes(input.take(8)?.try_into().unwrap()))
+        input.zigzag_i64()
     }
     fn round_to(&mut self, step: Step) {
         *self = step.round(*self);
@@ -268,6 +376,13 @@ impl Value for u8 {
         0
     }
     const MINIMUM_ENCODED_BYTES: usize = 1;
+    const HAS_COMPACT_ZERO: bool = true;
+    fn is_compact_zero(&self) -> bool {
+        *self == 0
+    }
+    fn compact_zero() -> Self {
+        0
+    }
 
     fn encoded_bytes(&self) -> io::Result<usize> {
         Ok(1)
@@ -308,6 +423,13 @@ impl Value for bool {
         0
     }
     const MINIMUM_ENCODED_BYTES: usize = 1;
+    const HAS_COMPACT_ZERO: bool = true;
+    fn is_compact_zero(&self) -> bool {
+        !*self
+    }
+    fn compact_zero() -> Self {
+        false
+    }
 
     fn encoded_bytes(&self) -> io::Result<usize> {
         Ok(1)
@@ -339,6 +461,13 @@ impl<T: Value> Value for Option<T> {
         allocation::add(1, self.as_ref().map_or(Ok(0), Value::recorded_bytes)?)
     }
     const MINIMUM_ENCODED_BYTES: usize = 1;
+    const HAS_COMPACT_ZERO: bool = true;
+    fn is_compact_zero(&self) -> bool {
+        self.is_none()
+    }
+    fn compact_zero() -> Self {
+        None
+    }
     fn encoded_bytes(&self) -> io::Result<usize> {
         allocation::add(
             1,
@@ -398,13 +527,24 @@ impl<T: Value> Value for Vec<T> {
         self.capacity() * size_of::<T>() + self.iter().map(Value::heap_bytes).sum::<usize>()
     }
     fn recorded_bytes(&self) -> io::Result<usize> {
-        self.iter().try_fold(4, |size, value| {
+        let count = u32::try_from(self.len())
+            .map_err(|_| invalid("nested collection count exceeds u32"))?;
+        self.iter().try_fold(crate::codec::varint_u32_len(count), |size, value| {
             allocation::add(size, Value::recorded_bytes(value)?)
         })
     }
-    const MINIMUM_ENCODED_BYTES: usize = 4;
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+    const HAS_COMPACT_ZERO: bool = true;
+    fn is_compact_zero(&self) -> bool {
+        self.is_empty()
+    }
+    fn compact_zero() -> Self {
+        Vec::new()
+    }
     fn encoded_bytes(&self) -> io::Result<usize> {
-        allocation::add(4, T::encoded_many_bytes(self)?)
+        let count = u32::try_from(self.len())
+            .map_err(|_| invalid("nested collection count exceeds u32"))?;
+        allocation::add(crate::codec::varint_u32_len(count), T::encoded_many_bytes(self)?)
     }
     fn try_clone(&self) -> io::Result<Self> {
         T::try_clone_many(self)
@@ -456,12 +596,12 @@ impl<T: Value> Value for Vec<T> {
                 "nonempty nested collection has zero-width elements",
             ));
         }
-        output.extend_from_slice(&count.to_le_bytes());
+        crate::codec::put_varint_u32(output, count);
         T::encode_many(self, output)
     }
 
     fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
-        let count = input.u32()? as usize;
+        let count = input.varint_u32()? as usize;
         T::decode_many(count, input)
     }
 }
@@ -482,6 +622,13 @@ impl<T: Value, const N: usize> Value for [T; N] {
     }
     const MINIMUM_ENCODED_BYTES: usize = T::MINIMUM_ENCODED_BYTES.saturating_mul(N);
     const HAS_STEPS: bool = T::HAS_STEPS;
+    const HAS_COMPACT_ZERO: bool = T::HAS_COMPACT_ZERO;
+    fn is_compact_zero(&self) -> bool {
+        T::HAS_COMPACT_ZERO && self.iter().all(Value::is_compact_zero)
+    }
+    fn compact_zero() -> Self {
+        std::array::from_fn(|_| T::compact_zero())
+    }
     fn round_display(&mut self) {
         if T::HAS_STEPS {
             for value in self {
@@ -564,11 +711,39 @@ pub const fn any(flags: &[bool]) -> bool {
     false
 }
 
+pub const fn all(flags: &[bool]) -> bool {
+    let mut index = 0;
+    while index < flags.len() {
+        if !flags[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
 pub fn round_field<T: Value>(value: &mut T, step: Option<Step>) {
     match step {
         Some(step) => value.round_to(step),
         None if T::HAS_STEPS => value.round_display(),
         None => {}
+    }
+}
+
+pub fn field_is_compact_zero<T: Value>(value: &T, step: Option<Step>) -> bool {
+    if !T::HAS_COMPACT_ZERO {
+        return false;
+    }
+    match step {
+        Some(step) => value.to_units(step).is_ok_and(|units| units.is_compact_zero()),
+        None => value.is_compact_zero(),
+    }
+}
+
+pub fn field_encoded_bytes<T: Value>(value: &T, step: Option<Step>) -> io::Result<usize> {
+    match step {
+        Some(step) => value.to_units(step)?.encoded_bytes(),
+        None => value.encoded_bytes(),
     }
 }
 
@@ -590,6 +765,16 @@ pub fn from_stored<T: Value>(value: T, step: Option<Step>) -> io::Result<T> {
     }
 }
 
+#[inline]
+pub fn varint_u128_len(mut value: u128) -> usize {
+    let mut len = 1;
+    while value >= 0x80 {
+        value >>= 7;
+        len += 1;
+    }
+    len
+}
+
 #[macro_export]
 #[doc(hidden)]
 macro_rules! value_struct {
@@ -599,14 +784,30 @@ macro_rules! value_struct {
             #[cfg(any(test, feature = "test-support"))]
             const STRUCT_FIELDS: usize = [$(stringify!($field)),*].len()
                 $(+ [$(stringify!($appended)),*].len())?;
-            const MINIMUM_ENCODED_BYTES: usize = 0_usize
-                $(.saturating_add(<$field_ty as $crate::value::Value>::MINIMUM_ENCODED_BYTES))*;
+            const MINIMUM_ENCODED_BYTES: usize = 1;
             const HAS_STEPS: bool = $crate::value::any(&[
                 $($crate::value::display_step!($($step)?).is_some()
                     || <$field_ty as $crate::value::Value>::HAS_STEPS,)*
                 $($($crate::value::display_step!($($appended_step)?).is_some()
                     || <$appended_ty as $crate::value::Value>::HAS_STEPS,)*)?
             ]);
+            const HAS_COMPACT_ZERO: bool = $crate::value::all(&[
+                $(<$field_ty as $crate::value::Value>::HAS_COMPACT_ZERO,)*
+                $($(<$appended_ty as $crate::value::Value>::HAS_COMPACT_ZERO,)*)?
+            ]);
+
+            fn is_compact_zero(&self) -> bool {
+                Self::HAS_COMPACT_ZERO
+                    $(&& $crate::value::field_is_compact_zero::<$field_ty>(&self.$field, $crate::value::display_step!($($step)?)))*
+                    $($(&& $crate::value::field_is_compact_zero::<$appended_ty>(&self.$appended, $crate::value::display_step!($($appended_step)?)))*)?
+            }
+
+            fn compact_zero() -> Self {
+                Self {
+                    $($field: <$field_ty as $crate::value::Value>::compact_zero(),)*
+                    $($($appended: <$appended_ty as $crate::value::Value>::compact_zero(),)*)?
+                }
+            }
 
             fn heap_bytes(&self) -> usize {
                 0 $(+ <$field_ty as $crate::value::Value>::heap_bytes(&self.$field))*
@@ -617,38 +818,126 @@ macro_rules! value_struct {
                 $($($crate::value::round_field(&mut self.$appended, $crate::value::display_step!($($appended_step)?));)*)?
             }
             fn recorded_bytes(&self) -> std::io::Result<usize> {
-                let size = 0;
-                $(let size = $crate::__allocation::add(size, <$field_ty as $crate::value::Value>::recorded_bytes(&self.$field)?)?;)*
-                $($(let size = $crate::__allocation::add(size, <$appended_ty as $crate::value::Value>::recorded_bytes(&self.$appended)?)?;)*)?
-                Ok(size)
+                let mut mask: u128 = 0;
+                let mut bit: u32 = 0;
+                let mut size: usize = 0;
+                $(
+                    if !$crate::value::field_is_compact_zero::<$field_ty>(&self.$field, $crate::value::display_step!($($step)?)) {
+                        mask |= 1_u128 << bit;
+                        size = $crate::__allocation::add(size, <$field_ty as $crate::value::Value>::recorded_bytes(&self.$field)?)?;
+                    }
+                    bit += 1;
+                )*
+                $($(
+                    if !$crate::value::field_is_compact_zero::<$appended_ty>(&self.$appended, $crate::value::display_step!($($appended_step)?)) {
+                        mask |= 1_u128 << bit;
+                        size = $crate::__allocation::add(size, <$appended_ty as $crate::value::Value>::recorded_bytes(&self.$appended)?)?;
+                    }
+                    bit += 1;
+                )*)?
+                let _ = bit;
+                $crate::__allocation::add($crate::value::varint_u128_len(mask), size)
             }
             fn encoded_bytes(&self) -> std::io::Result<usize> {
-                let size = 0;
-                $(let size = $crate::__allocation::add(size, <$field_ty as $crate::value::Value>::encoded_bytes(&self.$field)?)?;)*
-                $($(let size = $crate::__allocation::add(size, <$appended_ty as $crate::value::Value>::encoded_bytes(&self.$appended)?)?;)*)?
-                Ok(size)
+                let mut mask: u128 = 0;
+                let mut bit: u32 = 0;
+                let mut size: usize = 0;
+                $(
+                    if !$crate::value::field_is_compact_zero::<$field_ty>(&self.$field, $crate::value::display_step!($($step)?)) {
+                        mask |= 1_u128 << bit;
+                        size = $crate::__allocation::add(size, $crate::value::field_encoded_bytes::<$field_ty>(&self.$field, $crate::value::display_step!($($step)?))?)?;
+                    }
+                    bit += 1;
+                )*
+                $($(
+                    if !$crate::value::field_is_compact_zero::<$appended_ty>(&self.$appended, $crate::value::display_step!($($appended_step)?)) {
+                        mask |= 1_u128 << bit;
+                        size = $crate::__allocation::add(size, $crate::value::field_encoded_bytes::<$appended_ty>(&self.$appended, $crate::value::display_step!($($appended_step)?))?)?;
+                    }
+                    bit += 1;
+                )*)?
+                let _ = bit;
+                $crate::__allocation::add($crate::value::varint_u128_len(mask), size)
             }
             fn try_clone(&self) -> std::io::Result<Self> {
                 Ok(Self { $($field: <$field_ty as $crate::value::Value>::try_clone(&self.$field)?,)*
                     $($($appended: <$appended_ty as $crate::value::Value>::try_clone(&self.$appended)?,)*)? })
             }
             fn encode_reserved(&self, output: &mut Vec<u8>) -> std::io::Result<()> {
-                $($crate::value::encode_field::<$field_ty>(&self.$field, $crate::value::display_step!($($step)?), output)?;)*
-                $($($crate::value::encode_field::<$appended_ty>(&self.$appended, $crate::value::display_step!($($appended_step)?), output)?;)*)?
+                let mut mask: u128 = 0;
+                let mut bit: u32 = 0;
+                $(
+                    if !$crate::value::field_is_compact_zero::<$field_ty>(&self.$field, $crate::value::display_step!($($step)?)) {
+                        mask |= 1_u128 << bit;
+                    }
+                    bit += 1;
+                )*
+                $($(
+                    if !$crate::value::field_is_compact_zero::<$appended_ty>(&self.$appended, $crate::value::display_step!($($appended_step)?)) {
+                        mask |= 1_u128 << bit;
+                    }
+                    bit += 1;
+                )*)?
+                let _ = bit;
+                $crate::codec::put_varint(output, mask);
+                let mut bit: u32 = 0;
+                $(
+                    if (mask & (1_u128 << bit)) != 0 {
+                        $crate::value::encode_field::<$field_ty>(&self.$field, $crate::value::display_step!($($step)?), output)?;
+                    }
+                    bit += 1;
+                )*
+                $($(
+                    if (mask & (1_u128 << bit)) != 0 {
+                        $crate::value::encode_field::<$appended_ty>(&self.$appended, $crate::value::display_step!($($appended_step)?), output)?;
+                    }
+                    bit += 1;
+                )*)?
+                let _ = bit;
                 Ok(())
             }
 
             fn decode(input: &mut $crate::codec::Decoder<'_>) -> std::io::Result<Self> {
-                Ok(Self {
+                let mask = input.varint()?;
+                let mut bit: u32 = 0;
+                let out = Self {
                     $($field: {
-                        let value = <$field_ty as $crate::value::Value>::decode(input)?;
-                        $crate::value::from_stored(value, $crate::value::display_step!($($step)?))?
+                        let present = (mask & (1_u128 << bit)) != 0;
+                        bit += 1;
+                        if present {
+                            let value = <$field_ty as $crate::value::Value>::decode(input)?;
+                            let value = $crate::value::from_stored(value, $crate::value::display_step!($($step)?))?;
+                            if $crate::value::field_is_compact_zero::<$field_ty>(&value, $crate::value::display_step!($($step)?)) {
+                                return Err($crate::codec::invalid_static("non-canonical zero field in compact struct"));
+                            }
+                            value
+                        } else if <$field_ty as $crate::value::Value>::HAS_COMPACT_ZERO {
+                            <$field_ty as $crate::value::Value>::compact_zero()
+                        } else {
+                            return Err($crate::codec::invalid_static("missing required field in compact struct"));
+                        }
                     },)*
                     $($($appended: {
-                        let value = <$appended_ty as $crate::value::Value>::decode(input)?;
-                        $crate::value::from_stored(value, $crate::value::display_step!($($appended_step)?))?
+                        let present = (mask & (1_u128 << bit)) != 0;
+                        bit += 1;
+                        if present {
+                            let value = <$appended_ty as $crate::value::Value>::decode(input)?;
+                            let value = $crate::value::from_stored(value, $crate::value::display_step!($($appended_step)?))?;
+                            if $crate::value::field_is_compact_zero::<$appended_ty>(&value, $crate::value::display_step!($($appended_step)?)) {
+                                return Err($crate::codec::invalid_static("non-canonical zero field in compact struct"));
+                            }
+                            value
+                        } else if <$appended_ty as $crate::value::Value>::HAS_COMPACT_ZERO {
+                            <$appended_ty as $crate::value::Value>::compact_zero()
+                        } else {
+                            return Err($crate::codec::invalid_static("missing required field in compact struct"));
+                        }
                     },)*)?
-                })
+                };
+                if bit < 128 && (mask >> bit) != 0 {
+                    return Err($crate::codec::invalid_static("unknown field bits in compact struct"));
+                }
+                Ok(out)
             }
             fn visit_field_gaps(&self, visit: &mut dyn FnMut(&'static str)) {
                 $(<$field_ty as $crate::value::Value>::visit_field_gaps(&self.$field, visit);)*
@@ -684,12 +973,13 @@ mod tests {
     });
 
     #[test]
-    fn primitive_values_have_exact_little_endian_bytes() {
+    fn primitive_values_round_trip_compact_bytes() {
         fn check<T: Value + std::fmt::Debug + PartialEq>(value: T, expected: &[u8]) {
             let mut bytes = Vec::new();
             value.encode(&mut bytes).unwrap();
             assert_eq!(bytes, expected);
-            assert_eq!(bytes.len(), T::MINIMUM_ENCODED_BYTES);
+            assert!(bytes.len() >= T::MINIMUM_ENCODED_BYTES);
+            assert_eq!(bytes.len(), value.encoded_bytes().unwrap());
             let mut input = Decoder::new(&bytes);
             assert_eq!(T::decode(&mut input).unwrap(), value);
             input.finish().unwrap();
@@ -698,13 +988,19 @@ mod tests {
         check(true, &[1]);
         check(u8::MAX, &[0xff]);
         check(i8::MIN, &[0x80]);
-        check(0xabcd_u16, &[0xcd, 0xab]);
-        check(i16::MIN, &[0, 0x80]);
-        check(0x1234_abcd_u32, &[0xcd, 0xab, 0x34, 0x12]);
-        check(i32::MIN, &[0, 0, 0, 0x80]);
-        check(u64::MAX, &[0xff; 8]);
-        check(i64::MIN, &[0, 0, 0, 0, 0, 0, 0, 0x80]);
-        check(i64::MAX, &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f]);
+        check(0_u16, &[0]);
+        check(0xabcd_u16, &[0xcd, 0xd7, 0x02]);
+        check(0_i16, &[0]);
+        check(i16::MIN, &[0xff, 0xff, 0x03]);
+        check(0_u32, &[0]);
+        check(0x1234_abcd_u32, &[0xcd, 0xd7, 0xd2, 0x91, 0x01]);
+        check(0_i32, &[0]);
+        check(i32::MIN, &[0xff, 0xff, 0xff, 0xff, 0x0f]);
+        check(0_u64, &[0, 0]);
+        check(u64::MAX, &[0xff, 0xff, 0xff, 0xff, 0x0f, 0xff, 0xff, 0xff, 0xff, 0x0f]);
+        check(0_i64, &[0]);
+        check(i64::MIN, &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]);
+        check(i64::MAX, &[0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]);
     }
 
     #[test]
@@ -722,12 +1018,18 @@ mod tests {
                 raw: i64::MAX,
                 samples: vec![Some([0, -1]), Some([0, -1])],
             },
+            Reading {
+                name: Vec::new(),
+                flags: [false, false],
+                raw: 0,
+                samples: Vec::new(),
+            },
         ];
-        assert_eq!(Reading::MINIMUM_ENCODED_BYTES, 18);
+        assert_eq!(Reading::MINIMUM_ENCODED_BYTES, 1);
         let mut encoded = vec![0xa5];
         let borrowed: &dyn EncodeValue = &rows;
         borrowed.encode_value(&mut encoded).unwrap();
-        assert_eq!(&encoded[..9], &[0xa5, 2, 0, 0, 0, 4, 0, 0, 0]);
+        assert_eq!(&encoded[..2], &[0xa5, 3]);
         let payload_end = encoded.len();
         encoded.push(0x5a);
         let mut input = Decoder::new(&encoded[1..]);
@@ -737,26 +1039,31 @@ mod tests {
         for end in 1..payload_end {
             assert!(Vec::<Reading>::decode(&mut Decoder::new(&encoded[1..end])).is_err());
         }
+        let mut zero_bytes = Vec::new();
+        rows[2].encode(&mut zero_bytes).unwrap();
+        assert_eq!(zero_bytes, &[0]);
+        assert!(Reading::decode(&mut Decoder::new(&[0x04, 0])).is_err());
+        assert!(Reading::decode(&mut Decoder::new(&[0x10])).is_err());
     }
 
     #[test]
     fn hostile_counts_invalid_tags_and_partial_elements_are_rejected() {
-        let excessive = u32::MAX.to_le_bytes();
+        let excessive = [0xff_u8, 0xff, 0xff, 0xff, 0x0f];
         assert!(Vec::<u8>::decode(&mut Decoder::new(&excessive)).is_err());
         assert!(Vec::<Reading>::decode(&mut Decoder::new(&excessive)).is_err());
         assert!(
-            Vec::<Vec<i64>>::decode(&mut Decoder::new(&[1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff,]))
+            Vec::<Vec<i64>>::decode(&mut Decoder::new(&[1, 0xff, 0xff, 0xff, 0xff, 0x0f]))
                 .is_err()
         );
         assert!(
-            Vec::<[i64; 2]>::decode(&mut Decoder::new(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,]))
+            Vec::<[i64; 2]>::decode(&mut Decoder::new(&[1, 0]))
                 .is_err()
         );
         for tag in [2, 127, 255] {
             assert!(bool::decode(&mut Decoder::new(&[tag])).is_err());
             assert!(Option::<i64>::decode(&mut Decoder::new(&[tag])).is_err());
         }
-        assert!(Option::<i64>::decode(&mut Decoder::new(&[1, 0, 0])).is_err());
+        assert!(Option::<i64>::decode(&mut Decoder::new(&[1, 0x80])).is_err());
         assert!(<[Option<i64>; 2]>::decode(&mut Decoder::new(&[0, 2])).is_err());
 
         let mut input = Decoder::new(&[0, 0xff]);
@@ -764,7 +1071,7 @@ mod tests {
         assert_eq!(input.u8().unwrap(), 0xff);
         let mut bytes = Vec::new();
         Some(0_i64).encode(&mut bytes).unwrap();
-        assert_eq!(bytes, [1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(bytes, [1, 0]);
     }
 
     #[test]
@@ -779,14 +1086,14 @@ mod tests {
         );
 
         Vec::<[u8; 0]>::new().encode(&mut bytes).unwrap();
-        assert_eq!(bytes, [0; 4]);
+        assert_eq!(bytes, [0]);
         assert!(
             Vec::<[u8; 0]>::decode(&mut Decoder::new(&bytes))
                 .unwrap()
                 .is_empty()
         );
         assert!(vec![[0_u8; 0]].encode(&mut Vec::new()).is_err());
-        assert!(Vec::<[u8; 0]>::decode(&mut Decoder::new(&[1, 0, 0, 0])).is_err());
+        assert!(Vec::<[u8; 0]>::decode(&mut Decoder::new(&[1])).is_err());
     }
 }
 
@@ -838,5 +1145,37 @@ mod fleet_membership_tests {
             input.finish().unwrap();
             assert_eq!(decoded, values);
         }
+    }
+
+    #[test]
+    fn sparse_i64_vec_round_trips_sparse_and_dense_fallback() {
+        use crate::codec::{MAX_SPARSE_I64_VEC_LEN, put_sparse_i64_vec, sparse_i64_vec_len};
+
+        let sparse = vec![0, -5, 0, 0, 42, 0];
+        let mut bytes = Vec::new();
+        put_sparse_i64_vec(&mut bytes, &sparse).unwrap();
+        assert_eq!(bytes.len(), sparse_i64_vec_len(&sparse).unwrap());
+        let mut dec = Decoder::new(&bytes);
+        assert_eq!(dec.sparse_i64_vec().unwrap(), sparse);
+        dec.finish().unwrap();
+
+        let mut huge = vec![0i64; MAX_SPARSE_I64_VEC_LEN + 2];
+        huge[0] = 7;
+        huge[MAX_SPARSE_I64_VEC_LEN + 1] = -9;
+        let mut dense_bytes = Vec::new();
+        put_sparse_i64_vec(&mut dense_bytes, &huge).unwrap();
+        assert_eq!(dense_bytes.len(), sparse_i64_vec_len(&huge).unwrap());
+        let mut dec = Decoder::new(&dense_bytes);
+        let got = dec.sparse_i64_vec().unwrap();
+        dec.finish().unwrap();
+        assert_eq!(got.len(), huge.len());
+        assert_eq!(got[0], 7);
+        assert_eq!(got[MAX_SPARSE_I64_VEC_LEN + 1], -9);
+
+        let mut bad = Vec::new();
+        crate::codec::put_varint_u32(&mut bad, (MAX_SPARSE_I64_VEC_LEN + 10) as u32);
+        crate::codec::put_varint_u32(&mut bad, 0);
+        let mut dec = Decoder::new(&bad);
+        assert!(dec.sparse_i64_vec().is_err());
     }
 }

@@ -790,6 +790,115 @@ impl WatchRegistry {
     }
 
     #[inline]
+    pub fn notify_watched(&self, receiver: usize) -> Notification<'_> {
+        let admit = self.admit(false);
+        let (sequence, mark) = match (receiver != 0).then(|| self.table()).flatten() {
+            Some(table) => match table.find_read(receiver) {
+                Lookup::Watched(index, sequence) => (Some(sequence), table.mark_of(index)),
+                _ => (None, None),
+            },
+            None => (None, None),
+        };
+        if sequence.is_some() || mark.is_some() {
+            if !self.synchronous && matches!(admit, Admission::Slot(..)) {
+                if !self.dirty.0.load(Relaxed) {
+                    self.dirty.0.store(true, Relaxed);
+                }
+            } else {
+                self.bump_revision_slow();
+            }
+            if self.sequences
+                && let Some(sequence) = sequence
+            {
+                self.bump_sequence(sequence);
+            }
+            if let Some((word, bit)) = mark {
+                mark_slot(word, bit);
+            }
+        }
+        Notification {
+            registry: self,
+            mark,
+            every: false,
+            admit,
+        }
+    }
+
+    #[inline]
+    pub fn notify_pair_watched(&self, first: usize, second: usize) -> NotificationPair<'_> {
+        let admit = self.admit(false);
+        let mut marks = [None, None];
+        let mut hit = false;
+        if let Some(table) = self.table() {
+            for (slot, receiver) in [first, second].into_iter().enumerate() {
+                if receiver == 0 || (slot == 1 && receiver == first) {
+                    continue;
+                }
+                if let Lookup::Watched(index, sequence) = table.find_read(receiver) {
+                    hit = true;
+                    if self.sequences {
+                        self.bump_sequence(sequence);
+                    }
+                    let mark = table.mark_of(index);
+                    if let Some((word, bit)) = mark {
+                        mark_slot(word, bit);
+                    }
+                    marks[slot] = mark;
+                }
+            }
+        }
+        if hit {
+            if !self.synchronous && matches!(admit, Admission::Slot(..)) {
+                if !self.dirty.0.load(Relaxed) {
+                    self.dirty.0.store(true, Relaxed);
+                }
+            } else {
+                self.bump_revision_slow();
+            }
+        }
+        NotificationPair {
+            registry: self,
+            marks,
+            admit,
+        }
+    }
+
+    #[inline]
+    pub fn touch_batch(&self, receivers: &[usize]) {
+        if receivers.is_empty() {
+            return;
+        }
+        let admit = self.admit(false);
+        let mut hit = false;
+        if let Some(table) = self.table() {
+            for &receiver in receivers {
+                if receiver == 0 {
+                    continue;
+                }
+                if let Lookup::Watched(index, sequence) = table.find_read(receiver) {
+                    hit = true;
+                    if self.sequences {
+                        self.bump_sequence(sequence);
+                    }
+                    if let Some((word, bit)) = table.mark_of(index) {
+                        mark_slot(word, bit);
+                    }
+                }
+            }
+        }
+        if hit {
+            if !self.synchronous && matches!(admit, Admission::Slot(..)) {
+                if !self.dirty.0.load(Relaxed) {
+                    self.dirty.0.store(true, Relaxed);
+                }
+            } else {
+                self.bump_revision_slow();
+            }
+        }
+        self.leave(admit);
+    }
+
+    #[inline]
     pub fn notify_if(
         &self,
         receiver: usize,

@@ -198,7 +198,7 @@ struct LazyClean {
 
 const DIRTY_PATCH_MAX_TEMPLATES: usize = 1024;
 const DIRTY_PATCH_MAX_COUNTRIES: usize = 512;
-const DIRTY_PATCH_MAX_DEAD_BYTES: usize = 512 * 1024;
+const DIRTY_PATCH_MAX_DEAD_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone)]
 struct CleanState {
@@ -1791,9 +1791,13 @@ impl Captured {
         };
         self.dirty_patched = false;
         if !failed && let Some(home) = &self.home {
+            let clean_bytes = next_clean.as_ref().map_or(0, |clean| {
+                clean.owner_index.capacity() * size_of::<(u32, u32)>()
+            });
             let bytes = self.held.allocated_bytes()
                 + self.core.allocated_bytes()
-                + self.country_cache.allocated_bytes();
+                + self.country_cache.allocated_bytes()
+                + clean_bytes;
             let mut shelf = home.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             shelf.bytes = shelf.bytes.max(bytes);
             shelf.stores = Some(Stores {

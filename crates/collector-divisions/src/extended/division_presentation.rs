@@ -1975,19 +1975,8 @@ impl Captured {
         while self.preparation_parts.len() < count {
             self.preparation_parts.push(Default::default());
         }
-        if count >= 4 && divisions >= count * 2 {
-            let first_end = (divisions / count) / 2;
-            let rest = divisions - first_end;
-            let tail = count - 1;
-            self.preparation_parts[0].range = 0..first_end;
-            for (offset, part) in self.preparation_parts[1..count].iter_mut().enumerate() {
-                part.range = (first_end + rest * offset / tail)
-                    ..(first_end + rest * (offset + 1) / tail);
-            }
-        } else {
-            for (index, part) in self.preparation_parts[..count].iter_mut().enumerate() {
-                part.range = divisions * index / count..divisions * (index + 1) / count;
-            }
+        for (index, part) in self.preparation_parts[..count].iter_mut().enumerate() {
+            part.range = divisions * index / count..divisions * (index + 1) / count;
         }
         if let Some(store) = store {
             let held = self.preparation_store.get_or_insert_with(|| {

@@ -286,31 +286,53 @@ impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
 
     fn references(&mut self, at: usize, object: Object) -> Result<Option<u32>, &'static str> {
         let values = Array::read(self.memory, at, 8).ok_or("command owner list invalid")?;
-        let countries = ccountry::Reader::new(self.memory, self.base, self.state)?;
+        if values.count == 0 {
+            return Ok(None);
+        }
+        let mut countries = None;
         let mut owner = None;
         let mut canonical = None;
-        for index in 0..values.count {
-            let handle = read(
-                self.memory,
-                values
-                    .element(index, 8)
-                    .ok_or("command owner list overflow")?,
-            )
-            .ok_or("command owner handle unreadable")?;
-            let Some(pointer) = self.resolve_reference(handle, object)? else {
-                continue;
-            };
-            if let Some(country) = self.owner(pointer, object)? {
-                if owner == Some(country) {
-                    continue;
-                }
-                let slot = countries.resolve(country)?.canonical_slot;
-                if canonical.is_some_and(|previous| previous != slot) {
-                    return Err("command has different acting countries");
-                }
-                owner = Some(country);
-                canonical = Some(slot);
+        let mut buf = [0_u8; 64 * 8];
+        let mut first = 0_u32;
+        while first < values.count {
+            let count = ((values.count - first) as usize).min(64);
+            let span = values
+                .slice(first, count as u32, 8)
+                .map_err(|_| "command owner list overflow")?;
+            if !engine_native_memory::read_slice(self.memory, span.data, &mut buf[..count * 8]) {
+                return Err("command owner handle unreadable");
             }
+            for chunk in buf[..count * 8].chunks_exact(8) {
+                let handle = u64::from_le_bytes(chunk.try_into().unwrap());
+                let Some(pointer) = self.resolve_reference(handle, object)? else {
+                    continue;
+                };
+                if let Some(country) = self.owner(pointer, object)? {
+                    if owner == Some(country) {
+                        continue;
+                    }
+                    let reader = match countries.as_ref() {
+                        Some(reader) => reader,
+                        None => countries.insert(ccountry::Reader::new(
+                            self.memory,
+                            self.base,
+                            self.state,
+                        )?),
+                    };
+                    if let Some(prev_owner) = owner
+                        && canonical.is_none()
+                    {
+                        canonical = Some(reader.resolve(prev_owner)?.canonical_slot);
+                    }
+                    let slot = reader.resolve(country)?.canonical_slot;
+                    if canonical.is_some_and(|previous| previous != slot) {
+                        return Err("command has different acting countries");
+                    }
+                    owner = Some(country);
+                    canonical = Some(slot);
+                }
+            }
+            first += count as u32;
         }
         Ok(owner)
     }

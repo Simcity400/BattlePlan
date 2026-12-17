@@ -120,7 +120,7 @@ impl<T: CheckpointValue> CheckpointValue for Option<T> {
 }
 
 impl<T: CheckpointValue> CheckpointValue for Vec<T> {
-    const MINIMUM_BYTES: usize = 4;
+    const MINIMUM_BYTES: usize = 1;
     fn encode(&self, output: &mut Vec<u8>) -> io::Result<()> {
         let count =
             u32::try_from(self.len()).map_err(|_| invalid("checkpoint collection exceeds u32"))?;
@@ -134,7 +134,7 @@ impl<T: CheckpointValue> CheckpointValue for Vec<T> {
         Ok(())
     }
     fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
-        let count = input.u32()? as usize;
+        let count = <u32 as Value>::decode(input)? as usize;
         if count != 0 && (T::MINIMUM_BYTES == 0 || count > input.remaining() / T::MINIMUM_BYTES) {
             return Err(invalid("checkpoint collection exceeds remaining payload"));
         }

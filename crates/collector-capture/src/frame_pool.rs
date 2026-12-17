@@ -21,9 +21,9 @@ pub const AHEAD: usize = 2;
 
 pub const MAX_LIVE_FRAMES: usize = 32;
 
-pub const MAX_LIVE_BYTES: u64 = 260 * 1024 * 1024;
+pub const MAX_LIVE_BYTES: u64 = 768 * 1024 * 1024;
 
-pub(crate) const SURPLUS_CAP: usize = STEADY + 2;
+pub(crate) const SURPLUS_CAP: usize = STEADY + 5;
 
 pub(crate) const SURPLUS_STREAK: u32 = 240;
 
@@ -432,6 +432,15 @@ impl FramePool {
         self.slot(index).parked.load(Ordering::Relaxed)
     }
 
+    pub(crate) fn free_unparked(&self) -> usize {
+        (0..self.made())
+            .filter(|&index| {
+                let slot = self.slot(index);
+                slot.state.load(Ordering::Acquire) == FREE && !slot.parked.load(Ordering::Relaxed)
+            })
+            .count()
+    }
+
     pub(crate) fn set_parked(&self, index: usize, parked: bool) {
         self.slot(index).parked.store(parked, Ordering::Relaxed);
     }
@@ -700,7 +709,7 @@ impl FramePool {
     fn surplus_after_for(&self, steady: usize, threshold: u32) -> bool {
         let live = self.live();
         let min_free = if steady < STEADY { 1 } else { AHEAD };
-        if live <= steady || self.len() < min_free {
+        if live <= steady || self.len() < min_free || self.free_unparked() < min_free {
             self.surplus_streak.store(0, Ordering::Relaxed);
             return false;
         }
@@ -708,10 +717,8 @@ impl FramePool {
             self.surplus_streak.store(0, Ordering::Relaxed);
             return true;
         }
-        let effective_threshold = if steady < STEADY {
-            threshold.min(12)
-        } else if self.max_slot_bytes() >= 95 * 1024 * 1024 {
-            threshold.min(24)
+        let effective_threshold = if steady < STEADY || self.max_slot_bytes() >= 160 * 1024 * 1024 {
+            threshold.min(60)
         } else {
             threshold
         };

@@ -1005,6 +1005,78 @@ pub fn deleted_logs(
     Ok((country, outcome))
 }
 
+pub fn deleted_group_with_overflow(
+    memory: &impl Memory,
+    base: usize,
+    manager: usize,
+    group_ptr: usize,
+    inline: &mut [Row],
+    overflow: &mut Vec<Row>,
+) -> Result<(u32, Outcome, bool), &'static str> {
+    overflow.clear();
+    let relocate =
+        |key: Rva| engine_sites::at(base, key).ok_or("combat log module address overflow");
+    let vtables = Vtables {
+        manager: relocate(VTABLE_RVA)? as u64,
+        group: relocate(logs::VTABLE_RVA)? as u64,
+        entry: relocate(loss::VTABLE_RVA)? as u64,
+        pool: relocate(pool::VTABLE_RVA)? as u64,
+        variant: relocate(engine_native_parts::equipment_variant_identity::VTABLE_RVA)?,
+    };
+    let mut header = [0_u8; SIZE];
+    if !read_slice(memory, manager, &mut header) {
+        return Err("combat log manager unreadable");
+    }
+    if u64_at(&header, 0) != vtables.manager {
+        return Err("combat log manager vtable mismatch");
+    }
+    let country = u32_at(&header, COUNTRY);
+    let mut group_bytes = [0_u8; logs::SIZE];
+    if !read_slice(memory, group_ptr, &mut group_bytes) {
+        return Err("combat log group unreadable");
+    }
+    if u64_at(&group_bytes, 0) != vtables.group {
+        return Err("combat log group vtable mismatch");
+    }
+    let reference = u64_at(&group_bytes, logs::GROUP);
+    if reference as u32 != corders_group::REFERENCE_TYPE {
+        return Err("combat log group reference is not an orders group");
+    }
+    let mut small_memo = std::mem::MaybeUninit::<SmallVariantMemo>::uninit();
+    let mut output = Output {
+        rows: RowSink::Spillable {
+            inline,
+            overflow,
+            spilled: false,
+            overflow_failed: false,
+        },
+        len: 0,
+        unread_rows: 0,
+        memo: Memo::LazyStack {
+            slot: &mut small_memo,
+            ready: false,
+        },
+    };
+    read_group(
+        memory,
+        &vtables,
+        country,
+        &group_bytes,
+        reference,
+        &mut Months::All,
+        &mut output,
+    )?;
+    let outcome = if output.unread_rows == 0 {
+        Outcome::Rows { len: output.len }
+    } else {
+        Outcome::Truncated {
+            len: output.len,
+            unread_rows: output.unread_rows,
+        }
+    };
+    Ok((country, outcome, output.rows.is_spilled()))
+}
+
 pub fn deleted_logs_with_overflow(
     memory: &impl Memory,
     base: usize,

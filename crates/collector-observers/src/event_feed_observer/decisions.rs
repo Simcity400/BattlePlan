@@ -69,10 +69,142 @@ impl PendingPassStack {
     }
 }
 
+#[derive(Clone, Copy)]
+struct HourlyQuietStatus {
+    serial: u64,
+    generation: u64,
+    base: usize,
+    status: usize,
+    country: usize,
+    owner: native::CountryIdentity,
+    hour: i32,
+}
+
 std::thread_local! {
     static STATUS_CACHE: RefCell<StatusCache> = RefCell::new(StatusCache::default());
     static PENDING_PASS_DEPTH: Cell<usize> = const { Cell::new(0) };
     static PENDING_PASSES: RefCell<PendingPassStack> = const { RefCell::new(PendingPassStack::new()) };
+    static HOURLY_QUIET_DEPTH: Cell<usize> = const { Cell::new(0) };
+    static HOURLY_QUIET_STATUS: Cell<Option<HourlyQuietStatus>> = const { Cell::new(None) };
+}
+
+pub struct HourlyQuietScope {
+    prev: Option<HourlyQuietStatus>,
+}
+
+#[inline]
+pub fn enter_hourly_quiet() -> HourlyQuietScope {
+    HOURLY_QUIET_DEPTH.set(HOURLY_QUIET_DEPTH.get() + 1);
+    HourlyQuietScope {
+        prev: HOURLY_QUIET_STATUS.replace(None),
+    }
+}
+
+impl Drop for HourlyQuietScope {
+    #[inline]
+    fn drop(&mut self) {
+        HOURLY_QUIET_STATUS.set(self.prev);
+        let depth = HOURLY_QUIET_DEPTH.get();
+        if depth > 0 {
+            HOURLY_QUIET_DEPTH.set(depth - 1);
+        }
+    }
+}
+
+#[inline]
+pub(super) fn invalidate_hourly_quiet() {
+    if HOURLY_QUIET_DEPTH.get() != 0 {
+        HOURLY_QUIET_STATUS.set(None);
+    }
+}
+
+pub(super) fn resolve_delayed_country(
+    serial: u64,
+    generation: u64,
+    base: usize,
+    country: usize,
+) -> Option<(engine_events::event_feed_sites::CountryIdentity, i32)> {
+    if HOURLY_QUIET_DEPTH.get() != 0
+        && let Some(cached) = HOURLY_QUIET_STATUS.get()
+        && cached.serial == serial
+        && cached.generation == generation
+        && cached.base == base
+        && cached.country == country
+    {
+        return Some((cached.owner, cached.hour));
+    }
+    let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
+    let cached = STATUS_CACHE.with(|cache| {
+        let cache = cache.borrow();
+        (cache.generation == generation && cache.base == base)
+            .then(|| cache.countries.get(&country).copied())
+            .flatten()
+    });
+    if let Some(cached) = cached
+        && let (
+            Some(singleton_addr),
+            Some(country_vtable_expected),
+            Some(hour_addr),
+            Some(countries_hdr_addr),
+            Some(id_addr),
+            Some(target_addr),
+        ) = (
+            engine_sites::at(base, engine_native::cgame_state::SINGLETON_RVA),
+            engine_sites::at(base, engine_native::ccountry::VTABLE_RVA),
+            cached
+                .state
+                .checked_add(engine_native::cgame_state::CURRENT_HOUR),
+            cached
+                .state
+                .checked_add(engine_native::cgame_state::COUNTRIES),
+            cached.country_ptr.checked_add(engine_native::ccountry::ID),
+            cached
+                .country_ptr
+                .checked_add(engine_native::ccountry::SURRENDER_TARGET),
+        )
+    {
+        let mut state_bytes = [0_u8; 8];
+        let mut countries_hdr_bytes = [0_u8; 16];
+        let mut slot_bytes = [0_u8; 8];
+        let mut country_vtable_bytes = [0_u8; 8];
+        let mut id_bytes = [0_u8; 4];
+        let mut target_bytes = [0_u8; 4];
+        let mut hour_bytes = [0_u8; 4];
+        let all_ok = memory.copy_scattered_prefetched(
+            [
+                singleton_addr,
+                countries_hdr_addr,
+                cached.slot_addr,
+                cached.country_ptr,
+                id_addr,
+                target_addr,
+                hour_addr,
+            ],
+            &mut [
+                &mut state_bytes[..],
+                &mut countries_hdr_bytes[..],
+                &mut slot_bytes[..],
+                &mut country_vtable_bytes[..],
+                &mut id_bytes[..],
+                &mut target_bytes[..],
+                &mut hour_bytes[..],
+            ],
+        ) == 7
+            && u64::from_le_bytes(state_bytes) == cached.state as u64
+            && engine_native_memory::cpdx_array::Array::from_header(countries_hdr_bytes, 8)
+                .is_some_and(|arr| {
+                    arr.data == cached.countries_data
+                        && cached.canonical_slot < arr.count
+                        && u64::from_le_bytes(slot_bytes) == cached.country_ptr as u64
+                })
+            && u64::from_le_bytes(country_vtable_bytes) == country_vtable_expected as u64
+            && u32::from_le_bytes(id_bytes) == cached.owner.reference
+            && u32::from_le_bytes(target_bytes) == cached.owner.instance;
+        if all_ok {
+            return Some((cached.owner, i32::from_le_bytes(hour_bytes)));
+        }
+    }
+    None
 }
 
 #[inline(always)]
@@ -82,6 +214,7 @@ pub(super) fn has_pending_pass() -> bool {
 
 #[cold]
 pub(super) fn flush_pending_passes(owner: &Owner, store: &mut Store) {
+    invalidate_hourly_quiet();
     let sites = owner.decision_sites;
     let Some(generation) = observed(owner, store) else {
         PENDING_PASSES.with(|stack| {
@@ -256,18 +389,41 @@ fn pass_quiet(status: usize, container: u8, ordinal: u32) {
     let sites = owner.decision_sites;
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
     let armed = FAULT.load(Ordering::Relaxed) == 0 && owner.armed.load(Ordering::Acquire);
-    let prefetched = armed
+    let in_hourly = HOURLY_QUIET_DEPTH.get() != 0;
+    let prefetched: Option<(u64, usize, native::CountryIdentity, i32)> = armed
         .then(crate::world_lifetime::token)
         .flatten()
         .and_then(|gen_id| {
+            if in_hourly
+                && let Some(cached) = HOURLY_QUIET_STATUS.get()
+                && cached.serial == owner.serial
+                && cached.generation == gen_id
+                && cached.base == owner.base
+                && cached.status == status
+            {
+                return Some((gen_id, cached.country, cached.owner, cached.hour));
+            }
             prefetch_status_world(&memory, owner.base, sites, gen_id, status, false)
                 .ok()
-                .map(|sw| (gen_id, sw))
+                .map(|sw| {
+                    if in_hourly {
+                        HOURLY_QUIET_STATUS.set(Some(HourlyQuietStatus {
+                            serial: owner.serial,
+                            generation: gen_id,
+                            base: owner.base,
+                            status,
+                            country: sw.country,
+                            owner: sw.owner,
+                            hour: sw.hour,
+                        }));
+                    }
+                    (gen_id, sw.country, sw.owner, sw.hour)
+                })
         });
-    if let Some((gen_id, ref sw)) = prefetched
+    if let Some((gen_id, country, identity, hour)) = prefetched
         && !retained()
         && !has_pending_pass()
-        && crate::event_feed_history::decisions::quiet_passes_pending() < 3072
+        && crate::event_feed_history::decisions::quiet_pending() < 3072
     {
         let busy = owner.busy.load(Ordering::Acquire);
         let holder = busy & HOLDER;
@@ -279,9 +435,9 @@ fn pass_quiet(status: usize, container: u8, ordinal: u32) {
                 crate::event_feed_history::decisions::QuietPass {
                     owner_serial: owner.serial,
                     generation: gen_id,
-                    country: sw.country,
-                    identity: sw.owner,
-                    hour: sw.hour,
+                    country,
+                    identity,
+                    hour,
                     container,
                     ordinal,
                 },
@@ -298,8 +454,8 @@ fn pass_quiet(status: usize, container: u8, ordinal: u32) {
             return;
         }
         let resolved = match prefetched {
-            Some((gen_id, sw)) if gen_id == generation => {
-                Ok((sw.country, sw.owner, sw.hour))
+            Some((gen_id, country, identity, hour)) if gen_id == generation => {
+                Ok((country, identity, hour))
             }
             _ => prefetch_status_world(&memory, owner.base, sites, generation, status, false)
                 .map(|sw| (sw.country, sw.owner, sw.hour)),
@@ -335,6 +491,7 @@ fn access_raw(
         u64,
     ) -> Result<bool, &'static str>,
 ) {
+    invalidate_hourly_quiet();
     let Some(owner) = (unsafe { SHARED.load(Ordering::Acquire).as_ref() }) else {
         return;
     };

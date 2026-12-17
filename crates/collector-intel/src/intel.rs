@@ -581,8 +581,8 @@ impl VariableInterner {
 }
 
 const SCOPE_CACHE_MIN_ENTRIES: usize = 16;
-const SCOPE_CACHE_MAX_SCOPES: usize = 4_096;
-const SCOPE_CACHE_MAX_BYTES: usize = 12 * 1024 * 1024;
+const SCOPE_CACHE_MAX_SCOPES: usize = 16_384;
+const SCOPE_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
 
 struct CachedScope {
     names_id: Option<u64>,
@@ -4453,11 +4453,11 @@ impl Captured {
             }
         };
         prev_scope_rows.clear();
-        if prev_scope_rows.capacity() * size_of::<rows::ScriptVariableValueRow>() > 64 * 1024 {
+        if prev_scope_rows.capacity() * size_of::<rows::ScriptVariableValueRow>() > 4 * 1024 * 1024 {
             prev_scope_rows = Vec::new();
         }
         scratch.prev_scope_rows = prev_scope_rows;
-        scratch.prev_snap_index = Vec::new();
+        scratch.prev_snap_index.clear();
         let built = std::time::Instant::now();
         let built_inputs = decided.and_then(|()| {
             let scopes_in = keyed_update(scopes_token, scope_edits, TableRows::ScriptVariables)?;

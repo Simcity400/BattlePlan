@@ -585,8 +585,13 @@ unsafe extern "system-unwind" fn prune(owner: usize) {
     }
     call.finish();
 }
+pub(crate) fn destroy_hook_active() -> bool {
+    WRITERS.enabled.load(std::sync::atomic::Ordering::Acquire) && WRITERS.unhooked.get().is_none()
+}
+
 unsafe extern "system-unwind" fn destroy(owner: usize) {
     let call = Call::enter();
+    crate::combat_log_prune::on_group_destroyed(owner);
     if observing() {
         emit(native::Fact {
             kind: native::GROUP_REMOVED,

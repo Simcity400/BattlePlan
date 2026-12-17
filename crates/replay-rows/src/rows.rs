@@ -1386,15 +1386,15 @@ pub enum Kind {
 impl Kind {
     pub fn minimum_row_bytes(self) -> usize {
         match self {
-            Self::U8 => 1,
-            Self::I8 => 1,
-            Self::U16 => 2,
-            Self::I16 => 2,
-            Self::U32 => 4,
-            Self::I32 => 4,
-            Self::U64 => 8,
-            Self::I64 => 8,
-            Self::Bool => 1,
+            Self::U8 => <u8 as Value>::MINIMUM_ENCODED_BYTES,
+            Self::I8 => <i8 as Value>::MINIMUM_ENCODED_BYTES,
+            Self::U16 => <u16 as Value>::MINIMUM_ENCODED_BYTES,
+            Self::I16 => <i16 as Value>::MINIMUM_ENCODED_BYTES,
+            Self::U32 => <u32 as Value>::MINIMUM_ENCODED_BYTES,
+            Self::I32 => <i32 as Value>::MINIMUM_ENCODED_BYTES,
+            Self::U64 => <u64 as Value>::MINIMUM_ENCODED_BYTES,
+            Self::I64 => <i64 as Value>::MINIMUM_ENCODED_BYTES,
+            Self::Bool => <bool as Value>::MINIMUM_ENCODED_BYTES,
             Self::OptionalI32 | Self::OptionalU32 | Self::OptionalI64 | Self::OptionalU64 => 1,
             Self::Bytes | Self::U32List | Self::U64List | Self::Opaque => 4,
         }
@@ -1667,13 +1667,16 @@ impl<'a> Field<'a> {
     pub fn encoded_bytes(self) -> io::Result<usize> {
         match self {
             Self::U8(_) | Self::I8(_) | Self::Bool(_) => Ok(1),
-            Self::U16(_) | Self::I16(_) => Ok(2),
-            Self::U32(_) | Self::I32(_) => Ok(4),
-            Self::U64(_) | Self::I64(_) => Ok(8),
-            Self::OptionalI32(value) => Ok(1 + usize::from(value.is_some()) * 4),
-            Self::OptionalU32(value) => Ok(1 + usize::from(value.is_some()) * 4),
-            Self::OptionalI64(value) => Ok(1 + usize::from(value.is_some()) * 8),
-            Self::OptionalU64(value) => Ok(1 + usize::from(value.is_some()) * 8),
+            Self::U16(v) => <u16 as Value>::encoded_bytes(&v),
+            Self::I16(v) => <i16 as Value>::encoded_bytes(&v),
+            Self::U32(v) => <u32 as Value>::encoded_bytes(&v),
+            Self::I32(v) => <i32 as Value>::encoded_bytes(&v),
+            Self::U64(v) => <u64 as Value>::encoded_bytes(&v),
+            Self::I64(v) => <i64 as Value>::encoded_bytes(&v),
+            Self::OptionalI32(v) => <Option<i32> as Value>::encoded_bytes(&v),
+            Self::OptionalU32(v) => <Option<u32> as Value>::encoded_bytes(&v),
+            Self::OptionalI64(v) => <Option<i64> as Value>::encoded_bytes(&v),
+            Self::OptionalU64(v) => <Option<u64> as Value>::encoded_bytes(&v),
             _ => self.encoded_bound(),
         }
     }

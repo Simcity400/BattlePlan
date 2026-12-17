@@ -137,6 +137,14 @@ impl Place<'_> {
                 table.columns[column].trim_chunks(true, true, Some(self.through));
             }
         }
+        let live = table.live();
+        let mut next_settle = Hour::MAX;
+        for (at, column) in table.columns.iter().enumerate() {
+            let col_next = column.next_settle_hour(live);
+            table.col_next_settle[at] = col_next;
+            next_settle = next_settle.min(col_next);
+        }
+        table.next_settle = next_settle;
         Ok(table)
     }
 }
