@@ -260,12 +260,17 @@ fn every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_las
                 read
             };
             let mut steady = read();
+            let mut settled = false;
             for _ in 0..5 {
                 let again = read();
-                if again == steady {
+                settled = again == steady;
+                if settled {
                     break;
                 }
                 steady = again;
+            }
+            if !settled {
+                waits.push(format!("page {} ({} size) at the {} hour kept changing after it was pictured", sheet.id, SIZES[sheet.size], HOURS[h]));
             }
             for (view, said) in steady {
                 seen.insert((view, sheet.size, h), said);

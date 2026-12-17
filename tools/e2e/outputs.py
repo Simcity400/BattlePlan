@@ -4,7 +4,8 @@
     python tools/e2e/outputs.py compare <dir before> <dir after>
 
 `dump` asks the program for `data datasets`, then reads each dataset across the recording's main
-history at `--points` evenly spaced hours (logs and histories at each of those hours), and writes one
+history at about `--points` evenly spaced hours, always including the last (logs and histories at
+each of those hours), and writes one
 file per dataset with the recording's path removed. It runs the program with its own profile folders
 under <dir>, so the user's settings and library are never read or written. `compare` exits 1 and names
 each dataset whose file differs, with the first differing line of each; a refactor that changes no

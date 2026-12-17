@@ -84,6 +84,7 @@ fn hidden(recording: &Path) -> Vec<String> {
     for path in [Some(recording), recording.parent()].into_iter().flatten() {
         let text = path.display().to_string();
         hide.push(text.replace('\\', "/"));
+        hide.push(text.replace('\\', "\\\\"));
         hide.push(text);
     }
     hide

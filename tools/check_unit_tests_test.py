@@ -30,6 +30,11 @@ class Sources(unittest.TestCase):
         for line in ("#[test]", "#[cfg(test)]", "#[cfg(any(test, feature = \"x\"))]", "#[cfg_attr(test, derive(Debug))]", "if cfg!(test) {", "#[tokio::test]", "#[bench]", "proptest! {"):
             self.assertEqual(len(cut.source_findings("a.rs", line + "\n")), 1, line)
 
+    def test_an_attribute_spread_over_lines_is_found_at_its_first_line(self):
+        found = cut.source_findings("a.rs", "fn f() {}\n#[cfg(all(\n    any(test, feature = \"test-support\"),\n    windows,\n))]\nfn g() {}\n")
+        self.assertEqual(len(found), 1)
+        self.assertTrue(found[0].startswith("a.rs:2:"))
+
     def test_ordinary_code_that_mentions_tests_passes(self):
         for line in ("fn latest(a: u8) {}", "let contest = 1;", "#[cfg(feature = \"capture\")]", "#[cfg(windows)]", "struct Attest;", "#[cfg(feature = \"test-support\")]", "#[cfg(any(feature = \"capture\", feature = \"test-support\"))]"):
             self.assertEqual(cut.source_findings("a.rs", line + "\n"), [], line)
@@ -66,6 +71,7 @@ class Tree(unittest.TestCase):
         self.assertEqual(len(self.found(lambda root: crate(root, "viewer-x", QUIET + '[dev-dependencies]\nserde = "1"\n'))), 1)
         self.assertEqual(len(self.found(lambda root: crate(root, "viewer-x", '[package]\nname = "x"\n'))), 1)
         self.assertEqual(len(self.found(lambda root: crate(root, "viewer-x", '[package]\nname = "x"\n[lib]\ntest = false\n'))), 1)
+        self.assertEqual(len(self.found(lambda root: crate(root, "viewer-x", QUIET + '[[test]]\nname = "smoke"\npath = "src/smoke.rs"\nharness = false\n'))), 1)
 
     def test_a_crate_with_only_a_binary_needs_no_library_lines(self):
         self.assertEqual(self.found(lambda root: crate(root, "viewer-app", '[package]\nname = "x"\n', {"src/main.rs": "fn main() {}\n"})), [])

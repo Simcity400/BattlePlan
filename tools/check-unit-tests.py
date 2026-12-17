@@ -10,8 +10,9 @@ their test builds one feature set). Anywhere else this fails, by file and line, 
   a test, bench or test-only item in Rust source (`#[test]`, `#[cfg(test)]`, `cfg!(test)`,
   `#[bench]`, `proptest!`);
   a `tests/` or `benches/` folder holding Rust;
-  a manifest with dev-dependencies, or whose library does not say `test = false` and
-  `bench = false`, so a test module added later would never even be built.
+  a manifest with dev-dependencies or a `[[test]]` or `[[bench]]` target, or whose library does
+  not say `test = false` and `bench = false`, so a test module added later would never even be
+  built.
 
 Test what you changed through crates/app-shell/tests, or delete the test.
 """
@@ -24,7 +25,9 @@ from pathlib import Path
 
 KEEPS_UNIT_TESTS = ("collector", "engine", "test-unify")
 END_TO_END = "app-shell"
-TEST_CODE = re.compile(r"#\[(?:[a-z_]+::)*test\]|#\[bench\]|\bcfg(?:_attr)?!?\([^\n]*?(?<![\w\"-])test(?![\w-])|\bproptest!\s*[{(]")
+ATTRIBUTE = re.compile(r"#!?\[(?:[^\[\]]|\[[^\[\]]*\])*\]")
+TEST_ATTRIBUTE = re.compile(r"^#!?\[(?:[a-z_]+::)*test\]$|^#!?\[bench\]$|^#!?\[cfg(?:_attr)?\(.*(?<![\w\"-])test(?![\w-])")
+TEST_MACRO = re.compile(r"\bcfg!\([^\n]*?(?<![\w\"-])test(?![\w-])|\bproptest!\s*[{(]")
 MESSAGE = "unit tests live only in the collector and engine crates; test this through crates/app-shell/tests, or delete it"
 
 
@@ -33,7 +36,9 @@ def keeps_unit_tests(crate):
 
 
 def source_findings(relative, text):
-    return [f"{relative}:{number}: {MESSAGE}" for number, line in enumerate(text.splitlines(), 1) if TEST_CODE.search(line)]
+    lines = {text.count("\n", 0, found.start()) + 1 for found in ATTRIBUTE.finditer(text) if TEST_ATTRIBUTE.search(" ".join(found.group().split()))}
+    lines |= {number for number, line in enumerate(text.splitlines(), 1) if TEST_MACRO.search(line)}
+    return [f"{relative}:{number}: {MESSAGE}" for number in sorted(lines)]
 
 
 def manifest_findings(relative, manifest, has_library):
@@ -41,6 +46,8 @@ def manifest_findings(relative, manifest, has_library):
     tables = [manifest] + list((manifest.get("target") or {}).values())
     if any("dev-dependencies" in table for table in tables):
         found.append(f"{relative}: dev-dependencies outside the collector and engine crates; {MESSAGE}")
+    if "test" in manifest or "bench" in manifest:
+        found.append(f"{relative}: a [[test]] or [[bench]] target outside the collector and engine crates; {MESSAGE}")
     library = manifest.get("lib") or {}
     if has_library and not (library.get("test") is False and library.get("bench") is False):
         found.append(f"{relative}: [lib] must say `test = false` and `bench = false`; {MESSAGE}")
