@@ -1214,6 +1214,10 @@ pub fn command(mut args: Vec<OsString>) -> Result<(), String> {
                 ));
             }
             let (process, expected) = ensure_finalizable(&session)?;
+            let proc_game = process
+                .as_ref()
+                .and_then(|p| p.path.parent().map(Path::to_owned));
+            register_installed_content(proc_game, options.user.clone(), Some(options.cache.clone()));
             let dll = session.join("bin/collector.dll");
             let process_exited = CollectorPresence::observe(process.as_ref(), &dll).process_exited;
             let refresh = || CollectorPresence::wait(process.as_ref(), &dll);
@@ -2191,6 +2195,16 @@ pub(crate) fn capture(
         &build,
         recorder_alive,
     )?;
+    let game_dir = process
+        .path
+        .parent()
+        .ok_or("game executable has no folder")?
+        .to_owned();
+    register_installed_content(
+        Some(game_dir.clone()),
+        Some(user.to_owned()),
+        Some(cache.to_owned()),
+    );
     let mut armed = None;
     let taken = match inherited {
         Inherited::Nothing => None,
@@ -2226,11 +2240,6 @@ pub(crate) fn capture(
         recover_before_attachment(output, target)?;
     }
     prepare_destination(target, taken.as_ref().map(|(orphan, _)| orphan.directory.as_path()))?;
-    let game_dir = process
-        .path
-        .parent()
-        .ok_or("game executable has no folder")?
-        .to_owned();
     let gather_options = GatherOptions {
         game_dir,
         user_dir: user.to_owned(),
@@ -5017,6 +5026,7 @@ fn prepare_destination(target: &Path, session: Option<&Path>) -> Result<(), Stri
 }
 
 pub fn end_abandoned_sessions(output: &Path) -> AbandonedPass {
+    register_installed_content(None, None, None);
     let mut pass = AbandonedPass::default();
     for session in session_folders(output) {
         match end_abandoned(output, &session) {
@@ -5432,6 +5442,31 @@ fn root_of(session: &Path) -> Result<&Path, String> {
         .parent()
         .and_then(Path::parent)
         .ok_or_else(|| failure_text(session, "not in a capture root"))
+}
+
+fn register_installed_content(
+    game_dir: Option<PathBuf>,
+    user_dir: Option<PathBuf>,
+    cache_dir: Option<PathBuf>,
+) {
+    let fallback = (game_dir.is_none() || user_dir.is_none() || cache_dir.is_none())
+        .then(|| installed_content().ok())
+        .flatten();
+    let game = game_dir
+        .or_else(|| fallback.as_ref().map(|opts| opts.game_dir.clone()))
+        .unwrap_or_default();
+    let user = user_dir
+        .or_else(|| fallback.as_ref().map(|opts| opts.user_dir.clone()))
+        .unwrap_or_default();
+    let cache = cache_dir
+        .or_else(|| fallback.as_ref().map(|opts| opts.cache_dir.clone()))
+        .unwrap_or_else(crate::directories::cache_directory);
+    if !game.as_os_str().is_empty() || !user.as_os_str().is_empty() {
+        content_reader_layers::set_install_dirs(game, user);
+    }
+    if !cache.as_os_str().is_empty() {
+        content_reader_layers::set_hash_cache_dir(cache);
+    }
 }
 
 fn installed_content() -> Result<content_reader_layers::ResolveOptions, String> {
