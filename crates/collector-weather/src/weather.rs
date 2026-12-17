@@ -380,8 +380,7 @@ impl Captured {
                         None => {
                             let prev = &state.prev_rows[idx];
                             let base_differs = row.id != prev.id
-                                || rows::WeatherProvinceRow::SNOW_STEP.round(row.snow)
-                                    != rows::WeatherProvinceRow::SNOW_STEP.round(prev.snow)
+                                || row.snow != prev.snow
                                 || row.permanent_snow != prev.permanent_snow
                                 || row.display_snow != prev.display_snow
                                 || row.display_mud != prev.display_mud
@@ -616,7 +615,7 @@ impl Captured {
             modifiers: rows::Recorded::Value(modifiers),
             static_modifiers: rows::Recorded::Value(static_modifiers),
             id: r.id,
-            snow: rows::WeatherProvinceRow::SNOW_STEP.round(r.snow),
+            snow: r.snow,
             permanent_snow: r.permanent_snow,
             display_snow: r.display_snow,
             display_mud: r.display_mud,
@@ -688,7 +687,7 @@ impl Captured {
             static_modifiers,
         } = previous;
         row.id == *id
-            && rows::WeatherProvinceRow::SNOW_STEP.round(row.snow) == *snow
+            && row.snow == *snow
             && row.permanent_snow == *permanent_snow
             && row.display_snow == *display_snow
             && row.display_mud == *display_mud

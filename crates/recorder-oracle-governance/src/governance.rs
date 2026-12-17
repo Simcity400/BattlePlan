@@ -200,13 +200,11 @@ fn compare_parties(
             .and_then(|p| p.parties.get(token).map(|value| (p, value)))
         {
             Some((politics, saved)) => {
-                report.scalar_displayed(
-                    &subject,
-                    "popularity",
-                    Some(row.popularity),
-                    Some(saved),
-                    "PoliticalParties.popularity",
-                    replay_data::rows::PoliticalPartyRow::POPULARITY_STEP,
+                equal(
+                    report,
+                    format!("{subject}.popularity"),
+                    row.popularity,
+                    saved.raw,
                 );
                 let party = format!("{subject}.{}", String::from_utf8_lossy(token));
                 equal(

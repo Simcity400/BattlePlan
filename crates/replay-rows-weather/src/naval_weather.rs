@@ -313,10 +313,6 @@ pub struct WeatherProvinceRow {
     pub daylight: Recorded<Option<WeatherDaylight>>,
     pub static_modifiers: Recorded<Option<ProvinceStaticModifiers>>,
 }
-impl WeatherProvinceRow {
-    pub const SNOW_STEP: replay_rows::display::Step =
-        replay_rows::display::Step::fixed5(1_000, replay_rows::display::Rounding::TowardZeroNonzero);
-}
 typed_codec!(WeatherProvinceRow, 32, |row| row.id as u128, |key| Self { id: key as u32, ..Default::default() },
 { 0 => (snow): I64, 1 => (permanent_snow): I64, 2 => (display_snow): U8, 3 => (display_mud): U8, 4 => (temperature.temperature): I64, 5 => (raw_mud): U8, 6 => (clock.local_hour): I32, 7 => (clock.night_factor): I64, 8 => (display): Opaque, 9 => (clock.source): U8, 10 => (temperature.drift): I64, 11 => (temperature.staged): I64, 12 => (temperature.working): I64, 13 => (temperature_pass): Opaque, 14 => (modifiers): Opaque, 15 => (daylight): Opaque, 16 => (static_modifiers): Opaque },
 |row| {

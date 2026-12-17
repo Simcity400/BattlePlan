@@ -1097,23 +1097,13 @@ impl DivisionStatusRow {
         replay_rows::display::Step::fixed5(1_000, replay_rows::display::Rounding::TowardZero);
     pub const ATTRITION_STEP: replay_rows::display::Step =
         replay_rows::display::Step::fixed5(10, replay_rows::display::Rounding::TowardZero);
-    pub const WEATHER_FACTOR_STEP: replay_rows::display::Step =
-        replay_rows::display::Step::fixed5(100, replay_rows::display::Rounding::HalfAwayFromZeroNonzero);
 
     pub fn displayed_attrition(threshold: i64, value: i64) -> i64 {
         if value <= threshold {
             return 0.min(threshold);
         }
         let rounded = Self::ATTRITION_STEP.round(value);
-        if rounded > threshold {
-            rounded
-        } else {
-            rounded.saturating_add(Self::ATTRITION_STEP.raw())
-        }
-    }
-
-    pub fn displayed_weather_factor(value: i64) -> i64 {
-        Self::WEATHER_FACTOR_STEP.round(value)
+        if rounded > threshold { rounded } else { value }
     }
 
     pub fn displayed_grace(remaining: i64, grace: Option<i32>) -> i64 {
@@ -1820,7 +1810,8 @@ mod experience_tests {
         assert_eq!(DivisionStatusRow::displayed_attrition(0, 0), 0);
         assert_eq!(DivisionStatusRow::displayed_attrition(500, 499), 0);
         assert_eq!(DivisionStatusRow::displayed_attrition(-200, -300), -200);
-        assert_eq!(DivisionStatusRow::displayed_attrition(0, 5), 10);
+        assert_eq!(DivisionStatusRow::displayed_attrition(0, 5), 5);
+        assert_eq!(DivisionStatusRow::displayed_attrition(500, 505), 505);
         assert_eq!(DivisionStatusRow::displayed_attrition(0, 12_349), 12_340);
         let row = DivisionStatusRow {
             supply_grace_remaining: Recorded::Value(DivisionStatusRow::SUPPLY_GRACE_STEP.round(3_659_999)),

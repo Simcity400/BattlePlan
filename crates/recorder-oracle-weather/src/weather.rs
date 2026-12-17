@@ -189,14 +189,7 @@ fn compare_provinces(
                     expected.province,
                 );
             }
-            sparse_scalar_displayed(
-                report,
-                &label,
-                "snow",
-                actual.snow,
-                expected.snow.as_ref(),
-                replay_data::rows::WeatherProvinceRow::SNOW_STEP,
-            );
+            sparse_scalar(report, &label, "snow", actual.snow, expected.snow.as_ref());
             let recorded = match &temperatures {
                 _ if unrecorded => Some(replay_data::rows::Recorded::NotRecorded),
                 Ok(values) => Some(
@@ -651,22 +644,6 @@ fn dense_slot(ordinal: usize, slot: u32, label: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn sparse_scalar_displayed(
-    report: &mut Report,
-    label: &str,
-    field: &str,
-    captured: i64,
-    saved: Option<&Decimal>,
-    step: replay_data::display::Step,
-) {
-    let expected = step.round(saved.map_or(0, |value| value.raw));
-    report.scalar_checks += 1;
-    if captured != expected {
-        report.difference(format!("{label}.{field}"), captured, expected);
-    }
-}
-
-#[cfg(test)]
 fn sparse_scalar(
     report: &mut Report,
     label: &str,

@@ -3471,7 +3471,7 @@ impl Captured {
                 |country, r, prev| {
                     prev.country == country
                         && prev.id == r.id
-                        && prev.popularity == rows::PoliticalPartyRow::POPULARITY_STEP.round(r.popularity)
+                        && prev.popularity == r.popularity
                         && prev.is_ruling == r.is_ruling
                         && prev.tag == r.tag
                         && prev.name_default == r.name_default
@@ -3483,7 +3483,7 @@ impl Captured {
                 |country, r| rows::PoliticalPartyRow {
                     country,
                     id: r.id,
-                    popularity: rows::PoliticalPartyRow::POPULARITY_STEP.round(r.popularity),
+                    popularity: r.popularity,
                     is_ruling: r.is_ruling,
                     token: copy_span(parties, r.token_start, r.token_len),
                     tag: r.tag,
@@ -4077,7 +4077,7 @@ impl Captured {
                 |country, r| rows::PoliticalPartyRow {
                     country,
                     id: r.id,
-                    popularity: rows::PoliticalPartyRow::POPULARITY_STEP.round(r.popularity),
+                    popularity: r.popularity,
                     is_ruling: r.is_ruling,
                     token: copy_span(parties, r.token_start, r.token_len),
                     tag: r.tag,

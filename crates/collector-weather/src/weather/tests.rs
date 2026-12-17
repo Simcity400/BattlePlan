@@ -1945,7 +1945,7 @@ fn province_projection_matches_complete_frames_across_changes_and_keyframes() {
     let scratch = ProjectionScratch::default();
     for hour in 0..8 {
         if hour == 2 {
-            captured.provinces.rows[0].snow += rows::WeatherProvinceRow::SNOW_STEP.raw();
+            captured.provinces.rows[0].snow += 1;
         }
         if hour == 3 {
             captured.province_modifiers = None;

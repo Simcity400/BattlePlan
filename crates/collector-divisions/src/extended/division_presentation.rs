@@ -242,7 +242,7 @@ macro_rules! project_status_fields {
             officer_experience: Recorded::Value($officer),
             career_counter: Recorded::Value($career),
             panel_source: Recorded::Value($source),
-            weather_factor: Recorded::Value($row.weather_factor.map(DivisionStatusRow::displayed_weather_factor)),
+            weather_factor: Recorded::Value($row.weather_factor),
             out_of_supply_days: Recorded::Value($row.out_of_supply_days),
             commander_modifiers: Recorded::Value(block.map(|entries: [Option<i64>; 6]| [entries[0], entries[1], entries[2], entries[4], entries[5]])),
             commander_width_factor: Recorded::Value(block.and_then(|entries| entries[3])),
@@ -3102,7 +3102,7 @@ impl Captured {
                 let weather_factor = match r.weather_factor {
                     Some(v) => {
                         flags |= StatusInputs::F_WEATHER_FACTOR;
-                        DivisionStatusRow::displayed_weather_factor(v)
+                        v
                     }
                     None => 0,
                 };
