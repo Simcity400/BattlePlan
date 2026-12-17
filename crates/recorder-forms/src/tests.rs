@@ -253,7 +253,7 @@ fn scanned(file: &RecordingFile, dir: &RunDir, table: usize, column: usize, hour
     let Some(entry) = file.epoch_entry(dir, table, column, hour).expect("the column's epoch is found") else { return Vec::new() };
     let key = (std::ptr::from_ref(file) as usize, file.revision().length, entry);
     let epoch = SCANNED.with(|held| held.borrow().get(&key).cloned()).unwrap_or_else(|| {
-        let epoch = Arc::new(file.epoch(&key.2, key.2.chunks()).expect("the epoch reads"));
+        let epoch = Arc::new(file.epoch(&key.2, recording_format::ALL_CHUNKS).expect("the epoch reads"));
         SCANNED.with(|held| held.borrow_mut().insert(key.clone(), Arc::clone(&epoch)));
         epoch
     });

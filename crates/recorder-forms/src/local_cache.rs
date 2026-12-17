@@ -43,14 +43,14 @@ pub fn cache_root() -> PathBuf {
     if let Some(dir) = std::env::var_os("BATTLEPLAN_CACHE")
         && !dir.is_empty()
     {
-        return PathBuf::from(dir).join("form-cache");
+        return PathBuf::from(dir).join("viewer").join("form-cache");
     }
     #[cfg(windows)]
     {
         if let Some(local) = std::env::var_os("LOCALAPPDATA")
             && !local.is_empty()
         {
-            return PathBuf::from(local).join("BattlePlan").join("form-cache");
+            return PathBuf::from(local).join("BattlePlan").join("viewer").join("form-cache");
         }
     }
     #[cfg(not(windows))]
@@ -58,12 +58,12 @@ pub fn cache_root() -> PathBuf {
         if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME")
             && !xdg.is_empty()
         {
-            return PathBuf::from(xdg).join("battleplan").join("form-cache");
+            return PathBuf::from(xdg).join("battleplan").join("viewer").join("form-cache");
         }
         if let Some(home) = std::env::var_os("HOME")
             && !home.is_empty()
         {
-            return PathBuf::from(home).join(".cache").join("battleplan").join("form-cache");
+            return PathBuf::from(home).join(".cache").join("battleplan").join("viewer").join("form-cache");
         }
     }
     std::env::temp_dir().join("battleplan-form-cache")
@@ -190,6 +190,39 @@ pub fn touch_used(dir: &Path) {
     let _ = fs::write(marker, b"");
 }
 
+fn file_verified_forms(file: &RecordingFile) -> Option<BTreeMap<String, (u32, bool)>> {
+    let mut non_empty_dirs = Vec::new();
+    for entry in file.runs() {
+        let dir = file.run_dir(entry.run).ok()?;
+        if entry.first <= entry.through {
+            non_empty_dirs.push(dir);
+        }
+    }
+    let mut present: BTreeMap<String, (u32, bool)> = BTreeMap::new();
+    for (idx, decl) in file.root().forms.iter().enumerate() {
+        if !decl.derived {
+            continue;
+        }
+        let Ok(form_id) = u16::try_from(idx) else {
+            return None;
+        };
+        let table_id = recording_format::TableId::Form(recording_format::FormId(form_id));
+        let complete = non_empty_dirs.iter().all(|dir| dir.table(table_id).is_some());
+        present
+            .entry(decl.name.clone())
+            .and_modify(|(v, ok)| {
+                if *v == decl.version {
+                    *ok |= complete;
+                } else {
+                    *v = decl.version;
+                    *ok = complete;
+                }
+            })
+            .or_insert((decl.version, complete));
+    }
+    Some(present)
+}
+
 fn overlay_matches_primary(primary: &RecordingFile, overlay: &RecordingFile) -> bool {
     if !overlay.root().open.is_empty() {
         return false;
@@ -209,37 +242,39 @@ fn overlay_matches_primary(primary: &RecordingFile, overlay: &RecordingFile) -> 
         if p.run != o.run || p.first != o.first || p.through != o.through {
             return false;
         }
-        if overlay.run_dir(o.run).is_err() {
+    }
+    let Some(present) = file_verified_forms(overlay) else {
+        return false;
+    };
+    if present.is_empty() {
+        return false;
+    }
+    let groups = expected_groups();
+    let mut any_complete = false;
+    for (name, &(version, complete)) in &present {
+        if version_of(name) != Some(version) {
             return false;
         }
-    }
-    let mut derived_count = 0usize;
-    for decl in &overlay.root().forms {
-        if !decl.derived {
-            continue;
-        }
-        derived_count += 1;
-        if version_of(&decl.name) != Some(decl.version) {
+        let is_mandatory = groups.iter().any(|g| g.mandatory.iter().any(|m| m == name));
+        if is_mandatory && !complete {
             return false;
         }
+        any_complete |= complete;
     }
-    derived_count > 0
+    any_complete
 }
 
 pub fn overlay_covers_groups(overlay: &RecordingFile, groups: &[String]) -> bool {
-    let mut present: BTreeMap<&str, u32> = BTreeMap::new();
-    for decl in &overlay.root().forms {
-        if decl.derived {
-            present.insert(decl.name.as_str(), decl.version);
-        }
-    }
+    let Some(present) = file_verified_forms(overlay) else {
+        return false;
+    };
     let expected = expected_groups();
     for wanted in groups {
         let Some(group) = expected.iter().find(|g| g.name == *wanted) else {
             return false;
         };
-        let ok = group.mandatory.iter().all(|name| present.get(name.as_str()) == Some(&group.version))
-            && group.optional.iter().all(|name| present.get(name.as_str()).is_none_or(|&v| v == group.version));
+        let ok = group.mandatory.iter().all(|name| present.get(name) == Some(&(group.version, true)))
+            && group.optional.iter().all(|name| present.get(name).is_none_or(|&(v, _)| v == group.version));
         if !ok {
             return false;
         }
@@ -279,7 +314,9 @@ pub fn load_overlays_in(root: &Path, primary: &RecordingFile) -> Vec<Arc<Recordi
         return Vec::new();
     }
     let dir = recording_dir_in(root, primary);
-    let _guard = try_lock_dir_shared(&dir);
+    let owned = dir.join(CACHE_MARKER).is_file();
+    let guard = owned.then(|| try_lock_dir_shared(&dir)).flatten();
+    let can_clean = owned && guard.is_some();
     let Ok(entries) = fs::read_dir(&dir) else {
         return Vec::new();
     };
@@ -292,15 +329,18 @@ pub fn load_overlays_in(root: &Path, primary: &RecordingFile) -> Vec<Arc<Recordi
     if paths.is_empty() {
         return Vec::new();
     }
-    touch_used(&dir);
+    if owned {
+        touch_used(&dir);
+    }
     let mut overlays = Vec::with_capacity(paths.len());
     for path in paths {
         if let Some(source) = open_valid_overlay(primary, &path) {
             overlays.push(source);
-        } else {
+        } else if can_clean {
             let _ = fs::remove_file(&path);
         }
     }
+    drop(guard);
     overlays
 }
 
@@ -310,23 +350,28 @@ pub fn load_overlays(primary: &RecordingFile) -> Vec<Arc<RecordingSource>> {
 
 pub fn cached_groups_on_disk_in(root: &Path, primary: &RecordingFile) -> BTreeSet<String> {
     let overlays = load_overlays_in(root, primary);
-    let mut present: BTreeMap<String, u32> = BTreeMap::new();
-    for decl in &primary.root().forms {
-        if decl.derived {
-            present.insert(decl.name.clone(), decl.version);
-        }
-    }
+    let mut present: BTreeMap<String, (u32, bool)> = file_verified_forms(primary).unwrap_or_default();
     for overlay in &overlays {
-        for decl in &overlay.recording_file().root().forms {
-            if decl.derived {
-                present.insert(decl.name.clone(), decl.version);
+        if let Some(forms) = file_verified_forms(overlay.recording_file()) {
+            for (name, (version, complete)) in forms {
+                present
+                    .entry(name)
+                    .and_modify(|(v, ok)| {
+                        if *v == version {
+                            *ok |= complete;
+                        } else {
+                            *v = version;
+                            *ok = complete;
+                        }
+                    })
+                    .or_insert((version, complete));
             }
         }
     }
     let mut ready = BTreeSet::new();
     for group in expected_groups() {
-        let ok = group.mandatory.iter().all(|name| present.get(name) == Some(&group.version))
-            && group.optional.iter().all(|name| present.get(name).is_none_or(|&v| v == group.version));
+        let ok = group.mandatory.iter().all(|name| present.get(name) == Some(&(group.version, true)))
+            && group.optional.iter().all(|name| present.get(name).is_none_or(|&(v, _)| v == group.version));
         if ok {
             ready.insert(group.name);
         }

@@ -624,9 +624,9 @@ struct History {
     stale: bool,
 }
 
-fn history(path: &Path, branch: Option<u64>) -> Result<History, Failure> {
+fn history(path: &Path, branch: Option<u64>, cache_root: Option<&Path>) -> Result<History, Failure> {
     use replay::campaign::recorded::{Recorded, Threads, Views};
-    let recorded = Recorded::open_path_immediate(path, Threads::Global).map_err(|error| data::open_failure(path, &error.to_string(), data::Unopened::of(&error)))?;
+    let recorded = Recorded::open_path_immediate_in(path, Threads::Global, cache_root).map_err(|error| data::open_failure(path, &error.to_string(), data::Unopened::of(&error)))?;
     let reader = recorded.reader();
     let choices = data::reader::chosen(&reader.branches().runs, &BTreeMap::new()).unwrap_or_default();
     let lines = data::reader::lines(reader, &choices).map_err(|why| data::open_failure(path, &why, data::Unopened::Unreadable))?;
@@ -1278,7 +1278,8 @@ fn views_of(hour: i32, countries: &[String], also: &[i32]) -> Vec<View> {
 fn run_inner(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
     let began = Instant::now();
     let asked = asked(request)?;
-    let history = history(&asked.recording, asked.branch)?;
+    let cache_root = super::cache_root_for(request);
+    let history = history(&asked.recording, asked.branch, cache_root.as_deref())?;
     let span = timeline::Span::new(history.first, history.last).ok_or_else(|| data::open_failure(&asked.recording, "its history holds no hours", data::Unopened::Unreadable))?;
     let hour = asked.hour.unwrap_or((history.last - PLAYBACK_ROOM).max(history.first));
     for hour in std::iter::once(hour).chain(asked.also.iter().copied()) {

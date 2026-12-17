@@ -216,10 +216,21 @@ fn recording_of(request: &Request) -> Result<PathBuf, Failure> {
     data::recording_path(request.path("recording").ok_or_else(|| Failure::usage("args.missing", "A recording is needed."))?)
 }
 
+fn cache_root_for(request: &Request) -> Option<PathBuf> {
+    if request.data.is_none()
+        && std::env::var_os(recorder_forms::local_cache::FORM_CACHE_ENV).is_some_and(|v| !v.is_empty())
+    {
+        return None;
+    }
+    let folders = user_folders(request.data.as_deref());
+    dashboard_core::config::Config::content_cache_dir_in(&folders).ok().map(|dir| dir.join("form-cache"))
+}
+
 fn recording_details(request: &Request) -> Result<Reply, Failure> {
     use replay::campaign::recorded::{Recorded, Threads};
     let path = recording_of(request)?;
-    let recorded = Recorded::open_path_immediate(&path, Threads::Global).map_err(|error| data::open_failure(&path, &error.to_string(), data::Unopened::of(&error)))?;
+    let cache_root = cache_root_for(request);
+    let recorded = Recorded::open_path_immediate_in(&path, Threads::Global, cache_root.as_deref()).map_err(|error| data::open_failure(&path, &error.to_string(), data::Unopened::of(&error)))?;
     let result = if request.command.name == "recording info" {
         recording_info(request, &path, &recorded)
     } else {
@@ -336,6 +347,7 @@ struct ReaderKey {
     branch: Option<u64>,
     joins: BTreeMap<u64, u64>,
     show_hidden: bool,
+    cache_root: Option<PathBuf>,
 }
 
 struct PreparedData {
@@ -375,7 +387,8 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>, session: Option<&crate::publis
         after: data::cursor(request.str("after"))?,
     };
     let branch = request.int("branch").map(|branch| u64::try_from(branch).unwrap_or(u64::MAX));
-    let key = ReaderKey { path, branch, joins: joins(request)?, show_hidden: request.flag("showHidden") };
+    let cache_root = cache_root_for(request);
+    let key = ReaderKey { path, branch, joins: joins(request)?, show_hidden: request.flag("showHidden"), cache_root: cache_root.clone() };
     let path = &key.path;
     let held = {
         let mut readers = READERS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -391,6 +404,7 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>, session: Option<&crate::publis
                 cancel: Some(Arc::clone(ctx.cancel)),
                 can_write_in: Some(refresh_guard(request, session)),
                 replaced_in_place: Some(Arc::clone(&replaced)),
+                cache_root,
                 ..Default::default()
             };
             let opened = data::reader::open_for(path, branch, &key.joins, key.show_hidden, Some((&instance, [from, to])), &control, &|| {
@@ -1668,17 +1682,14 @@ mod tests {
         use std::io::Write;
         let root = Scratch(std::env::temp_dir().join(format!("battleplan-agent-stale-{}", std::process::id())));
         std::fs::create_dir_all(&root.0).unwrap();
+        let data_dir = root.0.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
         let path = root.0.join("stale.battleplan");
         let campaign = format!("agent-stale-{}", std::process::id());
         dashboard_base::test_fixtures::fixture_recording(&path, campaign.as_bytes(), 4);
-
-        let src = replay::campaign::recorded::Recorded::open_path_immediate(&path, replay::campaign::recorded::Threads::Global).unwrap();
-        let cache_dir = recorder_forms::local_cache::recording_dir(src.reader().file().unwrap());
-        let _ = std::fs::remove_dir_all(&cache_dir);
-        drop(src);
         let stale_bytes = std::fs::read(&path).unwrap();
 
-        let info_req = request(&["recording", "info", path.to_str().unwrap()]);
+        let info_req = request(&["recording", "info", path.to_str().unwrap(), "--data", data_dir.to_str().unwrap()]);
         let info = execute(&info_req, &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None });
         let info_val = info.result.expect("recording info succeeds");
         assert_eq!(info_val["analytics"]["state"], "stale", "recording info reports stale without rewriting: {info_val}");
@@ -1686,7 +1697,7 @@ mod tests {
         assert!(stale_before >= 1);
         assert_eq!(std::fs::read(&path).unwrap(), stale_bytes, "recording info must not rewrite the file");
 
-        let br_req = request(&["recording", "branches", path.to_str().unwrap()]);
+        let br_req = request(&["recording", "branches", path.to_str().unwrap(), "--data", data_dir.to_str().unwrap()]);
         let br = execute(&br_req, &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None });
         assert!(br.result.is_ok(), "recording branches succeeds immediately");
         assert_eq!(std::fs::read(&path).unwrap(), stale_bytes, "recording branches must not rewrite the file");
@@ -1700,7 +1711,7 @@ mod tests {
             })
             .next()
             .expect("registered derived dataset");
-        let read_req = request(&["data", "read", path.to_str().unwrap(), &ds_name, "--hour", "0"]);
+        let read_req = request(&["data", "read", path.to_str().unwrap(), &ds_name, "--hour", "0", "--data", data_dir.to_str().unwrap()]);
         let read = || execute(&read_req, &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None });
         let refreshed = read();
         assert!(refreshed.result.is_ok(), "data read brings stale form up to date before answering: {:?}", refreshed.result);
@@ -1710,15 +1721,13 @@ mod tests {
         assert!(stale_after < stale_before, "data read cached at least one group: before={stale_before} after={stale_after}");
         assert!(refreshed.warnings.is_empty(), "local form cache did not replace the recording: {:?}", refreshed.warnings);
         assert!(read().warnings.is_empty(), "a warm read did not replace the recording");
-        let _ = std::fs::remove_dir_all(&cache_dir);
 
         let open_path = root.0.join("still-recording.battleplan");
         let open_campaign = format!("agent-open-{}", std::process::id());
         dashboard_base::test_fixtures::fixture_recording(&open_path, open_campaign.as_bytes(), 4);
-        let src = replay::campaign::recorded::Recorded::open_path_immediate(&open_path, replay::campaign::recorded::Threads::Global).unwrap();
+        let cache_root = dashboard_core::config::Config::content_cache_dir_in(&user_folders(Some(&data_dir))).unwrap().join("form-cache");
+        let src = replay::campaign::recorded::Recorded::open_path_immediate_in(&open_path, replay::campaign::recorded::Threads::Global, Some(&cache_root)).unwrap();
         let file = src.reader().file().unwrap();
-        let open_cache_dir = recorder_forms::local_cache::recording_dir(file);
-        let _ = std::fs::remove_dir_all(&open_cache_dir);
         let mut root_dir = file.root().clone();
         root_dir.open = file.runs().to_vec();
         root_dir.finished = None;
@@ -1732,9 +1741,9 @@ mod tests {
         out.write_all(&foot).unwrap();
         drop(out);
 
-        let open_info = execute(&request(&["recording", "info", open_path.to_str().unwrap()]), &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None }).result.unwrap();
+        let open_info = execute(&request(&["recording", "info", open_path.to_str().unwrap(), "--data", data_dir.to_str().unwrap()]), &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None }).result.unwrap();
         assert_eq!(open_info["analytics"]["state"], "stillRecording");
-        let refused = execute(&request(&["data", "read", open_path.to_str().unwrap(), &ds_name, "--hour", "0"]), &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None });
+        let refused = execute(&request(&["data", "read", open_path.to_str().unwrap(), &ds_name, "--hour", "0", "--data", data_dir.to_str().unwrap()]), &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None });
         assert_eq!(refused.result.unwrap_err().code, "data.notUpToDate", "still-recording stale form refuses by name, never prints stale data");
     }
 
@@ -1743,14 +1752,13 @@ mod tests {
         use std::sync::mpsc;
         let root = Scratch(std::env::temp_dir().join(format!("battleplan-agent-updating-{}", std::process::id())));
         std::fs::create_dir_all(&root.0).unwrap();
+        let data_dir = root.0.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let cache_root = dashboard_core::config::Config::content_cache_dir_in(&user_folders(Some(&data_dir))).unwrap().join("form-cache");
         let path = root.0.join("updating.battleplan");
         let campaign = format!("agent-updating-{}", std::process::id());
         dashboard_base::test_fixtures::fixture_recording(&path, campaign.as_bytes(), 4);
 
-        let src = replay::campaign::recorded::Recorded::open_path_immediate(&path, replay::campaign::recorded::Threads::Global).unwrap();
-        let cache_dir = recorder_forms::local_cache::recording_dir(src.reader().file().unwrap());
-        let _ = std::fs::remove_dir_all(&cache_dir);
-        drop(src);
         let ds_name = recorder_forms::cache::expected_groups()
             .into_iter()
             .flat_map(|group| group.mandatory)
@@ -1766,6 +1774,7 @@ mod tests {
         let entered_tx = Mutex::new(Some(entered_tx));
         let release_rx = Mutex::new(Some(release_rx));
         let bg_path = path.clone();
+        let bg_cache = cache_root;
         let bg = std::thread::spawn(move || {
             let control = replay::campaign::recorded::OpenControl {
                 cancel: None,
@@ -1777,21 +1786,23 @@ mod tests {
                         let _ = rx.recv();
                     }
                 })),
+                cache_root: Some(bg_cache),
                 ..Default::default()
             };
             replay::campaign::recorded::Recorded::refresh_in_background(&bg_path, replay::campaign::recorded::Threads::Global, &control, || {})
         });
 
         entered_rx.recv().expect("background refresh entered rebuild");
-        let info_req = request(&["recording", "info", path.to_str().unwrap()]);
+        let info_req = request(&["recording", "info", path.to_str().unwrap(), "--data", data_dir.to_str().unwrap()]);
         let info = execute(&info_req, &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None }).result.unwrap();
         assert_eq!(info["analytics"]["state"], "updating", "recording info reports updating while background refresh holds the lock: {info}");
 
         assert!(crate::details::reading::registered(&ds_name).is_some(), "the fixture's derived form {ds_name} is a dataset data read answers");
         let cli_path = path;
+        let cli_data = data_dir;
         let (waiting_tx, waiting_rx) = mpsc::channel();
         let reader_thread = std::thread::spawn(move || {
-            let req = request(&["data", "read", cli_path.to_str().unwrap(), &ds_name, "--hour", "0"]);
+            let req = request(&["data", "read", cli_path.to_str().unwrap(), &ds_name, "--hour", "0", "--data", cli_data.to_str().unwrap()]);
             let progress = move |value: Value| {
                 if value["what"] == "waiting" {
                     let _ = waiting_tx.send(value);
@@ -1807,7 +1818,6 @@ mod tests {
         let reply = reader_thread.join().expect("reader join");
         assert!(reply.result.is_ok(), "data read waited for the running update and answered with current data: {:?}", reply.result);
         assert!(reply.warnings.is_empty(), "the background task cached the analytics, not this read");
-        let _ = std::fs::remove_dir_all(&cache_dir);
     }
 
     #[test]

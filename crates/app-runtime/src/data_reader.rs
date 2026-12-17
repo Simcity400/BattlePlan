@@ -271,7 +271,7 @@ fn history(reader: &recording::Reader, branch: Option<u64>, joins: &BTreeMap<u64
 
 pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool, request: Option<(&Instance, [i32; 2])>, control: &OpenControl, on_waiting: &dyn Fn()) -> Result<Opened, Unread> {
     use replay::campaign::recorded::{Refreshed, Threads, Views};
-    let immediate = Recorded::open_path_immediate(path, Threads::Global).map_err(Unread::opening)?;
+    let immediate = Recorded::open_path_immediate_in(path, Threads::Global, control.cache_root.as_deref()).map_err(Unread::opening)?;
     let (mut number, mut line, mut span) = history(immediate.reader(), branch, joins)?;
     let stale_before = recorder_forms::local_cache::missing_groups(immediate.reader());
     let should_refresh = matches!(immediate.views, Views::Stale { .. } | Views::Updating)
@@ -289,7 +289,7 @@ pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, sh
         drop(immediate);
         let current = match Recorded::refresh_in_background(path, Threads::Global, &narrow_control, on_waiting).map_err(Unread::opening)? {
             Refreshed::Updated { recorded, .. } => *recorded,
-            Refreshed::Kept(_) => Recorded::open_path_immediate(path, Threads::Global).map_err(Unread::opening)?,
+            Refreshed::Kept(_) => Recorded::open_path_immediate_in(path, Threads::Global, control.cache_root.as_deref()).map_err(Unread::opening)?,
         };
         (number, line, span) = history(current.reader(), branch, joins)?;
         current

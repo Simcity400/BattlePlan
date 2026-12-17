@@ -2635,7 +2635,18 @@ pub(crate) fn stored_run(raw: &[u8]) -> Result<StoredRun, Refused> {
     let states = if parsed.planed { parsed.states } else { vec![VALUE; count] };
     let marked = parsed.planed;
     let numbers = parsed.numbers;
-    let edits = Out { bytes: parsed.edits };
+    let edits = if parsed.use_dict {
+        let mut expanded = Out::new();
+        for i in 0..parsed.dict_ids.len() {
+            let (ds, dl) = parsed.dict_spans[parsed.dict_ids[i] as usize];
+            expanded.varint(parsed.dict_fronts[i]);
+            expanded.varint(parsed.dict_backs[i]);
+            expanded.blob(&parsed.dict_blob[ds as usize..(ds + dl) as usize]);
+        }
+        expanded
+    } else {
+        Out { bytes: parsed.edits }
+    };
     Ok(StoredRun { kind, after, through, run: ChangeRun { first: after, groups, keys, states, marked, numbers, edits } })
 }
 

@@ -2086,7 +2086,12 @@ impl Shell {
         }
         while !self.analytics_refreshes.is_empty() {
             self.start_next_refresh();
-            let Some((&role, entry)) = self.analytics_refreshes.iter().next() else {
+            let Some((&role, entry)) = self
+                .analytics_refreshes
+                .iter()
+                .find(|(_, entry)| matches!(entry.work, RefreshWork::Running(_)))
+                .or_else(|| self.analytics_refreshes.iter().next())
+            else {
                 break;
             };
             let mut done = None;
@@ -8435,6 +8440,11 @@ impl Shell {
 
     fn priority_groups_for(&self, role: Role) -> std::collections::BTreeSet<String> {
         let mut groups = std::collections::BTreeSet::new();
+        if self.app.campaigns().shown_role() == Some(role)
+            && (self.app.page() == Location::Map || self.app.map_place().is_some())
+        {
+            groups.extend(recorder_forms::cache::groups_for_dataset("map.engaged"));
+        }
         for placement in self.app.pages().placements() {
             if self.app.role_for(placement.reads) != role {
                 continue;
@@ -8452,24 +8462,60 @@ impl Shell {
         groups
     }
 
-    fn rebind_reader_caches(&mut self, role: Role, new_reader: &Arc<Reader>) {
-        let weak = Arc::downgrade(new_reader);
-        if let Some((scope, _)) = self.countries.get_mut(&role) {
-            scope.reader = weak.clone();
+    fn reader_has_engaged(reader: &Reader) -> bool {
+        recorder_forms::cache::version_of("map.engaged")
+            .is_some_and(|version| matches!(reader.native().reader().form("map.engaged", version), recording::Stored::Current(_)))
+    }
+
+    fn refresh_map_if_engaged_ready(
+        &mut self,
+        outgoing: Option<&Arc<Reader>>,
+        new_reader: &Arc<Reader>,
+        ready_groups: Option<&std::collections::BTreeSet<String>>,
+    ) {
+        let engaged_arrived = ready_groups.is_some_and(|groups| groups.contains("map.engaged"))
+            || (outgoing.is_none_or(|old| !Self::reader_has_engaged(old)) && Self::reader_has_engaged(new_reader));
+        if !engaged_arrived {
+            return;
         }
-        if let Some((scope, _)) = self.countries_failed.get_mut(&role) {
-            scope.reader = weak.clone();
+        if let Some(surface) = self.app.map_place()
+            && (self.map.is_open() || self.map.loading())
+            && self.app.map().showing().is_some_and(|showing| {
+                new_reader.holds(&showing.recording, &showing.revision, &showing.joins)
+            })
+        {
+            self.drain([AppEvent::Map(surface, MapEvent::Retry)].into());
+            self.redraw = true;
         }
-        if let Some(scope) = self.countries_asked.get_mut(&role) {
-            scope.reader = weak.clone();
+    }
+
+    fn rebind_reader_caches(&mut self, role: Role, outgoing: Option<&Arc<Reader>>, new_reader: &Arc<Reader>) {
+        let Some(outgoing) = outgoing else { return };
+        let old_weak = Arc::downgrade(outgoing);
+        let new_weak = Arc::downgrade(new_reader);
+        if let Some((scope, _)) = self.countries.get_mut(&role)
+            && scope.reader.ptr_eq(&old_weak)
+        {
+            scope.reader = new_weak.clone();
+        }
+        if let Some((scope, _)) = self.countries_failed.get_mut(&role)
+            && scope.reader.ptr_eq(&old_weak)
+        {
+            scope.reader = new_weak.clone();
+        }
+        if self.countries_asked.get(&role).is_some_and(|scope| scope.reader.ptr_eq(&old_weak)) {
+            self.countries_asked.remove(&role);
         }
         if let Some((scope, _)) = self.picker_countries.as_mut()
             && scope.role == role
+            && scope.reader.ptr_eq(&old_weak)
         {
-            scope.reader = weak.clone();
+            scope.reader = new_weak.clone();
         }
-        if let Some((held, _, _)) = self.groups.get_mut(&role) {
-            *held = weak;
+        if let Some((held, _, _)) = self.groups.get_mut(&role)
+            && held.ptr_eq(&old_weak)
+        {
+            *held = new_weak;
         }
     }
 
@@ -8490,10 +8536,11 @@ impl Shell {
         if !matches_open {
             return;
         }
-        self.rebind_reader_caches(role, &new_reader);
-        self.readers.insert(role, new_reader);
+        let outgoing = self.readers.insert(role, Arc::clone(&new_reader));
+        self.rebind_reader_caches(role, outgoing.as_ref(), &new_reader);
         self.readers_rev = self.readers_rev.wrapping_add(1);
         let retried = self.dashboard.refresh_not_up_to_date_for(role, ready_groups);
+        self.refresh_map_if_engaged_ready(outgoing.as_ref(), &new_reader, Some(ready_groups));
         if retried || ready_groups.contains("map.engaged") {
             self.redraw = true;
         }
@@ -8523,18 +8570,18 @@ impl Shell {
             if cancel_shard.load(std::sync::atomic::Ordering::Acquire) {
                 return;
             }
-            let attached = {
+            let sent = {
                 let mut guard = shard_reader.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(next) = io::attach_overlay_path(&guard, &shard_path, &groups) {
                     let next = Arc::new(next);
                     *guard = Arc::clone(&next);
-                    Some(next)
+                    let _ = tx_shard.send(RefreshSignal::ShardReady { reader: next, groups });
+                    true
                 } else {
-                    None
+                    false
                 }
             };
-            if let Some(updated) = attached {
-                let _ = tx_shard.send(RefreshSignal::ShardReady { reader: updated, groups });
+            if sent {
                 (wake_shard)();
             }
         });
@@ -8554,6 +8601,7 @@ impl Shell {
             })),
             priority_groups,
             on_shard_ready: Some(on_shard_ready),
+            cache_root: Some(self.folders.content_cache.join("form-cache")),
             ..Default::default()
         };
         let wake_done = Arc::clone(&self.wake);
@@ -8639,8 +8687,8 @@ impl Shell {
             Ok(Ok((new_recording, new_reader))) => {
                 dashboard_base::stamps::first("analytics: current");
                 let new_reader = Arc::new(new_reader);
-                self.rebind_reader_caches(role, &new_reader);
-                self.readers.insert(role, Arc::clone(&new_reader));
+                let outgoing = self.readers.insert(role, Arc::clone(&new_reader));
+                self.rebind_reader_caches(role, outgoing.as_ref(), &new_reader);
                 self.readers_rev = self.readers_rev.wrapping_add(1);
                 self.prewarmed.remove(&role);
                 let mut queue = VecDeque::new();
@@ -8649,6 +8697,7 @@ impl Shell {
                 if stale.is_none() {
                     self.dashboard.set_analytics_updating(role, None);
                     self.dashboard.refresh_not_up_to_date(role);
+                    self.refresh_map_if_engaged_ready(outgoing.as_ref(), &new_reader, None);
                     self.redraw = true;
                 }
             }
@@ -10655,13 +10704,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("closing.battleplan");
+        let cache_root = std::env::temp_dir().join(format!("battleplan-shell-close-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache_root);
         let campaign = format!("shell-close-{}", std::process::id());
         dashboard_base::test_fixtures::fixture_recording(&path, campaign.as_bytes(), 8);
-
-        let src = replay::campaign::recorded::Recorded::open_path_immediate(&path, replay::campaign::recorded::Threads::Global).unwrap();
-        let cache_dir = recorder_forms::local_cache::recording_dir(src.reader().file().unwrap());
-        let _ = std::fs::remove_dir_all(&cache_dir);
-        drop(src);
         let original_bytes = std::fs::read(&path).unwrap();
 
         let (recording, reader) = crate::io::open_watched_immediate(&path, &app_state::session::Joins::new(), || Ok(())).unwrap();
@@ -10675,7 +10721,12 @@ mod tests {
             let _ = entered_tx.send(());
             let _ = tx_progress.send(super::RefreshSignal::Progress(update));
         });
-        let control = replay::campaign::recorded::OpenControl { cancel: Some(Arc::clone(&cancel)), progress: Some(progress), ..Default::default() };
+        let control = replay::campaign::recorded::OpenControl {
+            cancel: Some(Arc::clone(&cancel)),
+            progress: Some(progress),
+            cache_root: Some(cache_root.clone()),
+            ..Default::default()
+        };
         let path_bg = path.clone();
         let reader = Arc::new(reader);
         let reader_bg = Arc::clone(&reader);
@@ -10711,7 +10762,7 @@ mod tests {
         assert_eq!(siblings, vec![std::ffi::OsString::from("closing.battleplan")], "no temp file left beside recording: {siblings:?}");
         assert_eq!(std::fs::read(&path).unwrap(), original_bytes, "original recording untouched on close mid-update");
         drop(reader);
-        let _ = std::fs::remove_dir_all(&cache_dir);
+        let _ = std::fs::remove_dir_all(&cache_root);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

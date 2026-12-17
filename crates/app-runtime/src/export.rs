@@ -2003,6 +2003,7 @@ fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch
         cancel: Some(Arc::clone(&control.stop)),
         can_write_in: Some(Arc::new(move |folder| guarded.can_refresh_in(folder))),
         replaced_in_place,
+        cache_root: Some(cache.join("form-cache")),
         ..Default::default()
     };
     let (recording, reader) = crate::io::open_watched_with(&args.recording, &args.joins, &opening, active)?;

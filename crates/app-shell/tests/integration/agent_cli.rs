@@ -576,10 +576,6 @@ fn analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_a
     let recording = root.path.join("stale.battleplan");
     let campaign = format!("refresh-folders-{}", std::process::id());
     common::cached_fixture_recording(&recording, campaign.as_bytes(), 4);
-    let source = replay::campaign::recorded::Recorded::open_path_immediate(&recording, replay::campaign::recorded::Threads::Global).unwrap();
-    let cache_dir = recorder_forms::local_cache::recording_dir(source.reader().file().unwrap());
-    let _ = std::fs::remove_dir_all(&cache_dir);
-    drop(source);
     let dataset = recorder_forms::cache::expected_groups()
         .into_iter()
         .flat_map(|group| group.mandatory)
@@ -593,6 +589,12 @@ fn analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_a
 
     let (caller, _, game) = profile(&root, "caller");
     let (session, user, _) = profile(&root, "session");
+    let caller_cache = dashboard_core::config::Config::content_cache_dir_in(&platform::Folders::under(&caller, &caller)).unwrap().join("form-cache");
+    let session_cache = dashboard_core::config::Config::content_cache_dir_in(&platform::Folders::under(&session, &session)).unwrap().join("form-cache");
+    let clear_caches = || {
+        let _ = std::fs::remove_dir_all(&caller_cache);
+        let _ = std::fs::remove_dir_all(&session_cache);
+    };
     ok(&root, &["session", "start", "guarded", "--data", session.to_str().unwrap(), "--from-profile"]);
     let read = |path: &std::path::Path, extra: &[&str]| {
         let mut args = vec!["data", "read", path.to_str().unwrap(), &dataset, "--hour", "0", "--data", caller.to_str().unwrap()];
@@ -602,7 +604,7 @@ fn analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_a
         reply
     };
     for protected in [&game, &user] {
-        let _ = std::fs::remove_dir_all(&cache_dir);
+        clear_caches();
         let path = protected.join("stale.battleplan");
         std::fs::write(&path, &stale).unwrap();
         let reply = read(&path, &["--session", "guarded"]);
@@ -615,13 +617,13 @@ fn analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_a
         "data", "export", path.to_str().unwrap(), &dataset, "--hour", "0", "--data", caller.to_str().unwrap(),
         "--session", "guarded", "--out", csv.to_str().unwrap(), "--confirm", "--overwrite",
     ]).1;
-    let _ = std::fs::remove_dir_all(&cache_dir);
+    clear_caches();
     let guarded = user.join("stale.battleplan");
     let reply = export(&guarded);
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply.get("warnings").is_none(), "{reply}");
     assert!(std::fs::read(&guarded).unwrap() == stale);
-    let _ = std::fs::remove_dir_all(&cache_dir);
+    clear_caches();
     let exported = root.path.join("export.battleplan");
     std::fs::write(&exported, &stale).unwrap();
     let reply = export(&exported);
@@ -629,7 +631,7 @@ fn analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_a
     assert!(std::fs::read(&exported).unwrap() == stale, "local cache must never modify the recording");
     assert!(reply.get("warnings").is_none(), "{reply}");
     let failed_read = |flags: &[&str]| {
-        let _ = std::fs::remove_dir_all(&cache_dir);
+        clear_caches();
         std::fs::write(&recording, &stale).unwrap();
         let mut args = vec!["data", "read", recording.to_str().unwrap(), &dataset, "--data", caller.to_str().unwrap()];
         args.extend_from_slice(flags);
@@ -657,7 +659,7 @@ fn analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_a
         assert!(reply.get("warnings").is_none(), "{reply}");
     }
     for flags in [&[][..], &["--format", "csv"], &["--session", "guarded"]] {
-        let _ = std::fs::remove_dir_all(&cache_dir);
+        clear_caches();
         std::fs::write(&recording, &stale).unwrap();
         let reply = read(&recording, flags);
         assert!(std::fs::read(&recording).unwrap() == stale);
@@ -665,7 +667,7 @@ fn analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_a
         assert!(read(&recording, flags).get("warnings").is_none());
     }
     let protected = game.join("stale.battleplan");
-    let _ = std::fs::remove_dir_all(&cache_dir);
+    clear_caches();
     assert!(read(&protected, &[]).get("warnings").is_none());
     assert!(std::fs::read(&protected).unwrap() == stale, "a direct read replaced the caller's protected recording");
     ok(&root, &["app", "open", protected.to_str().unwrap(), "--data", caller.to_str().unwrap(), "--session", "guarded"]);
@@ -674,24 +676,24 @@ fn analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_a
         "render", path.to_str().unwrap(), "--target", target, "--hour", "0", "--size", "640x360",
         "--out", rendered.to_str().unwrap(), "--data", caller.to_str().unwrap(), "--confirm", "--overwrite",
     ]).1;
-    let _ = std::fs::remove_dir_all(&cache_dir);
+    clear_caches();
     let reply = render(&protected, "page:overview");
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply.get("warnings").is_none(), "{reply}");
     assert!(std::fs::read(&protected).unwrap() == stale, "the headless desktop or renderer replaced the caller's protected recording");
-    let _ = std::fs::remove_dir_all(&cache_dir);
+    clear_caches();
     let writable = root.path.join("render.battleplan");
     std::fs::write(&writable, &stale).unwrap();
     let reply = render(&writable, "page:missing");
     assert_eq!(reply["ok"], false, "{reply}");
     assert!(std::fs::read(&writable).unwrap() == stale);
     assert!(reply.get("warnings").is_none(), "{reply}");
-    let _ = std::fs::remove_dir_all(&cache_dir);
+    clear_caches();
     let reply = render(&writable, "page:overview");
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(std::fs::read(&writable).unwrap() == stale);
     assert!(reply.get("warnings").is_none(), "{reply}");
-    let _ = std::fs::remove_dir_all(&cache_dir);
+    clear_caches();
 }
 
 #[test]

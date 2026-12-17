@@ -414,7 +414,7 @@ fn where_files_differ(want: &[u8], got: &[u8]) -> String {
                     if (x.first, x.last, x.closed, x.keys, x.changes) != (y.first, y.last, y.closed, y.keys, y.changes) {
                         return format!("{at}: run {run}, {title}, column {column}: epoch {}..={} ({} keys, {} changes) against {}..={} ({} keys, {} changes)", x.first, x.last, x.keys, x.changes, y.first, y.last, y.keys, y.changes);
                     }
-                    if a.epoch(x, x.chunks()).unwrap() != b.epoch(y, y.chunks()).unwrap() {
+                    if a.epoch(x, recording_format::ALL_CHUNKS).unwrap() != b.epoch(y, recording_format::ALL_CHUNKS).unwrap() {
                         return format!("{at}: run {run}, {title}, column {column}: epoch {}..={} holds other values", x.first, x.last);
                     }
                 }
@@ -933,7 +933,7 @@ fn reads_whole(path: &Path) {
             file.keys(table).unwrap();
             for column in &table.columns {
                 for entry in epochs(&file, column) {
-                    file.epoch(&entry, entry.chunks()).unwrap();
+                    file.epoch(&entry, recording_format::ALL_CHUNKS).unwrap();
                 }
             }
             for block in &table.log_blocks {
@@ -963,7 +963,7 @@ fn column_hours(file: &RecordingFile, dir: &recording_format::RunDir, table: usi
                 out.push(Vec::new());
                 continue;
             };
-            let held = file.epoch(&entry, entry.chunks()).unwrap();
+            let held = file.epoch(&entry, recording_format::ALL_CHUNKS).unwrap();
             held.reset(&mut values, hour);
             epoch = Some(held);
         }
