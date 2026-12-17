@@ -26,7 +26,8 @@ import sys
 import tomllib
 from pathlib import Path
 
-KEEPS_UNIT_TESTS = ("collector", "engine", "test-unify", "recording-format", "recording-writer", "replay-rows", "replay-journal")
+KEEPS_UNIT_TESTS = ("collector", "engine", "test-unify", "replay-rows")
+ALSO_KEEP_UNIT_TESTS = ("recording-format", "recording-writer", "replay-journal")
 END_TO_END = "app-shell"
 ATTRIBUTE = re.compile(r"#!?\[(?:[^\[\]]|\[[^\[\]]*\])*\]")
 TEST_ATTRIBUTE = re.compile(r"^#!?\[(?:[a-z_]+::)*test\]$|^#!?\[bench\]$|^#!?\[cfg(?:_attr)?\(.*(?<![\w\"-])test(?![\w-])")
@@ -35,7 +36,7 @@ MESSAGE = "unit tests live only in the collector, engine and recording format cr
 
 
 def keeps_unit_tests(crate):
-    return crate.startswith(KEEPS_UNIT_TESTS)
+    return crate.startswith(KEEPS_UNIT_TESTS) or crate in ALSO_KEEP_UNIT_TESTS
 
 
 def source_findings(relative, text):

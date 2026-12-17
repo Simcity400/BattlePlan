@@ -61,6 +61,7 @@ class Tree(unittest.TestCase):
         kept = ("collector-air", "engine-native", "recording-format", "replay-rows-land", "replay-journal")
         self.assertEqual(self.found(lambda root: [crate(root, name, loud, files) for name in kept]), [])
         self.assertEqual(len(self.found(lambda root: crate(root, "replay-data", loud, files))), 5)
+        self.assertEqual(len(self.found(lambda root: crate(root, "recording-writer-ui", loud, files))), 5)
 
     def test_the_end_to_end_folder_is_the_one_tests_folder_allowed(self):
         loud = '[package]\nname = "app-shell"\n[dev-dependencies]\nserde = "1"\n'
