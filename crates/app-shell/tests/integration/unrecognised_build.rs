@@ -238,8 +238,8 @@ fn a_build_whose_registries_and_cursors_do_not_verify_loads_the_map_with_its_sta
                 ("map/ambient_object.txt", AMBIENT),
             ],
             withheld: &[(Part::Registries, REGISTRIES), (Part::Cursors, CURSORS)],
-            unrecorded: None,
             raid_cache: Some("zz_raid"),
+            ..Variant::default()
         },
         refusals: &[],
         named: vec![

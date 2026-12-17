@@ -60,6 +60,7 @@ pub struct Variant<'a> {
     pub withheld: &'a [(synthetic_game::Part, &'a str)],
     pub unrecorded: Option<&'a str>,
     pub raid_cache: Option<&'a str>,
+    pub truncated: Option<(TableId, i32, u32)>,
 }
 
 pub fn world(recording: &Path) -> synthetic_game::Built {
@@ -100,7 +101,7 @@ pub fn world_with(recording: &Path, variant: &Variant<'_>) -> synthetic_game::Bu
         content_reader_key_names::equipment_facts::gather,
     )
     .expect("the game facts of the synthetic map installation are packed");
-    let mut records = dashboard_core::test_fixtures::records(1, (0..HOURS).map(|hour| raided(frame(hour), variant.raid_cache)).collect());
+    let mut records = dashboard_core::test_fixtures::records(1, (0..HOURS).map(|hour| truncated(raided(frame(hour), variant.raid_cache), variant.truncated)).collect());
     let Record::SessionStart(session) = &mut records[0] else {
         unreachable!("a capture's records start with its session")
     };
@@ -256,6 +257,15 @@ impl Drop for Session {
             let _ = std::fs::remove_dir_all(&self.folder);
         }
     }
+}
+
+fn truncated(mut frame: DecodedFrame, cut: Option<(TableId, i32, u32)>) -> DecodedFrame {
+    if let Some((table, hour, missing)) = cut
+        && frame.hour == hour
+    {
+        frame.tables[table.index()] = TableView::Truncated { rows: TableRows::empty(table), missing }.into();
+    }
+    frame
 }
 
 fn raided(mut frame: DecodedFrame, raid_type: Option<&str>) -> DecodedFrame {
