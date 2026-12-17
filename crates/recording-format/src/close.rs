@@ -60,15 +60,19 @@ impl CloseRule {
         let floor_hour = first.saturating_add(floor - 1).max(first.saturating_add(1));
         if changes >= self.threshold(live) {
             floor_hour
-        } else {
+        } else if changes >= live.max(1) {
             let ceiling = self.ceiling.max(floor);
             first.saturating_add(ceiling - 1).max(floor_hour)
+        } else {
+            Hour::MAX
         }
     }
 
     pub fn closes(&self, first: Hour, hour: Hour, changes: u64, live: u64) -> bool {
         let span = hour - first + 1;
-        span >= self.floor.max(1) && (span >= self.ceiling || changes >= self.threshold(live))
+        span >= self.floor.max(1)
+            && ((span >= self.ceiling && changes >= live.max(1))
+                || changes >= self.threshold(live))
     }
 }
 

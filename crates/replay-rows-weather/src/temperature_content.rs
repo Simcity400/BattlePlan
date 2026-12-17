@@ -25,7 +25,7 @@ replay_rows::structure!(TemperatureFacts {
     settings: TemperatureFactSettings
 });
 impl Value for TemperatureFacts {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 3;
     const MINIMUM_ENCODED_BYTES: usize = 2 + TemperatureFactSettings::MINIMUM_ENCODED_BYTES;
 
@@ -91,7 +91,7 @@ replay_rows::structure!(TemperatureFactProvince {
     terrain_refusal: Vec<u8>
 });
 impl Value for TemperatureFactProvince {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 5;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 
@@ -191,7 +191,7 @@ replay_rows::structure!(TemperatureFactRegion {
     refusal: Vec<u8>
 });
 impl Value for TemperatureFactRegion {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 3;
     const MINIMUM_ENCODED_BYTES: usize = 2;
 
@@ -278,7 +278,7 @@ replay_rows::structure!(TemperatureFactPeriod {
     maximum: i64
 });
 impl Value for TemperatureFactPeriod {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 4;
     const MINIMUM_ENCODED_BYTES: usize = 4;
 
@@ -338,7 +338,7 @@ replay_rows::structure!(TemperatureFactSettings {
     terrain: Vec<TemperatureFactTerrain>
 });
 impl Value for TemperatureFactSettings {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 6;
     const MINIMUM_ENCODED_BYTES: usize = 6;
 
@@ -398,7 +398,7 @@ replay_rows::structure!(TemperatureFactTerrain {
     value: i64
 });
 impl Value for TemperatureFactTerrain {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 2;
     const MINIMUM_ENCODED_BYTES: usize = 2;
 

@@ -177,6 +177,36 @@ pub(crate) fn discard_quiet_passes() {
 pub(crate) fn drain_quiet_passes(apply: impl FnMut(QuietPass)) {
     QUIET_PASS_RING.drain(apply);
 }
+
+#[derive(Clone, Copy)]
+pub(crate) struct QuietDelayedStep {
+    pub owner_serial: u64,
+    pub generation: u64,
+    pub target: CountryIdentity,
+    pub hour: i32,
+    pub count: u32,
+    pub finished: bool,
+}
+
+static QUIET_DELAYED_RING: MpscRing<QuietDelayedStep> = MpscRing::new();
+
+#[inline]
+pub(crate) fn enqueue_quiet_delayed(item: QuietDelayedStep) -> bool {
+    QUIET_DELAYED_RING.push(item)
+}
+
+#[inline]
+pub(crate) fn quiet_delayed_pending() -> u64 {
+    QUIET_DELAYED_RING.pending_approx()
+}
+
+pub(crate) fn discard_quiet_delayed() {
+    QUIET_DELAYED_RING.drain(|_| {});
+}
+
+pub(crate) fn drain_quiet_delayed(apply: impl FnMut(QuietDelayedStep)) {
+    QUIET_DELAYED_RING.drain(apply);
+}
 use engine_decisions::decision_runtime as native;
 use engine_events::event_feed_sites::{CountryIdentity, provenance::World};
 use replay_data::event_feed_rows::{

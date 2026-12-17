@@ -680,6 +680,7 @@ impl Owner {
     fn new(base: usize, store: Store) -> Arc<Self> {
         crate::event_feed_history::decisions::discard_power_updates();
         crate::event_feed_history::decisions::discard_quiet_passes();
+        crate::event_feed_history::decisions::discard_quiet_delayed();
         Arc::new(Self {
             base,
             decision_sites: DecisionSites::resolve(base),
@@ -1019,6 +1020,32 @@ impl Owner {
                     script_demands(store);
                 }
             }
+            if crate::event_feed_history::decisions::quiet_delayed_pending() != 0 {
+                let mut drained = false;
+                let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
+                crate::event_feed_history::decisions::drain_quiet_delayed(|item| {
+                    if item.owner_serial != self.serial {
+                        return;
+                    }
+                    if FAULT.load(Ordering::SeqCst) != 0 {
+                        return;
+                    }
+                    drained = true;
+                    let mut fact = crate::event_feed_history::registry::marker_for(
+                        &memory,
+                        replay_data::event_feed_rows::EventFeedScriptChange::DelayedAdvance {
+                            count: item.count,
+                            finished: item.finished,
+                        },
+                        None,
+                    );
+                    fact.target = item.target;
+                    let _ = store.script_known(&memory, self.base, item.generation, item.hour, fact);
+                });
+                if drained {
+                    script_demands(store);
+                }
+            }
             let out = apply(store);
             let staged_epoch = store.staged_epoch();
             if self.staged_epoch.load(Ordering::Relaxed) != staged_epoch {
@@ -1207,6 +1234,42 @@ pub fn record(
             }
         }
         script_demands(store);
+    });
+}
+
+pub fn record_delayed_step(country: usize, count: u32, finished: bool, quiet: bool) {
+    let Some(owner) = (unsafe { SHARED.load(Ordering::Acquire).as_ref() }) else {
+        return;
+    };
+    if quiet
+        && finished
+        && !retained()
+        && !decisions::has_pending_pass()
+        && crate::event_feed_history::decisions::quiet_delayed_pending() < 3072
+        && let Some(generation) = crate::world_lifetime::token()
+        && let Some((target, hour)) =
+            decisions::resolve_delayed_country(owner.serial, generation, owner.base, country)
+    {
+        let busy = owner.busy.load(Ordering::Acquire);
+        let holder = busy & HOLDER;
+        if (busy & WORKER_WAITING == 0)
+            && (holder == 0 || holder == u64::from(Role::DecisionWriter.held()))
+            && crate::event_feed_history::decisions::enqueue_quiet_delayed(
+                crate::event_feed_history::decisions::QuietDelayedStep {
+                    owner_serial: owner.serial,
+                    generation,
+                    target,
+                    hour,
+                    count,
+                    finished,
+                },
+            )
+        {
+            return;
+        }
+    }
+    record_script(|world, memory, _| {
+        crate::event_feed_history::delayed::step(world, memory, country, count, finished).map(Some)
     });
 }
 

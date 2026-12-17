@@ -131,7 +131,7 @@ replay_rows::structure!(CharacterPortrait {
     identity: Vec<u8>
 });
 impl Value for CharacterPortrait {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 5;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 
@@ -476,18 +476,25 @@ impl<'a> IntoIterator for &'a ManpowerReferences {
     }
 }
 impl Value for ManpowerReferences {
-    const MINIMUM_ENCODED_BYTES: usize = 4;
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+    const HAS_COMPACT_ZERO: bool = true;
+    fn is_compact_zero(&self) -> bool {
+        self.is_empty()
+    }
+    fn compact_zero() -> Self {
+        Self::default()
+    }
     fn heap_bytes(&self) -> usize {
         self.0.as_ref().map_or(0, |values| {
             size_of::<Vec<u64>>() + 2 * size_of::<usize>() + values.capacity() * size_of::<u64>()
         })
     }
     fn encoded_bytes(&self) -> io::Result<usize> {
+        let count =
+            u32::try_from(self.len()).map_err(|_| invalid("reference count exceeds u32"))?;
         engine_allocation::add(
-            4,
-            self.len()
-                .checked_mul(8)
-                .ok_or_else(|| invalid("reference list size overflow"))?,
+            replay_rows::codec::varint_u32_len(count),
+            <u64 as Value>::encoded_many_bytes(self)?,
         )
     }
     fn try_clone(&self) -> io::Result<Self> {
@@ -496,7 +503,7 @@ impl Value for ManpowerReferences {
     fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
         let count =
             u32::try_from(self.len()).map_err(|_| invalid("reference count exceeds u32"))?;
-        output.extend_from_slice(&count.to_le_bytes());
+        replay_rows::codec::put_varint_u32(output, count);
         <u64 as Value>::encode_many(self, output)
     }
     fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
@@ -713,13 +720,14 @@ impl replay_rows::value::Value for ReservedCountryIntelSample {
     fn heap_bytes(&self) -> usize {
         0
     }
-    const MINIMUM_ENCODED_BYTES: usize = 8;
+    const MINIMUM_ENCODED_BYTES: usize = 2;
     #[cfg(any(test, feature = "test-support"))]
     const STRUCT_FIELDS: usize = 2;
 
     fn encoded_bytes(&self) -> io::Result<usize> {
         self.check_native_count()?;
-        Ok(Self::MINIMUM_ENCODED_BYTES)
+        Ok(<i32 as replay_rows::value::Value>::encoded_bytes(&self.sample_hour)?
+            + <u32 as replay_rows::value::Value>::encoded_bytes(&self.vector_count)?)
     }
     fn try_clone(&self) -> io::Result<Self> {
         self.check_native_count()?;

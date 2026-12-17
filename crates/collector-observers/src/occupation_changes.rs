@@ -75,7 +75,7 @@ pub fn changed(receiver: usize) -> Notification<'static> {
     WATCHES.notify(receiver)
 }
 pub fn changed_pair(first: usize, second: usize) -> NotificationPair<'static> {
-    WATCHES.notify_pair(first, second)
+    WATCHES.notify_pair_watched(first, second)
 }
 pub fn holder_changed(receiver: Option<usize>) -> Notification<'static> {
     match receiver.filter(|&receiver| receiver != 0) {

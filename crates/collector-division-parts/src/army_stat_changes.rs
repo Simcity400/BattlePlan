@@ -71,7 +71,7 @@ const NAME_GROUP_MEMBER_LAYOUT: engine_native_memory::memory::RecordLayout<'stat
 fn roster_members(
     memory: &impl Memory,
     country: usize,
-    mut visit: impl FnMut(usize),
+    mut visit: impl FnMut(&[usize]),
 ) -> Option<()> {
     let roster = engine_native_memory::cpdx_array::Array::read(
         memory,
@@ -108,11 +108,17 @@ fn roster_members(
             {
                 return None;
             }
+            let mut members = [0_usize; ROSTER_BATCH];
+            let mut member_count = 0_usize;
             for chunk in member_bytes[..live * 8].chunks_exact(8) {
                 let member = u64::from_le_bytes(chunk.try_into().unwrap());
                 if member != 0 {
-                    visit(usize::try_from(member).ok()?);
+                    members[member_count] = usize::try_from(member).ok()?;
+                    member_count += 1;
                 }
+            }
+            if member_count != 0 {
+                visit(&members[..member_count]);
             }
         }
         first += count as u32;
@@ -203,7 +209,7 @@ impl Watches {
 
     pub fn refreshed_country_names(&self, memory: &impl Memory, country: usize) {
         self.calls.increment(REFRESH_COUNTRY_NAMES);
-        if roster_members(memory, country, |member| drop(self.registry.notify(member))).is_none() {
+        if roster_members(memory, country, |members| self.registry.touch_batch(members)).is_none() {
             drop(self.registry.notify_every());
         }
     }

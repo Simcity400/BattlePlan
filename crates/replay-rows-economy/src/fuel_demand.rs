@@ -41,7 +41,7 @@ impl FuelDemandUnit {
     }
 }
 impl Value for FuelDemandUnit {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 10;
     const MINIMUM_ENCODED_BYTES: usize = 3;
 
@@ -224,7 +224,7 @@ replay_rows::structure!(FuelDemandGroup {
     children: Vec<u64>,
 });
 impl Value for FuelDemandGroup {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 8;
     const MINIMUM_ENCODED_BYTES: usize = 4;
 
@@ -382,7 +382,7 @@ replay_rows::structure!(FuelDemandFleet {
     name_reason: Vec<u8>,
 });
 impl Value for FuelDemandFleet {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 3;
     const MINIMUM_ENCODED_BYTES: usize = 3;
 
@@ -485,7 +485,7 @@ impl FuelDemandWing {
     }
 }
 impl Value for FuelDemandWing {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 11;
     const MINIMUM_ENCODED_BYTES: usize = 3;
 
@@ -679,7 +679,7 @@ replay_rows::structure!(FuelDemandSite {
     reason: Vec<u8>,
 });
 impl Value for FuelDemandSite {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 8;
     const MINIMUM_ENCODED_BYTES: usize = 4;
 
@@ -831,7 +831,7 @@ impl FuelDemandContext {
     }
 }
 impl Value for FuelDemandContext {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 2;
     const MINIMUM_ENCODED_BYTES: usize = 2;
 

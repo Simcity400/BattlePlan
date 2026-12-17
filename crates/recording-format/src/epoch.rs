@@ -26,6 +26,9 @@ const ALL_ABSENT: u8 = 2;
 const VARINT_NUMS: u8 = 4;
 const BYTES_SPLIT_4: u8 = 8;
 const BYTES_SPLIT_8: u8 = 16;
+const DELTA_NUMS: u8 = 32;
+const BYTES_SNAP_VDICT: u8 = 64;
+const KNOWN_SNAP_FLAGS: u8 = PLANE | ALL_ABSENT | VARINT_NUMS | BYTES_SPLIT_4 | BYTES_SPLIT_8 | DELTA_NUMS | BYTES_SNAP_VDICT;
 
 fn write_snapshot_bytes<'a, I>(out: &mut Out, slices: I) -> u8
 where
@@ -153,16 +156,94 @@ const EDITS_DICT: u8 = 1;
 const MAX_TXOR_LEN: usize = 256;
 const MAX_VDICT_BYTES: usize = 128 << 20;
 
+fn snapshot_delta_size(dense: &[i64]) -> usize {
+    if dense.len() < 4 {
+        return usize::MAX;
+    }
+    let mut prev = 0i64;
+    let mut dl = 0usize;
+    for &v in dense {
+        let d = v.wrapping_sub(prev);
+        prev = v;
+        let zz = ((d << 1) ^ (d >> 63)) as u64;
+        dl += Out::varint_len(zz);
+    }
+    dl + Out::varint_len(dl as u64)
+}
+
+fn snapshot_nums_size(dense: &[i64]) -> usize {
+    let packed_len = Out::pack_signed_size(dense);
+    let varint_len = Out::zigzag_varint_size(dense);
+    let varint_total = varint_len + Out::varint_len(varint_len as u64);
+    let delta_total = snapshot_delta_size(dense);
+    packed_len.min(varint_total).min(delta_total)
+}
+
 fn write_snapshot_nums(out: &mut Out, dense: &[i64]) -> u8 {
     let packed_len = Out::pack_signed_size(dense);
     let varint_len = Out::zigzag_varint_size(dense);
-    if varint_len + Out::varint_len(varint_len as u64) < packed_len {
+    let varint_total = varint_len + Out::varint_len(varint_len as u64);
+    let delta_total = snapshot_delta_size(dense);
+    if delta_total < varint_total && delta_total < packed_len {
+        let mut prev = 0i64;
+        let mut deltas = Vec::with_capacity(dense.len());
+        for &v in dense {
+            deltas.push(v.wrapping_sub(prev));
+            prev = v;
+        }
+        out.pack_zigzag_varint(&deltas);
+        VARINT_NUMS | DELTA_NUMS
+    } else if varint_total < packed_len {
         out.pack_zigzag_varint(dense);
         VARINT_NUMS
     } else {
         out.pack_signed(dense);
         0
     }
+}
+
+fn write_snapshot_bytes_chunk(part: &mut Out, flag_pos: usize, nums: &[i64], vals: &[(&[u8], usize)]) {
+    let total_raw: usize = vals.iter().map(|&(s, _)| s.len()).sum();
+    if vals.len() >= 4 && total_raw >= 32 {
+        let mut seen: HashMap<&[u8], u32> = HashMap::with_capacity(vals.len());
+        let mut unique: Vec<&[u8]> = Vec::with_capacity(vals.len());
+        for &(slice, _) in vals {
+            if !seen.contains_key(slice) {
+                seen.insert(slice, 0);
+                unique.push(slice);
+            }
+        }
+        unique.sort_unstable();
+        for (i, &slice) in unique.iter().enumerate() {
+            seen.insert(slice, i as u32);
+        }
+        let mut dict_out = Out::new();
+        dict_out.varint(unique.len() as u64);
+        let mut prev: &[u8] = &[];
+        for &entry in &unique {
+            let shared = prev.iter().zip(entry).take_while(|(a, b)| a == b).count();
+            let suffix = &entry[shared..];
+            dict_out.varint(shared as u64);
+            dict_out.varint(suffix.len() as u64);
+            dict_out.raw(suffix);
+            prev = entry;
+        }
+        let mut dict_nums = nums.to_vec();
+        for &(slice, num_idx) in vals {
+            dict_nums[num_idx] = i64::from(seen[slice]);
+        }
+        let vdict_cost = snapshot_nums_size(&dict_nums) + dict_out.len();
+        let raw_cost = snapshot_nums_size(nums) + total_raw;
+        if vdict_cost < raw_cost {
+            let num_flag = write_snapshot_nums(part, &dict_nums);
+            part.raw(&dict_out.bytes);
+            part.bytes[flag_pos] |= num_flag | BYTES_SNAP_VDICT;
+            return;
+        }
+    }
+    let num_flag = write_snapshot_nums(part, nums);
+    let split_flag = write_snapshot_bytes(part, vals.iter().map(|&(s, _)| s));
+    part.bytes[flag_pos] |= num_flag | split_flag;
 }
 
 fn carries(state: u8) -> bool {
@@ -604,6 +685,12 @@ impl Prior {
             }
             let mut part = Bytes::new(raw_chunk);
             let flags = part.u8()?;
+            if flags & !KNOWN_SNAP_FLAGS != 0 {
+                return Err(Refused::damaged("an epoch's snapshot", "uses unknown snapshot chunk flags"));
+            }
+            if flags & DELTA_NUMS != 0 && flags & VARINT_NUMS == 0 {
+                return Err(Refused::damaged("an epoch's snapshot", "uses delta flag without varint"));
+            }
             let start = self.numbers.len();
             if flags & (PLANE | ALL_ABSENT) != 0 && !planes {
                 self.states.resize(start, VALUE);
@@ -621,6 +708,13 @@ impl Prior {
                 self.dense.clear();
                 if flags & VARINT_NUMS != 0 {
                     part.unpack_zigzag_varint(numbered, &mut self.dense)?;
+                    if flags & DELTA_NUMS != 0 {
+                        let mut acc = 0i64;
+                        for v in &mut self.dense {
+                            acc = acc.wrapping_add(*v);
+                            *v = acc;
+                        }
+                    }
                 } else {
                     part.unpack_signed(numbered, &mut self.dense)?;
                 }
@@ -634,12 +728,68 @@ impl Prior {
                 }
                 if flags & VARINT_NUMS != 0 {
                     part.unpack_zigzag_varint(held, &mut self.numbers)?;
+                    if flags & DELTA_NUMS != 0 {
+                        let mut acc = 0i64;
+                        for v in &mut self.numbers[start..start + held] {
+                            acc = acc.wrapping_add(*v);
+                            *v = acc;
+                        }
+                    }
                 } else {
                     part.unpack_signed(held, &mut self.numbers)?;
                 }
             }
             if self.kind == ColumnKind::Bytes {
-                if !planes {
+                if flags & BYTES_SNAP_VDICT != 0 {
+                    if flags & (BYTES_SPLIT_4 | BYTES_SPLIT_8) != 0 {
+                        return Err(Refused::damaged("an epoch's snapshot", "combines bytes split and vdict"));
+                    }
+                    let dict_count = part.count()?;
+                    if dict_count > held {
+                        return Err(Refused::damaged("an epoch's snapshot", "vdict exceeds chunk key count"));
+                    }
+                    let span_base = self.spans.len();
+                    self.spans.reserve(dict_count);
+                    let mut prev_span = (0u32, 0u32);
+                    for _ in 0..dict_count {
+                        let shared = part.count()?;
+                        let suffix_len = part.count()?;
+                        if shared > prev_span.1 as usize {
+                            return Err(Refused::damaged("an epoch's snapshot", "vdict prefix exceeds prior entry"));
+                        }
+                        let suffix = part.raw(suffix_len)?;
+                        let entry_len = shared
+                            .checked_add(suffix_len)
+                            .ok_or_else(|| Refused::damaged("an epoch's snapshot", "vdict entry length overflow"))?;
+                        let next_heap = self
+                            .heap
+                            .len()
+                            .checked_add(entry_len)
+                            .ok_or_else(|| Refused::damaged("an epoch's snapshot", "bytes heap overflow"))?;
+                        if next_heap > u32::MAX as usize {
+                            return Err(Refused::damaged("an epoch's snapshot", "bytes heap exceeds 4 GiB"));
+                        }
+                        let heap_start = self.heap.len() as u32;
+                        if shared > 0 {
+                            let ps = prev_span.0 as usize;
+                            self.heap.extend_from_within(ps..ps + shared);
+                        }
+                        self.heap.extend_from_slice(suffix);
+                        let entry_u32 = entry_len as u32;
+                        self.spans.push((heap_start, entry_u32));
+                        prev_span = (heap_start, entry_u32);
+                    }
+                    for at in start..start + held {
+                        if !planes || self.states[at] == VALUE {
+                            let idx = usize::try_from(self.numbers[at])
+                                .map_err(|_| Refused::damaged("an epoch's snapshot", "holds a negative vdict index"))?;
+                            if idx >= dict_count {
+                                return Err(Refused::damaged("an epoch's snapshot", "vdict index out of range"));
+                            }
+                            self.numbers[at] = (span_base + idx) as i64;
+                        }
+                    }
+                } else if !planes {
                     let mut total_bytes = 0usize;
                     for at in start..start + held {
                         let length = usize::try_from(self.numbers[at]).map_err(|_| Refused::damaged("an epoch's snapshot", "holds a negative length"))?;
@@ -680,8 +830,8 @@ impl Prior {
                         }
                     }
                 }
-            } else if flags & (BYTES_SPLIT_4 | BYTES_SPLIT_8) != 0 {
-                return Err(Refused::damaged("an epoch's snapshot", "uses bytes split flags on a number column"));
+            } else if flags & (BYTES_SPLIT_4 | BYTES_SPLIT_8 | BYTES_SNAP_VDICT) != 0 {
+                return Err(Refused::damaged("an epoch's snapshot", "uses bytes flags on a number column"));
             }
             part.finish("a snapshot chunk")?;
         }
@@ -781,14 +931,6 @@ impl Run {
         self.bytes_mode = BytesEditMode::Inline;
         match mode {
             RUN_HOUR_MAJOR => {
-                let days = bytes.count()?;
-                let mut total = 0u64;
-                for _ in 0..days {
-                    total = total.checked_add(bytes.varint()?).ok_or_else(|| bad("counts beyond its changes"))?;
-                    if total > count as u64 {
-                        return Err(bad("counts beyond its changes"));
-                    }
-                }
                 let groups = bytes.count()?;
                 self.groups.reserve(groups.min(count).min(bytes.remaining()));
                 let mut prev_hour = i64::from(head.after);
@@ -2340,6 +2482,7 @@ fn apply_fbm_slice(prev: &[u8], edit_slice: &[u8], out: &mut Vec<u8>) -> bool {
 }
 
 fn encode_sparse_patch(prev: &[u8], next: &[u8], fbm_slice: &[u8], out: &mut Out) {
+    let mut best_same: Option<Vec<u8>> = None;
     if prev.len() == next.len() && !next.is_empty() {
         let mut runs: Vec<(usize, usize)> = Vec::new();
         let mut i = 0usize;
@@ -2368,83 +2511,104 @@ fn encode_sparse_patch(prev: &[u8], next: &[u8], fbm_slice: &[u8], out: &mut Out
             pos = e;
         }
         if est < 1 + fbm_slice.len() {
-            out.u8(0);
-            out.varint(runs.len() as u64);
+            let mut cand = Out::new();
+            cand.u8(0);
+            cand.varint(runs.len() as u64);
             let mut pos = 0usize;
             for (s, e) in runs {
-                out.varint((s - pos) as u64);
-                out.blob(&next[s..e]);
+                cand.varint((s - pos) as u64);
+                cand.blob(&next[s..e]);
                 pos = e;
             }
-            return;
+            best_same = Some(cand.bytes);
         }
-    } else if prev.len() >= 24 && next.len() >= 24 && next.len() <= MAX_VDICT_BYTES && fbm_slice.len() >= 32 {
+    }
+    let mut best_shifted: Option<Vec<u8>> = None;
+    let limit = best_same.as_ref().map_or(1 + fbm_slice.len(), Vec::len);
+    if prev.len() >= 16 && prev.len() <= (256 << 10) && next.len() >= 16 && next.len() <= MAX_VDICT_BYTES && limit >= 16 {
+        const MIN_MATCH: usize = 6;
         let front = prev.iter().zip(next).take_while(|(a, b)| a == b).count();
-        let mut ops: Vec<(bool, usize, usize)> = Vec::new();
-        let mut p_cur = front;
-        let mut n_cur = front;
-        if front > 0 {
-            ops.push((true, 0, front));
-        }
-        let mut matched_bytes = front;
-        while n_cur < next.len() && p_cur < prev.len() {
-            let mut best: Option<(usize, usize, usize)> = None;
-            let search_n = (next.len() - n_cur).min(32);
-            let search_p = (prev.len() - p_cur).min(32);
-            if search_n >= 16 && search_p >= 16 {
-                'find: for dn in 0..=search_n.saturating_sub(16).min(16) {
-                    let needle = &next[n_cur + dn..n_cur + dn + 16];
-                    for dp in 0..=search_p.saturating_sub(16).min(16) {
-                        if &prev[p_cur + dp..p_cur + dp + 16] == needle {
-                            let mut ml = 16;
-                            while n_cur + dn + ml < next.len()
-                                && p_cur + dp + ml < prev.len()
-                                && next[n_cur + dn + ml] == prev[p_cur + dp + ml]
-                            {
-                                ml += 1;
-                            }
-                            best = Some((dn, dp, ml));
-                            break 'find;
-                        }
-                    }
-                }
+        let rem_prev = prev.len() - front;
+        let rem_next = next.len() - front;
+        if rem_prev >= MIN_MATCH && rem_next >= MIN_MATCH {
+            let mut table_bits = 7u32;
+            while (1usize << table_bits) < rem_prev.saturating_mul(2) && table_bits < 16 {
+                table_bits += 1;
             }
-            match best {
-                Some((dn, dp, ml)) => {
-                    if dn > 0 {
-                        ops.push((false, n_cur, dn));
+            let table_len = 1usize << table_bits;
+            let mask = table_len - 1;
+            let mut table = vec![u32::MAX; table_len];
+            let hash6 = |s: &[u8]| -> usize {
+                let w = u64::from(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+                    | (u64::from(u16::from_le_bytes([s[4], s[5]])) << 32);
+                ((w.wrapping_mul(0x9e37_79b9_7f4a_7c15)) >> (64 - table_bits)) as usize & mask
+            };
+            let prev_end = prev.len() - MIN_MATCH;
+            for p in front..=prev_end {
+                let h = hash6(&prev[p..p + MIN_MATCH]);
+                table[h] = p as u32;
+            }
+            let mut ops: Vec<(bool, usize, usize)> = Vec::new();
+            if front > 0 {
+                ops.push((true, 0, front));
+            }
+            let mut matched_bytes = front;
+            let mut lit_start = front;
+            let mut n_cur = front;
+            let mut prev_pos = front;
+            while n_cur + MIN_MATCH <= next.len() {
+                let h = hash6(&next[n_cur..n_cur + MIN_MATCH]);
+                let p = table[h] as usize;
+                if p != u32::MAX as usize && p >= prev_pos && &prev[p..p + MIN_MATCH] == &next[n_cur..n_cur + MIN_MATCH] {
+                    let mut p_s = p;
+                    let mut n_s = n_cur;
+                    while p_s > prev_pos && n_s > lit_start && prev[p_s - 1] == next[n_s - 1] {
+                        p_s -= 1;
+                        n_s -= 1;
                     }
-                    ops.push((true, p_cur + dp, ml));
+                    let mut ml = (n_cur - n_s) + MIN_MATCH;
+                    while n_s + ml < next.len() && p_s + ml < prev.len() && next[n_s + ml] == prev[p_s + ml] {
+                        ml += 1;
+                    }
+                    if n_s > lit_start {
+                        ops.push((false, lit_start, n_s - lit_start));
+                    }
+                    ops.push((true, p_s, ml));
                     matched_bytes += ml;
-                    n_cur += dn + ml;
-                    p_cur += dp + ml;
-                }
-                None => break,
-            }
-        }
-        if n_cur < next.len() {
-            ops.push((false, n_cur, next.len() - n_cur));
-        }
-        if matched_bytes > front + 16 {
-            let mut cand = Out::new();
-            cand.u8(2);
-            cand.varint(ops.len() as u64);
-            let mut prev_pos = 0i64;
-            for (is_copy, pos, len) in ops {
-                if is_copy {
-                    cand.varint(((len as u64) << 1) | 1);
-                    cand.zigzag(pos as i64 - prev_pos);
-                    prev_pos = (pos + len) as i64;
+                    prev_pos = p_s + ml;
+                    n_cur = n_s + ml;
+                    lit_start = n_cur;
                 } else {
-                    cand.varint((len as u64) << 1);
-                    cand.raw(&next[pos..pos + len]);
+                    n_cur += 1;
                 }
             }
-            if cand.bytes.len() < 1 + fbm_slice.len() {
-                out.raw(&cand.bytes);
-                return;
+            if lit_start < next.len() {
+                ops.push((false, lit_start, next.len() - lit_start));
+            }
+            if matched_bytes > front + MIN_MATCH {
+                let mut cand = Out::new();
+                cand.u8(2);
+                cand.varint(ops.len() as u64);
+                let mut prev_pos = 0i64;
+                for (is_copy, pos, len) in ops {
+                    if is_copy {
+                        cand.varint(((len as u64) << 1) | 1);
+                        cand.zigzag(pos as i64 - prev_pos);
+                        prev_pos = (pos + len) as i64;
+                    } else {
+                        cand.varint((len as u64) << 1);
+                        cand.raw(&next[pos..pos + len]);
+                    }
+                }
+                if cand.bytes.len() < limit {
+                    best_shifted = Some(cand.bytes);
+                }
             }
         }
+    }
+    if let Some(bytes) = best_shifted.or(best_same) {
+        out.raw(&bytes);
+        return;
     }
     out.u8(1);
     out.raw(fbm_slice);
@@ -2920,27 +3084,53 @@ impl ChangeRun {
             }
 
             if replay_ok && n_val >= 16 {
-                let txor_wins = same_len_small.saturating_mul(10) >= n_val.saturating_mul(8)
+                let txor_ok = same_len_small.saturating_mul(10) >= n_val.saturating_mul(8)
                     && same_len_bytes > 0
                     && same_len_diff_bytes.saturating_mul(100) <= same_len_bytes.saturating_mul(35);
-                let vdict_wins = vdict_alive
-                    && !vdict_set.is_empty()
-                    && vdict_set.len().saturating_mul(2) < n_val
-                    && vdict_raw_bytes.saturating_add(n_val.saturating_mul(2)) < fbm_bytes.saturating_mul(90) / 100;
-                let sparse_wins = sparse_est_bytes < fbm_bytes.saturating_mul(88) / 100;
-
-                if txor_wins {
-                    sub_codec = BYTES_KM_TXOR;
-                } else if vdict_wins {
-                    sub_codec = BYTES_KM_VDICT;
+                let txor_est = if txor_ok {
+                    same_len_diff_bytes.saturating_add(n_val.saturating_mul(2))
+                } else {
+                    usize::MAX
+                };
+                let mut vdict_est = usize::MAX;
+                if vdict_alive && !vdict_set.is_empty() && vdict_set.len().saturating_mul(2) < n_val {
                     vdict_sorted = vdict_set.into_keys().collect();
                     vdict_sorted.sort_unstable();
-                    vdict_index.reserve(vdict_sorted.len());
-                    for (i, v) in vdict_sorted.iter().enumerate() {
-                        vdict_index.insert(v.clone(), i as u32);
+                    let mut dict_bytes = 0usize;
+                    let mut prev: &[u8] = &[];
+                    for v in &vdict_sorted {
+                        let lcp = prev.iter().zip(v.iter()).take_while(|(a, b)| a == b).count();
+                        dict_bytes += Out::varint_len(lcp as u64) + Out::varint_len((v.len() - lcp) as u64) + (v.len() - lcp);
+                        prev = v;
                     }
-                } else if sparse_wins {
-                    sub_codec = BYTES_KM_SPARSE;
+                    let id_bytes = n_val.saturating_mul(Out::varint_len(vdict_sorted.len() as u64).min(2));
+                    let total = dict_bytes.saturating_add(id_bytes);
+                    if total < fbm_bytes.saturating_mul(92) / 100 {
+                        vdict_est = total;
+                    }
+                }
+                let sparse_est = if sparse_est_bytes < fbm_bytes.saturating_mul(92) / 100 {
+                    sparse_est_bytes
+                } else {
+                    usize::MAX
+                };
+                let best = txor_est.min(vdict_est).min(sparse_est);
+                if best < usize::MAX {
+                    if vdict_est == best {
+                        sub_codec = BYTES_KM_VDICT;
+                        vdict_index.reserve(vdict_sorted.len());
+                        for (i, v) in vdict_sorted.iter().enumerate() {
+                            vdict_index.insert(v.clone(), i as u32);
+                        }
+                    } else if txor_est == best {
+                        sub_codec = BYTES_KM_TXOR;
+                        vdict_sorted.clear();
+                    } else {
+                        sub_codec = BYTES_KM_SPARSE;
+                        vdict_sorted.clear();
+                    }
+                } else {
+                    vdict_sorted.clear();
                 }
             }
         }
@@ -3145,7 +3335,7 @@ impl ChangeRun {
         self.encode_with_snapshot(kind, last, None, out);
     }
 
-    pub(crate) fn encode_with_snapshot(&self, kind: ColumnKind, last: Hour, snapshot: Option<(&[u8], usize)>, out: &mut Out) {
+    pub(crate) fn encode_with_snapshot(&self, kind: ColumnKind, _last: Hour, snapshot: Option<(&[u8], usize)>, out: &mut Out) {
         if kind == ColumnKind::Number && self.encode_key_major(out) {
             return;
         }
@@ -3153,23 +3343,6 @@ impl ChangeRun {
             return;
         }
         out.u8(RUN_HOUR_MAJOR);
-        let days = ((last - self.first).max(0) as usize).div_ceil(HOURS_A_DAY as usize);
-        out.varint(days as u64);
-        let mut group = 0usize;
-        let mut seen = 0u64;
-        for day in 0..days {
-            let end = self.first + HOURS_A_DAY * (day as Hour + 1);
-            let mut through = seen;
-            while let Some(&(hour, held)) = self.groups.get(group) {
-                if hour > end {
-                    break;
-                }
-                through += u64::from(held);
-                group += 1;
-            }
-            out.varint(through - seen);
-            seen = through;
-        }
         out.varint(self.groups.len() as u64);
         let mut hour = self.first;
         for &(at, held) in &self.groups {
@@ -3372,26 +3545,20 @@ pub fn encode_snapshot_bytes(
             part.plane(&states[range.clone()]);
         }
         lengths.clear();
+        let mut vals = Vec::with_capacity(CHUNK);
         for at in range.clone() {
             if plain || carries(states[at]) {
                 if states[at] == VALUE {
-                    lengths.push(i64::from(spans[at].1));
+                    let (offset, len) = spans[at];
+                    let start = offset as usize;
+                    vals.push((&heap[start..start + len as usize], lengths.len()));
+                    lengths.push(i64::from(len));
                 } else {
                     lengths.push(missing.get(&(at as Ordinal)).map_or(0, |id| reason_slot(*id)));
                 }
             }
         }
-        let num_flag = write_snapshot_nums(&mut part, &lengths);
-        part.bytes[0] |= num_flag;
-        let split_flag = write_snapshot_bytes(
-            &mut part,
-            range.filter(|&at| states[at] == VALUE).map(|at| {
-                let (offset, len) = spans[at];
-                let start = offset as usize;
-                &heap[start..start + len as usize]
-            }),
-        );
-        part.bytes[0] |= split_flag;
+        write_snapshot_bytes_chunk(&mut part, 0, &lengths, &vals);
         out.varint(part.len() as u64);
         parts.push(part);
     }
@@ -3429,16 +3596,17 @@ pub fn encode_snapshot(kind: ColumnKind, numbers: &[i64], states: &[u8], values:
                 part.bytes[0] |= num_flag;
             }
             ColumnKind::Bytes => {
-                let lengths: Vec<i64> = numbered
-                    .map(|at| if states[at] == VALUE { values[at].len() as i64 } else { numbers[at] })
-                    .collect();
-                let num_flag = write_snapshot_nums(&mut part, &lengths);
-                part.bytes[0] |= num_flag;
-                let split_flag = write_snapshot_bytes(
-                    &mut part,
-                    range.filter(|&at| states[at] == VALUE).map(|at| values[at].as_slice()),
-                );
-                part.bytes[0] |= split_flag;
+                let mut lengths = Vec::with_capacity(CHUNK);
+                let mut vals = Vec::with_capacity(CHUNK);
+                for at in numbered {
+                    if states[at] == VALUE {
+                        vals.push((values[at].as_slice(), lengths.len()));
+                        lengths.push(values[at].len() as i64);
+                    } else {
+                        lengths.push(numbers[at]);
+                    }
+                }
+                write_snapshot_bytes_chunk(&mut part, 0, &lengths, &vals);
             }
         }
         out.varint(part.len() as u64);
@@ -3544,22 +3712,18 @@ pub fn encode_snapshot_sparse_bytes(keys: usize, sorted: &[(Ordinal, u8, i64, &[
             part.plane(&chunk_states[..len]);
         }
         lengths.clear();
+        let mut vals = Vec::with_capacity(pos - start_pos);
         for &(_, st, meta, bytes) in &sorted[start_pos..pos] {
             if plain || carries(st) {
                 if st == VALUE {
+                    vals.push((bytes, lengths.len()));
                     lengths.push(bytes.len() as i64);
                 } else {
                     lengths.push(meta);
                 }
             }
         }
-        let num_flag = write_snapshot_nums(&mut part, &lengths);
-        part.bytes[0] |= num_flag;
-        for &(_, st, _, bytes) in &sorted[start_pos..pos] {
-            if st == VALUE && !bytes.is_empty() {
-                part.raw(bytes);
-            }
-        }
+        write_snapshot_bytes_chunk(&mut part, 0, &lengths, &vals);
         out.varint(part.len() as u64);
         parts.push(part);
     }
@@ -3632,27 +3796,21 @@ impl SnapshotBuilder {
             self.body.plane(states);
         }
         self.scratch.clear();
+        let mut vals = Vec::with_capacity(states.len());
         for (at, &st) in states.iter().enumerate() {
             if plain || carries(st) {
                 if st == VALUE {
-                    self.scratch.push(i64::from(spans[at].1));
+                    let (offset, len) = spans[at];
+                    let s = offset as usize;
+                    vals.push((&heap[s..s + len as usize], self.scratch.len()));
+                    self.scratch.push(i64::from(len));
                 } else {
                     let key = base_local + at as u16;
                     self.scratch.push(missing.get(&key).map_or(0, |id| reason_slot(*id)));
                 }
             }
         }
-        let num_flag = write_snapshot_nums(&mut self.body, &self.scratch);
-        self.body.bytes[start] |= num_flag;
-        let split_flag = write_snapshot_bytes(
-            &mut self.body,
-            states.iter().enumerate().filter(|&(_, &st)| st == VALUE).map(|(at, _)| {
-                let (offset, len) = spans[at];
-                let s = offset as usize;
-                &heap[s..s + len as usize]
-            }),
-        );
-        self.body.bytes[start] |= split_flag;
+        write_snapshot_bytes_chunk(&mut self.body, start, &self.scratch, &vals);
         self.lengths.push(self.body.len() - start);
     }
 
@@ -3706,22 +3864,18 @@ impl SnapshotBuilder {
             self.body.plane(&chunk_states[..len]);
         }
         self.scratch.clear();
+        let mut vals = Vec::with_capacity(entries.len());
         for &(_, st, meta, bytes) in entries {
             if plain || carries(st) {
                 if st == VALUE {
+                    vals.push((bytes, self.scratch.len()));
                     self.scratch.push(bytes.len() as i64);
                 } else {
                     self.scratch.push(meta);
                 }
             }
         }
-        let num_flag = write_snapshot_nums(&mut self.body, &self.scratch);
-        self.body.bytes[start] |= num_flag;
-        let split_flag = write_snapshot_bytes(
-            &mut self.body,
-            entries.iter().filter(|&&(_, st, _, _)| st == VALUE).map(|&(_, _, _, bytes)| bytes),
-        );
-        self.body.bytes[start] |= split_flag;
+        write_snapshot_bytes_chunk(&mut self.body, start, &self.scratch, &vals);
         self.lengths.push(self.body.len() - start);
     }
 

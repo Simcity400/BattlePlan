@@ -20,7 +20,7 @@ crate::checkpoint::values::structure!(NameOperands {
     group: Vec<u8>
 });
 impl crate::value::Value for NameOperands {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 6;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 
@@ -155,7 +155,7 @@ crate::checkpoint::values::structure!(LandEquipmentLoss {
     amount_raw: i64
 });
 impl crate::value::Value for LandEquipmentLoss {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 2;
     const MINIMUM_ENCODED_BYTES: usize = 3;
 

@@ -992,7 +992,8 @@ impl Captured {
     }
 
     pub fn clear_fresh_owner_demands(&mut self) {
-        for row in &mut self.motion.rows {
+        let active = self.motion.outcome.len().min(self.motion.rows.len());
+        for row in &mut self.motion.rows[..active] {
             row.fresh_owner = None;
         }
     }

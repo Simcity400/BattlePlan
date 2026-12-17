@@ -219,7 +219,7 @@ fn decode_disk_chunks(disk: &dyn ReadAt, kind: ColumnKind, de: &DiskEpoch, wante
 pub mod cycle;
 mod resume;
 
-pub const LOG_BLOCK_ROWS: usize = 4_096;
+pub const LOG_BLOCK_ROWS: usize = 16_384;
 
 const VALUE: u8 = State::Value as u8;
 const ABSENT: u8 = State::Absent as u8;
@@ -269,7 +269,7 @@ fn close_before_last_hour<S: Sink>(entry: &mut EpochEntry, sink: &mut S, codec: 
     Ok(())
 }
 
-const KEY_CHUNK_SHIFT: u32 = 11;
+const KEY_CHUNK_SHIFT: u32 = 14;
 const KEY_CHUNK_LEN: usize = 1 << KEY_CHUNK_SHIFT;
 
 #[inline]
@@ -5932,7 +5932,7 @@ impl<S: Sink> FileWriter<S> {
         Ok(())
     }
 
-    fn settle_run(&mut self, at: usize, finish: bool, drop_tables: &[u32]) -> io::Result<RunRef> {
+    fn settle_run(&mut self, at: usize, finish: bool, drop_tables: &[u32], drop_floor_opt: Option<u64>) -> io::Result<RunRef> {
         const FLUSH_BATCH_RAW: usize = 2 << 20;
         let last = self.runs[at].ended;
         let table_count = self.runs[at].tables.len();
@@ -6065,6 +6065,30 @@ impl<S: Sink> FileWriter<S> {
                 keep
             });
         }
+        if finish {
+            let drop_floor = drop_floor_opt.unwrap_or(0);
+            for table in &mut run.dir.tables {
+                if table.spec.shape != Shape::State {
+                    continue;
+                }
+                let truncated = table
+                    .standings
+                    .runs()
+                    .iter()
+                    .any(|(_, s)| matches!(s, crate::standing::Standing::Truncated { .. }));
+                for c in (0..table.spec.columns.len()).rev() {
+                    let field = table.spec.columns[c].field;
+                    let drop_col = field == Field::Slot || (field == Field::Read && !truncated);
+                    if drop_col && column_droppable_above(&table.columns[c], drop_floor) {
+                        table.spec.columns.remove(c);
+                        table.columns.remove(c);
+                        if field == Field::Read {
+                            table.spec.truncatable = false;
+                        }
+                    }
+                }
+            }
+        }
         run.dir.finished = finish;
         let year = run.dir.year(run.ended.unwrap_or(run.dir.start.first));
         let consolidate = finish || run.directory.is_none() || year > run.directory_year;
@@ -6089,7 +6113,7 @@ impl<S: Sink> FileWriter<S> {
         let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("commit_writer"), engine_allocation::labels::Kind::Seal);
         let mut open = Vec::with_capacity(self.runs.len());
         for at in 0..self.runs.len() {
-            open.push(self.settle_run(at, false, &[])?);
+            open.push(self.settle_run(at, false, &[], None)?);
         }
         let rev = self.publish(open)?;
         let tight = self.tight_memory;
@@ -6611,7 +6635,7 @@ impl<S: Sink> FileWriter<S> {
     pub fn finish_rebuilt(&mut self) -> io::Result<Revision> {
         let mut open = Vec::with_capacity(self.runs.len());
         for at in 0..self.runs.len() {
-            open.push(self.settle_run(at, false, &[])?);
+            open.push(self.settle_run(at, false, &[], None)?);
         }
         self.publish(open)
     }
@@ -6640,7 +6664,7 @@ impl<S: Sink> FileWriter<S> {
         self.close_run_dropping(run, drop_tables)?;
         let mut open = Vec::with_capacity(self.runs.len());
         for at in 0..self.runs.len() {
-            open.push(self.settle_run(at, false, &[])?);
+            open.push(self.settle_run(at, false, &[], None)?);
         }
         self.publish(open)
     }
@@ -6651,10 +6675,10 @@ impl<S: Sink> FileWriter<S> {
 
     pub fn close_run_dropping(&mut self, run: RunId, drop_tables: &[u32]) -> io::Result<()> {
         let at = self.at(run)?;
+        let floor = self.settled()?.from(true).max(self.facts_floor());
         let droppable: Vec<u32> = if drop_tables.is_empty() {
             Vec::new()
         } else {
-            let floor = self.settled()?.from(true).max(self.facts_floor());
             drop_tables
                 .iter()
                 .copied()
@@ -6667,7 +6691,7 @@ impl<S: Sink> FileWriter<S> {
                 })
                 .collect()
         };
-        let finished = self.settle_run(at, true, &droppable)?;
+        let finished = self.settle_run(at, true, &droppable, Some(floor))?;
         self.runs.remove(at);
         self.finished.push(finished);
         self.finished_dirty = true;
@@ -6702,6 +6726,11 @@ impl<S: Sink> FileWriter<S> {
     }
 }
 
+fn column_droppable_above(column: &ColumnDir, floor: u64) -> bool {
+    !column.years.iter().flatten().any(|extent| extent.offset < floor)
+        && !column.recent.iter().any(|entry| entry.parts.iter().any(|part| part.extent.offset < floor))
+}
+
 fn table_droppable_above(table: &TableDir, floor: u64) -> bool {
     if table.key_blocks.iter().any(|entry| entry.extent.offset < floor)
         || table.log_blocks.iter().any(|entry| entry.extent.offset < floor)
@@ -6709,15 +6738,7 @@ fn table_droppable_above(table: &TableDir, floor: u64) -> bool {
     {
         return false;
     }
-    for column in &table.columns {
-        if column.years.iter().flatten().any(|extent| extent.offset < floor) {
-            return false;
-        }
-        if column.recent.iter().any(|entry| entry.parts.iter().any(|part| part.extent.offset < floor)) {
-            return false;
-        }
-    }
-    true
+    table.columns.iter().all(|column| column_droppable_above(column, floor))
 }
 
 struct CompressJob {

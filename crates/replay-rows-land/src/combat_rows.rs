@@ -140,7 +140,7 @@ replay_rows::structure!(LandCombatCommanderTrait {
     token: Vec<u8>
 });
 impl Value for LandCombatCommanderTrait {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 5;
     const MINIMUM_ENCODED_BYTES: usize = 3;
 
@@ -250,7 +250,7 @@ replay_rows::structure!(LandCombatCommanderLearningTrait {
     token: Vec<u8>
 });
 impl Value for LandCombatCommanderLearningTrait {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 5;
     const MINIMUM_ENCODED_BYTES: usize = 5;
 
@@ -352,7 +352,7 @@ replay_rows::structure!(CombatCommanderPortraitEntry {
     text: Vec<u8>
 });
 impl Value for CombatCommanderPortraitEntry {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 5;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 
@@ -511,7 +511,7 @@ impl CombatCommanderPresentation {
     }
 }
 impl Value for CombatCommanderPresentation {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 10;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 
@@ -1074,7 +1074,7 @@ replay_rows::structure!(LandCombatCommanderTimedTrait {
     remaining_days: i32
 });
 impl Value for LandCombatCommanderTimedTrait {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 3;
     const MINIMUM_ENCODED_BYTES: usize = 3;
 
@@ -1420,7 +1420,7 @@ replay_rows::structure!(NavalCombatAirHit {
     country: u32
 });
 impl Value for NavalCombatAirHit {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 3;
     const MINIMUM_ENCODED_BYTES: usize = 4;
 
@@ -1473,7 +1473,7 @@ replay_rows::structure!(NavalCombatHit {
     last_hit: u8
 });
 impl Value for NavalCombatHit {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 6;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 
@@ -1604,7 +1604,7 @@ replay_rows::structure!(NavalShipModifierTerm {
     feature_selector: u32
 });
 impl Value for NavalShipModifierTerm {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 4;
     const MINIMUM_ENCODED_BYTES: usize = 2;
 
@@ -1704,7 +1704,7 @@ impl NavalShipModifierSource {
     }
 }
 impl Value for NavalShipModifierSource {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 8;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 
@@ -1888,7 +1888,7 @@ impl NavalResultShip {
     }
 }
 impl Value for NavalResultShip {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 17;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 
@@ -2121,7 +2121,7 @@ impl NavalResultPlane {
     }
 }
 impl Value for NavalResultPlane {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 9;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 
@@ -2304,7 +2304,7 @@ impl NavalResultSideDetails {
     }
 }
 impl Value for NavalResultSideDetails {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 8;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 

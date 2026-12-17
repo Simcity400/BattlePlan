@@ -619,7 +619,7 @@ replay_rows::structure!(AirCombatDamage {
     amount: i64
 });
 impl Value for AirCombatDamage {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 2;
     const MINIMUM_ENCODED_BYTES: usize = 2;
 
@@ -720,7 +720,7 @@ impl AirCombatRecord {
     }
 }
 impl Value for AirCombatRecord {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 11;
     const MINIMUM_ENCODED_BYTES: usize = 4;
 
@@ -914,7 +914,7 @@ replay_rows::structure!(AirCombatEquipment {
     amount_raw: i64
 });
 impl Value for AirCombatEquipment {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 2;
     const MINIMUM_ENCODED_BYTES: usize = 3;
 

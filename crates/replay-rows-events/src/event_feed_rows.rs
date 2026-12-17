@@ -1073,17 +1073,24 @@ impl Value for EventFeedHistoryRow {
             + Value::heap_bytes(&self.script_scopes)
             + Value::heap_bytes(&self.windows)
     }
-    const MINIMUM_ENCODED_BYTES: usize = 36;
+    const MINIMUM_ENCODED_BYTES: usize = 15;
     fn encoded_bytes(&self) -> io::Result<usize> {
         self.validate()?;
-        let size = allocation::add(22, self.counts.encoded_bytes()?)?;
-        let size = allocation::add(size, self.failure.encoded_bytes()?)?;
-        let size = allocation::add(
+        let mut size = allocation::add(
+            self.generation.encoded_bytes()?
+                + self.read_hour.encoded_bytes()?
+                + self.coverage.encoded_bytes()?
+                + self.outstanding.encoded_bytes()?
+                + self.script_refusals.encoded_bytes()?,
+            self.counts.encoded_bytes()?,
+        )?;
+        size = allocation::add(size, self.failure.encoded_bytes()?)?;
+        size = allocation::add(
             size,
             replay_rows::value::EncodeValue::encoded_bytes(&columns::Batch(self))?,
         )?;
-        let size = allocation::add(size, self.script_tokens.encoded_bytes()?)?;
-        let size = allocation::add(size, self.script_scopes.encoded_bytes()?)?;
+        size = allocation::add(size, self.script_tokens.encoded_bytes()?)?;
+        size = allocation::add(size, self.script_scopes.encoded_bytes()?)?;
         allocation::add(
             size,
             1 + match &self.windows {

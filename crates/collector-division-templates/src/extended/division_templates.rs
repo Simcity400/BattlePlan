@@ -198,7 +198,7 @@ struct LazyClean {
 
 const DIRTY_PATCH_MAX_TEMPLATES: usize = 1024;
 const DIRTY_PATCH_MAX_COUNTRIES: usize = 512;
-const DIRTY_PATCH_MAX_DEAD_BYTES: usize = 512 * 1024;
+const DIRTY_PATCH_MAX_DEAD_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone)]
 struct CleanState {

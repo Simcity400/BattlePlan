@@ -1219,7 +1219,7 @@ replay_rows::structure!(DivisionAcclimatization {
     weight: i64
 });
 impl Value for DivisionAcclimatization {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 2;
     const MINIMUM_ENCODED_BYTES: usize = 2;
 
@@ -1259,7 +1259,7 @@ replay_rows::structure!(DivisionCamouflage {
     category: Option<u32>
 });
 impl Value for DivisionCamouflage {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 1;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 

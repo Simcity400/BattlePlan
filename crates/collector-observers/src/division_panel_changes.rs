@@ -80,11 +80,11 @@ pub fn state_forwarder(enabled: bool) {
     STATES.set_enabled(enabled);
 }
 pub fn notify(receiver: usize) -> Notification<'static> {
-    OPERANDS.notify(receiver)
+    OPERANDS.notify_watched(receiver)
 }
 pub fn state_notify(state: Option<usize>) -> Notification<'static> {
     match state {
-        Some(state) => STATES.notify(state),
+        Some(state) => STATES.notify_watched(state),
         None => STATES.notify_every(),
     }
 }

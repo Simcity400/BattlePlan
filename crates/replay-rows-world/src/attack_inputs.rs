@@ -17,7 +17,7 @@ replay_rows::structure!(DivisionAttackStats {
     night: i64
 });
 impl Value for DivisionAttackStats {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 5;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 
@@ -108,7 +108,7 @@ replay_rows::structure!(DivisionMovementStats {
     air_defense: i64
 });
 impl Value for DivisionMovementStats {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 4;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 
@@ -211,7 +211,7 @@ pub struct CommanderMovementStats {
 }
 replay_rows::structure!(CommanderMovementStats { terrain: Vec<i64> });
 impl Value for CommanderMovementStats {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 1;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 
@@ -256,7 +256,7 @@ replay_rows::structure!(CommanderAttackStats {
     night: i64
 });
 impl Value for CommanderAttackStats {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 6;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 
@@ -452,7 +452,7 @@ replay_rows::structure!(AttackStats {
     night: Option<i64>
 });
 impl Value for AttackStats {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 4;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 
@@ -514,7 +514,7 @@ impl Value for AttackStats {
 
 replay_rows::structure!(AttackTerrain { terrain: i32, attack: Option<i64> });
 impl Value for AttackTerrain {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 2;
     const MINIMUM_ENCODED_BYTES: usize = 2;
 
@@ -593,7 +593,7 @@ replay_rows::structure!(DivisionAttackInputs {
     acclimatization: Option<i64>
 });
 impl Value for DivisionAttackInputs {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 5;
     const MINIMUM_ENCODED_BYTES: usize = 2;
 
@@ -699,7 +699,7 @@ replay_rows::structure!(CommanderAttackInputs {
     terrain: Option<Vec<AttackTerrain>>
 });
 impl Value for CommanderAttackInputs {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 6;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 

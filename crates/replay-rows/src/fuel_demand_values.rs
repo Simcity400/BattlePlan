@@ -14,7 +14,7 @@ crate::checkpoint::values::structure!(Modifier {
 });
 
 impl Value for Modifier {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 3;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 
@@ -162,7 +162,7 @@ fn air_flags(value: &AirInputs) -> (u32, u32, u32) {
 }
 
 impl Value for AirInputs {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 29;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 

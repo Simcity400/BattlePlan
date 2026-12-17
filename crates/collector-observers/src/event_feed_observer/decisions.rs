@@ -118,6 +118,95 @@ pub(super) fn invalidate_hourly_quiet() {
     }
 }
 
+pub(super) fn resolve_delayed_country(
+    serial: u64,
+    generation: u64,
+    base: usize,
+    country: usize,
+) -> Option<(engine_events::event_feed_sites::CountryIdentity, i32)> {
+    if HOURLY_QUIET_DEPTH.get() != 0
+        && let Some(cached) = HOURLY_QUIET_STATUS.get()
+        && cached.serial == serial
+        && cached.generation == generation
+        && cached.base == base
+        && cached.country == country
+    {
+        return Some((cached.owner, cached.hour));
+    }
+    let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
+    let cached = STATUS_CACHE.with(|cache| {
+        let cache = cache.borrow();
+        (cache.generation == generation && cache.base == base)
+            .then(|| cache.countries.get(&country).copied())
+            .flatten()
+    });
+    if let Some(cached) = cached
+        && let (
+            Some(singleton_addr),
+            Some(country_vtable_expected),
+            Some(hour_addr),
+            Some(countries_hdr_addr),
+            Some(id_addr),
+            Some(target_addr),
+        ) = (
+            engine_sites::at(base, engine_native::cgame_state::SINGLETON_RVA),
+            engine_sites::at(base, engine_native::ccountry::VTABLE_RVA),
+            cached
+                .state
+                .checked_add(engine_native::cgame_state::CURRENT_HOUR),
+            cached
+                .state
+                .checked_add(engine_native::cgame_state::COUNTRIES),
+            cached.country_ptr.checked_add(engine_native::ccountry::ID),
+            cached
+                .country_ptr
+                .checked_add(engine_native::ccountry::SURRENDER_TARGET),
+        )
+    {
+        let mut state_bytes = [0_u8; 8];
+        let mut countries_hdr_bytes = [0_u8; 16];
+        let mut slot_bytes = [0_u8; 8];
+        let mut country_vtable_bytes = [0_u8; 8];
+        let mut id_bytes = [0_u8; 4];
+        let mut target_bytes = [0_u8; 4];
+        let mut hour_bytes = [0_u8; 4];
+        let all_ok = memory.copy_scattered_prefetched(
+            [
+                singleton_addr,
+                countries_hdr_addr,
+                cached.slot_addr,
+                cached.country_ptr,
+                id_addr,
+                target_addr,
+                hour_addr,
+            ],
+            &mut [
+                &mut state_bytes[..],
+                &mut countries_hdr_bytes[..],
+                &mut slot_bytes[..],
+                &mut country_vtable_bytes[..],
+                &mut id_bytes[..],
+                &mut target_bytes[..],
+                &mut hour_bytes[..],
+            ],
+        ) == 7
+            && u64::from_le_bytes(state_bytes) == cached.state as u64
+            && engine_native_memory::cpdx_array::Array::from_header(countries_hdr_bytes, 8)
+                .is_some_and(|arr| {
+                    arr.data == cached.countries_data
+                        && cached.canonical_slot < arr.count
+                        && u64::from_le_bytes(slot_bytes) == cached.country_ptr as u64
+                })
+            && u64::from_le_bytes(country_vtable_bytes) == country_vtable_expected as u64
+            && u32::from_le_bytes(id_bytes) == cached.owner.reference
+            && u32::from_le_bytes(target_bytes) == cached.owner.instance;
+        if all_ok {
+            return Some((cached.owner, i32::from_le_bytes(hour_bytes)));
+        }
+    }
+    None
+}
+
 #[inline(always)]
 pub(super) fn has_pending_pass() -> bool {
     PENDING_PASS_DEPTH.get() != 0

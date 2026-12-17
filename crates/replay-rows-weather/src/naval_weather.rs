@@ -530,7 +530,7 @@ replay_rows::structure!(TemperaturePass {
 impl Value for TemperaturePass {
     #[cfg(any(test, feature = "test-support"))]
     const STRUCT_FIELDS: usize = 5;
-    const MINIMUM_ENCODED_BYTES: usize = 18;
+    const MINIMUM_ENCODED_BYTES: usize = 12;
 
     fn heap_bytes(&self) -> usize {
         Value::heap_bytes(&self.hours)
@@ -618,12 +618,15 @@ impl TemperatureWitness {
 }
 
 impl Value for TemperatureWitness {
-    const MINIMUM_ENCODED_BYTES: usize = size_of::<u64>();
+    const MINIMUM_ENCODED_BYTES: usize = <u64 as Value>::MINIMUM_ENCODED_BYTES;
     fn heap_bytes(&self) -> usize {
         0
     }
     fn encoded_bytes(&self) -> io::Result<usize> {
-        Ok(size_of::<u64>())
+        let witness = self
+            .0
+            .ok_or_else(|| invalid("a temperature pass without its witness"))?;
+        <u64 as Value>::encoded_bytes(&witness)
     }
     fn try_clone(&self) -> io::Result<Self> {
         Ok(*self)
@@ -632,8 +635,7 @@ impl Value for TemperatureWitness {
         let witness = self
             .0
             .ok_or_else(|| invalid("a temperature pass without its witness"))?;
-        output.extend_from_slice(&witness.to_le_bytes());
-        Ok(())
+        <u64 as Value>::encode_reserved(&witness, output)
     }
     fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
         Ok(Self(Some(<u64 as Value>::decode(input)?)))
