@@ -198,15 +198,38 @@ pub fn mono_lines(text: &str, wrap: bool, room: f32, width: &dyn Fn(&str) -> f32
         let mut line = String::new();
         for word in paragraph.split_whitespace() {
             let candidate = if line.is_empty() { format!("{indent}{word}") } else { format!("{line} {word}") };
-            if !line.is_empty() && width(&candidate) > room {
-                lines.push(std::mem::replace(&mut line, format!("{indent}{word}")));
-            } else {
+            if width(&candidate) <= room {
                 line = candidate;
+                continue;
             }
+            if !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+            }
+            let mut pieces = word_pieces(word, room - width(&indent), width);
+            let last = pieces.pop().unwrap_or_default();
+            lines.extend(pieces.into_iter().map(|piece| format!("{indent}{piece}")));
+            line = format!("{indent}{last}");
         }
         lines.push(line);
     }
     lines
+}
+
+fn word_pieces<'a>(word: &'a str, room: f32, width: &dyn Fn(&str) -> f32) -> Vec<&'a str> {
+    let mut pieces = Vec::new();
+    let mut rest = word;
+    while width(rest) > room {
+        let ends = rest.char_indices().map(|(at, ch)| at + ch.len_utf8());
+        let fits = ends.clone().take_while(|end| width(&rest[..*end]) <= room).last().or_else(|| ends.clone().next()).unwrap_or(rest.len());
+        let cut = rest[..fits].rfind(['/', '\\', '.', '_', '-']).filter(|at| *at > 0).map(|at| at + 1).unwrap_or(fits);
+        if cut >= rest.len() {
+            break;
+        }
+        pieces.push(&rest[..cut]);
+        rest = &rest[cut..];
+    }
+    pieces.push(rest);
+    pieces
 }
 
 pub fn lay_out(nodes: &[Node], bounds: Bounds, text: &Text<'_>, offsets: &dyn Fn(Id) -> f32) -> Laid {

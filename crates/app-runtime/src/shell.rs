@@ -7730,7 +7730,7 @@ impl Shell {
                 }
                 Intent::State(Action::Details { technical }) => {
                     let title = from.and_then(|at| self.dashboard.widgets().get(at)).map_or_else(|| "Widget".to_owned(), |widget| widget.title.clone());
-                    self.detail_modal = Some(crate::chrome::FailureDetail { title, detail: technical });
+                    self.detail_modal = Some(crate::chrome::FailureDetail::technical(app_base::ui_types::Tone::Error, title, technical));
                     self.redraw = true;
                 }
                 Intent::Collect { into, option, key } => {

@@ -1100,29 +1100,38 @@ fn report_rows(m: &mut Menu<'_>, settings: &Settings, text: Option<&str>, acts: 
     }
     if let (true, Some(text)) = (shown, text) {
         let wrap = settings.typography.word_wrap;
-        settings_row(m, "diagnostics.report_text", false, Height::Row, |m| report(m, egui::Id::new("diagnostics report"), wrap, text));
+        settings_row(m, "diagnostics.report_text", false, Height::Row, |m| { report(m, egui::Id::new("diagnostics report"), wrap, text, None); });
     }
 }
 
-pub fn report(m: &mut Menu<'_>, id: egui::Id, wrap: bool, text: &str) {
+pub fn report(m: &mut Menu<'_>, id: egui::Id, wrap: bool, text: &str, copy: Option<&str>) -> bool {
     let c = m.kit.c;
     let radius = m.kit.tokens.radius.get(c.control_radius);
-    let pad = m.kit.space(SpaceRole::Sm);
-    let at = m.add(Style { padding: build::pad(pad, pad), ..build::column(0.0) }, Mark::Fill { role: c.button_band, radius, opacity: 1.0 });
+    let (pad_x, pad_y) = (m.kit.space(SpaceRole::Md), m.kit.space(SpaceRole::Sm));
+    let right = if copy.is_some() { pad_y } else { pad_x };
+    let style = Style { padding: taffy::Rect { left: length(pad_x), right: length(right), top: length(pad_y), bottom: length(pad_y) }, align_items: AlignItems::FLEX_START, ..build::row(pad_y) };
+    let at = m.add(style, Mark::Shape { fill: Some(c.button_band), line: Some(c.divider_line), radius, corners: scene_marks::Corners::ROUND });
     m.inside(at, |m| {
-        let body = |m: &mut Menu<'_>| m.mono(text, c.overlay_ink, wrap);
-        if wrap {
-            m.scroll(id, c.settings_report_max_height, body);
-        } else {
-            m.scroll_across(id, c.settings_report_max_height, body);
-        }
+        m.boxed(build::grow(build::column(0.0)), |m| {
+            let body = |m: &mut Menu<'_>| m.mono(text, c.overlay_ink, wrap);
+            if wrap {
+                m.scroll(id, c.settings_report_max_height, body);
+            } else {
+                m.scroll_across(id, c.settings_report_max_height, body);
+            }
+        });
         let held = m.prev_scroll(id);
         let width = m.prev_rect(id).map_or(0.0, |rect| rect.width());
         if let Some((_, _, view)) = held.filter(|(offset, content, view)| offset + view < content - 1.0) {
             let fade = c.settings_report_fade_height;
-            m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(pad), right: auto(), top: length(pad + view - fade), bottom: auto() }, size: taffy::Size { width: length(width), height: length(fade) }, ..Default::default() }, Mark::Fade { role: c.button_band, radius: 0.0 });
+            m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(pad_x), right: auto(), top: length(pad_y + view - fade), bottom: auto() }, size: taffy::Size { width: length(width), height: length(fade) }, ..Default::default() }, Mark::Fade { role: c.button_band, radius: 0.0 });
         }
-    });
+        copy.is_some_and(|label| {
+            m.add(Style { size: taffy::Size { width: length(c.control_stroke), height: auto() }, align_self: Some(AlignSelf::STRETCH), flex_shrink: 0.0, ..Default::default() }, Mark::Fill { role: c.divider_line, radius: 0.0, opacity: 1.0 });
+            let size = chrome_controls::metrics::icon_button(&c, chrome_controls::Density::Menu);
+            m.icon_button_sized(id.with("copy"), Icon::Copy, label, size, false, Availability::Open).clicked()
+        })
+    })
 }
 
 fn reset_pages(m: &mut Menu<'_>, app: &App, acts: &mut Vec<Act>) {

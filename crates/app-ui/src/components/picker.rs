@@ -36,7 +36,7 @@ pub enum PickerAction {
     Unset,
     Choose(String),
     Retry,
-    Details(String),
+    Details(Box<crate::chrome::FailureDetail>),
 }
 
 pub const NO_MATCHING_COUNTRIES: &str = "No Matching Countries";
@@ -329,7 +329,7 @@ pub fn picker(m: &mut Menu<'_>, config: PickerConfig<'_>, entries: &[PickerEntry
         let shown = chrome_controls::status::failure(COUNTRIES_UNAVAILABLE, if config.retry { crate::chrome::TRY_AGAIN } else { "" }, why);
         match m.status(config.id.with("error"), &shown) {
             Some(kit_ui::Press::Action) => picked = Some(PickerAction::Retry),
-            Some(kit_ui::Press::Details | kit_ui::Press::Copy) => picked = Some(PickerAction::Details(why.to_owned())),
+            Some(kit_ui::Press::Details | kit_ui::Press::Copy) => picked = crate::chrome::FailureDetail::of(&shown).map(|detail| PickerAction::Details(Box::new(detail))),
             None => {}
         }
     }

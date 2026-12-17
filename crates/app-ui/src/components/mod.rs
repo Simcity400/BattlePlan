@@ -844,7 +844,7 @@ pub fn on_hover_tooltip(response: Response, kit: &Kit, text: &str, compact: bool
     response
 }
 
-pub use chrome_controls::status::{DETAILS, Disclosure, Layout as StatusLayout, Press, Status, Tone as StatusTone};
+pub use chrome_controls::status::{DETAILS, Layout as StatusLayout, Press, Status, Tone as StatusTone};
 
 pub fn reason_tip(response: Response, kit: &Kit, text: &str) -> Response {
     if response.has_focus() && keyboard_led(&response.ctx) {
@@ -854,18 +854,18 @@ pub fn reason_tip(response: Response, kit: &Kit, text: &str) -> Response {
     on_hover_tooltip(response, kit, text, false)
 }
 
-pub fn status(ui: &mut Ui, kit: &Kit, id: egui::Id, shown: &Status<'_>, layout: StatusLayout, disclosure: Disclosure) -> Option<Press> {
+pub fn status(ui: &mut Ui, kit: &Kit, id: egui::Id, shown: &Status<'_>, layout: StatusLayout, wrap: bool) -> Option<Press> {
     let tip = |response: Response, text: &str| reason_tip(response, kit, text);
     let alert = |painter: &egui::Painter, rect: egui::Rect, ink: Color32| icons::paint(painter, rect, Icon::Alert, ink);
     let busy = |ui: &Ui, rect: egui::Rect| turning_arc(ui, kit, rect);
-    let hooks = chrome_controls::status::Hooks { tip: &tip, disclosure, reduced: kit.reduced, alert: Some(&alert), busy: Some(&busy), face: chrome_controls::status::Face::Failures };
+    let hooks = chrome_controls::status::Hooks { tip: &tip, reduced: kit.reduced, alert: Some(&alert), busy: Some(&busy), face: chrome_controls::status::Face::Failures, wrap };
     chrome_controls::status::status(ui, chrome_controls::status::Theme { chrome: &kit.c, frame: &kit.frame, tokens: &kit.tokens }, id, shown, layout, &hooks)
 }
 
 pub fn status_act(press: Option<Press>, shown: &Status<'_>, action: impl FnOnce() -> Option<crate::chrome::Act>) -> Option<crate::chrome::Act> {
     match press? {
         Press::Action => action(),
-        Press::Details => shown.details.map(|detail| crate::chrome::Act::ShowDetail(crate::chrome::FailureDetail { title: shown.title.to_owned(), detail: detail.to_owned() })),
+        Press::Details => crate::chrome::FailureDetail::of(shown).map(crate::chrome::Act::ShowDetail),
         Press::Copy => shown.details.map(|detail| crate::chrome::Act::CopyText(detail.to_owned())),
     }
 }
