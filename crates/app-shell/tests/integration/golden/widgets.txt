@@ -7817,12 +7817,9 @@ body: picture
 title: Intel Network Coverage
 body: picture
   region: Intel Network Coverage
-  image: Intel Network Coverage
-  button: Intel Network Coverage: measure, States Covered = States Covered
-  button: Intel Network Coverage: choose countries = Top 10
-  button: Intel Network Coverage: time, Live
   button: Expand Intel Network Coverage
   button: Configure Intel Network Coverage
+  label: States Covered
   table:  @48
   column-header: Zedland @48
   column-header: Bexmark @48

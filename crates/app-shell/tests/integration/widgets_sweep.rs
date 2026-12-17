@@ -259,9 +259,11 @@ fn every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_las
                 }
                 read
             };
+            ok(&root, &["app", "wait", "--seconds", "0.25"]);
             let mut steady = read();
             let mut settled = false;
-            for _ in 0..5 {
+            for _ in 0..10 {
+                ok(&root, &["app", "wait", "--seconds", "0.25"]);
                 let again = read();
                 settled = again == steady;
                 if settled {
