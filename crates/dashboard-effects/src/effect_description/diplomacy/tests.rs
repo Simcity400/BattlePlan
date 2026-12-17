@@ -2072,6 +2072,18 @@ fn diplomacy_output_branches() {
             }
         }
     }
+    let dropped = crate::effect_description::Withheld(vec![(
+        "autonomy states",
+        content_reader_layers::content::reach::Catalogue::missing("Utility replaced common/autonomous_states/free.txt, and what it dropped is not recorded"),
+    )]);
+    for body in ["fixture_subject_level={target=BBB autonomy_state=autonomy_free}", "fixture_subject_release={target=BBB autonomy_state=missing}"] {
+        let mut scopes = EventScopes::new(vec![EventScope::of(C(1))]);
+        let out = fixture.render(body, &mut scopes, Content { autonomy_states: Some(&autonomy_states), withheld: Some(&dropped), ..Content::default() });
+        assert!(out.text.is_empty() && out.refusals.keys().any(|why| why.contains("what it dropped is not recorded")), "an autonomy state the mod's replaced file may have dropped is withheld, never read as free or undefined: {body}: {out:?}");
+    }
+    let mut scopes = EventScopes::new(vec![EventScope::of(C(1))]);
+    let kept = fixture.render("fixture_subject_release={target=BBB autonomy_state=synthetic}", &mut scopes, Content { autonomy_states: Some(&autonomy_states), withheld: Some(&dropped), ..Content::default() });
+    assert!(kept.refusals.keys().all(|why| !why.contains("not recorded")), "a defined autonomy state is not withheld: {kept:?}");
     autonomy_states
         .states
         .push(content_reader_politics::autonomy::AutonomyState {

@@ -234,6 +234,9 @@ pub(crate) fn clean_text(bytes: &[u8]) -> Option<String> {
 
 fn stored_text(bytes: &[u8], names: &Names) -> Option<String> {
     let raw = clean_text(bytes)?;
+    if names.is_withheld(&raw) {
+        return Some(dataset::WITHHELD_LABEL.to_owned());
+    }
     if let Ok(Some(localised)) = names.get(&raw)
         && let Some(clean) = clean_text(localised.as_bytes())
     {
@@ -370,6 +373,9 @@ const FLEETS_NAMED: &[&str] = &["combat", "result"];
 const SHIP_NAMED: &[&str] = &["result", "start", "end"];
 
 fn localised(raw: &str, names: &Names) -> String {
+    if names.is_withheld(raw) {
+        return dataset::WITHHELD_LABEL.to_owned();
+    }
     match names.get(raw) {
         Ok(Some(localised)) => clean_text(localised.as_bytes()).unwrap_or_else(|| raw.to_owned()),
         _ => raw.to_owned(),
@@ -403,6 +409,7 @@ fn class_label(key: &NameKey, names: &Names) -> Option<Option<String>> {
     let recorded = clean_text(recorded);
     Some(match spelling {
         NameKey::Code(NO_SPELLING) => recorded,
+        NameKey::Spelling(spelling) if names.is_withheld(spelling) => Some(dataset::WITHHELD_LABEL.to_owned()),
         NameKey::Spelling(spelling) => match names.get(spelling) {
             Ok(Some(localised)) if clean_text(localised.as_bytes()).is_some() => clean_text(localised.as_bytes()),
             _ => recorded.or_else(|| Some(spelling.to_string())),

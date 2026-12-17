@@ -240,6 +240,9 @@ fn career_title(names: &Names, definitions: &Definitions, key: &NameKey) -> Opti
         Ok(s) => s,
         Err(_) => return Some(TextValue::NotRecorded(reason("Entry subject is not UTF-8"))),
     };
+    if !raw_subject.is_empty() && names.is_withheld(raw_subject) {
+        return Some(names.text(raw_subject));
+    }
     let subject = if raw_subject.is_empty() { String::new() } else { names.text(raw_subject).text().map_or_else(|| raw_subject.to_owned(), |t| t.as_str().to_owned()) };
     if matches!(kind, HISTORY_OPERATION | HISTORY_OPERATION_EXCELLED) && !subject.is_empty() {
         return Some(Text::new(subject).map_or_else(|_| TextValue::NotRecorded(reason("Entry subject is blank")), TextValue::Known));
@@ -253,6 +256,7 @@ fn career_title(names: &Names, definitions: &Definitions, key: &NameKey) -> Opti
     };
     let country = match country {
         NameKey::Code(NONE) => String::new(),
+        NameKey::Recorded(tag) if names.is_withheld(tag) => return Some(names.text(tag)),
         NameKey::Recorded(tag) => names.text(tag).text().map_or_else(|| tag.to_string(), |t| t.as_str().to_owned()),
         _ => return Some(TextValue::NotRecorded(reason("The entry's country is not recorded"))),
     };
@@ -261,26 +265,33 @@ fn career_title(names: &Names, definitions: &Definitions, key: &NameKey) -> Opti
         listed => listed.list(),
     };
     let mut prov_names = Vec::with_capacity(listed.len());
+    let mut place_uncertain = None;
     for entry in listed {
         let [NameKey::Id(id), query] = entry.list() else { return None };
         let resolved = place_name(place_of_key(query)?.as_ref(), names, definitions);
+        if let TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) = &resolved {
+            place_uncertain.get_or_insert_with(|| reason.clone());
+        }
         prov_names.push(resolved.text().map_or_else(|| format!("Province {id}"), |t| t.as_str().to_owned()));
     }
     let province = province_list(names, &prov_names);
     let date = dotted_date(i32::try_from(number_of(entry_hour)?).ok()?);
     let (multiplier, medal_count, orders) = (number_of(multiplier)?, i32::try_from(number_of(medal_count)?).ok()?, i32::try_from(number_of(orders)?).ok()?);
-    Some(names.text_with(
-        event_key,
-        &[
-            ("DATE", Arg::Text(&date)),
-            ("SUBJECT", Arg::Text(&subject)),
-            ("TARGET_COUNTRY", Arg::Text(&country)),
-            ("PROVINCE", Arg::Text(&province)),
-            ("VALUE", Arg::Fixed5(multiplier)),
-            ("AMOUNT", Arg::Int(medal_count)),
-            ("ORDERS", Arg::Int(orders)),
-        ],
-    ))
+    let args = [
+        ("DATE", Arg::Text(&date)),
+        ("SUBJECT", Arg::Text(&subject)),
+        ("TARGET_COUNTRY", Arg::Text(&country)),
+        ("PROVINCE", Arg::Text(&province)),
+        ("VALUE", Arg::Fixed5(multiplier)),
+        ("AMOUNT", Arg::Int(medal_count)),
+        ("ORDERS", Arg::Int(orders)),
+    ];
+    let title = names.text_with(event_key, &args);
+    let places = names.requires_argument(event_key, "PROVINCE", &args);
+    Some(match (title, place_uncertain) {
+        (TextValue::Known(text), Some(reason)) if places => TextValue::Partial { text, reason, bound: widget_data::Bound::Partial },
+        (title, _) => title,
+    })
 }
 
 fn medal_cells(names: &Names, definitions: &Definitions, medal: &NameKey, definition: &NameKey) -> Option<(TextValue, Option<Art>)> {

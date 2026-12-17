@@ -2,6 +2,8 @@
 
 Both recorders use the same naming rules. The name uses the first and last in-game years it covers and the local player's country at the latest hour it covers. If several branches reach that hour, the latest written wins. Appended spool hours win the same tie. A name requires recorded operands for the country and any overlord. Localisation is taken in the recording's language. A refusal falls back to the recorded tag where available, and an unnamed file gets the generic campaign stem. The stem is sanitized for Windows before the year and multiplayer suffix are assembled.
 
+Names come only from content the collector proved: the recorder waits for the collector's verdict, leaves out the texts of layers it did not prove, and names countries by tag while the verdict is unavailable.
+
 One observed hour with two players proves multiplayer, even if the roster is truncated. A missing roster cannot prove single-player. A predicted name waits until both the roster and country evidence are conclusive. The recorder can combine already applied hours with the written recording without reading back those hours before publication. It reuses a roster result only when the recording still contains the previously scanned revision and blocks.
 
 ## Rename a live recording only when the game saves

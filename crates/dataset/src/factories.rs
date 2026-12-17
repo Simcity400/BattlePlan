@@ -331,7 +331,10 @@ fn group_label(buildings: &[FactoryBuilding], counts: fn(&FactoryBuilding) -> bo
     let named: Vec<String> = buildings
         .iter()
         .filter(|building| counts(building))
-        .map(|building| names.text(&building.name_key).text().map_or_else(|| BLANK_VALUE.to_owned(), |name| name.as_str().to_owned()))
+        .map(|building| match names.text(&building.name_key).text() {
+            Some(name) => name.as_str().to_owned(),
+            None => names.label(&building.name_key),
+        })
         .collect();
     if named.is_empty() { Arc::from(BLANK_VALUE) } else { Arc::from(named.join(" \u{b7} ")) }
 }
@@ -610,5 +613,28 @@ impl Fold for Factories {
 
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_withheld_factory_name_heads_its_column_as_withheld_never_blank() {
+        struct Withheld;
+        impl crate::NameSource for Withheld {
+            fn lookup(&self, key: &str) -> Result<Option<String>, String> {
+                Ok((key == "arms_factory").then(|| "Military Factory".to_owned()))
+            }
+            fn withheld(&self, key: &str) -> Option<String> {
+                (key == "dockyard").then(|| "the text dockyard is withheld: mod Utility defines it".to_owned())
+            }
+            fn digest(&self, _: &mut blake3::Hasher) {}
+        }
+        let names = Names::with_source(Arc::new(Withheld));
+        let building = |name_key: &str| FactoryBuilding { name_key: name_key.into(), military_production: true, naval_production: false, general_production: false };
+        let label = group_label(&[building("arms_factory"), building("dockyard")], |building| building.military_production, &names);
+        assert_eq!(&*label, "Military Factory \u{b7} \u{2039}withheld\u{203a}");
     }
 }

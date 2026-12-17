@@ -169,19 +169,28 @@ pub fn country_localised(
     tag: Result<&str, &str>,
     key: &str,
 ) -> Result<String, String> {
+    country_keyed(loc, tag, key, |qualified| loc.defines(qualified))
+}
+
+pub fn country_description(
+    loc: &Localisation,
+    tag: Result<&str, &str>,
+    key: &str,
+) -> Result<String, String> {
+    country_keyed(loc, tag, key, |qualified| loc.get(qualified).is_some())
+}
+
+fn country_keyed(
+    loc: &Localisation,
+    tag: Result<&str, &str>,
+    key: &str,
+    chosen: impl FnOnce(&str) -> bool,
+) -> Result<String, String> {
     let tag = tag.map_err(|reason| {
         format!("{key}'s name needs its country's TAG_{key} key, but {reason}")
     })?;
     let qualified = format!("{tag}_{key}");
-    localise(
-        loc,
-        if loc.get(&qualified).is_some() {
-            &qualified
-        } else {
-            key
-        },
-        &[],
-    )
+    localise(loc, if chosen(&qualified) { &qualified } else { key }, &[])
 }
 
 pub fn viewing_tag<'a>(
@@ -270,7 +279,7 @@ mod tests {
 pub fn wing_short_name(loc: &Localisation, tag: &str, key: &str) -> Result<String, String> {
     let short = format!("{key}_short");
     let qualified = format!("{tag}_{short}");
-    let selected = if loc.get(&qualified).is_some() {
+    let selected = if loc.defines(&qualified) {
         qualified
     } else if loc.get(&short).is_some() {
         short
@@ -310,5 +319,13 @@ mod wing_name_tests {
             wing_short_name(&fixture(false, false), "TAG", "fighter").unwrap(),
             "Ordinary"
         );
+        let dropped = "the text is not recorded: Utility replaced localisation/english/units_l_english.yml, and what it dropped is not recorded";
+        assert_eq!(
+            wing_short_name(&fixture(false, true).withholding("", dropped), "TAG", "fighter").unwrap(),
+            "Generic short",
+            "a country short name a mod might have dropped falls back to the generic one"
+        );
+        let refusal = wing_short_name(&fixture(true, true).withholding("TAG_fighter_short", dropped), "TAG", "fighter").unwrap_err();
+        assert!(refusal.contains("Utility"), "a withheld country short name is never passed over: {refusal}");
     }
 }

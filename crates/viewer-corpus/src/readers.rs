@@ -328,7 +328,7 @@ fn interface(
             content_reader_gui::gui::native::resources::Registry::load(layers)
         })
         .map(|registry| Interface {
-            sprites: content_reader_gfx::gfx::SpriteSet::new(&registry.files),
+            sprites: content_reader_gfx::gfx::SpriteSet::new(&registry.files).following(layers),
             registry: Arc::new(registry),
             decode,
         });

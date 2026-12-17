@@ -115,6 +115,9 @@ fn clean_text(bytes: &[u8]) -> Option<String> {
 
 fn stored_text(bytes: &[u8], names: &Names) -> Option<String> {
     let raw = clean_text(bytes)?;
+    if names.is_withheld(&raw) {
+        return Some(dataset::WITHHELD_LABEL.to_owned());
+    }
     if let Ok(Some(localised)) = names.get(&raw)
         && let Some(clean) = clean_text(localised.as_bytes())
     {

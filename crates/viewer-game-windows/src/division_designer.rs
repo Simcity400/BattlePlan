@@ -1523,7 +1523,9 @@ struct Choose<'a> {
 
 fn short_name(localisation: &Localisation, tag: &str, key: &str) -> String {
     let own = (!tag.is_empty()).then(|| format!("{}_{key}_short", tag.to_ascii_uppercase()));
-    own.into_iter().chain([format!("{key}_short")]).find(|candidate| localisation.get(candidate).is_some()).map_or_else(|| loc_or(localisation, key), |candidate| loc_or(localisation, &candidate))
+    own.filter(|own| localisation.defines(own))
+        .or_else(|| Some(format!("{key}_short")).filter(|short| localisation.get(short).is_some()))
+        .map_or_else(|| loc_or(localisation, key), |candidate| loc_or(localisation, &candidate))
 }
 
 fn signed(before: i64, after: i64, whole: bool) -> String {
@@ -1878,7 +1880,9 @@ fn adjuster_frame(value: i64) -> i32 {
 
 fn country_name(localisation: &Localisation, tag: &str, key: &str) -> String {
     let own = (!tag.is_empty()).then(|| format!("{}_{key}", tag.to_ascii_uppercase()));
-    own.into_iter().chain([key.to_owned()]).find(|candidate| localisation.get(candidate).is_some()).map_or_else(|| key.to_owned(), |candidate| loc_or(localisation, &candidate))
+    own.filter(|own| localisation.defines(own))
+        .or_else(|| localisation.get(key).is_some().then(|| key.to_owned()))
+        .map_or_else(|| key.to_owned(), |candidate| loc_or(localisation, &candidate))
 }
 
 fn adjuster_tooltips(localisation: &Localisation, tag: &str, adjusted: &Adjusted) -> (GameWindowTooltip, [GameWindowTooltip; 3]) {

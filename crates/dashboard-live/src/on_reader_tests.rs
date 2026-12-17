@@ -1577,7 +1577,7 @@ fn facts_pack(root: &Path, sha256: [u8; 32]) -> Vec<u8> {
     std::fs::create_dir_all(root.join("dlc")).expect("the folder is made");
     let gathered = content_reader_layers::gather(&content_reader_layers::GatherOptions { game_dir: root.to_owned(), user_dir: root.join("user"), cache_dir: root.join("cache"), dlc_order: Some(Vec::new()) }).expect("the test game is gathered");
     let identity = gathered.identity("test".into(), sha256, 1, "test".into(), [1; 32]).expect("an identity");
-    let source = facts::Source { layers: &gathered.layers, withheld: Default::default() };
+    let source = facts::Source { layers: &gathered.layers, withheld: Default::default(), loaded: Default::default() };
     facts::write(&source, &identity, Ok(engine_executable::executable_tables::recorded::encode(tables)), &root.join("cache"), &|| false, |_| Err("no equipment in the test game".to_owned())).expect("the facts are packed").0
 }
 

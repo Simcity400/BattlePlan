@@ -56,7 +56,8 @@ pub fn candidate(
             Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
             Err(error) => Err(error.to_string()),
         };
-        let descriptors = Descriptors::installed(Some(&game_dir), user_dir.as_deref(), true);
+        let descriptors = Descriptors::installed(Some(&game_dir), user_dir.as_deref(), true)
+            .claiming(identity.mods.iter().map(|recorded| recorded.id.as_str()));
         let mut dlc = Vec::new();
         for recorded in &identity.dlc {
             let layer = match descriptors.dlc.get(&recorded.id).map(Vec::as_slice) {
@@ -133,6 +134,7 @@ pub fn candidate(
                                 overlay: None,
                                 display_name: Some(recorded.display_name.clone()),
                                 art_unmounted: None,
+                                unproven: None,
                             };
                             (layer, document)
                         };
@@ -306,6 +308,7 @@ pub fn assemble(
         overlay: None,
         display_name: None,
         art_unmounted: None,
+        unproven: None,
     };
     let game = candidates
         .iter()

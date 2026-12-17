@@ -149,6 +149,7 @@ impl Renderer<'_, '_, '_> {
             .content
             .state_categories
             .ok_or_else(|| self.content_gap("state categories"))?;
+        self.withheld("state categories", category)?;
         if database.find(category)?.is_none() {
             return Err(format!(
                 "invalid state category {}",

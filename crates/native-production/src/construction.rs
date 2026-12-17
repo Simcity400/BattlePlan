@@ -101,6 +101,7 @@ fn railway_text(names: &Names, definitions: &Definitions) -> TextValue {
                 Err(_) => partial(&format!("The recording holds an empty localised name for {}", building.name_key)),
             },
             Ok(None) => names.text(&building.name_key),
+            Err(_) if names.is_withheld(&building.name_key) => names.text(&building.name_key),
             Err(why) => partial(&why),
         },
         Ok(None) => partial("Railways are not in the recording's game content"),

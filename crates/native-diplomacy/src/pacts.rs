@@ -450,7 +450,7 @@ impl PactKinds {
         match spelling.map(|spelling| relation_title_key(kind, spelling.unwrap_or(""))) {
             Ok(Ok(key)) => match pact_kind_words(kind) {
                 Some(own) => {
-                    let titled = shown_title_key(kind).filter(|shown| !matches!(self.names.format(key, &[]), Ok(Some(_))) && matches!(self.names.format(shown, &[]), Ok(Some(_))));
+                    let titled = shown_title_key(kind).filter(|shown| !self.names.has(key) && self.names.has(shown));
                     self.names.grouping(titled.unwrap_or(key), Some(own))
                 }
                 None => Grouping { name: self.names.text(key), note: TextValue::NotApplicable(reason(NO_NAME_TO_NOTE)) },

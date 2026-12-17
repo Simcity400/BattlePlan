@@ -2170,6 +2170,49 @@ fn units_equipment_named_refusals() {
 }
 
 #[test]
+fn units_equipment_a_mod_the_game_did_not_prove_could_define_is_withheld() {
+    game::enter();
+    let fixture = equipment_fixture();
+    let equipment = equipment();
+    let withheld = |keys: &[&str]| {
+        crate::effect_description::Withheld(vec![(
+            "equipment",
+            content_reader_layers::content::reach::Catalogue::withholding(keys.iter().copied(), "Utility could change it"),
+        )])
+    };
+    let shown = |body: &str, keys: &[&str]| {
+        let withheld = withheld(keys);
+        let content = Content { equipment: Some(&equipment), withheld: Some(&withheld), ..Default::default() };
+        render(&fixture, body, C(1), content, &[])
+    };
+    let refused = |out: &Description| out.text.is_empty() && out.refusals.keys().any(|why| why.contains("equipment: ") && why.contains("Utility could change it"));
+    let produced = shown("fixture_equipment_order={equipment={type=syn_arch creator=ROOT}}", &["syn_arch"]);
+    assert!(refused(&produced), "a production order of equipment the mod could redefine is withheld: {produced:?}");
+    let alias = shown("fixture_warehouse_delivery={type=syn_alias amount=1}", &["syn_alias"]);
+    assert!(refused(&alias), "an alias the mod could redefine is withheld though its canonical name is not: {alias:?}");
+    let superseded = shown("fixture_warehouse_delivery={type=var:syn_type type=syn_hull amount=1}", &["syn_hull"]);
+    assert_eq!(superseded.text, "Store 1/Alpha gear Alpha\n", "the variable supersedes the direct hit in the game too, so a withheld spelling it discards changes nothing: {:?}", superseded.refusals);
+    let resolved = shown("fixture_warehouse_delivery={type=var:syn_type type=syn_hull amount=1}", &["syn_arch"]);
+    assert!(refused(&resolved), "the equipment the variable resolves to is checked: {resolved:?}");
+    let ghost = shown("fixture_warehouse_delivery={type=var:syn_type type=syn_ghost amount=1}", &["syn_ghost"]);
+    assert!(refused(&ghost), "a spelling only the mod defines misses here but hits in the game, which would keep the variable, so it is withheld: {ghost:?}");
+    let later = shown("fixture_warehouse_delivery={type=var:syn_negative type=syn_ghost type=var:syn_type amount=1}", &["syn_ghost"]);
+    assert_eq!(later.text, "Store 1/Alpha gear Alpha\n", "a later variable decides whatever the mod-only spelling does, so it is shown: {:?}", later.refusals);
+    let dropped = crate::effect_description::Withheld(vec![("equipment", content_reader_layers::content::reach::Catalogue::missing("Utility replaced common/units/equipment/x.txt, and what it dropped is not recorded"))]);
+    let content = Content { equipment: Some(&equipment), withheld: Some(&dropped), ..Default::default() };
+    let missed = render(&fixture, "fixture_warehouse_delivery={type=syn_dropped amount=1}", C(1), content, &[]);
+    assert!(missed.text.is_empty() && missed.refusals.keys().any(|why| why.contains("what it dropped is not recorded")), "a miss the mod's replaced file may explain reads as withheld, never as no effect: {missed:?}");
+    let rejected_after = render(&fixture, "fixture_warehouse_delivery={type=var:syn_type type=syn_dropped type=0 amount=1}", C(1), content, &[]);
+    assert!(rejected_after.text.is_empty() && rejected_after.refusals.keys().any(|why| why.contains("what it dropped is not recorded")), "a dropped spelling kept deciding by a rejected token is withheld too: {rejected_after:?}");
+    let ordered = render(&fixture, "fixture_equipment_order={equipment={type=syn_dropped creator=ROOT}}", C(1), content, &[]);
+    assert!(ordered.text.is_empty() && ordered.refusals.keys().any(|why| why.contains("what it dropped is not recorded")), "a production order of dropped equipment is withheld, never named blank: {ordered:?}");
+    let hit = render(&fixture, "fixture_warehouse_delivery={type=syn_arch amount=1}", C(1), content, &[]);
+    assert_eq!(hit.text, "Store 1/Alpha gear Alpha\n", "a definition that is there still shows: {:?}", hit.refusals);
+    let rejected = shown("fixture_warehouse_delivery={type=var:syn_type type=syn_ghost type=0 amount=1}", &["syn_ghost"]);
+    assert!(refused(&rejected), "a rejected token after a mod-only spelling keeps that spelling's outcome deciding, so it is withheld: {rejected:?}");
+}
+
+#[test]
 fn units_recorded_variant_no_tech_probe() {
     game::enter();
     let equipment = equipment();
@@ -2491,4 +2534,28 @@ fn units_equipment_role_branches() {
         );
         assert!(out.refusals.is_empty());
     }
+}
+
+#[test]
+fn the_equipment_name_adapter_falls_back_from_a_dropped_country_variant_and_keeps_a_withheld_ones_reason() {
+    use crate::variant_names::localise_for;
+    let dropped = "the text is not recorded: Utility replaced localisation/english/equipment_l_english.yml, and what it dropped is not recorded";
+    let localisation: Localisation = [("mod_rifle", "Generic rifle")]
+        .iter()
+        .map(|(key, text)| (key.to_string(), text.to_string()))
+        .collect();
+    let missed = localisation.clone().withholding("", dropped);
+    let texts = EquipmentTexts::new(&missed, "english");
+    assert_eq!(
+        localise_for(&texts, Some("GER"), "mod_rifle").as_deref(),
+        Some("Generic rifle"),
+        "a country variant a mod might have dropped falls back to the generic name"
+    );
+    let withheld = localisation.withholding("GER_mod_rifle", dropped);
+    let texts = EquipmentTexts::new(&withheld, "english");
+    assert_eq!(localise_for(&texts, Some("GER"), "mod_rifle"), None, "a withheld variant is never passed over");
+    assert!(
+        texts.refusal().is_some_and(|why| why.contains("Utility")),
+        "the effect keeps why the name is withheld"
+    );
 }

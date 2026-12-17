@@ -837,6 +837,12 @@ fn state_text(state: u32, custom: Option<&[u8]>, owner: Option<&[u8]>, names: &d
 }
 
 fn exists(names: &dataset::Names, key: &str) -> Result<bool, String> {
+    if names.holds(key) {
+        return Ok(true);
+    }
+    if names.is_withheld(key) {
+        return Ok(false);
+    }
     names.get(key).map(|found| found.is_some())
 }
 
@@ -1246,5 +1252,18 @@ impl Fold for WarLabels {
 
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
+    }
+}
+
+#[cfg(test)]
+mod withheld_tests {
+    #[test]
+    fn a_war_key_present_in_the_recording_is_chosen_even_when_its_text_reaches_a_withheld_one() {
+        let names = dataset::testing::withholding_names(&[("WAR_NAME_PAIR", "$FIRST$ against $SECOND$")], &[("FIRST", "withheld")]);
+        assert_eq!(super::exists(&names, "WAR_NAME_PAIR"), Ok(true));
+        assert_eq!(super::exists(&names, "WAR_NAME_ABSENT"), Ok(false));
+        let names = dataset::testing::missing_names(&[("WAR_NAME_GENERIC", "The War")], "the text is not recorded: Utility replaced localisation/english/war_names_l_english.yml, and what it dropped is not recorded");
+        assert_eq!(super::exists(&names, "WAR_NAME_AAA_BBB"), Ok(false), "a country-pair title a mod might have dropped falls back to the generic one");
+        assert_eq!(super::exists(&names, "WAR_NAME_GENERIC"), Ok(true));
     }
 }

@@ -92,6 +92,7 @@ pub fn idea_category_presets(definitions: &dataset::definitions::Definitions, na
         }
         let title = match names.get(token) {
             Ok(Some(name)) if !name.trim().is_empty() => name.trim().to_owned(),
+            _ if names.is_withheld(token) => dataset::WITHHELD_LABEL.to_owned(),
             _ => token.to_owned(),
         };
         presets.push(PresetEntry {

@@ -2840,6 +2840,7 @@ impl<S: Schedule> Processor<S> {
             || !matches!(
                 session.identity.verification,
                 replay_data::identity::Verification::Verified { .. }
+                    | replay_data::identity::Verification::Partial { .. }
             )
         {
             return Err(invalid(

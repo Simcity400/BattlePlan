@@ -1007,7 +1007,7 @@ impl<'a> Formatter<'_, '_, 'a> {
                     let tag = text.country_tag(text.viewing_country())?;
                     let prefixed = format!("{tag}_{spelling}");
                     self.localised(
-                        if self.localisation.get(&prefixed).is_some() {
+                        if self.localisation.defines(&prefixed) {
                             prefixed.as_bytes()
                         } else {
                             spelling.as_bytes()

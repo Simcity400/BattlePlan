@@ -25,6 +25,7 @@ pub const PICTORIAL_FRAME: u32 = 0;
 
 pub const NATO_FRAME: u32 = 1;
 
+const UNCERTAIN_CUSTOM: &str = "\0custom icons the recording cannot rule out";
 pub const UNIT_PREFIX: &str = "GFX_unit_";
 pub const UNIT_SUFFIX: &str = "_icon_medium_white";
 pub const CUSTOM_PREFIX: &str = "GFX_div_templ_";
@@ -272,7 +273,7 @@ impl TypeAtlas {
     }
 
     pub fn declares(&self, name: &str) -> bool {
-        self.declared.contains(name)
+        self.declared.contains(name) || (self.declared.contains(UNCERTAIN_CUSTOM) && Self::custom(name))
     }
 
     pub fn uv(&self, cell: u32) -> [f32; 4] {
@@ -298,9 +299,10 @@ impl TypeAtlas {
     }
 
     pub fn wanted(name: &str) -> bool {
-        if name.ends_with(UNIT_SUFFIX) {
-            return true;
-        }
+        name.ends_with(UNIT_SUFFIX) || Self::custom(name)
+    }
+
+    fn custom(name: &str) -> bool {
         name.strip_prefix(CUSTOM_PREFIX)
             .and_then(|rest| rest.strip_suffix(CUSTOM_SUFFIX))
             .is_some_and(|digits| {
@@ -321,10 +323,15 @@ impl TypeAtlas {
             .collect();
         let mut refused = Vec::new();
         for (name, reason) in sprites.refused_names() {
-            if Self::wanted(name) {
-                declared.insert(name.clone());
+            let name = name.strip_prefix("gfx_").map_or_else(|| name.clone(), |rest| format!("GFX_{rest}"));
+            if Self::wanted(&name) {
                 refused.push(format!("sprite {name} is refused: {reason}"));
+                declared.insert(name);
             }
+        }
+        if let Some(why) = sprites.misses() {
+            declared.insert(UNCERTAIN_CUSTOM.to_owned());
+            refused.push(format!("custom counter icons the recording does not declare are not recorded: {why}"));
         }
         (declared, refused)
     }
@@ -1027,6 +1034,31 @@ mod tests {
             frame: PICTORIAL_FRAME,
         }]);
         assert_eq!(atlas.cell(&icon), None);
+    }
+
+    #[test]
+    fn an_undeclared_custom_icon_a_replaced_file_may_have_dropped_is_withheld_not_swapped_for_the_unit_icon() {
+        content_reader_script::test_game::enter();
+        let mut sprites = SpriteSet::new(&[(
+            "interface/counters.gfx".to_owned(),
+            content_reader_gui::gui::native::sprites::read_sprites(
+                b"spriteTypes = { spriteType = { name = \"GFX_unit_infantry_icon_medium_white\" texturefile = \"a.dds\" noOfFrames = 2 } }",
+            ),
+        )]);
+        sprites.withhold(&content_reader_layers::content::reach::Catalogue::missing("Utility replaced interface/counters.gfx, and what it dropped is not recorded"));
+        let (declared, refused) = TypeAtlas::declared(&sprites);
+        assert!(refused.iter().any(|why| why.contains("not recorded")), "{refused:?}");
+        let mut atlas = TypeAtlas::test_icons(&[TypeIcon { sprite: "GFX_unit_infantry_icon_medium_white".into(), frame: PICTORIAL_FRAME }]);
+        atlas.declared = declared;
+        let icon = type_icon("infantry", 9, false, &|name| atlas.declares(name));
+        assert_eq!(icon.sprite, "GFX_div_templ_9_small", "the custom icon is chosen as the game would, then drawn as withheld");
+        assert_eq!(atlas.cell(&icon), None);
+        assert!(atlas.declares("GFX_unit_infantry_icon_medium_white") && !atlas.declares("GFX_unit_cavalry_icon_medium_white"), "unit icons keep their own declarations");
+        let mut explicit = SpriteSet::new(&[("interface/counters.gfx".to_owned(), content_reader_gui::gui::native::sprites::read_sprites(b""))]);
+        explicit.withhold(&content_reader_layers::content::reach::Catalogue::withholding(["GFX_div_templ_9_small"], "Utility could change it"));
+        let (declared, refused) = TypeAtlas::declared(&explicit);
+        assert!(declared.contains("GFX_div_templ_9_small"), "a custom icon the mod defines is declared in its own spelling: {declared:?}");
+        assert!(refused.iter().any(|why| why.contains("GFX_div_templ_9_small")), "{refused:?}");
     }
 
     #[test]

@@ -111,7 +111,7 @@ pub(crate) fn localise_for(names: &Names, held: (&Scripted, i32), owner: Option<
     let (scripted, hour) = held;
     let Some(tag) = owner else { return (names.text(key), false) };
     let own = format!("{tag}_{key}");
-    if names.get(&own).is_ok_and(|text| text.is_some()) || names.is_scripted(&own) {
+    if names.holds(&own) || names.is_scripted(&own) {
         return (names.text_in(&own, scripted, Scope::Tag(tag), hour), names.is_scripted(&own));
     }
     (names.text_in(key, scripted, Scope::Tag(tag), hour), names.is_scripted(key))
@@ -193,7 +193,7 @@ pub(crate) fn warm_org_name(names: &Names, held: (&Scripted, i32), key: &NameKey
         let own = format!("{tag}_{key_str}");
         if names.is_scripted(&own) {
             let _ = names.text_in(&own, held.0, Scope::Tag(tag), held.1);
-        } else if names.is_scripted(key_str) && !names.get(&own).is_ok_and(|text| text.is_some()) {
+        } else if names.is_scripted(key_str) && !names.holds(&own) {
             let _ = names.text_in(key_str, held.0, Scope::Tag(tag), held.1);
         }
     }
@@ -626,5 +626,15 @@ impl Fold for Organisations {
 
     fn pure_snapshot(&self) -> bool {
         !self.has_scripted && !self.has_cooldown
+    }
+}
+
+#[cfg(test)]
+mod withheld_tests {
+    #[test]
+    fn a_withheld_owner_specific_organisation_name_is_never_passed_over() {
+        let names = dataset::testing::withholding_names(&[("org_token", "Generic Works")], &[("GER_org_token", "the text GER_org_token is withheld: mod Utility defines it")]);
+        let (shown, _) = super::localise_for(&names, (&dataset::Scripted::default(), 0), Some("GER"), "org_token");
+        assert!(matches!(shown, widget_data::TextValue::NotRecorded(_)), "{shown:?}");
     }
 }

@@ -98,7 +98,7 @@ pub fn command(args: Vec<OsString>) -> Result<(), String> {
         vec![Descriptor::default(); cdlc_manager::observe_counts(&memory, base).mounts];
     let outcome = cdlc_manager::observe_search_path_owned(&memory, base, &mut mounts, true);
     verify_content_order(
-        content.order_note.as_deref(),
+        content.unproven_note().as_deref(),
         outcome,
         &mounts,
         &content.expected_mounts,

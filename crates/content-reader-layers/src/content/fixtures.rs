@@ -38,6 +38,7 @@ pub fn archive_layer(id: &str, path: &Path, replace_paths: &[&[u8]]) -> Resolved
         overlay: None,
         display_name: None,
         art_unmounted: None,
+        unproven: None,
     };
     layer.inventory().unwrap();
     layer
@@ -116,5 +117,6 @@ pub fn folder_layer(id: &str, root: &Path, replace_paths: Vec<String>) -> Resolv
         overlay: None,
         display_name: None,
         art_unmounted: None,
+        unproven: None,
     }
 }

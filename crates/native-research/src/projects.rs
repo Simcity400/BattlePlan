@@ -383,6 +383,12 @@ fn partial_text(words: &str, why: &str) -> TextValue {
 fn fallback_project_name(names: &Names, tag: Option<&str>, token: &str) -> TextValue {
     if let Some(tag) = tag {
         let prefixed = format!("{tag}_{token}");
+        if !names.holds(&prefixed) {
+            return names.text(token);
+        }
+        if names.is_withheld(&prefixed) {
+            return names.text(&prefixed);
+        }
         if let Ok(Some(localised)) = names.get(&prefixed)
             && !localised.trim().is_empty()
         {

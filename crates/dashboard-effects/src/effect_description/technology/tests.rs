@@ -23,7 +23,7 @@ fn fixture() -> (Fixture, Folder) {
                 "mod_callback={mod_unit={soft_attack=0.17} enable_equipments={missing_equipment mod_equipment} enable_equipment_modules={mod_module mod_module mod_second_module mod_denied_module} max_level=5 enable_building={building=mod_lab} enable_subunits={limit={always=yes} mod_unit} enable_tactic=mod_tactic enable_tactic=MOD_TACTIC on_research_complete_limit={always=yes} on_research_complete={limit={} custom_effect_tooltip=TECH_COMPLETE} modifier={custom_modifier_tooltip=TECH_MODIFIER}} ",
                 "mod_conditional={on_research_complete_limit={always=no} on_research_complete={limit={} custom_effect_tooltip=TECH_COMPLETE} enable_subunits={limit={always=no} mod_unit} enable_subunits={limit={always=yes} mod_unit}} ",
                 "mod_repeated={enable_building={building=mod_lab} enable_building={building=mod_lab level=2} enable_building={building=mod_store level=3} enable_building={building=MOD_LAB level=4} enable_tactic=mod_tactic enable_tactic=mod_tactic enable_tactic=mod_other_tactic enable_tactic=mod_tactic} ",
-                "MOD_TECH={parent=mod_other}}"
+                "MOD_TECH={parent=mod_other} mod_modules={enable_equipment_modules={mod_second_module missing_module}} mod_dups={enable_equipments={mod_dup mod_equipment}}}"
             ),
         ),
         ("common/units/synthetic.txt", "sub_units={mod_unit={}}"),
@@ -33,7 +33,7 @@ fn fixture() -> (Fixture, Folder) {
         ),
         (
             "common/units/equipment/synthetic.txt",
-            "equipments={mod_equipment={is_archetype=yes type=infantry}} equipment_modules={limit={always=yes} mod_module={allowed={tag=AAA}} mod_second_module={allowed={always=yes}}} equipment_modules={limit={always=no} mod_denied_module={allowed={always=yes}}}",
+            "equipments={mod_equipment={is_archetype=yes type=infantry}} duplicate_archetypes={mod_dup={archetype=mod_equipment}} equipment_modules={limit={always=yes} mod_module={allowed={tag=AAA}} mod_second_module={allowed={always=yes}}} equipment_modules={limit={always=no} mod_denied_module={allowed={always=yes}}}",
         ),
         (
             "common/doctrines/folders/synthetic.txt",
@@ -170,6 +170,18 @@ fn fixture() -> (Fixture, Folder) {
                 id: b"mod_repeated".to_vec(),
                 ..Default::default()
             },
+            TechnologyDefinitionRow {
+                technology_handle: 56,
+                database_index: 55,
+                id: b"mod_modules".to_vec(),
+                ..Default::default()
+            },
+            TechnologyDefinitionRow {
+                technology_handle: 57,
+                database_index: 56,
+                id: b"mod_dups".to_vec(),
+                ..Default::default()
+            },
         ]));
     *fixture.frame.tables[TableId::ResearchTechnologies.index()] =
         TableView::Complete(TableRows::ResearchTechnologies(vec![
@@ -195,6 +207,18 @@ fn fixture() -> (Fixture, Folder) {
                 database_index: 54,
                 country: 100,
                 technology_handle: 55,
+                ..Default::default()
+            },
+            ResearchTechnologyRow {
+                database_index: 55,
+                country: 100,
+                technology_handle: 56,
+                ..Default::default()
+            },
+            ResearchTechnologyRow {
+                database_index: 56,
+                country: 100,
+                technology_handle: 57,
                 ..Default::default()
             },
         ]));
@@ -611,6 +635,73 @@ fn bound_technology_effect_keeps_body_order_and_fresh_completion_scope() {
         )
     );
     assert!(output.refusals.is_empty(), "{:?}", output.refusals);
+}
+
+#[test]
+fn an_uncertain_unlock_is_withheld_by_name_and_its_proven_siblings_still_show() {
+    game::enter();
+    let (fixture, _folder) = fixture();
+    let content = fixture.catalogue.scripted_content().unwrap().effects().unwrap();
+    let dropped = crate::effect_description::Withheld(vec![(
+        "equipment",
+        content_reader_layers::content::reach::Catalogue::missing("Utility replaced common/units/equipment/x.txt, and what it dropped is not recorded"),
+    )]);
+    let mut view = content.view(None);
+    view.withheld = Some(&dropped);
+    let mut scopes = EventScopes::new(vec![
+        EventScope { root: Link::Scope(1), prev: Link::Scope(1), ..EventScope::of(EventObject::Country(1)) },
+        EventScope::of(EventObject::Country(2)),
+    ]);
+    let output = fixture.render_native("custom_effect_tooltip={localization_key=tech_effect|MOD_CALLBACK IGNORED=mod_parent}", &mut scopes, view);
+    assert!(output.text.contains("Equipment:\u{11}HAlpha equipment\u{11}!"), "the proven unlock beside the uncertain one still shows: {:?}", output.text);
+    assert!(output.refusals.keys().any(|why| why.contains("equipment unlocks") && why.contains("not recorded")), "the uncertain unlock is named: {:?}", output.refusals);
+    let mut scopes = EventScopes::new(vec![EventScope::of(EventObject::Country(1))]);
+    let mut view = content.view(None);
+    view.withheld = Some(&dropped);
+    let modules = fixture.render_native("custom_effect_tooltip=tech_effect|mod_modules", &mut scopes, view);
+    assert!(modules.text.contains("Zero second"), "the proven module still shows: {:?} {:?}", modules.text, modules.refusals);
+    assert!(modules.refusals.keys().any(|why| why.contains("module unlocks") && why.contains("not recorded")), "a module the mod's replaced file may have dropped is named, not skipped: {:?}", modules.refusals);
+    let units = crate::effect_description::Withheld(vec![(
+        "sub units",
+        content_reader_layers::content::reach::Catalogue::withholding(["mod_unit"], "Utility could change it"),
+    )]);
+    let mut view = content.view(None);
+    view.withheld = Some(&units);
+    let output = fixture.render_native("custom_effect_tooltip={localization_key=tech_effect|MOD_CALLBACK IGNORED=mod_parent}", &mut scopes, view);
+    assert!(!output.text.contains("Subunits:"), "a withheld sub-unit unlock is not listed: {:?}", output.text);
+    assert!(output.text.contains("Equipment:\u{11}HAlpha equipment\u{11}!"), "{:?}", output.text);
+    assert!(output.refusals.keys().any(|why| why.contains("sub-unit unlocks") && why.contains("mod_unit is withheld")), "{:?}", output.refusals);
+    assert!(!output.text.contains("Soft:0.17"), "a bonus to a withheld sub-unit is not shown as known: {:?}", output.text);
+    assert!(output.refusals.keys().any(|why| why.contains("unit bonus mod_unit") && why.contains("mod_unit is withheld")), "{:?}", output.refusals);
+}
+
+#[test]
+fn an_unlock_list_left_with_only_duplicates_prints_no_header() {
+    game::enter();
+    let (mut fixture, _folder) = fixture();
+    let content = fixture.catalogue.scripted_content().unwrap().effects().unwrap();
+    let mut scopes = EventScopes::new(vec![EventScope::of(EventObject::Country(1))]);
+    let named = fixture.render_native("custom_effect_tooltip=tech_effect|mod_dups", &mut scopes, content.view(None));
+    assert!(named.text.contains("Equipment:\u{11}HAlpha equipment\u{11}!"), "{:?} {:?}", named.text, named.refusals);
+    let withheld = (*fixture.catalogue.localisation).clone().withholding("AAA_mod_equipment", "the text AAA_mod_equipment is withheld: Utility defines it").withholding("mod_equipment", "the text mod_equipment is withheld: Utility defines it");
+    fixture.catalogue.localisation = std::sync::Arc::new(withheld);
+    let content = fixture.catalogue.scripted_content().unwrap().effects().unwrap();
+    let mut scopes = EventScopes::new(vec![EventScope::of(EventObject::Country(1))]);
+    let output = fixture.render_native("custom_effect_tooltip=tech_effect|mod_dups", &mut scopes, content.view(None));
+    assert!(!output.text.contains("Equipment:"), "a list whose only named entry is withheld prints no empty header: {:?}", output.text);
+    assert!(output.refusals.keys().any(|why| why.contains("equipment unlocks")), "{:?}", output.refusals);
+}
+
+#[test]
+fn a_withheld_unlock_name_refuses_that_unlock_and_keeps_its_named_siblings() {
+    game::enter();
+    let (mut fixture, _folder) = fixture();
+    fixture.catalogue.localisation = std::sync::Arc::new((*fixture.catalogue.localisation).clone().withholding("mod_store", "the text mod_store is withheld: Utility defines it"));
+    let content = fixture.catalogue.scripted_content().unwrap().effects().unwrap();
+    let output = fixture.render_native("custom_effect_tooltip=tech_effect|mod_repeated", &mut fresh(), content.view(None));
+    assert!(output.text.starts_with("Buildings:\u{11}HLab\u{11}! (Level 1)"), "the named buildings stay: {:?}", output.text);
+    assert!(output.text.contains("Lab\u{11}! (Level 4)") && !output.text.contains("Store"), "{:?}", output.text);
+    assert!(output.refusals.keys().any(|why| why.contains("building unlocks") && why.contains("mod_store")), "{:?}", output.refusals);
 }
 
 #[test]

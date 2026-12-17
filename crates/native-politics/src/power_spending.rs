@@ -834,6 +834,9 @@ fn spelled(text: &str) -> NameKey {
 }
 
 fn got_or(names: &Names, key: &str, fallback: &str) -> TextValue {
+    if names.is_withheld(key) {
+        return names.text(key);
+    }
     names.get(key).ok().flatten().map_or_else(|| known_text(fallback), |text| known_text(&text))
 }
 

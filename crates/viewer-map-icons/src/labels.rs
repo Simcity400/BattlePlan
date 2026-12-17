@@ -1651,6 +1651,18 @@ pub(crate) mod tests {
             Ok(Some("Port Haven".into()))
         );
         assert_eq!(label_name(&loc, None, Some("GER"), 5), Ok(None));
+        let dropped = "the text is not recorded: Utility replaced localisation/english/victory_points_l_english.yml, and what it dropped is not recorded";
+        let missed = synthetic_labels().withholding("", dropped);
+        assert_eq!(
+            label_name(&missed, None, Some("FRA"), 678),
+            Ok(Some("Port Haven".into())),
+            "a country's victory point name a mod might have dropped falls back to the generic name"
+        );
+        let refusal = label_name(&missed, None, Some("FRA"), 5).unwrap_err();
+        assert!(refusal.to_string().contains("Utility"), "a generic name a mod might have dropped stays withheld: {refusal}");
+        let withheld = synthetic_labels().withholding("GER_VICTORY_POINTS_678", dropped);
+        let refusal = label_name(&withheld, None, Some("GER"), 678).unwrap_err();
+        assert!(refusal.to_string().contains("Utility"), "a withheld country name is never passed over: {refusal}");
     }
 
     #[test]

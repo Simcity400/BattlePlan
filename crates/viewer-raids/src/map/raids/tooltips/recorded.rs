@@ -325,22 +325,23 @@ impl<'a> Context<'a, '_> {
             },
         )
     }
-    fn target_localisation(&self, key: &str) -> Result<Option<String>> {
-        if self.loc.get(key).is_none() {
+    fn target_localisation(&self, key: &str, country_variant: bool) -> Result<Option<String>> {
+        let held = if country_variant { self.loc.defines(key) } else { self.loc.get(key).is_some() };
+        if !held {
             return Ok(None);
         }
         localise(self.loc, key, &[]).map(Some)
     }
     fn victory_point(&self, province: u32) -> Result<Option<String>> {
-        content_reader_raids::raids::target::victory_point(self.world.frame(), province, |key| {
-            self.target_localisation(key)
+        content_reader_raids::raids::target::victory_point(self.world.frame(), province, |key, country_variant| {
+            self.target_localisation(key, country_variant)
         })
     }
     fn location(&self, scope: &RaidScope) -> Result<String> {
         content_reader_raids::raids::target::location(
             self.world.frame(),
             scope,
-            |key| self.target_localisation(key),
+            |key, country_variant| self.target_localisation(key, country_variant),
             |state| self.state_name(state),
         )
     }
@@ -574,7 +575,7 @@ impl<'a> Context<'a, '_> {
         )
         .map_err(|e| e.to_string())?;
         let prefixed = format!("{tag}_{key}");
-        let selected = if self.loc.get(&prefixed).is_some() {
+        let selected = if self.loc.defines(&prefixed) {
             &prefixed
         } else {
             key

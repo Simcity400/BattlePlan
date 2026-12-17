@@ -583,7 +583,9 @@ fn build_index(
                     aircraft::Reference::Ladder { key, prefix } => add_title(
                         prefix
                             .as_ref()
-                            .and_then(|prefix| title(&format!("{prefix}_{key}")))
+                            .map(|prefix| format!("{prefix}_{key}"))
+                            .filter(|prefixed| localisation.is_some_and(|localisation| localisation.defines(prefixed)))
+                            .and_then(|prefixed| title(&prefixed))
                             .or_else(|| title(key)),
                     ),
                     aircraft::Reference::Design { equipment } => add_title(title(equipment)),
@@ -713,7 +715,11 @@ fn registered_country(
 fn localise_title(localisation: Option<&Localisation>, key: &str) -> Option<String> {
     let localisation = localisation?;
     localisation.get(key)?;
-    let raw = localisation.localise(key.as_bytes()).ok()?;
+    let raw = match localisation.localise(key.as_bytes()) {
+        Ok(raw) => raw,
+        Err(localisation::Unlocalised { cause: localisation::Cause::Withheld(_), .. }) => return Some(localisation::WITHHELD_TEXT.to_owned()),
+        Err(_) => return None,
+    };
     let plain = localisation::plain_text(&raw).ok()?;
     (!plain.trim().is_empty()).then_some(plain)
 }
@@ -1138,6 +1144,21 @@ mod tests {
         let hawk = presented.entry_by_name("ZZA_zz_scout_frame_1_entity").unwrap();
         assert_eq!(hawk.label, "Zedland Hawk");
         assert_eq!(hawk.country.as_deref(), Some("ZZA"));
+        let withheld = loc.clone().withholding("ZZA_zz_scout_frame_1", "the text is not recorded: Utility replaced localisation/english/zz_planes_l_english.yml, and what it dropped is not recorded");
+        let designs = RecordedDesigns::from_pairs(
+            "rev-withheld",
+            [("zz_scout_frame_1".into(), "ZZA_zz_scout_frame_1_entity".into())],
+            BTreeMap::new(),
+            "english",
+        );
+        let withheld_index = RecordingIndex::build(designs, &layers, Some(&withheld));
+        let withheld_input = PresentationInput::recorded(&layers, Some(&withheld), "english");
+        let shown = PresentedCatalogue::build(&withheld_index, &withheld_input);
+        assert_eq!(
+            shown.entry_by_name("ZZA_zz_scout_frame_1_entity").unwrap().label,
+            localisation::WITHHELD_TEXT,
+            "a withheld country title is never passed over for the generic one"
+        );
 
         let custom = presented.entry_by_name("zz_designer_wing_entity").unwrap();
         assert_eq!(custom.label, "Sky Scout Mk I");

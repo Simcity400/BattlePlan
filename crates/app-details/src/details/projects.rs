@@ -147,6 +147,9 @@ fn gap_or_missing(title: &str, hour: i32, missing_read: &Missing) -> Tooltip {
 }
 
 pub fn named(names: &dataset::Names, key: &str) -> TipValue {
+    if names.is_withheld(key) {
+        return text(dataset::WITHHELD_LABEL.to_owned());
+    }
     match names.get(key) {
         Ok(Some(name)) if !name.trim().is_empty() => text(name),
         Ok(_) => text(key),
@@ -155,7 +158,7 @@ pub fn named(names: &dataset::Names, key: &str) -> TipValue {
 }
 
 fn option_label(names: &dataset::Names, option: &content_reader_military::special_projects::PrototypeOption) -> String {
-    let localised = |key: &str| names.get(key).map(|name| name.filter(|name| !name.trim().is_empty()));
+    let localised = |key: &str| if names.is_withheld(key) { Ok(Some(dataset::WITHHELD_LABEL.to_owned())) } else { names.get(key).map(|name| name.filter(|name| !name.trim().is_empty())) };
     let key = option.name.as_deref().unwrap_or(&option.token);
     let described = || option.description.as_deref().map_or(Ok(None), localised);
     match localised(key).and_then(|name| name.map_or_else(described, |name| Ok(Some(name)))) {
@@ -304,6 +307,9 @@ pub fn effects_rows(shown: &mut Shown, described: &Described, slot: u32, hour: i
         }
     }
     flush(shown, &mut line);
+    for why in described.withheld.keys() {
+        shown.push(indented(TipRow::new("Effect", dash(why))));
+    }
 }
 
 fn row_of<'a>(state: &'a State, key: &str) -> Option<(usize, &'a [Cell])> {
@@ -895,6 +901,25 @@ fn runs_text(runs: &[GameRun]) -> String {
 #[cfg(test)]
 mod tests {
     use content_reader_military::special_projects::PrototypeOption;
+
+    #[test]
+    fn an_effect_the_description_withholds_shows_as_not_recorded_beside_the_ones_it_kept() {
+        use dashboard_base::products::game_text::GameRun;
+        let described = super::Described {
+            runs: vec![GameRun::Text { text: "Unlocks Alpha gear".to_owned(), tone: None }],
+            withheld: std::collections::BTreeMap::from([("equipment: syn_dropped is withheld: Utility could change it".to_owned(), 1)]),
+        };
+        let mut shown = super::Shown { rows: Vec::new(), links: Vec::new() };
+        super::effects_rows(&mut shown, &described, 1, 0);
+        assert!(shown.rows.iter().any(|row| row.label.contains("Unlocks Alpha gear")), "the kept effect stays");
+        assert!(shown.rows.iter().any(|row| row.label == "Effect" && matches!(row.value, widget_data::tooltip::TipValue::NotRecorded)), "a withheld effect is shown as not recorded, never silently dropped");
+    }
+
+    #[test]
+    fn a_withheld_project_name_shows_as_withheld_never_blank() {
+        let names = dataset::testing::withholding_names(&[], &[("sp_reward", "the text sp_reward is withheld: mod Utility defines it")]);
+        assert_eq!(super::plain(&super::named(&names, "sp_reward")), dataset::WITHHELD_LABEL);
+    }
 
     #[test]
     fn a_reward_option_is_named_by_its_name_then_its_description_and_otherwise_by_its_own_id_never_its_reward() {

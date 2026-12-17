@@ -33,7 +33,9 @@ impl Renderer<'_, '_, '_> {
             .content
             .decisions
             .ok_or_else(|| self.content_gap("decisions"))?;
+        self.withheld("decisions", &id)?;
         let Some(definition) = database.decision(id)? else {
+            self.absent("decisions")?;
             return Ok(String::new());
         };
         let mut name = self.decision_title(definition, scopes)?;
@@ -72,7 +74,9 @@ impl Renderer<'_, '_, '_> {
             .content
             .decisions
             .ok_or_else(|| self.content_gap("decisions"))?;
+        self.withheld("decisions", &id)?;
         let Some(definition) = database.decision(id)? else {
+            self.absent("decisions")?;
             return Ok(String::new());
         };
         let amount = field(fields, "days")
@@ -114,7 +118,9 @@ impl Renderer<'_, '_, '_> {
             .content
             .decisions
             .ok_or_else(|| self.content_gap("decisions"))?;
+        self.withheld("decisions", item.value.scalar().unwrap_or_default())?;
         let Some(name) = database.category(item.value.scalar().unwrap_or_default())? else {
+            self.absent("decisions")?;
             return Ok(String::new());
         };
         let name = self.localised(name, &[], scopes, true)?;
@@ -142,7 +148,9 @@ impl Renderer<'_, '_, '_> {
             .content
             .decisions
             .ok_or_else(|| self.content_gap("decisions"))?;
+        self.withheld("decisions", &id)?;
         let Some(definition) = database.decision(id)? else {
+            self.absent("decisions")?;
             return self.char_native_line(
                 b"EFFECT_UNLOCK_DECISION",
                 &[("NAME", Argument::Text("")), ("EFFECT", Argument::Text(""))],
@@ -304,7 +312,9 @@ impl Renderer<'_, '_, '_> {
             .content
             .decisions
             .ok_or_else(|| self.content_gap("decisions"))?;
+        self.withheld("decisions", &id)?;
         let Some(definition) = database.decision(id)? else {
+            self.absent("decisions")?;
             return Ok(String::new());
         };
         let (country, state) = self.decision_target(field(fields, "target"), scopes)?;
@@ -399,7 +409,9 @@ impl Renderer<'_, '_, '_> {
             .content
             .decisions
             .ok_or_else(|| self.content_gap("decisions"))?;
+        self.withheld("decisions", item.value.scalar().unwrap_or_default())?;
         let Some(definition) = database.decision(item.value.scalar().unwrap_or_default())? else {
+            self.absent("decisions")?;
             return Ok(String::new());
         };
         let owner = self.current_country(scopes)?;
@@ -678,8 +690,7 @@ impl Renderer<'_, '_, '_> {
             if self
                 .context
                 .localisation
-                .get(std::str::from_utf8(&tagged).map_err(|_| "MIO name key is not UTF-8")?)
-                .is_some()
+                .defines(std::str::from_utf8(&tagged).map_err(|_| "MIO name key is not UTF-8")?)
             {
                 return Ok(tagged);
             }
@@ -733,6 +744,7 @@ impl Renderer<'_, '_, '_> {
                     .token(token)
                     .map_err(|why| why.to_string())?
                     .ok_or("lexical tokens lacks MIO policy spelling")?;
+                self.withheld("industrial organisations", spelling)?;
                 Some(
                     self.context
                         .content

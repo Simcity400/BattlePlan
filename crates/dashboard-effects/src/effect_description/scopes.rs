@@ -1258,7 +1258,7 @@ impl Renderer<'_, '_, '_> {
             .slot(row.owner)
             .ok_or("country links lacks industrial organisation owner")?;
         let tagged = format!("{}_{name}", self.tag(owner)?);
-        let key = if owner > 0 && self.context.localisation.get(&tagged).is_some() {
+        let key = if owner > 0 && self.context.localisation.defines(&tagged) {
             tagged.as_bytes()
         } else {
             name.as_bytes()

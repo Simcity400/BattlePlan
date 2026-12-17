@@ -269,7 +269,7 @@ fn stack(
         }
     };
     report.dlc = content.dlc.len();
-    report.order_note = content.order_note.clone();
+    report.order_note = content.unproven_note();
     report.mods = content
         .mods
         .iter()

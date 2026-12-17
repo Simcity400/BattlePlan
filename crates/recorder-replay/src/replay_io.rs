@@ -2218,6 +2218,15 @@ fn print_identity(label: &str, identity: &Identity) {
         } => println!(
             "{label}: verification=unverified reason={reason:?} launcher={launcher:?} memory={memory:?}"
         ),
+        Verification::Partial {
+            reason,
+            launcher,
+            memory,
+            loaded,
+        } => println!(
+            "{label}: verification=partial withheld={:?} absent={:?} order={:?} reason={reason:?} launcher={launcher:?} memory={memory:?}",
+            loaded.unproven, loaded.absent, loaded.order
+        ),
     }
 }
 

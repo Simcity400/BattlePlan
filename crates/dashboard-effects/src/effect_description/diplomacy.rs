@@ -182,7 +182,9 @@ impl Renderer<'_, '_, '_> {
             .wargoals
             .or(cached.wargoals.as_ref())
             .ok_or_else(|| self.content_gap("Wargoal definitions"))?;
+        self.withheld("Wargoal definitions", goal.as_bytes())?;
         let Some(definition_name) = database.find(goal.as_bytes())? else {
+            self.absent("Wargoal definitions")?;
             return Ok(String::new());
         };
         let source = self.current_country(scopes)?;
@@ -976,9 +978,13 @@ impl Renderer<'_, '_, '_> {
             .content
             .autonomy_states
             .ok_or_else(|| self.content_gap("autonomy states"))?;
+        self.withheld("autonomy states", &id)?;
         let state = states
             .get(id)
             .map_err(|gap| format!("autonomy state {id}: {gap}"))?;
+        if state.is_none() {
+            self.absent("autonomy states")?;
+        }
         if state.is_none() && !id.is_empty() && (release || id != "autonomy_free") {
             return Err(format!(
                 "autonomy state {id} is not defined by the recorded content stack"

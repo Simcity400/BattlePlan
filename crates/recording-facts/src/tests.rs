@@ -486,3 +486,147 @@ fn the_campaign_start_is_read_from_the_branchs_first_hour_and_never_guessed_with
     assert_eq!(written(Some(None)), None, "a start the collector refused is not known, and with no defines nothing is guessed");
     assert_eq!(written(None), None, "with no campaign row and no defines, nothing is guessed");
 }
+
+#[test]
+fn a_catalogue_entry_a_mod_the_game_did_not_prove_could_define_is_withheld_by_name() {
+    use content_reader_layers::content::{LayerRole, facts, fixtures::folder_of};
+    use replay_data::identity::{Identity, Mod, Roster, Verification};
+    let root = std::env::temp_dir().join(format!("recording_facts_unproven_catalogue_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut vanilla = folder_of("vanilla", &root.join("vanilla"), &[
+        ("common/ideas/base.txt", b"ideas = { country = { base_idea = { } } }"),
+        ("common/decisions/base.txt", b"base_category = { base_decision = { } }"),
+    ]);
+    vanilla.role = LayerRole::Vanilla;
+    let mut utility = folder_of("utility", &root.join("utility"), &[
+        ("common/ideas/utility.txt", b"ideas = { country = { utility_idea = { } } }"),
+        ("common/continuous_focus/utility.txt", b"continuous_focus_palette = { focus = { id = utility_focus } }"),
+        ("interface/utility.gfx", b"spriteTypes = { spriteType = { name = \"GFX_utility\" } }"),
+        ("common/units/equipment/convoy.txt", b"equipments = { convoy = { is_archetype = yes } }"),
+    ]);
+    utility.role = LayerRole::Mod;
+    let mut identity = Identity {
+        game_version: "synthetic".into(),
+        exe_hash: [3; 32],
+        exe_size: 1,
+        vanilla_hash: [4; 32],
+        dlc: Vec::new(),
+        mods: vec![Mod { id: "utility".into(), display_name: "Utility".into(), declared_version: String::new(), hash: [5; 32] }],
+        coverage_policy: replay_data::identity::COVERAGE_POLICY_VERSION,
+        language: "l_english".into(),
+        recorder_version: "test".into(),
+        collector_hash: [0; 32],
+        verification: Verification::Unchecked,
+    };
+    let layers = content_reader_layers::ResolvedLayers::from_test_layers(vec![vanilla, utility]).unwrap();
+    let source = facts::Source { layers: &layers, withheld: Default::default(), loaded: Default::default() };
+    let (pack, _) = facts::write(&source, &identity, Err("none".to_owned()), &root.join("cache"), &|| false, |_| Err("none".to_owned())).unwrap();
+    identity.verification = Verification::Partial {
+        reason: "mod utility was not mounted".into(),
+        launcher: identity.roster(),
+        memory: identity.roster(),
+        loaded: replay_identity::Loaded { unproven: Roster { dlc: Vec::new(), mods: vec!["utility".into()] }, ..Default::default() },
+    };
+    let facts = crate::facts(Some((crate::SESSION_FACTS_FORMAT, std::sync::Arc::new(pack))), Some(&identity), None);
+    let refused = facts.definitions.idea("utility_idea").unwrap_err();
+    assert!(refused.contains("Utility") && refused.contains("withheld"), "{refused}");
+    let refused = facts.definitions.idea("country").unwrap_err();
+    assert!(refused.contains("Utility"), "a key the mod's files declare is withheld too: {refused}");
+    let untouched = facts.definitions.decision("base_decision");
+    assert!(untouched.as_ref().err().is_none_or(|why| !why.contains("Utility")), "a catalogue the mod does not touch stays: {untouched:?}");
+    let base = facts.definitions.idea("base_idea");
+    assert!(base.as_ref().err().is_none_or(|why| !why.contains("Utility")), "an entry the mod cannot define stays: {base:?}");
+    let refused = facts.definitions.focus_details("utility_focus", true, None).unwrap_err();
+    assert!(refused.contains("Utility"), "a continuous focus the mod defines is withheld from its own catalogue: {refused}");
+    assert_eq!(
+        facts.definitions.equipment_archetypes_in_category("convoy"),
+        Ok(None),
+        "a category list the mod could change is not offered whole, so each token is classified, and checked, on its own"
+    );
+    let folders = facts.definitions.research_folders();
+    assert!(folders.as_ref().err().is_none_or(|why| !why.contains("Utility")), "interface sprites never withhold research folders: {folders:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_definition_a_mod_unproven_after_packing_could_have_dropped_never_reads_as_missing() {
+    use content_reader_layers::content::{LayerRole, facts, fixtures::folder_of};
+    use replay_data::identity::{Identity, Mod, Roster, Verification};
+    let tables = content_reader_script::test_game::enter();
+    let executable = engine_executable::executable_tables::scope(Some(tables), engine_executable::executable_tables::recorded_facts);
+    let root = std::env::temp_dir().join(format!("recording_facts_unproven_after_packing_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut vanilla = folder_of("vanilla", &root.join("vanilla"), &[
+        ("interface/base.gfx", b"spriteTypes = { spriteType = { name = \"GFX_kept\" texturefile = \"gfx/kept.dds\" } spriteType = { name = \"GFX_dropped\" texturefile = \"gfx/dropped.dds\" } }"),
+        ("interface/other.gfx", b"spriteTypes = { spriteType = { name = \"GFX_other\" texturefile = \"gfx/other.dds\" } }"),
+        ("common/units/equipment/gear.txt", b"equipments = { kept_gear = { is_archetype = yes type = infantry } dropped_gear = { is_archetype = yes type = infantry } }"),
+        ("common/technologies/tech.txt", b"technologies = { gear_tech = { enable_equipments = { dropped_gear } } }"),
+        ("common/terrain/terrain.txt", b"categories = { plains = { } }"),
+        ("common/ideas/base.txt", b"ideas = { country = { kept_spirit = { } dropped_spirit = { } } }"),
+        ("common/defines/test.lua", b"NDefines={NCharacter={OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU={}}}"),
+        ("common/decisions/base.txt", b"raids_category = { anti_democratic_raids = { } }"),
+        ("common/decisions/categories/base.txt", b"raids_category = { }"),
+        ("localisation/english/decisions_l_english.yml", "\u{feff}l_english:\n anti_democratic_raids:0 \"Anti-Democratic Raids\"\n".as_bytes()),
+        ("localisation/english/ideas_l_english.yml", "\u{feff}l_english:\n dropped_spirit_desc:0 \"A description that survived\"\n".as_bytes()),
+    ]);
+    vanilla.role = LayerRole::Vanilla;
+    let mut utility = folder_of("utility", &root.join("utility"), &[
+        ("interface/base.gfx", b"spriteTypes = { spriteType = { name = \"GFX_kept\" texturefile = \"gfx/kept.dds\" } }"),
+        ("common/units/equipment/gear.txt", b"equipments = { kept_gear = { is_archetype = yes type = infantry } }"),
+        ("common/ideas/base.txt", b"ideas = { country = { kept_spirit = { } } }"),
+        ("localisation/english/utility_l_english.yml", "\u{feff}l_english:\n utility_text:0 \"Utility\"\n".as_bytes()),
+    ]);
+    utility.role = LayerRole::Mod;
+    let mut identity = Identity {
+        game_version: "synthetic".into(),
+        exe_hash: tables.identity().sha256,
+        exe_size: 1,
+        vanilla_hash: [4; 32],
+        dlc: Vec::new(),
+        mods: vec![Mod { id: "utility".into(), display_name: "Utility".into(), declared_version: String::new(), hash: [5; 32] }],
+        coverage_policy: replay_data::identity::COVERAGE_POLICY_VERSION,
+        language: "l_english".into(),
+        recorder_version: "test".into(),
+        collector_hash: [0; 32],
+        verification: Verification::Unchecked,
+    };
+    let layers = content_reader_layers::ResolvedLayers::from_test_layers(vec![vanilla, utility]).unwrap();
+    let utility_only = Roster { dlc: Vec::new(), mods: vec!["utility".into()] };
+    let read = |identity: &Identity, packed: replay_identity::Loaded, verdict: replay_identity::Loaded| {
+        let source = facts::Source { layers: &layers, withheld: Default::default(), loaded: packed };
+        let (pack, _) = facts::write(&source, identity, executable.clone(), &root.join("cache"), &|| false, |_| Err("none".to_owned())).unwrap();
+        let mut identity = identity.clone();
+        identity.verification = Verification::Partial { reason: "sessions of this recording loaded mod utility differently".into(), launcher: identity.roster(), memory: identity.roster(), loaded: verdict };
+        identity.validate().unwrap();
+        crate::facts(Some((crate::SESSION_FACTS_FORMAT, std::sync::Arc::new(pack))), Some(&identity), None)
+    };
+    let after_packing = read(
+        &identity,
+        replay_identity::Loaded::default(),
+        replay_identity::Loaded { unproven: utility_only.clone(), shadowed: utility_only.clone(), ..Default::default() },
+    );
+    let refused = after_packing.definitions.sprite("GFX_dropped").unwrap_err();
+    assert!(refused.contains("Utility") && refused.contains("not recorded"), "a definition the mod's copy may have dropped reads as withheld, not missing: {refused}");
+    let named = after_packing.definitions.technology_details("gear_tech", None);
+    assert!(
+        matches!(&named, Ok(Some(details)) if details.name_key.as_ref().is_err_and(|why| why.contains("not recorded"))),
+        "a technology named by an equipment the mod's copy may have dropped is not named by its template: {:?}",
+        named.as_ref().map(|details| details.as_ref().map(|details| details.name_key.clone()))
+    );
+    let described = after_packing.definitions.idea_description_key("dropped_spirit");
+    assert!(described.as_ref().is_err_and(|why| why.contains("not recorded")), "a spirit whose definition the mod's copy may have dropped has no authoritative description: {described:?}");
+    let titled = after_packing.definitions.decision_name_key("anti_democratic_raids", "GER", "", "fascism");
+    assert_eq!(titled, Ok(Some("anti_democratic_raids".to_owned())), "an ideology-specific title the mod might have dropped falls back to the generic title");
+    let other = after_packing.definitions.sprite("GFX_other");
+    assert!(matches!(other, Ok(Some(_))), "a definition from a file the mod did not replace still shows: {other:?}");
+    identity.verification = Verification::Unchecked;
+    let known = read(
+        &identity,
+        replay_identity::Loaded { unproven: utility_only.clone(), ..Default::default() },
+        replay_identity::Loaded { unproven: utility_only, ..Default::default() },
+    );
+    assert!(known.definitions.sprite("GFX_dropped").is_err_and(|why| why.contains("Utility")), "packed knowing the mod was unproven, the replaced copy's keys are known and withheld");
+    let never = known.definitions.sprite("GFX_never");
+    assert!(matches!(never, Ok(None)), "and a key no layer defines is simply absent: {never:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}

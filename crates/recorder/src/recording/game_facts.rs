@@ -3,6 +3,7 @@ use content_reader_layers::{LayerRole, content::{GatheredContent, facts}, disk_c
 use replay_data::identity::Identity;
 use std::{
     collections::BTreeMap,
+    io::Write,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -13,6 +14,7 @@ use std::{
 
 pub(super) struct GameFacts {
     cancelled: Arc<AtomicBool>,
+    settled: Arc<AtomicBool>,
     packing: Arc<AtomicBool>,
     thread: Option<JoinHandle<Result<String, String>>>,
 }
@@ -34,6 +36,9 @@ impl GameFacts {
     ) -> Self {
         let cancelled = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&cancelled);
+        let settled = Arc::new(AtomicBool::new(false));
+        let ending = Arc::clone(&settled);
+        let verdict = session.to_owned();
         let packing = Arc::new(AtomicBool::new(true));
         let packed = Packed(Arc::clone(&packing));
         let layers = content.layers.clone();
@@ -50,10 +55,11 @@ impl GameFacts {
                     return Ok("kept as the session packed them".to_owned());
                 }
                 let withheld = withheld?;
-                pack(&layers, withheld, &identity, &cache, &file, &stopping)
+                let loaded = loaded_by_the_game(&verdict, &stopping, &ending);
+                pack(&layers, withheld, loaded, &identity, &cache, &file, &stopping)
             })
             .ok();
-        Self { cancelled, packing, thread }
+        Self { cancelled, settled, packing, thread }
     }
 
     pub(super) fn packing(&self) -> Arc<AtomicBool> {
@@ -61,6 +67,7 @@ impl GameFacts {
     }
 
     pub(super) fn finish(mut self) -> Result<String, String> {
+        self.settled.store(true, Ordering::Release);
         match self.thread.take() {
             Some(thread) => thread
                 .join()
@@ -116,8 +123,11 @@ fn changed_layers(
     let changed = |kind: &str, id: &str, now: [u8; 32], then: [u8; 32]| {
         (now != then).then(|| format!("{kind} {id} changed since the session began"))
     };
-    let mut withheld = BTreeMap::new();
+    let mut withheld = content.withheld.clone();
     for (index, layer) in content.layers.layers.iter().enumerate() {
+        if withheld.contains_key(&index) {
+            continue;
+        }
         let why = match layer.role {
             LayerRole::Dlc => content
                 .dlc
@@ -169,9 +179,20 @@ fn facts_cache_path(
     cache.join(format!("session-facts-{:016x}.bin", hasher.finish()))
 }
 
+fn loaded_by_the_game(session: &Path, cancelled: &AtomicBool, ending: &AtomicBool) -> Option<replay_data::identity::Loaded> {
+    loop {
+        match super::content_loaded(session) {
+            Some(loaded) => return Some(loaded.unwrap_or_default()),
+            None if cancelled.load(Ordering::Acquire) || ending.load(Ordering::Acquire) => return None,
+            None => std::thread::sleep(std::time::Duration::from_millis(200)),
+        }
+    }
+}
+
 fn pack(
     layers: &content_reader_layers::ResolvedLayers,
     withheld: BTreeMap<usize, String>,
+    loaded: Option<replay_data::identity::Loaded>,
     identity: &Identity,
     cache: &Path,
     file: &PathBuf,
@@ -181,31 +202,61 @@ fn pack(
     let cached = facts_cache_path(cache, identity, &executable);
     let key = disk_cache::Digest(layers.context_digest());
     let staged = file.with_extension("bin.tmp");
-    let publish = |bytes: &[u8]| {
-        std::fs::write(&staged, bytes).and_then(|()| std::fs::rename(&staged, file))
+    let stage = |fill: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<bool>| -> std::io::Result<bool> {
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&staged)?);
+        let kept = fill(&mut out)?;
+        drop(out.into_inner().map_err(std::io::IntoInnerError::into_error)?);
+        if !kept {
+            let _ = std::fs::remove_file(&staged);
+        }
+        Ok(kept)
     };
+    let publish = || std::fs::rename(&staged, file);
+    let heard = loaded.is_some();
+    let loaded = loaded.unwrap_or_else(|| replay_data::identity::Loaded { unproven: identity.roster(), ..Default::default() });
+    let gather_needs: fn(&content_reader_layers::ResolvedLayers) -> Result<Vec<u8>, String> = if heard {
+        content_reader_key_names::equipment_facts::gather
+    } else {
+        content_reader_key_names::equipment_facts::gather_awaiting_verdict
+    };
+    let as_expected = heard && loaded == replay_data::identity::Loaded::default();
     if withheld.is_empty()
-        && let Some(size) = disk_cache::read_verified_with(&cached, FACTS_CACHE_VERSION, key, |bytes| {
-            replay::campaign::session_facts_for(bytes, identity)?;
-            publish(bytes).ok()?;
-            Some(bytes.len())
+        && as_expected
+        && let Ok(true) = stage(&mut |out| {
+            Ok(disk_cache::copy_verified(&cached, FACTS_CACHE_VERSION, key, out).ok().flatten().is_some())
         })
     {
-        return Ok(format!("reused packed facts ({:.1} MB)", size as f64 / 1e6));
+        let held = std::fs::File::open(&staged)
+            .ok()
+            .and_then(|mut held| replay::campaign::session_facts_place(&mut held, identity).ok())
+            .flatten();
+        if held.is_some() && publish().is_ok() {
+            let size = std::fs::metadata(file).map_or(0, |metadata| metadata.len());
+            return Ok(format!("reused packed facts ({:.1} MB)", size as f64 / 1e6));
+        }
+        let _ = std::fs::remove_file(&staged);
     }
-    let source = facts::Source { layers, withheld };
-    let (pack, stats) = facts::write(&source, identity, executable, cache, &|| {
-        cancelled.load(Ordering::Acquire)
-    }, content_reader_key_names::equipment_facts::gather)
-    .map_err(|error| error.to_string())?;
-    let bytes =
-        replay::campaign::encode_session_facts(identity, &pack).map_err(|e| e.to_string())?;
-    drop(pack);
-    publish(&bytes).map_err(|error| format!("{}: {error}", file.display()))?;
-    if source.withheld.is_empty() && stats.withheld_layers == 0 {
-        let _ = disk_cache::write_verified(&cached, FACTS_CACHE_VERSION, key, &bytes);
+    let source = facts::Source { layers, withheld, loaded };
+    let head = replay::campaign::session_facts_head(identity).map_err(|e| e.to_string())?;
+    let mut executable = Some(executable);
+    let mut written = None;
+    stage(&mut |out| {
+        out.write_all(&head)?;
+        let executable = executable.take().unwrap_or_else(|| Err("the executable's tables were already packed".to_owned()));
+        written = Some(facts::write_to(&source, identity, executable, cache, &|| {
+            cancelled.load(Ordering::Acquire)
+        }, gather_needs, out)?);
+        Ok(true)
+    })
+    .and_then(|_| publish())
+    .map_err(|error| {
+        let _ = std::fs::remove_file(&staged);
+        format!("{}: {error}", file.display())
+    })?;
+    let stats = written.ok_or("the game facts were not written")?;
+    if source.withheld.is_empty() && as_expected && stats.withheld_layers == 0 {
+        let _ = disk_cache::write_verified_file(&cached, FACTS_CACHE_VERSION, key, file);
     }
-    drop(bytes);
     engine_allocation::collect();
     Ok(format!(
         "{} files, {:.1} MB, carried in {:.1} MB ({} of {} chunks reused)",
@@ -260,10 +311,39 @@ mod tests {
         let identity = content.identity("build".into(), [1; 32], 20, "test".into(), [2; 32]).unwrap();
         let session = options.cache_dir.join(name);
         fs::create_dir_all(&session).unwrap();
+        fs::write(session.join("content.json"), serde_json::json!({ "verification": { "state": "verified" } }).to_string()).unwrap();
         let report = GameFacts::start(&content, &identity, &session, &options.cache_dir).finish().unwrap();
         let bytes = fs::read(session.join(replay::campaign::SESSION_FACTS_FILE)).unwrap();
         let pack = replay::campaign::session_facts_for(&bytes, &identity).unwrap().to_vec();
         (pack, report)
+    }
+
+    #[test]
+    fn recorder_oracle_session_facts_without_the_collectors_verdict_serve_any_verdict() {
+        use content_reader_layers::content::{ResolveOptions, facts::Pack, playback};
+        let root = crate::test_support::allocation_test_directory("recorder-oracle-session-no-verdict");
+        let options = mod_stack(&root);
+        fs::write(options.user_dir.join("changed/common/ideas/base.txt"), "ideas = { changed = {} }").unwrap();
+        let content = gather(&options).unwrap();
+        let mut identity = content.identity("build".into(), [1; 32], 20, "test".into(), [2; 32]).unwrap();
+        let session = root.join("unheard");
+        fs::create_dir_all(&session).unwrap();
+        let report = GameFacts::start(&content, &identity, &session, &options.cache_dir).finish().unwrap();
+        assert!(!report.starts_with("reused packed facts"), "{report}");
+        let bytes = fs::read(session.join(replay::campaign::SESSION_FACTS_FILE)).unwrap();
+        let bytes = replay::campaign::session_facts_for(&bytes, &identity).unwrap().to_vec();
+        let length = bytes.len() as u64;
+        let pack = Arc::new(Pack::open(Arc::new(bytes), 0, length).unwrap());
+        identity.verification = replay_data::identity::Verification::Partial {
+            reason: "the game did not load the mod".into(),
+            launcher: identity.roster(),
+            memory: identity.roster(),
+            loaded: replay_data::identity::Loaded { absent: identity.roster(), ..Default::default() },
+        };
+        let resolve = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: options.cache_dir };
+        let played = playback(&identity, Ok(pack), &resolve).unwrap();
+        assert_eq!(played.layers.read("common/ideas/base.txt").unwrap(), b"ideas = { base = {} }", "a pack written before any verdict keeps the files the mod overrides");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -301,6 +381,69 @@ mod tests {
         let length = bytes.len() as u64;
         let pack = facts::Pack::open(Arc::new(bytes), 0, length).unwrap();
         assert!(pack.layers.iter().find(|layer| layer.role == LayerRole::Mod).unwrap().archive);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recorder_oracle_session_records_a_mod_it_cannot_prove_as_withheld_by_name() {
+        let root = crate::test_support::allocation_test_directory("recorder-oracle-unprovable-mod");
+        let options = mod_stack(&root);
+        fs::write(
+            options.user_dir.join("dlc_load.json"),
+            r#"{"enabled_mods":["mod/changed.mod","mod/split.mod","mod/tangled.mod"],"disabled_dlcs":[]}"#,
+        )
+        .unwrap();
+        fs::write(options.user_dir.join("mod/split.mod"), r#"name="Split" path="split" archive="split.zip""#).unwrap();
+        fs::write(options.user_dir.join("mod/tangled.mod"), r#"name="Tangled" path="tangled" dependencies={ x = y }"#).unwrap();
+        fs::create_dir_all(options.user_dir.join("tangled/common")).unwrap();
+        fs::write(options.user_dir.join("tangled/common/tangled.txt"), "tangled").unwrap();
+        fs::create_dir_all(options.user_dir.join("split/common")).unwrap();
+        fs::write(options.user_dir.join("split/common/split.txt"), "split").unwrap();
+        let content = gather(&options).unwrap();
+        let demand = super::super::scripted_map_capture(&content).expect("a withheld mod does not stop the capture");
+        assert_eq!(demand["all_controllers"], true, "{demand}");
+        let (pack, _) = new_session(&options, "unprovable");
+        let length = pack.len() as u64;
+        let pack = facts::Pack::open(Arc::new(pack), 0, length).unwrap();
+        let mods: Vec<_> = pack.layers.iter().filter(|layer| layer.role == LayerRole::Mod).collect();
+        assert_eq!(mods.iter().map(|layer| layer.id.as_str()).collect::<Vec<_>>(), ["changed.mod", "split.mod", "tangled.mod"]);
+        assert_eq!(mods[0].withheld(), None, "the provable mod keeps its facts");
+        assert_eq!(mods[2].withheld(), None, "a readable mod whose descriptor the game may read otherwise keeps its facts");
+        assert!(
+            content.order_notes.iter().any(|note| note.layers.as_ref().is_some_and(|layers| layers.mods == ["tangled.mod"])),
+            "the collector is told the mod's handling is unproven: {:?}",
+            content.order_notes
+        );
+        let reason = mods[1].withheld().expect("the unprovable mod is withheld by name");
+        assert!(reason.contains("Mod mod/split.mod") && reason.contains("exactly one of path or archive"), "{reason}");
+        assert!(!reason.contains(&*root.to_string_lossy()), "a recording names no machine path: {reason}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recorder_oracle_names_no_text_from_a_mod_the_game_did_not_prove() {
+        let root = crate::test_support::allocation_test_directory("recorder-oracle-unproven-naming");
+        let options = mod_stack(&root);
+        fs::create_dir_all(options.user_dir.join("changed/localisation/english")).unwrap();
+        fs::write(
+            options.user_dir.join("changed/localisation/english/changed_l_english.yml"),
+            "\u{feff}l_english:\n GER:0 \"Changed Germany\"\n",
+        )
+        .unwrap();
+        let content = gather(&options).unwrap();
+        let session = root.join("session");
+        fs::create_dir_all(&session).unwrap();
+        let named = |state: serde_json::Value| {
+            fs::write(session.join("content.json"), serde_json::json!({ "verification": state }).to_string()).unwrap();
+            let layers = super::super::naming_layers(&content.layers, &session, || false).unwrap();
+            content_reader_localisation::localisation::read(&layers, "english").unwrap()
+        };
+        let unknown = super::super::naming_layers(&content.layers, &session, || false).err().unwrap_or_default();
+        assert!(unknown.contains("named by tag"), "with no verdict yet, no text names a recording: {unknown}");
+        assert_eq!(named(serde_json::json!({ "state": "verified" })).get("GER"), Some("Changed Germany"));
+        let partial = named(serde_json::json!({ "state": "partial", "reason": "mod changed.mod was not mounted", "unproven_dlc": [], "unproven_mods": ["changed.mod"] }));
+        assert_eq!(partial.get("GER"), Some(content_reader_localisation::localisation::WITHHELD_TEXT), "a recording is never named from a mod the game did not prove it loaded");
+        assert!(partial.refused.iter().any(|note| note.contains("Changed")), "{:?}", partial.refused);
         fs::remove_dir_all(root).unwrap();
     }
 

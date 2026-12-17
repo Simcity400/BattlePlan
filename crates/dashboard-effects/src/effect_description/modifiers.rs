@@ -102,12 +102,18 @@ fn timed_component_integer(value: i64) -> i32 {
 
 impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
     fn idea(&self, token: &str) -> Result<Option<&'c content_reader_politics::ideas::Idea>, String> {
-        self.context
+        self.withheld("ideas", token)?;
+        let found = self
+            .context
             .content
             .ideas
             .ok_or_else(|| self.content_gap("ideas"))?
             .idea(token)
-            .map_err(|why| why.to_string())
+            .map_err(|why| why.to_string())?;
+        if found.is_none() {
+            self.absent("ideas")?;
+        }
+        Ok(found)
     }
 
     fn idea_reference(
@@ -207,6 +213,12 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
             .content
             .ideas
             .ok_or_else(|| self.content_gap("ideas"))?;
+        self.withheld("ideas", &idea.token)?;
+        if let Some(look) = &look {
+            for tag in [look.name_tag, look.cosmetic_tag].into_iter().chain(look.original_or_own_tag.ok()) {
+                self.withheld("name lists", tag)?;
+            }
+        }
         match idea_names::idea_name(
             ideas,
             names,
@@ -923,7 +935,9 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
             .content
             .opinion_modifiers
             .ok_or_else(|| self.content_gap("opinion modifiers"))?;
+        self.withheld("opinion modifiers", token)?;
         let Some(modifier) = database.find(token)? else {
+            self.absent("opinion modifiers")?;
             return Ok(String::new());
         };
         let target = self
@@ -972,11 +986,17 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         &self,
         token: &str,
     ) -> Result<(Option<String>, Modifiers), String> {
-        self.context
+        self.withheld("static modifiers", token)?;
+        let found = self
+            .context
             .content
             .static_modifiers
             .ok_or_else(|| self.content_gap("static modifiers"))?
-            .get(&self.context.text.content().layers.layers, token)
+            .get(&self.context.text.content().layers.layers, token)?;
+        if found.0.is_none() {
+            self.absent("static modifiers")?;
+        }
+        Ok(found)
     }
 
     pub(super) fn relation_modifier(
@@ -1025,7 +1045,9 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
             .content
             .dynamic_modifiers
             .ok_or_else(|| self.content_gap("dynamic modifiers"))?;
+        self.withheld("dynamic modifiers", token)?;
         let Some(modifier) = database.find(token)? else {
+            self.absent("dynamic modifiers")?;
             return Ok(String::new());
         };
         modifier.check_description(|key| {

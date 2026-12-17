@@ -252,6 +252,7 @@ fn recording_info(request: &Request, path: &Path, recorded: &replay::campaign::r
         "branches": lines.len(),
         "mainBranch": main,
         "contentVerified": recorded.content_verified(),
+        "contentWithheld": recording_facts::partly_withheld(&recorded.identity, recorded.sessions.iter().map(|session| &session.identity)),
         "analytics": analytics(&recorded.views),
     });
     let fields = request.list("fields");

@@ -14,6 +14,9 @@ pub struct SubUnitNeeds {
 
 impl SubUnitNeeds {
     pub fn read(layers: &ResolvedLayers, database: &Database) -> io::Result<Self> {
+        if let Some(why) = crate::equipment_facts::unproven_unit_definitions(layers) {
+            return Err(invalid(why));
+        }
         let paths = sub_unit_files(layers)?;
         let parsed: Vec<io::Result<_>> = content_reader_layers::parallel::map(&paths, |path| {
             let shown = path.text().into_owned();

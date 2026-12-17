@@ -22,12 +22,17 @@ pub fn encode_session_facts(identity: &Identity, pack: &[u8]) -> io::Result<Vec<
     if pack.is_empty() {
         return Err(invalid_static("A session's game facts pack is empty"));
     }
+    let mut out = session_facts_head(identity)?;
+    out.extend_from_slice(pack);
+    Ok(out)
+}
+
+pub fn session_facts_head(identity: &Identity) -> io::Result<Vec<u8>> {
     let mut encoded = Vec::new();
     identity.encode(&mut encoded)?;
-    let mut out = Vec::with_capacity(8 + encoded.len() + pack.len());
+    let mut out = Vec::with_capacity(8 + encoded.len());
     out.extend_from_slice(SESSION_FACTS_MAGIC);
     replay_data::codec::put_bytes(&mut out, &encoded)?;
-    out.extend_from_slice(pack);
     Ok(out)
 }
 

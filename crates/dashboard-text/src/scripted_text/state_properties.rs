@@ -50,7 +50,7 @@ impl ScriptedText<'_> {
             controller,
         )?;
         let prefixed = format!("{tag}_{key}");
-        self.localise(if self.localisation.get(&prefixed).is_some() {
+        self.localise(if self.localisation.defines(&prefixed) {
             &prefixed
         } else {
             key

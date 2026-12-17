@@ -135,7 +135,7 @@ fn named(
     let token = idea.token;
     if !civil_war {
         let own = format!("{}_{token}", country.tag);
-        if localisation.get(&own).is_some() {
+        if localisation.defines(&own) {
             return Ok(IdeaName::Key(own));
         }
         if localisation.get(token).is_some() {

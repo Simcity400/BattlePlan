@@ -574,6 +574,8 @@ pub struct LiveWriter {
     spent: Spent,
     saved: Option<Revision>,
     defined: bool,
+    defined_with: Option<(recording_facts::FactSlice, Option<replay_data::identity::Loaded>)>,
+    stale_forms: bool,
     pack: Option<recording_facts::FactSlice>,
     kept: Option<Revision>,
     cycles: Cycles,
@@ -727,6 +729,8 @@ impl LiveWriter {
             spent: Spent::default(),
             saved: None,
             defined: false,
+            defined_with: None,
+            stale_forms: false,
             pack: None,
             kept: match kept {
                 Kept::Through(revision) => revision,
@@ -964,7 +968,10 @@ impl LiveWriter {
             {
                 let _label = label("definitions");
                 match self.known.sessions.last() {
-                    Some(session) => self.writers.define_from(&Facts::held(held_pack), &session.identity),
+                    Some(session) => {
+                        self.writers.define_from(&Facts::held(held_pack), &session.identity);
+                        self.defined_with = Some((backing.clone(), session.identity.verification.loaded().cloned()));
+                    }
                     None => self.writers.define(Definitions::absent("the recording's game facts name no session")),
                 }
             }
@@ -1355,7 +1362,31 @@ impl LiveWriter {
         if self.known.sessions.iter().any(|held| held.id == session.id && *held != session) {
             return Err(invalid("conflicting session context"));
         }
+        let unproven = session.identity.verification.loaded().cloned();
+        if let Some((facts, defined)) = &self.defined_with
+            && *defined != unproven
+        {
+            let _label = label("definitions");
+            let mut held = vec![0; usize::try_from(facts.len()).map_err(|_| invalid("A game facts pack exceeds memory"))?];
+            facts.read_at(0, &mut held)?;
+            facts.release();
+            self.writers.define_from(&Facts::held(Arc::new(held)), &session.identity);
+            let facts = self.defined_with.take().map(|(facts, _)| facts).expect("a definition's facts");
+            self.defined_with = Some((facts, unproven));
+            self.stale_forms = true;
+        }
         self.begun = Some((identity, session));
+        self.renew_stale_forms()
+    }
+
+    fn renew_stale_forms(&mut self) -> io::Result<()> {
+        if !self.stale_forms || self.file.as_ref().is_none_or(|file| file.open_run().is_some()) {
+            return Ok(());
+        }
+        let facts = self.defined_with.as_ref().map(|(facts, _)| facts.clone());
+        let forms = self.make_forms(facts.as_ref(), self.session().ok().map(|session| &session.identity));
+        self.file.as_mut().expect("a file to renew").renew_forms(forms)?;
+        self.stale_forms = false;
         Ok(())
     }
 
@@ -1631,6 +1662,7 @@ impl LiveWriter {
     fn begin_file_run(&mut self, run: Run) -> io::Result<()> {
         let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("begin_file_run"), engine_allocation::labels::Kind::Operator);
         self.file()?;
+        self.renew_stale_forms()?;
         let start = self.known.branches.get(&run.branch).cloned().ok_or_else(|| invalid("A run's branch has no start among its capture's records"))?;
         let reason = match self.last_branch {
             None => StartReason::Start,
@@ -1950,10 +1982,11 @@ impl LiveWriter {
                 (Arc::new(pack), backing)
             }
         };
-        self.pack = Some(backing);
+        self.pack = Some(backing.clone());
         if !self.defined {
             let _label = label("definitions");
             self.writers.define_from(&Facts::held(Arc::clone(&pack)), &identity);
+            self.defined_with = Some((backing, identity.verification.loaded().cloned()));
             self.defined = true;
         }
         self.file()?.file().fact(SESSION_FACTS, SESSION_FACTS_FORMAT, &pack)?;

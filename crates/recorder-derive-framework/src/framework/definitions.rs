@@ -275,7 +275,7 @@ pub fn read_with(facts: &Facts, identity: &Identity, wanted: &[Definition], temp
             }
         }
         if wanted.contains(&Definition::SubUnitNeeds) {
-            out.needs = guarded(|| content_reader_key_names::equipment_facts::sub_unit_needs(&opened));
+            out.needs = guarded(|| content_reader_key_names::equipment_facts::sub_unit_needs(&opened, layers));
         }
         if wanted.contains(&Definition::Temperature) {
             out.temperature = guarded(|| temperature(layers).map(Arc::new).map_err(|error| format!("the weather temperature content cannot be read from the recording's game facts: {error}")));

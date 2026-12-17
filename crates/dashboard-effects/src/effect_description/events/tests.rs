@@ -808,6 +808,22 @@ fn show_mio_template_name_initial_trait_and_no_line_feed() {
     );
     assert_eq!(output.text, "Organisation Workshop Trait Craft");
     assert!(output.refusals.is_empty(), "{:?}", output.refusals);
+
+    let mut fixture = fixture;
+    fixture.catalogue.localisation = std::sync::Arc::new(fixture.catalogue.localisation.as_ref().clone().withholding(
+        "",
+        "the text is not recorded: Utility replaced localisation/events_l_english.yml, and what it dropped is not recorded",
+    ));
+    let output = fixture.render_native(
+        "fixture_organisation_details=SYN_MIO",
+        &mut super::super::tests::fresh(),
+        Content {
+            industrial_organisations: Some(&database),
+            key_names: Some(&names),
+            ..Default::default()
+        },
+    );
+    assert_eq!(output.text, "Organisation Workshop Trait Craft", "a country's MIO name a mod might have dropped falls back to the generic name");
 }
 
 const UNLOCK_MIO_REFERENCE: u64 = 6 << 32 | 79;
