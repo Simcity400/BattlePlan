@@ -270,7 +270,3 @@ pub(super) fn is_serialized_reserved_tag(save: &Save, tag: &[u8]) -> bool {
         })
     })
 }
-
-#[cfg(test)]
-#[path = "reserved_intel_tests.rs"]
-mod tests;

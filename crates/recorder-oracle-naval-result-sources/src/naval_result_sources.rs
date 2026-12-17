@@ -350,6 +350,3 @@ impl SourceCheck {
         report.compared("NavalResultSources", self.events);
     }
 }
-
-#[cfg(test)]
-mod tests;

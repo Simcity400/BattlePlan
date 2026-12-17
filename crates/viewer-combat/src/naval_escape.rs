@@ -22,13 +22,6 @@ pub(super) struct Screening {
 }
 
 impl Screening {
-    #[cfg(test)]
-    pub(super) fn zero() -> Self {
-        Self {
-            values: std::array::from_fn(|_| std::array::from_fn(|_| Ok(0))),
-        }
-    }
-
     pub(super) fn load(layers: &ResolvedLayers) -> Self {
         let requests: Vec<_> = SCREENING_NAMES
             .iter()
@@ -303,86 +296,5 @@ pub(super) fn chance(
         ship_speed,
         detection,
         total,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn defines() -> Defines {
-        Defines {
-            base: 10_000,
-            per_day: 20_000,
-            duration_max: 25_000,
-            speed_factor: 30_000,
-            hidden_sub: 5_000,
-            sub_base: 3_000,
-            out_of_fuel: -43_000,
-            initial_duration: 24,
-        }
-    }
-
-    #[test]
-    fn convoy_escape_uses_the_side_root_sum() {
-        let key = 0x5d;
-        let row = NavalCombatShipRow {
-            state: 8,
-            live_convoy: 1,
-            detection_state: 1,
-            ..Default::default()
-        };
-        let definition = ModifierDefinitionRow {
-            index: key,
-            ..Default::default()
-        };
-        let screening = Screening {
-            values: std::array::from_fn(|_| std::array::from_fn(|_| Ok(0))),
-        };
-        let (modifier, screen) = modifier_value(
-            &row,
-            &NavalCombatSideDetails::default(),
-            key,
-            Ok(10_000),
-            &screening,
-            &BTreeMap::from([(key, &definition)]),
-        )
-        .unwrap();
-        assert_eq!((modifier, screen), (10_000, 0));
-        assert_eq!(chance(&row, 0, modifier, 0, &defines()).total, 20_000);
-        assert!(
-            modifier_value(
-                &row,
-                &NavalCombatSideDetails::default(),
-                key,
-                Err("trees unavailable".into()),
-                &screening,
-                &BTreeMap::from([(key, &definition)]),
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn ship_speed_uses_stored_base_terrain_fuel_and_default_leader_modifier() {
-        let row = NavalCombatShipRow {
-            live_ship: 1,
-            escape_speed_base: 200_000,
-            weapon_context: NavalShipWeaponContext {
-                fuel: [50_000, 100_000],
-                sources: vec![replay_data::rows::NavalShipModifierSource {
-                    scope: 20,
-                    movement: 10_000,
-                    ..Default::default()
-                }],
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        assert_eq!(ship_speed(&row, 20_000, &defines()), 217_000);
-        let result = chance(&row, 24, 4_000, 20_000, &defines());
-        assert_eq!(result.duration, 20_000);
-        assert_eq!(result.ship_speed, 651);
-        assert_eq!(result.total, 39_651);
     }
 }

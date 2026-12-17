@@ -1,7 +1,4 @@
 
-#[cfg(test)]
-mod tests;
-
 use crate::playhead_host::views::{AtHead, Need, Pace, Views};
 use replay_data::{BranchId, Hour, rows::TableId};
 use replay_frame::frame::{DecodedFrame, discovering};
@@ -275,11 +272,6 @@ impl Hover {
         }
     }
 
-    #[cfg(test)]
-    fn shown_for(&self, key: &Key, at: Option<(BranchId, Hour)>) -> Option<Arc<Tooltip>> {
-        self.shown_matching(key, at, false)
-    }
-
     fn shown_matching(&self, key: &Key, at: Option<(BranchId, Hour)>, complete_only: bool) -> Option<Arc<Tooltip>> {
         let made = match at {
             Some(at) => self.texts.iter().rev().find(|made| (!complete_only || made.complete) && (made.branch, made.hour) == at && made.key.shows_for(key)),
@@ -381,11 +373,6 @@ impl HoverRows {
         Some(figures)
     }
 
-    #[cfg(test)]
-    pub(crate) fn loading_of(&self, family: Family) -> Option<&str> {
-        self.hovers[family as usize].loading.state()
-    }
-
     pub(crate) fn loading(&self) -> Vec<(String, usize)> {
         Family::ALL
             .into_iter()
@@ -395,26 +382,6 @@ impl HoverRows {
             })
             .map(|reason| (reason, 1))
             .collect()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn next(&mut self, family: Family, limit: Duration) -> Result<Option<Arc<Tooltip>>, String> {
-        let hover = &mut self.hovers[family as usize];
-        let worker = hover.worker.as_ref().ok_or_else(|| format!("the {} hover has no worker", family.name()))?;
-        let made = worker.wait(|_| true, Some(Instant::now() + limit)).ok_or_else(|| format!("the {} hover's worker made nothing within {limit:?}", family.name()))?;
-        let text = made.text.clone();
-        hover.keep(made);
-        Ok(text)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn wait_within(&mut self, family: Family, head: Head<'_>, key: Key, make: impl Fn(&Caches) -> Job, limit: Duration) -> Result<Arc<Tooltip>, String> {
-        self.wait_head(family, head, key, &make, Instant::now() + limit)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn rows_wait(&self, family: Family, ready: impl FnMut(&DecodedFrame) -> bool, limit: Duration) -> std::io::Result<Arc<DecodedFrame>> {
-        self.hovers[family as usize].rows.wait(ready, limit)
     }
 
     pub(crate) fn wait(&mut self, family: Family, head: Head<'_>, key: Key, make: impl Fn(&Caches) -> Job) -> Option<Arc<Tooltip>> {
@@ -510,11 +477,6 @@ impl HoverRows {
         (hover.shown_matching(&key, presented, complete_only), at, posted)
     }
 
-    #[cfg(test)]
-    pub(crate) fn shown(&self, family: Family) -> Option<&Made> {
-        self.hovers[family as usize].newest()
-    }
-
     pub(crate) fn end_frame(&mut self, capturing: bool) {
         for family in Family::ALL {
             if family == Family::Capture && capturing {
@@ -539,31 +501,11 @@ impl HoverRows {
             }
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn is_open(&self, family: Family) -> bool {
-        let hover = &self.hovers[family as usize];
-        hover.rows.is_open() || hover.worker.is_some() || !hover.texts.is_empty()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn join(family: Family) -> usize {
-        let handles: Vec<std::thread::JoinHandle<()>> = {
-            let mut threads = lock(&THREADS);
-            let (of, rest) = std::mem::take(&mut *threads).into_iter().partition(|(of, _)| *of == family);
-            *threads = rest;
-            of.into_iter().map(|(_, handle)| handle).collect::<Vec<_>>()
-        };
-        handles.into_iter().map(|handle| handle.join().expect("a hover worker ends")).count()
-    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
-
-#[cfg(test)]
-static THREADS: Mutex<Vec<(Family, std::thread::JoinHandle<()>)>> = Mutex::new(Vec::new());
 
 pub(crate) struct Posted {
     pub key: Key,
@@ -602,9 +544,6 @@ impl Worker {
             viewer_runtime::worker_priority::background_priority();
             run(&working);
         })?;
-        #[cfg(test)]
-        lock(&THREADS).push((family, handle));
-        #[cfg(not(test))]
         drop(handle);
         Ok(Self { shared })
     }

@@ -16,8 +16,6 @@ pub const OWNER: usize = 0xa8;
 pub const LEADER: usize = 0xb0;
 pub const NAME: usize = 0xe0;
 pub const TASK_FORCES: usize = 0xb8;
-#[cfg(any(test, feature = "test-support"))]
-pub const TASK_FORCE_CAPACITY: usize = 0xc0;
 pub const TASK_FORCE_COUNT: usize = 0xc4;
 pub const HOME_BASE: usize = 0xd8;
 pub const MISSION_REGIONS: usize = 0x48;
@@ -2077,9 +2075,6 @@ fn walk_counter_buffers_with_port_observed<M: Memory, T>(
         },
     }
 }
-
-#[cfg(test)]
-mod tests;
 
 pub fn read_mission_regions(
     memory: &impl Memory,

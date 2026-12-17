@@ -9,11 +9,6 @@ use std::{
     io,
 };
 
-#[cfg(test)]
-mod main_combat;
-#[cfg(test)]
-mod main_reinforcement;
-
 use engine_native_parts::keyed_map::Map;
 pub(crate) type Shared<K, V> = Map<K, Result<V, &'static str>>;
 type LeaderChain = Result<Option<usize>, &'static str>;
@@ -455,6 +450,3 @@ impl<M: Memory> Memory for DivisionImage<'_, M> {
         self.inner.copy_records(sources, layout, destination)
     }
 }
-
-#[cfg(test)]
-mod tests;

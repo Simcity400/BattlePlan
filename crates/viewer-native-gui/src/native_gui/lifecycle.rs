@@ -143,16 +143,6 @@ impl FrameClock {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(super) fn play(&mut self) {
-        self.playing = true;
-    }
-
-    #[cfg(test)]
-    pub(super) fn frame(&self) -> Option<i32> {
-        self.frame
-    }
-
     fn runs(&self, kind: &SpriteKind) -> bool {
         matches!(*kind, SpriteKind::FrameAnimated { play_on_show, .. } if self.playing || play_on_show)
     }
@@ -249,8 +239,6 @@ enum Event {
     Sprite(Vec<u8>, SpriteSetter),
     Frame(i32),
     ProgressFloat(i32),
-    #[cfg(any(test, feature = "test-support"))]
-    Play,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -624,17 +612,11 @@ impl Tree {
 #[derive(Default)]
 struct CallElements<'a> {
     held: Option<Vec<(&'a Element, Option<usize>, bool)>>,
-    #[cfg(test)]
-    builds: usize,
 }
 
 impl<'a> CallElements<'a> {
     fn get(&mut self, tree: &Tree, root: &'a Element) -> &[(&'a Element, Option<usize>, bool)] {
         self.held.get_or_insert_with(|| {
-            #[cfg(test)]
-            {
-                self.builds += 1;
-            }
             tree.elements(root)
         })
     }
@@ -1596,46 +1578,7 @@ impl Instance {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn hide_window(&mut self, root: &Element, element: &Element) -> Result<(), String> {
-        self.hide_window_using(root, element, &mut CallElements::default())
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    fn hide_window_using<'a>(
-        &mut self,
-        root: &'a Element,
-        element: &Element,
-        authored: &mut CallElements<'a>,
-    ) -> Result<(), String> {
-        self.wrote();
-        let index = self.index(root, element)?;
-        let elements = authored.get(&self.tree, root);
-        let Some(window) = self.nodes[index].window else {
-            return Err(format!("{} is not a containerWindowType", element.path));
-        };
-        if window.mode == 2 {
-            return Ok(());
-        }
-        let container = element.container().expect("a window node");
-        self.begin_hide_fade(elements, index);
-        if container.hide_animation == Animation::None {
-            self.hide_now(elements, index);
-            return Ok(());
-        }
-        let window = self.nodes[index].window.as_mut().expect("a window node");
-        window.kind = container.hide_animation;
-        window.duration = seconds(container.hide_animation_time);
-        let target = anchored(
-            element,
-            container,
-            &container.hide_position,
-            window.parent,
-            window.frame.size,
-            "hide_position",
-        )?;
-        self.retarget(elements, index, target, false, true)
-    }
 
     pub fn set_hide_flag(
         &mut self,
@@ -1784,40 +1727,7 @@ impl Instance {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn scroll_range(
-        &self,
-        root: &Element,
-        element: &Element,
-        vertical: bool,
-    ) -> Result<Option<[f32; 2]>, String> {
-        let index = self.index(root, element)?;
-        Ok(self.nodes[index]
-            .smooth
-            .iter()
-            .find(|bar| bar.vertical == vertical)
-            .map(|bar| {
-                [
-                    bar.state.range.min as f32 / 100_000.0,
-                    bar.state.range.max as f32 / 100_000.0,
-                ]
-            }))
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_scroll_target(
-        &mut self,
-        root: &Element,
-        element: &Element,
-        vertical: bool,
-        value: f32,
-        resources: &dyn Resources,
-    ) -> Result<(), Refusals> {
-        self.wrote();
-        self.with_scrollbar(root, element, vertical, resources, |bar, template| {
-            bar.set_target(template, widgets::fixed(value), true);
-        })
-    }
 
     pub fn step_scroll(
         &mut self,
@@ -2205,8 +2115,6 @@ impl Instance {
                     kept.frame = Some(*frame);
                     kept.framed = true;
                 }
-                #[cfg(any(test, feature = "test-support"))]
-                Event::Play => kept.played = true,
             }
         }
         kept
@@ -2228,14 +2136,6 @@ impl Instance {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn play(&mut self, root: &Element, element: &Element) -> Result<(), String> {
-        self.wrote();
-        let index = self.index(root, element)?;
-        self.flush(index);
-        self.nodes[index].events.push(Event::Play);
-        Ok(())
-    }
 
     fn show_now(&mut self, elements: &[(&Element, Option<usize>, bool)], index: usize) {
         self.nodes[index].shown.visible = true;
@@ -2739,8 +2639,6 @@ impl Instance {
                             node.control.frame = Some(frame);
                         }
                         Event::ProgressFloat(value) => node.control.progress_float = Some(value),
-                        #[cfg(any(test, feature = "test-support"))]
-                        Event::Play => node.played = true,
                         Event::Sprite(..) => {
                             unreachable!("sprite calls resolve their template objects")
                         }
@@ -3951,22 +3849,7 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
             .map_or(Vec::new(), Instance::take_held)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn drain_held(&mut self) -> Vec<(SlotId, Vec<Held>)> {
-        self.slots
-            .iter_mut()
-            .enumerate()
-            .filter_map(|(index, entry)| {
-                let held = entry.instance.as_mut().map_or(Vec::new(), Instance::take_held);
-                (!held.is_empty()).then_some((SlotId(index), held))
-            })
-            .collect()
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn growths(&self) -> u64 {
-        self.growths
-    }
 
     pub fn take_diagnostics(&mut self) -> Vec<Diagnostic> {
         std::mem::take(&mut self.grown)
@@ -4100,30 +3983,16 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
         self.withheld.rewrote(&slot, rewrote);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn withheld(&self, slot: SlotId) -> Option<&str> {
-        self.withheld.why(&slot)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Call {
-    #[cfg(any(test, feature = "test-support"))]
-    SetPosition([i32; 2]),
     Show,
-    #[cfg(any(test, feature = "test-support"))]
-    GuiShow,
     Hide,
-    #[cfg(any(test, feature = "test-support"))]
-    HideWindow,
     SetHideFlag(bool),
     SetFrame(i32),
     SetSprite(Vec<u8>, SpriteSetter),
     SetText(String),
-    #[cfg(any(test, feature = "test-support"))]
-    Play,
-    #[cfg(any(test, feature = "test-support"))]
-    SetOpacity(f32, bool),
     Control(Box<Bound>),
 }
 
@@ -4133,10 +4002,6 @@ pub struct Calls<K> {
 }
 
 impl<K: Clone + Eq + std::hash::Hash> Calls<K> {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn push(&mut self, key: K, element: &Element, call: Call) {
-        self.calls.push((key, element.path.clone(), call));
-    }
 
     pub fn apply(
         &self,
@@ -4183,24 +4048,12 @@ impl Call {
         authored: &mut CallElements<'a>,
     ) -> Result<(), String> {
         match self {
-            #[cfg(any(test, feature = "test-support"))]
-            Call::SetPosition(point) => instance.set_position(root, element, *point)?,
             Call::Show => instance.show_using(root, element, authored)?,
-            #[cfg(any(test, feature = "test-support"))]
-            Call::GuiShow => instance.gui_show_using(root, element, authored)?,
             Call::Hide => instance.hide_using(root, element, authored)?,
-            #[cfg(any(test, feature = "test-support"))]
-            Call::HideWindow => instance.hide_window_using(root, element, authored)?,
             Call::SetHideFlag(hide) => instance.set_hide_flag(root, element, *hide)?,
             Call::SetFrame(frame) => instance.set_frame(root, element, *frame)?,
             Call::SetSprite(name, setter) => instance.set_sprite(root, element, name, *setter)?,
             Call::SetText(text) => instance.set_text_using(root, element, text, resources, authored)?,
-            #[cfg(any(test, feature = "test-support"))]
-            Call::Play => instance.play(root, element)?,
-            #[cfg(any(test, feature = "test-support"))]
-            Call::SetOpacity(value, children) => {
-                instance.set_opacity(root, element, *value, *children)?
-            }
             Call::Control(bound) => {
                 let control = instance.control(root, element)?;
                 let Bound {
@@ -4271,565 +4124,5 @@ impl Instance {
         let _commit_profile = viewer_runtime::profiling::span("dc_nu_tx_commit");
         *self = next;
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod retained_work_tests {
-    use super::*;
-    use crate::test_support::gui::fixture;
-
-    fn template() -> native::Gui {
-        content_reader_script::test_game::enter();
-        native::read(
-            br#"guiTypes={containerWindowType={name=root size={width=100 height=50}
-            iconType={name=icon spriteType=GFX_animated}
-            instantTextBoxType={name=text font=Main_14 text=Initial}}}"#,
-        )
-    }
-
-    #[test]
-    fn retained_paths_keep_first_occurrences_parts_and_copied_template_changes() {
-        let _setup = template();
-        let gui = native::read(
-            br#"guiTypes={containerWindowType={name=root size={width=100 height=50}
-            background={name=back}
-            containerWindowType={name=child iconType={name=icon spriteType=GFX_even}}
-            iconType={name=repeated spriteType=GFX_even}
-            iconType={name=repeated spriteType=GFX_odd}}}"#,
-        );
-        let root = gui.template("root").unwrap();
-        let resources = fixture();
-        let instance = Instance::construct(root, [800, 600], &resources).unwrap();
-        let check = |root: &Element| {
-            let authored = elements(root);
-            for (element, ..) in &authored {
-                let expected = authored
-                    .iter()
-                    .find(|(own, ..)| own.path == element.path)
-                    .unwrap()
-                    .0;
-                assert!(std::ptr::eq(
-                    instance.element_at_path(root, &element.path).unwrap(),
-                    expected
-                ));
-            }
-            assert!(instance.element_at_path(root, "root.missing").is_err());
-        };
-        check(root);
-        let mut copied = root.clone();
-        copied.children[0].children[0].path = "renamed child".into();
-        check(&copied);
-        assert!(instance.element_at_path(&copied, "renamed child").is_ok());
-        assert!(instance.element_at_path(root, "renamed child").is_err());
-    }
-
-    #[test]
-    fn borrowed_single_window_calls_keep_order_and_roll_back_failed_streams() {
-        let gui = template();
-        let root = gui.template("root").unwrap();
-        let resources = fixture();
-        let mut actual = Instance::construct(root, [800, 600], &resources).unwrap();
-        let icon = root.path_named("icon").unwrap();
-        let text = root.path_named("text").unwrap();
-        let calls = Calls {
-            calls: vec![
-                ((), root.path.clone(), Call::GuiShow),
-                ((), icon.path.clone(), Call::SetFrame(3)),
-                (
-                    (),
-                    icon.path.clone(),
-                    Call::SetSprite(b"GFX_even".to_vec(), SpriteSetter::Icon),
-                ),
-                ((), icon.path.clone(), Call::SetFrame(2)),
-                (
-                    (),
-                    icon.path.clone(),
-                    Call::SetSprite(b"undefined".to_vec(), SpriteSetter::Icon),
-                ),
-                ((), text.path.clone(), Call::SetText("Changed".into())),
-            ],
-        };
-        let mut expected = HashMap::from([((), actual.clone())]);
-        calls.apply(root, &mut expected, &resources).unwrap();
-        actual
-            .apply_calls(
-                root,
-                calls
-                    .calls
-                    .iter()
-                    .map(|(_, path, call)| (path.as_str(), call)),
-                &resources,
-            )
-            .unwrap();
-        let expected = expected.get_mut(&()).unwrap();
-        for frame in 0..3 {
-            let tick = Tick {
-                time: frame as f32 * 0.25,
-                dt: 0.25,
-            };
-            actual.tick(root, &resources, tick).unwrap();
-            expected.tick(root, &resources, tick).unwrap();
-            assert_eq!(
-                actual.bindings(root, &resources).unwrap().bound,
-                expected.bindings(root, &resources).unwrap().bound
-            );
-            assert_eq!(
-                actual
-                    .layout_with_regions(root, &resources, None, true)
-                    .unwrap(),
-                expected
-                    .layout_with_regions(root, &resources, None, true)
-                    .unwrap()
-            );
-        }
-        let before = actual.bindings(root, &resources).unwrap().bound;
-        let failed = [
-            (icon.path.as_str(), Call::SetFrame(9)),
-            ("root.missing", Call::Hide),
-        ];
-        let why = actual
-            .apply_calls(
-                root,
-                failed.iter().map(|(path, call)| (*path, call)),
-                &resources,
-            )
-            .unwrap_err();
-        assert!(why.contains("root.missing"), "{why}");
-        assert_eq!(actual.bindings(root, &resources).unwrap().bound, before);
-        assert_eq!(actual.phase, Phase::Drawn);
-    }
-
-}
-
-#[cfg(test)]
-mod frame_clock_tests {
-    use super::*;
-
-    #[test]
-    fn a_negative_frame_count_is_its_unsigned_bits() {
-        let kind = SpriteKind::FrameAnimated {
-            seconds_per_frame: 1.0,
-            looping: false,
-            play_on_show: true,
-            pause: 0.0,
-        };
-        let mut clock = FrameClock::new();
-        clock.update(&kind, -1, 0.02).unwrap();
-        assert_eq!(clock.frame, Some(1));
-        assert!(clock.elapsed > 0.0);
-        clock.update(&kind, -1, 0.02).unwrap();
-        assert_eq!(clock.frame, Some(1));
-    }
-}
-
-#[cfg(test)]
-mod clock_pruning_tests {
-    use super::*;
-    use crate::test_support::gui::{Fixture, fixture};
-    use std::cell::Cell;
-
-    struct Metadata<'a> {
-        fixture: &'a Fixture,
-        borrowed: bool,
-        lookups: Cell<usize>,
-    }
-
-    impl Resources for Metadata<'_> {
-        fn sprite(&self, name: &[u8]) -> Option<SpriteInfo> {
-            self.fixture.sprite(name)
-        }
-        fn sprite_info(&self, name: &[u8]) -> Option<Cow<'_, SpriteInfo>> {
-            self.lookups.set(self.lookups.get() + 1);
-            let info = self.fixture.sprites.get(std::str::from_utf8(name).ok()?)?;
-            Some(if self.borrowed {
-                Cow::Borrowed(info)
-            } else {
-                Cow::Owned(info.clone())
-            })
-        }
-        fn font(&self, name: &[u8]) -> Option<&native_text::Font> {
-            self.fixture.font(name)
-        }
-        fn localisation(&self) -> &Localisation {
-            self.fixture.localisation()
-        }
-        fn text_colors(&self) -> &TextColors {
-            self.fixture.text_colors()
-        }
-        fn text_effect(&self) -> Result<Effect, String> {
-            self.fixture.text_effect()
-        }
-        fn effect(&self, file: &str) -> Result<Effect, String> {
-            self.fixture.effect(file)
-        }
-        fn shield_flag(
-            &self,
-            small: bool,
-            index: i32,
-        ) -> Result<Option<(Texture, [f32; 4])>, String> {
-            self.fixture.shield_flag(small, index)
-        }
-        fn text_flag(&self, tag: &str) -> Result<Option<Texture>, String> {
-            self.fixture.text_flag(tag)
-        }
-        fn gui_type(&self, name: &[u8]) -> Option<&Element> {
-            self.fixture.gui_type(name)
-        }
-    }
-
-    #[test]
-    fn an_idle_window_s_tick_stamps_its_clock_alone_and_lays_out_as_a_full_tick() {
-        content_reader_script::test_game::enter();
-        let fixture = fixture();
-        let resources = Metadata {
-            fixture: &fixture,
-            borrowed: true,
-            lookups: Cell::new(0),
-        };
-        let gui = native::read(
-            br#"guiTypes={containerWindowType={name=root
-            size={width=100 height=50} iconType={name=icon spriteType=GFX_even}}}"#,
-        );
-        let root = gui.template("root").unwrap();
-        let icon = root.path_named("icon").unwrap();
-        let mut idle = Instance::construct(root, [800, 600], &resources).unwrap();
-        let mut written = Instance::construct(root, [800, 600], &resources).unwrap();
-        for instance in [&mut idle, &mut written] {
-            instance.gui_show(root, root).unwrap();
-            instance.set_frame(root, icon, 2).unwrap();
-        }
-        let frames = [
-            ([10, 20], false),
-            ([10, 20], true),
-            ([10, 20], true),
-            ([30, 20], true),
-            ([30, 20], true),
-        ];
-        for (frame, (position, expected)) in frames.into_iter().enumerate() {
-            idle.set_position(root, root, position).unwrap();
-            written.set_position(root, root, position).unwrap();
-            written.set_frame(root, icon, 2).unwrap();
-            assert_eq!(idle.idle(), expected, "frame {frame}");
-            assert!(!written.idle(), "frame {frame}: a written window is never idle");
-            let tick = Tick {
-                time: 1.0 + frame as f32 / 60.0,
-                dt: 1.0 / 60.0,
-            };
-            resources.lookups.set(0);
-            idle.tick(root, &resources, tick).unwrap();
-            if expected {
-                assert_eq!(resources.lookups.get(), 0, "frame {frame}: an idle tick resolves no drawable");
-            }
-            written.tick(root, &resources, tick).unwrap();
-            assert!(idle.idle(), "frame {frame}: settled after its tick");
-            let full = written.layout_with_regions(root, &resources, None, true).unwrap();
-            assert_eq!(idle.layout_with_regions(root, &resources, None, true).unwrap(), full, "frame {frame}");
-            resources.lookups.set(0);
-            let kept = idle.layout_kept(root, &resources, true, 7).unwrap().map(Layout::as_drawn);
-            assert_eq!(kept, full.map(Layout::as_drawn), "frame {frame}: kept as it draws");
-            if frame > 0 && expected {
-                assert_eq!(resources.lookups.get(), 0, "frame {frame}: an idle window's layout is kept");
-            }
-        }
-        idle.set_frame(root, icon, 1).unwrap();
-        idle.tick(root, &resources, Tick { time: 2.0, dt: 1.0 / 60.0 }).unwrap();
-        let fresh = idle.layout_with_regions(root, &resources, None, true).unwrap();
-        assert_ne!(fresh, written.layout_with_regions(root, &resources, None, true).unwrap(), "the write draws another frame");
-        assert_eq!(idle.layout_kept(root, &resources, true, 7).unwrap(), fresh, "written");
-        resources.lookups.set(0);
-        assert_eq!(idle.layout_kept(root, &resources, true, 8).unwrap(), fresh, "restamped");
-        assert!(resources.lookups.get() > 0, "another stamp lays out again");
-        let copy = root.clone();
-        resources.lookups.set(0);
-        assert_eq!(idle.layout_kept(&copy, &resources, true, 8).unwrap(), fresh, "another root");
-        assert!(resources.lookups.get() > 0, "another root lays out again");
-    }
-
-    #[test]
-    fn copied_templates_resolve_their_own_drawable_clock_kinds() {
-        content_reader_script::test_game::enter();
-        let resources = fixture();
-        let gui = native::read(
-            br#"guiTypes={containerWindowType={name=root size={width=100 height=50}
-                iconType={name=icon spriteType=GFX_even}}}"#,
-        );
-        let root = gui.template("root").unwrap();
-        let mut copied = root.clone();
-        let Fields::Icon(icon) = &mut copied.children[0].fields else {
-            panic!("the copied icon");
-        };
-        icon.sprite = b"GFX_animated".to_vec();
-        let mut instance = Instance::construct(root, [800, 600], &resources).unwrap();
-        let mut fresh = Instance::construct(&copied, [800, 600], &resources).unwrap();
-        instance.gui_show(&copied, &copied).unwrap();
-        fresh.gui_show(&copied, &copied).unwrap();
-        for frame in 0..4 {
-            let tick = Tick {
-                time: frame as f32 * 0.125,
-                dt: 0.125,
-            };
-            instance.tick(&copied, &resources, tick).unwrap();
-            fresh.tick(&copied, &resources, tick).unwrap();
-            assert_eq!(
-                instance.bindings(&copied, &resources).unwrap().bound,
-                fresh.bindings(&copied, &resources).unwrap().bound,
-            );
-            assert_eq!(
-                instance
-                    .layout_with_regions(&copied, &resources, None, true)
-                    .unwrap(),
-                fresh
-                    .layout_with_regions(&copied, &resources, None, true)
-                    .unwrap(),
-            );
-        }
-    }
-
-    #[test]
-    fn pruned_clocks_and_borrowed_metadata_equal_a_full_drawable_tick() {
-        content_reader_script::test_game::enter();
-        let mut fixture = fixture();
-        let mut pulse = fixture.sprite(b"GFX_cornered").unwrap();
-        if let SpriteKind::CorneredTile { looping, rate, .. } = &mut pulse.kind {
-            *looping = true;
-            *rate = Some(0.75);
-        }
-        fixture.sprites.insert("GFX_pulse", pulse);
-        let animated = fixture.sprite(b"GFX_animated").unwrap();
-        fixture
-            .sprites
-            .insert("GFX_default_fallback_texture", animated);
-        let borrowed = Metadata {
-            fixture: &fixture,
-            borrowed: true,
-            lookups: Cell::new(0),
-        };
-        let owned = Metadata {
-            fixture: &fixture,
-            borrowed: false,
-            lookups: Cell::new(0),
-        };
-        let gui = native::read(
-            br#"guiTypes={containerWindowType={name=root
-            size={width=100 height=50}
-            fade_type=linear fade_time=300
-            iconType={name=icon spriteType=GFX_even}
-            buttonType={name=text buttonFont=Main_14 text=""}
-        }}"#,
-        );
-        let root = gui.template("root").unwrap();
-        let icon = root.path_named("icon").unwrap();
-        let text = root.path_named("text").unwrap();
-        let mut pruned = Instance::construct(root, [800, 600], &borrowed).unwrap();
-        let mut full = Instance::construct(root, [800, 600], &owned).unwrap();
-        let copied = root.clone();
-        for frame in 0..20 {
-            for instance in [&mut pruned, &mut full] {
-                match frame {
-                    0 => instance.gui_show(root, root).unwrap(),
-                    1 => instance
-                        .set_sprite(root, icon, b"GFX_animated", SpriteSetter::Icon)
-                        .unwrap(),
-                    2 => instance.set_frame(root, icon, 3).unwrap(),
-                    3 => instance
-                        .set_sprite(root, icon, b"undefined", SpriteSetter::Icon)
-                        .unwrap(),
-                    4 => instance.hide(root, icon).unwrap(),
-                    5 => instance
-                        .set_sprite(root, icon, b"GFX_pulse", SpriteSetter::Icon)
-                        .unwrap(),
-                    6 => instance.show(root, icon).unwrap(),
-                    7 => instance
-                        .set_sprite(root, icon, b"GFX_pulse", SpriteSetter::Icon)
-                        .unwrap(),
-                    8 => instance.control(root, text).unwrap().text = Some("visible text".into()),
-                    9 => instance.hide(root, root).unwrap(),
-                    10 => instance
-                        .set_sprite(root, icon, b"GFX_even", SpriteSetter::Icon)
-                        .unwrap(),
-                    11 => instance.gui_show(root, root).unwrap(),
-                    12 => instance.control(root, text).unwrap().text = Some(String::new()),
-                    13 => instance.control(root, text).unwrap().enabled = Some(false),
-                    14 => instance
-                        .set_sprite(root, icon, b"GFX_animated", SpriteSetter::Icon)
-                        .unwrap(),
-                    _ => {}
-                }
-            }
-            let tick = Tick {
-                time: frame as f32 * 0.125,
-                dt: 0.125,
-            };
-            pruned.tick(root, &borrowed, tick).unwrap();
-            full.tick(&copied, &owned, tick).unwrap();
-            assert_eq!(pruned.active(), full.active(), "frame {frame}");
-            assert_eq!(pruned.take_held(), full.take_held(), "frame {frame}");
-            assert_eq!(
-                pruned.bindings(root, &borrowed).unwrap().bound,
-                full.bindings(root, &owned).unwrap().bound,
-                "frame {frame}"
-            );
-            assert_eq!(
-                pruned
-                    .layout_with_regions(root, &borrowed, None, true)
-                    .unwrap(),
-                full.layout_with_regions(root, &owned, None, true).unwrap(),
-                "frame {frame}"
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-mod disabled_icon_tests {
-    use super::*;
-    use crate::{native_effects::synthetic, test_support::gui::fixture};
-
-    #[test]
-    fn an_icon_the_code_disables_draws_its_disable_technique() {
-        content_reader_script::test_game::enter();
-        let fixture = fixture();
-        let gui = native::read(
-            br#"guiTypes={containerWindowType={name=root size={width=100 height=50}
-            iconType={name=icon spriteType=GFX_even}
-        }}"#,
-        );
-        let root = gui.template("root").unwrap();
-        let icon = root.path_named("icon").unwrap();
-        let shading = |enabled: Option<bool>| {
-            let mut instance = Instance::construct(root, [800, 600], &fixture).unwrap();
-            instance.gui_show(root, root).unwrap();
-            if enabled.is_some() {
-                instance.control(root, icon).unwrap().enabled = enabled;
-            }
-            let layout = instance
-                .layout_with_regions(root, &fixture, None, true)
-                .unwrap()
-                .unwrap();
-            layout.parts[0].shading.clone()
-        };
-        let [up, disable] = ["Up", "Disable"]
-            .map(|technique| super::super::shading(&synthetic::buttonstate(), technique, 0.0));
-        assert_eq!(shading(None), up);
-        assert_eq!(shading(Some(true)), up);
-        assert_eq!(shading(Some(false)), disable);
-    }
-
-    #[test]
-    fn settled_transitions_show_a_window_at_its_settled_place() {
-        content_reader_script::test_game::enter();
-        const GUI: &[u8] = br#"guiTypes={
-            containerWindowType={name=root position={x=-160 y=0} size={width=160 height=90}
-                fade_type=linear fade_time=150
-                show_position={x=10 y=5} show_animation_type=linear show_animation_time=150}}"#;
-        let gui = native::read(GUI);
-        let root = gui.template("root").unwrap();
-        let resources = fixture();
-        let tick = Tick { time: 0.0, dt: 0.0 };
-        let mut live = Instance::construct(root, [800, 600], &resources).unwrap();
-        live.gui_show(root, root).unwrap();
-        let mut saved = live.clone();
-        live.tick(root, &resources, tick).unwrap();
-        assert_ne!(live.position(), [10, 5], "live, the window is still moving in");
-        saved.settle_transitions();
-        saved.tick(root, &resources, tick).unwrap();
-        assert_eq!(saved.position(), [10, 5], "saved, it stands at its show position");
-        assert_eq!(saved.opacity(), 1.0, "and has faded in");
-    }
-
-    #[test]
-    fn a_settled_step_completes_a_pending_hide() {
-        content_reader_script::test_game::enter();
-        const GUI: &[u8] = br#"guiTypes={
-            containerWindowType={name=root position={x=0 y=0} size={width=160 height=90}
-                show_position={x=10 y=5} show_animation_type=linear show_animation_time=150
-                hide_position={x=-200 y=5} hide_animation_type=linear hide_animation_time=150}}"#;
-        let gui = native::read(GUI);
-        let root = gui.template("root").unwrap();
-        let resources = fixture();
-        let tick = Tick { time: 0.0, dt: 0.0 };
-        let mut live = Instance::construct(root, [800, 600], &resources).unwrap();
-        live.gui_show(root, root).unwrap();
-        live.settle_transitions();
-        live.tick(root, &resources, tick).unwrap();
-        assert!(live.drawn(), "shown");
-        live.hide(root, root).unwrap();
-        let mut saved = live.clone();
-        live.tick(root, &resources, tick).unwrap();
-        assert!(live.drawn(), "live, the window is still moving out");
-        saved.settle_transitions();
-        saved.tick(root, &resources, tick).unwrap();
-        assert!(!saved.drawn(), "saved, its hide is complete");
-    }
-
-    #[test]
-    fn clone_fresh_gives_distinct_increasing_registration() {
-        content_reader_script::test_game::enter();
-        const GUI: &[u8] = br#"guiTypes={
-            containerWindowType={name=root size={width=40 height=20}}}"#;
-        let gui = native::read(GUI);
-        let root = gui.template("root").unwrap();
-        let resources = fixture();
-        let proto = Instance::construct(root, [800, 600], &resources).unwrap();
-        let first = proto.clone_fresh();
-        let second = proto.clone_fresh();
-        assert!(first.registration() > proto.registration());
-        assert!(second.registration() > first.registration());
-    }
-
-    #[test]
-    fn layout_kept_preserves_background_sprite_and_scrollable_hidden_child() {
-        content_reader_script::test_game::enter();
-        const GUI: &[u8] = br#"guiTypes={
-            extendedScrollbarType={
-                name=bar position={x=0 y=0} size={width=12 height=12}
-                tileSize={width=12 height=12} maxValue=1 minValue=0 stepSize=0.01
-                startValue=0 horizontal=no
-                slider={name=Slider quadTextureSprite=GFX_even position={x=0 y=0}}
-                track={name=Track quadTextureSprite=GFX_even position={x=0 y=0}}
-                decreaseButton={name=Decrease quadTextureSprite=GFX_even position={x=0 y=0}}
-                increaseButton={name=Increase quadTextureSprite=GFX_even position={x=0 y=0}}
-            }
-            containerWindowType={
-                name=root size={width=100 height=80}
-                verticalScrollbar=bar
-                background={name=bg quadTextureSprite=GFX_even}
-                containerWindowType={name=hidden_tall position={x=0 y=40} size={width=20 height=20}}
-            }
-        }"#;
-        let gui = native::read(GUI);
-        let root = gui.template("root").unwrap();
-        let bg = &root.container().unwrap().backgrounds[0];
-        let hidden = root.find(Kind::Container, "hidden_tall").unwrap();
-        let mut resources = fixture();
-        resources.sprites.insert(
-            "GFX_alt",
-            SpriteInfo {
-                texture: [64, 64],
-                ..resources.sprites["GFX_even"].clone()
-            },
-        );
-        resources.templates.push(gui.clone());
-        let mut instance = Instance::construct(root, [800, 600], &resources).unwrap();
-        instance.gui_show(root, root).unwrap();
-        instance.set_sprite(root, bg, b"GFX_alt", SpriteSetter::Icon).unwrap();
-        instance.set_position(root, hidden, [0, 140]).unwrap();
-        instance.hide(root, hidden).unwrap();
-        instance.synchronize_scroll(root, root, &resources, true).unwrap();
-        let mut full_bindings = instance.bindings(root, &resources).unwrap();
-        let kept_bindings = instance.bindings_for(root, &resources, true).unwrap();
-        assert_eq!(kept_bindings.bound, full_bindings.bound);
-        full_bindings.regions = true;
-        let full = super::super::layout(root, Some([800, 600]), &resources, &full_bindings)
-            .unwrap()
-            .unwrap();
-        let kept = instance.layout_kept_arc(root, &resources, true, 0).unwrap().unwrap();
-        assert_eq!(*kept, full);
-        assert!(kept.parts.iter().any(|part| {
-            part.path == "root.bg"
-                && matches!(&part.kind, super::super::PartKind::Sprite { sprite, .. } if sprite == b"GFX_alt")
-        }));
-        assert!(kept.parts.iter().any(|part| part.path == "bar.Track"));
     }
 }

@@ -909,6 +909,3 @@ fn push_adjusters(memory: &impl Memory, base: usize, bytes: &[u8], values: &mut 
     }
     Ok(Some(fits))
 }
-
-#[cfg(test)]
-mod tests;

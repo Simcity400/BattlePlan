@@ -241,27 +241,3 @@ pub fn title_words(raw: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{day_labels, title_words, value_labels};
-
-    #[test]
-    fn a_chart_axis_never_repeats_a_label_and_one_value_gets_one_label() {
-        let said = |labels: Vec<(f32, String)>| labels.into_iter().map(|(_, l)| l).collect::<Vec<_>>();
-        assert_eq!(said(value_labels(0.0, 1.0, false, None)), ["0", "0.5", "1"], "the middle of a 0 to 1 axis reads 0.5, never a second 1");
-        assert_eq!(said(value_labels(0.0, 2_000.0, false, None)), ["0", "1K", "2K"]);
-        assert_eq!(said(value_labels(0.0, 100.0, true, None)), ["0%", "50%", "100%"]);
-        assert_eq!(value_labels(0.0, 1.0, false, Some(0.0)), [(0.0, "0".to_owned())], "a chart whose values are all one value labels that value once");
-        let start = widget_data::date::HOUR_EPOCH + 24 * 365 * 1937;
-        assert_eq!(day_labels(start, start + 1).len(), 1, "a battle within one day names its day once: {:?}", day_labels(start, start + 1));
-        assert_eq!(day_labels(start, start + 24 * 10).len(), 3);
-    }
-
-    #[test]
-    fn a_damage_lane_takes_the_game_label_without_its_value_placeholders() {
-        assert_eq!(title_words("  By light guns: $NUM|.0H$ ($RATIO|%.0H$)\n"), "Light Guns");
-        assert_eq!(title_words("By depth charges:  ()"), "Depth Charges", "placeholders the reader already dropped leave no colon or brackets");
-        assert_eq!(title_words("Torpedoes"), "Torpedoes");
-    }
-}

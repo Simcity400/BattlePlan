@@ -30,20 +30,6 @@ pub enum Table {
 }
 const TABLES: [&str; 3] = ["Characters", "ScriptFlags", "CharacterRoleTraits"];
 
-#[cfg(any(test, feature = "test-support"))]
-/// # Safety
-/// The fixture must have exclusive use of this roster observer and no installed roster hooks.
-pub unsafe fn with_quiet_roster_for_test<R>(check: impl FnOnce() -> R) -> R {
-    struct Disable;
-    impl Drop for Disable {
-        fn drop(&mut self) {
-            ROSTER.set_enabled(false);
-        }
-    }
-    ROSTER.set_enabled(true);
-    let _disable = Disable;
-    check()
-}
 
 pub fn roster() -> Option<(u64, u64)> {
     ROSTER.quiet()
@@ -74,62 +60,9 @@ impl Roster for Observer {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub struct Isolated {
-    pub registry: WatchRegistry,
-    counts: [AtomicU64; 2],
-}
 
-#[cfg(any(test, feature = "test-support"))]
-impl Default for Isolated {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
-#[cfg(any(test, feature = "test-support"))]
-impl Isolated {
-    pub const fn new() -> Self {
-        Self {
-            registry: WatchRegistry::new(),
-            counts: [const { AtomicU64::new(0) }; 2],
-        }
-    }
 
-    pub fn enable(&self) {
-        self.registry.set_enabled(true);
-    }
-
-    pub fn write(&self) {
-        drop(self.registry.notify(0));
-    }
-
-    pub fn poisoned(&self) -> bool {
-        self.registry.poisoned()
-    }
-
-    pub fn counts(&self) -> [u64; 2] {
-        self.counts
-            .each_ref()
-            .map(|count| count.load(Ordering::Relaxed))
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl Roster for Isolated {
-    fn token(&self) -> Option<(u64, u64)> {
-        self.registry.quiet()
-    }
-    fn record(&self, _table: Table, counts: &Counts) {
-        for (target, value) in self
-            .counts
-            .iter()
-            .zip([u64::from(counts.quiet), u64::from(counts.read)])
-        {
-            target.fetch_add(value, Ordering::Relaxed);
-        }
-    }
-}
 
 pub fn record(table: Table, counts: &Counts) {
     for (target, value) in READS[table as usize]

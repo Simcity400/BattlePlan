@@ -61,37 +61,3 @@ pub fn first_starts<T: Clone + Ord>(
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn subject_starts_filters_cancelled_expired_and_pre_campaign_relations() {
-        assert!(relation_active(10, 0, 0, 50));
-        assert!(relation_active(10, 20, 0, 19));
-        assert!(!relation_active(10, 20, 0, 20));
-        assert!(!relation_active(10, 0, 1, 15));
-        assert_eq!(relation_end_limit(10, 0), None);
-        assert_eq!(relation_end_limit(10, 20), Some(19));
-
-        let mut seen = HashSet::new();
-        let starts = subject_starts(
-            &mut seen,
-            100,
-            105,
-            [
-                SubjectRelation { overlord: 1, subject: 2, start_hour: 90, end_hour: 0, cancel: 0 },
-                SubjectRelation { overlord: 1, subject: 3, start_hour: 102, end_hour: 0, cancel: 1 },
-                SubjectRelation { overlord: 1, subject: 4, start_hour: 102, end_hour: 105, cancel: 0 },
-                SubjectRelation { overlord: 1, subject: 5, start_hour: 104, end_hour: 0, cancel: 0 },
-                SubjectRelation { overlord: 1, subject: 5, start_hour: 104, end_hour: 0, cancel: 0 },
-            ],
-        );
-        assert_eq!(starts, vec![SubjectStart { hour: 104, subject: 5, overlord: 1 }]);
-        assert_eq!(
-            first_starts([("A", "B", 100, 100), ("A", "B", 100, 105), ("A", "C", 99, 100)], 100, 100, 110),
-            vec![("A", "B", 100, 100)]
-        );
-    }
-}

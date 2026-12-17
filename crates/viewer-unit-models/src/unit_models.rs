@@ -1027,11 +1027,6 @@ impl UnitModelAssets {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    #[cfg(test)]
-    fn ensure(&self, names: &[String]) {
-        self.ensure_with_spans(names, &mut BuilderSpans::new(false));
-    }
-
     fn ensure_with_spans(&self, names: &[String], spans: &mut BuilderSpans) {
         let missing: Vec<String> = {
             let library = spans.measure("units.ensure.scan_read_wait", |_| self.library());
@@ -2831,17 +2826,6 @@ impl PreparedModels {
         })
     }
 
-    pub fn stage_field(&mut self, assets: &UnitModelAssets) {
-        let field = self.build_field(assets);
-        self.targets = Some(field.targets.clone());
-        *self
-            .staged_field
-            .get_mut()
-            .unwrap_or_else(|error| error.into_inner()) = Some(StagedField {
-            assets: Arc::clone(&assets.field_identity),
-            field,
-        });
-    }
 
     fn clear_staged_field(&mut self) {
         *self
@@ -2931,13 +2915,6 @@ impl PreparedModels {
         }
     }
 
-    pub fn reset_convoys(&self) {
-        if let Some((_, _, fleet)) = &self.convoys {
-            *fleet
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-        }
-    }
 
     pub fn has_convoys(&self) -> bool {
         self.convoys.is_some()
@@ -3033,19 +3010,6 @@ impl PreparedModels {
         self.field_of(assets, targets)
     }
 
-    pub fn drawn_by_layers() -> Self {
-        Self {
-            staged_field: Mutex::new(None),
-            targets: None,
-            raid: Vec::new(),
-            convoys: None,
-            placed: Vec::new(),
-            ships: NavalSources::default(),
-            naval: false,
-            owned: BTreeSet::new(),
-            report: ModelReport::default(),
-        }
-    }
 
     pub fn field_with_land(&self, assets: &UnitModelAssets, land: Vec<Target>) -> Field {
         self.field_of(assets, land.into())
@@ -3248,128 +3212,3 @@ struct Stack {
 }
 
 
-#[cfg(test)]
-mod tests;
-
-#[cfg(any(test, feature = "test-support"))]
-pub mod aircraft_ladder_tests {
-    use super::*;
-    use replay_data::rows::{SimulationFeatureRow, TableId, TableRows, VariantDefinitionRow};
-    use replay_frame::{frame::Metrics, frame::TableView};
-
-    pub fn frame(dlc_mask: u32, saved: &[u8]) -> DecodedFrame {
-        let mut views = std::array::from_fn(|_| TableView::Unavailable {
-            reason: "lower model operands unavailable".into(),
-        });
-        views[TableId::VariantDefinitions.index()] =
-            TableView::Complete(TableRows::VariantDefinitions(vec![VariantDefinitionRow {
-                id: 5,
-                equipment_token: 7,
-                explicit_entity: saved.to_vec(),
-                ..Default::default()
-            }]));
-        views[TableId::SimulationFeatures.index()] =
-            TableView::Complete(TableRows::SimulationFeatures(vec![SimulationFeatureRow {
-                dlc_mask,
-                ..Default::default()
-            }]));
-        DecodedFrame {
-            branch: 1,
-            hour: 1,
-            tables: views.map(Into::into),
-            metrics: Metrics::default(),
-        }
-    }
-
-    pub fn limits(values: &equipment_graphics::LimitValues) -> equipment_graphics::Limits<'_> {
-        fn evaluate(
-            _: &[content_reader_parser::parser::Item],
-            _: dashboard_text::triggers::Scopes,
-        ) -> dashboard_text::triggers::Eval {
-            panic!("a declared saved or cosmetic model never evaluates graphical pool limits")
-        }
-        equipment_graphics::Limits::new(values, &evaluate)
-    }
-
-    pub fn cosmetic_aircraft_assets() -> UnitModelAssets {
-        UnitModelAssets {
-            disabled: None,
-            registered: ["COS_frame_entity".to_owned(), "NEW_frame_entity".to_owned()].into(),
-            sub_units: model_selection::Content::from_test_documents(&[
-                b"equipments = { frame = { is_archetype = yes sprite = unused } }",
-            ]),
-            ..UnitModelAssets::off(String::new())
-        }
-
-    }
-
-    #[test]
-    fn declared_saved_aircraft_needs_no_country_or_equipment_or_land_tables() {
-        let assets = UnitModelAssets {
-            disabled: None,
-            registered: ["declared_aircraft".to_owned()].into(),
-            ..UnitModelAssets::off(String::new())
-        };
-        for dlc_mask in [0, 0x100] {
-            let frame = frame(dlc_mask, b"declared_aircraft");
-            let values = equipment_graphics::LimitValues::default();
-            let limits = limits(&values);
-            assert_eq!(
-                assets.aircraft_entity(&frame, limits, 5, 100),
-                Ok(Some("declared_aircraft".to_owned()))
-            );
-            assert_eq!(
-                assets.aircraft_variant_model(&frame, limits, 5, 100),
-                Ok(Some("declared_aircraft".to_owned()))
-            );
-        }
-    }
-
-    #[test]
-    fn cosmetic_equipment_hit_needs_no_country_tag_or_later_keys() {
-        use replay_data::rows::{CountryAppearanceRow, CountryLinkRow, LexicalTokenRow};
-        let assets = UnitModelAssets {
-            disabled: None,
-            registered: ["COS_frame_entity".to_owned()].into(),
-            sub_units: model_selection::Content::from_test_documents(&[
-                b"equipments = { frame = { is_archetype = yes sprite = unused } }",
-            ]),
-            ..UnitModelAssets::off(String::new())
-        };
-        let mut frame = frame(0, b"");
-        for (id, rows) in [
-            (
-                TableId::CountryLinks,
-                TableRows::CountryLinks(vec![CountryLinkRow {
-                    id: 100,
-                    canonical_slot: 1,
-                }]),
-            ),
-            (
-                TableId::CountryAppearance,
-                TableRows::CountryAppearance(vec![CountryAppearanceRow {
-                    country: 100,
-                    cosmetic_tag: b"COS".to_vec(),
-                    ..Default::default()
-                }]),
-            ),
-            (
-                TableId::LexicalTokens,
-                TableRows::LexicalTokens(vec![LexicalTokenRow {
-                    token: 7,
-                    literal: b"frame".to_vec(),
-                }]),
-            ),
-        ] {
-            frame.tables[id.index()] = TableView::Complete(rows).into();
-        }
-        let values = equipment_graphics::LimitValues::default();
-        assert_eq!(
-            assets.aircraft_entity(&frame, limits(&values), 5, 100),
-            Ok(Some("COS_frame_entity".to_owned()))
-        );
-    }
-
-}
-#[cfg(test)]
-mod content_tests;

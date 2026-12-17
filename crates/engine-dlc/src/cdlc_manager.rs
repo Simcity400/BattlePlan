@@ -474,17 +474,6 @@ fn read_strings_inner<D: Value>(
     result.unwrap_or_else(|reason| Outcome::Unavailable { reason })
 }
 
-#[cfg(test)]
-fn walk_map(
-    memory: &impl Memory,
-    manager: usize,
-    offset: usize,
-    output: &mut [Entry],
-    active: impl FnMut(usize, &Descriptor) -> Result<bool, &'static str>,
-) -> Outcome {
-    walk_map_inner(memory, manager, offset, output, false, active)
-}
-
 fn walk_map_inner<N: Value, D: Value>(
     memory: &impl Memory,
     manager: usize,
@@ -631,6 +620,3 @@ fn requested_matches(requested: &[u8], descriptor: &[u8]) -> bool {
         && descriptor[previous.len()] == b'/'
         && descriptor[previous.len() + 1..] == *last
 }
-
-#[cfg(test)]
-mod tests;

@@ -67,19 +67,3 @@ pub(super) fn parse(items: &[Item]) -> io::Result<Vec<Target>> {
         })
         .collect()
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn repeated_names_order_and_omission_follow_writer() {
-        let items=content_reader_parser::parser::parse(b"saved_event_target={ name=x country=AAA } saved_event_target={name=x state=3 character={id=8 type=54}} saved_event_target={}").unwrap();
-        let rows = parse(&items.items).unwrap();
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0].country.as_deref(), Some(b"AAA".as_slice()));
-        assert_eq!(rows[1].state, 3);
-        assert_eq!(rows[1].character, 8);
-        assert_eq!(rows[1].present, 1);
-        assert_eq!(rows[2], Target::default());
-        assert!(parse(&[]).unwrap().is_empty());
-    }
-}

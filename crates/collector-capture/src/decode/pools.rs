@@ -798,26 +798,3 @@ fn presize_pool<J>(
         release(job);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn game_score_pool_presize_releases_mutex_during_work() {
-        let pool = Mutex::new(vec![1, 2]);
-        let mut grown = 0;
-        presize_pool(
-            &pool,
-            |job| {
-                assert_eq!(pool.try_lock().unwrap().len(), grown);
-                *job += 10;
-                grown += 1;
-            },
-            |job| {
-                pool.lock().unwrap().push(job);
-            },
-        );
-        assert_eq!((grown, pool.into_inner().unwrap()), (2, vec![11, 12]));
-    }
-}

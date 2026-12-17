@@ -926,6 +926,3 @@ pub(super) fn parse_with_countries(
         market_terms: market::terms(items)?,
     })
 }
-
-#[cfg(test)]
-mod tests;

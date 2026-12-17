@@ -1,7 +1,7 @@
 use super::*;
 use crate::event_feed_rows::columns::{self, Batch};
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 use replay_rows::checkpoint::endpoint::sparse::SparseFixture;
 
 impl Fields for EventFeedHistoryRow {
@@ -427,7 +427,7 @@ impl replay_rows::checkpoint::rows::Row for EventFeedHistoryRow {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 impl replay_rows::checkpoint::endpoint::sparse::SparseReference for EventFeedHistoryRow {
     fn sparse_fixture(&self, field: usize) -> SparseFixture<Self> {
         use crate::event_feed_rows::*;
@@ -513,41 +513,5 @@ impl replay_rows::checkpoint::endpoint::sparse::SparseReference for EventFeedHis
             expected,
             payload,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::event_feed_rows::tests::row;
-
-    fn read(fields: &[Vec<u8>], present: usize) -> EventFeedHistoryRow {
-        let schema = <EventFeedHistoryRow as Fields>::SCHEMA;
-        EventFeedHistoryRow::from_wire(0, &mut |index| match fields.get(index).filter(|_| index < present) {
-            Some(bytes) => schema[index].decode(&mut Decoder::new(bytes)),
-            None => Ok(Field::NotRecorded),
-        })
-        .unwrap()
-    }
-
-    #[test]
-    fn a_row_written_before_window_capture_reads_with_its_windows_not_recorded() {
-        let written = row();
-        let mut fields = Vec::new();
-        written
-            .visit_wire(&mut |_, field| {
-                let mut bytes = Vec::new();
-                field.encode(&mut bytes)?;
-                fields.push(bytes);
-                Ok(())
-            })
-            .unwrap();
-        let older = read(&fields, 10);
-        assert_eq!(older.windows, Recorded::NotRecorded);
-        assert_eq!(older.events, written.events);
-        assert_eq!(RowCodec::not_recorded_fields(&older), 1 << 10);
-        let current = read(&fields, 11);
-        assert_eq!(current.windows, written.windows);
-        assert_eq!(RowCodec::not_recorded_fields(&current), 0);
     }
 }

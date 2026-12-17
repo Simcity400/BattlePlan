@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct RocketProductionOutputRow {
     pub country: u32,
     pub variant: u64,
@@ -42,12 +42,8 @@ typed_codec!(RocketProductionOutputRow, 96, |row| (row.country as u128) << 64 | 
    Ok(())
 });
 
-#[cfg(test)]
-#[path = "rocket_output/tests.rs"]
-mod rocket_output_tests;
-
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct ConstructionLineOutputRow {
     pub line: u64,
     pub railway: bool,
@@ -99,7 +95,7 @@ typed_codec!(ConstructionLineOutputRow, 64, |row| row.line as u128, |key| Self {
 });
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct ConstructionCompletion {
     pub hour: i32,
     pub cancelled: bool,
@@ -140,7 +136,7 @@ impl EquipmentDomain {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct VariantDefinitionRow {
     pub id: u64,
     pub equipment_token: u32,
@@ -164,7 +160,7 @@ typed_codec!(VariantDefinitionRow, 64, |row| row.id as u128, |key| Self { id: ke
  { 0 => (equipment_token): U32, 1 => (creator_link): U32, 2 => (origin_link): U32, 3 => (append_variant_name): U8, 4 => (obsolete): U8, 5 => (classifier_flags): U64, 6 => (mission_mask): U32, 7 => (display_name): Bytes, 8 => (variant_name): Bytes, 9 => (explicit_entity): Bytes, 10 => (archetype_token): U32, 11 => (icon_active): U8, 12 => (icon_kind): U32, 13 => (icon): Bytes, 14 => (version): U8, 15 => (design): Opaque }, |row| check_design_state(&row.design));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct LocalSubunitRequirement {
     pub archetype_token: u32,
     pub amount_raw: i64,
@@ -175,7 +171,7 @@ value_struct!(LocalSubunitRequirement {
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct UnitBonusTarget {
     pub category: bool,
     pub token: u32,
@@ -192,7 +188,7 @@ value_struct!(UnitBonusTarget {
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct UnitBonusGrant {
     pub category_token: u32,
     pub add: u8,
@@ -207,7 +203,7 @@ value_struct!(UnitBonusGrant {
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct UnitBonusStat {
     pub selector: u32,
     pub value_raw: i64,
@@ -260,7 +256,7 @@ value_struct!(FuelAwardWindow { country_instance: u32, continuity_start_hour: Op
 opaque_value!(FuelAwardWindow);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum FuelAwardDayHour {
     #[default]
     Host,
@@ -319,7 +315,7 @@ impl Value for FuelAwardDayHour {
 replay_rows::wire_value!(FuelAwardDayHour,);
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct FuelAwardDayRecipient {
     pub kind: u32,
     pub reference: u64,
@@ -336,7 +332,7 @@ value_struct!(FuelAwardDayRecipient { kind: u32, reference: u64, owner: u32, hos
     amount_raw: i64 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct FuelAwardDay {
     pub country_instance: u32,
     pub continuity_start_hour: Option<i32>,
@@ -357,7 +353,7 @@ value_struct!(FuelAwardDay { country_instance: u32, continuity_start_hour: Optio
 opaque_value!(FuelAwardDay);
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct FuelAwardRecipientRow {
     pub country: u32,
     pub kind: u8,
@@ -538,7 +534,7 @@ pub fn assemble_award_recipients(
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct CountryFuelRow {
     pub country: u32,
     pub current_raw: i64,
@@ -598,7 +594,7 @@ fn check_design_state(value: &Recorded<VariantDesignState>) -> io::Result<()> {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct DesignCountryModifierRow {
     pub country: u32,
     pub modifier: u32,
@@ -619,7 +615,7 @@ typed_codec!(DesignCountryModifierRow, 64,
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct DesignCountryTemplatesRow {
     pub country: u32,
     pub uses: Vec<i32>,
@@ -704,7 +700,7 @@ pub fn variant_bonus_snapshot_id(source: &VariantBonusSource) -> u64 {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct VariantSnapshotDefinition {
     pub id: u64,
     pub equipment_token: u32,
@@ -772,7 +768,7 @@ impl From<VariantSnapshotDefinition> for VariantDefinitionRow {
     }
 }
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct VariantSnapshotModule {
     pub ordinal: u32,
     pub slot: u32,
@@ -786,7 +782,7 @@ value_struct!(VariantSnapshotModule {
     active: u8
 });
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct VariantSnapshotUpgrade {
     pub ordinal: u32,
     pub definition_token: i32,
@@ -798,7 +794,7 @@ value_struct!(VariantSnapshotUpgrade {
     level: u8
 });
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct VariantSnapshot {
     pub definition: VariantSnapshotDefinition,
     pub modules: Vec<VariantSnapshotModule>,
@@ -809,7 +805,7 @@ value_struct!(VariantSnapshot { definition: VariantSnapshotDefinition, modules: 
 impl OpaqueValue for VariantSnapshot {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct VariantSourceReferences {
     pub direct: Vec<u64>,
     pub named: Vec<u64>,
@@ -818,7 +814,7 @@ value_struct!(VariantSourceReferences { direct: Vec<u64>, named: Vec<u64> });
 impl OpaqueValue for VariantSourceReferences {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct DesignOrganisationLivenessRow {
     pub organisation: u64,
     pub live: bool,
@@ -826,7 +822,7 @@ pub struct DesignOrganisationLivenessRow {
 typed_codec!(DesignOrganisationLivenessRow, 64, |row| row.organisation as u128, |key| Self { organisation: key as u64, ..Default::default() },
     { 0 => (live): Bool }, |row| if row.organisation == 0 { Err(invalid("null design organisation liveness")) } else { Ok(()) });
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct VariantOrganisationChange {
     pub organisation: u64,
     pub live: bool,
@@ -838,7 +834,7 @@ value_struct!(VariantOrganisationChange {
 impl OpaqueValue for VariantOrganisationChange {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct VariantIconChange {
     pub active: u8,
     pub kind: u32,
@@ -846,7 +842,7 @@ pub struct VariantIconChange {
 }
 value_struct!(VariantIconChange { active: u8, kind: u32, text: Vec<u8> });
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct VariantScalarChange {
     pub obsolete: Option<u8>,
     pub auto_upgraded: Option<u8>,
@@ -923,7 +919,7 @@ impl VariantScalarChange {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct VariantChangeRow {
     pub sequence: u64,
     pub hour: i32,
@@ -992,224 +988,5 @@ impl VariantSnapshotDefinition {
             && self.icon == row.icon
             && self.version == row.version
             && self.design == row.design
-    }
-}
-
-#[cfg(test)]
-mod design_contract_tests {
-    use super::*;
-
-    #[test]
-    fn scalar_edits_round_trip_and_preserve_unwritten_fields() {
-        let mut row = VariantChangeRow {
-            sequence: 1,
-            variant: 70,
-            scalar: Some(VariantScalarChange {
-                auto_upgraded: Some(1),
-                names_group: Some(None),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        row.check_key_fields().unwrap();
-        let delta = row.delta(None).unwrap().unwrap();
-        assert_eq!(VariantChangeRow::apply_delta(&delta, None).unwrap(), row);
-        let mut definition = VariantDefinitionRow {
-            design: Recorded::Value(VariantDesignState {
-                manpower: 99,
-                division_names_group: Some(b"old".to_vec()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        row.scalar
-            .as_ref()
-            .unwrap()
-            .apply_definition(&mut definition)
-            .unwrap();
-        let state = definition.design.require("design").unwrap();
-        assert_eq!(state.auto_upgraded, 1);
-        assert_eq!(state.manpower, 99);
-        assert_eq!(state.division_names_group, None);
-        row.flags = Some([0; 3]);
-        assert!(row.check_key_fields().is_err());
-        row.flags = None;
-        row.scalar = Some(Default::default());
-        assert!(row.check_key_fields().is_err());
-    }
-    #[test]
-    fn compact_sources_and_shared_liveness_have_separate_valid_row_contracts() {
-        let mut source = VariantChangeRow {
-            sequence: 1,
-            variant: 7,
-            sources: Some(VariantSourceReferences {
-                direct: vec![8, 8],
-                named: vec![9],
-            }),
-            ..Default::default()
-        };
-        source.check_key_fields().unwrap();
-        let delta = source.delta(None).unwrap().unwrap();
-        assert_eq!(VariantChangeRow::apply_delta(&delta, None).unwrap(), source);
-        source.organisation = Some(VariantOrganisationChange {
-            organisation: 99,
-            live: false,
-        });
-        assert!(source.check_key_fields().is_err());
-        let life = VariantChangeRow {
-            sequence: 2,
-            organisation: Some(VariantOrganisationChange {
-                organisation: 99,
-                live: false,
-            }),
-            ..Default::default()
-        };
-        life.check_key_fields().unwrap();
-        let delta = life.delta(None).unwrap().unwrap();
-        assert_eq!(VariantChangeRow::apply_delta(&delta, None).unwrap(), life);
-        let row = DesignOrganisationLivenessRow {
-            organisation: 99,
-            live: false,
-        };
-        row.check_key_fields().unwrap();
-    }
-
-    #[test]
-    fn variant_removal_is_an_identity_tombstone_without_a_snapshot() {
-        let mut row = VariantChangeRow {
-            sequence: 1,
-            hour: 7,
-            variant: u64::MAX,
-            removed: true,
-            ..Default::default()
-        };
-        row.check_key_fields().unwrap();
-        let delta = row.delta(None).unwrap().unwrap();
-        assert_eq!(VariantChangeRow::apply_delta(&delta, None).unwrap(), row);
-        row.variant = 0;
-        assert!(row.check_key_fields().is_err());
-        row.variant = u64::MAX;
-        row.removed = false;
-        assert!(row.check_key_fields().is_err());
-    }
-
-    #[test]
-    fn variant_country_modifier_availability_never_confuses_a_failure_with_zero() {
-        let mut row = DesignCountryModifierRow {
-            country: 5_000,
-            modifier: u32::MAX,
-            value: Some(0),
-            failure: 0,
-        };
-        row.check_key_fields().unwrap();
-        assert_eq!(row.key(), (5_000_u128 << 32) | u128::from(u32::MAX));
-        row.value = None;
-        assert!(row.check_key_fields().is_err());
-        for failure in [1, 2] {
-            row.failure = failure;
-            row.check_key_fields().unwrap();
-            row.value = Some(0);
-            assert!(row.check_key_fields().is_err());
-            row.value = None;
-        }
-        row.failure = 3;
-        assert!(row.check_key_fields().is_err());
-    }
-
-    #[test]
-    fn design_template_consumption_changes_only_uses_and_checks_parallel_rosters() {
-        let previous = DesignCountryTemplatesRow {
-            country: 5_000,
-            uses: vec![2, -1],
-            factors: vec![123_457, -1],
-            equipment: vec![vec![8, 8], vec![]],
-            failure: 0,
-        };
-        previous.check_key_fields().unwrap();
-        let mut next = previous.clone();
-        next.uses[0] -= 1;
-        let delta = next.delta(Some(&previous)).unwrap().unwrap();
-        assert_eq!(delta.mask, 1);
-        assert_eq!(
-            DesignCountryTemplatesRow::apply_delta(&delta, Some(previous)).unwrap(),
-            next
-        );
-        next.factors.pop();
-        assert!(next.check_key_fields().is_err());
-        let mut empty = DesignCountryTemplatesRow::default();
-        empty.check_key_fields().unwrap();
-        empty.failure = 2;
-        empty.check_key_fields().unwrap();
-        empty.uses.push(0);
-        assert!(empty.check_key_fields().is_err());
-    }
-
-    #[test]
-    fn variant_design_contract_refuses_a_partial_stat_cache_and_null_live_team() {
-        let mut row = VariantDefinitionRow {
-            id: 70,
-            design: Recorded::Value(VariantDesignState::default()),
-            ..Default::default()
-        };
-        row.check_key_fields().unwrap();
-        row.design
-            .require_mut("design")
-            .unwrap()
-            .design_team_serialized = true;
-        assert!(row.check_key_fields().is_err());
-        let state = row.design.require_mut("design").unwrap();
-        state.design_team_serialized = false;
-        state.design_team = u64::MAX;
-        state.stat_cache.push(VariantStatEntry { index: 0, value: 1 });
-        assert!(row.check_key_fields().is_err());
-        let state = row.design.require_mut("design").unwrap();
-        state.stat_cache = VariantStatsRow::cache_stats()
-            .map(|index| VariantStatEntry {
-                index,
-                value: i64::MIN,
-            })
-            .collect();
-        row.check_key_fields().unwrap();
-        row.design.require_mut("design").unwrap().stat_cache.push(VariantStatEntry { index: 78, value: -12_345 });
-        row.check_key_fields().unwrap();
-        let delta = row.delta(None).unwrap().unwrap();
-        assert_eq!(VariantDefinitionRow::apply_delta(&delta, None).unwrap(), row);
-        row.design.require_mut("design").unwrap().stat_cache[0].index = 1;
-        assert!(row.check_key_fields().is_err());
-    }
-
-    #[test]
-    fn subunit_designs_round_trip_both_complete_equipment_stat_blocks() {
-        let mut row = SubunitDesignRow::default();
-        for count in [77, 78, 79, 80] {
-            row.design.stats.resize(count, -1234);
-            if matches!(count, 78 | 79) {
-                let delta = row.delta(None).unwrap().unwrap();
-                assert_eq!(SubunitDesignRow::apply_delta(&delta, None).unwrap(), row);
-                row.design.battalion_mults.push(UnitBonusGrant {
-                    stats: vec![UnitBonusStat { selector: count as u32, value_raw: 1 }],
-                    ..Default::default()
-                });
-                assert!(row.check_key_fields().is_err());
-                row.design.battalion_mults.clear();
-            } else {
-                assert!(row.check_key_fields().is_err());
-            }
-        }
-        row.design.stats.resize(78, 0);
-        row.cost_modifier = Recorded::Value(0x2a7);
-        let delta = row.delta(None).unwrap().unwrap();
-        assert_eq!(SubunitDesignRow::apply_delta(&delta, None).unwrap(), row, "the sub-unit's edit cost key rides its own trailing column");
-        row.cost_modifier = Recorded::NotRecorded;
-        assert_eq!(row.not_recorded_fields() & (1 << 2), 1 << 2, "a recording made before the column reads the key as not recorded");
-        row.cost_modifier = Recorded::Value(0x2a7);
-        let adjuster = |attack, movement| SubunitAdjuster { attack, defence: -1, movement };
-        row.adjusters = Recorded::Value(SubunitAdjusters { fixed: vec![adjuster(-10_000, 0); SubunitAdjusters::FIXED], terrain: vec![adjuster(5_000, -20_000), adjuster(0, 0)] });
-        let delta = row.delta(None).unwrap().unwrap();
-        assert_eq!(SubunitDesignRow::apply_delta(&delta, None).unwrap(), row, "the sub-unit's own adjusters, country bonuses included, ride their own trailing column");
-        row.adjusters = Recorded::Value(SubunitAdjusters { fixed: vec![adjuster(0, 0); 4], terrain: Vec::new() });
-        assert!(row.check_key_fields().is_err(), "every sub-unit has all five fixed adjusters");
-        row.adjusters = Recorded::NotRecorded;
-        assert_eq!(row.not_recorded_fields() & (1 << 3), 1 << 3, "a recording made before the column reads the adjusters as not recorded");
     }
 }

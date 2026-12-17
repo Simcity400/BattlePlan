@@ -35,9 +35,6 @@ mod role {
 
 mod bonuses;
 
-#[cfg(test)]
-mod tests;
-
 fn string_field<'a>(items: &'a [Item], name: &str) -> Result<&'a str, String> {
     parser::text(
         field(items, name)

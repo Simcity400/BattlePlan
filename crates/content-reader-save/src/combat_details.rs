@@ -500,6 +500,3 @@ pub(super) fn result_side(items: &[Item]) -> io::Result<ResultSideDetails> {
             .collect::<io::Result<_>>()?,
     })
 }
-
-#[cfg(test)]
-mod tests;

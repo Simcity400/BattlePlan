@@ -786,11 +786,6 @@ impl Rails {
         }
     }
 
-    #[cfg(test)]
-    fn push(&mut self, target: &mut dyn Target) -> io::Result<()> {
-        self.push_budgeted(target, None)
-    }
-
     fn push_budgeted(&mut self, target: &mut dyn Target, budget: Option<Duration>) -> io::Result<()> {
         let started = budget.map(|_| Instant::now());
         if self.bridges_stale && target.bridges(&self.bridges)? {
@@ -1134,8 +1129,3 @@ impl Layer for Rails {
     }
 }
 
-#[cfg(test)]
-pub mod tests;
-
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support;

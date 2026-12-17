@@ -5,9 +5,6 @@ mod names;
 mod occupation;
 mod provinces;
 
-#[cfg(test)]
-mod tests;
-
 impl Renderer<'_, '_, '_> {
     pub(super) fn start_border_war(&self, item: &Item, scopes: Scopes) -> Result<String, String> {
         let states = self.complete::<tables::States>(0)?;

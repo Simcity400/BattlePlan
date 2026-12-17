@@ -1,6 +1,6 @@
 # 0106. Collector attachment and detach
 
-How the collector attaches to one game process, admits acquisition only after every hook family has reported, and proves quiescence before it unloads. Hook patching itself is in [0203-hook-publication.md](0203-hook-publication-and-taps.md#keep-hook-publication-and-restoration-within-one-suspension-owner).
+How the collector attaches to one game process, admits acquisition only after every hook family has reported, and proves quiescence before it unloads. Hook patching itself is in 0203-hook-publication.md.
 
 ## One collector per game process
 The process-start identity tells game instances apart even when Windows reuses a process ID. Each game process admits one collector through a named mutex, taken before any game read or hook installation. A refused detach keeps the mutex while it retains the published shared state: its live relays still belong to that attachment, so no other collector may take over.

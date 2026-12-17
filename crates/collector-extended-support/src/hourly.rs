@@ -27,8 +27,3 @@ pub fn enter_tick() -> TickGuard {
         prev: TICKING.replace(true),
     }
 }
-#[cfg(any(test, feature = "test-support"))]
-pub fn in_tick<T>(body: impl FnOnce() -> T) -> T {
-    let _guard = enter_tick();
-    body()
-}

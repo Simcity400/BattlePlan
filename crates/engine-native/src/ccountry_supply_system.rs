@@ -1385,6 +1385,3 @@ pub fn train_storage_demand(
     }
     Ok(demand)
 }
-
-#[cfg(test)]
-mod tests;

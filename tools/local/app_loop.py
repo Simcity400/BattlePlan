@@ -1,6 +1,6 @@
 """The desktop app's edit loop: build it, run a copy with live styles, and rebuild and relaunch it when its source
 changes. A save to the design files only restyles the running app; a save under crates/ rebuilds through
-`tools/cargo.py`, which holds a local slot only while building or builds on Boat when none frees (ADR 1001), and
+`tools/cargo.py`, which holds a local slot only while building or builds on Boat when none frees, and
 relaunches the app where it was (its --dev-session file) once the build succeeds. A failed build leaves the running app
 alone."""
 

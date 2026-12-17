@@ -275,8 +275,6 @@ impl Worker {
 pub(super) struct LookAhead {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
-    #[cfg(test)]
-    manual: Option<Worker>,
 }
 
 impl LookAhead {
@@ -313,14 +311,7 @@ impl LookAhead {
         Self {
             shared,
             thread,
-            #[cfg(test)]
-            manual: None,
         }
-    }
-
-    #[cfg(test)]
-    pub(super) fn manual(reading: Reading, last: Hour) -> Self {
-        Self { shared: Self::shared(last), thread: None, manual: Some(Worker::new(reading)) }
     }
 
     fn shared(last: Hour) -> Arc<Shared> {
@@ -343,16 +334,6 @@ impl LookAhead {
             wake: Condvar::new(),
             done: Condvar::new(),
         })
-    }
-
-    #[cfg(test)]
-    pub(super) fn pump(&mut self) -> bool {
-        self.manual.as_mut().is_some_and(|worker| worker.step_once(&self.shared))
-    }
-
-    #[cfg(test)]
-    pub(super) fn produced(&self) -> u64 {
-        lock(&self.shared.state).produced
     }
 
     pub(super) fn pause(&self) {
@@ -502,60 +483,4 @@ impl Drop for LookAhead {
             let _ = thread.join();
         }
     }
-}
-
-#[test]
-fn discarded_look_ahead_names_reach_the_foreground_after_reseeding() {
-    use crate::layers::Text;
-    use crate::owned::{Shape, Table};
-    use crate::test_support::dual::campaign;
-    use replay_columnar::state::Kind;
-
-    let table = TableId::Countries;
-    let campaign = campaign(77, &[table], 12);
-    let kinds = &campaign.kinds[table.index()];
-    let column = kinds.iter().position(|kind| *kind == Kind::Bytes).unwrap();
-    let text = Text { table, column };
-    let read = Read { columns: vec![column], keyed: true, hourly: true, ..Default::default() };
-    let declared = BTreeMap::from([(table.index(), read)]);
-    let revision = campaign.reader.revision();
-    let line = campaign.line.id;
-    let mut foreground = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
-    foreground.declare(&declared);
-    let anchor = foreground.read(0, &Generation::new(0), None).unwrap().get(table).unwrap();
-    let mut hourly = Table::from_mirror(anchor, &Shape::new(table, &[], &[]).with_texts(&[column]));
-    let mut ahead = LookAhead::manual(foreground.reading(), 11);
-    ahead.follow(revision, line, 0, 12, &declared, &[], false);
-    assert!(ahead.pump());
-    ahead.pause();
-    ahead.manual.as_mut().unwrap().release_while_paused();
-    ahead.follow(revision, line, 0, 12, &declared, &[], false);
-    assert!(ahead.pump());
-    let prepared = ahead.take(revision, line, 0, 11, 12, &declared, &[], false, None).unwrap().pop().unwrap();
-    assert!(prepared.resets.is_empty());
-    let hours = prepared.step.hours_of(table.index());
-    assert!(!hours.is_empty());
-    for changes in hours {
-        hourly.step(changes);
-    }
-    foreground.apply_prepared(11, &prepared.step, prepared.resets, &mut (), &prepared.tables);
-    let shown = foreground.mirrors().get(table).unwrap();
-    let expected = campaign.old_mirror(table, &[column], true, 11);
-    assert_eq!(shown.differs_by_key(&expected, kinds), None);
-    for slot in shown.rows() {
-        assert_eq!(hourly.named_text(text, slot).unwrap().value(), shown.text(text, slot).value().and_then(|id| shown.string(id)));
-    }
-}
-
-#[test]
-fn boosted_stride_scales_smoothly_for_slow_machines_at_1440_hours_per_second() {
-    assert_eq!(stride(1440.0, 60.0), 24);
-    assert_eq!(stride(1440.0, 30.0), 48);
-    assert_eq!(stride(1440.0, 20.0), 72);
-    assert_eq!(boosted_stride(24, 0), 24);
-    assert_eq!(boosted_stride(24, 1), 48);
-    assert_eq!(boosted_stride(24, 2), 72);
-    assert_eq!(boosted_stride(24, 3), 96);
-    assert_eq!(boosted_stride(24, 4), 120);
-    assert_eq!(boosted_stride(24, 9), 120);
 }

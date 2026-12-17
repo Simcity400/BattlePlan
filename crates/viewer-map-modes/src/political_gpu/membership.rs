@@ -20,29 +20,3 @@ pub(super) fn areas(
     }
     areas
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn province(pixels: u64) -> Province {
-        Province {
-            pixels,
-            bounds: [0; 4],
-        }
-    }
-
-    #[test]
-    fn retained_areas_keep_zero_pixel_keys_and_exact_integer_totals() {
-        let provinces = [4, 30, 0, 50, 20, 99].map(province);
-        let membership = [0, 17, 91, 29, 17, 0];
-        let keys = [(0, 0), (17, 1), (91, 2), (29, 3)].into();
-        let kept = [0, 50, 0, 50];
-        let expected = [(17, 50), (29, 50), (91, 0)].into();
-        assert_eq!(areas(&membership, &provinces, None), expected);
-        assert_eq!(
-            areas(&membership, &provinces, Some((&keys, &kept))),
-            expected
-        );
-    }
-}

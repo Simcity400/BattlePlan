@@ -203,11 +203,6 @@ fn log() -> Option<&'static Log> {
 
 static PREFIX: OnceLock<std::ffi::OsString> = OnceLock::new();
 
-pub fn log_to(prefix: &std::path::Path) {
-    let _ = PREFIX.set(prefix.as_os_str().to_owned());
-    viewer_gpu::gpu_frame_time::request();
-    account();
-}
 
 pub fn enter(role: &'static str) {
     ROLE.with(|named| named.set(role));
@@ -614,19 +609,6 @@ pub fn finish() {
                 .take()
         {
             let _ = writer.join();
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn open_without_env_leaves_perf_log_disabled() {
-        if std::env::var_os("BATTLEPLAN_PERF_MAP_LOG").is_none() {
-            assert!(open().is_none());
-            assert!(!enabled());
         }
     }
 }

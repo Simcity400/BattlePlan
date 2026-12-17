@@ -594,11 +594,6 @@ impl Kept {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn fresh(&self, made: &Made, since: Option<u64>) -> bool {
-        self.stale(made, since).is_none()
-    }
-
     pub(super) fn stale(&self, made: &Made, since: Option<u64>) -> Option<Stale> {
         match &self.made {
             None => Some(Stale::Whole(self.dropped.unwrap_or(Whole::First))),
@@ -961,11 +956,6 @@ impl Kept {
 
     pub(super) fn forget_writes(&mut self) {
         self.dirty.clear();
-    }
-
-    #[cfg(test)]
-    pub(super) fn plan(&self, targets: &[Target], demoted: &[bool]) -> Vec<Option<usize>> {
-        self.plan_counting(targets, demoted, None)
     }
 
     pub(super) fn plan_counting(
@@ -2166,26 +2156,6 @@ impl Kept {
             drawn: drawn.saturating_sub(unshown) as u32,
         }
     }
-
-    #[cfg(test)]
-    pub(super) fn counts(&self) -> Counts {
-        self.counts
-    }
-
-    #[cfg(test)]
-    pub(super) fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-
-    #[cfg(test)]
-    pub(super) fn slots_at(&self, at: usize) -> &[usize] {
-        &self.groups[self.order[at]].as_ref().expect("a drawn group").slots
-    }
-
-    #[cfg(test)]
-    pub(super) fn key_at(&self, at: usize) -> usize {
-        self.groups[self.order[at]].as_ref().expect("a drawn group").key
-    }
 }
 
 #[derive(Default)]
@@ -2350,6 +2320,3 @@ fn alignment(device: &wgpu::Device) -> usize {
 pub(super) fn block_alignment(arena: &shader_pipeline::gpu::Arena) -> usize {
     alignment(arena.device())
 }
-
-#[cfg(test)]
-mod tests;

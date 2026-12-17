@@ -232,16 +232,6 @@ pub struct Context {
     pub region: Option<u32>,
 }
 
-#[cfg(test)]
-pub fn read_context(
-    memory: &impl Memory,
-    base: usize,
-    visit: cfleet::TaskForceVisit,
-    headquarters: engine_native_memory::walk::Buffer<'_, u64>,
-) -> Context {
-    read_context_with_location(memory, base, visit, None, headquarters)
-}
-
 pub fn read_context_with_location(
     memory: &impl Memory,
     base: usize,
@@ -332,7 +322,3 @@ pub fn read_context_with_location(
     })();
     result
 }
-
-#[cfg(test)]
-#[path = "naval_patrol_inputs/tests.rs"]
-mod tests;

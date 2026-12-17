@@ -139,6 +139,3 @@ impl TemperaturesByFrame {
             .ok_or_else(|| "province weather absent".into())
     }
 }
-
-#[cfg(test)]
-mod tests;

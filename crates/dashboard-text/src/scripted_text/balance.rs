@@ -605,5 +605,5 @@ pub fn balance_drift(daily: i64, weekly: i64) -> BalanceDrift {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub mod tests;

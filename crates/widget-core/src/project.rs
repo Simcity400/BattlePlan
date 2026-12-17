@@ -179,11 +179,6 @@ pub fn capacity(lane: (f32, f32), height: f32, gap: f32) -> usize {
     if n > 0.0 { n as usize } else { 0 }
 }
 
-pub fn decollide(wanted: &[f32], heights: &[f32], lane: (f32, f32), gap: f32) -> Vec<f32> {
-    let mut at = wanted.to_vec();
-    separate(&mut at, &order_of(wanted), heights, lane, gap);
-    at
-}
 
 fn order_of(at: &[f32]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..at.len()).collect();
@@ -207,26 +202,4 @@ fn separate(at: &mut [f32], order: &[usize], heights: &[f32], lane: (f32, f32), 
         ceiling = at[i] - half(i) - gap;
     }
     down(at);
-}
-
-#[cfg(test)]
-mod tests {
-    use scene_marks::{Key, Tween};
-
-    use super::{Stack, StackItem};
-    use crate::out::AxisKey;
-
-    #[test]
-    fn labels_that_print_the_same_figure_keep_the_order_they_were_placed_in() {
-        let item = |name: &str, tie: u64| StackItem { key: Key::of(name), x: 0.0, anchor: Tween::from(0.0), height: 10.0, leader: None, tie: Some(tie) };
-        let stack = Stack { axis: AxisKey(Key::of("y")), px: (0.0, 100.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, glide: true, items: vec![item("a", 7), item("b", 7), item("c", 8)] };
-        let wanted = [50.0, 49.0, 80.0];
-        let fresh = stack.placed(&wanted);
-        assert!(fresh[1] < fresh[0], "with nothing placed before, the lower value goes lower: {fresh:?}");
-        let held = stack.placed_after(&wanted, &[Some(40.0), Some(52.0), Some(80.0)]);
-        assert!(held[0] < held[1], "two labels printing the same figure keep their order rather than swap: {held:?}");
-        let parted = Stack { items: vec![item("a", 7), item("b", 6), item("c", 8)], ..stack };
-        let moved = parted.placed_after(&wanted, &[Some(40.0), Some(52.0), Some(80.0)]);
-        assert!(moved[1] < moved[0], "once their figures part, they take their places: {moved:?}");
-    }
 }

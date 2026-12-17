@@ -537,15 +537,7 @@ impl<'a> In<'a> {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    pub(crate) static VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
 pub(crate) fn visit(rows: usize) {
-    #[cfg(test)]
-    VISITS.with(|visits| visits.set(visits.get() + rows as u64));
-    #[cfg(not(test))]
     let _ = rows;
 }
 

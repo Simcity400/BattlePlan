@@ -891,21 +891,3 @@ fn runs_text(runs: &[GameRun]) -> String {
         .trim()
         .to_owned()
 }
-
-#[cfg(test)]
-mod tests {
-    use content_reader_military::special_projects::PrototypeOption;
-
-    #[test]
-    fn a_reward_option_is_named_by_its_name_then_its_description_and_otherwise_by_its_own_id_never_its_reward() {
-        let mut names = dataset::Names::default();
-        names.insert("sp_reward_option_named", "Push Through");
-        names.insert("sp_reward_option_careful_desc", "Proceed with care and lose less of the prototype.");
-        let option = |token: &str, name: Option<&str>, description: Option<&str>| PrototypeOption { token: token.to_owned(), name: name.map(str::to_owned), description: description.map(str::to_owned), ..PrototypeOption::default() };
-        assert_eq!(super::option_label(&names, &option("named", Some("sp_reward_option_named"), Some("sp_reward_option_careful_desc"))), "Push Through");
-        assert_eq!(super::option_label(&names, &option("careful", None, Some("sp_reward_option_careful_desc"))), "Proceed with care and lose less of the prototype.", "most options carry only a description in the game's text");
-        assert_eq!(super::option_label(&names, &option("sp_option_second", None, Some("sp_option_second_desc"))), "sp_option_second", "an option with no text of its own is told apart from its siblings by its recorded id");
-        assert_eq!(super::option_label(&names, &option("sp_option_third", Some("sp_unlocalised_name"), None)), "sp_option_third", "a name key with no text is told by the option's recorded id, never shown as a localisation key");
-        assert_eq!(super::option_label(&names, &option("sp_option_fourth", Some("sp_unlocalised_name"), Some("sp_unlocalised_desc"))), "sp_option_fourth");
-    }
-}

@@ -965,10 +965,6 @@ impl CardBuilder {
         self
     }
 
-    pub fn change_label(&mut self, label: &str) -> &mut Self {
-        self.spec.change = Arc::from(label);
-        self
-    }
 
     pub fn art_shape(&mut self, shape: ArtShape) -> &mut Self {
         self.spec.art = Some(shape);
@@ -1001,10 +997,6 @@ impl CardBuilder {
         self
     }
 
-    pub fn meter_note_label(&mut self, label: &str) -> &mut Self {
-        self.meters.note_label(label);
-        self
-    }
 
     pub fn profile(&mut self, name: TextValue) -> ProfileMut<'_> {
         let profile = self.profile.insert(Profile { name: Some(name), ..Profile::default() });
@@ -1043,12 +1035,6 @@ impl CardBuilder {
         self.meters.meter(key, who, value, max)
     }
 
-    pub fn meter_detail(&mut self, detail: &str) -> &mut Self {
-        if let Some(Entry::Meter { detail: d, .. }) = self.entries.last_mut() {
-            *d = Text::new(detail).ok();
-        }
-        self
-    }
 
     pub fn build(self) -> Result<Valid<CardModel>, Refusal> {
         let CardBuilder { hour, mut spec, flag, profile: drawn_profile, heroes, entries, meters, tips: tip_rows } = self;

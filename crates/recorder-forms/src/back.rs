@@ -1611,26 +1611,9 @@ fn damaged(name: &str, what: impl std::fmt::Display) -> Refusal {
     refused("damaged", format!("{name}'s form does not read back: {what}"))
 }
 
-#[cfg(test)]
-pub(crate) type FormRow = (u64, Option<RowKey>, Vec<Shown>, Option<NameKey>);
 type FormRowRaw = (u64, Option<RowKey>, Vec<Shown>, Option<crate::chain::RawNameKey>);
 
 type RowVisit<'v> = &'v mut dyn FnMut(Key, &[Cell<'_>]) -> Result<(), Refusal>;
-
-#[cfg(test)]
-#[expect(clippy::too_many_arguments, reason = "the form's name, declaration, registration and naming, whether it holds totals, its width and its rows are one form read")]
-pub(crate) fn form_rows(name: &str, decl: &Decl, registration: Registration, naming: Option<&Naming>, totals: bool, width: usize, rows: impl FnOnce(RowVisit<'_>) -> Result<(), Refusal>, columns: &[Column]) -> Result<Vec<FormRow>, Refusal> {
-    form_rows_keyed(name, decl, registration, naming, totals, width, rows, columns)?
-        .into_iter()
-        .map(|(_, rank, key, cells, raw)| {
-            let name_key = raw
-                .as_deref()
-                .map(|bytes| NameKey::of(bytes).map_err(|why| damaged(name, format!("a name key that does not read: {why:?}"))))
-                .transpose()?;
-            Ok((rank, key, cells, name_key))
-        })
-        .collect()
-}
 
 impl Formed {
     pub fn take(self, answers: &mut Answers<'_>) -> Result<FormedRead, Refusal> {
@@ -1753,14 +1736,6 @@ const IDEA_NAMES_STATIC_CACHE: &str = "politics.idea-names.static";
 const FACTION_NAMES_STATIC_CACHE: &str = "wars.faction-names.static";
 const LEADER_CAREER_STATIC_CACHE: &str = "land.leader-career.static";
 const PRODUCTION_LINES_STATIC_CACHE: &str = "production.lines.static";
-
-#[cfg(test)]
-static RESOLVE_ONE_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-#[cfg(test)]
-pub(crate) fn take_resolve_one_calls() -> usize {
-    RESOLVE_ONE_CALLS.swap(0, std::sync::atomic::Ordering::AcqRel)
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RawCacheMode {
@@ -2634,8 +2609,6 @@ fn resolve_one_row(
     local_cache: &mut HashMap<Box<[u8]>, Option<Arc<[Shown]>>, crate::chain::FastHash>,
     pending: &mut Vec<(Box<[u8]>, Option<Arc<[Shown]>>)>,
 ) -> Result<Option<bool>, Refusal> {
-    #[cfg(test)]
-    RESOLVE_ONE_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let shared = ctx.lookup.map(|lookup| lookup as &dyn Shared);
     if ctx.cache_mode != RawCacheMode::None
         && let (Some(bytes), Some((naming, filled))) = (raw_name_key, ctx.filled)

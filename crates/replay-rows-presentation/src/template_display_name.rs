@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum TemplateNameValue {
     #[default]
     SameAsDivisionTemplates,
@@ -96,7 +96,7 @@ impl Value for TemplateNameValue {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct TemplateDisplayName {
     pub sample_hour: PacketHour,
     pub value: TemplateNameValue,

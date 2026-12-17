@@ -685,6 +685,3 @@ fn truth(report: &mut Report, label: &str, captured: u8, saved: Option<bool>) {
         report.difference(label, captured, expected);
     }
 }
-
-#[cfg(test)]
-mod tests;

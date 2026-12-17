@@ -71,7 +71,7 @@ mod concise;
 pub use ability::ability_description;
 mod diplomacy;
 mod doctrine_sources;
-pub use doctrine_sources::{doctrine_benefits, doctrine_modifier_sources, doctrine_tactic_sources};
+pub use doctrine_sources::{doctrine_modifier_sources, doctrine_tactic_sources};
 pub use static_lists::scaled_static_modifiers;
 mod dispatch;
 mod empty;
@@ -90,8 +90,6 @@ mod scopes;
 mod states;
 mod static_lists;
 mod technology;
-#[cfg(test)]
-mod tests;
 mod units;
 mod variables;
 
@@ -551,7 +549,7 @@ impl EffectDescriber for Describer {
 pub trait ScriptedEffects {
     fn effects(&self) -> Result<&CachedContent, String>;
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     fn effects_read(&self) -> bool;
 }
 
@@ -573,7 +571,7 @@ impl ScriptedEffects for ScriptedContent {
             .map_err(Clone::clone)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     fn effects_read(&self) -> bool {
         self.effect_describer::<Describer>()
             .is_some_and(|describer| describer.cache.get().is_some())

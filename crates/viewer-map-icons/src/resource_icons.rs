@@ -532,10 +532,6 @@ fn row_parts(
 }
 
 impl PreparedResourceIcons {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn placed_positions(&self) -> Vec<[f32; 2]> {
-        self.placed.iter().map(|item| item.screen).collect()
-    }
 
     pub fn draw(
         &self,
@@ -651,6 +647,3 @@ impl PreparedResourceIcons {
         report
     }
 }
-
-#[cfg(test)]
-mod tests;

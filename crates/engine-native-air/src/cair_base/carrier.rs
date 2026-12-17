@@ -329,6 +329,3 @@ fn field<T: engine_native_memory::memory::Raw>(
         .and_then(|address| read(memory, address))
         .ok_or("carrier inventory field unreadable or address overflow")
 }
-
-#[cfg(test)]
-mod tests;

@@ -121,29 +121,6 @@ pub fn walk_owned_buffer(
     result
 }
 
-#[cfg(test)]
-fn walk_matrix(
-    memory: &impl Memory,
-    base: usize,
-    game_state: usize,
-    output: &mut Vec<Row>,
-    names: &mut Vec<u8>,
-) -> NameWalk {
-    let mut pass = Pass {
-        resolver: &mut crelation_status::Resolver::default(),
-        ownership: None,
-    };
-    walk_from(
-        memory,
-        base,
-        game_state,
-        engine_native_memory::walk::Buffer::Growing(output),
-        engine_native_memory::walk::Buffer::Growing(names),
-        true,
-        &mut pass,
-    )
-}
-
 const SUBJECT_MEMBERSHIP: MembershipReasons = MembershipReasons {
     vector: "subject relation vector unreadable or invalid",
     pointer: "subject relation vector entry unreadable or outside array",
@@ -939,10 +916,3 @@ impl<'a, M: Memory> Reader<'a, M> {
         }))
     }
 }
-
-#[cfg(test)]
-#[path = "csubject_relation_cost_baseline.rs"]
-mod baseline;
-
-#[cfg(test)]
-mod tests;

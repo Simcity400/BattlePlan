@@ -2357,18 +2357,6 @@ fn copy_air_base_registrations(
     true
 }
 
-#[cfg(test)]
-pub(super) fn copy_air_bases_pass(
-    job: &mut AirBasesJob,
-    memory: &impl engine_native_memory::Memory,
-    base: usize,
-    game_state: usize,
-    aces_active: bool,
-    ticks: &mut [u64; AIR_BASES_N],
-) {
-    copy_air_bases_pass_with_context(job, memory, base, game_state, aces_active, ticks);
-}
-
 fn copy_air_bases_pass_with_context(
     job: &mut AirBasesJob,
     memory: &impl engine_native_memory::Memory,
@@ -4240,14 +4228,6 @@ pub fn copy_air_bases_refresh(
     report
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn copy_air_bases_fixture(
-    memory: &impl Memory,
-    ctx: AirBasesCopyContext,
-    job: &mut AirBasesJob,
-) -> AirBasesCopyReport {
-    copy_air_bases_with_settings(memory, ctx, job)
-}
 
 fn copy_air_bases_with_settings(
     memory: &impl Memory,

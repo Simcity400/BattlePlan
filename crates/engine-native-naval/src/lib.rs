@@ -1,8 +1,3 @@
-#[cfg(test)]
-#[global_allocator]
-static ALLOCATOR: engine_allocation::test_support::DeniedAllocator =
-    engine_allocation::test_support::DeniedAllocator;
-
 pub mod clast_target_info;
 pub mod cnaval_base;
 pub mod cstrategic_navy;

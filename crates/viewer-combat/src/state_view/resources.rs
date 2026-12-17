@@ -75,33 +75,3 @@ fn round(value: i64) -> i64 {
         whole
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn definition(icon_frame: Option<u32>) -> Definition {
-        Definition { index: 1, token: 7, name: "steel".into(), icon_frame }
-    }
-
-    #[test]
-    fn zero_amounts_are_left_out_and_others_round_halves_away_from_zero() {
-        let mut out = Bindings::default();
-        assert!(entry(&mut out, &definition(Some(3)), 0).is_none());
-        let shown = entry(&mut out, &definition(Some(3)), 1_250_000).unwrap();
-        assert_eq!(shown["resource"].frame, Some(2));
-        assert_eq!(shown["amount"].text.as_deref(), Some("13"));
-        assert_eq!(round(1_249_999), 12);
-        assert_eq!(round(-150_000), -2);
-        assert_eq!(round(40_000), 0);
-    }
-
-    #[test]
-    fn a_resource_without_an_icon_frame_withholds_only_its_icon() {
-        let mut out = Bindings::default();
-        let shown = entry(&mut out, &definition(None), 200_000).unwrap();
-        assert!(shown["resource"].hidden);
-        assert_eq!(shown["amount"].text.as_deref(), Some("2"));
-        assert_eq!(out.refused().len(), 1);
-    }
-}

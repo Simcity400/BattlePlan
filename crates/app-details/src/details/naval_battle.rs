@@ -11,13 +11,10 @@ pub const DETAIL_UNREAD: &str = "The naval battle’s details couldn’t be read
 pub const READING_SINKING: &str = BUSY;
 pub const BATTLE_NOT_AVAILABLE: &str = "Battle not available";
 pub const TRY_AGAIN: &str = "Try Again";
-pub const ATTACKER_ROLE: &str = "Attacker";
-pub const DEFENDER_ROLE: &str = "Defender";
 pub const ATTACKING_FLEETS: &str = "Attacking Fleets";
 pub const DEFENDING_FLEETS: &str = "Defending Fleets";
 pub const NAMED_SHIPS_LOST: &str = "Named Ships Lost";
 pub const SINKING_HEADING: &str = "Sinking";
-pub const RESULT_LABEL: &str = "Result";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DetailState {

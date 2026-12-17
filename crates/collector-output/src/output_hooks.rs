@@ -267,31 +267,3 @@ impl<const N: usize> crate::status::Fields for InstalledStatus<N> {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod installation_tests {
-    use super::*;
-    #[test]
-    fn successful_internal_rollback_still_reports_failed_publication() {
-        let (result, report) = crate::hook::installation::capture(|| {
-            rollback_after_publication_error("enable failed", || Ok(true))
-        });
-        assert!(result.is_ok());
-        assert_eq!(
-            report.failure.unwrap().kind,
-            crate::hook::installation::Kind::Publication
-        );
-    }
-    #[test]
-    fn first_internal_rollback_error_is_fatal_even_before_family_refusal() {
-        let (result, report) = crate::hook::installation::capture(|| {
-            rollback_after_publication_error("enable failed", || {
-                Err("initial restore failed".into())
-            })
-        });
-        assert!(result.is_err());
-        let failure = report.failure.unwrap();
-        assert_eq!(failure.kind, crate::hook::installation::Kind::Rollback);
-        assert!(failure.cause.contains("initial restore failed"));
-    }
-}

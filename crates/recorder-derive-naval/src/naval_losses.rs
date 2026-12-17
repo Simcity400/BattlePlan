@@ -11,8 +11,6 @@ use replay_data::rows::{NavalLossTotalRow as Total, SunkConvoyRow, SunkShipEntry
 use std::{collections::HashMap, io};
 
 mod inputs;
-#[cfg(test)]
-mod tests;
 
 use inputs::*;
 

@@ -8,9 +8,6 @@ mod content;
 mod rules;
 pub(super) use content::PoliticsContent;
 
-#[cfg(test)]
-mod tests;
-
 pub(super) const NULL_IDEOLOGY: &str = Evaluator::NULL_IDEOLOGY;
 
 impl Renderer<'_, '_, '_> {

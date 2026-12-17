@@ -330,9 +330,6 @@ impl RowMut<'_> {
         }
     }
 
-    pub fn text_note(self, col: Col<kind::Text>, text: TextValue, note: &str) -> Self {
-        self.put(col.index(), TableCell::Text(text, Text::new(note).ok()))
-    }
 
     pub fn who(self, col: Col<kind::Who>, who: Who) -> Self {
         self.b.spec.media |= self.row.is_some() && who.sub.is_some();

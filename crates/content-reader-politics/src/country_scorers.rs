@@ -199,6 +199,3 @@ pub fn read(layers: &ResolvedLayers, names: &KeyNames) -> io::Result<Database> {
     }
     Ok(database)
 }
-
-#[cfg(test)]
-mod tests;

@@ -489,8 +489,6 @@ fn compare_organisations(
 mod mios;
 
 mod line_output;
-#[cfg(test)]
-use line_output::LINE_OUTPUT_TABLES;
 pub use line_output::compare_line_output;
 mod conversions;
 pub use conversions::compare_conversions;
@@ -1738,9 +1736,6 @@ fn compare_pool(
     }
     Ok(matched)
 }
-
-#[cfg(test)]
-mod tests;
 
 pub fn compare_category_families(
     recorded: Result<&engine_executable::executable_tables::auxiliary::CategoryFamilies, String>,

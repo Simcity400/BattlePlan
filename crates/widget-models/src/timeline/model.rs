@@ -573,16 +573,8 @@ fn refusal_of(e: DeltaError) -> Refusal {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    pub static CLONES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    pub static EDITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
 
 fn edited(n: usize) {
-    #[cfg(any(test, feature = "test-support"))]
-    EDITS.with(|e| e.set(e.get() + n as u64));
-    #[cfg(not(test))]
     let _ = n;
 }
 
@@ -644,8 +636,6 @@ fn admits(m: &TimelineModel, d: &TimelineDelta) -> Result<(), Refusal> {
     let lanes_grow = d.lanes.reset.is_none() && d.lanes.removed.is_empty() && d.lanes.cells.is_empty() && d.lanes.moves.is_empty();
     let quick = spec.is_some() && lanes_grow && d.runs.reset.is_none() && d.runs.dropped == 0 && hour >= m.hour;
     if !quick {
-        #[cfg(any(test, feature = "test-support"))]
-        CLONES.with(|c| c.set(c.get() + 1));
         let mut whole = m.clone();
         whole.change(d).map_err(refusal_of)?;
         return check(&whole).map_err(Refusal::from);

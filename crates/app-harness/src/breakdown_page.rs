@@ -1,9 +1,8 @@
-use scene_marks::{Fades, Patch};
-use widget_heat::breakdown::{Breakdown, BreakdownBuilder, BreakdownModel, BreakdownState, Form, Step, Who, child_key};
+use widget_heat::breakdown::{BreakdownBuilder, BreakdownModel, Form, Who, child_key};
 use widget_core::body::Subject;
 use widget_core::model::{Paint, Refusal, Valid};
 use widget_core::value::{Bound, Reason};
-use widget_core::{Art, Body, Clock, Ctx, Fixed, Format, FrameContent, Panel, Text, TextValue, TimeChip, Value};
+use widget_core::{Art, Fixed, Format, FrameContent, Text, TextValue, TimeChip, Value};
 
 use crate::family_page::{JAN_1936, NAMES, TAGS, wave};
 
@@ -225,36 +224,7 @@ pub fn subject() -> Subject {
     Subject { subject: "this breakdown".into(), things: "parts".into(), loading_label: None, pinned: true }
 }
 
-pub struct BreakdownLive {
-    pub shape: Shape,
-    pub panel: Panel<Breakdown>,
-    reading: i32,
-}
 
-impl BreakdownLive {
-    pub fn new(shape: Shape, size: (f32, f32)) -> Self {
-        widget_frame::install();
-        let mut panel = Panel::new(frame(shape, true), subject(), size);
-        if shape == Shape::DrilledParts {
-            panel.set_state(BreakdownState { path: vec![Step::Row(widget_core::model::RowKey::from("war:0"))], ..BreakdownState::default() });
-        }
-        Self { shape, panel, reading: i32::MIN }
-    }
-
-    pub fn step(&mut self, cx: &Ctx<'_>, hour: f64, clock: &Clock, fades: Fades, playing: bool) -> (Patch, bool) {
-        let k = hour.floor() as i32;
-        if k != self.reading {
-            self.reading = k;
-            let next = (clock.interval.is_finite() && clock.interval * 60.0 >= 1.0).then(|| model(self.shape, k + 1));
-            self.panel.set_body(Body::Picture);
-            self.panel.set_model(model(self.shape, k), next);
-            self.panel.set_frame(frame(self.shape, playing));
-        }
-        let rebuilt = self.panel.rebuild(cx, fades);
-        self.panel.pose(cx, clock);
-        (self.panel.patch(), rebuilt)
-    }
-}
 
 pub fn hour() -> i32 {
     JAN_1936 + 2000

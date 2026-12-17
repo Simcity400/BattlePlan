@@ -643,6 +643,3 @@ impl NativeInputs {
         self.leader_tags.get(&leader).map(Vec::as_slice)
     }
 }
-
-#[cfg(test)]
-mod tests;

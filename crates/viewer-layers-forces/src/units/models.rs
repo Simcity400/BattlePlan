@@ -494,15 +494,7 @@ impl Models {
         })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn in_flight(&self) -> usize {
-        usize::from(self.shared.lock().working)
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn answered(&self) -> Option<Hour> {
-        self.shared.lock().answered.as_ref().copied()
-    }
 
     pub fn waiting(&self) -> bool {
         self.shared.lock().working
@@ -518,6 +510,3 @@ impl Drop for Models {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

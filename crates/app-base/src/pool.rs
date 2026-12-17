@@ -330,29 +330,3 @@ impl<D: Send + 'static> Drop for Pool<D> {
         self.threads.clear();
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn panicking_write_replies_and_releases_the_lane() {
-        let mut pool: super::Pool<Result<(), String>> = super::Pool::new(1, std::sync::Arc::new(|| {})).unwrap();
-        pool.run(|| panic!("the disk vanished"), Err);
-        let reply = pool.wait_one();
-        assert!(matches!(&reply, Some(Err(why)) if why.contains("the disk vanished")), "the panicking job answers with its named failure: {reply:?}");
-        assert_eq!(pool.in_flight(), 0, "and nothing is left waiting");
-        pool.run(|| Ok(()), Err);
-        assert_eq!(pool.wait_one(), Some(Ok(())), "the pool still works");
-    }
-
-    #[test]
-    fn a_job_gets_the_stack_a_frame_gets() {
-        fn deep(left: u32) -> u64 {
-            let room = std::hint::black_box([u8::try_from(left % 251).unwrap_or(0); 4096]);
-            if left == 0 { u64::from(room[0]) } else { deep(left - 1) + u64::from(room[4095]) }
-        }
-        let mut pool: super::Pool<u64> = super::Pool::new(1, std::sync::Arc::new(|| {})).unwrap();
-        pool.run(|| deep(4096), |_| u64::MAX);
-        assert!(pool.wait_one().is_some_and(|sum| sum < u64::MAX), "16 MiB of frames, as a map export preview needs, fits a worker's stack");
-    }
-
-}

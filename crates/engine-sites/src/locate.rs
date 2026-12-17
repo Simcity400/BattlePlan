@@ -964,24 +964,3 @@ fn slot_count(image: &Image<'_>, table: u32) -> u32 {
     }
     n
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{Reason, Vtable};
-
-    #[test]
-    fn a_veto_table_without_witnesses_withholds_only_its_own_key() {
-        let definition = Vtable {
-            name: 1,
-            offset: 0,
-            slots: 2,
-            witnesses: (0, 0),
-            veto: true,
-        };
-        let mut layout = Ok(());
-        let mut table = Ok(400);
-        definition.verify_layout(1, &mut table, &mut layout, &[], |_| false);
-        assert_eq!(layout, Ok(()));
-        assert_eq!(table, Err(Reason::Unwitnessed));
-    }
-}

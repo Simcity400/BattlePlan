@@ -205,7 +205,6 @@ impl Kind for LeavingEffect {
 
 pub const LEAVING_NOW: &str = "The app is closing. Finish or cancel closing first.";
 pub const CLOSING: &str = "Closing BattlePlan…";
-pub const RESTARTING: &str = "Restarting BattlePlan to update…";
 pub const FINISH_SECONDS: f64 = 10.0;
 pub const RESTART_QUESTION: &str = "Restart to update?";
 pub const RESTART_DETAIL: &str = "BattlePlan and BattlePlan Recorder close, update and reopen.";

@@ -219,10 +219,6 @@ impl Geo {
         }
     }
 
-    pub fn title_x(&self, cx: &Ctx<'_>) -> f32 {
-        let st = &cx.styles.card;
-        self.x0 + (if self.flag { st.item_flag_w + st.gap } else { 0.0 }) + self.art.map_or(0.0, |(w, _)| w + st.gap)
-    }
 
     pub fn tile_columns(&self, cx: &Ctx<'_>) -> usize {
         let st = &cx.styles.card;

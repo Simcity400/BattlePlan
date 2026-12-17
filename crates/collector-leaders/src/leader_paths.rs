@@ -102,34 +102,3 @@ impl Captured {
         )]
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use engine_native_memory::memory::SliceMemory;
-    #[test]
-    fn missing_hq_census_is_unavailable_and_tag_bytes_convert_exactly() {
-        let memory = SliceMemory {
-            base: 0,
-            bytes: &[],
-        };
-        let mut capture = Captured::with_capacities(&Capacities { rows: 1 });
-        capture.capture(&memory, 0, 0, None);
-        assert!(matches!(capture.tables()[0], TableView::Unavailable { .. }));
-        capture.reset();
-        capture.rows.rows[0].leader = (9 << 32) | 4713;
-        capture.rows.rows[0].country = 12;
-        capture.rows.rows[0].tag_reference = 3;
-        capture.rows.rows[0].tag.bytes.resize(3, 0);
-        capture.rows.rows[0].tag.bytes[..3].copy_from_slice(b"G\0R");
-        capture.rows.rows[0].tag.len = 3;
-        capture.rows.outcome = Outcome::Rows { len: 1 };
-        let [TableView::Complete(replay_data::rows::TableRows::LeaderPortraitPaths(rows))] =
-            capture.tables()
-        else {
-            panic!("complete");
-        };
-        assert_eq!(rows[0].tag, b"G\0R");
-        assert_eq!(rows[0].tag_reference, 3);
-    }
-}

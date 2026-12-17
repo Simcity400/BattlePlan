@@ -241,8 +241,6 @@ impl Index {
         let at = self.lanes.get(lane)?;
         let run = |i: usize| m.runs.row_at(i).and_then(|r| r.cells.first());
         let k = at.partition_point(|&i| {
-            #[cfg(test)]
-            crate::work::add(&crate::work::VISITS, 1);
             run(i).is_some_and(|r| r.start <= hour)
         });
         k.checked_sub(1).and_then(|k| run(at[k]))
@@ -326,8 +324,6 @@ pub fn pieces(m: &LanesModel, run: &Run) -> Vec<(i32, i32)> {
 fn gap_index(m: &LanesModel, hour: i32) -> Option<usize> {
     let gaps = &m.spec.0.gaps;
     let i = gaps.partition_point(|g| {
-        #[cfg(test)]
-        crate::work::add(&crate::work::VISITS, 1);
         g.last < hour
     });
     gaps.get(i).filter(|g| g.first <= hour).map(|_| i)

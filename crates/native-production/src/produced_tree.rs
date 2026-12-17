@@ -13,7 +13,6 @@ use crate::tree::{SCALE, Sum};
 
 pub const MISSED: &str = "A load missed hours, so every total is at least its amount.";
 pub const NO_PURPOSE: &str = "The recording does not say whether this production line made new equipment or converted it.";
-pub const NO_CATEGORY: &str = "The recording holds no production category for some designs, so they are not counted.";
 const NO_TYPE: &str = "The recording holds no equipment type for this design.";
 const NO_NAME: &str = "The recording holds no name for this design.";
 const COUNTRY_RECORDED: i128 = 1;

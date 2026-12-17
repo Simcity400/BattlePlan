@@ -728,8 +728,6 @@ impl SceneBuilder {
         let bits = clip_bits(rect);
         let body = self.open.map_or(0, |o| o.body);
         if let Some(&id) = self.clip_index.get(&bits) {
-            #[cfg(test)]
-            crate::work::add(&crate::work::CLIP_COMPARES, 1);
             let i = usize::from(id) - 1;
             self.clip_body[i] = body;
             return ClipId { id: u32::from(id), epoch: self.clip_epoch[i] };
@@ -883,8 +881,6 @@ impl SceneBuilder {
 
     fn prefix_holds(&mut self, clips: usize) -> bool {
         while !self.broken && self.verified < clips {
-            #[cfg(test)]
-            crate::work::add(&crate::work::CLIP_COMPARES, 1);
             let v = self.verified;
             if self.committed_clips.get(v).map(|&c| clip_bits(c)) == Some(clip_bits(self.build.clips[v])) {
                 self.verified += 1;

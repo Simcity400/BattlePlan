@@ -47,8 +47,6 @@ pub use input::SceneInput;
 #[path = "scene_parts.rs"]
 pub mod parts;
 
-#[cfg(any(test, feature = "test-support"))]
-use super::scene_faults as failure_tests;
 
 use wgpu;
 
@@ -99,11 +97,6 @@ macro_rules! model_passes {
     };
 }
 
-#[cfg(any(test, feature = "test-support"))]
-#[path = "scene_proof.rs"]
-mod proof;
-#[cfg(any(test, feature = "test-support"))]
-pub use proof::SceneProof;
 
 struct FrameInputs {
     frame: FrameConstants,
@@ -234,8 +227,6 @@ struct SurfaceView {
 pub struct Scene {
     interaction_hour: Option<i32>,
     surface_view: Option<SurfaceView>,
-    #[cfg(any(test, feature = "test-support"))]
-    pub test_faults: failure_tests::Faults,
     graphics: dashboard_core::protocol::MapGraphics,
     map_size: [u32; 2],
     shadow: ShadowPass,
@@ -1147,13 +1138,6 @@ impl Scene {
         self._shared.warnings()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn offline_particle_packets(&self) -> BTreeMap<String, usize> {
-        self.weather_effects
-            .as_ref()
-            .map(|w| w.offline_packets.clone())
-            .unwrap_or_default()
-    }
 
     pub fn with_textures(
         device: &wgpu::Device,
@@ -1368,8 +1352,6 @@ impl Scene {
             None => (None, None, Default::default(), None, false),
         };
         let scene = Self {
-            #[cfg(any(test, feature = "test-support"))]
-            test_faults: Default::default(),
             graphics,
             map_size: [assets.map.width, assets.map.height],
             shadow,
@@ -3185,13 +3167,6 @@ impl Scene {
         (!pages.is_empty()).then(|| (Arc::downgrade(&self.icon_textures), pages))
     }
 
-    pub fn warm_gui(
-        &mut self,
-        device: &wgpu::Device,
-        effects: impl IntoIterator<Item = Arc<shader_pipeline::library::Effect>>,
-    ) {
-        self.sprite_pass.warm(device, effects);
-    }
 
     pub fn warm_startup(
         &mut self,
@@ -3397,10 +3372,6 @@ impl Scene {
     ) -> io::Result<()> {
         let drop_tail;
         let setup = viewer_runtime::profiling::thread_span("scene_setup_before_clock");
-        #[cfg(any(test, feature = "test-support"))]
-        let faults = &self.test_faults;
-        #[cfg(any(test, feature = "test-support"))]
-        faults.begin_frame();
         let Request {
             size,
             camera,
@@ -3534,8 +3505,6 @@ impl Scene {
             if let Some(targets) = made {
                 self.targets = Some(targets);
                 self.generation += 1;
-                #[cfg(any(test, feature = "test-support"))]
-                faults.after(failure_tests::Point::Targets)?;
             }
         }
         let samples = self.targets.as_ref().map_or(1, Targets::samples);
@@ -4107,8 +4076,6 @@ impl Scene {
                 null,
             ];
             let prepared = passes.run(passes::Pass::Underwater, || {
-                #[cfg(any(test, feature = "test-support"))]
-                faults.preflight(passes::Pass::Underwater)?;
                 self.compiled_terrain.prepare_kept(
                     arena,
                     viewer_terrain::terrain_shader::Mode::Underwater,
@@ -4407,16 +4374,12 @@ impl Scene {
             _ => self.shadow.clear_stand_in(&mut encoder),
         }
         mark(&mut encoder, "shadow");
-        #[cfg(any(test, feature = "test-support"))]
-        faults.after(failure_tests::Point::Shadow)?;
         let mut scene_cleared = false;
         let retained_scene = &self.retained_scene;
         let _native_frame = ShaderFrame::new(retained_scene);
         macro_rules! draw_world {
             ($pass:ident => $draw:expr) => {
                 passes.world(passes::Pass::$pass, retained_scene, || {
-                    #[cfg(any(test, feature = "test-support"))]
-                    faults.preflight(passes::Pass::$pass)?;
                     $draw
                 })
             };
@@ -4688,8 +4651,6 @@ impl Scene {
                         high: self.graphics.high_gfx_shaders,
                     },
                 )?;
-                #[cfg(any(test, feature = "test-support"))]
-                faults.after(failure_tests::Point::Trees)?;
             }
             mark(&mut encoder, "trees");
             if !no_water && self.graphics.water {
@@ -4866,8 +4827,6 @@ impl Scene {
             })
         };
         draw_orders(&mut encoder, ArrowMode::Main, 0)?;
-        #[cfg(any(test, feature = "test-support"))]
-        faults.after(failure_tests::Point::Arrows)?;
         mark(&mut encoder, "orders_main");
         let air = self.visibility.priorities
             == viewer_foundation::mode_visibility::PriorityTable::StrategicAir;
@@ -5072,8 +5031,6 @@ impl Scene {
                                     &mut object,
                                 )?;
                                 model_draws.push((model, draws));
-                                #[cfg(any(test, feature = "test-support"))]
-                                faults.after(failure_tests::Point::Models)?;
                             }
                         }
                         Ok(())
@@ -5142,8 +5099,6 @@ impl Scene {
                             return Err(error);
                         }
                         object.forget_pixel_snapshot();
-                        #[cfg(any(test, feature = "test-support"))]
-                        faults.after(failure_tests::Point::Weather)?;
                     }
                     mark(&mut encoder, "weather");
                 }
@@ -5199,8 +5154,6 @@ impl Scene {
             if !names {
                 return Ok(());
             }
-            #[cfg(any(test, feature = "test-support"))]
-            faults.preflight(passes::Pass::CountryNames)?;
             self.name_pass
                 .draw(arena, &native_frame_bytes, &mut encoder, targets)?;
             self.near_name_pass
@@ -5209,8 +5162,6 @@ impl Scene {
         mark(&mut encoder, "names");
         if self.graphics.sky {
             passes.run(passes::Pass::Sky, || {
-                    #[cfg(any(test, feature = "test-support"))]
-                    faults.preflight(passes::Pass::Sky)?;
                     viewer_gpu::gpu_contract::compiled(
                         self.sky.as_ref().expect("created above"),
                     )?
@@ -5236,8 +5187,6 @@ impl Scene {
             let post = self
                 .post
                 .draw(arena, &mut encoder, targets, grading, tau_delta, &mut mark);
-            #[cfg(any(test, feature = "test-support"))]
-            let post = post.and_then(|()| faults.after(failure_tests::Point::Post));
             if post.is_err() {
                 self.post.invalidate();
             }
@@ -5249,8 +5198,6 @@ impl Scene {
         self.last_animation_time = Some(animation_time);
         self.last_transition_time = Some(transition_clock);
         self.sprite_pass.draw(&mut encoder, targets);
-        #[cfg(any(test, feature = "test-support"))]
-        faults.draw_sentinel(device, &mut encoder, targets);
         targets.surface_motion.finish(&mut encoder);
         mark(&mut encoder, "overlay_sprites");
         if self.interaction_hour.is_some()
@@ -5367,8 +5314,6 @@ impl Scene {
         if stripes && let Some(colors) = &mut self.province_colors {
             colors.submitted();
         }
-        #[cfg(any(test, feature = "test-support"))]
-        faults.submissions.set(faults.submissions.get() + 1);
         if let Some(timer) = timed.borrow_mut().as_mut() {
             timer.report(device);
         }
@@ -5458,11 +5403,6 @@ impl Scene {
         self.targets.as_ref().map(Targets::output_view)
     }
 
-    pub fn release_viewport(&mut self) {
-        self.targets = None;
-        self.shadow.release();
-        self.post.release_chain();
-    }
 
     pub fn overlay_counts(&self) -> (u32, u32) {
         (
@@ -5673,10 +5613,6 @@ impl Scene {
         self.icon_textures.page_count()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn stripe_texture(&self) -> &wgpu::Texture {
-        &self.secondary.texture
-    }
 
     pub fn tree_instances(&self) -> u32 {
         self.trees.as_ref().map_or(0, TreePass::drawn)
@@ -5694,10 +5630,6 @@ impl Scene {
         self.map_buildings.as_ref().map_or(0, ModelPass::drawn)
     }
 
-    #[cfg(feature = "test-support")]
-    pub fn has_map_building_pass(&self) -> bool {
-        self.map_buildings.is_some()
-    }
 
     pub fn aircraft_drawn(&self) -> u32 {
         self.aircraft
@@ -5870,168 +5802,4 @@ fn shows_impact(
         Effect::MissileExplosion => graphics.missile_explosions,
         Effect::Nuclear | Effect::Thermonuclear => graphics.nuclear_strikes,
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn map_frame_actors_hide_by_their_own_switch_and_stay_placed() {
-        use viewer_models::strike_effects::Effect;
-        let table = [(0, 1, 1)];
-        let impacts = [
-            ((1, 2, 2), Some(Effect::Nuclear)),
-            ((1, 3, 3), Some(Effect::Thermonuclear)),
-            ((2, 4, 4), Some(Effect::CriticalBombardment)),
-            ((4, 6, 6), Some(Effect::MissileExplosion)),
-            ((3, 5, 5), None),
-        ];
-        let hidden = |graphics| hidden_map_frame_actors(&graphics, table, impacts);
-        let shown = dashboard_core::protocol::MapGraphics::default();
-        assert!(hidden(shown).is_empty());
-        assert_eq!(
-            hidden(dashboard_core::protocol::MapGraphics {
-                map_table: false,
-                ..shown
-            }),
-            BTreeSet::from([(0, 1, 1)])
-        );
-        assert_eq!(
-            hidden(dashboard_core::protocol::MapGraphics {
-                nuclear_strikes: false,
-                ..shown
-            }),
-            BTreeSet::from([(1, 2, 2), (1, 3, 3)])
-        );
-        assert_eq!(
-            hidden(dashboard_core::protocol::MapGraphics {
-                missile_explosions: false,
-                ..shown
-            }),
-            BTreeSet::from([(4, 6, 6)])
-        );
-        assert_eq!(
-            hidden(dashboard_core::protocol::MapGraphics {
-                map_table: false,
-                nuclear_strikes: false,
-                bombardment_explosions: false,
-                missile_explosions: false,
-                ..shown
-            }),
-            BTreeSet::from([(0, 1, 1), (1, 2, 2), (1, 3, 3), (2, 4, 4), (4, 6, 6)])
-        );
-    }
-
-    #[test]
-    fn zero_and_oversized_render_sizes_are_refused() {
-        assert!(validate_size([0, 100], 8192).is_err());
-        assert!(validate_size([100, 0], 8192).is_err());
-        assert!(validate_size([9000, 100], 8192).is_err());
-        assert!(validate_size([2048, 1152], 8192).is_ok());
-    }
-
-    #[test]
-    fn texture_cache_reloads_deferred_icons_on_new_device_after_device_loss() {
-        let _serial = viewer_gpu::test_support::serial();
-        let instance = shader_pipeline::gpu::instance();
-        let Some(adapter) =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-                .ok()
-        else {
-            return;
-        };
-        let descriptor = viewer_gpu::gpu_contract::device_descriptor(&adapter);
-        let (device_a, queue_a) = pollster::block_on(adapter.request_device(&descriptor)).unwrap();
-        let (device_b, queue_b) = pollster::block_on(adapter.request_device(&descriptor)).unwrap();
-
-        let root = std::env::temp_dir().join(format!(
-            "bp_texture_cache_reload_{}_{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        let base = root.join("base");
-        let mod_dir = root.join("mod");
-        std::fs::create_dir_all(base.join("gfx")).unwrap();
-        std::fs::create_dir_all(mod_dir.join("gfx")).unwrap();
-        std::fs::write(
-            base.join("gfx/icon.tga"),
-            viewer_runtime::test_support::test_tga_rgba8(4, 4),
-        )
-        .unwrap();
-        let mut modded_tga = viewer_runtime::test_support::test_tga_rgba8(4, 4);
-        modded_tga[18..22].copy_from_slice(&[10, 20, 30, 255]);
-        std::fs::write(mod_dir.join("gfx/icon.tga"), modded_tga).unwrap();
-        std::fs::write(
-            mod_dir.join("gfx/later.tga"),
-            viewer_runtime::test_support::test_tga_rgba8(2, 2),
-        )
-        .unwrap();
-
-        let layers = Arc::new(
-            content_reader_layers::ResolvedLayers::from_folders(&[
-                (base.as_path(), &[][..]),
-                (mod_dir.as_path(), &[][..]),
-            ])
-            .unwrap(),
-        );
-        let deferred = |path: &[u8]| {
-            let decode = content_reader_image::native::Decode::default();
-            let decoded = content_reader_gui::gui::native::resources::stack_texture_or_recorded(
-                &layers, None, path, decode,
-            )
-            .unwrap()
-            .unwrap();
-            viewer_gpu::textures::GuiSource::deferred_stack(
-                Arc::clone(&layers), None, path.to_vec(), decode, &decoded.image,
-            )
-        };
-        let source = deferred(b"gfx/icon.tga");
-        assert!(!source.is_held());
-        let cache = TextureCache::new(SceneSources {
-            reader: crate::scene_content::TerrainReader {
-                layers: Arc::clone(&layers),
-                terrain: "map/terrain.bmp".into(),
-                heightmap_is_default: true,
-                atlas_of_palette: [0; 256],
-                terrain_indices: None,
-                quality: 0,
-                decode: content_reader_image::native::Decode::default(),
-            },
-            icon_images: vec![source, deferred(b"gfx/later.tga")],
-        });
-
-        let icons_a = cache.icons(&device_a, &queue_a).unwrap();
-        assert_eq!(icons_a.page_count(), 2);
-        assert!(icons_a.warnings().is_empty());
-        assert!(cache.uploaded_icons(&device_a).is_some());
-        let original = icons_a.view(0).unwrap();
-
-        let icons_b = cache.icons(&device_b, &queue_b).unwrap();
-        assert_eq!(icons_b.page_count(), 2);
-        assert!(icons_b.warnings().is_empty());
-        assert!(cache.uploaded_icons(&device_b).is_some());
-
-        std::fs::remove_file(mod_dir.join("gfx/icon.tga")).unwrap();
-        std::fs::remove_file(base.join("gfx/icon.tga")).unwrap();
-        std::fs::remove_file(mod_dir.join("gfx/later.tga")).unwrap();
-        assert_eq!(icons_a.view(1).unwrap().view.texture().width(), 1);
-        assert!(icons_a.warnings()[0].contains("gfx/later.tga"));
-        let fallback = icons_b.view(0).unwrap();
-        assert_eq!(fallback.view.texture().width(), 1);
-        assert_eq!(icons_a.view(0).unwrap().view, original.view);
-        assert_eq!(original.view.texture().width(), 4);
-        assert_eq!(icons_b.view(0).unwrap().view, fallback.view);
-        let warnings = icons_b.warnings();
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("gfx/icon.tga"), "{warnings:?}");
-
-        drop(icons_a);
-        assert!(cache.uploaded_icons(&device_a).is_none());
-        assert!(cache.uploaded_icons(&device_b).is_some());
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
 }

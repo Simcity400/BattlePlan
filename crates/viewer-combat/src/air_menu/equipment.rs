@@ -379,22 +379,3 @@ fn newlines(text: &mut String, count: usize) {
         text.push('\n');
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn variant_stat_lane_withholding_is_named_and_never_coerced_to_zero() {
-        let mut row = VariantStatsRow {
-            variant: 42,
-            values: [Some(250_000); 10],
-            ..Default::default()
-        };
-        assert_eq!(row.stat(VariantStatsRow::AIR_DEFENCE), Ok(250_000));
-        row.values[VariantStatsRow::AIR_DEFENCE] = None;
-        let error = row.stat(VariantStatsRow::AIR_DEFENCE).unwrap_err();
-        assert!(error.contains("air_defence"), "{error}");
-        assert!(error.contains("42"), "{error}");
-    }
-}

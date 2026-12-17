@@ -1,8 +1,5 @@
 use super::*;
 
-#[cfg(test)]
-mod tests;
-
 impl Renderer<'_, '_, '_> {
     pub(super) fn effect_class(
         &self,

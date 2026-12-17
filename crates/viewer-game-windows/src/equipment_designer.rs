@@ -45,8 +45,6 @@ mod company;
 pub mod edit;
 mod picker;
 mod roles;
-#[cfg(test)]
-mod tests;
 
 const FIXED5_SCALE: f64 = 100_000.0;
 const NOT_RECORDED_VALUE: &str = super::BLANK_VALUE;

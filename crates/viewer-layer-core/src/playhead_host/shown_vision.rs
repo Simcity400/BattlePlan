@@ -133,38 +133,3 @@ impl ShownVision {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) mod test_support {
-    use super::*;
-
-    pub struct Making {
-        pub shown: ShownVision,
-        now: fn() -> Instant,
-        sent: std::sync::mpsc::Receiver<crate::vision::SeenCopy>,
-        made: landed::Sender<Arc<Vision>>,
-    }
-
-    impl Making {
-        pub fn new(now: fn() -> Instant) -> Self {
-            let (jobs, sent) = std::sync::mpsc::channel();
-            let (made, receive) = landed::channel();
-            Self { shown: ShownVision { maker: Some((jobs, receive)), ..ShownVision::default() }, now, sent, made }
-        }
-
-        pub fn ask(&mut self, choice: &Choice, hour: Hour, ours: u32) {
-            let key = VisionKey { applied: Some(hour), published: crate::layers::Published::Current, carried: 0, choice: choice.clone() };
-            let parts = viewer_foundation::perspective::Parts { ours, ..Default::default() };
-            self.shown.make(key, (self.now)(), crate::vision::SeenCopy::of_parts(parts));
-        }
-
-        pub fn arrive(&mut self) {
-            let copy = self.sent.try_recv().expect("a copy was sent to be made");
-            self.made.send(Arc::new(copy.make())).unwrap();
-            self.shown.take_made();
-        }
-
-        pub fn is_making(&self) -> bool {
-            self.shown.making.is_some()
-        }
-    }
-}

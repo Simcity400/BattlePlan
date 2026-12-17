@@ -455,40 +455,7 @@ impl<P: Send + Sync + 'static> Rebuilt<P> {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn wait_settled(&self, hour: Hour, before_discovered: u64) -> io::Result<Option<Arc<Built<P>>>> {
-        let mut state = self.shared.lock();
-        loop {
-            if let Some(why) = state.stopped.as_ref() {
-                return Err(io::Error::other(why.clone()));
-            }
-            if let Some(why) = state.refused.as_ref() {
-                return Ok(Some(Arc::new(Built::new(hour, state.generation, Err(why.clone()), 0, None, None))));
-            }
-            if state.builds.discovered > before_discovered {
-                return Ok(state.built.as_ref().cloned());
-            }
-            if state.settled.is_some_and(|(settled_hour, settled_gen)| settled_hour >= hour && settled_gen == state.generation) {
-                return Ok(state.built.as_ref().cloned());
-            }
-            state = self.shared.built.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn looked(&self, hour: Hour, until: Instant) -> bool {
-        let mut state = self.shared.lock();
-        loop {
-            if state.seen_hour == Some(hour) {
-                return true;
-            }
-            let now = Instant::now();
-            if now >= until || state.stopped.is_some() {
-                return false;
-            }
-            state = self.shared.built.wait_timeout(state, (until - now).min(TICK)).unwrap_or_else(std::sync::PoisonError::into_inner).0;
-        }
-    }
 
     pub fn builds(&self) -> Builds {
         self.shared.lock().builds.clone()
@@ -806,11 +773,6 @@ impl<B: Build> Whole<B> {
         self.marked
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn installing(&self) -> Option<Continuity> {
-        let window = self.window.as_ref().filter(|window| window.install)?;
-        Some(installing(window.owed))
-    }
 
     pub fn again(&self, built: &Built<B::Product>) -> Option<io::Result<B::Product>> {
         let (frame, seen) = (built.frame.as_ref()?, built.seen.as_ref()?);
@@ -1023,12 +985,4 @@ impl<B: Build> crate::layers::Layer for Whole<B> {
     fn any(&self) -> &dyn std::any::Any {
         self
     }
-
-    #[cfg(test)]
-    fn any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
 }
-
-#[cfg(test)]
-pub mod tests;

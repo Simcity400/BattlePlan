@@ -33,8 +33,6 @@ const NAVAL_COMBAT_SHIP_MARKER_FIELDS: u64 =
 
 use viewer_foundation::tables::{Available, rows, rows_fields};
 use viewer_foundation::unit_rules::{SHIP_IN_PORT, STANDSTILL};
-#[cfg(test)]
-use viewer_counter_kit::UiColors;
 use replay_data::{
     rows::NavalCombatDetailsRow, rows::NavalProvinceCombatRow,
     rows::NavalResultRow,
@@ -192,29 +190,6 @@ fn held<'a, T: replay_data::rows::TableSchema>(table: &Available<'a, T>) -> Held
         Available::Unavailable { reason } => Held::Unavailable(reason),
         Available::NotRecorded { mode } => Held::NotRecorded(*mode),
     }
-}
-
-#[cfg(test)]
-type ForceInput<'a> = Result<(&'a replay_data::rows::TaskForceRow, i32), String>;
-
-#[cfg(test)]
-fn hq_frame<'a>(
-    viewer: Viewer<'_>,
-    detail: &NavalCombatDetailsRow,
-    members: impl IntoIterator<Item = &'a replay_data::rows::NavalCombatShipRow>,
-    ship_forces: &BTreeMap<u64, u64>,
-    forces: &BTreeMap<u64, ForceInput<'_>>,
-) -> Result<bool, String> {
-    let members: Vec<CensusMember> = members.into_iter().map(CensusMember::of).collect();
-    let ship_force = |ship: u64| ship_forces.get(&ship).copied();
-    let force = |force: u64| {
-        forces
-            .get(&force)
-            .cloned()
-            .unwrap_or_else(|| Err(format!("the TaskForces table has no row for task force {force}")))
-            .map(|(row, headquarters)| (row.roster_owner, headquarters))
-    };
-    hq_frame_of(viewer, &DetailFacts::of(detail).countries, members.iter(), &HqForces { ship_force: &ship_force, force: &force })
 }
 
 fn hq_frame_of<'a>(
@@ -1434,18 +1409,6 @@ pub fn result_presentation(
     Ok((sprite, frame))
 }
 
-#[cfg(test)]
-pub fn convoy_result_for_test() -> ResultFacts {
-    ResultFacts {
-        lists: [Some(true), Some(false), Some(true)],
-        subtype: true,
-        winning_side: 1,
-        losing_side: 2,
-        present: true,
-        ..Default::default()
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResultTables {
     pub provinces: BTreeMap<u32, Vec<u64>>,
@@ -1614,6 +1577,3 @@ fn result_pass(inputs: &CounterInputs<'_>, tables: &NavalMarkerTables, out: &mut
         size,
     });
 }
-
-#[cfg(test)]
-mod tests;

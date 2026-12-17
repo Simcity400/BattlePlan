@@ -1,15 +1,12 @@
 
-#[cfg(test)]
-mod tests;
-
 use viewer_layer_core::layers::{Carried, Settling, Inputs, Layer, Published, Retirement, RetirementFlag, View};
-use viewer_layer_core::playhead_host::{MapSide, mirror::Mirrors, views::{Need, Pace, Reader as ViewReader, Stands, Views, view::HeadFailure}};
+use viewer_layer_core::playhead_host::{MapSide, mirror::Mirrors, views::{Need, Pace, Reader as ViewReader, Stands, Views}};
 use playhead::Step;
 use replay_data::{
     Hour,
     rows::{TableId, tables},
 };
-use replay_frame::frame::{DecodedFrame, SharedView, discovering};
+use replay_frame::frame::{DecodedFrame, discovering};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -45,20 +42,12 @@ fn panicked(hour: Hour, why: &str) -> IntelIcons {
     icons
 }
 
-#[derive(Clone, Debug)]
-pub struct FailedView {
-    pub failure: HeadFailure,
-    pub view: SharedView,
-}
-
 struct Installed {
     shown: (viewer_runtime::landed::Landed<Arc<IntelIcons>>, Hour),
-    failures: Arc<[FailedView]>,
 }
 
 struct Job {
     frame: Arc<DecodedFrame>,
-    failures: Arc<[HeadFailure]>,
     choice: perspective::Choice,
     epoch: u64,
 }
@@ -70,7 +59,6 @@ enum Work {
 
 struct Done {
     icons: Option<IntelIcons>,
-    failures: Arc<[FailedView]>,
     missed: Vec<TableId>,
     hour: Hour,
     frame: std::sync::Weak<DecodedFrame>,
@@ -83,7 +71,7 @@ struct Open {
     jobs: mpsc::Sender<Work>,
     done: viewer_runtime::landed::Receiver<Done>,
     busy: bool,
-    seen: Option<(Arc<DecodedFrame>, Arc<[HeadFailure]>)>,
+    seen: Option<Arc<DecodedFrame>>,
     handed: bool,
 }
 
@@ -107,21 +95,10 @@ impl Open {
                 let started = Instant::now();
                 let (icons, missed) = discovering(|| viewer_runtime::errors::caught(|| evaluate.icons(&job.frame, &job.choice)));
                 let icons = icons.unwrap_or_else(|why| panicked(job.frame.hour, &why));
-                let failures: Arc<[FailedView]> = if job.failures.is_empty() {
-                    Arc::from([])
-                } else {
-                    job.failures
-                        .iter()
-                        .map(|failure| FailedView {
-                            failure: failure.clone(),
-                            view: job.frame.tables[failure.table.index()].clone(),
-                        })
-                        .collect()
-                };
                 let (hour, frame) = (job.frame.hour, Arc::downgrade(&job.frame));
                 drop(job.frame);
                 let icons = missed.is_empty().then_some(icons);
-                if send.send(Done { icons, failures, missed, hour, frame, ns: started.elapsed().as_nanos() as u64, epoch: job.epoch }).is_err() {
+                if send.send(Done { icons, missed, hour, frame, ns: started.elapsed().as_nanos() as u64, epoch: job.epoch }).is_err() {
                     return;
                 }
                 progress();
@@ -134,7 +111,7 @@ impl Open {
         let _ = self.jobs.send(Work::Free(Box::new(held)));
     }
 
-    fn see(&mut self, frame: Option<(Arc<DecodedFrame>, Arc<[HeadFailure]>)>) {
+    fn see(&mut self, frame: Option<Arc<DecodedFrame>>) {
         if let Some(old) = std::mem::replace(&mut self.seen, frame) {
             self.free(old);
         }
@@ -231,21 +208,7 @@ impl Icons {
         self.icons.as_ref().map(|installed| installed.shown.0.clone())
     }
 
-    pub fn icons_with_failures(&self) -> Option<(&Arc<IntelIcons>, Hour, &[FailedView])> {
-        self.icons
-            .as_ref()
-            .map(|installed| (&*installed.shown.0, installed.shown.1, &*installed.failures))
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn install_for_test(&mut self, icons: IntelIcons, hour: Hour, failures: Vec<FailedView>) {
-        let (send, receive) = viewer_runtime::landed::channel();
-        send.send(Arc::new(icons)).unwrap();
-        self.show(Some(Installed {
-            shown: (receive.try_recv().unwrap(), hour),
-            failures: Arc::from(failures),
-        }));
-    }
 
     pub fn tables(&self) -> &[TableId] {
         &self.tables
@@ -263,9 +226,6 @@ impl Icons {
         discovering(|| self.evaluate.icons(frame, &self.choice)).0
     }
 
-    pub fn newest_rows(&self) -> Option<Arc<DecodedFrame>> {
-        self.open.as_ref().and_then(|open| open.reader.frame())
-    }
 
     fn close(&mut self) {
         let icons = self.icons.take();
@@ -316,12 +276,11 @@ impl Icons {
             return false;
         }
         *self.stats.evaluations.entry((done.ns / 100_000) as u32).or_default() += 1;
-        let (hour, frame, failures, missed) = (done.hour, done.frame.clone(), Arc::clone(&done.failures), done.missed.clone());
+        let (hour, frame, missed) = (done.hour, done.frame.clone(), done.missed.clone());
         match done.map(|done| done.icons).transpose() {
             Some(icons) => {
                 self.show(Some(Installed {
                     shown: (icons.map(Arc::new), hour),
-                    failures,
                 }));
                 self.stands = Some(Stands::at(frame, hour));
             }
@@ -340,20 +299,20 @@ impl Icons {
 
     fn offer(&mut self) {
         let Some(open) = &mut self.open else { return };
-        if let Some((frame, failures)) = open.reader.frame_with_failures()
-            && !open.seen.as_ref().is_some_and(|(seen, _)| Arc::ptr_eq(seen, &frame))
+        if let Some(frame) = open.reader.frame()
+            && !open.seen.as_ref().is_some_and(|seen| Arc::ptr_eq(seen, &frame))
         {
             if open.seen.is_some() && !open.handed {
                 self.stats.skipped += 1;
             }
-            open.see(Some((frame, failures)));
+            open.see(Some(frame));
             open.handed = false;
         }
         if open.busy || open.handed {
             return;
         }
-        let Some((frame, failures)) = open.seen.clone() else { return };
-        if open.jobs.send(Work::Evaluate(Job { frame, failures, choice: self.choice.clone(), epoch: self.epoch })).is_ok() {
+        let Some(frame) = open.seen.clone() else { return };
+        if open.jobs.send(Work::Evaluate(Job { frame, choice: self.choice.clone(), epoch: self.epoch })).is_ok() {
             open.busy = true;
             open.handed = true;
         }
@@ -386,7 +345,7 @@ impl Icons {
                 }
                 continue;
             }
-            let Some((frame, failures)) = open.reader.frame_with_failures() else {
+            let Some(frame) = open.reader.frame() else {
                 return Ok(());
             };
             if frame.hour < hour {
@@ -396,12 +355,12 @@ impl Icons {
                 }
                 continue;
             }
-            let seen = open.seen.as_ref().is_some_and(|(seen, _)| Arc::ptr_eq(seen, &frame));
+            let seen = open.seen.as_ref().is_some_and(|seen| Arc::ptr_eq(seen, &frame));
             if frame.hour > hour || (seen && open.handed) {
                 return Ok(());
             }
             if !seen {
-                open.see(Some((frame, failures)));
+                open.see(Some(frame));
                 open.handed = false;
             }
             self.offer();

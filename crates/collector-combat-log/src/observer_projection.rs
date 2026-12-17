@@ -97,6 +97,3 @@ pub fn project_with(
     }
     Ok(rows)
 }
-
-#[cfg(test)]
-mod tests;

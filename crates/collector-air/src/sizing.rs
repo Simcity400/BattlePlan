@@ -2,15 +2,6 @@ use collector_extended_support::demand::demand_game_state;
 use engine_native_memory::Memory;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn hint_guard() -> std::sync::MutexGuard<'static, ()> {
-    let guard = collector_primitives::country_slots::hint_guard();
-    AIR_WING_NAME_BYTES.store(0, Ordering::Relaxed);
-    for hint in &CARRIER_HINT {
-        hint.store(0, Ordering::Relaxed);
-    }
-    guard
-}
 
 pub fn observe_game_score(
     memory: &impl Memory,

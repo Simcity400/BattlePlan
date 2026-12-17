@@ -202,9 +202,6 @@ pub fn widget_scale(shape: Shape, size: [u32; 2], interface: InterfaceScale) -> 
     shape.reflow_base() * auto_scale(size) * interface.factor()
 }
 
-pub fn layout_width(shape: Shape, size: [u32; 2], interface: InterfaceScale) -> f32 {
-    size[0] as f32 / widget_scale(shape, size, interface)
-}
 
 pub fn map_interface_scale(size: [u32; 2], interface: InterfaceScale) -> f32 {
     (auto_scale(size) * interface.factor()).clamp(*MAP_INTERFACE.start(), *MAP_INTERFACE.end())

@@ -15,7 +15,6 @@ use crate::missing::BLANK_VALUE;
 pub const FACTION: &str = native_wars::faction_timeline::DETAIL;
 
 pub const LOGO: &str = "faction: the faction's logo is read by no dataset";
-pub const BY_HOUR: &str = "contributor: contribution by hour is read by no dataset; wars.contributions answers one hour at a time";
 pub const ARMIES: &str = "army losses: each army's and army group's losses are held in the recorded combat log and read by no dataset";
 pub const EQUIPMENT: &str = "army losses: equipment lost by design and type is held in the recorded combat log and read by no dataset";
 

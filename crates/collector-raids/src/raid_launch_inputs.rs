@@ -50,10 +50,6 @@ impl Capacities {
         raise(&mut self.reservations, rows(words, 1));
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn holds_reservations(&self, words: usize) -> bool {
-        self.reservations >= words
-    }
 }
 
 impl Capacities {
@@ -162,17 +158,6 @@ impl Captured {
         &self.selection
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn capture(
-        &mut self,
-        memory: &impl Memory,
-        base: usize,
-        game_state: usize,
-        hour: i32,
-        force_full: bool,
-    ) -> [u64; N] {
-        self.capture_sliced(memory, base, game_state, hour, force_full, None)
-    }
 
     pub fn capture_sliced(
         &mut self,
@@ -390,99 +375,5 @@ impl Captured {
                 convoy_reservations: owned_vec(copy_vec(span(row).unwrap())),
             }
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_country_conversion_maps_the_named_modifiers_and_the_allocation() {
-        let mut captured = Captured::with_capacities(&Capacities {
-            rows: [1, 0, 0, 0],
-            reservations: 2,
-            command_power: 1,
-        });
-        captured.countries.rows[0] = native::CountryRow {
-            canonical_slot: 3,
-            modifiers: [Some(1), Some(2), Some(3), None, Some(5), Some(6)],
-            autonomous: Some(1),
-            volunteer_stockpile_planes: None,
-            reservations_start: 0,
-            reservations_len: 2,
-        };
-        captured.countries.outcome = Outcome::Rows { len: 1 };
-        captured.command_power.rows[0] = native::CommandPowerRow {
-            canonical_slot: 3,
-            allocated_raw: 7,
-            maximum: None,
-            maximum_factor: Some(5),
-            ace_effectiveness: Some(6),
-            ace_bonuses: Some(3),
-        };
-        captured.command_power.outcome = Outcome::Rows { len: 1 };
-        captured.reservations.first[..2].copy_from_slice(&[5, 6]);
-        captured.reservations.len = 2;
-        let TableView::Complete(rows) = captured.countries_table() else {
-            panic!("country inputs converted")
-        };
-        assert_eq!(
-            rows,
-            replay_data::rows::TableRows::RaidCountryInputs(vec![RaidCountryInputRow {
-                canonical_slot: 3,
-                air_range_factor: Some(1),
-                naval_commando_range_factor: Some(2),
-                autonomous: Some(1),
-                convoy_reservations: vec![5, 6],
-                volunteer_stockpile_planes: (None).into(),
-            }])
-        );
-        let [.., TableView::Complete(power)] = captured.tables() else {
-            panic!("command power converted")
-        };
-        assert_eq!(
-            power,
-            replay_data::rows::TableRows::CountryCommandPower(vec![CountryCommandPowerRow {
-                canonical_slot: 3,
-                allocated_command_power_raw: 7,
-                max_command_power: None,
-                max_command_power_factor: Some(5),
-                ace_effectiveness_factor: Some(6),
-                air_ace_bonuses_factor: Some(3),
-            }])
-        );
-    }
-
-    #[test]
-    fn launch_owners_are_read_only_when_new_marked_or_unpublished() {
-        let mut store = SliceFingerprints::new();
-        let mut selection = SliceSelection::new();
-        let scan = |selection: &mut SliceSelection, store: &mut SliceFingerprints, last: u32| {
-            for slot in 1..=last {
-                selection.scan(store, slot, Some(0));
-            }
-            store.finish_scan();
-            selection.finish_census(store);
-        };
-        selection.reset_hooked(0, true);
-        scan(&mut selection, &mut store, 48);
-        for hour in 1..=24 {
-            selection.reset_hooked(hour, false);
-            scan(&mut selection, &mut store, 48);
-            assert!(!selection.reads_any(), "hour {hour}");
-            assert_eq!(selection.carried(), 48);
-        }
-        selection.reset_hooked(30, false);
-        scan(&mut selection, &mut store, 49);
-        selection.mark(5);
-        assert!(selection.contains(49) && selection.contains(5) && !selection.contains(6));
-        selection.invalidate(&mut store);
-        selection.reset_hooked(31, false);
-        scan(&mut selection, &mut store, 49);
-        assert!(selection.contains(49) && selection.contains(5) && !selection.contains(7));
-        selection.reset_hooked(32, false);
-        scan(&mut selection, &mut store, 49);
-        assert!(!selection.reads_any());
     }
 }

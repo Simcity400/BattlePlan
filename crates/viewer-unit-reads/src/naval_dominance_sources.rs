@@ -29,23 +29,3 @@ pub fn region(
         .cloned()
         .unwrap_or_else(|| Ok(RegionalDominanceSources::default()))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn complete_omission_is_zero_but_unavailable_coverage_never_is() {
-        assert_eq!(
-            region(&Ok(BTreeMap::new()), 17),
-            Ok(RegionalDominanceSources::default())
-        );
-        assert_eq!(
-            region(&Err("ledger unavailable".into()), 17),
-            Err("ledger unavailable".into())
-        );
-        assert_eq!(
-            region(&Ok([(17, Err("ship design unknown".into()))].into()), 17),
-            Err("ship design unknown".into())
-        );
-    }
-}

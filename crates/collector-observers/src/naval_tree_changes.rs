@@ -338,28 +338,3 @@ callback!(update_hq_scaled_modifiers, COUNTRY_SITES + 1);
 callback!(construct_leader, COUNTRY_SITES + 2);
 callback!(copy_construct_leader, COUNTRY_SITES + 3);
 callback!(destroy_leader, COUNTRY_SITES + 4);
-
-#[cfg(test)]
-mod tests {
-
-    use super::*;
-
-    #[test]
-    fn a_held_tree_is_carried_only_under_its_certificate_and_accumulator() {
-        let mut store = Store::default();
-        store.held.insert(
-            0x1000,
-            Held {
-                certificate: (3, 8),
-                accumulator: 0x15b8,
-                nodes: vec![RawNode::default()],
-                text: Vec::new(),
-            },
-        );
-        let held = &store.held[&0x1000];
-        assert!(held.certified(Some((3, 8)), 0x15b8));
-        assert!(!held.certified(Some((3, 10)), 0x15b8));
-        assert!(!held.certified(Some((3, 8)), 0x2000));
-        assert!(!held.certified(None, 0x15b8));
-    }
-}

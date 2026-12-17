@@ -714,15 +714,12 @@ class Gen:
                 visit(r, [])
             return order
 
-        for name, listed, test_only in (("RESOLVE_ORDER", roles, False), ("RESOLVE_ORDER_REVERSED", roles[::-1], True)):
-            if test_only:
-                self.w("#[cfg(test)]")
-            self.w(f"pub(crate) const {name}: [[ColourRole; {len(roles)}]; 2] = [")
-            for mode in MODES:
-                order = resolve_order(listed, mode)
-                self.w(f"    [{', '.join(f'ColourRole::{pascal(r)}' for r in order)}],")
-            self.w("];")
-            self.w()
+        self.w(f"pub(crate) const RESOLVE_ORDER: [[ColourRole; {len(roles)}]; 2] = [")
+        for mode in MODES:
+            order = resolve_order(roles, mode)
+            self.w(f"    [{', '.join(f'ColourRole::{pascal(r)}' for r in order)}],")
+        self.w("];")
+        self.w()
 
     def palettes(self):
         t = self.t
@@ -785,8 +782,6 @@ class Gen:
             fail(f"glass.backdrop.lights: {len(backdrop['lights'])} lights; the renderer draws exactly {RENDERER_LIGHTS}")
         lights = ", ".join(self.role("ColourRole", r, "glass.backdrop.lights") for r in backdrop["lights"])
         bands = ", ".join(f"({real(g['lightnessBand'][m][0], 'gate.lightnessBand', 'f64')}, {real(g['lightnessBand'][m][1], 'gate.lightnessBand', 'f64')})" for m in MODES)
-        self.w("#[cfg(test)]")
-        self.w(f"pub(crate) const RENDERER_LIGHTS: usize = {RENDERER_LIGHTS};")
         self.w(f"pub(crate) const RENDERER_RAMP_STOPS: usize = {RENDERER_RAMP_STOPS};")
         self.w()
         self.w("pub(crate) const GATE: GateDesign = GateDesign {")

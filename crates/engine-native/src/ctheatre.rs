@@ -62,16 +62,6 @@ pub struct ReservedLandWalk {
     pub required_rows: usize,
     pub capacity_short: bool,
 }
-#[cfg(test)]
-pub(crate) fn walk_reserved_land_headers(
-    memory: &impl Memory,
-    base: usize,
-    root: Result<engine_native_memory::country_identity::Country, &'static str>,
-    output: &mut Vec<Row>,
-    validate_rosters: impl FnMut(usize, u64) -> Result<(), &'static str>,
-) -> ReservedLandWalk {
-    walk_reserved_land_headers_buffer(memory, base, root, Buffer::Growing(output), validate_rosters)
-}
 
 
 pub fn walk_reserved_land_headers_buffer(
@@ -1219,6 +1209,3 @@ impl<M: Memory> Reader<'_, M> {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

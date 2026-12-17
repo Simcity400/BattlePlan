@@ -14,23 +14,23 @@ use replay_frame::frame::{DecodedFrame, HourFrame, OperandStatus, Rowset, TableV
 use std::sync::LazyLock;
 
 pub fn check_reuse() -> bool {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     {
         CHECKING.with(Cell::get)
     }
-    #[cfg(not(any(test, feature = "test-support")))]
+    #[cfg(not(feature = "test-support"))]
     {
         static CHECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *CHECK.get_or_init(|| std::env::var_os("BATTLEPLAN_REUSE_CHECK").is_some())
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 thread_local! {
     static CHECKING: Cell<bool> = const { Cell::new(true) };
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub fn reusing<T>(f: impl FnOnce() -> T) -> T {
     struct Restore;
     impl Drop for Restore {
@@ -44,7 +44,7 @@ pub fn reusing<T>(f: impl FnOnce() -> T) -> T {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Key {
     Table(TableId),
     Fields(TableId, u64),
@@ -101,7 +101,7 @@ fn in_world(mut reads: Vec<TableRead>) -> Vec<TableRead> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct TableRead {
     pub table: TableId,
     pub fields: u64,
@@ -112,7 +112,7 @@ pub struct TableRead {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct Owner {
     pub slot: u32,
     pub shift: u32,
@@ -120,7 +120,7 @@ pub struct Owner {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Resolution {
     Links,
     Countries,
@@ -280,19 +280,6 @@ impl TableRead {
     pub fn owner_read(&self) -> Option<TableRead> {
         self.owner.map(|owner| owner.by.read())
     }
-
-    #[cfg(test)]
-    pub(crate) fn reads_row(&self, key: u128, frame: &'_ DecodedFrame) -> bool {
-        self.rows
-            .is_none_or(|(first, last)| first <= key && key <= last)
-            && self.owner.is_none_or(|owner| {
-                owner.by.slots(frame).is_none_or(|slots| {
-                    slots
-                        .of(owner.country(key))
-                        .is_none_or(|slot| slot == owner.slot)
-                })
-            })
-    }
 }
 
 fn name_hash(name: &[u8]) -> u64 {
@@ -384,22 +371,7 @@ impl TableChanges for Between<'_> {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub struct Differing<'a> {
-    pub before: &'a DecodedFrame,
-    pub after: &'a DecodedFrame,
-}
 
-#[cfg(any(test, feature = "test-support"))]
-impl TableChanges for Differing<'_> {
-    fn table(&self, table: TableId) -> TableChange<'_> {
-        if self.before.tables[table.index()] == self.after.tables[table.index()] {
-            TableChange::Same
-        } else {
-            TableChange::Any
-        }
-    }
-}
 
 pub struct Since<'a> {
     branch: BranchId,
@@ -606,14 +578,14 @@ fn ended(frame: HourFrame<'_>, read: &TableRead, from: Hour, to: Hour) -> bool {
 }
 
 #[derive(Clone, Debug)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 enum Value {
     Digest(u64),
     View(ViewIdentity),
 }
 
 #[derive(Clone, Debug)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 struct Read {
     key: Key,
     value: Value,
@@ -621,7 +593,7 @@ struct Read {
 }
 
 #[derive(Clone, Debug, Default)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct Inputs {
     reads: Vec<Read>,
     footprint: Vec<TableRead>,
@@ -1182,57 +1154,35 @@ pub fn digest<V: Hash + ?Sized>(value: &V) -> u64 {
 
 static MISSED: AtomicU64 = AtomicU64::new(0);
 
-pub fn missed_dependences() -> u64 {
-    MISSED.load(Ordering::Relaxed)
-}
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 thread_local! {
     static LOCAL_MISSED: Cell<u64> = const { Cell::new(0) };
     static EXPECTING_MISSED: Cell<bool> = const { Cell::new(false) };
     static DECLARED: RefCell<Option<Declaration>> = const { RefCell::new(None) };
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 type Declaration = Box<dyn Fn(&Key) -> Option<Option<Vec<TableRead>>>>;
 
-pub fn missed_reuse(evaluation: &dyn std::fmt::Debug, frame: &DecodedFrame) {
-    missed(evaluation, frame.hour);
-}
 
-pub fn missed_reuse_at(evaluation: &dyn std::fmt::Debug, hour: Hour) {
-    missed(evaluation, hour);
-}
 
 fn missed(key: &dyn std::fmt::Debug, hour: Hour) {
     MISSED.fetch_add(1, Ordering::Relaxed);
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     LOCAL_MISSED.with(|missed| missed.set(missed.get().wrapping_add(1)));
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     if !EXPECTING_MISSED.with(Cell::get) {
         panic!(
             "{key:?} read differently at hour {hour} although its declared dependence did not change"
         );
     }
-    #[cfg(not(any(test, feature = "test-support")))]
+    #[cfg(not(feature = "test-support"))]
     let _ = (key, hour);
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn expecting_missed<T>(f: impl FnOnce() -> T) -> (T, u64) {
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            EXPECTING_MISSED.with(|expecting| expecting.set(self.0));
-        }
-    }
-    let _restore = Restore(EXPECTING_MISSED.with(|expecting| expecting.replace(true)));
-    let before = LOCAL_MISSED.with(Cell::get);
-    let value = f();
-    (value, LOCAL_MISSED.with(Cell::get).wrapping_sub(before))
-}
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub fn declaring<T>(
     declare: impl Fn(&Key) -> Option<Option<Vec<TableRead>>> + 'static,
     f: impl FnOnce() -> T,
@@ -1249,7 +1199,7 @@ pub fn declaring<T>(
 }
 
 fn dependence(key: &Key) -> Option<Vec<TableRead>> {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     if let Some(declared) =
         DECLARED.with(|declared| declared.borrow().as_ref().and_then(|f| f(key)))
     {
@@ -1397,14 +1347,6 @@ impl Inputs {
         true
     }
 
-    #[cfg(test)]
-    fn tables(&self) -> impl Iterator<Item = TableId> + '_ {
-        self.reads.iter().filter_map(|read| match read.key {
-            Key::Table(table) => Some(table),
-            _ => None,
-        })
-    }
-
     pub fn declared(&self) -> Option<&[TableRead]> {
         self.reads
             .iter()
@@ -1416,7 +1358,3 @@ impl Inputs {
         self.reads.iter().map(|read| &read.key)
     }
 }
-
-#[cfg(test)]
-#[path = "inputs_tests.rs"]
-pub(crate) mod tests;

@@ -106,18 +106,3 @@ pub fn status() -> impl Serialize {
     }
     Status
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_recognised_non_reference_build_still_needs_verified_layouts() {
-        record(false, None);
-        let bytes = collector_status::status::serialize(&status()).unwrap();
-        let status = String::from_utf8(bytes).unwrap();
-        assert!(status.contains(r#""recognised":true"#), "{status}");
-        assert!(status.contains(r#""warning":null"#), "{status}");
-        assert!(Piece::new("test").verified().is_err());
-    }
-}

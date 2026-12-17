@@ -96,8 +96,6 @@ pub const RESOURCE_POOL: usize = 0x1b8;
 pub const DYNAMIC_MODIFIERS: usize = 0x788;
 pub const VARIABLES: usize = 0x7f8;
 pub const DEMILITARIZED: usize = 0x864;
-#[cfg(test)]
-pub const BORDER_CONFLICT_ACTIVE: usize = 0x865;
 pub const BORDER_CONFLICT_SIZE: usize = 0x8a8;
 mod border_conflicts;
 pub mod building_inputs;
@@ -1521,6 +1519,3 @@ pub fn read_manpower(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

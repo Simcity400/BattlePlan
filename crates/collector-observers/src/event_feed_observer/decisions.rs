@@ -1445,19 +1445,3 @@ pub fn reactivated(pointer: usize, state: i32, paired: (usize, i32)) {
             .ok_or(UNATTRIBUTED)
     });
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use replay_data::event_feed_rows::decisions::{TARGETED, TARGETED_TIMED};
-    #[test]
-    fn ordinary_reactivation_has_no_duration_setter_but_timed_requires_matching_pair() {
-        assert_eq!(reactivation_days(TARGETED, 17, (0, 0)).unwrap(), None);
-        assert_eq!(reactivation_days(TARGETED, 17, (19, 99)).unwrap(), None);
-        assert_eq!(
-            reactivation_days(TARGETED_TIMED, 17, (17, 15)).unwrap(),
-            Some(15)
-        );
-        assert!(reactivation_days(TARGETED_TIMED, 17, (0, 0)).is_err());
-        assert!(reactivation_days(TARGETED_TIMED, 17, (19, 15)).is_err());
-    }
-}

@@ -2,8 +2,6 @@
 use content_reader_equipment_graphics::equipment_graphics::countries as model_countries;
 use std::collections::BTreeMap;
 use viewer_unit_reads::aircraft_model;
-#[cfg(test)]
-use viewer_unit_reads::aircraft_model::designer_entity;
 use viewer_gpu::ribbon_content::RaidArrowReport;
 use viewer_gpu::ribbon_geometry::smooth_sharp_turns;
 use viewer_gpu::unit_pose::{
@@ -15,14 +13,6 @@ use viewer_gpu::unit_pose::{
     fixed,
     straight_controls,
     unwrap,
-};
-#[cfg(test)]
-use viewer_gpu::unit_pose::{
-    elapsed_hours,
-    movement_progress,
-    next_hour_progress,
-    phase_progress,
-    remaining_hours,
 };
 
 use content_reader_map::{movement::MovementMap, province_graph::{RaidPath, raid_route}};
@@ -674,6 +664,3 @@ pub fn unit_entity(
     }
     wing.map_or(UnitEntity::None, UnitEntity::WingEquipment)
 }
-
-#[cfg(test)]
-mod tests;

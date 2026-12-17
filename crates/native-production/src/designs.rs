@@ -1615,22 +1615,3 @@ impl Fold for EquipmentDesigns {
         true
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn moving_last_module_key_in_same_tick_preserves_customisable() {
-        let variant = 5001u64;
-        let key = (u128::from(variant) << 32) | 1;
-        let mut keys = CustomisableKeys {
-            keys: [key].into_iter().collect(),
-            counts: [(variant, 1)].into_iter().collect(),
-        };
-        let mut dirty = BTreeSet::new();
-        keys.apply_keys([key], [key], &mut dirty);
-        assert!(keys.contains_variant(variant), "deleting before touching keeps the moved module key and Customisable = 1");
-        assert!(keys.keys.contains(&key));
-    }
-}

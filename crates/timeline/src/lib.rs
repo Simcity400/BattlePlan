@@ -1,6 +1,6 @@
 mod codec;
 
-pub use codec::{Codec, CodecError, RouteMismatch, check_routes};
+pub use codec::{Codec, CodecError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span {

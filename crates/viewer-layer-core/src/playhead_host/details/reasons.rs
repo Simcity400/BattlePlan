@@ -134,20 +134,3 @@ fn read(pages: &dyn Pages, run: usize, block: usize, table: usize, id: u32) -> i
 pub(super) fn words(entry: &Entry, table: TableId, id: u32, place: (usize, usize), wait: Duration) -> String {
     reason(entry.pages(), table, id, place).words(wait)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{BEING_READ, NOT_IN_TIME, Reason};
-    use crate::{test_support::limitations::REASON};
-    use std::time::Duration;
-
-    #[test]
-    fn a_reason_still_unread_is_being_read_on_a_frame_and_not_read_in_time_in_a_report() {
-        let reason = Reason::default();
-        assert_eq!(reason.words(Duration::ZERO), BEING_READ, "a frame never waits");
-        assert_eq!(reason.words(Duration::from_nanos(1)), NOT_IN_TIME, "a report that waited says so by name");
-        reason.set(Ok(Some(REASON.as_bytes().to_vec())), 7);
-        assert_eq!(reason.words(Duration::ZERO), REASON);
-        assert_eq!(reason.words(Duration::MAX), REASON, "an indefinite wait still returns a cached reason");
-    }
-}

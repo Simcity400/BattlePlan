@@ -774,9 +774,3 @@ fn read_country(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod local_subunit_tests;

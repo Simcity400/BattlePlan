@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct MarketEquipment {
     pub variant: u64,
     pub amount_raw: i64,
@@ -11,7 +11,7 @@ value_struct!(MarketEquipment {
     amount_raw: i64
 });
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct MarketPool {
     pub allow_zero: bool,
     pub items: Vec<MarketEquipment>,
@@ -85,7 +85,7 @@ macro_rules! shared_market_value {
 }
 shared_market_value!(SharedMarketPool, MarketPool);
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct MarketPriceLevel {
     pub variant: u64,
     pub level: i32,
@@ -97,7 +97,7 @@ value_struct!(MarketPriceLevel {
 impl OpaqueValue for MarketPriceLevel {}
 shared_market_value!(SharedMarketPriceLevels, Vec<MarketPriceLevel>);
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct MarketSubsidy {
     pub cic_raw: i64,
     pub archetype: u32,
@@ -110,7 +110,7 @@ impl OpaqueValue for MarketSubsidy {}
 shared_market_value!(SharedMarketSubsidies, Vec<MarketSubsidy>);
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct MarketVariable {
     pub name: Vec<u8>,
     pub amount_raw: i64,
@@ -119,7 +119,7 @@ value_struct!(MarketVariable {name:Vec<u8>,amount_raw:i64});
 impl OpaqueValue for MarketVariable {}
 shared_market_value!(SharedMarketVariables, Vec<MarketVariable>);
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct MarketContractRuntime {
     pub route_equipment: SharedMarketPool,
     pub route_length: i32,

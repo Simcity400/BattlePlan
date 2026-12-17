@@ -1191,6 +1191,3 @@ fn u32_at(bytes: &[u8], offset: usize) -> u32 {
 fn i32_at(bytes: &[u8], offset: usize) -> i32 {
     i32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
 }
-
-#[cfg(test)]
-mod tests;

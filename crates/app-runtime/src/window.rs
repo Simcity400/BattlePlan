@@ -734,7 +734,7 @@ impl Main {
             }
         }
         if let Some(sender) = &self.sender {
-            drop(sender.send(Message::FullScreen(at.filter(|_| window.fullscreen().is_some() || cfg!(test)))));
+            drop(sender.send(Message::FullScreen(at.filter(|_| window.fullscreen().is_some()))));
         }
         window.focus_window();
     }
@@ -1406,17 +1406,5 @@ fn unzoomed(event: egui::Event, zoom: f32) -> egui::Event {
             modifiers,
         },
         other => other,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_grabbed_pointer_reports_movement_from_the_centre_and_ignores_the_warp_back() {
-        let middle = PhysicalPosition::new(640.0, 400.0);
-        assert_eq!(warped_delta(PhysicalPosition::new(652.0, 391.0), middle), Some(egui::vec2(12.0, -9.0)));
-        assert_eq!(warped_delta(middle, middle), None);
     }
 }

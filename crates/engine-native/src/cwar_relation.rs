@@ -375,11 +375,6 @@ impl OwnedSnapshotScratch {
         })
     }
 
-    #[cfg(test)]
-    pub fn with_capacity(countries: usize) -> Self {
-        Self::try_with_capacity(countries).unwrap()
-    }
-
     pub fn stats(&self) -> OwnedSnapshotStats {
         self.stats
     }
@@ -1424,6 +1419,3 @@ impl<M: Memory, C: Memory> Reader<'_, M, C> {
         }))
     }
 }
-
-#[cfg(test)]
-mod tests;

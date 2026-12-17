@@ -260,29 +260,6 @@ impl<'a, O: PhaseObserver> Span<'a, O> {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub mod fixtures {
-    use super::{Phase, PhaseObserver, STEPS, Steps};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    pub struct Entries([AtomicUsize; STEPS]);
-
-    impl PhaseObserver for Entries {
-        fn entered(&self, phase: Phase) {
-            self.0[phase as usize].fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
-    impl Steps<Entries> {
-        pub fn counted() -> Self {
-            Self::new(Entries([const { AtomicUsize::new(0) }; STEPS]))
-        }
-
-        pub fn entries(&self, phase: Phase) -> usize {
-            self.observer.0[phase as usize].load(Ordering::Relaxed)
-        }
-    }
-}
 
 static RETRY_CAUSE: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
 

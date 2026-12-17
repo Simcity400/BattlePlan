@@ -102,10 +102,6 @@ impl MissionStore {
         self.bytes
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn counts(&self) -> Counts {
-        self.counts
-    }
 
     fn begin(&mut self, quiet: Option<(u64, u64)>) -> bool {
         if std::mem::take(&mut self.forgotten) {
@@ -180,14 +176,6 @@ impl<'a> MissionReuse<'a> {
             changes,
             quiet,
         }
-    }
-
-    /// # Safety
-    /// Caller holds hourly capture admission for the active session (or isolated fixture control)
-    /// so recording global `mission_changes` sizing demand does not corrupt a live session.
-    #[cfg(any(test, feature = "test-support"))]
-    pub unsafe fn finish(self, complete: bool) {
-        self.store.finish(complete);
     }
 
     /// # Safety

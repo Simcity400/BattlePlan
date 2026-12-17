@@ -19,9 +19,6 @@ use engine_native_memory::{
 };
 use crate::corders_group;
 
-#[cfg(test)]
-use engine_native_memory::memory::gather_records;
-
 pub mod child_fronts;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -150,16 +147,6 @@ impl AssignedSources {
     }
     pub fn pointers(&self) -> &[usize] {
         &self.pointers[..self.used]
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn fixture(pointers: Vec<usize>) -> Self {
-        let used = pointers.len();
-        Self {
-            pointers,
-            used,
-            required: used,
-            failure: None,
-        }
     }
     pub fn allocated_bytes(&self) -> usize {
         self.pointers.capacity() * size_of::<usize>()
@@ -1076,8 +1063,6 @@ const INVASION_TRANSPORTS: usize = 0x10;
 pub const TYPE: usize = 0x30;
 pub const OWNER: usize = 0x38;
 pub const PATH_DATA: usize = 0x70;
-#[cfg(test)]
-pub const PATH_CAPACITY: usize = 0x78;
 pub const PARADROP_TARGET: usize = 0xb8;
 pub const ACCUMULATED_PREPARATION: usize = 0xd8;
 pub const TARGET_STATE_DATA: usize = 0xe0;
@@ -1143,15 +1128,6 @@ pub struct Visit {
 impl Visit {
     pub fn instance(self) -> u32 {
         self.instance
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn fixture(pointer: usize, owner: usize, instance: u32) -> Self {
-        Self {
-            pointer,
-            owner,
-            instance,
-            ..Self::default()
-        }
     }
 }
 
@@ -2556,9 +2532,6 @@ fn copy_words(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OrderExecutionInputs {

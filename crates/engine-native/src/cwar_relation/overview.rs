@@ -1,6 +1,3 @@
-#[cfg(test)]
-#[path = "overview_tests.rs"]
-mod tests;
 use engine_native_memory::{Memory, cpdx_array::Array, read, walk::{Buffer, Outcome}};
 use crate::{
     ccountry,

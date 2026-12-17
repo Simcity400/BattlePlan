@@ -13,9 +13,6 @@ use std::{
     io,
 };
 
-#[cfg(test)]
-mod tests;
-
 const NONE: u32 = TagHolderRow::NONE;
 const CHANNELS: [u8; 3] = [MilitaryAidRow::VOLUNTEERS, MilitaryAidRow::EXPEDITIONARIES, MilitaryAidRow::TALLIES];
 

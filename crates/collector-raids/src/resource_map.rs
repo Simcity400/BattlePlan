@@ -803,6 +803,3 @@ fn sorted<T, K: Ord>(rows: &mut [T], outcome: Outcome, key: impl Fn(&T) -> K) ->
 fn elapsed(begin: i64) -> u64 {
     qpc().saturating_sub(begin).max(0) as u64
 }
-
-#[cfg(test)]
-mod tests;

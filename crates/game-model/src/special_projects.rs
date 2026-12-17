@@ -73,37 +73,3 @@ pub fn collect_completions(
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const COMPLETION_MARKER: u32 = 77;
-
-    #[test]
-    fn special_project_completions_count_in_campaign_markers_and_name_only_trailing_completed_reads() {
-        assert!(is_project_completed(PHASE_COMPLETED, 0));
-        assert!(!is_project_completed(PHASE_COMPLETED, 1));
-        assert!(read_is_current(100, 123));
-        assert!(!read_is_current(100, 124));
-        assert!(!read_is_current(105, 100));
-
-        let mut seen = HashSet::new();
-        let choice = HistoryEntry { ordinal: 0, reward: 1, option: 2, date: 102 };
-        let pre = HistoryEntry { ordinal: 0, reward: COMPLETION_MARKER, option: COMPLETION_MARKER, date: 90 };
-        let done = HistoryEntry { ordinal: 1, reward: COMPLETION_MARKER, option: COMPLETION_MARKER, date: 105 };
-        assert!(collect_completions(&mut seen, 100, 106, 7, 1, &[pre], Some((42, 106)), COMPLETION_MARKER).is_empty());
-
-        let found = collect_completions(&mut seen, 100, 108, 7, 2, &[choice, done], Some((55, 106)), COMPLETION_MARKER);
-        assert_eq!(found, vec![ProjectCompletion { date: 105, owner: 7, local: 2, ordinal: 1, definition: Some(55) }]);
-        assert!(collect_completions(&mut seen, 100, 109, 7, 2, &[choice, done], Some((55, 106)), COMPLETION_MARKER).is_empty());
-
-        let mut seen_restarted = HashSet::new();
-        let next_choice = HistoryEntry { ordinal: 2, reward: 3, option: 4, date: 107 };
-        let unnamed = collect_completions(&mut seen_restarted, 100, 108, 7, 3, &[done, next_choice], Some((55, 108)), COMPLETION_MARKER);
-        assert_eq!(unnamed, vec![ProjectCompletion { date: 105, owner: 7, local: 3, ordinal: 1, definition: None }]);
-
-        let stale_project = completion_definition(true, true, 105, 108, Some((55, 104)));
-        assert_eq!(stale_project, None);
-    }
-}

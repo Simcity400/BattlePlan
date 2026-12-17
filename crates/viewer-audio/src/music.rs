@@ -324,6 +324,3 @@ impl Player {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

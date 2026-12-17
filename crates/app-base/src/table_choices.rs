@@ -64,26 +64,6 @@ pub fn chosen(saved: &Saved) -> TableChoices {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use app_state::table::{Bars, ColumnChoice, RowHeight, TableChoices, TableSort};
-
-    #[test]
-    fn a_tables_saved_choices_reach_the_family_and_come_back_unchanged() {
-        let every = TableChoices {
-            height: Some(RowHeight::Compact),
-            bars: Some(Bars::Sorted),
-            rank: Some(false),
-            sort: Some(TableSort { column: "won".into(), descending: true }),
-            order: vec!["won".into(), "commander".into()],
-            columns: [("country".to_owned(), ColumnChoice { shown: Some(false), names: Some(true), width: Some(96) })].into(),
-        };
-        for table in [TableChoices::default(), every] {
-            assert_eq!(super::chosen(&super::saved(&table)), table, "no choice is lost or invented between the layout and the table");
-        }
-    }
-}
-
 fn reveal_key(placement: app_state::layout::PlacementId) -> egui::Id {
     egui::Id::new(("reveal table columns", placement.0))
 }

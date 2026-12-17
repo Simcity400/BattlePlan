@@ -50,7 +50,3 @@ pub(crate) fn spotting_caches(
     }
     Ok(result)
 }
-
-#[cfg(test)]
-#[path = "spotting_cache_tests.rs"]
-mod tests;

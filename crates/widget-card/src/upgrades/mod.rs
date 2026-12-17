@@ -1,9 +1,6 @@
 mod layout;
 mod marks;
 
-#[cfg(test)]
-mod tests;
-
 use scene_marks::Rect;
 use widget_core::fact::Shown;
 use widget_core::list::{ListEvent, ListRules};

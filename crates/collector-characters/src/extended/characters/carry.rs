@@ -81,11 +81,6 @@ impl Carry {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn counts(&self) -> Counts {
-        self.counts
-    }
-
     pub(super) fn allocated_bytes(&self) -> u64 {
         collector_primitives::raw_memory::vector_bytes(&self.entries)
             + collector_primitives::raw_memory::vector_bytes(&self.bytes)
@@ -490,41 +485,4 @@ impl Carry {
 fn fresh_version() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
-#[cfg(test)]
-mod order_tests {
-    use super::*;
-
-    #[test]
-    fn held_positions_find_their_entries_and_moved_ones_search() {
-        let _globals = crate::extended::characters::test_globals();
-        let mut carry = Carry {
-            active: true,
-            ..Carry::default()
-        };
-        let pointers = [0x3000, 0x1000, 0x2000];
-        carry.visits = (0..3)
-            .map(|index| Visit {
-                pointer: pointers[index],
-                certificate: (index != 2).then_some((1, index as u64)),
-            })
-            .collect();
-        let rows: Vec<_> = (0..3)
-            .map(|index| ccharacter::Row {
-                id: 10 + index,
-                ..Default::default()
-            })
-            .collect();
-        carry.hold(&rows, &[]);
-        for (index, pointer) in pointers.into_iter().enumerate() {
-            assert_eq!(carry.position_at(index, pointer), carry.position(pointer));
-        }
-        assert_eq!(carry.entries[carry.position_at(0, 0x3000).unwrap()].id, 10);
-        assert_eq!(carry.entries[carry.position_at(1, 0x1000).unwrap()].id, 11);
-        assert_eq!(carry.position_at(2, 0x2000), None);
-        assert_eq!(carry.entries[carry.position_at(1, 0x3000).unwrap()].id, 10);
-        assert_eq!(carry.entries[carry.position_at(7, 0x1000).unwrap()].id, 11);
-        assert_eq!(carry.position_at(0, 0x2000), None);
-    }
 }

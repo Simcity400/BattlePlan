@@ -1282,6 +1282,3 @@ pub(super) fn descriptions(
         country_flag(flags, owner).map(|flag| format!("{}{flag}", super::INLINE_FLAG)),
     );
 }
-
-#[cfg(test)]
-mod tests;

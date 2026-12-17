@@ -34,16 +34,6 @@ impl Default for ShipAssets {
 }
 
 impl ShipAssets {
-    #[cfg(test)]
-    pub(super) fn test_formation() -> Self {
-        Self {
-            root: Some(mesh::Transform::from_trs([0.; 3], [0., 0., 0., 1.], 1.)),
-            nodes: vec![mesh::Transform::from_trs([1., 0., 2.], [0., 0., 0., 1.], 1.)],
-            scale: 1.,
-            ..Self::default()
-        }
-    }
-
     pub(super) fn load(
         layers: &ResolvedLayers,
         roster: &mesh::Roster,
@@ -73,14 +63,6 @@ impl ShipAssets {
             combat_rotations,
         })
     }
-}
-
-#[cfg(test)]
-fn read_formation(
-    bytes: &[u8],
-    warnings: &mut Vec<content_reader_parser::Diagnostic>,
-) -> io::Result<(String, f32)> {
-    combat_content::Config::read(bytes, warnings).formation()
 }
 
 fn formation_nodes(
@@ -219,30 +201,6 @@ impl UnitModelAssets {
             format!("naval_entity: selected registered entity {name} cannot be baked")
         })?;
         Ok(Some((slot, name)))
-    }
-
-    #[cfg(test)]
-    #[expect(clippy::too_many_arguments, reason = "the frame, vision and anchor, the route world, the ship places, the hour and the report")]
-    pub(super) fn prepare_naval(
-        &self,
-        frame: &DecodedFrame,
-        vision: &Vision,
-        anchor: &dyn Fn(u32, u32) -> Option<[f32; 3]>,
-        world: Option<&counter_move::RouteWorld<'_>>,
-        places: &ShipPlaces<'_>,
-        hour: Option<&Hour<'_>>,
-        report: &mut ModelReport,
-    ) -> io::Result<Sources> {
-        self.prepare_naval_with_spans(
-            frame,
-            vision,
-            anchor,
-            world,
-            places,
-            hour,
-            report,
-            &mut BuilderSpans::new(false),
-        )
     }
 
     #[expect(clippy::too_many_arguments, reason = "the frame, vision and anchor, the route world, the ship places, the hour, the report and the spans")]
@@ -553,20 +511,6 @@ impl UnitModelAssets {
             .formations
             .retain(|formation| !refused.contains(&formation.province));
         Ok(())
-    }
-
-    #[cfg(test)]
-    fn prepare_ships(
-        &self,
-        frame: &DecodedFrame,
-        vision: &Vision,
-        anchor: &dyn Fn(u32, u32) -> Option<[f32; 3]>,
-        world: Option<&counter_move::RouteWorld<'_>>,
-        places: &ShipPlaces<'_>,
-        report: &mut ModelReport,
-    ) -> io::Result<Vec<Target>> {
-        let sources = self.prepare_naval(frame, vision, anchor, world, places, None, report)?;
-        Ok(sources.settled_targets(self.gates))
     }
 }
 
@@ -990,6 +934,3 @@ pub fn naval_differ(mine: &Sources, theirs: &Sources) -> (u64, u64, Option<Strin
     }
     (mine.len().max(theirs.len()) as u64, differing, first)
 }
-
-#[cfg(test)]
-mod tests;

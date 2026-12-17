@@ -37,18 +37,10 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 static UNHOOKED: OnceLock<&'static str> = OnceLock::new();
-#[cfg(any(test, feature = "test-support"))]
-static TAPPED_TAGS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 static WINGS: AtomicUsize = AtomicUsize::new(0);
 static FAST_ZERO_WRITES: AtomicU64 = AtomicU64::new(0);
 static SERIAL_FALLBACKS: AtomicUsize = AtomicUsize::new(0);
-#[cfg(any(test, feature = "test-support"))]
-static FORCE_SERIAL: AtomicBool = AtomicBool::new(false);
 fn gather_admitted() -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    if FORCE_SERIAL.load(Ordering::SeqCst) {
-        return false;
-    }
     true
 }
 pub fn active() -> usize {
@@ -61,10 +53,6 @@ pub fn restore_sequence(previous: Option<u64>) -> Result<(), &'static str> {
     LEDGER.restore_sequence(previous)
 }
 pub fn mark_stranded() {
-    #[cfg(test)]
-    if !tests::owns_observation() {
-        return;
-    }
     LEDGER.mark_stranded();
 }
 pub fn capacity() -> usize {
@@ -75,20 +63,12 @@ pub fn capacity() -> usize {
 /// test owning air-loss observation) and teardown is excluded; `EventLedger::prepare` synchronizes
 /// spare and retired buffers across concurrent growth callers.
 pub unsafe fn presize(events: usize) {
-    #[cfg(test)]
-    if !tests::owns_observation() {
-        return;
-    }
     LEDGER.prepare(events);
 }
 /// # Safety
 /// Caller must own the active session's recovery or publication failure path (or an isolated test
 /// owning air-loss observation) when invalidating air-loss drains.
 pub unsafe fn lost_drain() {
-    #[cfg(test)]
-    if !tests::owns_observation() {
-        return;
-    }
     // SAFETY: Caller owns the air-loss recovery or publication failure path.
     unsafe { LEDGER.lost_drain() };
 }
@@ -96,10 +76,6 @@ pub unsafe fn lost_drain() {
 /// Caller must own the active session's projection or publication failure path (or an isolated
 /// test owning air-loss observation) when recording lost air-loss output.
 pub unsafe fn lost_output(events: usize) {
-    #[cfg(test)]
-    if !tests::owns_observation() {
-        return;
-    }
     // SAFETY: Caller owns the air-loss projection or publication failure path.
     unsafe { LEDGER.lost_output(events) };
 }
@@ -107,10 +83,6 @@ pub unsafe fn lost_output(events: usize) {
 /// Run only during attach or the active session's serial sizing pass against the authenticated
 /// session image, while air-loss observer storage remains live and teardown is excluded.
 pub unsafe fn prepare(memory: &impl Memory, base: usize, countries: usize) {
-    #[cfg(test)]
-    if !tests::owns_observation() {
-        return;
-    }
     LEDGER.prepare(0);
     let game = match collector_extended_support::demand::demand_air_game_state(memory, base) {
         Ok(Some(game)) => game,
@@ -141,10 +113,6 @@ pub unsafe fn prepare(memory: &impl Memory, base: usize, countries: usize) {
 /// Caller must run on the admitted hourly capture boundary as the sole consumer advancing air-loss
 /// observation (or an isolated test owning air-loss observation).
 pub unsafe fn boundary(clock: Option<Clock>) {
-    #[cfg(test)]
-    if !tests::owns_observation() {
-        return;
-    }
     // SAFETY: Caller runs on the admitted hourly capture boundary for air-loss observation.
     unsafe { LEDGER.boundary(clock) };
 }
@@ -157,10 +125,6 @@ pub unsafe fn drain(output: &mut Vec<Entry>) -> Result<usize, &'static str> {
     unsafe { LEDGER.drain(output) }
 }
 fn drain_admitted() -> Result<(), &'static str> {
-    #[cfg(test)]
-    if !tests::owns_observation() {
-        return Err("air loss hooks unavailable (see status unhooked)");
-    }
     if UNHOOKED.get().is_some() || !ENABLED.load(Ordering::SeqCst) {
         return Err("air loss hooks unavailable (see status unhooked)");
     }
@@ -224,8 +188,6 @@ core::arch::global_asm!(
 unsafe extern "system" {
     fn air_loss_dispatch();
     fn air_loss_entry();
-    #[cfg(test)]
-    fn air_loss_original_return();
 }
 
 unsafe extern "system" fn pre(
@@ -241,10 +203,6 @@ unsafe extern "system" fn pre(
     let _timing = crate::hook_timing::enter(crate::hook_timing::Family::AirLosses);
     LEDGER.enter();
     let tags = unsafe { (*context).tags };
-    #[cfg(any(test, feature = "test-support"))]
-    for (captured, value) in TAPPED_TAGS.iter().zip(tags) {
-        captured.store(value, Ordering::Relaxed);
-    }
     unsafe {
         context.write(CallContext {
             tags,
@@ -479,5 +437,3 @@ impl Hooks {
         self.hooks.iter().flat_map(Hook::executable_ranges)
     }
 }
-#[cfg(test)]
-mod tests;

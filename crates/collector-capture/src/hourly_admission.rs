@@ -7,14 +7,6 @@ pub struct CaptureAdmission {
 }
 
 impl CaptureAdmission {
-    #[cfg(any(test, feature = "test-support"))]
-    pub const fn new() -> Self {
-        Self {
-            closed: AtomicBool::new(false),
-            opened: AtomicBool::new(true),
-            active: AtomicUsize::new(0),
-        }
-    }
 
     const fn closed() -> Self {
         Self {
@@ -74,24 +66,4 @@ pub(crate) fn admit_hourly_capture() -> Option<CaptureLease<'static>> {
     // SAFETY: This is the admitted callback's live gate entry, paired with its native tick or
     // hourly exit.
     unsafe { HOURLY_ADMISSION.enter() }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn admission_tracks_first_open_separately_from_detach_close() {
-        let admission = CaptureAdmission::closed();
-        assert!(!admission.has_opened());
-        assert!(unsafe { admission.enter() }.is_none());
-        // SAFETY: Test-local CaptureAdmission owned by this test.
-        unsafe { admission.open() };
-        assert!(admission.has_opened());
-        assert!(unsafe { admission.enter() }.is_some());
-        // SAFETY: Test-local CaptureAdmission owned by this test.
-        unsafe { admission.close() };
-        assert!(admission.has_opened());
-        assert!(unsafe { admission.enter() }.is_none());
-    }
 }

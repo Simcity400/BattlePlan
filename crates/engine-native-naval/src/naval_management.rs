@@ -219,9 +219,6 @@ pub fn ship_refit_line(
     Ok(if handle == invalid { 0 } else { handle })
 }
 
-#[cfg(test)]
-mod tests;
-
 pub fn repair_children(
     memory: &impl Memory,
     object: usize,

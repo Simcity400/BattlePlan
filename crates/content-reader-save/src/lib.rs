@@ -55,9 +55,6 @@ use std::{
 use content_reader_layers::ResolvedLayers;
 use content_reader_parser::parser::{Item, Value};
 
-#[cfg(test)]
-use content_reader_parser::parser;
-
 pub use content_reader_save_core::{GameDate, SavedDate};
 pub use content_reader_parser::parser::decimal::{Decimal, FIXED_SCALE};
 
@@ -1491,12 +1488,6 @@ impl From<MapMembership> for PartialMapMembership {
 }
 
 impl PartialMapMembership {
-    pub fn province_is_unknown(&self, id: u32) -> bool {
-        matches!(
-            self.provinces.get(&id),
-            Some(ProvinceMembership::Unknown(_))
-        )
-    }
 
     pub fn state_is_excluded(&self, id: u32) -> bool {
         self.excluded_states.contains_key(&id)
@@ -1507,10 +1498,6 @@ impl PartialMapMembership {
     }
 }
 
-pub fn read_partial_map_membership(layers: &ResolvedLayers) -> io::Result<PartialMapMembership> {
-    let (provinces, states, notes) = content_state_history(layers)?;
-    partial_map_membership(&provinces, &states, notes)
-}
 
 pub fn read_partial_state_history(
     layers: &ResolvedLayers,
@@ -1592,24 +1579,3 @@ fn content_state_history(
     }
     Ok((provinces, states, notes))
 }
-
-#[cfg(test)]
-fn history_fixture(input: &[u8]) -> content_reader_states::states::StateDefinition {
-    content_reader_script::test_game::enter();
-    let context = content_reader_states::states::Context {
-        resource: &|_| content_reader_states::states::Resource::Found,
-        max_building_levels: 20,
-        province_count: 1000,
-        names: &content_reader_script::key_names::KeyNames::default(),
-    };
-    content_reader_states::states::parse_states(input, &context)
-        .unwrap()
-        .0
-        .remove(0)
-}
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod state_history_tests;

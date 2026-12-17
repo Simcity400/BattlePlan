@@ -266,26 +266,3 @@ fn colour(m: &mut Menu<'_>, target: &Target, (settings, style): (&Settings, &Ico
 fn icon_label(icon: Icon) -> String {
     icon.name().split('-').map(|word| word.chars().next().map(|first| first.to_uppercase().chain(word.chars().skip(1)).collect::<String>()).unwrap_or_default()).collect::<Vec<_>>().join(" ")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_icon_style_left_empty_is_removed_and_an_image_draws_as_stored_art() {
-        let settings = Settings::default();
-        let target = Target::Sidebar(MAP.into());
-        let styled = target.with(&settings, |style| {
-            style.icon = Some(Chosen::Named("globe".into()));
-            style.colour = Some("#336699".into());
-        });
-        assert_eq!(drawn(&target.style(&styled), Icon::Map), Drawn::Glyph(Icon::Globe, Some(scene_marks::Color::rgba(0x33, 0x66, 0x99, 255))));
-        let reset = target.with(&styled, |style| *style = IconStyle::default());
-        assert!(reset.sidebar_icons.is_empty(), "a reset style leaves no entry behind");
-        let unknown = target.with(&settings, |style| style.icon = Some(Chosen::Named("not-an-icon".into())));
-        assert_eq!(drawn(&target.style(&unknown), Icon::Map), Drawn::Glyph(Icon::Map, None), "an icon this build doesn't have falls back to the default");
-        let image = Target::Widget("bars".into()).with(&settings, |style| style.icon = Some(Chosen::Image("abc.png".into())));
-        assert_eq!(drawn(&image.widget_icons["bars"], Icon::Grid), Drawn::Image(app_base::art::stored("abc.png", "abc.png")));
-        assert!(!entries(&image, &Target::Widget("bars".into())).iter().any(|(choice, _)| *choice == Choice::Colour), "an image keeps its own colours");
-    }
-}

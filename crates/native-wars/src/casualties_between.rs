@@ -20,8 +20,6 @@ use crate::casualty_totals::LAST_HOUR;
 
 pub const NOT_READ: &str = "This country's casualties were not read at this hour";
 pub const UNHELD: &str = "This country was not held at this hour.";
-pub const NONE_YET: &str = "No country has taken war casualties from another yet";
-pub const OUTSIDE_SELECTION: &str = "Outside selected group";
 pub const NO_COUNTRY: &str = "Choose a country to see its casualties with each opponent";
 pub const NO_OPPONENT: &str = "No Casualties Yet";
 pub const TAKEN_SIDE: &str = "Taken From Them";

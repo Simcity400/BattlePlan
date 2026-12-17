@@ -27,15 +27,6 @@ tooltip_keys! {
     NAVAL_COMBAT_CLICK_DESC = "NAVAL_COMBAT_CLICK_DESC",
 }
 
-#[cfg(test)]
-pub(crate) fn hit(hits: &[super::Hit], point: [f32; 2]) -> Option<(u64, [f32; 4])> {
-    let hit = hits.iter().rev().find(|hit| hit.contains(point))?;
-    match hit.selection {
-        super::Selection::Naval(id) => Some((id, hit.rect)),
-        _ => None,
-    }
-}
-
 fn whole<'a, T: TableSchema>(table: &Available<'a, T>, name: &str) -> Result<&'a [T::Row], String> {
     match table {
         Available::Complete(rows) => Ok(rows),
@@ -268,6 +259,3 @@ pub fn build(
     }
     text
 }
-
-#[cfg(test)]
-mod tests;

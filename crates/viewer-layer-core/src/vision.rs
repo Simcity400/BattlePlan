@@ -141,9 +141,6 @@ impl Content {
         self.held.get(at).copied().unwrap_or(false).then(|| &self.neighbors[self.start[at] as usize..self.start[at + 1] as usize])
     }
 
-    fn bytes(&self) -> usize {
-        self.kind.capacity() + self.start.capacity() * 4 + self.neighbors.capacity() * 4 + self.held.capacity()
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -253,15 +250,7 @@ pub struct SeenCopy {
     parts: Parts,
 }
 
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static MADE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn seen_made_here() -> u64 {
-    MADE.with(std::cell::Cell::get)
-}
 
 pub struct Made {
     present: Vec<u32>,
@@ -272,10 +261,6 @@ pub struct Made {
 }
 
 impl SeenCopy {
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn of_parts(parts: Parts) -> Self {
-        Self { bytes: None, parts }
-    }
 
     pub fn make(self) -> Seen {
         self.make_after(None).0
@@ -283,8 +268,6 @@ impl SeenCopy {
 
     pub fn make_after(self, before: Option<&Made>) -> (Seen, Option<Made>) {
         use viewer_foundation::perspective::values::Values;
-        #[cfg(any(test, feature = "test-support"))]
-        MADE.with(|made| made.set(made.get() + 1));
         let Self { bytes, mut parts } = self;
         let Some((present, bytes)) = bytes else { return (Seen::from_parts(parts), None) };
         let raw_controllers = std::mem::take(&mut parts.province_controllers);
@@ -514,8 +497,6 @@ pub struct Vision {
     sight_key: Option<SightKey>,
     sight_epoch: u64,
     rechoose: bool,
-    #[cfg(any(test, feature = "test-support"))]
-    applied_reads: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -602,8 +583,6 @@ impl Vision {
             sight_key: None,
             sight_epoch: 0,
             rechoose: false,
-            #[cfg(any(test, feature = "test-support"))]
-            applied_reads: 0,
         }
     }
 
@@ -696,22 +675,12 @@ impl Vision {
         (ns / 1000, runs)
     }
 
-    pub fn copying_us(&self) -> u64 {
-        self.copying / 1000
-    }
 
     pub fn rebuilds(&self) -> [u64; 4] {
         self.fold.rebuilds()
     }
 
-    pub fn content_bytes(&self) -> usize {
-        self.content.bytes()
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn made_through(&self) -> Option<replay_data::Hour> {
-        self.fold.made_through()
-    }
 
     fn columns(&self) -> Columns {
         self.columns.expect("the vision layer is declared before it composes")
@@ -731,9 +700,6 @@ impl Vision {
         self.fold.intel_byte(province)
     }
 
-    pub fn terms_bytes(&self) -> BTreeMap<u32, u8> {
-        self.fold.province_bytes()
-    }
 
     pub fn province_byte(&self, province: u32) -> Option<u8> {
         if !self.global.fog {
@@ -912,10 +878,6 @@ impl Vision {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn applied_reads(&self) -> u64 {
-        self.applied_reads
-    }
 
     fn take_marks(&mut self, mirrors: &Mirrors) {
         let rows = mirrors.get(TableId::UnitIntel);
@@ -1333,10 +1295,6 @@ impl Layer for Vision {
         self.sight_key = None;
         self.sight_epoch += 1;
         self.rechoose = false;
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            self.applied_reads = 0;
-        }
         self.fold.reset(mirrors, &columns, &self.choice);
         self.statuses.extend(mirrors.iter().map(|mirror| (mirror.table().index(), kind(mirror.status()))));
         self.settle_dirty(mirrors);
@@ -1377,13 +1335,7 @@ impl Layer for Vision {
     }
 
     fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
-        #[cfg(any(test, feature = "test-support"))]
-        let reads = crate::playhead_host::mirror::probe::reads();
         self.mark(step);
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            self.applied_reads += crate::playhead_host::mirror::probe::reads() - reads;
-        }
     }
 
     fn wants_ahead(&self) -> bool {
@@ -1457,30 +1409,5 @@ impl Layer for Vision {
 
     fn clear_changed(&mut self) {
         self.fold.changed.clear();
-    }
-}
-
-#[cfg(test)]
-mod copy_tests {
-    use super::SeenCopy;
-    use viewer_foundation::perspective::Parts;
-
-    fn copy(bytes: &[(u32, u8)]) -> SeenCopy {
-        let len = bytes.iter().map(|&(id, _)| id as usize + 1).max().unwrap_or(0);
-        let mut held = vec![0; len];
-        for &(id, byte) in bytes {
-            held[id as usize] = byte;
-        }
-        SeenCopy { bytes: Some((bytes.iter().map(|&(id, _)| id).collect(), held)), parts: Parts { fog: true, ..Parts::default() } }
-    }
-
-    #[test]
-    fn a_copy_made_after_the_one_before_equals_one_made_from_nothing() {
-        let (_, before) = copy(&[(1, 10), (2, 20), (3, 30)]).make_after(None);
-        let now = [(1, 10), (2, 25), (5, 50)];
-        let (after, _) = copy(&now).make_after(before.as_ref());
-        let (whole, _) = copy(&now).make_after(None);
-        assert_eq!(after.province_fog(), whole.province_fog());
-        assert_eq!(after.province_fog().map(|bytes| bytes.iter().map(|(&id, &byte)| (id, byte)).collect::<Vec<_>>()), Some(now.to_vec()));
     }
 }

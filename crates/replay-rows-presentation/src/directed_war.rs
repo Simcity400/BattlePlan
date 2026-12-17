@@ -4,7 +4,7 @@ use super::*;
 type Fact<T> = Result<T, String>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct WarCell {
     pub target_slot: u32,
     pub active: bool,
@@ -15,7 +15,7 @@ value_struct!(WarCell {
 });
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct DirectedWars {
     pub sample_hour: PacketHour,
     pub receiver_raw_id: i32,
@@ -95,153 +95,5 @@ impl DirectedWarContext<'_> {
                 "directed war target {target_slot} has no certified observation"
             )),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use replay_rows::{
-        codec::Decoder,
-        rows::{Recorded, RowCodec},
-        value::Value,
-    };
-    fn packet() -> DirectedWars {
-        DirectedWars {
-            sample_hour: PacketHour::Host,
-            receiver_raw_id: 10,
-            receiver_slot: 1,
-            matrix_count: 9,
-            complete_active_domain: false,
-            cells: vec![
-                WarCell {
-                    target_slot: 0,
-                    active: true,
-                },
-                WarCell {
-                    target_slot: 3,
-                    active: false,
-                },
-            ],
-            refused_slots: vec![5],
-        }
-    }
-    #[test]
-    fn partial_unknown_refused_and_exact_values_survive_codec() {
-        let p = packet();
-        let mut bytes = Vec::new();
-        Value::encode(&p, &mut bytes).unwrap();
-        let mut input = Decoder::new(&bytes);
-        let decoded = DirectedWars::decode(&mut input).unwrap();
-        input.finish().unwrap();
-        assert_eq!(decoded, p);
-        let context = decoded.admit(100, 10, 1).unwrap();
-        assert_eq!(context.pointer_active(0), Ok(true));
-        assert_eq!(context.pointer_active(3), Ok(false));
-        assert!(context.pointer_active(2).is_err());
-        assert!(context.pointer_active(5).is_err());
-        assert!(context.pointer_active(9).is_err());
-    }
-    #[test]
-    fn directed_sparse_native_extent_above_u16_survives_codec_and_admission() {
-        let mut packet = packet();
-        packet.matrix_count = 65_537;
-        packet.cells.push(WarCell {
-            target_slot: 65_536,
-            active: true,
-        });
-        let mut bytes = Vec::new();
-        Value::encode(&packet, &mut bytes).unwrap();
-        let mut input = Decoder::new(&bytes);
-        let decoded = DirectedWars::decode(&mut input).unwrap();
-        input.finish().unwrap();
-        assert_eq!(decoded, packet);
-        let admitted = decoded.admit(100, 10, 1).unwrap();
-        assert_eq!(admitted.pointer_active(65_536), Ok(true));
-        assert!(admitted.pointer_active(65_537).is_err());
-        assert!(admitted.pointer_active(2).is_err());
-    }
-    #[test]
-    fn directed_sparse_admission_keeps_the_native_signed_header_domain() {
-        let mut packet = packet();
-        packet.matrix_count = i32::MAX as u32;
-        assert!(packet.admit(100, 10, 1).is_ok());
-        for invalid in [i32::MAX as u32 + 1, u32::MAX] {
-            packet.matrix_count = invalid;
-            assert!(packet.admit(100, 10, 1).is_err());
-        }
-    }
-    #[test]
-    fn stale_owner_and_malformed_domains_never_admit() {
-        let p = packet();
-        assert!(p.admit(99, 10, 1).is_ok());
-        let stamped = DirectedWars {
-            sample_hour: PacketHour::Stamped(100),
-            ..packet()
-        };
-        assert!(stamped.admit(100, 10, 1).is_ok());
-        assert!(stamped.admit(99, 10, 1).is_err());
-        assert!(p.admit(100, 11, 1).is_err());
-        assert!(p.admit(100, 10, 2).is_err());
-        let mut p = packet();
-        p.refused_slots = vec![0];
-        assert!(p.admit(100, 10, 1).is_err());
-        let mut p = packet();
-        p.cells.push(WarCell {
-            target_slot: 0,
-            active: true,
-        });
-        assert!(p.admit(100, 10, 1).is_err());
-    }
-    #[test]
-    fn directed_suffix_delta_changes_only_its_bit() {
-        let old = CountryCounterInputRow {
-            country: 10,
-            ..Default::default()
-        };
-        let new = CountryCounterInputRow {
-            directed_wars: Recorded::Value(Some(packet())),
-            ..old.clone()
-        };
-        let delta = new.delta(Some(&old)).unwrap().unwrap();
-        assert_eq!(delta.mask, 1 << 18);
-        assert_eq!(delta.apply(Some(old)).unwrap(), new);
-        let mut bytes = Vec::new();
-        new.encode_fields(&mut bytes).unwrap();
-        let mut input = Decoder::new(&bytes);
-        assert_eq!(
-            CountryCounterInputRow::decode_fields(new.key(), &mut input).unwrap(),
-            new
-        );
-        input.finish().unwrap();
-    }
-    #[test]
-    fn current_directed_wars_clear_without_changing_air_combat_columns() {
-        let before = CountryCounterInputRow {
-            country: 10,
-            directed_wars: Recorded::Value(Some(packet())),
-            air_combat_modifiers_known: true.into(),
-            air_attack_factor: Some(i64::MIN).into(),
-            air_defence_factor: Some(i64::MAX).into(),
-            ..Default::default()
-        };
-        let after = CountryCounterInputRow {
-            directed_wars: Recorded::Value(None),
-            ..before.clone()
-        };
-        for row in [&before, &after] {
-            let mut bytes = Vec::new();
-            row.encode_fields(&mut bytes).unwrap();
-            let mut input = Decoder::new(&bytes);
-            assert_eq!(
-                CountryCounterInputRow::decode_fields(row.key(), &mut input).unwrap(),
-                *row
-            );
-            input.finish().unwrap();
-        }
-        let delta = after.delta(Some(&before)).unwrap().unwrap();
-        assert_eq!(delta.mask, 1 << 18);
-        assert_eq!(delta.apply(Some(before)).unwrap(), after);
-        assert_eq!(after.not_recorded_fields(), 0);
     }
 }

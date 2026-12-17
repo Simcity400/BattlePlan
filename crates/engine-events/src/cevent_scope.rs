@@ -192,6 +192,3 @@ pub fn copy_graph(
         failure: result.err(),
     }
 }
-
-#[cfg(test)]
-mod graph_tests;

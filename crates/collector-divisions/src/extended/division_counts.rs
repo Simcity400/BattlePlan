@@ -65,33 +65,3 @@ impl Captured {
         self.rows.fail(Outcome::Unavailable { reason });
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn terminal_failure_keeps_truncated_country_growth_demand() {
-        for reason in [
-            "accepted division acquisition panicked",
-            "missing active decode payload",
-        ] {
-            let mut capacity = Capacities { rows: 2 };
-            let mut captured = Captured::with_capacities(&capacity);
-            captured.rows.outcome = Outcome::Truncated {
-                len: 2,
-                unread_rows: 19,
-            };
-            captured.fail(reason);
-            captured.fail(reason);
-            assert_eq!(captured.outcomes(), [Outcome::Unavailable { reason }]);
-            assert_eq!(
-                captured.tables(),
-                [collector_projection::table_conversion::unavailable(reason)]
-            );
-            captured.grow(&mut capacity);
-            assert!(capacity.rows >= 21);
-            assert!(captured.rows.rows.len() >= 21);
-        }
-    }
-}

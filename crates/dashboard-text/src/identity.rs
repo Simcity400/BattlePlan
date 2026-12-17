@@ -25,12 +25,6 @@ pub const CHARACTER_IDENTITY: u64 = mask::<CharacterRow>(&[
     "template_generated",
 ]);
 
-pub fn character_script_token<'a>(
-    character: &CharacterRow,
-    lexical: impl Into<replay_frame::frame::Rows<'a, LexicalTokenRow>>,
-) -> Option<&'a str> {
-    character_script_token_in(character, Rowset::Decoded(lexical.into().as_slice()))
-}
 
 pub fn character_script_token_in<'a>(
     character: &CharacterRow,
@@ -48,15 +42,6 @@ pub fn character_script_literal(token: u32, literal: Option<&[u8]>) -> Option<&s
     crate::triggers::refusal::reference(std::str::from_utf8(literal).ok(), token != 0, missing)
 }
 
-pub fn built_template<'a>(
-    character: &CharacterRow,
-    lexical: Option<impl Into<replay_frame::frame::Rows<'a, LexicalTokenRow>>>,
-) -> Result<content_reader_key_names::characters::BuiltTemplate, String> {
-    built_template_in(
-        character,
-        lexical.map(|lexical| Rowset::Decoded(lexical.into().as_slice())),
-    )
-}
 
 pub fn built_template_in(
     character: &CharacterRow,
@@ -297,14 +282,14 @@ fn linked(links: &Rowset<'_, CountryLinkRow>, raw: u32, table: TableId) -> Resul
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct NamingCountry {
     pub slot: u32,
     pub look: Option<Look>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct Look {
     pub name_tag: String,
     pub original_or_own_tag: Result<String, String>,
@@ -371,18 +356,10 @@ impl Look {
         })
     }
 
-    pub fn country_look(&self) -> crate::idea_names::CountryLook<'_> {
-        crate::idea_names::CountryLook {
-            name_tag: &self.name_tag,
-            original_or_own_tag: self.original_or_own_tag.as_deref().map_err(String::as_str),
-            cosmetic_tag: &self.cosmetic_tag,
-            civil_war: self.civil_war.as_ref().copied().map_err(String::as_str),
-        }
-    }
 }
 
 impl NamingCountry {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     pub fn read<F: Tables + ?Sized>(frame: &F, row: &CountryRow) -> Self {
         Self {
             slot: row.canonical_slot,
@@ -403,11 +380,4 @@ impl NamingCountry {
         }
     }
 
-    pub fn for_tag<'a>(&'a self, tag: &'a str) -> crate::idea_names::IdeaCountry<'a> {
-        crate::idea_names::IdeaCountry {
-            tag,
-            slot: self.slot,
-            look: self.look.as_ref().map(Look::country_look),
-        }
-    }
 }

@@ -18,10 +18,6 @@ impl PassDefinitions {
         self.slots.borrow().capacity() * size_of::<((usize, u32), Option<u32>)>()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn cached_keys(&self) -> usize {
-        self.slots.borrow().len()
-    }
 
     pub fn flags(
         &self,

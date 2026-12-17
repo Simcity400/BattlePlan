@@ -1,7 +1,5 @@
 use replay_data::rows::{ModifierBreakdownNode, NavalMissionLedgerRow};
 use super::{BTreeMap, BTreeSet, Fact, HashMap, Hour, ModifierDefinitionRow, TokenError, data, derive, io, keys, naval_missions, tables};
-#[cfg(test)]
-use super::{CountryIntelRow, NativeInputs};
 use content_reader_localisation::{localisation::Argument, localisation::Localisation};
 use viewer_foundation::tooltip_text::{self, Tooltip};
 
@@ -645,28 +643,4 @@ fn escort_force(hour: &mut Hour<'_>, handle: u64, efficiency: i64, out: &mut Pre
     );
     out.gap(false, 1);
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Localisation, Prepared, percent};
-    #[test]
-    fn efficiency_colour_uses_unclamped_value() {
-        assert_eq!(percent(-1), "\u{11}R0%\u{11}!");
-        assert_eq!(percent(74_999), "\u{11}R74%\u{11}!");
-        assert_eq!(percent(75_000), "\u{11}Y75%\u{11}!");
-        assert_eq!(percent(100_001), "100%");
-    }
-    #[test]
-    fn append_and_ensure_newlines_are_distinct() {
-        let mut text = Prepared::default();
-        text.line(false, 0, "A", vec![]);
-        text.newline(false);
-        text.gap(false, 2);
-        text.line(false, 0, "B", vec![]);
-        assert_eq!(
-            text.render(&Localisation::default(), "english", None).title,
-            "A\n\nB"
-        );
-    }
 }

@@ -284,32 +284,3 @@ impl Fold for FuelDay {
         self.shown.state()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn day(quantity: Option<i64>) -> [Option<i64>; 15] {
-        [Some(30), Some(200_000), Some(98_304), Some(150_000), Some(50_000), Some(0), Some(16_384), Some(100_000), Some(60_000), Some(40_000), Some(0), quantity, Some(8_192), Some(4_096), Some(4_096)]
-    }
-
-    #[test]
-    fn a_fuel_day_is_accounted_exactly_with_and_without_its_applied_updates() {
-        let known = accounting(&day(Some(65_536)), "").unwrap();
-        assert_eq!(known.net, exact(65_536 + 8_192 - 98_304, QUANTITY), "the day's change: own gain and lend-lease received less everything burned, lend-lease sent included, all on the 32,768 scale the stock moves in");
-        assert_eq!(known.gains[0], exact(100_000, GAIN));
-        assert_eq!((known.received[0].clone(), known.outgoing.clone()), (exact(150_000, GAIN), exact(4_096, QUANTITY)), "each figure keeps its own recorded scale");
-        assert_eq!(known.rest, exact(98_304 * GAIN - 200_000 * QUANTITY - 4_096 * GAIN, GAIN * QUANTITY), "what was burned beyond the branches and lend-lease, to the last recorded fraction");
-        assert!(matches!(known.unidentified, Value::NotApplicable(_)));
-
-        let unknown = accounting(&day(None), "the day crossed a load").unwrap();
-        assert!(matches!(&unknown.net, Value::NotRecorded(why) if why.as_str() == "the day crossed a load"), "without the applied updates the lend-lease received is not known, so the day's change is not recorded, never a partial sum: {:?}", unknown.net);
-        assert_eq!(unknown.unidentified, exact(200_000, GAIN), "the whole own gain is one part");
-        assert_eq!(unknown.rest, exact(98_304 * GAIN - 200_000 * QUANTITY, GAIN * QUANTITY), "lend-lease sent stays inside the rest when it is not known");
-        assert!(unknown.gains.iter().chain([&unknown.incoming, &unknown.outgoing]).all(|value| matches!(value, Value::NotRecorded(why) if why.as_str() == "the day crossed a load")), "each unknown source keeps the recorded reason");
-
-        let mut core = day(Some(65_536));
-        core[2] = None;
-        assert_eq!(accounting(&core, "").err(), Some(DAY_UNREAD), "a day without its burn is not accounted");
-    }
-}

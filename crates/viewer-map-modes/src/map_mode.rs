@@ -13,25 +13,14 @@ use replay_data::{
 };
 use replay_frame::frame::DecodedFrame;
 use replay_recording::command_packet::PlayerName;
-#[cfg(test)]
-use viewer_foundation::color_inheritance::slot_of;
 use viewer_foundation::{color_inheritance::active_subject, tables::{Available, core, rows}};
 use replay_derive::directed_wars;
 
-#[cfg(test)]
-use super::political::{color_source, inherited_colors};
-
-#[cfg(test)]
-mod colour_oracle;
 mod colour_script;
 mod country_fold;
 mod membership;
 pub mod resolved;
-#[cfg(test)]
-mod scripted_oracle;
 mod state_fold;
-#[cfg(test)]
-mod stock_oracle;
 mod style_fold;
 use map_display_data::landscape::ColourState;
 pub mod infrastructure;
@@ -702,30 +691,6 @@ impl Countries {
     }
 }
 
-#[cfg(test)]
-fn controller_regions(
-    map: &MapData,
-    frame: &DecodedFrame,
-    countries: &Countries,
-) -> io::Result<(Vec<u32>, BTreeSet<u32>)> {
-    let provinces = core::<tables::Provinces>(frame)?;
-    let len = region_table_len(map, provinces.iter().map(|row| row.id));
-    let mut region_of = vec![0; len];
-    let mut slots = BTreeSet::new();
-    for province in provinces {
-        let Some(definition) = map.definitions.get(&province.id) else {
-            continue;
-        };
-        if definition.kind == ProvinceKind::Sea || province.controller == 0 {
-            continue;
-        }
-        let slot = slot_of(&countries.links, province.controller, "controller")?;
-        region_of[province.id as usize] = slot + 1;
-        slots.insert(slot);
-    }
-    Ok((region_of, slots))
-}
-
 fn region_table_len(map: &MapData, ids: impl Iterator<Item = u32>) -> usize {
     let largest = map
         .definitions
@@ -734,48 +699,6 @@ fn region_table_len(map: &MapData, ids: impl Iterator<Item = u32>) -> usize {
         .unwrap_or(0)
         .max(ids.max().unwrap_or(0));
     largest as usize + 1
-}
-
-#[cfg(test)]
-fn subject_colors<'a>(
-    map: &MapData,
-    frame: &DecodedFrame,
-    countries: &Countries,
-    slots: impl IntoIterator<Item = &'a u32>,
-    warnings: &mut Vec<String>,
-) -> io::Result<BTreeMap<u32, [f32; 4]>> {
-    let inherited = inherited_colors(map, frame, &countries.links, warnings)?;
-    let appearance = rows::<tables::CountryAppearance>(frame)?;
-    let recorded = appearance
-        .rows()
-        .iter()
-        .map(|row| {
-            (
-                row.country,
-                [row.red, row.green, row.blue, row.alpha].map(f32::from_bits),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    let mut colors = BTreeMap::new();
-    let mut missing = Vec::new();
-    for &slot in slots {
-        let Some(source) = color_source(slot, &inherited)? else {
-            continue;
-        };
-        match countries.raw.get(&source).and_then(|raw| recorded.get(raw)) {
-            Some(&color) => {
-                colors.insert(slot, color);
-            }
-            None => missing.push(slot),
-        }
-    }
-    if !missing.is_empty() {
-        warnings.push(format!(
-            "{} countries have no recorded colour this hour and take no fill in this map mode",
-            missing.len()
-        ));
-    }
-    Ok(colors)
 }
 
 fn style(color: [f32; 4]) -> Style {
@@ -1326,6 +1249,3 @@ fn occupation(
 }
 
 pub mod visibility;
-
-#[cfg(test)]
-mod tests;

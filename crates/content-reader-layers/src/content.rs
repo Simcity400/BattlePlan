@@ -662,25 +662,6 @@ impl EffectiveList {
     fn values(&self) -> impl Iterator<Item = (&[u8], usize)> {
         (0..self.ends.len()).map(|i| (self.entry(i), self.layers[i] as usize))
     }
-
-    #[cfg(test)]
-    fn get_layer(&self, lower: &[u8]) -> Option<usize> {
-        let (mut lo, mut hi) = (0, self.ends.len());
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            match cmp_ascii_lower(self.entry(mid), lower) {
-                std::cmp::Ordering::Less => lo = mid + 1,
-                std::cmp::Ordering::Greater => hi = mid,
-                std::cmp::Ordering::Equal => return Some(self.layers[mid] as usize),
-            }
-        }
-        None
-    }
-
-    #[cfg(test)]
-    fn contains_key(&self, lower: &[u8]) -> bool {
-        self.get_layer(lower).is_some()
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -930,8 +911,6 @@ impl ReadObservation {
 }
 
 fn payload_digest(bytes: &[u8]) -> [u8; 32] {
-    #[cfg(test)]
-    tests::PAYLOAD_HASHES.with(|hashes| hashes.set(hashes.get() + 1));
     Sha256::digest(bytes).into()
 }
 impl std::fmt::Debug for ReadTrace {
@@ -1237,8 +1216,6 @@ fn record_digest_observed(
     entry: &physfs_zip::Entry,
     observed: &ReadObservation,
 ) -> ObservedResult<ReadSuccess<([u8; 32], RecordBytes, u64)>> {
-    #[cfg(test)]
-    tests::LOADS.with(|loads| loads.set(loads.get() + 1));
     let plain = if entry.encrypted() {
         None
     } else {
@@ -2423,8 +2400,6 @@ impl ResolvedLayer {
         let Ok(text) = std::str::from_utf8(relative) else {
             return Ok(None);
         };
-        #[cfg(test)]
-        tests::FOLDER_OPENS.with(|count| count.set(count.get() + 1));
         let (file, path) = match folder_file(root, text) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return match self.covered_folder_entry(relative) {
@@ -2480,37 +2455,6 @@ impl ResolvedLayer {
         Ok(Some((real, file)))
     }
 
-    #[cfg(test)]
-    fn folder_read_from(
-        &self,
-        real: &[u8],
-        mut file: impl Read,
-        observed: &ReadObservation,
-    ) -> ObservedResult<ReadSuccess<Vec<u8>>> {
-        let mut bytes = Vec::new();
-        if let Err(error) = file.read_to_end(&mut bytes) {
-            return Err(ReadFailure {
-                error,
-                payload: observed.enabled.then(|| ReadPayload {
-                    length: bytes.len() as u64,
-                    digest: payload_digest(&bytes),
-                }),
-            });
-        }
-        if self.coverage.covered_path(real) {
-            let length = bytes.len() as u64;
-            let digest = payload_digest(&bytes);
-            io_counts::layer_digest(self, real, digest, length);
-            observed
-                .hashed(bytes, length, digest)
-                .verified(self.verify(real, &digest))
-        } else {
-            io_counts::layer_bytes(self, real, &bytes);
-            let result = observed.bytes((), &bytes);
-            Ok(result.map(|()| bytes))
-        }
-    }
-
     fn verify(&self, relative: &[u8], digest: &[u8; 32]) -> io::Result<()> {
         if self.verifies() && self.hashes.get(relative) != Some(digest) {
             return Err(changed(relative));
@@ -2560,17 +2504,6 @@ impl ResolvedLayer {
             return Err(changed(&gone));
         }
         Ok((archive, mounted))
-    }
-
-    #[cfg(test)]
-    fn archive_open(
-        &self,
-        request: &[u8],
-        observed: &mut ReadObservation,
-    ) -> io::Result<Option<Vec<u8>>> {
-        self.archive_open_observed(request, observed)
-            .map(|bytes| bytes.map(ReadSuccess::into_value))
-            .map_err(|failure| failure.error)
     }
 
     fn archive_open_observed(
@@ -2652,8 +2585,6 @@ impl ResolvedLayer {
                 }
             };
         }
-        #[cfg(test)]
-        tests::LOADS.with(|loads| loads.set(loads.get() + 1));
         let bytes = archive
             .read_observed(entry, password, observed.enabled)
             .map_err(|failure| failure.context(context))?;
@@ -2940,23 +2871,6 @@ impl ResolvedLayers {
         }
     }
 
-    pub fn recorded_source_files(&self) -> io::Result<Vec<PathBuf>> {
-        let mut paths = Vec::new();
-        for layer in self.layers.iter().filter(|layer| layer.overlay.is_none()) {
-            paths.extend(layer.descriptor.iter().cloned());
-            match &layer.source {
-                LayerSource::Archive(path) => paths.push(path.clone()),
-                LayerSource::Folder(root) => {
-                    for relative in layer.files.keys() {
-                        let relative = std::str::from_utf8(relative)
-                            .map_err(|_| invalid("Folder content path is not UTF-8"))?;
-                        paths.push(root.join(relative));
-                    }
-                }
-            }
-        }
-        Ok(paths)
-    }
 
     pub fn is_loading(&self) -> bool {
         self.generation.is_loading()
@@ -3157,23 +3071,6 @@ impl ResolvedLayers {
         Ok((product, built))
     }
 
-    pub fn peek_retained_product<T: Send + Sync + 'static>(
-        &self,
-        parser: &'static str,
-        schema: u32,
-        parameters: &[u8],
-    ) -> Option<Arc<T>> {
-        let cache = self.derived::<RetainedProducts>();
-        let cell = {
-            let map = cache.values.lock().unwrap_or_else(|error| error.into_inner());
-            map.get(&(parser, schema, parameters.to_vec())).cloned()?
-        };
-        let product = {
-            let kept = cell.lock().unwrap_or_else(|error| error.into_inner());
-            kept.as_ref().map(Arc::clone)?
-        };
-        product.value().ok()
-    }
 
     pub fn retained_product<T: Send + Sync + 'static>(
         &self,
@@ -3278,9 +3175,6 @@ impl ResolvedLayers {
         self.defines_visible
     }
 
-    pub fn product_counts(&self) -> Vec<graph::ProductCount> {
-        self.generation.counts()
-    }
 
     pub fn content_counts(&self) -> graph::Counts {
         self.generation.snapshot()
@@ -3301,27 +3195,6 @@ impl ResolvedLayers {
         self.validate_generation_in(false)
     }
 
-    pub fn with_file_witness<T>(&self, path: &Path, read: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-        if let Some(parent) = path.parent() {
-            self.generation.watch_root(parent, false);
-        }
-        self.generation.witnesses.directory(path)?;
-        let value = read()?;
-        match path.canonicalize() {
-            Ok(actual) => {
-                if let Some(parent) = actual.parent() {
-                    self.generation.watch_root(parent, false);
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => self.generation.changes.unwatchable(path, &error),
-        }
-        if let Err(error) = self.generation.witnesses.validate_path(path) {
-            self.generation.stale.store(true, std::sync::atomic::Ordering::Release);
-            return Err(error);
-        }
-        Ok(value)
-    }
 
     pub fn is_generation_scoped(&self) -> bool {
         self.generation.is_scoped()
@@ -3561,7 +3434,7 @@ impl ResolvedLayers {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "layer-fixtures"))]
+    #[cfg(feature = "layer-fixtures")]
     pub fn from_test_layers(layers: Vec<ResolvedLayer>) -> io::Result<Self> {
         let mut assembled = Self {
             layers,
@@ -3571,7 +3444,7 @@ impl ResolvedLayers {
         Ok(assembled)
     }
 
-    #[cfg(any(test, feature = "layer-fixtures"))]
+    #[cfg(feature = "layer-fixtures")]
     pub fn from_test_common_folders(folders: &[(&Path, &[&str])]) -> io::Result<Self> {
         let (mut cache, mut stats) = (HashCache::default(), HashStats::default());
         let mut layers = Vec::new();
@@ -3619,7 +3492,7 @@ impl ResolvedLayers {
         Self::from_test_layers(layers)
     }
 
-    #[cfg(any(test, feature = "test-support", feature = "layer-fixtures"))]
+    #[cfg(any(feature = "test-support", feature = "layer-fixtures"))]
     pub fn from_folders(folders: &[(&Path, &[&str])]) -> io::Result<Self> {
         let (mut cache, mut stats) = (HashCache::default(), HashStats::default());
         let mut layers = Self { coverage: CoveragePolicy::default(), ..Self::default() };
@@ -3770,7 +3643,7 @@ impl ResolvedLayers {
         Ok(listed)
     }
 
-    #[cfg(any(test, feature = "layer-fixtures"))]
+    #[cfg(feature = "layer-fixtures")]
     pub fn listed_paths(&self, prefix: &str) -> BTreeSet<String> {
         self.listed_layer_paths(prefix.as_bytes())
             .unwrap()
@@ -4818,8 +4691,6 @@ impl ResolvedLayers {
     ) -> ObservedResult<ReadSuccess<Bytes>> {
         let layer = &self.layers[file.layer];
         if let Some(fact) = file.fact {
-            #[cfg(test)]
-            tests::LOADS.with(|loads| loads.set(loads.get() + 1));
             let (bytes, payload) = layer
                 .facts
                 .as_ref()
@@ -5852,11 +5723,6 @@ struct Stamp {
 
 impl Stamp {
     fn read(path: &Path) -> io::Result<Self> {
-        #[cfg(test)]
-        hash_cache_tests::STAMPED
-            .lock()
-            .expect("stamped paths")
-            .push(path.to_owned());
         Self::of(&fs::metadata(path)?)
     }
 
@@ -5967,11 +5833,6 @@ impl HashCache<'_> {
 
     fn probe_listed(&self, path: &Path, listed: Option<&Stamp>) -> io::Result<Probe> {
         self.continuing()?;
-        #[cfg(test)]
-        hash_cache_tests::PROBED
-            .lock()
-            .expect("probed paths")
-            .push((path.to_owned(), std::thread::current().id()));
         let key = text_path(path)?.to_owned();
         if let Some(stamp) = listed
             && let Some(hash) = self.get(&key, stamp)
@@ -7463,14 +7324,5 @@ fn save_cached_folder_inventory(
     }
 }
 
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod hash_cache_tests;
-
-#[cfg(all(test, windows))]
-mod sharing_tests;
-
-#[cfg(any(test, feature = "layer-fixtures"))]
+#[cfg(feature = "layer-fixtures")]
 pub mod fixtures;

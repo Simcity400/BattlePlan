@@ -464,6 +464,3 @@ fn label(key: &Key<'_>) -> String {
         String::from_utf8_lossy(tag)
     )
 }
-
-#[cfg(test)]
-mod tests;

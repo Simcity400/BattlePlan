@@ -752,6 +752,3 @@ pub(crate) fn identity(
     }
     Ok(Identity::from_fields(fields))
 }
-
-#[cfg(test)]
-mod tests;

@@ -115,10 +115,6 @@ impl LeaderStore {
         self.bytes
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn counts(&self) -> Counts {
-        self.counts
-    }
 
     pub(super) fn held(&self) -> Option<(usize, &[(usize, Certified)])> {
         (!self.forgotten).then_some((self.current.entries.len(), &self.current.characters))

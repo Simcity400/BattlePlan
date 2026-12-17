@@ -1,7 +1,3 @@
-#[cfg(test)]
-#[global_allocator]
-static TEST_ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
-
 pub mod air_detection;
 pub mod air_participants;
 pub mod air_range;

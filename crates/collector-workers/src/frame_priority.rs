@@ -172,17 +172,6 @@ impl Target {
     }
 }
 
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Boundary {
-    WriterRegistered,
-    DesiredRead,
-    BeforeSyscall,
-    AfterSyscall,
-    Published,
-    FinalDesiredRead,
-}
-
 pub struct Pipeline {
     available: AtomicUsize,
     callbacks: AtomicUsize,
@@ -196,8 +185,6 @@ pub struct Pipeline {
     writing: AtomicBool,
     pending: AtomicBool,
     announced: AtomicU32,
-    #[cfg(test)]
-    hook: OnceLock<Box<dyn Fn(Boundary) + Send + Sync>>,
 }
 impl Pipeline {
     pub fn new() -> Self {
@@ -214,8 +201,6 @@ impl Pipeline {
             writing: AtomicBool::new(false),
             pending: AtomicBool::new(false),
             announced: AtomicU32::new(0),
-            #[cfg(test)]
-            hook: OnceLock::new(),
         }
     }
     pub fn free_count(&self) -> usize {
@@ -333,12 +318,6 @@ impl Pipeline {
             self.notify();
         }
     }
-    #[cfg(test)]
-    fn boundary(&self, boundary: Boundary) {
-        if let Some(hook) = self.hook.get() {
-            hook(boundary);
-        }
-    }
     fn reconcile(
         &self,
         budget: &mut Budget,
@@ -361,8 +340,6 @@ impl Pipeline {
         }
         let _writing = Writing(&self.writing);
         self.pending.swap(false, Ordering::SeqCst);
-        #[cfg(test)]
-        self.boundary(Boundary::WriterRegistered);
         let word = self.ticking.load(Ordering::SeqCst);
         self.applying.store(word, Ordering::SeqCst);
         let pressure = self.pressure();
@@ -372,8 +349,6 @@ impl Pipeline {
         } else {
             budget.wanted(pressure, now())
         };
-        #[cfg(test)]
-        self.boundary(Boundary::DesiredRead);
         let mut success = true;
         for (role, slot) in self.targets.iter().enumerate() {
             let Some(target) = slot.get() else {
@@ -387,11 +362,7 @@ impl Pipeline {
                 continue;
             }
             target.applied.store(UNKNOWN, Ordering::SeqCst);
-            #[cfg(test)]
-            self.boundary(Boundary::BeforeSyscall);
             let applied = set(role, target, value);
-            #[cfg(test)]
-            self.boundary(Boundary::AfterSyscall);
             if applied {
                 target.applied.store(value, Ordering::SeqCst);
             } else {
@@ -402,8 +373,6 @@ impl Pipeline {
             budget.normal_applied(now());
         }
         self.announced.store(pressure, Ordering::SeqCst);
-        #[cfg(test)]
-        self.boundary(Boundary::Published);
         let final_pressure = self.pressure();
         let final_wanted = if final_pressure & TICKING != 0 {
             *budget = Budget::default();
@@ -411,8 +380,6 @@ impl Pipeline {
         } else {
             budget.wanted(final_pressure, now())
         };
-        #[cfg(test)]
-        self.boundary(Boundary::FinalDesiredRead);
         if !success
             || final_pressure != pressure
             || final_wanted != wanted
@@ -643,6 +610,3 @@ impl Drop for Reconciler {
         self.finish();
     }
 }
-
-#[cfg(test)]
-mod tests;

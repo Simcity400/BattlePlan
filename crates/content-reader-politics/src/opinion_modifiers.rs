@@ -179,6 +179,3 @@ pub fn read(layers: &ResolvedLayers, defines: &content_reader_defines::defines::
     }
     Ok(database)
 }
-
-#[cfg(test)]
-mod tests;

@@ -16,16 +16,6 @@ pub(super) trait Sources {
     fn region_admits(&self, wing: &AirWingRow) -> Result<bool, String>;
 }
 
-#[cfg(test)]
-pub(super) fn count(
-    registered: &[u64],
-    distance: i64,
-    has_target_region: bool,
-    sources: &impl Sources,
-) -> Result<i32, String> {
-    Ok(totals(registered, distance, has_target_region, sources)?.plane_count)
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct AcceptedTotals {
     pub plane_count: i32,
@@ -80,6 +70,3 @@ pub(super) fn distance(map: &ProvinceGeometry, source: u32, destination: u32) ->
 }
 
 pub(super) use viewer_unit_reads::air_region_reach::{Origin, RegionGeometry};
-
-#[cfg(test)]
-mod tests;

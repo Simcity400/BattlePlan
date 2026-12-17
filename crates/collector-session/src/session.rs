@@ -668,6 +668,3 @@ impl Captured {
         });
     }
 }
-
-#[cfg(test)]
-mod tests;

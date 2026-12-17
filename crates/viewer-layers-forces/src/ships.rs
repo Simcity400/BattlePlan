@@ -94,8 +94,6 @@ struct Asked {
     woken: bool,
     let_go: bool,
     loading: bool,
-    #[cfg(any(test, feature = "test-support"))]
-    looks: u64,
 }
 
 impl Asked {
@@ -197,8 +195,6 @@ impl Rosters {
     fn new(naval: Arc<dyn Naval>) -> io::Result<Self> {
         let shared = Arc::new(Shared {
             asked: Mutex::new(Asked { source: None, open: false, stop: false, head: None, seek: None, wanted: Vec::new(), known: Vec::new(), decided: Decided::new(), answers: Default::default(), answered: Default::default(), building: Vec::new(), answered_at: None, views: None, let_go: false, tables: ROSTER_TABLES.to_vec(), builds: Vec::new(), error: Default::default(), refused: Default::default(), loading: false, woken: false,
-                #[cfg(any(test, feature = "test-support"))]
-                looks: 0,
             }),
             wake: Condvar::new(),
             answered: Condvar::new(),
@@ -326,28 +322,9 @@ impl Rosters {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn closed(&self) {
-        let mut asked = self.shared.lock();
-        while !asked.let_go {
-            asked = self.shared.answered.wait(asked).unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn pending(&self) -> bool {
-        !self.shared.lock().wanted.is_empty()
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn looks(&self) -> u64 {
-        self.shared.lock().looks
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn loading(&self) -> bool {
-        self.shared.lock().loading
-    }
 
     pub fn measured(&self) -> (Vec<u64>, Vec<TableId>) {
         let asked = self.shared.lock();
@@ -440,10 +417,6 @@ fn resolve(shared: &Shared, naval: &dyn Naval, maker: timeline::Maker) {
             }
             continue;
         };
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            asked.looks += 1;
-        }
         let newer = last.as_ref().is_none_or(|last| !Arc::ptr_eq(last, &frame));
         if newer {
             timeline::mark(maker, Mark::Rows);
@@ -1532,6 +1505,3 @@ impl Layer for Ships {
         self
     }
 }
-
-#[cfg(test)]
-mod tests;

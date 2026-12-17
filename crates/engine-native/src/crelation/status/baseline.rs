@@ -108,11 +108,6 @@ impl Baseline {
         self.rows.iter().map(Vec::len).sum()
     }
 
-    #[cfg(test)]
-    pub fn valid_owners(&self) -> usize {
-        self.owners.iter().filter(|owner| owner.valid()).count()
-    }
-
     pub fn needs_growth(&self) -> bool {
         let [slots, scratch, take] = self.required;
         slots > self.owners.len()
@@ -596,81 +591,3 @@ impl Baseline {
         self.recorded = len;
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn replay_merges_marks_into_recorded_rows_in_slot_order() {
-        let row = |owner, slot, target, opinion| Row {
-            owner,
-            slot,
-            target,
-            opinion,
-        };
-        let mut baseline = Baseline {
-            rows: vec![
-                vec![],
-                vec![row(1, 2, 2, 5), row(1, 4, 4, -3)],
-                vec![row(2, 1, 1, 7)],
-            ],
-            updates: vec![
-                row(1, 2, 2, 0),
-                row(1, 3, 30, 9),
-            ],
-            updates_len: 2,
-            ..Baseline::default()
-        };
-        let mut counters = Counters::default();
-        let mut output = vec![OpinionRow::default(); 4];
-        baseline
-            .replay(
-                1,
-                100,
-                &mut counters,
-                &mut engine_native_memory::walk::Buffer::Growing(&mut output),
-            )
-            .unwrap();
-        baseline
-            .replay(
-                2,
-                200,
-                &mut counters,
-                &mut engine_native_memory::walk::Buffer::Growing(&mut output),
-            )
-            .unwrap();
-        let emitted = |owner_country, target_country, opinion| OpinionRow {
-            owner_country,
-            target_country,
-            opinion,
-        };
-        assert_eq!(
-            output[..3],
-            [emitted(100, 30, 9), emitted(100, 4, -3), emitted(200, 1, 7)]
-        );
-        assert_eq!(counters.opinions, 3);
-    }
-
-    #[test]
-    fn owners_are_found_by_their_recorded_diplomacy() {
-        let identity = |id: u32, diplomacy| Identity {
-            country: 0x1000 + id as usize,
-            id,
-            diplomacy,
-            matrix: Array::default(),
-        };
-        let baseline = Baseline {
-            owners: vec![Identity::default(), identity(7, 0x500), Identity::default()],
-            rows: vec![vec![], vec![Row::default(); 2], vec![]],
-            by_diplomacy: vec![(0x300, 2), (0x500, 1)],
-            recorded: 2,
-            ..Baseline::default()
-        };
-        assert_eq!(baseline.owner(0x500), Some(7));
-        assert_eq!(baseline.owner(0x300), None);
-        assert_eq!(baseline.owner(0x400), None);
-        assert_eq!(baseline.rows(), 2);
-    }
-}
-

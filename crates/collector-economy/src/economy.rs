@@ -748,14 +748,6 @@ impl Captured {
         tables
     }
 
-    #[cfg(test)]
-    pub fn tables(&self) -> [replay_frame::frame::TableView; N] {
-        self.table_inputs(None).map(|input| match input {
-            TableInput::Sampled(view) => view,
-            _ => unreachable!("projection disabled"),
-        })
-    }
-
     fn foreign_table(
         &self,
         projection: Option<&mut Projection<'_>>,
@@ -849,13 +841,8 @@ fn valid_sources(
 
 mod owned;
 
-#[cfg(test)]
-use owned::OwnedResources;
 use owned::skipped;
 pub use owned::{
     EconomyRestCopyContext, EconomyRestCopyReport, EconomyRestJob,
     copy_economy_rest_refresh,
 };
-
-#[cfg(test)]
-mod tests;

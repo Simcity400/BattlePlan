@@ -137,7 +137,7 @@ impl Batch {
 
 static FALLBACKS: [AtomicU64; Batch::ALL.len()] = [const { AtomicU64::new(0) }; Batch::ALL.len()];
 
-#[cfg(any(test, feature = "batch-fallback-test-counts"))]
+#[cfg(feature = "batch-fallback-test-counts")]
 thread_local! {
     static THREAD: [std::cell::Cell<u64>; Batch::ALL.len()] =
         const { [const { std::cell::Cell::new(0) }; Batch::ALL.len()] };
@@ -145,7 +145,7 @@ thread_local! {
 
 pub fn record(batch: Batch) {
     FALLBACKS[batch as usize].fetch_add(1, Ordering::Relaxed);
-    #[cfg(any(test, feature = "batch-fallback-test-counts"))]
+    #[cfg(feature = "batch-fallback-test-counts")]
     THREAD.with(|counts| counts[batch as usize].set(counts[batch as usize].get() + 1));
 }
 
@@ -185,47 +185,10 @@ pub fn counts() -> impl Iterator<Item = (&'static str, u64)> + Clone {
     })
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub struct Faulty<'a> {
-    memory: crate::memory::SliceMemory<'a>,
-    ranges: Vec<std::ops::Range<usize>>,
-    once: bool,
-    spent: std::cell::RefCell<Vec<bool>>,
-}
 
-#[cfg(any(test, feature = "test-support"))]
-impl<'a> Faulty<'a> {
-    pub fn new(
-        memory: crate::memory::SliceMemory<'a>,
-        ranges: Vec<std::ops::Range<usize>>,
-        once: bool,
-    ) -> Self {
-        let spent = std::cell::RefCell::new(vec![false; ranges.len()]);
-        Self {
-            memory,
-            ranges,
-            once,
-            spent,
-        }
-    }
-}
 
-#[cfg(any(test, feature = "test-support"))]
-impl crate::Memory for Faulty<'_> {
-    fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
-        let end = address.saturating_add(destination.len());
-        let mut spent = self.spent.borrow_mut();
-        for (range, spent) in self.ranges.iter().zip(spent.iter_mut()) {
-            if address < range.end && range.start < end && !*spent {
-                *spent = self.once;
-                return false;
-            }
-        }
-        self.memory.copy(address, destination)
-    }
-}
 
-#[cfg(any(test, feature = "batch-fallback-test-counts"))]
+#[cfg(feature = "batch-fallback-test-counts")]
 pub fn count(batch: Batch) -> u64 {
     THREAD.with(|counts| counts[batch as usize].get())
 }

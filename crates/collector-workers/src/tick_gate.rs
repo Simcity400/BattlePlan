@@ -5,9 +5,6 @@ use std::{
 };
 use windows_sys::Win32::System::Threading::{WaitOnAddress, WakeByAddressAll};
 
-#[cfg(test)]
-mod tests;
-
 const CAP: Duration = Duration::from_millis(200);
 
 static GATE: Gate = Gate::new();
@@ -73,8 +70,6 @@ struct Gate {
     waits: AtomicU64,
     wait_ns: AtomicU64,
     capped: AtomicU64,
-    #[cfg(test)]
-    entered: AtomicU64,
 }
 
 impl Gate {
@@ -84,8 +79,6 @@ impl Gate {
             waits: AtomicU64::new(0),
             wait_ns: AtomicU64::new(0),
             capped: AtomicU64::new(0),
-            #[cfg(test)]
-            entered: AtomicU64::new(0),
         }
     }
 
@@ -104,8 +97,6 @@ impl Gate {
         {
             return;
         }
-        #[cfg(test)]
-        self.entered.fetch_add(1, Ordering::SeqCst);
         let started = Instant::now();
         let busy = 1_u32;
         while self.ticking.load(Ordering::SeqCst) == 1 {

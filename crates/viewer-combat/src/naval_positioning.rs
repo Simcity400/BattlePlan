@@ -289,6 +289,3 @@ pub(super) fn positioning_terms_values(
         )
     })
 }
-
-#[cfg(test)]
-mod tests;

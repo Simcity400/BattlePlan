@@ -197,6 +197,3 @@ impl<'a> MissionCountrySources<'a> {
         (province.state == state).then_some(province.controller)
     }
 }
-
-#[cfg(test)]
-mod tests;

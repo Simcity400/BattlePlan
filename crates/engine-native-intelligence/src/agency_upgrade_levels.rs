@@ -793,7 +793,3 @@ fn array(
     Array::read(memory, at(pointer, offset)?, stride)
         .ok_or("agency upgrade array header unreadable or invalid")
 }
-
-#[cfg(test)]
-#[path = "agency_upgrade_levels/tests.rs"]
-mod tests;

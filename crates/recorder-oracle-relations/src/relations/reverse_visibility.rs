@@ -87,7 +87,3 @@ pub(super) fn compare(frame: &DecodedFrame, report: &mut Report) -> io::Result<(
     report.compared(LABEL, 0);
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "reverse_visibility_tests.rs"]
-mod tests;

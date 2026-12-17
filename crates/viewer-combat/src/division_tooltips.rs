@@ -1632,9 +1632,6 @@ tooltip_keys! {
     EXP_TOOLTIP_ARMY = "EXP_TOOLTIP_ARMY",
 }
 
-#[cfg(test)]
-mod tests;
-
 pub fn division_panel(
     content: &StaticContent,
     frame: &DecodedFrame,

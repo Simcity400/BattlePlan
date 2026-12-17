@@ -30,10 +30,6 @@ pub(crate) mod extents {
 }
 
 impl Token {
-    #[cfg(test)]
-    pub(crate) fn raw(value: u64) -> Self {
-        Token(value)
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

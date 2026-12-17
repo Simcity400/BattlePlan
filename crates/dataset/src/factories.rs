@@ -52,9 +52,6 @@ const fn series_id(count: usize) -> u32 {
     (FIGURES + count) as u32
 }
 
-pub const fn built_part(group: usize) -> u32 {
-    series_id(count_at(group, PART_BUILT as usize))
-}
 
 pub const fn available_part(group: usize) -> u32 {
     series_id(count_at(group, PART_AVAILABLE as usize))

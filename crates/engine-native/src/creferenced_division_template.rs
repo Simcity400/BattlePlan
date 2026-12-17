@@ -1470,28 +1470,6 @@ pub struct DisplayName {
     pub fallback_key: Option<Span>,
 }
 
-#[cfg(test)]
-fn display_name(
-    memory: &impl Memory,
-    wrapper: usize,
-    bytes: &mut Vec<u8>,
-    used: &mut usize,
-    required: &mut usize,
-) -> Result<DisplayName, &'static str> {
-    let header = wrapper
-        .checked_add(NAME)
-        .and_then(|at| read::<[u8; msvc_string::STRIDE]>(memory, at))
-        .ok_or("string header unreadable")?;
-    display_name_buffer(
-        memory,
-        wrapper,
-        header,
-        &mut Buffer::Growing(bytes),
-        used,
-        required,
-    )
-}
-
 fn display_name_buffer(
     memory: &impl Memory,
     wrapper: usize,
@@ -2397,10 +2375,3 @@ pub fn identity(memory: &impl Memory, base: usize, pointer: usize) -> Result<u64
     }
     Ok(handle)
 }
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-#[path = "creferenced_division_template/display_name_tests.rs"]
-mod display_name_tests;

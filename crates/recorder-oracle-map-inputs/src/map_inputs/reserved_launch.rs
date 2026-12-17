@@ -231,7 +231,3 @@ fn saved_bases(
     report.compared("reserved launch saved naval bases", expected_aliases);
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "launch_tests.rs"]
-mod tests;

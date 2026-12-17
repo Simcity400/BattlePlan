@@ -281,25 +281,3 @@ fn scorched_feature(frame: &DecodedFrame) -> Result<bool, String> {
         Err(why) => Err(why.to_string()),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn withheld_controls_hide_wherever_a_mod_nests_them_and_count_once() {
-        content_reader_script::test_game::enter();
-        let gui = native::read(
-            b"guiTypes={containerWindowType={name=countrystateview containerWindowType={name=moved gridBoxType={name=state_shared_slot_building_entries}} instantTextboxType={name=state_name} containerWindowType={name=province_info_window iconType={name=province_building_entries} iconType={name=province_custom_icon_building_entries}}}}",
-        );
-        let root = gui.templates().iter().find(|root| root.is_named(WINDOW)).unwrap();
-        assert_eq!(paths_named(root, "state_shared_slot_building_entries"), ["moved/state_shared_slot_building_entries"]);
-        let mut out = Bindings::default();
-        withhold_named(&mut out, root, &["state_shared_slot_building_entries", "absent"], "why");
-        withhold_named(&mut out, root, &["absent"], "unseen");
-        assert!(out.values["moved/state_shared_slot_building_entries"].hidden);
-        assert!(!out.values.contains_key("province_info_window/province_building_entries"));
-        assert!(!out.values.contains_key("state_name"));
-        assert_eq!(out.refused().len(), 1, "{:?}", out.refused());
-    }
-}

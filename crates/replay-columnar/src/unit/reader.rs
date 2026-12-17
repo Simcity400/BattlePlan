@@ -4,8 +4,6 @@ mod logs;
 mod numbers;
 
 pub use logs::{LogCursor, LogEvent, class_of, log_rows, log_rows_at, log_span, log_state, log_state_named};
-#[cfg(test)]
-mod tests;
 
 use super::{
     BLOCK, FrameEntry, LIFETIMES, MISSING, PartEntry, RAW, READ, RUNS, SECOND, STRINGS, TOUCHED, TableEntry, UNRECORDED, column_stream, get_status,

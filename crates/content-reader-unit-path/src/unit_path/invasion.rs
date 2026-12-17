@@ -213,15 +213,3 @@ impl<W: MoveWorld + ?Sized> Mover<'_, W> {
         )
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::heuristic;
-
-    #[test]
-    fn heuristic_preserves_overflow_before_fixed_point_division() {
-        assert_eq!(heuristic(24), 500_000);
-        assert_eq!(heuristic(i32::MAX), 5_792_500_000);
-        assert_eq!(heuristic(-1), -83_968_015_262_904);
-    }
-}

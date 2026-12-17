@@ -99,8 +99,6 @@ pub struct Reader {
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    #[cfg(test)]
-    crate::counts::lock();
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 

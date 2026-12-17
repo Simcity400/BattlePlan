@@ -47,16 +47,6 @@ pub(super) fn accumulator(
     plain(definitions, content.assets.as_ref(), &content.localisation, modifiers)
 }
 
-#[cfg(test)]
-pub(super) fn describe(
-    definitions: &Definitions<'_>,
-    icons: &dyn TextIcons,
-    loc: &Localisation,
-    modifiers: &replay_data::rows::ProvinceWeatherModifiers,
-) -> Result<String, String> {
-    section(icons, loc, plain(definitions, icons, loc, modifiers)?)
-}
-
 fn section(icons: &dyn TextIcons, loc: &Localisation, text: String) -> Result<String, String> {
     if text.is_empty() {
         return Ok(text);

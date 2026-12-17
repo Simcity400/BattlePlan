@@ -938,12 +938,6 @@ pub struct Num<T> {
     kind: PhantomData<fn() -> T>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
-impl<T> Num<T> {
-    pub fn of(table: TableId, column: usize) -> Self {
-        Self { table, column, kind: PhantomData }
-    }
-}
 
 impl<T> Clone for Num<T> {
     fn clone(&self) -> Self {

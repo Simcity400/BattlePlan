@@ -145,11 +145,11 @@ fn retire_state(state: Arc<State>) {
     let _ = tx.send(state);
 }
 
-use widget_data::model::{Cell, Codec, CodecError, Column, Model as _, Paint, Reader, Row, RowKey, Table, TableDelta, Writer};
+use widget_data::model::{Cell, Codec, CodecError, Column, Reader, Row, RowKey, Table, Writer};
 use widget_data::missing::Missing;
 use widget_data::{Fixed, Format, NumberFormat, Reason, Value};
 
-use crate::{ColumnSpec, Descriptor};
+use crate::{ColumnSpec};
 
 use crate::compact::{CompactStore, ShownView, compare_compact_rows};
 use crate::handover::{self, StateKey};
@@ -231,15 +231,6 @@ fn put_change<'a>(w: &mut Writer, seen: &mut Seen<'a>, old: &Cell, new: &'a Cell
     }
 }
 
-fn take_change(r: &mut Reader<'_>, known: &mut Vec<Cell>, old: &Cell) -> Result<Cell, CodecError> {
-    let v = r.uv()?;
-    if v & 3 != 3 {
-        return cell_from(v, r, known);
-    }
-    let step = unzigzag(u64::try_from(v >> 2).map_err(|_| CodecError::BadNumber)?);
-    let base = integer(old).ok_or(CodecError::BadNumber)?;
-    Ok(Cell::Value(Value::known(Fixed::from(base.checked_add(step).ok_or(CodecError::BadNumber)?))))
-}
 
 fn take_cell(r: &mut Reader<'_>, known: &mut Vec<Cell>) -> Result<Cell, CodecError> {
     let v = r.uv()?;
@@ -294,22 +285,6 @@ fn put_column(w: &mut Writer, spec: Option<&ColumnSpec>, column: &Column) {
     w.opt(&column.paint, |w, paint| paint.encode(w));
 }
 
-fn take_column(r: &mut Reader<'_>, specs: &[ColumnSpec]) -> Result<Column, CodecError> {
-    let key = r.str()?;
-    let flags = r.u8()?;
-    if flags & !(WORDED | SPEC_UNIT) != 0 {
-        return Err(CodecError::BadTag(flags));
-    }
-    let spec = specs.iter().find(|spec| spec.matches(&key));
-    let label = if flags & WORDED != 0 { spec.and_then(|spec| spec.worded(&key)).map_or_else(|| Arc::clone(&key), Arc::from) } else { r.str()? };
-    let format = match (Format::decode(r)?, flags & SPEC_UNIT != 0) {
-        (Format::Number(number), true) => Format::Number(NumberFormat { unit: spec.and_then(|spec| spec.unit).map(Arc::from), ..number }),
-        (_, true) => return Err(CodecError::BadNumber),
-        (format, false) => format,
-    };
-    let paint = r.opt(Paint::decode)?;
-    Ok(Column { key, label, format, paint })
-}
 
 fn put_full(w: &mut Writer, specs: &[ColumnSpec], state: &State) {
     let mut seen: Seen<'_> = HashMap::with_capacity_and_hasher(state.table.len().min(4096), FastHash);
@@ -358,18 +333,6 @@ fn take_population(r: &mut Reader<'_>) -> Result<Population, CodecError> {
     Ok(Population { refused, unplaced, breakdown: r.opt(why)? })
 }
 
-fn take_full(r: &mut Reader<'_>, specs: &[ColumnSpec]) -> Result<State, CodecError> {
-    let columns = r.list(|r| take_column(r, specs))?;
-    let width = columns.len();
-    let mut table = Table::new(columns);
-    let mut known = Vec::new();
-    for _ in 0..r.usize()? {
-        let row = take_row(r, &mut known, width)?;
-        table.push(row.key, row.cells).map_err(|_| CodecError::BadNumber)?;
-    }
-    let missing = take_missing(r)?;
-    Ok(State { table, missing, population: take_population(r)? })
-}
 
 struct Delta<'a> {
     missing: Option<Option<&'a Missing>>,
@@ -417,120 +380,8 @@ impl Delta<'_> {
     }
 }
 
-fn next_cells<'a>(old: &'a [Cell], new: &'a [Cell]) -> impl Iterator<Item = (usize, (&'a Cell, &'a Cell))> {
-    old.iter().zip(new).enumerate().filter(|(_, (a, b))| a != b)
-}
 
-fn diff<'a>(base: &'a State, next: &'a State) -> Option<Delta<'a>> {
-    if base.table.columns() != next.table.columns() {
-        return None;
-    }
-    let removed: Vec<usize> = base.table.rows().iter().enumerate().filter(|(_, r)| next.table.position(&r.key).is_none()).map(|(i, _)| i).collect();
-    let mut inserted = Vec::new();
-    let mut cells = Vec::new();
-    let mut kept = None;
-    for (at, row) in next.table.rows().iter().enumerate() {
-        match base.table.position(&row.key) {
-            Some(was) => {
-                if kept.is_some_and(|before| was < before) {
-                    return None;
-                }
-                kept = Some(was);
-                for (column, (a, b)) in next_cells(&base.table.rows()[was].cells, &row.cells) {
-                    cells.push((at, column, a, b));
-                }
-            }
-            None => inserted.push((at, &row.key, row.cells.as_slice())),
-        }
-    }
-    let missing = (base.missing != next.missing).then_some(next.missing.as_ref());
-    let population = (base.population != next.population).then_some(&next.population);
-    Some(Delta { missing, population, removed, inserted, cells })
-}
 
-fn apply(state: &mut State, specs: &[ColumnSpec], bytes: &[u8]) -> Result<(), CodecError> {
-    let mut r = Reader::new(bytes);
-    let flags = r.u8()?;
-    if flags & RESET != 0 {
-        let full = take_full(&mut r, specs)?;
-        if !r.is_done() {
-            return Err(CodecError::BadNumber);
-        }
-        *state = full;
-        return Ok(());
-    }
-    let missing = if flags & MISSING != 0 { Some(take_missing(&mut r)?) } else { None };
-    let population = if flags & POPULATION != 0 { Some(take_population(&mut r)?) } else { None };
-    let width = state.table.columns().len();
-    let mut removed = Vec::new();
-    let mut at = 0usize;
-    for _ in 0..r.usize()? {
-        at = at.checked_add(r.usize()?).ok_or(CodecError::BadNumber)?;
-        removed.push(state.table.rows().get(at).ok_or(CodecError::BadNumber)?.key.clone());
-    }
-    let mut known = Vec::new();
-    let mut inserted = Vec::new();
-    let mut at = 0usize;
-    for _ in 0..r.usize()? {
-        at = at.checked_add(r.usize()?).ok_or(CodecError::BadNumber)?;
-        inserted.push((at, take_row(&mut r, &mut known, width)?));
-    }
-    let len = state.table.len().checked_sub(removed.len()).ok_or(CodecError::BadNumber)? + inserted.len();
-    if inserted.last().is_some_and(|&(at, _)| at >= len) {
-        return Err(CodecError::BadNumber);
-    }
-    if removed.is_empty() && inserted.is_empty() {
-        let count = r.usize()?;
-        let mut cells = Vec::with_capacity(count);
-        let mut row = 0usize;
-        for _ in 0..count {
-            row = row.checked_add(r.usize()?).ok_or(CodecError::BadNumber)?;
-            let column = r.usize()?;
-            if row >= state.table.len() || column >= width {
-                return Err(CodecError::BadNumber);
-            }
-            let new = take_change(&mut r, &mut known, state.table.cell(row, column))?;
-            cells.push((row, column, new));
-        }
-        if !r.is_done() {
-            return Err(CodecError::BadNumber);
-        }
-        for (row, column, cell) in cells {
-            state.table.set(row, column, cell);
-        }
-        settle(state, missing, population);
-        return Ok(());
-    }
-    let order: Option<Vec<RowKey>> = (!removed.is_empty() || !inserted.is_empty()).then(|| {
-        let gone: std::collections::HashSet<&RowKey> = removed.iter().collect();
-        let mut kept = state.table.rows().iter().map(|row| &row.key).filter(|k| !gone.contains(k));
-        let mut added = inserted.iter().peekable();
-        (0..len).filter_map(|at| if added.peek().is_some_and(|(to, _)| *to == at) { added.next().map(|(_, row)| row.key.clone()) } else { kept.next().cloned() }).collect()
-    });
-    let count = r.usize()?;
-    let mut cells = Vec::with_capacity(count);
-    let mut row = 0usize;
-    for _ in 0..count {
-        row = row.checked_add(r.usize()?).ok_or(CodecError::BadNumber)?;
-        let column = u32::try_from(r.usize()?).map_err(|_| CodecError::BadNumber)?;
-        let key = match &order {
-            Some(order) => order.get(row).cloned(),
-            None => state.table.rows().get(row).map(|r| r.key.clone()),
-        }
-        .ok_or(CodecError::BadNumber)?;
-        let old = state.table.position(&key).map_or(&Cell::Empty, |at| state.table.cell(at, column as usize));
-        let new = take_change(&mut r, &mut known, old)?;
-        cells.push((key, column, new));
-    }
-    if !r.is_done() {
-        return Err(CodecError::BadNumber);
-    }
-    let moves = inserted.iter().map(|(at, row)| (row.key.clone(), u32::try_from(*at).unwrap_or(u32::MAX))).collect();
-    let inserted = inserted.into_iter().map(|(_, row)| row).collect();
-    state.table.change(&TableDelta { reset: None, removed, inserted, cells, moves }).map_err(|_| CodecError::BadNumber)?;
-    settle(state, missing, population);
-    Ok(())
-}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Changed {
@@ -584,71 +435,10 @@ pub fn changed(bytes: &[u8], width: usize) -> Result<Changed, CodecError> {
     Ok(out)
 }
 
-fn settle(state: &mut State, missing: Option<Option<Missing>>, population: Option<Population>) {
-    if let Some(missing) = missing {
-        state.missing = missing;
-    }
-    if let Some(population) = population {
-        state.population = population;
-    }
-}
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct StateCodec {
-    columns: &'static [ColumnSpec],
-}
 
-impl StateCodec {
-    pub fn of(descriptor: &'static Descriptor) -> Self {
-        Self { columns: descriptor.columns }
-    }
 
-    pub fn settled<'a>(&self, state: &State, bytes: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
-        if bytes.first().is_none_or(|flags| flags & RESET == 0) {
-            return std::borrow::Cow::Borrowed(bytes);
-        }
-        let mut w = Writer::default();
-        w.u8(RESET);
-        put_full(&mut w, self.columns, state);
-        std::borrow::Cow::Owned(w.bytes)
-    }
-}
 
-fn codec_error(_: CodecError) -> timeline::CodecError {
-    timeline::CodecError("dataset state does not decode")
-}
-
-impl timeline::Codec for StateCodec {
-    type State = Arc<State>;
-
-    fn encode_full(&mut self, state: &Arc<State>, out: &mut Vec<u8>) {
-        let mut w = Writer { bytes: std::mem::take(out) };
-        put_full(&mut w, self.columns, state);
-        *out = w.bytes;
-    }
-
-    fn decode_full(&mut self, bytes: &[u8]) -> Result<Arc<State>, timeline::CodecError> {
-        let mut r = Reader::new(bytes);
-        let state = take_full(&mut r, self.columns).map_err(codec_error)?;
-        if r.is_done() { Ok(Arc::new(state)) } else { Err(timeline::CodecError("dataset state has trailing bytes")) }
-    }
-
-    fn encode_delta(&mut self, base: &Arc<State>, new: &Arc<State>, out: &mut Vec<u8>) {
-        let mut w = Writer { bytes: std::mem::take(out) };
-        match diff(base, new) {
-            Some(delta) => delta.encode(&mut w),
-            None => {
-                w.u8(RESET);
-                put_full(&mut w, self.columns, new);
-            }
-        }
-        *out = w.bytes;
-    }
-
-    fn apply_delta(&mut self, state: &mut Arc<State>, delta: &[u8]) -> Result<(), timeline::CodecError> {
-        apply(Arc::make_mut(state), self.columns, delta).map_err(|_| timeline::CodecError("dataset state delta does not apply"))
-    }
-}
 
 type Image = Option<(RowKey, Vec<Cell>)>;
 
@@ -936,8 +726,6 @@ fn advance<K: Ord + Copy + Debug>(base: &mut Arc<State>, ids: &mut Vec<K>, row_k
     let mut inserted: Vec<(K, RowKey, Vec<Cell>)> = Vec::new();
     let mut changed: Vec<(usize, usize, Cell)> = Vec::with_capacity(singles.len());
     singles.sort_by_key(|&(id, column, _)| (id, column));
-    #[cfg(test)]
-    crate::fold::visit(changes.len() + bulk_sorted.as_ref().map_or(0, Vec::len) + singles.chunk_by(|a, b| a.0 == b.0).count());
     let mut found: Option<(K, Result<usize, usize>)> = None;
     let mut cursor = 0usize;
     let mut set = singles.drain(..).peekable();
@@ -1277,8 +1065,6 @@ fn advance_compact<K: Ord + Copy + Debug>(base: &mut CompactStore, ids: &mut Vec
     let mut old_cells_for_bytes: Vec<Cell> = Vec::new();
     let need_old_for_bytes = matches!(out, DeltaOut::Bytes(_));
     singles.sort_by_key(|&(id, column, _)| (id, column));
-    #[cfg(test)]
-    crate::fold::visit(changes.len() + bulk_sorted.as_ref().map_or(0, Vec::len) + singles.chunk_by(|a, b| a.0 == b.0).count());
     let mut found: Option<(K, Result<usize, usize>)> = None;
     let mut cursor = 0usize;
     let mut row_buf: Vec<Cell> = Vec::with_capacity(width);
@@ -1709,10 +1495,6 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         self.fault.as_deref()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn day_records(&self) -> usize {
-        self.day.rows.len() + self.day.cells.len()
-    }
 
     pub fn has(&self, id: K) -> bool {
         if let Some(bulk) = &self.bulk_sorted {

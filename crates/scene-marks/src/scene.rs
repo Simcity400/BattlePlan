@@ -258,8 +258,6 @@ impl Default for Scene {
 }
 
 fn put(order: &mut Vec<u32>, dirty: &mut Vec<u32>, at: u32, value: u32) {
-    #[cfg(test)]
-    crate::work::add(&crate::work::ORDER_PUTS, 1);
     let i = at as usize;
     if i == order.len() {
         order.push(value);
@@ -548,8 +546,6 @@ impl Scene {
                         if old == 0 || moved[old] != 0 {
                             continue;
                         }
-                        #[cfg(test)]
-                        crate::work::add(&crate::work::CLIP_REMAP, 1);
                         let rect = self.clips[old - 1];
                         let map = index.get_or_insert_with(|| clips.iter().enumerate().map(|(at, c)| (clip_bits(*c), (at + 1) as u16)).collect());
                         moved[old] = match map.get(&clip_bits(rect)) {
@@ -603,8 +599,6 @@ impl Scene {
     }
 
     fn same_items(&self, build: &Build) -> bool {
-        #[cfg(test)]
-        crate::work::add(&crate::work::ITEM_VISITS, build.items.len());
         let ends = build.ends();
         build.items.len() == self.items.len()
             && build.items.iter().zip(&self.items).enumerate().all(|(i, (it, old))| {
@@ -748,8 +742,6 @@ impl Scene {
     }
 
     fn place(&mut self) {
-        #[cfg(test)]
-        crate::work::add(&crate::work::PLACES, 1);
         let n = self.seq.len();
         let starts: Vec<u32> = self.seq.iter().map(|k| {
             let st = &self.marks[k];
@@ -793,8 +785,6 @@ impl Scene {
         self.need = need as usize;
         let bloated = cursor as usize > compaction_threshold(self.need, n);
         if bloated {
-            #[cfg(test)]
-            crate::work::add(&crate::work::COMPACTIONS, 1);
             keep.iter_mut().for_each(|k| *k = false);
             for st in self.marks.values_mut() {
                 st.shrunk |= st.cap > st.need();
@@ -893,8 +883,6 @@ impl Scene {
         }
         let mut unseen = self.active_slots - seen;
         if unseen > 0 {
-            #[cfg(test)]
-            crate::work::add(&crate::work::SLOT_SCANS, 1);
             self.active_slots = seen;
         }
         for i in 1..self.slots.len() {
@@ -998,8 +986,6 @@ impl Scene {
     }
 
     fn release_dead_slots(&mut self) {
-        #[cfg(test)]
-        crate::work::add(&crate::work::SLOT_SCANS, 1);
         let mut released = false;
         for i in 1..self.slots.len() {
             let dead = self.slots[i].as_ref().is_some_and(|s| s.exiting && s.fade <= 0.0);
@@ -1079,8 +1065,6 @@ impl Scene {
         let mut crossed = false;
         let mut moving = std::mem::take(&mut self.moving);
         moving.retain(|&i| {
-            #[cfg(test)]
-            crate::work::add(&crate::work::MOTION_VISITS, 1);
             let Some(st) = self.slots[usize::from(i)].as_mut() else { return false };
             if st.rate == 0.0 {
                 st.queued = false;
@@ -1229,8 +1213,6 @@ impl Scene {
 
     pub fn is_settled(&self) -> bool {
         self.numbers.active.is_empty() && self.moving.iter().all(|&i| {
-            #[cfg(test)]
-            crate::work::add(&crate::work::MOTION_VISITS, 1);
             self.slots[usize::from(i)].as_ref().is_none_or(|s| s.rate == 0.0)
         })
     }
@@ -1441,8 +1423,6 @@ impl Scene {
     }
 
     fn build_grid(&self, owned: &Owned, swept: bool) -> Grid {
-        #[cfg(test)]
-        crate::work::add(&crate::work::OWNED_GRID_BUILDS, 1);
         let fraction = if swept { None } else { Some(self.fraction) };
         let fraction_bits = self.fraction.to_bits();
         let mut bboxes = Vec::with_capacity(owned.regions.len());
@@ -1552,11 +1532,6 @@ impl Scene {
     }
 
     fn holding(&self, owned: &Owned, region: &Region, point: Point) -> Option<Transform> {
-        #[cfg(test)]
-        {
-            crate::work::add(&crate::work::HIT_TESTS, 1);
-            crate::work::add(&crate::work::OWNED_PICK_VISITS, 1);
-        }
         let mut last_glyph = None;
         self.records(owned, region).find_map(|r| {
             if !keep_glyph(r, &mut last_glyph) {
@@ -1598,8 +1573,6 @@ impl Scene {
         let mut cur = head;
         let mut acc: Option<Rect> = None;
         while cur != u32::MAX {
-            #[cfg(test)]
-            crate::work::add(&crate::work::OWNED_EXTENT_VISITS, 1);
             if let Some(ext) = self.region_extent(owned, &owned.regions[cur as usize]) {
                 acc = Some(match acc {
                     Some(a) => a.union(&ext),
@@ -1665,44 +1638,6 @@ impl Scene {
         self.regions().find_map(|(h, clip)| self.posed(h, clip, point))
     }
 
-    #[cfg(test)]
-    pub(crate) fn pick_linear_oracle(&self, point: Point) -> Option<Hit> {
-        let owned = self.owned_index();
-        for region in owned.regions.iter().rev() {
-            let held = self.records(owned, region).find_map(|r| {
-                let t = self.slot_transform(r.slot);
-                let ok = self.takes_input(r.slot) && self.clip_rect(r.clip).is_none_or(|c| c.contains(point)) && crate::pick::holds(r, &t, self.fraction, region.laid, region.reach, point);
-                ok.then_some(t)
-            });
-            if let Some(t) = held {
-                let local = Point::new((point.x - t.translate.x) / t.scale.x, (point.y - t.translate.y) / t.scale.y);
-                let rect = owned
-                    .regions
-                    .iter()
-                    .filter(|r| r.target == region.target)
-                    .filter_map(|r| self.region_extent(owned, r))
-                    .reduce(|a, b| a.union(&b))
-                    .unwrap_or(Rect::new(point.x, point.y, point.x, point.y));
-                return Some(Hit { key: region.target, rect, local });
-            }
-        }
-        self.regions().find_map(|(h, clip)| {
-            if !self.takes_input(h.slot) || clip.is_some_and(|c| !c.contains(point)) {
-                return None;
-            }
-            let t = self.slot_transform(h.slot);
-            let rect = transform_rect(&t, rect_at(h.rect, self.fraction));
-            if !rect.contains(point) {
-                return None;
-            }
-            let local = Point::new((point.x - t.translate.x) / t.scale.x, (point.y - t.translate.y) / t.scale.y);
-            if !(local.x.is_finite() && local.y.is_finite()) {
-                return None;
-            }
-            Some(Hit { key: h.key, rect: clipped(rect, clip), local })
-        })
-    }
-
     fn regions(&self) -> impl Iterator<Item = (&BuiltHit, Option<Rect>)> + '_ {
         (0..=self.items.len()).rev().flat_map(move |above| {
             let (lo, hi) = (self.fading.partition_point(|f| (f.above as usize) < above), self.fading.partition_point(|f| (f.above as usize) <= above));
@@ -1730,8 +1665,6 @@ impl Scene {
     }
 
     fn posed(&self, h: &BuiltHit, clip: Option<Rect>, point: Point) -> Option<Hit> {
-        #[cfg(test)]
-        crate::work::add(&crate::work::HIT_TESTS, 1);
         if !self.takes_input(h.slot) || clip.is_some_and(|c| !c.contains(point)) {
             return None;
         }
@@ -1946,8 +1879,6 @@ fn cut_cycles(parents: &mut [Option<u32>]) -> Vec<usize> {
         }
         let mut i = start;
         loop {
-            #[cfg(test)]
-            crate::work::add(&crate::work::ANCESTORS, 1);
             state[i] = WALKING;
             path.push(i);
             let Some(p) = parents[i].map(|p| p as usize) else { break };
@@ -1979,8 +1910,6 @@ fn inherited_hours(nodes: &[&BuiltNode], parents: &[Option<u32>]) -> Vec<Option<
             if let Some(h) = hours[i] {
                 break h;
             }
-            #[cfg(test)]
-            crate::work::add(&crate::work::ANCESTORS, 1);
             if let Some(h) = nodes[i].node.hour {
                 hours[i] = Some(Some(h));
                 break Some(h);

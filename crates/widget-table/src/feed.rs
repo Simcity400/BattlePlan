@@ -122,7 +122,7 @@ fn moment(m: &TableModel, c: Cols, r: usize) -> Moment<'_> {
 }
 
 fn day_of(hour: i32) -> i32 {
-    (hour - HOUR_EPOCH + 1).div_euclid(HOURS_PER_DAY)
+    hour.saturating_sub(HOUR_EPOCH).saturating_add(1).div_euclid(HOURS_PER_DAY)
 }
 
 fn day_words(hour: i32, year: bool) -> String {

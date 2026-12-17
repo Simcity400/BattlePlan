@@ -967,6 +967,8 @@ fn stamp_of(
     h.finish()
 }
 
+
+
 trait TrainingTag {
     fn len_tag(&self) -> (u8, usize);
 }

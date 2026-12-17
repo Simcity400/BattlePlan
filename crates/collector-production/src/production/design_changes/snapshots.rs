@@ -87,17 +87,6 @@ impl<'a> History<'a> {
     pub(super) fn new(rows: &'a [rows::VariantChangeRow], shared: &'a Shared) -> Self {
         Self { rows, shared }
     }
-    #[cfg(test)]
-    pub(super) fn from_rows(rows: &'a [rows::VariantChangeRow]) -> Self {
-        static EMPTY: Shared = Shared {
-            entries: Vec::new(),
-            heap_bytes: 0,
-        };
-        Self {
-            rows,
-            shared: &EMPTY,
-        }
-    }
     pub(super) fn len(self) -> usize {
         self.rows.len() + self.shared.len()
     }
@@ -162,24 +151,5 @@ impl Shared {
                     .ok_or("variant shared snapshot index invalid")
             }
         })
-    }
-    #[cfg(test)]
-    pub fn materialize(
-        &self,
-        output: &mut Vec<rows::VariantChangeRow>,
-    ) -> Result<(), &'static str> {
-        if !self.entries.is_empty() {
-            let mut rows = engine_allocation::vec(output.len() + self.len())
-                .map_err(|_| "variant shared history allocation failed")?;
-            for change in self.iter(output) {
-                rows.push(
-                    change?
-                        .try_clone()
-                        .map_err(|_| "variant shared history row invalid")?,
-                );
-            }
-            *output = rows;
-        }
-        Ok(())
     }
 }

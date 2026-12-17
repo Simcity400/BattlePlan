@@ -10,9 +10,6 @@ use dashboard_text::subunit_requirements::Content as SubUnitSheets;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-#[cfg(test)]
-mod tests;
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EntityStat {

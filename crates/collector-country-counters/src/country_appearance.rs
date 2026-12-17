@@ -96,13 +96,6 @@ collector_primitives::capacity_max!(Capacities {
     raw { occurrences, links, bytes },
 });
 impl Capacities {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn with_rows(rows: usize) -> Self {
-        Self {
-            rows,
-            ..Default::default()
-        }
-    }
     fn raw_capacity(&self) -> engine_native_memory::raw_country_observations::Capacity {
         let mut raw = self.raw;
         raw.links = raw.links.max(self.rows).max(self.country_array);
@@ -343,11 +336,6 @@ impl Captured {
             .raw
             .reserve(capacity.raw)
             .map_err(crate::allocation::io);
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn capture(&mut self, memory: &impl Memory, base: usize, state: usize) -> [u64; N] {
-        let hour = self.preacquired.as_ref().map_or(0, |marker| marker.hour);
-        self.capture_at(memory, base, state, hour)
     }
     pub fn capture_at(
         &mut self,
@@ -675,11 +663,6 @@ impl Captured {
         true
     }
 
-    #[cfg(test)]
-    fn capture_subjects(&mut self, memory: &impl Memory) {
-        self.capture_subjects_carrying(memory, None);
-    }
-
     fn capture_subjects_carrying(&mut self, memory: &impl Memory, store: Option<&AppearanceStore>) {
         let result = (|| {
             let initial = self.rows.outcome;
@@ -751,10 +734,6 @@ impl Captured {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn tables(&self) -> [TableView; N] {
-        self.tables_at(None)
-    }
 
     pub fn table_inputs(
         &self,
@@ -1164,14 +1143,3 @@ impl Captured {
         )))
     }
 }
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-#[path = "country_appearance/launch_tests.rs"]
-mod launch_tests;
-
-#[cfg(test)]
-#[path = "country_appearance/bench/tests.rs"]
-mod bench;

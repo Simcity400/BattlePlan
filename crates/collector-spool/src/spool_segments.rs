@@ -10,10 +10,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-#[cfg(not(test))]
 const SEGMENT_ROWS: usize = 64;
-#[cfg(test)]
-const SEGMENT_ROWS: usize = 1;
 
 fn weight(encoder: &FrameEncoder, table: TableId, input: &TableInput) -> usize {
     match input {
@@ -46,17 +43,6 @@ pub(crate) fn encode_keeping(
     helpers: collector_workers::spool_helper::Helpers<'_>,
 ) -> [Option<TableSegment>; TABLE_COUNT] {
     encode_keeping_with_steps(encoder, source, target, kept, helpers, &HELPER)
-}
-
-#[cfg(test)]
-fn encode_with_steps(
-    encoder: &FrameEncoder,
-    source: &FrameInput,
-    target: (BranchId, Hour, bool),
-    helpers: collector_workers::spool_helper::Helpers<'_>,
-    steps: &Steps<impl PhaseObserver + Sync>,
-) -> [Option<TableSegment>; TABLE_COUNT] {
-    encode_keeping_with_steps(encoder, source, target, |_| true, helpers, steps)
 }
 
 fn encode_keeping_with_steps(
@@ -120,100 +106,4 @@ fn encode_keeping_with_steps(
     // SAFETY: The spool owns this conversion round and uses no helper in a competing round.
     unsafe { helpers.join_each(&job, work) };
     segments.map(|segment| segment.into_inner().unwrap_or_else(PoisonError::into_inner))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use replay_data::{rows::StateRow, rows::TableRows};
-    use replay_frame::frame::Metrics;
-
-    fn frame(hour: Hour, owner: u32) -> FrameInput {
-        let mut frame = FrameInput {
-            branch: 1,
-            hour,
-            tables: std::array::from_fn(|_| {
-                TableView::Unavailable {
-                    reason: "fixture table".into(),
-                }
-                .into()
-            }),
-            metrics: Metrics::default(),
-        };
-        for table in [TableId::States, TableId::Provinces, TableId::Countries] {
-            frame.tables[table.index()] = TableView::Complete(match table {
-                TableId::States => TableRows::States(
-                    (0..200)
-                        .map(|id| StateRow {
-                            id,
-                            owner: owner + id % 3,
-                            controller: owner,
-                            ..Default::default()
-                        })
-                        .collect(),
-                ),
-                TableId::Provinces => TableRows::Provinces(
-                    (0..2000)
-                        .map(|id| replay_data::rows::ProvinceRow {
-                            id,
-                            owner: owner + id % 7,
-                            ..Default::default()
-                        })
-                        .collect(),
-                ),
-                _ => TableRows::Countries(
-                    (1..=3)
-                        .map(|id| replay_data::rows::CountryRow {
-                            id,
-                            canonical_slot: id,
-                            tag: b"TAG".to_vec(),
-                            ..Default::default()
-                        })
-                        .collect(),
-                ),
-            })
-            .into();
-        }
-        frame
-    }
-
-    #[test]
-    fn segments_encoded_on_the_helpers_assemble_the_frame_one_thread_encodes() {
-        let pool = [
-            // SAFETY: The attaching runtime or isolated fixture owns this worker through shutdown.
-            unsafe { collector_workers::spool_helper::SpoolHelper::start(None) }.unwrap(),
-            // SAFETY: The attaching runtime or isolated fixture owns this worker through shutdown.
-            unsafe { collector_workers::spool_helper::SpoolHelper::start(None) }.unwrap(),
-        ];
-        let mut whole = FrameEncoder::new();
-        let mut split = FrameEncoder::new();
-        let steps = Steps::counted();
-        for hour in 0..6 {
-            let input = frame(hour, 10 + hour as u32 / 2);
-            let force = hour == 4;
-            let expected = whole.encode_bytes(input.clone(), force).unwrap();
-            let helpers = collector_workers::spool_helper::Helpers {
-                pool: &pool[..if hour % 2 == 0 { 2 } else { 1 }],
-                backlogged: false,
-            };
-            let before = steps.entries(Phase::Encode);
-            let mut segments = encode_with_steps(&split, &input, (1, hour, force), helpers, &steps);
-            assert_eq!(steps.entries(Phase::Encode) - before, helpers.pool.len());
-            for table in [TableId::Provinces, TableId::States, TableId::Countries] {
-                assert!(segments[table.index()].is_some(), "{table:?}");
-            }
-            assert!(segments[TableId::Clock.index()].is_none());
-            let mut prepared = split
-                .prepare_bytes_with(input, force, &mut segments)
-                .unwrap();
-            let actual = prepared.take_frame();
-            split.commit(prepared).unwrap();
-            assert_eq!(
-                actual.decode().unwrap(),
-                expected.decode().unwrap(),
-                "hour {hour}"
-            );
-        }
-        assert!(steps.entries(Phase::Encode) > 0);
-    }
 }

@@ -101,7 +101,3 @@ fn mission_stats(memory: &impl Memory, wing: usize, kind: u32) -> Fact<usize> {
         .and_then(|array| array.element(index, crate::cair_wing::mission_stat_stride()))
         .ok_or("transport original air mission stat index/header refused")
 }
-
-#[cfg(test)]
-#[path = "transport_spotting_graph_tests.rs"]
-mod tests;

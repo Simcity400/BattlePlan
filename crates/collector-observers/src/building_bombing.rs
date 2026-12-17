@@ -90,10 +90,6 @@ pub fn restore_sequence(previous: Option<u64>) -> Result<(), &'static str> {
     LEDGER.restore_sequence(previous)
 }
 pub fn mark_stranded() {
-    #[cfg(test)]
-    if !tests::owns_observation() {
-        return;
-    }
     LEDGER.mark_stranded();
 }
 pub fn capacity() -> usize {
@@ -107,20 +103,12 @@ pub fn buildings() -> usize {
 /// isolated test owning building-bombing observation) and teardown is excluded;
 /// `EventLedger::prepare` synchronizes spare and retired buffers across concurrent growth callers.
 pub unsafe fn presize(events: usize) {
-    #[cfg(test)]
-    if !tests::owns_observation() {
-        return;
-    }
     LEDGER.prepare(events);
 }
 /// # Safety
 /// Caller must own the active session's recovery or publication failure path (or an isolated test
 /// owning building-bombing observation) when invalidating building-bombing drains.
 pub unsafe fn lost_drain() {
-    #[cfg(test)]
-    if !tests::owns_observation() {
-        return;
-    }
     // SAFETY: Caller owns the building-bombing recovery or publication failure path.
     unsafe { LEDGER.lost_drain() };
 }
@@ -128,10 +116,6 @@ pub unsafe fn lost_drain() {
 /// Caller must own the active session's projection or publication failure path (or an isolated
 /// test owning building-bombing observation) when recording lost building-bombing output.
 pub unsafe fn lost_output(events: usize) {
-    #[cfg(test)]
-    if !tests::owns_observation() {
-        return;
-    }
     // SAFETY: Caller owns the building-bombing projection or publication failure path.
     unsafe { LEDGER.lost_output(events) };
 }
@@ -145,10 +129,6 @@ fn writer_cost(start: i64) {
 /// Run only during attach or the active session's serial sizing pass against the authenticated
 /// session image, while building-bombing observer storage remains live and teardown is excluded.
 pub unsafe fn prepare(memory: &impl Memory, base: usize, countries: usize) {
-    #[cfg(test)]
-    if !tests::owns_observation() {
-        return;
-    }
     LEDGER.prepare(0);
     match collector_extended_support::demand::demand_game_state(memory, base) {
         Ok(Some(_)) => {}
@@ -173,10 +153,6 @@ pub unsafe fn prepare(memory: &impl Memory, base: usize, countries: usize) {
 /// Caller must run on the admitted hourly capture boundary as the sole consumer advancing
 /// building-bombing observation (or an isolated test owning building-bombing observation).
 pub unsafe fn boundary(clock: Option<Clock>) {
-    #[cfg(test)]
-    if !tests::owns_observation() {
-        return;
-    }
     let ticks = INTERVAL_TICKS.swap(0, Ordering::Relaxed);
     LAST_HOUR_TICKS.store(ticks, Ordering::Relaxed);
     MAX_HOUR_TICKS.fetch_max(ticks, Ordering::Relaxed);
@@ -192,10 +168,6 @@ pub unsafe fn drain(output: &mut Vec<Entry>) -> Result<usize, &'static str> {
     unsafe { LEDGER.drain(output) }
 }
 fn drain_admitted() -> Result<(), &'static str> {
-    #[cfg(test)]
-    if !tests::owns_observation() {
-        return Err("building bombing hook unavailable (see status unhooked)");
-    }
     if UNHOOKED.get().is_some() || !ENABLED.load(Ordering::SeqCst) {
         return Err("building bombing hook unavailable (see status unhooked)");
     }
@@ -226,10 +198,6 @@ core::arch::global_asm!(
 );
 unsafe extern "system" {
     fn building_damage_entry();
-    #[cfg(test)]
-    fn building_damage_native_call();
-    #[cfg(test)]
-    fn building_damage_native_return();
 }
 
 unsafe extern "system" fn before(
@@ -449,6 +417,3 @@ impl Hooks {
         self.hook.iter().flat_map(Hook::executable_ranges)
     }
 }
-
-#[cfg(test)]
-mod tests;

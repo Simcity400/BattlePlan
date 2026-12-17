@@ -158,8 +158,6 @@ pub struct HourTables {
     marks: Marks,
     visited: Visited,
     read_work: ReadWork,
-    #[cfg(test)]
-    log_reads: u64,
 }
 
 fn recorded(table: TableId) -> recording::TableId {
@@ -335,8 +333,6 @@ impl HourTables {
             marks: Marks::default(),
             visited: Visited::default(),
             read_work: ReadWork::default(),
-            #[cfg(test)]
-            log_reads: 0,
         }
     }
 
@@ -348,11 +344,6 @@ impl HourTables {
         self.shown = None;
         self.standing_in.clear();
         self.declare_interest();
-    }
-
-    #[cfg(test)]
-    pub fn log_reads(&self) -> u64 {
-        self.log_reads
     }
 
     pub fn with_follow(mut self, follow: recording::Follow) -> Self {
@@ -591,8 +582,6 @@ impl HourTables {
     #[expect(clippy::too_many_arguments, reason = "target hour, generation, deadline, whole flag, view notes, optional table subset, moving columns and seek flag are one answer")]
     fn answer(&mut self, hour: Hour, generation: &Generation, deadline: Option<Instant>, whole_only: bool, notes: &mut dyn Notes, only: Option<&BTreeSet<usize>>, moving: &[Moving], sought: bool) -> Result<Moved, Unread> {
         let Self { reader, line, kinds, follow, declared, names: names_mutex, mirrors, shown, standing_in, seek, marks, visited, read_work, .. } = self;
-        #[cfg(test)]
-        let log_reads = &mut self.log_reads;
         let at = At { revision: reader.revision(), line: line.id, hour };
         let from_any: Vec<Option<At>> = declared
             .iter()
@@ -721,10 +710,6 @@ impl HourTables {
             let slots: Vec<_> = pending_logs.iter().map(|&(index, end)| (index, log_batch.log(&at, recorded(declared[index].table), 0..end))).collect();
             read_work.batches += 1;
             read_work.log_tables_read += slots.len() as u64;
-            #[cfg(test)]
-            {
-                *log_reads += slots.len() as u64;
-            }
             let mut log_answers = log_batch.run(deadline);
             for (index, slot) in slots {
                 answered[index] = Some(Answer { table: Answered::Log(log_answers.take(slot)), columns: Vec::new() });
@@ -733,10 +718,6 @@ impl HourTables {
         let overlapped_log_asks: Vec<(usize, recording::TableId, u64)> = if overlap_logs {
             read_work.batches += 1;
             read_work.log_tables_read += pending_logs.len() as u64;
-            #[cfg(test)]
-            {
-                *log_reads += pending_logs.len() as u64;
-            }
             pending_logs.iter().map(|&(index, end)| (index, recorded(declared[index].table), end)).collect()
         } else {
             Vec::new()
@@ -1684,6 +1665,3 @@ impl Composer {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

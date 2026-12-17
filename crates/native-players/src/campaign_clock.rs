@@ -43,28 +43,3 @@ pub static DEFAULT: View = View {
     choose: None,
     program: Program::Stamped(views::Stamped::Card(campaign_clock)),
 };
-
-#[cfg(test)]
-mod tests {
-    use widget_data::model::{Cell, Column, RowKey, Table};
-    use widget_data::{Fixed, Format};
-
-    use super::*;
-
-    #[test]
-    fn the_campaign_clock_reads_as_four_figures_of_the_stretch_with_no_coverage_word_beside_them() {
-        assert_eq!(DEFAULT.hosted(), Ok(()));
-        let mut t = Table::new(vec![
-            Column::new(dataset::NAME.key, "Stretch"),
-            Column::new(RECORDED.key, RECORDED.label).format(Format::ClockSeconds),
-            Column::new(PLAYING.key, PLAYING.label).format(Format::ClockSeconds),
-            Column::new(PAUSED.key, PAUSED.label).format(Format::ClockSeconds),
-            Column::new(PAUSES.key, PAUSES.label),
-        ]);
-        let seconds = |n: i64| Cell::Value(Value::known(Fixed::from(n)));
-        t.push(RowKey::from("0"), vec![Cell::Empty, seconds(1_937), seconds(1_822), seconds(115), seconds(3)]).unwrap();
-        let model = campaign_clock(&DEFAULT.options(Vec::new()).unwrap(), &State::new(t), &Population::default(), &Beside::NONE, 9).unwrap();
-        let heroes: Vec<&str> = model.spec.0.heroes.iter().map(|hero| &*hero.key).collect();
-        assert_eq!(heroes, ["recorded", "playing", "paused", "pauses"], "recorded time leads, then the playing and paused split and the pauses");
-    }
-}

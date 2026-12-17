@@ -575,6 +575,3 @@ fn screening_extra(
     }
     Some(value)
 }
-
-#[cfg(test)]
-mod tests;

@@ -285,45 +285,6 @@ impl Captured {
         naval_missions
     }
 
-    #[cfg(test)]
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the inline capture takes the modifier guard and naval-mission loan beside the hourly operands"
-    )]
-    pub(crate) fn capture_ordinary_inline(
-        &mut self,
-        countries: &engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
-        memory: &impl Memory,
-        base: usize,
-        state: usize,
-        hour: i32,
-        fresh_modifier_guard: Result<(), &'static str>,
-        naval_missions: NavalMissionLoan,
-    ) -> NavalMissionLoan {
-        let mut parts = self.take_ordinary_parts(
-            countries,
-            base,
-            state,
-            hour,
-            fresh_modifier_guard,
-            naval_missions,
-        );
-        let mut request = self.take_ordinary_request(countries, base, state, hour);
-        for part in &mut parts {
-            part.part
-                .capture(memory, base, state, hour, part.fresh_modifier_guard);
-        }
-        request.packs.capture_at(memory, base, state, hour);
-        let loan = self.restore_ordinary_request(request, None, parts.map(|part| (part, None)));
-        self.combat_details.settle_owned();
-        self.naval_bases.decode_owned();
-        self.group_counters.decode_owned();
-        self.naval_counters.decode_owned();
-        self.naval_mission_inputs.decode_owned();
-        self.railway_guns.decode_owned();
-        loan
-    }
-
     fn swap_ordinary(&mut self, packs: &mut OrdinaryPacks) {
         std::mem::swap(&mut self.country_appearance, &mut packs.country_appearance);
         std::mem::swap(&mut self.country_counters, &mut packs.country_counters);
@@ -1233,17 +1194,6 @@ impl OrdinaryPacks {
         .ok()
     }
 
-    #[cfg(test)]
-    pub(crate) fn capture_at(
-        &mut self,
-        memory: &impl Memory,
-        base: usize,
-        game_state: usize,
-        hour: i32,
-    ) {
-        self.capture_at_carried(memory, base, game_state, hour, None);
-    }
-
     pub(crate) fn capture_at_carried(
         &mut self,
         memory: &impl Memory,
@@ -1627,15 +1577,6 @@ impl OrdinaryPart {
         ]
     }
 
-    #[cfg(test)]
-    pub(super) fn spare_box_bytes() -> usize {
-        size_of::<OrdinaryCombatPacks>()
-            + size_of::<OrdinaryNavalPacks>()
-            + size_of::<OrdinaryMapPacks>()
-            + size_of::<OrdinaryTaskForcePacks>()
-            + size_of::<OrdinaryNavyPacks>()
-    }
-
     pub fn allocated_bytes(&self) -> usize {
         match self {
             Self::Combat(packs) => {
@@ -1910,14 +1851,6 @@ pub(crate) struct RaidStateStores {
 }
 
 impl RaidStateStores {
-    #[cfg(test)]
-    pub fn new() -> Self {
-        Self {
-            states: Box::new(collector_certificates::slicing::SliceFingerprints::new()),
-            buildings: Box::new(collector_certificates::slicing::SliceFingerprints::new()),
-            routes: Box::new(collector_certificates::slicing::SliceFingerprints::new()),
-        }
-    }
 }
 
 pub(crate) struct SlowPacks {
@@ -2186,44 +2119,6 @@ impl RaidStatePacks {
         scatter(&raid_state_inputs::TABLES, state, &mut ticks);
         scatter(&resource_map::TABLES, resource, &mut ticks);
         self.ticks = ticks;
-    }
-
-    #[cfg(test)]
-    pub fn capture(
-        &mut self,
-        memory: &impl Memory,
-        base: usize,
-        game_state: usize,
-        hour: i32,
-        force_full: bool,
-        stores: &mut RaidStateStores,
-    ) {
-        let _allocation_phase =
-            collector_memory::terminal::enter(collector_memory::terminal::Phase::Extended);
-        let state = self.raid_state_inputs.capture_sliced(
-            memory,
-            base,
-            game_state,
-            hour,
-            force_full,
-            Some(raid_state_inputs::Stores {
-                states: &mut stores.states,
-                countries: &mut stores.buildings,
-                changes: &collector_observers::raid_changes::Observer,
-            }),
-        );
-        let resource = self.resource_map.capture_deferred(
-            memory,
-            base,
-            game_state,
-            hour,
-            force_full,
-            Some(resource_map::Stores {
-                routes: &mut stores.routes,
-                changes: &collector_observers::raid_changes::Observer,
-            }),
-        );
-        self.record_ticks(state, resource);
     }
 }
 
@@ -3054,26 +2949,6 @@ pub(crate) struct FinalInputsRequest {
     finished: [bool; 15],
 }
 impl FinalInputsRequest {
-    #[cfg(test)]
-    pub fn allocated_bytes(&self) -> u64 {
-        (self.divisions.allocated_bytes()
-            + self.new_divisions.allocated_bytes()
-            + self.experience.allocated_bytes()
-            + self.production.allocated_bytes()
-            + self.economy.allocated_bytes()
-            + self.session.allocated_bytes()
-            + self.characters.allocated_bytes()
-            + self.destruction.allocated_bytes()
-            + self.naval_sources.allocated_bytes()
-            + self.air_losses.allocated_bytes()
-            + self.air_records.allocated_bytes()
-            + self.bombing.allocated_bytes()
-            + self.engagement_refreshes.allocated_bytes()
-            + self.nuclear.allocated_bytes()
-            + self.market.allocated_bytes()
-            + self.intel.allocated_bytes()) as u64
-    }
-
     pub fn capture(&mut self, memory: &impl Memory) -> FinalInputsReport {
         let sources = self.divisions.sources();
         let new_divisions =

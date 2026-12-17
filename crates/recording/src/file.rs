@@ -1445,12 +1445,8 @@ impl Cursor for FileCursor {
     }
 
     fn advance(&mut self, plane: &mut Plane, undo: Option<&mut Undo>, hour: Hour) -> io::Result<()> {
-        #[cfg(test)]
-        let before = self.cursor.decoded();
         let mut sink = PlaneSink { convert: &self.convert, plane, undo };
         let advanced = self.file.advance_streaming(&self.entry, &mut self.cursor, hour, &mut sink).map_err(|error| damaged_epoch(error, &self.title, self.cursor.first()));
-        #[cfg(test)]
-        crate::counts::decoded(self.cursor.decoded() - before);
         advanced
     }
 

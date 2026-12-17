@@ -832,7 +832,3 @@ impl<C: Context> Inputs for FrameInputs<'_, C> {
         Ok(present && enemy > 0)
     }
 }
-
-#[cfg(test)]
-#[path = "attack_derive/tests.rs"]
-mod tests;

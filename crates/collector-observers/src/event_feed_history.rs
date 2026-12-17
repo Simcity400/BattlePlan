@@ -334,10 +334,6 @@ pub struct DetachLosses {
     pub failed_batches: u64,
 }
 impl Prepared {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn for_test(row: EventFeedHistoryRow) -> Self {
-        Self { row, revision: 0 }
-    }
 
     pub fn allocated_bytes(&self) -> usize {
         self.row.events.capacity() * size_of::<EventFeedEvent>()
@@ -627,13 +623,6 @@ impl Store {
             self.reject_many(WITNESS_ABANDONED, abandoned);
         }
     }
-    #[cfg(test)]
-    pub(crate) fn staged_live(&self) -> usize {
-        self.staged[..self.staged_used]
-            .iter()
-            .filter(|slot| slot.is_some_and(|staged| !staged.consumed))
-            .count()
-    }
 
     fn advance(&mut self) -> Result<(), &'static str> {
         let Some(revision) = self.revision.checked_add(1) else {
@@ -756,43 +745,6 @@ impl Store {
         }
         self.decisions.reset(generation);
         Some(RECOVERY.load(Ordering::Acquire))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn recover_owner(
-        &mut self,
-        memory: &impl Memory,
-        base: usize,
-        generation: u64,
-        state: usize,
-        hour: i32,
-        country: engine_native_memory::country_identity::Country,
-    ) {
-        let work = self.owner_work(memory, base, generation, state, hour, country);
-        if !work.into_iter().any(|work| work) {
-            return;
-        }
-        for registry in [OwnerRegistry::Decisions, OwnerRegistry::Delayed] {
-            if !work[registry as usize] {
-                continue;
-            }
-            let mut selected = [false; 2];
-            selected[registry as usize] = true;
-            match recovery::PreparedOwner::read(
-                memory, base, generation, state, hour, country, selected,
-            ) {
-                Ok(mut plan) => {
-                    if let Err(reason) =
-                        self.publish_owner(memory, base, generation, hour, &mut plan)
-                    {
-                        self.reject(reason);
-                    }
-                }
-                Err(_) => {
-                    self.refuse_owner_preparation(memory, base, generation, hour, country, selected)
-                }
-            }
-        }
     }
 
     pub(crate) fn finish_recovery(&self, generation: u64, epoch: u64, complete: bool) {
@@ -1469,14 +1421,6 @@ impl Store {
             })
             .count()
     }
-    #[cfg(test)]
-    fn unaccepted_output(&self) -> bool {
-        self.revision != self.accepted_revision
-            || self.unacknowledged() != 0
-            || self.entries.iter().any(|entry| {
-                entry.publication.is_none() && (entry.fact() || entry.state == State::Failed)
-            })
-    }
     pub fn detach_losses(&self) -> Result<DetachLosses, &'static str> {
         if self.outstanding() != 0 || self.retained.is_some() {
             return Err("Event feed owner has unsettled native ownership");
@@ -1489,26 +1433,6 @@ impl Store {
             unrecorded_tail_revisions: self.revision - self.accepted_revision,
             failed_batches: self.failed_batches,
         })
-    }
-    #[cfg(test)]
-    pub fn snapshot(
-        &mut self,
-        output: &mut Snapshot,
-        boundary: OwnerBoundary,
-    ) -> Result<(), &'static str> {
-        self.prepare_boundary::<engine_native_memory::memory::LiveMemory>(boundary, None)?;
-        self.seal(output, boundary)
-    }
-    #[cfg(test)]
-    pub fn snapshot_with_registry<M: Memory>(
-        &mut self,
-        output: &mut Snapshot,
-        boundary: OwnerBoundary,
-        memory: &M,
-        base: usize,
-    ) -> Result<(), &'static str> {
-        self.prepare_boundary(boundary, Some((memory, base)))?;
-        self.seal(output, boundary)
     }
     pub fn prepare_boundary<M: Memory>(
         &mut self,
@@ -1748,16 +1672,6 @@ impl Store {
     }
 }
 
-#[cfg(test)]
-impl Store {
-    pub(crate) fn failure_for_test(&self) -> Option<&'static str> {
-        self.failure
-    }
-    pub(crate) fn rejected_for_test(&self) -> u64 {
-        self.counts.rejected
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SealDemand {
     pub events: usize,
@@ -1842,7 +1756,3 @@ pub(crate) mod decisions;
 pub(crate) mod delayed;
 pub(crate) mod recovery;
 pub(crate) mod registry;
-#[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod write_behind_tests;

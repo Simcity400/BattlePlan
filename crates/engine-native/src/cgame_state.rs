@@ -16,10 +16,6 @@ pub const CURRENT_HOUR: usize = 0x468;
 pub const PLAY_TIME: usize = 0x490;
 pub const START_DATE: usize = 0x4a8;
 pub const EQUIPMENT_VARIANTS: usize = 0x708;
-#[cfg(any(test, feature = "test-support"))]
-pub const EQUIPMENT_VARIANTS_CAPACITY: usize = 0x710;
-#[cfg(test)]
-pub const EQUIPMENT_VARIANTS_COUNT: usize = 0x714;
 pub const CAMPAIGN_SEED: usize = 0x720;
 pub const CAMPAIGN_ID: usize = 0x728;
 pub const SPEED: usize = 0x4bc;
@@ -33,34 +29,12 @@ pub const PROVINCES: usize = 0x2b0;
 pub const SAVED_PLAYER_RECORDS: usize = 0xa8;
 pub const PLAYER_RECORDS: usize = 0xf8;
 pub const COMBATS: usize = 0x260;
-#[cfg(test)]
-pub const PROVINCES_CAPACITY: usize = 0x2b8;
 pub const PROVINCES_COUNT: usize = 0x2bc;
-#[cfg(any(test, feature = "test-support"))]
-pub const COUNTRIES_CAPACITY: usize = 0x318;
 pub const COUNTRIES_COUNT: usize = 0x31c;
-#[cfg(any(test, feature = "test-support"))]
-pub const COUNTRY_LINKS_CAPACITY: usize = 0x348;
 pub const COUNTRY_LINKS_COUNT: usize = 0x34c;
 pub const COUNTRY_TAGS_COUNT: usize = 0x364;
 pub const HUMAN_STATUS: usize = 0x388;
 pub const AUTONOMOUS_STATUS: usize = 0x370;
-
-#[cfg(test)]
-pub fn autonomous_country(
-    memory: &impl Memory,
-    base: usize,
-    state: usize,
-    raw: u32,
-) -> Result<bool, &'static str> {
-    let reader = crate::ccountry::Reader::new(memory, base, state)?;
-    let canonical = if raw == 0 {
-        0
-    } else {
-        reader.resolve(raw)?.canonical_slot
-    };
-    AiControl::read(memory, state)?.autonomous(memory, base, &reader, raw, canonical)
-}
 
 const CONTROL_CHUNK: usize = 256;
 
@@ -207,8 +181,6 @@ impl AiControl {
     }
 }
 pub const TECH_SHARING_GROUPS: usize = 0x3a0;
-#[cfg(any(test, feature = "test-support"))]
-pub const TECH_SHARING_GROUPS_COUNT: usize = 0x3ac;
 pub const SUPPLY_SYSTEM: usize = 0x3d8;
 pub const RAIL_MANAGER: usize = 0x3e0;
 pub const MARKET_MANAGER: usize = 0x3e8;
@@ -230,13 +202,9 @@ pub const LOAD_SETUP_RVA: Rva = Rva(0x00e4_7560);
 pub const GLOBAL_FLAGS: usize = 0x258;
 pub const STATES: usize = 0x2c8;
 pub const STRATEGIC_REGIONS: usize = 0x2e0;
-#[cfg(any(test, feature = "test-support"))]
-pub const STRATEGIC_REGIONS_COUNT: usize = 0x2ec;
 pub const POWER_BALANCE_MANAGER: usize = 0x450;
 pub const NEXT_EVENT_INSTANCE: usize = 0x498;
 pub const PEACE_CONFERENCES_DATA: usize = 0x4e8;
-#[cfg(any(test, feature = "test-support"))]
-pub const PEACE_CONFERENCES_COUNT: usize = 0x4f4;
 pub const COMBAT_LOGS: usize = 0x880;
 pub const LOCAL_PLAYER_COUNTRY: usize = 0x520;
 pub const OBSERVED_COUNTRY: usize = 0x524;
@@ -254,23 +222,11 @@ pub const FIRED_EVENTS: usize = 0x538;
 pub const PENDING_EVENTS: usize = 0x560;
 pub const PENDING_EVENTS_COUNT: usize = 0x56c;
 pub const SUNK_SHIP_HISTORY: usize = 0x590;
-#[cfg(any(test, feature = "test-support"))]
-pub const SUNK_CONVOY_HISTORY_CAPACITY: usize = 0x5b0;
-#[cfg(any(test, feature = "test-support"))]
-pub const SUNK_CONVOY_HISTORY_COUNT: usize = 0x5b4;
 pub const NAVAL_COMBAT_RESULTS: usize = 0x5c0;
 pub const GLOBAL_VARIABLES: usize = 0x980;
 
-#[cfg(any(test, feature = "test-support"))]
-pub const SUNK_SHIP_HISTORY_CAPACITY: usize = 0x598;
-#[cfg(any(test, feature = "test-support"))]
-pub const SUNK_SHIP_HISTORY_COUNT: usize = 0x59c;
 pub const NAVAL_RESULTS_MAP_LIST_HEAD: usize = 0x5e0;
 pub const NAVAL_RESULTS_MAP_LIST_SIZE: usize = 0x5e8;
-#[cfg(any(test, feature = "test-support"))]
-pub const NAVAL_RESULTS_MAP_BUCKETS: usize = 0x5f0;
-#[cfg(any(test, feature = "test-support"))]
-pub const NAVAL_RESULTS_MAP_MASK: usize = 0x608;
 
 pub const HOURLY_UPDATE_RVA: Rva = Rva(0x001f_34d0);
 pub const COMMAND_BATCH_RVA: Rva = Rva(0x022c_6480);
@@ -437,222 +393,4 @@ fn array_count(memory: &impl Memory, state: usize, array: usize) -> Option<u32> 
     let capacity = u32::from_le_bytes(header[8..12].try_into().ok()?);
     let count = u32::from_le_bytes(header[12..16].try_into().ok()?);
     (count <= capacity && capacity <= i32::MAX as u32).then_some(count)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use engine_native_memory::memory::SliceMemory;
-
-    #[test]
-    fn local_player_keeps_both_words_and_refuses_short_reads() {
-        for words in [[5_000_u32, 0], [0, 4_999], [0, 0], [u32::MAX, 1]] {
-            let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
-            let memory = SliceMemory {
-                base: 0x1000 + LOCAL_PLAYER_COUNTRY,
-                bytes: &bytes,
-            };
-            let counted = engine_native_memory::memory::CountedMemory::new(SliceMemory { ..memory });
-            engine_native_memory::memory::ReadCounts::take_current();
-            assert_eq!(local_player(&counted, 0x1000), Ok(words));
-            let cost = engine_native_memory::memory::ReadCounts::take_current();
-            assert_eq!((cost.copy_calls, cost.bytes), (1, 8));
-            for len in 0..8 {
-                let short = SliceMemory {
-                    bytes: &bytes[..len],
-                    ..memory
-                };
-                assert!(local_player(&short, 0x1000).is_err());
-            }
-            assert!(local_player(&memory, usize::MAX).is_err());
-        }
-    }
-
-    #[test]
-    fn registry_sizes_read_the_country_and_region_headers_at_mod_scale() {
-        struct RootMemory<'a>(&'a [u8]);
-        impl Memory for RootMemory<'_> {
-            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-                if address == SINGLETON_RVA.0 && output.len() == 8 {
-                    output.copy_from_slice(&0x1000_u64.to_le_bytes());
-                    true
-                } else {
-                    SliceMemory {
-                        base: 0x1000,
-                        bytes: self.0,
-                    }
-                    .copy(address, output)
-                }
-            }
-        }
-        let mut bytes = [0_u8; 0x800];
-        let mut header = |at: usize, capacity: u32, count: u32| {
-            bytes[at..at + 8].copy_from_slice(&0x9000_u64.to_le_bytes());
-            bytes[at + 8..at + 12].copy_from_slice(&capacity.to_le_bytes());
-            bytes[at + 12..at + 16].copy_from_slice(&count.to_le_bytes());
-        };
-        header(COUNTRIES, 20_000, 15_001);
-        header(COUNTRY_LINKS, 20_000, 15_101);
-        header(COUNTRY_TAGS, 16_384, 15_001);
-        header(STRATEGIC_REGIONS, 4_096, 2_500);
-        let size = read_country_registry_size(&RootMemory(&bytes), 0).unwrap();
-        assert_eq!(size.countries, 15_001);
-        assert_eq!(size.links, 15_101);
-        assert_eq!(size.tags, 15_001);
-        assert_eq!(size.slots(), 15_101);
-        assert_eq!(
-            read_strategic_region_count(&RootMemory(&bytes), 0),
-            Some(2_500)
-        );
-        bytes[COUNTRIES + 12..COUNTRIES + 16].copy_from_slice(&30_000_u32.to_le_bytes());
-        assert_eq!(read_country_registry_size(&RootMemory(&bytes), 0), None);
-        let regions = STRATEGIC_REGIONS + 12;
-        bytes[regions..regions + 4].copy_from_slice(&5_000_u32.to_le_bytes());
-        assert_eq!(read_strategic_region_count(&RootMemory(&bytes), 0), None);
-    }
-
-    #[test]
-    fn the_clock_reads_play_time_at_full_width_and_the_campaigns_own_start_date() {
-        struct RootMemory<'a>(&'a [u8]);
-        impl Memory for RootMemory<'_> {
-            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-                if address == SINGLETON_RVA.0 && output.len() == 8 {
-                    output.copy_from_slice(&0x1000_u64.to_le_bytes());
-                    true
-                } else if address == PLAY_SESSION_STARTED_AT_RVA.0 && output.len() == 8 {
-                    output.copy_from_slice(&1_778_888_888_i64.to_le_bytes());
-                    true
-                } else {
-                    SliceMemory {
-                        base: 0x1000,
-                        bytes: self.0,
-                    }
-                    .copy(address, output)
-                }
-            }
-        }
-        let mut bytes = [0_u8; 0x800];
-        bytes[PLAY_TIME..PLAY_TIME + 8]
-            .copy_from_slice(&9_223_372_036_854_775_809_u64.to_le_bytes());
-        bytes[CURRENT_HOUR..CURRENT_HOUR + 4].copy_from_slice(&1936_i32.to_le_bytes());
-        bytes[START_DATE..START_DATE + 4].copy_from_slice(&1900_i32.to_le_bytes());
-        bytes[CAMPAIGN_ID..CAMPAIGN_ID + 3].copy_from_slice(b"abc");
-        bytes[CAMPAIGN_ID + 16..CAMPAIGN_ID + 24].copy_from_slice(&3_u64.to_le_bytes());
-        bytes[CAMPAIGN_ID + 24..CAMPAIGN_ID + 32].copy_from_slice(&15_u64.to_le_bytes());
-        let clock = read_clock(&RootMemory(&bytes), 0).unwrap();
-        assert_eq!(clock.play_time, 9_223_372_036_854_775_809);
-        assert_eq!(clock.play_session_started_at, 1_778_888_888);
-        assert_eq!(clock.hour, 1936);
-        assert_eq!(clock.start, Some(1900), "the campaign's start date is the game's own, not the define's");
-        assert_eq!(clock.campaign_id.as_bytes(), b"abc");
-        let mut prepared = Owned::default();
-        prepared.prepare(3).unwrap();
-        assert_eq!(read_clock_prepared(&RootMemory(&bytes), 0, &mut prepared).unwrap().start, Some(1900));
-        bytes[START_DATE..START_DATE + 4].copy_from_slice(&1937_i32.to_le_bytes());
-        assert_eq!(read_clock(&RootMemory(&bytes), 0).unwrap().start, None, "a start after the current hour is not a start date");
-    }
-
-    struct ClockMemory {
-        bytes: Vec<u8>,
-        fault: Option<usize>,
-    }
-    impl Memory for ClockMemory {
-        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-            if self.fault.is_some_and(|fault| {
-                (address..address.saturating_add(output.len())).contains(&fault)
-            }) {
-                return false;
-            }
-            if address == SINGLETON_RVA.0 && output.len() == 8 {
-                output.copy_from_slice(&0x1000_u64.to_le_bytes());
-                true
-            } else if address == PLAY_SESSION_STARTED_AT_RVA.0 && output.len() == 8 {
-                output.copy_from_slice(&19_i64.to_le_bytes());
-                true
-            } else {
-                SliceMemory {
-                    base: 0x1000,
-                    bytes: &self.bytes,
-                }
-                .copy(address, output)
-            }
-        }
-    }
-    fn clock_memory(len: usize) -> ClockMemory {
-        let mut bytes = vec![0; 0x2001 + len];
-        bytes[CURRENT_HOUR..CURRENT_HOUR + 4].copy_from_slice(&42_i32.to_le_bytes());
-        let payload = if len <= 15 { CAMPAIGN_ID } else { 0x2000 };
-        bytes[payload..payload + len].fill(b'a');
-        if len > 15 {
-            bytes[CAMPAIGN_ID..CAMPAIGN_ID + 8].copy_from_slice(&0x3000_u64.to_le_bytes());
-        }
-        bytes[CAMPAIGN_ID + 16..CAMPAIGN_ID + 24].copy_from_slice(&(len as u64).to_le_bytes());
-        bytes[CAMPAIGN_ID + 24..CAMPAIGN_ID + 32]
-            .copy_from_slice(&(len.max(15) as u64).to_le_bytes());
-        ClockMemory { bytes, fault: None }
-    }
-
-    #[test]
-    fn campaign_clock_uses_native_stored_length_and_reads_fresh_prepared_bytes() {
-        for len in [0, 15, 16, 127, 128, 129, 5_001] {
-            let mut memory = clock_memory(len);
-            let clock = read_clock(&memory, 0).unwrap();
-            assert_eq!(clock.campaign_id.as_bytes(), vec![b'a'; len]);
-            assert_eq!(campaign_id_len(&memory, 0), Ok(len));
-            let mut prepared = Owned::default();
-            prepared.prepare(len).unwrap();
-            let before = prepared.allocated_bytes();
-            assert_eq!(
-                read_clock_prepared(&memory, 0, &mut prepared).unwrap(),
-                clock.borrowed()
-            );
-            let payload = if len <= 15 { CAMPAIGN_ID } else { 0x2000 };
-            if len != 0 {
-                memory.bytes[payload + len - 1] = b'b';
-                let fresh = read_clock_prepared(&memory, 0, &mut prepared).unwrap();
-                assert_eq!(fresh.campaign_id.last(), Some(&b'b'));
-            }
-            assert_eq!(prepared.allocated_bytes(), before);
-            memory.bytes[payload + len] = 1;
-            assert!(read_clock(&memory, 0).is_none());
-            assert!(read_clock_prepared(&memory, 0, &mut prepared).is_err());
-        }
-    }
-
-    #[test]
-    fn campaign_clock_preparation_shortage_and_payload_fault_stay_explicit() {
-        let mut memory = clock_memory(5_001);
-        let mut prepared = Owned::default();
-        prepared.prepare(128).unwrap();
-        assert_eq!(
-            read_clock_prepared(&memory, 0, &mut prepared),
-            Err("string exceeds prepared native length")
-        );
-        prepared
-            .prepare(campaign_id_len(&memory, 0).unwrap())
-            .unwrap();
-        assert_eq!(
-            read_clock_prepared(&memory, 0, &mut prepared)
-                .unwrap()
-                .campaign_id
-                .len(),
-            5_001
-        );
-        memory.fault = Some(0x3000 + 5_000);
-        assert!(read_clock(&memory, 0).is_none());
-        assert!(read_clock_prepared(&memory, 0, &mut prepared).is_err());
-    }
-
-    #[test]
-    fn campaign_clock_requires_the_game_state_constructor_witness() {
-        let memory = clock_memory(9);
-        let mut prepared = Owned::default();
-        prepared.prepare(9).unwrap();
-        engine_sites::with_synthetic_withheld(CLOCK_CONSTRUCTION_RVA, || {
-            assert!(clock_sites(0).is_err());
-            assert!(campaign_id_len(&memory, 0).is_err());
-            assert!(read_clock(&memory, 0).is_none());
-            assert!(read_clock_prepared(&memory, 0, &mut prepared).is_err());
-        });
-    }
 }

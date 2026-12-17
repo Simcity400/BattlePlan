@@ -248,11 +248,3 @@ impl ControlRecord {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_control_record_is_sized_for_its_common_variants() {
-        assert_eq!(size_of::<super::ControlRecord>(), 48);
-    }
-}

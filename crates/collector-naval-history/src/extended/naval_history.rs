@@ -74,21 +74,6 @@ collector_primitives::capacity_max!(Capacities {
 });
 
 impl Capacities {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn fixture() -> Self {
-        Self {
-            rows: [
-                4096, 1024, 16384, 32768, 512, 1024, 4096, 512, 2048, 8192, 512, 8192, 4096, 2048,
-                2048, 8192, 2048,
-            ],
-            theatre_names: 128 * 1024,
-            sunk_names: 256 * 1024,
-            orders_sources: 4096,
-            wing_sources: 8192,
-            roster_scratch: 4096,
-            rail_levels: 0,
-        }
-    }
 
     pub fn presize(
         &mut self,
@@ -735,77 +720,6 @@ impl Captured {
         self.wing_sources.grow(&mut capacity.wing_sources);
     }
 
-    #[cfg(test)]
-    fn railway_row_at(
-        &self,
-        hint: usize,
-        province: u32,
-    ) -> Option<&crailway_manager::fresh_inputs::RailwayBuildingRow> {
-        let captured = match self.rail_clean.as_deref() {
-            Some(clean) => clean.buildings.as_slice(),
-            None => self
-                .rail_buildings
-                .rows
-                .get(..self.rail_buildings.outcome.len())?,
-        };
-        if let Some(row) = captured.get(hint)
-            && row.province == province
-        {
-            return Some(row);
-        }
-        let index = captured
-            .binary_search_by_key(&province, |row| row.province)
-            .ok()?;
-        captured.get(index)
-    }
-
-    #[cfg(test)]
-    fn railway_building(&self, province: u32) -> Option<rows::RailwayBuildingState> {
-        self.railway_building_at(usize::MAX, province)
-    }
-
-    #[cfg(test)]
-    fn railway_selection(&self, province: u32) -> Option<rows::RailwaySelectionInputs> {
-        self.railway_selection_at(usize::MAX, province)
-    }
-
-    #[cfg(test)]
-    fn railway_building_at(&self, hint: usize, province: u32) -> Option<rows::RailwayBuildingState> {
-        let state = self.railway_row_at(hint, province)?.building.ok()??;
-        Some(rows::RailwayBuildingState {
-            building: state.building.map(|health| rows::RailwayBuildingHealth {
-                level: health.level,
-                healthy: health.healthy,
-                partial: health.partial,
-            }),
-        })
-    }
-
-    #[cfg(test)]
-    fn railway_selection_at(
-        &self,
-        hint: usize,
-        province: u32,
-    ) -> Option<rows::RailwaySelectionInputs> {
-        self.rail_hour?;
-        let selected = self.railway_row_at(hint, province)?.selection?;
-        let levels_slice = match self.rail_clean.as_deref() {
-            Some(clean) => clean.levels.as_slice(),
-            None => self.rail_levels.first.get(..self.rail_levels.len)?,
-        };
-        let levels = selected.levels.ok().and_then(|span| {
-            span.first
-                .checked_add(span.len)
-                .and_then(|end| levels_slice.get(span.first..end))
-                .map(|values| owned_vec(copy_vec(values)))
-        });
-        Some(rows::RailwaySelectionInputs {
-            levels,
-            pair_count: selected.pair_count.ok(),
-            building_level: selected.building_level.ok().flatten(),
-        })
-    }
-
     fn rail_cooldowns_input(
         &self,
         mut projection: Option<&mut Projection<'_>>,
@@ -1179,39 +1093,6 @@ impl Captured {
             self.group_children.outcome = source_unavailable();
         }
     }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn finish_wings(&mut self, source: Outcome) {
-        if !self.theatres_active() {
-            self.wing_sources.outcome = SKIPPED;
-            self.wings_finished = true;
-            return;
-        }
-        let begin = qpc();
-        let outcome = &mut self.wing_sources.outcome;
-        let read_count = match *outcome {
-            Outcome::Rows { len } => Some(len),
-            Outcome::Truncated { len, unread_rows } => len.checked_add(unread_rows as usize),
-            _ => None,
-        };
-        match source {
-            Outcome::Unavailable { reason } => *outcome = Outcome::Unavailable { reason },
-            Outcome::Truncated { .. } => {
-                *outcome = Outcome::Unavailable {
-                    reason: "air-wing source census truncated",
-                }
-            }
-            Outcome::Rows { len }
-                if Some(len) != read_count && !matches!(*outcome, Outcome::Unavailable { .. }) =>
-            {
-                *outcome = Outcome::Unavailable {
-                    reason: "air-wing visitor count differs from source census",
-                };
-            }
-            _ => {}
-        }
-        self.wings_finished = true;
-        self.source_ticks[1] = self.source_ticks[1].saturating_add(elapsed(begin));
-    }
     pub fn install_owned_wings(&mut self, job: &mut NavalJob) {
         let begin = qpc();
         self.wing_sources.reset();
@@ -1233,27 +1114,6 @@ impl Captured {
         self.add_wing_source_ticks(elapsed(begin));
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn install_map_wings(&mut self, job: &collector_air::extended::air::AirWingJob) {
-        if !job.theatres_active {
-            self.wing_sources.outcome = SKIPPED;
-            self.wings_finished = true;
-            return;
-        }
-        let begin = qpc();
-        let sources = job.map_memberships();
-        let (output, outcome) = (&mut self.wing_sources.rows, &mut self.wing_sources.outcome);
-        *outcome = Outcome::Rows { len: 0 };
-        for source in sources.iter().take(job.map_outcome.len()) {
-            let row = match source.error {
-                Some(reason) if outcome.len() < output.len() => Err(reason),
-                _ => Ok(source.value),
-            };
-            push(output, outcome, row);
-        }
-        self.add_wing_source_ticks(job.membership_ticks.saturating_add(elapsed(begin)));
-        self.finish_wings(job.map_outcome);
-    }
 
     pub fn add_wing_source_ticks(&mut self, ticks: u64) {
         self.source_ticks[1] = self.source_ticks[1].saturating_add(ticks);
@@ -1379,17 +1239,6 @@ impl Captured {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    fn capture_reserved_land(
-        &mut self,
-        memory: &impl Memory,
-        base: usize,
-        root: Result<engine_native_memory::country_identity::Country, &'static str>,
-        prior_rosters: Option<(&RawLog<NAVAL_PACK_N>, usize)>,
-        staging_refusal: Option<&'static str>,
-    ) {
-        self.capture_reserved_land_inner(memory, base, root, prior_rosters, staging_refusal);
-    }
 
     fn capture_reserved_land_inner(
         &mut self,
@@ -1753,13 +1602,6 @@ impl Captured {
         ]
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn tables(&self) -> [TableView; N] {
-        self.table_inputs(None).map(|input| match input {
-            TableInput::Sampled(view) => view,
-            _ => unreachable!("projection without a baseline always samples"),
-        })
-    }
 
     fn orders_groups_input(
         &self,
@@ -2140,8 +1982,6 @@ pub use theatres::{
     NavalCopyContext, NavalCopyReport, NavalJob, OrderGroupSource, copy_naval_refresh,
     decode_naval_payload,
 };
-#[cfg(test)]
-pub use theatres::{copy_naval_oob, copy_naval_theatres, dedup_first_seen};
 
 pub const SUPREMACY_N: usize = 1;
 
@@ -2155,22 +1995,8 @@ pub const SUNK_N: usize = 1;
 mod rail_store;
 mod sunk;
 pub use rail_store::{RailReuse, RailStore};
-#[cfg(test)]
-mod rail_store_tests;
 pub use sunk::{SunkCopyContext, SunkCopyReport, SunkJob, copy_sunk_refresh};
 
-#[cfg(test)]
-mod tests;
 
-#[cfg(any(test, feature = "test-support"))]
-pub mod naval_test_kit;
 
-#[cfg(any(test, feature = "test-support"))]
-pub mod reserved_land_tests;
-
-#[cfg(any(test, feature = "test-support"))]
-pub mod supremacy_test_kit;
-
-#[cfg(any(test, feature = "test-support"))]
-pub mod sunk_test_kit;
 

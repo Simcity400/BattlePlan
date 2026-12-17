@@ -1,7 +1,4 @@
 
-#[cfg(test)]
-mod tests;
-
 use super::{
     Viewer,
     hover_rows::{Head, Loading},

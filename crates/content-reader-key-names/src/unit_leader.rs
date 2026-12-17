@@ -552,9 +552,6 @@ fn trait_field(index: usize, keyword: Option<&[u8]>) -> Shape<Node> {
     }
 }
 
-#[cfg(test)]
-mod trigger_reader_tests;
-
 fn leader_category(keyword: Option<&[u8]>) -> Option<i32> {
     match keyword? {
         b"field_marshal" => Some(0),
@@ -1181,6 +1178,3 @@ fn read_adjuster(adjuster: &mut Adjuster, items: &[Item], ignored: &mut Vec<Stri
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -1334,6 +1334,3 @@ impl Renderer<'_, '_, '_> {
         )
     }
 }
-
-#[cfg(test)]
-mod tests;

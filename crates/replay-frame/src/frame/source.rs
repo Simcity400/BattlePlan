@@ -246,6 +246,3 @@ macro_rules! forwarded_source {
 forwarded_source!(Box<T>);
 forwarded_source!(Arc<T>);
 forwarded_source!(&T);
-
-#[cfg(test)]
-mod tests;

@@ -1,10 +1,9 @@
-use scene_marks::{Fades, Patch};
 use widget_core::body::Subject;
 use widget_core::model::{Paint, Refusal, Valid};
 use widget_core::legend_at::LegendAt;
 use widget_core::value::Reason;
-use widget_core::{Art, Body, Clock, CountryChip, Ctx, Fixed, Format, FrameContent, NumberFormat, Panel, Target, Text, TextValue, TimeChip, Value, ViewSwitch};
-use widget_flow::{End, Flow, FlowBuilder, FlowModel, FlowTarget, Side, Tint, Who};
+use widget_core::{Art, CountryChip, Fixed, Format, FrameContent, NumberFormat, Text, TextValue, TimeChip, Value, ViewSwitch};
+use widget_flow::{End, FlowBuilder, FlowModel, FlowTarget, Side, Tint, Who};
 
 use crate::family_page::{JAN_1936, NAMES, TAGS, wave};
 
@@ -300,39 +299,7 @@ pub fn hovered(shape: Shape) -> Option<FlowTarget> {
     }
 }
 
-pub struct FlowLive {
-    pub shape: Shape,
-    pub panel: Panel<Flow>,
-    reading: i32,
-}
 
-impl FlowLive {
-    pub fn new(shape: Shape, size: (f32, f32)) -> Self {
-        widget_frame::install();
-        Self { shape, panel: Panel::new(frame(shape, true), subject(), size), reading: i32::MIN }
-    }
-
-    pub fn step(&mut self, cx: &Ctx<'_>, hour: f64, clock: &Clock, fades: Fades, playing: bool) -> (Patch, bool) {
-        let k = hour.floor() as i32;
-        if k != self.reading {
-            self.reading = k;
-            let next = (clock.interval.is_finite() && clock.interval * 60.0 >= 1.0).then(|| model(self.shape, k + 1));
-            self.panel.set_body(Body::Picture);
-            self.panel.set_model(model(self.shape, k), next);
-            self.panel.set_frame(frame(self.shape, playing));
-        }
-        let mut rebuilt = self.panel.rebuild(cx, fades);
-        if let Some(t) = hovered(self.shape)
-            && self.panel.state().list.hover.as_ref() != Some(&t)
-            && let Some(at) = self.panel.scene().owned_points().into_iter().map(|(at, _)| at).find(|at| self.panel.over(*at) == Some(Target::Body(t.clone())))
-        {
-            self.panel.pointer_move(cx, at);
-            rebuilt |= self.panel.rebuild(cx, fades);
-        }
-        self.panel.pose(cx, clock);
-        (self.panel.patch(), rebuilt)
-    }
-}
 
 pub fn hour() -> i32 {
     JAN_1936 + 2000

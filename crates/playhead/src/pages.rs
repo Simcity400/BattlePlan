@@ -108,9 +108,6 @@ impl Run {
         self.pages.get(block).map(|page| page.hours)
     }
 
-    pub fn held_pages(&self) -> &[Arc<BlockPage>] {
-        &self.pages
-    }
 
     fn held_entry(&self, block: usize, table: usize) -> io::Result<EntryRef> {
         let page = self.pages.get(block).ok_or_else(|| invalid(format!("Run holds no block {block}")))?;

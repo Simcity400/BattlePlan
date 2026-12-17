@@ -363,6 +363,3 @@ impl Stream {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

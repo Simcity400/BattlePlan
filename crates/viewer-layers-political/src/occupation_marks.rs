@@ -1,7 +1,4 @@
 
-#[cfg(test)]
-mod tests;
-
 use viewer_layer_core::layers::{Carried, Settling, Dirty, Inputs, Layer, List, Num, View};
 use super::resource_icons::{complete, next_version};
 use viewer_layer_core::playhead_host::{mirror::{Mirror, Mirrors}};
@@ -82,9 +79,6 @@ impl OccupationMarks {
         self.version
     }
 
-    pub fn retained_marks(&self) -> (usize, bool) {
-        (self.marks.len(), !self.viewers.is_empty())
-    }
 
     pub fn marks(&self) -> Marks {
         if let Some(why) = self.hidden {

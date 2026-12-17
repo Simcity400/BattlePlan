@@ -599,6 +599,3 @@ pub fn demand(memory: &impl Memory, base: usize, task: usize, mission_kind: u32)
     }
     demand
 }
-
-#[cfg(test)]
-mod tests;

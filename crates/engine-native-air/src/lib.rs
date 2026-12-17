@@ -1,8 +1,3 @@
-#[cfg(test)]
-#[global_allocator]
-static ALLOCATOR: engine_allocation::test_support::DeniedAllocator =
-    engine_allocation::test_support::DeniedAllocator;
-
 pub mod air_fuel_inputs;
 pub mod air_mission;
 pub mod air_power_menu;

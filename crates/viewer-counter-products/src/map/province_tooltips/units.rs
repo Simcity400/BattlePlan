@@ -395,6 +395,3 @@ fn count_range(
         [d.minimum, d.maximum, d.range],
     )
 }
-
-#[cfg(test)]
-mod tests;

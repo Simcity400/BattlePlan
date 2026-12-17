@@ -1,9 +1,0 @@
-# Division widgets preserve native identity and observation time
-
-Division equipment is a recorded whole-panel read, with a separate drill panel that can answer a different hour from the overview. A drill holds the native template or division handle under the recording revision and exits when its scope changes. A refusal in the parent stays visible with the drill open. Use the authored archetype as a tagged key so a real type cannot collide with the unclassified bucket. A type's fill sums each division's holding capped at its own need and divides by summed need. Surplus in one division cannot make up for another's missing equipment. Unknown or absent needs stay distinct from a known fill.
-
-The division log reveals each event at its supplying read. The event date is exact only for a dated death and otherwise bounded by the read. Sightings of the same owner at the same observation can be expanded individually. Country selection uses the recorded owner slot. Template choices and totals follow the displayed hour. Province names use the recorded place observation hour.
-
-The service record follows the most decorated in-service division in the chosen countries, using the decoration ranking’s tie-breakers. The picker includes divisions observed through the displayed hour. A removed division keeps its last recorded summary. Career entries, awards and witnessed battles are indexed by division and appear at their supplying observation. Unread hours remain visible as gaps.
-
-A template roster follows the displayed native holder. Draw its current templates in roster order and collect obsolete ones in a collapsed group. Battalion count excludes support companies, and the priority label comes from the recorded content stack. A drawer request captures the read hour when the row or tooltip opens and names the full native handle. It uses the renderer's loading, refusal and diagnostics states so its failure remains distinct from the roster's.

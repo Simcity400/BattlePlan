@@ -23,8 +23,6 @@ pub const SERIES: usize = 0x08;
 pub const SERIES_COUNT: u32 = 19;
 pub const COUNTRY: usize = 0x20;
 pub const STOCK_SERIES: u32 = 15;
-#[cfg(test)]
-pub const BALANCE_SERIES: u32 = 16;
 pub const STOCK_ROLL_UP: i32 = 0;
 pub const BALANCE_ROLL_UP: i32 = 1;
 
@@ -523,9 +521,6 @@ fn i64_at(bytes: &[u8], offset: usize) -> i64 {
 fn i32_at(bytes: &[u8], offset: usize) -> i32 {
     i32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
 }
-
-#[cfg(test)]
-mod tests;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BalanceOwner {

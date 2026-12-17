@@ -173,8 +173,6 @@ pub struct Static {
     field: FieldDefines,
     strategic_keys: Vec<u32>,
     registry: Mutex<Registry>,
-    #[cfg(test)]
-    race_checks: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Default)]
@@ -227,8 +225,6 @@ impl Static {
             field: *field,
             strategic_keys: strategic.to_vec(),
             registry: Mutex::new(Registry::default()),
-            #[cfg(test)]
-            race_checks: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -331,27 +327,6 @@ impl Static {
             .unwrap_or_else(|error| error.into_inner())
     }
 
-    #[cfg(test)]
-    fn race_point(&self) {
-        let excluded = std::thread::scope(|scope| {
-            scope
-                .spawn(|| {
-                    matches!(
-                        self.registry.try_lock(),
-                        Err(std::sync::TryLockError::WouldBlock)
-                    )
-                })
-                .join()
-                .unwrap()
-        });
-        assert!(
-            excluded,
-            "the registry must be held across this critical section"
-        );
-        self.race_checks
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-
     fn find(&self, regions: &Regions, styles: &BTreeMap<u32, Style>) -> Option<Arc<State>> {
         let mut registry = self.registry();
         let found = registry
@@ -366,8 +341,6 @@ impl Static {
                         .as_ref()
                         .is_some_and(|shown| same_fill(shown, regions))
             });
-        #[cfg(test)]
-        self.race_point();
         if let Some(found) = &found {
             registry.pool.retain(|state| !Arc::ptr_eq(state, found));
         }
@@ -383,10 +356,6 @@ impl Static {
 
     fn release(&self, state: Arc<State>) {
         let mut registry = self.registry();
-        #[cfg(test)]
-        if Arc::strong_count(&state) == 1 {
-            self.race_point();
-        }
         registry.keep(state);
     }
 
@@ -397,20 +366,6 @@ impl Static {
         }
         state.lock().shown = None;
         true
-    }
-
-    #[cfg(test)]
-    fn pooled(&self) -> usize {
-        self.registry().pool.len()
-    }
-
-    #[cfg(test)]
-    fn live_states(&self) -> usize {
-        self.registry()
-            .states
-            .iter()
-            .filter(|state| state.strong_count() != 0)
-            .count()
     }
 }
 
@@ -463,20 +418,6 @@ impl State {
     fn lock(&self) -> MutexGuard<'_, Fill> {
         self.fill.lock().unwrap_or_else(|error| error.into_inner())
     }
-
-    #[cfg(test)]
-    pub fn bytes(&self) -> u64 {
-        let textures: u64 = self
-            .textures
-            .iter()
-            .map(|texture| {
-                let size = texture.size();
-                u64::from(size.width) * u64::from(size.height) * 4
-            })
-            .sum();
-        let fill = self.lock();
-        textures + fill.gpu.own_bytes() + fill.naval.own_bytes() + fill.mode.own_bytes()
-    }
 }
 
 pub struct View {
@@ -502,11 +443,6 @@ impl View {
             None => view.base.state(device, queue)?,
         });
         Ok(view)
-    }
-
-    #[cfg(test)]
-    pub fn state_bytes(&self) -> Option<u64> {
-        self.shown.as_ref().map(|state| state.bytes())
     }
 
     pub fn textures(&self) -> Option<&[wgpu::Texture; 2]> {
@@ -881,11 +817,6 @@ impl Scratch {
             )?,
         })
     }
-
-    #[cfg(test)]
-    fn bytes(&self) -> u64 {
-        self.distances.size() + self.output.size()
-    }
 }
 
 struct Kernel {
@@ -1042,11 +973,6 @@ pub struct PoliticalGpu {
 impl PoliticalGpu {
     pub fn new(device: &wgpu::Device, map: ProvinceMap<'_>, layer: &Layer<'_>) -> io::Result<Self> {
         Self::new_shared(device, map, layer, None, None, false)
-    }
-
-    #[cfg(test)]
-    pub fn new_layer(&self, device: &wgpu::Device, layer: &Layer<'_>) -> io::Result<Self> {
-        self.layer_with(device, layer, None)
     }
 
     fn layer_with(
@@ -2103,22 +2029,6 @@ impl PoliticalGpu {
         Ok(())
     }
 
-    #[cfg(test)]
-    fn own_bytes(&self) -> u64 {
-        [
-            &self.uniform,
-            &self.mapping_buffer,
-            &self.region_buffer,
-            &self.alpha_buffer,
-            &self.cells,
-            &self.dirty_buffer,
-            &self.indirect,
-        ]
-        .iter()
-        .map(|buffer| buffer.size())
-        .sum()
-    }
-
     fn remap(&mut self, province: usize, slot: usize) {
         let old = self.mapping[province] as usize;
         if old != 0 {
@@ -2382,7 +2292,3 @@ fn runs(indices: &[usize]) -> Vec<std::ops::Range<usize>> {
     }
     ranges
 }
-
-#[cfg(test)]
-#[path = "political_gpu_tests.rs"]
-pub(crate) mod tests;

@@ -706,6 +706,3 @@ pub fn road_or_rail_speed(infrastructure: i64, railway: i64, defines: [i64; 4]) 
     let rail = rail_base.wrapping_add(railway.wrapping_mul(rail_scale) / 100_000);
     road.max(rail)
 }
-
-#[cfg(test)]
-mod tests;

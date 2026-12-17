@@ -35,9 +35,7 @@ const NO_NAMES_TABLE: &str = "Formation and trait names were not read";
 const UNNAMED_FORMATION: &str = "The formation's name was not recorded";
 const UNNAMED_TRAIT: &str = "The trait's name was not recorded";
 pub const BEFORE: &str = "before";
-pub const AT_HIGHEST: &str = "At the highest skill";
 pub const NEEDED: &str = "Needed";
-pub const NEXT_LEVEL: &str = "Next skill level";
 pub const UNRESOLVED: &str = "unresolved";
 pub const TRAINING_LANE: &str = "training";
 

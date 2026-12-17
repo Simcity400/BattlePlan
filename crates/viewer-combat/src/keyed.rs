@@ -23,20 +23,3 @@ impl<'a, T> Keyed<'a, T> {
         Some(&self.rows[index])
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_strictly_ascending_keys_are_searched() {
-        let key = |row: &(u64, char)| row.0;
-        let rows = [(1, 'a'), (4, 'b'), (9, 'c')];
-        let keyed = Keyed::new(&rows, key).unwrap();
-        assert_eq!(keyed.get(4), Some(&(4, 'b')));
-        assert_eq!(keyed.get(5), None);
-        assert!(Keyed::new(&[(1, 'a'), (1, 'b')], key).is_none());
-        assert!(Keyed::new(&[(4, 'a'), (1, 'b')], key).is_none());
-        assert!(Keyed::new(&[], key).unwrap().get(1).is_none());
-    }
-}

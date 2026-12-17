@@ -908,7 +908,7 @@ fn recorded_template(character: &CharacterRow) -> Option<RecordedTemplate> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum LeaderVisibility {
     Decided(Eval),
     Unconditioned,
@@ -1007,7 +1007,7 @@ fn required_row<'a, T: TableSchema>(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Query {
     TableStatus(replay_data::rows::TableId),
     TableFresh(replay_data::rows::TableId),
@@ -1644,7 +1644,7 @@ impl<'a> World<'a> {
             .is_some_and(|terrain| terrain.flags & 8 != 0))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     pub(crate) fn with_geography(mut self, geography: GeographyInputs<'a>) -> Self {
         self.lazy_geography = Some(geography);
         self
@@ -1778,26 +1778,6 @@ impl<'a> World<'a> {
 
     pub(crate) fn accepted_projects(&self, scope: ProjectScope) -> Option<Arc<AcceptedProjects>> {
         self.accepted_projects.map(|read| read(scope))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_organisation_content(
-        mut self,
-        catalog: &'a content_reader_military::mio_traits::Catalog,
-        groups: &'a content_reader_key_names::equipment::Groups,
-    ) -> Self {
-        self.mio_traits = Ok(catalog).into();
-        self.equipment_groups = Ok(groups).into();
-        self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_special_projects(
-        mut self,
-        catalog: &'a content_reader_military::special_projects::Catalog,
-    ) -> Self {
-        self.special_projects = Ok(catalog).into();
-        self
     }
 
     pub(crate) fn with_prepared_special_projects(mut self, content: &'a dyn PreparedContent) -> Self {
@@ -3225,12 +3205,6 @@ impl<'a> World<'a> {
         })
     }
 
-    pub fn state_resource(&self, state: u32, resource: u32) -> Result<i64, Failure> {
-        super::inputs::query_resolved(
-            || super::inputs::Key::World(Query::StateResource(state, resource)),
-            || self.state_resource_unrecorded(state, resource),
-        )
-    }
 
     fn state_resource_unrecorded(&self, state: u32, resource: u32) -> Result<i64, Failure> {
         self.state_resource_amount(state, resource, self.state_controller(state))
@@ -3675,16 +3649,6 @@ impl<'a> World<'a> {
         })
     }
 
-    #[cfg(test)]
-    fn complete_invasion_orders(&self, slot: u32) -> Result<&[Invasion<'a>], Failure> {
-        let orders = self.invasion_orders(slot)?;
-        if let Some(reason) = orders.unresolved {
-            reason.reached();
-            return Err(reason.clone());
-        }
-        Ok(orders.known)
-    }
-
     pub(super) fn invasion_preparation(&self, key: (u64, u32)) -> Result<i64, Failure> {
         const PREPARATION: u64 = mask::<InvasionPreparationRow>(&[
             "progress",
@@ -4067,33 +4031,6 @@ impl<'a> World<'a> {
         self.leader_visibility_from(row, |id| self.character(id), |token| self.token(token))
     }
 
-    pub fn decoded_leader_visibility<'r>(&self, row: impl Into<Leader<'r>>) -> LeaderVisibility {
-        let row = row.into();
-        self.leader_visibility_from(
-            row,
-            |id| {
-                let rows = characters(self.frame, crate::identity::CHARACTER_IDENTITY)?;
-                Ok(super::refusal::reference(
-                    keyed::<tables::Characters>(&rows, u128::from(id))?,
-                    id != 0,
-                    || {
-                        super::refusal::missing_reference(
-                            tables::Characters::ID,
-                            Some(Store::Character(id)),
-                        )
-                    },
-                ))
-            },
-            |token| {
-                let rows = lexical(self.frame)?;
-                Ok(super::refusal::reference(
-                    literal(&rows, token)?,
-                    token != 0,
-                    || super::refusal::missing_reference(tables::LexicalTokens::ID, None),
-                ))
-            },
-        )
-    }
 
     fn leader_visibility_from(
         &self,
@@ -5231,15 +5168,3 @@ fn get<T>(cell: &Index<T>, build: impl FnOnce() -> Result<T, Failure>) -> Result
 
 #[path = "world/dependence.rs"]
 mod dependence;
-
-#[cfg(test)]
-#[path = "world/lookup_tests.rs"]
-mod lookup_tests;
-
-#[cfg(test)]
-#[path = "world/zero_countries_tests.rs"]
-mod zero_countries_tests;
-
-#[cfg(test)]
-#[path = "world/literal_tests.rs"]
-mod literal_tests;

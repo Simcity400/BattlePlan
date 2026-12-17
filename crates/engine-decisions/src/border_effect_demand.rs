@@ -582,6 +582,3 @@ fn event_id(memory: &impl Memory, base: usize, name: Token) -> Result<Option<u32
     }
     Ok(None)
 }
-
-#[cfg(test)]
-mod tests;

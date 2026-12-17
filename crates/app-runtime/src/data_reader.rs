@@ -298,7 +298,3 @@ pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, sh
     let live = Live::on_reader(on, crate::details::reading::registered, catalogue::recorded_series);
     Ok(Opened { reading: Reading { live, identities_asked, cancel: None }, revision: recorded.revision(), damage: damage_warning(&recorded), branch: number, span, stale_groups })
 }
-
-#[cfg(test)]
-#[path = "data_reader_tests.rs"]
-mod tests;

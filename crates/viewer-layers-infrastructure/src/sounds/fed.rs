@@ -147,10 +147,6 @@ impl SoundsFed {
         self.marked
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn made(&self) -> u64 {
-        self.made_battles
-    }
 
     pub fn fresh(&self) -> Sounds {
         self.spec.fresh()

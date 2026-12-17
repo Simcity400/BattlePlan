@@ -1357,6 +1357,3 @@ fn sessions_failure(done: &[Done], none_started: bool) -> Option<Failure> {
     let why = done.iter().find_map(|done| done.error.clone())?;
     Some(Failure::failed(if none_started { "session.failedToStart" } else { "widgets.failed" }, format!("Nothing was pictured: {why}")))
 }
-
-#[cfg(test)]
-mod tests;

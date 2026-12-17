@@ -1,5 +1,4 @@
-use crate::{Layer, Placement, RenderError, Renderer, WidgetId};
-use scene_marks::{Fades, Key, Rect, Scene, SceneBuilder};
+use scene_marks::{Rect, };
 use scene_style::Material;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -16,34 +15,4 @@ impl Plate {
     }
 }
 
-pub struct ShellGlass {
-    widget: WidgetId,
-    layer: Layer,
-    scene: Scene,
-}
 
-impl ShellGlass {
-    pub fn new(renderer: &mut Renderer, layer: Layer) -> Result<Self, RenderError> {
-        let widget = renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, 0.0, 0.0), layer })?;
-        Ok(ShellGlass { widget, layer, scene: Scene::new() })
-    }
-
-    pub fn widget(&self) -> WidgetId {
-        self.widget
-    }
-
-    pub fn show(&mut self, renderer: &mut Renderer, size: (u32, u32), plates: &[Plate]) -> Result<(), RenderError> {
-        renderer.set_placement(self.widget, Placement { rect: Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32), layer: self.layer })?;
-        let mut b = SceneBuilder::new();
-        for p in plates {
-            b.glass_surface(Key::of(("plate", p.id)), p.rect, &p.material);
-        }
-        self.scene.reconcile(b.finish(), Fades::NONE);
-        let patch = self.scene.patch();
-        if patch.is_empty() { Ok(()) } else { renderer.apply(self.widget, &patch) }
-    }
-
-    pub fn remove(self, renderer: &mut Renderer) -> Result<(), RenderError> {
-        renderer.remove_widget(self.widget)
-    }
-}

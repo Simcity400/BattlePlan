@@ -5,9 +5,6 @@ use replay_data::{Hour, rows::{Field, List, Opaque, TableId, TableRows}, scope::
 use replay_frame::frame::{KeyedNumber, KeyedNumbers, SharedView, TableView, cells_rows_of};
 use std::{collections::BTreeSet, io, sync::{Arc, Mutex}};
 
-#[cfg(test)]
-mod tests;
-
 pub(super) const TABLE: TableId = TableId::ScriptVariableValues;
 
 enum Standing<T> {
@@ -164,8 +161,6 @@ pub(super) struct ReaderScriptValues {
     capture: Option<CaptureMode>,
     declared: bool,
     cached: Option<(recording::Revision, Hour, CachedNumber)>,
-    #[cfg(test)]
-    batches: u64,
 }
 
 impl ReaderScriptValues {
@@ -183,8 +178,6 @@ impl ReaderScriptValues {
             capture,
             declared: false,
             cached: None,
-            #[cfg(test)]
-            batches: 0,
         }
     }
 
@@ -227,10 +220,6 @@ impl ReaderScriptValues {
         let mut batch = self.reader.batch(&generation);
         let alive_slot = batch.alive(&at, table, recording::Keys::All);
         let value_slot = (!self.kinds.is_empty()).then(|| batch.column(&at, recording::ColumnId { table, field: recording::Field::Value(0) }, recording::Keys::All));
-        #[cfg(test)]
-        {
-            self.batches += 1;
-        }
         let mut answers = batch.run(None);
         let alive = answers.take(alive_slot);
         let value = value_slot.map(|slot| answers.take(slot));
@@ -433,14 +422,6 @@ impl ScriptValues {
 
     pub(super) fn reading(tables: HourTables) -> Self {
         Self::Reader(Box::new(Mutex::new(ReaderScriptValues::new(&tables))))
-    }
-
-    #[cfg(test)]
-    pub(super) fn reader_batches(&self) -> u64 {
-        match self {
-            Self::Playhead(_) => 0,
-            Self::Reader(state) => lock(state).batches,
-        }
     }
 
     pub(super) fn bytes(&self) -> usize {

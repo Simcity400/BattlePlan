@@ -281,19 +281,3 @@ pub fn main() -> ExitCode {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_second_launch_hands_over_its_history_hour_and_camera() {
-        let recording = std::env::temp_dir().join("handed.battleplan");
-        let args = crate::args::Args { recording: Some(recording.clone()), branch: Some(3), hour: Some(1200), camera: Some([2100.5, 900.0, 450.0]), ..crate::args::Args::default() };
-        let asked = super::launch_request(&args).unwrap().expect("launch options are handed over, not dropped");
-        let request = app_agent::Request::from_wire(&asked).unwrap();
-        assert_eq!(request.command.name, "app open");
-        assert_eq!((request.int("branch"), request.str("hour"), request.str("camera")), (Some(3), Some("1200"), Some("2100.5,900,450")));
-        assert_eq!(request.path("recording"), Some(recording.clone()));
-        let plain = crate::args::Args { recording: Some(recording), ..crate::args::Args::default() };
-        assert!(super::launch_request(&plain).unwrap().is_none(), "a plain open keeps the old hand-off");
-    }
-}

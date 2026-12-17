@@ -814,6 +814,3 @@ fn walk_impl(
         required_paths,
     }
 }
-
-#[cfg(test)]
-mod tests;

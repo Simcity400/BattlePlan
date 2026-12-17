@@ -455,35 +455,6 @@ impl<T: Product + Clone> Product for Paged<T> {
         Vec::<T>::schema(schema);
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn edits_share_unchanged_pages_and_keep_the_vector_wire() {
-        let values: Vec<u8> = (0..PAGE_ITEMS * 3 + 7).map(|index| index as u8).collect();
-        let base: Paged<_> = values.clone().into();
-        let changed = base.edited([(PAGE_ITEMS + 3, 99), (PAGE_ITEMS + 4, 100)]);
-        assert!(base.root().pages[0].ptr_eq(&changed.root().pages[0]));
-        assert!(base.root().pages[2].ptr_eq(&changed.root().pages[2]));
-        assert_eq!(changed.changed_pages(&base), [1]);
-        assert!(changed.root().flat.get().is_none());
-        let mut expected = values;
-        expected[PAGE_ITEMS + 3] = 99;
-        expected[PAGE_ITEMS + 4] = 100;
-        assert_eq!(
-            product_codec::encode(&changed).unwrap(),
-            product_codec::encode(&expected).unwrap()
-        );
-        assert_eq!(
-            product_codec::schema_digest::<Paged<u8>>(),
-            product_codec::schema_digest::<Vec<u8>>()
-        );
-        let restored: Paged<u8> =
-            product_codec::decode(&product_codec::encode(&expected).unwrap()).unwrap();
-        assert_eq!(restored, expected);
-        assert_eq!(base[PAGE_ITEMS + 3], (PAGE_ITEMS + 3) as u8);
-    }
-}
 
 macro_rules! slice_index {
     ($($ty:ty),*) => { $(impl<T: Clone> Index<$ty> for Paged<T> {

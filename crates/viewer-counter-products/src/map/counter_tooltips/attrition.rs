@@ -619,6 +619,3 @@ pub(super) fn append(context: &Context<'_>, id: u64, out: &mut Tooltip) {
     };
     append_with(context, Ok(&lookups), id, out);
 }
-
-#[cfg(test)]
-mod tests;

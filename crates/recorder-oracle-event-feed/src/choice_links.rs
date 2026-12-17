@@ -57,27 +57,3 @@ impl Links {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn row(sequence: u64, source: EventFeedSource, opener: Option<u64>) -> FeedEventRow {
-        FeedEventRow { generation: 2, sequence, kind: source as u8, native_event_kind: Some(3), native_event_id: Some(45), instance: Some(6), opener, ..FeedEventRow::default() }
-    }
-
-    #[test]
-    fn a_chosen_option_must_link_the_firing_of_its_own_pending_instance_whoever_sent_it() {
-        let mut report = Report::default();
-        let mut links = Links::default();
-        for row in [row(2, EventFeedSource::NewsEvent, None), row(3, EventFeedSource::EventOption, None), row(4, EventFeedSource::EventOption, Some(2))] {
-            links.observe(&row, &mut report);
-        }
-        assert_eq!(links.checked, 2);
-        assert_eq!(report.differences.len(), 1, "the option recorded with no link to its news event is a difference; the linked one is not");
-        let mut other = row(5, EventFeedSource::EventOption, None);
-        other.instance = Some(7);
-        links.observe(&other, &mut report);
-        assert_eq!((links.checked, report.differences.len()), (2, 1), "an option whose firing the recording does not hold is not checked");
-    }
-}

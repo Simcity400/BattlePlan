@@ -7,8 +7,6 @@ use crate::fixed::{Fixed, NumberError, Overflow, Ratio};
 
 pub const NOT_READ: &str = "Not read yet";
 pub const NO_VALUE: &str = "No value";
-pub const NOT_RECORDED_AT_HOUR: &str = "Not recorded at this hour";
-pub const NOT_IN_ANSWER: &str = "Not in the answer";
 pub const NOTHING_TO_DIVIDE_BY: &str = "Nothing to divide by.";
 pub const TOTAL_IS_ZERO: &str = "The total is zero.";
 
@@ -427,12 +425,6 @@ impl<T: Scalar> Value<T> {
         extreme(values, Ordering::Greater)
     }
 
-    pub fn min_of<'a>(values: impl IntoIterator<Item = &'a Value<T>>) -> Option<Value<T>>
-    where
-        T: 'a,
-    {
-        extreme(values, Ordering::Less)
-    }
 }
 
 fn directed(order: Ordering, direction: Direction) -> Ordering {
@@ -535,23 +527,6 @@ fn extreme<'a, T: Scalar + 'a>(
 }
 
 impl Value<Fixed> {
-    pub fn from_integer_text(
-        raw: Option<&str>,
-        missing: Missing,
-        partial: Option<(Reason, Bound)>,
-    ) -> Result<Value, ValueError> {
-        let raw = match raw {
-            Some(text) => {
-                let digits = text.strip_prefix('-').unwrap_or(text);
-                if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-                    return Err(ValueError::Number(NumberError::NotADecimal));
-                }
-                Some(Fixed::parse(text)?)
-            }
-            None => None,
-        };
-        Ok(Value::from_option(raw, missing, partial))
-    }
 
     pub fn sum<'a>(values: impl IntoIterator<Item = &'a Value>) -> Result<Value, Overflow> {
         let mut gaps = Gaps::default();
@@ -597,18 +572,6 @@ impl Value<Fixed> {
         divide(self, whole, TOTAL_IS_ZERO)
     }
 
-    pub fn largest_magnitude<'a>(
-        values: impl IntoIterator<Item = &'a Value>,
-    ) -> Result<Option<Fixed>, Overflow> {
-        let mut largest: Option<Fixed> = None;
-        for value in values {
-            if let Some(measured) = value.measured() {
-                let magnitude = measured.abs()?;
-                largest = Some(largest.map_or(magnitude, |current| current.max(magnitude)));
-            }
-        }
-        Ok(largest)
-    }
 }
 
 fn divide(
@@ -848,6 +811,3 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
         })
         .then_with(|| a.cmp(b))
 }
-
-#[cfg(test)]
-mod tests;

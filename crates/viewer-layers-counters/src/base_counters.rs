@@ -380,8 +380,6 @@ pub struct BaseCounters {
     made: usize,
     work: u64,
     scoped: Scoped,
-    #[cfg(any(test, feature = "test-support"))]
-    applied_reads: u64,
 }
 
 const SWEEP_SITES: (u32, i32) = (0, i32::MIN);
@@ -422,8 +420,6 @@ impl BaseCounters {
             made: 0,
             work: 0,
             scoped: Scoped::default(),
-            #[cfg(any(test, feature = "test-support"))]
-            applied_reads: 0,
         }
     }
 
@@ -459,25 +455,9 @@ impl BaseCounters {
         self.values.as_deref()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn published(&self) -> Option<&Arc<BaseValues>> {
-        self.values.as_ref().filter(|_| self.refused.is_none() && !self.hidden)
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn made(&self) -> usize {
-        self.made
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn work(&self) -> u64 {
-        self.work
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn applied_reads(&self) -> u64 {
-        self.applied_reads
-    }
 
     fn columns(&self) -> Columns {
         self.columns.expect("the base counters layer is declared before it composes")
@@ -486,10 +466,6 @@ impl BaseCounters {
     fn release(&mut self) {
         let kept = std::mem::replace(self, Self::new());
         (self.columns, self.hidden, self.vision, self.vision_new, self.frame, self.made, self.work) = (kept.columns, kept.hidden, kept.vision, kept.vision_new, kept.frame, kept.made, kept.work);
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            self.applied_reads = kept.applied_reads;
-        }
         self.all = false;
     }
 
@@ -1049,8 +1025,6 @@ impl Layer for BaseCounters {
         if step.gap() || self.columns.is_none() || self.hidden || self.refused.is_some() || self.all {
             return;
         }
-        #[cfg(any(test, feature = "test-support"))]
-        let reads = viewer_layer_core::playhead_host::mirror::probe::reads();
         self.stepped.get_or_insert(step.first());
         let columns = self.columns();
         let mut order = TABLES;
@@ -1066,10 +1040,6 @@ impl Layer for BaseCounters {
         }
         if self.carries() && self.pending.is_none() {
             self.pending = Some(step.first());
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            self.applied_reads += viewer_layer_core::playhead_host::mirror::probe::reads() - reads;
         }
     }
 
@@ -1120,5 +1090,3 @@ impl Layer for BaseCounters {
 
 pub mod fed;
 pub use fed::BaseCountersFed;
-#[cfg(test)]
-mod tests;

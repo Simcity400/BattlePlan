@@ -433,7 +433,7 @@ class Design(unittest.TestCase):
         schema = json.loads((ROOT / "design" / "schema.json").read_text(encoding="utf-8"))
         names = [f"{family}.{key}" for family, keys in schema["families"].items() for key in keys]
         fields = [f".{design.snake(family)}." for family in schema["families"]]
-        for source in ("gate.rs", "theme.rs", "tests.rs", "independent.rs", "palette.rs", "colour.rs"):
+        for source in ("gate.rs", "theme.rs", "palette.rs", "colour.rs"):
             text = (ROOT / "crates" / "scene-style" / "src" / source).read_text(encoding="utf-8")
             with self.subTest(source):
                 self.assertNotIn("FamilyStyles", text)

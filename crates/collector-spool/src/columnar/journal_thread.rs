@@ -27,8 +27,6 @@ pub(crate) struct JournalThread {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
     sync_thread: Option<JoinHandle<()>>,
-    #[cfg(test)]
-    refuse: AtomicUsize,
 }
 
 struct Shared {
@@ -202,11 +200,6 @@ impl Lane {
             self.append_ns.load(Ordering::Relaxed),
             self.append_max_ns.load(Ordering::Relaxed),
         ]
-    }
-
-    #[cfg(test)]
-    pub(super) fn hold_writer(&self) -> MutexGuard<'_, Writer> {
-        lock(&self.writer)
     }
 
     fn fail(&self, site: &'static str, error: io::Error) {
@@ -486,8 +479,6 @@ impl JournalThread {
             shared,
             thread: Some(thread),
             sync_thread: Some(sync_thread),
-            #[cfg(test)]
-            refuse: AtomicUsize::new(0),
         }))
     }
 
@@ -509,14 +500,6 @@ impl JournalThread {
 
     pub(super) fn queue(&self, lane: &Arc<Lane>, op: Op) {
         let mut state = self.shared.lock();
-        #[cfg(test)]
-        let refused = self
-            .refuse
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
-                left.checked_sub(1)
-            })
-            .is_ok();
-        #[cfg(not(test))]
         let refused = false;
         if refused || state.work.try_reserve(1).is_err() {
             drop(state);
@@ -549,11 +532,6 @@ impl JournalThread {
         while lane.queued.load(Ordering::Acquire) != 0 || lane.syncing.load(Ordering::Acquire) != 0 {
             state = self.shared.wait(state);
         }
-    }
-
-    #[cfg(test)]
-    pub(super) fn refuse_queues(&self, count: usize) {
-        self.refuse.store(count, Ordering::Release);
     }
 
     pub(super) fn timing(&self) -> Timing {

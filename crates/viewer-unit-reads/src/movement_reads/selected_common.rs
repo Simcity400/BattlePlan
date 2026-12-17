@@ -1187,7 +1187,3 @@ impl transport::AdmissionInputs for PartialAdmission<'_, '_, '_> {
         Err(TRANSPORT_RETIRED)
     }
 }
-
-#[cfg(test)]
-#[path = "selected_common/tests.rs"]
-mod tests;

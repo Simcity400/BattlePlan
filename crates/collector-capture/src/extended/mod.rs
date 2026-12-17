@@ -1,5 +1,3 @@
-#[cfg(any(test, feature = "test-support"))]
-use collector_output::output_continuity;
 
 use collector_divisions::{division_census::UnitInputs, orders::Orders};
 use collector_extended_support::outcomes::{MISSING, NOT_RECORDED, elapsed, records_any};
@@ -652,21 +650,6 @@ unsafe fn park_pack<T>(slot: *mut T, field: &mut T, vacant: impl FnOnce() -> T) 
 }
 
 impl Captured {
-            #[cfg(any(test, feature = "test-support"))]
-            pub fn set_intel_shadow_fixture(&mut self, value: i64) {
-                self.intel = intel::intel_shadow_fixture(value);
-            }
-
-            #[cfg(test)]
-            pub fn with_capacities(capacity: &Capacities) -> Self {
-                let mut captured =
-                // SAFETY: This frame or slot belongs to the current admitted capture or the sole
-                // spool consuming it.
-                unsafe { Self::frame(capacity) };
-                captured.share_homes(&Homes::new(capacity).expect("test homes"));
-                captured
-            }
-
             /// # Safety
             /// Only the session's attach, frame-building, sizing or admitted capture sequence may
             /// prepare this frame. Keep observer storage live and exclude conflicting observer
@@ -1147,16 +1130,6 @@ impl Captured {
             }
             pub fn allocated_bytes(&self) -> usize {
                 0 $(+ self.$pack.allocated_bytes())+ + self.fuel_awards.allocated_bytes() + self.divisions.allocated_bytes() + self.registry.allocated_bytes() + self.spare_bytes()
-            }
-            #[cfg(test)]
-            pub fn allocated_by_pack(&self) -> std::io::Result<Vec<(&'static str, usize)>> {
-                engine_allocation::copy_vec(&[
-                    $((stringify!($pack), self.$pack.allocated_bytes()),)+
-                    ("fuel_awards", self.fuel_awards.allocated_bytes()),
-                    ("division_sources", self.divisions.allocated_bytes()),
-                    ("variant_registry", self.registry.allocated_bytes()),
-                    ("acquisition_spares", self.spare_bytes()),
-                ])
             }
             /// # Safety
             /// Caller holds exclusive `&mut` access to this frame while observer storage stays
@@ -1735,13 +1708,6 @@ impl Capacities {
 }
 
 impl Captured {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_ordinary_failure(&mut self, reason: Option<&'static str>) {
-        if reason.is_some() {
-            self.naval_counters.forget_censuses();
-        }
-        self.ordinary_failure = reason;
-    }
     pub(crate) fn game_score_pilot(&mut self) -> &mut game_score::Captured {
         &mut self.game_score
     }
@@ -1767,23 +1733,8 @@ impl Homes {
 }
 
 impl Captured {
-    #[cfg(test)]
-    pub(crate) fn country_intel_home(&self) -> Option<daily_intel::Home> {
-        self.intel.country_intel_home().cloned()
-    }
-
-    #[cfg(test)]
-    pub fn naval_combat_home(&self) -> Option<naval_combat_sources::Home> {
-        self.naval_combat_sources.home()
-    }
-
     pub(crate) fn share_naval_combat_home(&mut self, home: &naval_combat_sources::Home) {
         self.naval_combat_sources.share_home(home);
-    }
-
-    #[cfg(test)]
-    pub fn template_home(&self) -> Option<division_templates::Home> {
-        self.division_templates.home()
     }
 
     pub(crate) fn share_template_home(&mut self, home: &division_templates::Home) {
@@ -1794,12 +1745,6 @@ impl Captured {
         self.intel.share_country_intel(home);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn share_homes(&mut self, homes: &Homes) {
-        self.share_country_intel(&homes.country_intel);
-        self.share_template_home(&homes.templates);
-        self.share_naval_combat_home(&homes.naval_combat);
-    }
 
     pub(crate) fn reset_keeping_country_intel(&mut self) {
         let loan = self.intel.take_country_intel_loan();
@@ -1920,29 +1865,10 @@ impl Captured {
         applied
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    /// # Safety
-    /// Only an isolated fixture or the admitted hour owning the observer interval may take this
-    /// pack. Keep its observer alive and do not drain the interval more than once.
-    pub unsafe fn construction_ic_mut(&mut self) -> &mut construction_ic::Captured {
-        &mut self.construction_ic
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    /// # Safety
-    /// Only an isolated fixture or the admitted hour owning the observer interval may take this
-    /// pack. Keep its observer alive and do not drain the interval more than once.
-    pub unsafe fn line_output_mut(&mut self) -> &mut line_output::Captured {
-        &mut self.line_output
-    }
 
     pub(crate) fn set_capture_mode(&mut self, mode: CaptureMode) {
         self.capture_mode = mode;
-    }
-
-    #[cfg(test)]
-    pub fn capture_mode(&self) -> CaptureMode {
-        self.capture_mode
     }
 
     pub fn records_any(&self, tables: &[TableId]) -> bool {
@@ -2919,12 +2845,6 @@ impl Captured {
         self.air_histories.dropped();
     }
 
-    #[cfg(test)]
-    pub(crate) fn drop_and_reset(&mut self) {
-        self.drop_air_copies();
-        self.reset();
-    }
-
     pub(crate) fn take_orders_request(
         &mut self,
         countries: &engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
@@ -3339,23 +3259,7 @@ impl Captured {
         )
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn test_resize_division_buffers(&mut self, lens: [usize; 6]) {
-        use engine_deployment::{
-            army_upgrade_request_row, carmy_upgrades_requests, cupgrade_delivery,
-        };
-        self.production.division_equipment.rows =
-            vec![engine_native::cequipment_variant::pool::DivisionRow::default(); lens[1]];
-        self.production.groups.rows = vec![carmy_upgrades_requests::Row::default(); lens[2]];
-        self.production.requests.rows = vec![army_upgrade_request_row::Row::default(); lens[3]];
-        self.production.deliveries.rows = vec![cupgrade_delivery::Row::default(); lens[4]];
-        self.production.produced.rows = vec![cupgrade_delivery::ProducedRow::default(); lens[5]];
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn test_division_detail(&mut self) -> &mut production::Captured {
-        &mut self.production
-    }
 
     pub(crate) fn take_state_visitor(&mut self) -> state_flags::Captured {
         std::mem::take(&mut self.state_flags)
@@ -3373,12 +3277,6 @@ impl Captured {
         self.divisions.seen = outcome.len();
         self.divisions.required = outcome.len();
         self.divisions.outcome = outcome;
-    }
-    #[cfg(test)]
-    pub(crate) fn test_division_presentation_tables(
-        &self,
-    ) -> [replay_frame::frame::TableView; division_presentation::N] {
-        self.division_presentation.tables()
     }
     pub(crate) fn install_division_counts(
         &mut self,
@@ -3403,116 +3301,6 @@ impl Captured {
             memory,
             base,
         }
-    }
-    #[cfg(test)]
-    pub(crate) fn capture_tables_all(
-        &mut self,
-        memory: &engine_native_memory::test_memory::TestMemory<'_>,
-        base: usize,
-        game_state: usize,
-        current_hour: i32,
-        force_full: bool,
-    ) -> [u64; TABLE_COUNT] {
-        if self.ordinary_ticks.is_none() && self.ordinary_failure.is_none() {
-            let countries = engine_allocation::shared(
-                engine_native_intelligence::country_memory::Cache::try_with_capacity(0).unwrap(),
-            )
-            .unwrap();
-            self.capture_ordinary_inline(
-                &countries,
-                memory,
-                base,
-                game_state,
-                current_hour,
-                Ok(()),
-                NavalMissionLoan {
-                    force_full,
-                    ..Default::default()
-                },
-            );
-        }
-        if self.presentation_report.is_none() {
-            self.presentation_report = Some(self.division_presentation.capture_owned(
-                memory,
-                division_presentation::CaptureContext {
-                    base,
-                    game_state,
-                    hour: current_hour,
-                },
-                unit_sources(&self.unit_inputs),
-            ));
-        }
-        let countries = engine_allocation::shared(
-            engine_native_intelligence::country_memory::Cache::try_with_capacity(0).unwrap(),
-        )
-        .unwrap();
-        if self.intel_residual_report.is_none() {
-            self.intel_residual_report = Some(self.intel.capture_residual(
-                memory,
-                intel::CaptureContext {
-                    base,
-                    game_state,
-                    hour: current_hour,
-                    force_full,
-                },
-                None,
-                None,
-            ));
-        }
-        let mut final_request =
-            self.take_final_inputs_request(&countries, base, game_state, current_hour, force_full);
-        let report = final_request.capture(memory);
-        self.restore_final_inputs_request(final_request, report, None);
-        tests::stage_fixture_acquisitions(
-            self,
-            memory,
-            base,
-            game_state,
-            current_hour,
-            force_full,
-        );
-        let mut ticks = self.capture_tables(memory, base, game_state, current_hour, force_full);
-        scatter(
-            &weather::TABLES,
-            self.weather.capture(memory, base, game_state),
-            &mut ticks,
-        );
-        let mut orders = Orders::vacant();
-        tests::stage_fixture_late(
-            self,
-            memory,
-            base,
-            game_state,
-            current_hour,
-            force_full,
-            &mut orders,
-        );
-        self.capture_tables_late(
-            memory,
-            base,
-            game_state,
-            current_hour,
-            force_full,
-            &mut orders,
-            &mut ticks,
-        );
-        ticks
-    }
-
-    #[cfg(test)]
-    pub(crate) fn capture(
-        &mut self,
-        memory: &engine_native_memory::test_memory::TestMemory<'_>,
-        base: usize,
-        game_state: usize,
-        current_hour: i32,
-        force_full: bool,
-    ) -> [u64; TABLE_COUNT] {
-        let mut ticks = self.capture_tables_all(memory, base, game_state, current_hour, force_full);
-        let ships = TableId::ShipModels.index();
-        ticks[ships] = self.capture_ship_models(memory, base);
-        self.decode_division_presentation_inputs();
-        ticks
     }
 
     #[expect(
@@ -3891,17 +3679,6 @@ fn unpublished(outcomes: &[Outcome]) -> bool {
     })
 }
 
-#[cfg(test)]
-fn unit_sources(
-    inputs: &Option<engine_allocation::SharedBox<UnitInputs>>,
-) -> production::Sources<'_, engine_native::carmy::DivisionSeed> {
-    let inputs = inputs.as_deref();
-    production::Sources {
-        rows: inputs.map_or(&[], UnitInputs::seeds),
-        outcome: inputs.map_or(MISSING, UnitInputs::outcome),
-    }
-}
-
 fn scatter<T: Copy, const N: usize>(
     tables: &[TableId; N],
     local: [T; N],
@@ -3947,188 +3724,5 @@ impl Divisions {
     }
 }
 
-#[cfg(test)]
-mod tests;
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn mode_gated_walks() -> Vec<(&'static str, Vec<TableId>)> {
-    let research = governance::RESEARCH.map(|index| governance::TABLES[index]);
-    let character_part = |part: usize| {
-        crate::decode::CHARACTERS
-            .iter()
-            .zip(characters::PART_MASKS[part])
-            .filter_map(|(&table, member)| member.then_some(table))
-            .collect()
-    };
-    vec![
-        (
-            "division status side",
-            division_presentation::STATUS_TABLES.to_vec(),
-        ),
-        ("stability", country_stability::TABLES.to_vec()),
-        ("war overview", war_overview::TABLES.to_vec()),
-        (
-            "raid target statuses",
-            raid_target_statuses::TABLES.to_vec(),
-        ),
-        ("supply trains", supply_trains::TABLES.to_vec()),
-        (
-            "industrial organisations",
-            industrial_organisations::TABLES.to_vec(),
-        ),
-        (
-            "production modifiers",
-            production_modifiers::TABLES.to_vec(),
-        ),
-        ("research", research.to_vec()),
-        ("fronts", vec![TableId::Fronts]),
-        ("air statistics", crate::decode::AIR_STATS.to_vec()),
-        ("sunk ships", crate::decode::SUNK.to_vec()),
-        ("project programs", crate::decode::PROJECTS.to_vec()),
-        ("world tension", crate::decode::SESSION.to_vec()),
-        ("unit intel", crate::decode::INTEL.to_vec()),
-        ("country leader roles", character_part(1)),
-        ("advisor roles", character_part(2)),
-        ("production rest", crate::decode::PRODUCTION_REST.to_vec()),
-        (
-            "construction rest",
-            crate::decode::CONSTRUCTION_REST.to_vec(),
-        ),
-        ("projects family", projects::TABLES.to_vec()),
-        (
-            "stationed units",
-            vec![TableId::TheatreAreas, TableId::StationedUnits],
-        ),
-        ("combat progress", combat_progress::TABLES.to_vec()),
-        ("peace bids", peace_bids::TABLES.to_vec()),
-        ("logistics", logistics::TABLES.to_vec()),
-        ("country factories", country_factories::TABLES.to_vec()),
-        ("hired advisors", hired_advisors::TABLES.to_vec()),
-        (
-            "doctrines",
-            collector_slow_tables::doctrines::TABLES.to_vec(),
-        ),
-        ("occupation", vec![TableId::StateResistance]),
-        (
-            "faction goals",
-            collector_factions::faction_goals::TABLES.to_vec(),
-        ),
-        (
-            "faction companions",
-            collector_factions::faction_companions::TABLES.to_vec(),
-        ),
-        ("operation outcomes", operation_outcomes::TABLES.to_vec()),
-    ]
-}
 
-#[cfg(any(test, feature = "test-support"))]
-/// # Safety
-/// Run only in an isolated fixture that owns the collector's process-wide observer and allocation
-/// state.
-pub unsafe fn capture_live_shape(captured: &mut Captured) {
-    use naval_details::fixtures::{IMAGE, STATE, live_shape};
-    let memory = live_shape();
-    let c = &mut captured.naval_details;
-    let mut capacity = naval_details::Capacities::default();
-    capacity.raise_for_live_details(
-        engine_naval_history::naval_combat_demand::demand(&memory, IMAGE, STATE).unwrap(),
-    );
-    c.try_grow_hint(&capacity).unwrap();
-    c.capture(&memory, IMAGE, STATE);
-}
-
-#[cfg(any(test, feature = "test-support"))]
-/// # Safety
-/// Run only in an isolated fixture that owns the collector's process-wide observer and allocation
-/// state.
-pub unsafe fn output_allocation_failure_exercise(arm: impl FnOnce(), disarm: impl FnOnce()) {
-    use replay_data::{rows::BuildingConstructionRow, rows::ProductionLineRow, rows::TableRows};
-    use replay_frame::frame::TableView;
-    let capacity = output_continuity::Capacities { entries: 4 };
-    let mut construction = construction_ic::Captured::with_capacities(&capacity);
-    let mut production = line_output::Captured::with_capacities(&capacity);
-    let mut construction_totals = construction_ic::Totals::default();
-    let mut production_totals = line_output::Totals::default();
-    let mut tables = std::array::from_fn::<_, TABLE_COUNT, _>(|_| {
-        TableInput::Sampled(TableView::Unavailable {
-            reason: String::new(),
-        })
-    });
-    tables[TableId::BuildingConstruction.index()] =
-        TableInput::Sampled(TableView::Complete(TableRows::BuildingConstruction(vec![
-            BuildingConstructionRow {
-                id: 17,
-                ..Default::default()
-            },
-        ])));
-    tables[TableId::RailwayConstruction.index()] = TableInput::Sampled(TableView::Complete(
-        TableRows::RailwayConstruction(Vec::new()),
-    ));
-    tables[TableId::ProductionLines.index()] =
-        TableInput::Sampled(TableView::Complete(TableRows::ProductionLines(vec![
-            ProductionLineRow {
-                handle: 29,
-                country: 5001,
-                ..Default::default()
-            },
-        ])));
-    arm();
-    let scope = collector_memory::terminal::enter(collector_memory::terminal::Phase::Spool);
-    for hour in 0..3 {
-        let copied = usize::from(hour != 0);
-        let drained = collector_observers::output_log::Drained {
-            epoch: 1,
-            first: (hour - 1).max(0) as u64,
-            cursor: hour as u64,
-            copied,
-            pending: copied,
-        };
-        let construction_entry = collector_output::construction_ic::Entry {
-            line: 17,
-            amount: 40,
-            ..Default::default()
-        };
-        let production_entry = collector_output::line_output::Entry {
-            line: 29,
-            country: 5001,
-            variant: hour as u64,
-            units: 1,
-            exact: true,
-            ..Default::default()
-        };
-        construction.set_drained_for_test(
-            Ok(drained),
-            &std::slice::from_ref(&construction_entry)[..copied],
-        );
-        production.set_drained_for_test(
-            Ok(drained),
-            &std::slice::from_ref(&production_entry)[..copied],
-        );
-        construction_totals.assemble(1, hour, &construction, &mut tables);
-        if collector_memory::terminal::failed() {
-            break;
-        }
-        production_totals.assemble(1, hour, &production, &mut tables);
-        if collector_memory::terminal::failed() {
-            break;
-        }
-        construction_totals
-            .written(construction_totals.receipt(&tables[TableId::ConstructionLineOutput.index()]));
-        production_totals
-            .written(production_totals.receipt(&tables[TableId::ProductionLineOutput.index()]));
-    }
-    drop(scope);
-    disarm();
-}
-
-#[cfg(test)]
-mod naval_reserved_land_tests;
-
-#[cfg(test)]
-mod plans_late_worker_tests;
-
-#[cfg(test)]
-mod presentation_worker_tests;
-
-#[cfg(test)]
-mod naval_mission_publication_tests;

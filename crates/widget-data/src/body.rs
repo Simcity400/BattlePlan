@@ -876,54 +876,8 @@ impl BodyFacts {
     }
 }
 
-pub fn decision_inputs() -> impl Iterator<Item = DecisionInput> {
-    FaultKind::ALL.iter().flat_map(|&fault| {
-        GateKind::ALL.iter().flat_map(move |&gate| {
-            CoverageKind::ALL.iter().flat_map(move |&coverage| {
-                ReplyKind::ALL.iter().flat_map(move |&reply| {
-                    PreviousKind::ALL.iter().flat_map(move |&previous| {
-                        WaitKind::ALL.iter().map(move |&wait| DecisionInput {
-                            fault,
-                            gate,
-                            coverage,
-                            reply,
-                            previous,
-                            wait,
-                        })
-                    })
-                })
-            })
-        })
-    })
-}
 
-pub fn decision_table() -> Vec<DecisionRow> {
-    decision_inputs()
-        .map(|input| DecisionRow {
-            input,
-            body: decide(input.facts()).kind(),
-        })
-        .collect()
-}
 
-pub fn decision_table_csv() -> String {
-    let mut out = String::from("fault,gate,coverage,reply,previous,wait,body\n");
-    for row in decision_table() {
-        let DecisionInput {
-            fault,
-            gate,
-            coverage,
-            reply,
-            previous,
-            wait,
-        } = row.input;
-        out.push_str(&format!(
-            "{fault},{gate},{coverage},{reply},{previous},{wait},{}\n",
-            row.body
-        ));
-    }
-    out
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Subject {
@@ -1122,6 +1076,3 @@ impl Body {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

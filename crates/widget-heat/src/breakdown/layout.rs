@@ -346,11 +346,6 @@ pub fn relayout(model: &BreakdownModel, _next: Option<&BreakdownModel>, state: &
     layout_from(model, state, body, cx, Some(prior))
 }
 
-#[cfg(test)]
-thread_local! {
-    pub(crate) static CHECKED: std::cell::RefCell<Vec<Form>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
 struct Fitting<'a, 'b> {
     model: &'a BreakdownModel,
     sizing: &'a BreakdownModel,
@@ -396,8 +391,6 @@ impl Fitting<'_, '_> {
     }
 
     fn listed(&self, state: &BreakdownState, form: Form, named: Option<usize>) -> bool {
-        #[cfg(test)]
-        CHECKED.with(|checked| checked.borrow_mut().push(form));
         let shut = match named.filter(|_| !state.legend_open) {
             Some(named) => named,
             None => self.fit(&BreakdownState { legend_open: false, ..state.clone() }, form).0,

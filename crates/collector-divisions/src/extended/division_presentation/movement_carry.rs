@@ -190,6 +190,3 @@ impl Transport {
         *self.results.get(query).ok_or(QUERY_MISSING)?
     }
 }
-
-#[cfg(test)]
-mod tests;

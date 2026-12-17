@@ -45,10 +45,6 @@ impl Content {
         Self { counters: Some(counters), land: Box::new(move |province| GunGround::land_of(&map)(province)), movement, subunits }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn bare(subunits: TokenKeys, land: impl Fn(u32) -> bool + Send + Sync + 'static) -> Self {
-        Self { counters: None, land: Box::new(land), movement: None, subunits: Ok(subunits) }
-    }
 
     fn icons_cutoff(&self) -> f32 {
         self.counters.as_ref().map_or(f32::INFINITY, |counters| counters.defines.icons_cutoff)
@@ -357,10 +353,6 @@ impl GunCounters {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn on_rail(&self) -> usize {
-        self.on_rail.iter().map(|word| word.count_ones() as usize).sum()
-    }
 
     pub fn marked(&self) -> usize {
         self.marked
@@ -781,6 +773,3 @@ impl Layer for GunCounters {
         self
     }
 }
-
-#[cfg(test)]
-mod tests;

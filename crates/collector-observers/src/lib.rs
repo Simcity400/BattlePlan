@@ -3,12 +3,8 @@ use collector_certificates::{dirty_set, watch_registry};
 use collector_hooks::hook;
 use collector_lifetime::world_lifetime;
 use collector_memory::terminal as allocation;
-#[cfg(test)]
-use collector_primitives::table_capture;
 use collector_primitives::{clock, raw_memory};
 use collector_status::status;
-#[cfg(test)]
-use collector_test_support as test_support;
 use collector_timing::hook_timing;
 
 #[cfg(all(debug_assertions, windows, target_env = "msvc", target_arch = "x86_64"))]
@@ -56,20 +52,6 @@ pub mod war_provenance;
 pub mod wing_changes;
 pub mod wing_preferences;
 pub mod world_input_changes;
-
-#[cfg(all(test, feature = "tap-foreign-probe"))]
-#[path = "../../../tools/tap-foreign-unwind/runtime.rs"]
-mod foreign_unwind_probe;
-
-#[cfg(test)]
-#[global_allocator]
-static TEST_ALLOCATOR: collector_test_support::FailingAllocator =
-    collector_test_support::FailingAllocator;
-
-#[cfg(test)]
-#[used]
-#[unsafe(link_section = ".CRT$XCU")]
-static TEST_THREAD_STACK: unsafe extern "C" fn() = collector_test_support::reserve_test_stack;
 
 pub mod wargoal_changes;
 pub mod division_panel_changes;

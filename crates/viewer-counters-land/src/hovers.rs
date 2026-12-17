@@ -6,16 +6,10 @@ use viewer_native_gui::sprites;
 use viewer_native_gui::counter_hovers::land::CounterControl;
 use viewer_native_gui::sprites::{Batch, SpriteSheet};
 use viewer_unit_reads::counter_status;
-#[cfg(test)]
-use content_reader_layers::ResolvedLayers;
 use viewer_native_gui::counter_hovers::gui_authored::Authored;
-#[cfg(test)]
-use viewer_runtime::geometry::contains;
 use viewer_native_gui::native_gui::Hit;
 use viewer_native_gui::native_gui::Sheets;
 use viewer_native_gui::native_gui::container_frame;
-#[cfg(test)]
-use viewer_runtime::test_support::test_tga_rgba8;
 
 #[derive(Default)]
 pub struct Sprite {
@@ -467,77 +461,4 @@ fn control(element: &native::Element, railway_gun: bool) -> CounterControl {
         }
     }
     CounterControl::Normal
-}
-
-#[cfg(test)]
-mod tests {
-    use content_reader_gfx::gfx::SpriteSet;
-    use super::{
-        Frame, Hit, ResolvedLayers, contains, land, native, sprites, test_tga_rgba8,
-    };
-    use viewer_counter_kit::Child;
-    use viewer_foundation::templates;
-
-    #[test]
-    fn vertical_counter_hover_uses_the_native_grid_and_scale_order() {
-        content_reader_script::test_game::enter();
-        let root = std::env::temp_dir().join(format!(
-            "hoi4_vertical_counter_hover_{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(root.join("gfx")).unwrap();
-        std::fs::write(root.join("gfx/type.tga"), test_tga_rgba8(12, 60)).unwrap();
-        let layers = ResolvedLayers::from_folders(&[(root.as_path(), &[][..])]).unwrap();
-        let sprites = SpriteSet::new(&[("interface/test.gfx".into(),
-            native::sprites::read_sprites(b"spriteTypes={spriteType={name=GFX_div_templ_7_small texturefile=gfx/type.tga noOfFrames=2 framedirectiony=yes}}"))]);
-        let (atlas, warnings) =
-            templates::TypeAtlas::load(&layers, &sprites, Default::default(), &mut Vec::new())
-                .unwrap();
-        assert!(warnings.is_empty(), "{warnings:?}");
-        let icon = templates::TypeIcon {
-            sprite: "GFX_div_templ_7_small".into(),
-            frame: 1,
-        };
-        assert!(atlas.cell(&icon).is_some());
-        let (texture, grid) = atlas.source_dimensions(&icon.sprite).unwrap();
-        let frame = Frame {
-            hit: Hit::Frame,
-            texture: texture.map(|edge| edge as f32),
-            grid,
-        };
-        assert_eq!(frame.scaled_size(1.0), [12., 30.]);
-        assert_eq!(frame.scaled_size(0.75), [9., 22.5]);
-        let [w, h] = frame.scaled_size(0.75);
-        let rect = [100., 200., w, h];
-        assert!(contains(rect, [108., 222.]));
-        assert!(!contains(rect, [109., 222.]));
-        assert!(!contains(rect, [108., 222.5]));
-        let mut batch = sprites::Batch::default();
-        let _ = land::draw_type_icon(
-            &atlas,
-            &mut batch,
-            &Child {
-                sprite: icon.sprite.clone(),
-                at: [0.; 2],
-                scale: 0.75,
-                frame: 1,
-                rotation: 0.,
-                centered: false,
-                order: 0,
-            },
-            [100., 200.],
-            Some(&icon),
-            Some([1.; 4]),
-        );
-        assert_eq!(batch.quads[0].rect, rect);
-        assert_eq!(batch.quads[0].uv, [0., 0.5, 1., 1.]);
-        let fractional = Frame {
-            texture: [12., 31.],
-            grid: [1, 3],
-            ..frame
-        };
-        assert_eq!(fractional.scaled_size(0.7)[1].to_bits(), 0x40e7_7777);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
 }

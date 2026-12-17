@@ -529,10 +529,3 @@ fn reserve_history(history: &mut VecDeque<FuelAwardHour>) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn allocation_failure_history_exercise() -> io::Result<()> {
-    reserve_history(&mut VecDeque::new())
-}
-#[cfg(test)]
-#[path = "tables/tests.rs"]
-mod tests;

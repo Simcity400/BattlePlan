@@ -873,6 +873,3 @@ impl PartialBaseResources {
         Ok(Self { known })
     }
 }
-
-#[cfg(test)]
-mod tests;

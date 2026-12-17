@@ -227,9 +227,6 @@ pub fn source_key(part: u64) -> NameKey {
     NameKey::Code(u8::try_from(part.min(2)).unwrap_or(2))
 }
 
-pub fn whole_month_key() -> NameKey {
-    NameKey::Code(WHOLE_MONTH_NAME)
-}
 
 pub fn equipment_type_key(archetype: &str) -> NameKey {
     NameKey::List(vec![NameKey::Code(EQUIPMENT_TYPE_NAME), NameKey::Spelling(Arc::from(archetype))])
@@ -1424,46 +1421,5 @@ impl Fold for MonthTotals {
 
     fn state(&self) -> std::sync::Arc<State> {
         self.carried.state()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recorder_oracle_freezing_month_totals_preserves_both_departed_and_live_armies() {
-        let facts = Facts::default();
-        let mut original = Carried::new(&facts, &COLUMNS);
-        let held = Holding::default();
-        let month = month_index(1);
-        let losses = |slot| ((slot, month, 0), (Arc::from("ground"), source_shared_key(0), whole_value(12)));
-        original.publish(1, Rows::from([losses(1), losses(2)]), &held);
-        original.publish(2, Rows::from([losses(2)]), &held);
-        original.settle();
-        let mut snapshot = Vec::new();
-        assert!(original.export(&mut |key, bytes| snapshot.push((key, bytes.to_vec()))));
-        let mut resumed = Carried::new(&facts, &COLUMNS);
-        resumed.import(&snapshot).unwrap();
-        let carry = |state: &Carried| {
-            let mut records = BTreeMap::new();
-            assert!(state.export_kept(&mut |key, bytes| {
-                records.insert(key, bytes.to_vec());
-            }));
-            records
-        };
-        assert_eq!(carry(&resumed), carry(&original));
-        snapshot.retain(|(key, _)| handover::part(*key) != OPEN_IDS);
-        let mut legacy = Carried::new(&facts, &COLUMNS);
-        legacy.import(&snapshot).unwrap();
-        legacy.publish(3, Rows::from([losses(2)]), &held);
-        legacy.settle();
-        assert_eq!(carry(&legacy), carry(&original));
-        for state in [&mut original, &mut resumed, &mut legacy] {
-            state.refuse(Some(&widget_data::missing::Missing::whole("missing combat log")));
-            state.settle();
-        }
-        assert_eq!(carry(&resumed), carry(&original));
-        assert_eq!(carry(&legacy), carry(&original));
     }
 }

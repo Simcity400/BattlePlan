@@ -14,10 +14,6 @@ pub const VTABLE_RVA: Rva = Rva(0x02a3_8fc0);
 pub const HANDLE: usize = 0x08;
 pub const REFERENCE_TYPE: u32 = 4_713;
 pub const PREPARATION_CURRENT: usize = 0x30;
-#[cfg(any(test, feature = "test-support"))]
-pub const PREPARATION_REQUIRED: usize = 0x38;
-#[cfg(any(test, feature = "test-support"))]
-pub const AUTO_REPEAT: usize = 0x41;
 pub const TERMINAL: usize = 0x42;
 pub const DEFINITION: usize = 0x48;
 pub const OWNER_COUNTRY: usize = 0x50;
@@ -41,10 +37,6 @@ pub const REQUIREMENT_AMOUNT: usize = 0x00;
 pub const REQUIREMENT_DAYS: usize = 0x08;
 pub const REQUIREMENT_EQUIPMENT: usize = 0x10;
 pub const REQUIREMENT_USES_TIME: usize = 0x18;
-#[cfg(test)]
-pub const SAVE_RVA: usize = 0x014a_0a70;
-#[cfg(test)]
-pub const LOADER_RVA: usize = 0x0149_e700;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
@@ -410,4 +402,3 @@ pub fn instance(
         equipment_totals,
     })
 }
-

@@ -351,8 +351,6 @@ fn metadata_in(
                     (file, None)
                 }
             };
-            #[cfg(test)]
-            super::tests::LOADS.with(|loads| loads.set(loads.get() + 1));
             let mut bytes = Vec::new();
             std::io::Read::read_to_end(&mut file, &mut bytes)?;
             match before {
@@ -801,13 +799,6 @@ impl Witnesses {
         Ok(())
     }
 
-    pub(super) fn validate_path(&self, path: &Path) -> io::Result<()> {
-        let expected = self.0.lock().unwrap_or_else(|error| error.into_inner()).get(path).cloned();
-        match expected {
-            Some(expected) if Stamp::path(path)? == expected => Ok(()),
-            _ => Err(changed(path)),
-        }
-    }
 }
 
 fn changed(path: &Path) -> io::Error {

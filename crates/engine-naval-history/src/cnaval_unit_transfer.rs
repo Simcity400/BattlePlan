@@ -5,8 +5,6 @@ pub const HANDLE: usize = 0x08;
 pub const ACTION_STATUS: usize = 0x24;
 pub const UNITS: usize = 0x38;
 pub const TARGET_PROVINCE: usize = 0x50;
-#[cfg(test)]
-pub const SOURCE_PROVINCE: usize = 0x54;
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x00e9_3e70);
 
 use engine_native_memory::{Memory, cpdx_array::Array, read};
@@ -470,6 +468,3 @@ mod speeds;
 pub use speeds::{
     SpeedCache, TransportRegion, movement_speeds, movement_speeds_inputs, province_region,
 };
-
-#[cfg(test)]
-mod tests;

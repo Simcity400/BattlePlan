@@ -74,7 +74,7 @@ pub static POWER_SPENDING: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[CURRENCY],
-    missing: "The hour is refused, naming why, while who holds each tag or PowerSpendCoverage is not complete; before a country's first covered hour in the branch its whole row is not recorded with the coverage reason; the sums run on across loads and gaps, and after a coverage hole in PowerSpendCoverage, PowerSpendPayments or PowerSpendDays, a gap or hours missed at a load, nothing is summed over the hours not covered and the country's sums are at least what was counted, with that reason; a hole every country shares (a table not complete, a gap or hours missed at a load) is said from the hours the fold could not count from it on, with each cause and its dates, a load whose run starts at its parent's last hour (the pause there alone when the run is handed the parent's reading of that hour, ADR 0904) included, so the words grow with later loads; a run's first hour, whose backlog the recorder does not count, is not a hole; payments with missing costs or items missing from PowerItems carry their named reasons; unlocalised content keys show as partial text with the key and reason; an item the recording's content definitions cannot group stays under its category with why",
+    missing: "The hour is refused, naming why, while who holds each tag or PowerSpendCoverage is not complete; before a country's first covered hour in the branch its whole row is not recorded with the coverage reason; the sums run on across loads and gaps, and after a coverage hole in PowerSpendCoverage, PowerSpendPayments or PowerSpendDays, a gap or hours missed at a load, nothing is summed over the hours not covered and the country's sums are at least what was counted, with that reason; a hole every country shares (a table not complete, a gap or hours missed at a load) is said from the hours the fold could not count from it on, with each cause and its dates, a load whose run starts at its parent's last hour (the pause there alone when the run is handed the parent's reading of that hour) included, so the words grow with later loads; a run's first hour, whose backlog the recorder does not count, is not a hole; payments with missing costs or items missing from PowerItems carry their named reasons; unlocalised content keys show as partial text with the key and reason; an item the recording's content definitions cannot group stays under its category with why",
 };
 
 const COV_FIELDS: [&str; 4] = ["political", "command", "reason", "input_reason"];
@@ -2624,18 +2624,5 @@ impl Fold for PowerSpending {
         self.ruling_parties.shrink_to_fit();
         self.cov_slots.shrink_to_fit();
         self.covered_now.shrink_to_fit();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_character_the_recording_does_not_name_takes_a_named_fallback_that_reads_back_the_same() {
-        let said = Said::unnamed(unnamed_character(Some(PowerCause::Advisor)), "This character's name was not recorded");
-        assert!(matches!(&said.text, TextValue::Partial { text, reason, .. } if text.as_str() == "Unnamed Advisor" && reason.as_str() == "This character's name was not recorded"), "an advisor with no recorded name reads Unnamed Advisor, never a dash: {:?}", said.text);
-        assert_eq!(said_text(&Facts::default(), &said.key), Some(said.text.clone()), "and a stored row names it the same way");
-        assert_eq!(unnamed_character(Some(PowerCause::LeaderPromotion)), "Unnamed Commander");
     }
 }

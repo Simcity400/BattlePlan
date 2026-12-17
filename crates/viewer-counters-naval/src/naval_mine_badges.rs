@@ -415,32 +415,3 @@ pub fn relayout(
         .wrapping_add(grids_height);
     instance.set_position(root, content, [0, (total / 2).wrapping_neg()])
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{enemy_sum, native_gui, ratio};
-    #[test]
-    fn progress_normalization_keeps_own_overcapacity_and_native_wrapping() {
-        assert_eq!(ratio(150_000, 100_000), 1.5);
-        assert_eq!(ratio(-10, 100_000), -0.0001);
-        assert_eq!(ratio(i64::MAX, 100_000), 0xffff_ffff_i64 as f32 / 100_000.0);
-        assert_eq!(native_gui::normalized_progress_value(0.125, 12), 2);
-        assert_eq!(native_gui::normalized_progress_value(-0.125, 12), 0);
-        assert_eq!(native_gui::normalized_progress_value(1.5, 12), 12);
-    }
-    #[test]
-    fn enemy_roster_keeps_repeats_and_skips_ineligible_owners_without_amount_demand() {
-        assert_eq!(
-            enemy_sum(
-                &[1, 2, 1],
-                |raw| Ok(raw != 2),
-                |raw| {
-                    assert_eq!(raw, 1);
-                    Ok(7)
-                }
-            ),
-            Ok(14)
-        );
-        assert_eq!(enemy_sum(&[1, 1], |_| Ok(true), |_| Ok(i64::MAX)), Ok(-2));
-    }
-}

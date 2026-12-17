@@ -1,7 +1,4 @@
-mod capacity;
-pub use capacity::CapacityListener;
 use job_priority::SpawnCarried as _;
-use capacity::Capacity;
 
 use crate::{parallel::{Spawn, Workers}, retirement::builder_count, worker_priority::background_priority};
 use std::{
@@ -23,18 +20,15 @@ pub enum TrySubmitError {
 pub struct Pool {
     jobs: Option<mpsc::SyncSender<Job>>,
     threads: Vec<thread::JoinHandle<()>>,
-    capacity: Arc<Capacity>,
 }
 
 impl Pool {
     pub fn new(count: usize) -> io::Result<Self> {
         let (jobs, inbox) = mpsc::sync_channel::<Job>(count.saturating_mul(8).max(16));
         let inbox = Arc::new(Mutex::new(inbox));
-        let capacity = Arc::new(Capacity::default());
         let threads = (0..count)
             .map(|index| {
                 let inbox = Arc::clone(&inbox);
-                let capacity = Arc::clone(&capacity);
                 thread::Builder::new()
                     .name(format!("map worker {index}"))
                     .spawn_carried(move || {
@@ -54,7 +48,6 @@ impl Pool {
                             };
                             match received {
                                 Ok(job) => {
-                                    capacity.dequeued();
                                     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
                                     dirty = true;
                                 }
@@ -71,7 +64,6 @@ impl Pool {
         Ok(Self {
             jobs: Some(jobs),
             threads,
-            capacity,
         })
     }
 
@@ -97,9 +89,6 @@ impl Pool {
         }
     }
 
-    pub fn listen_capacity(&self, wake: impl Fn() + Send + Sync + 'static) -> CapacityListener {
-        self.capacity.listen(wake)
-    }
 
 }
 
@@ -133,10 +122,3 @@ pub fn shared_workers() -> Workers {
         .clone()
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn builder_workers() -> io::Result<Workers> {
-    Ok(Workers::new(Arc::new(Pool::new(builder_count())?)))
-}
-
-#[cfg(test)]
-mod tests;

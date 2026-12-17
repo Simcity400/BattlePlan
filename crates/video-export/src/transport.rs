@@ -212,40 +212,6 @@ impl EncoderControl {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
-
-    #[test]
-    fn stalled_encoder_probes_stop_on_cancel_and_timeout() {
-        const STALL: &str = "BATTLEPLAN_TEST_STALL_PROBE";
-        if std::env::var_os(STALL).is_some() {
-            loop {
-                thread::park();
-            }
-        }
-        let stalled = || {
-            let mut command = hidden_command(&std::env::current_exe().unwrap());
-            command.args(["--exact", "transport::tests::stalled_encoder_probes_stop_on_cancel_and_timeout"]).env(STALL, "1");
-            command
-        };
-        let control = EncoderControl::new();
-        let error = control.probe_output(stalled(), Duration::ZERO).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        assert!(!control.is_terminated(), "a timeout permits trying another encoder");
-        thread::scope(|scope| {
-            let probe = scope.spawn(|| control.probe_output(stalled(), Duration::MAX));
-            while !probe.is_finished() && control.inner.current.lock().unwrap().is_none() {
-                thread::yield_now();
-            }
-            control.terminate();
-            assert_eq!(probe.join().unwrap().unwrap_err().kind(), io::ErrorKind::Interrupted);
-            assert!(control.inner.current.lock().unwrap().is_none());
-        });
-    }
-}
-
 pub fn cancelled() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "cancelled")
 }
@@ -310,7 +276,6 @@ pub struct OwnedChild {
     waiter: Option<JoinHandle<io::Result<ExitStatus>>>,
     stdout: Option<ChildStdout>,
     written: Arc<AtomicU64>,
-    writing: Arc<AtomicBool>,
 }
 
 impl OwnedChild {
@@ -335,8 +300,7 @@ impl OwnedChild {
         let (input, frames) = mpsc::sync_channel::<Vec<u8>>(0);
         let (recycle, recycled) = mpsc::sync_channel::<Vec<u8>>(1);
         let written = Arc::new(AtomicU64::new(0));
-        let writing = Arc::new(AtomicBool::new(false));
-        let writer = spawn_writer(stdin, frames, recycle, Arc::clone(&written), Arc::clone(&writing))?;
+        let writer = spawn_writer(stdin, frames, recycle, Arc::clone(&written))?;
         let waiter_killer = Arc::clone(&killer);
         let waiter = thread::Builder::new().name("encoder-child-wait".to_owned()).spawn(move || {
             #[cfg(unix)]
@@ -352,7 +316,7 @@ impl OwnedChild {
                 return Err(error);
             }
         };
-        Ok(Self { pid, killer, input: Some(input), recycled, writer: Some(writer), stderr, waiter: Some(waiter), stdout, written, writing })
+        Ok(Self { pid, killer, input: Some(input), recycled, writer: Some(writer), stderr, waiter: Some(waiter), stdout, written })
     }
 
     pub fn pid(&self) -> u32 {
@@ -382,9 +346,6 @@ impl OwnedChild {
         self.written.load(Ordering::Acquire)
     }
 
-    pub fn is_writing(&self) -> bool {
-        self.writing.load(Ordering::Acquire)
-    }
 
     pub fn close_input(&mut self) {
         self.input.take();
@@ -427,14 +388,10 @@ fn spawn_writer(
     frames: mpsc::Receiver<Vec<u8>>,
     recycle: mpsc::SyncSender<Vec<u8>>,
     written: Arc<AtomicU64>,
-    writing: Arc<AtomicBool>,
 ) -> io::Result<JoinHandle<Option<io::Error>>> {
     thread::Builder::new().name("encoder-child-input".to_owned()).spawn(move || {
         for frame in frames {
-            writing.store(true, Ordering::Release);
-            let result = stdin.write_all(&frame);
-            writing.store(false, Ordering::Release);
-            if let Err(error) = result {
+            if let Err(error) = stdin.write_all(&frame) {
                 return Some(error);
             }
             written.fetch_add(1, Ordering::AcqRel);

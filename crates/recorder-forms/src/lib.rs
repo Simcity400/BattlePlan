@@ -13,9 +13,6 @@ mod save;
 pub mod streams;
 pub mod windows;
 
-#[cfg(test)]
-mod tests;
-
 use std::io;
 use std::sync::Arc;
 

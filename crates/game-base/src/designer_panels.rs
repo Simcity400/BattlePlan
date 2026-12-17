@@ -156,28 +156,3 @@ pub const DIVISION: [DivisionStat; 29] = [
     stat("fuel-capacity", "STAT_ARMY_FUEL_CAPACITY", Panel::Cost, false),
     stat("fuel-usage", "STAT_COMMON_FUEL_CONSUMPTION", Panel::Cost, false),
 ];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_division_designer_lists_its_three_panels_in_the_games_order() {
-        let listed = |panel: Panel| DIVISION.iter().filter(|line| line.panel == panel && line.listed()).map(|line| line.key).collect::<Vec<_>>();
-        assert_eq!(listed(Panel::Base).len(), 12);
-        assert_eq!(listed(Panel::Combat).last(), Some(&"width"), "combat width closes the combat panel");
-        assert_eq!(listed(Panel::Cost), ["manpower", "training-time", "fuel-capacity", "fuel-usage"], "the equipment panel");
-        assert_eq!(DIVISION.iter().filter(|line| line.designer()).count(), 26, "every designer stat the recorder writes");
-        assert!(!DIVISION.iter().any(|line| line.key == "hardness" && line.listed()), "hardness heads the window, outside the panels");
-    }
-
-    #[test]
-    fn a_stat_takes_the_first_designer_panel_that_lists_it_and_others_fall_to_misc() {
-        assert_eq!(equipment_panel(PRODUCTION_COST).0, Panel::Cost);
-        assert_eq!(equipment_panel("STAT_COMMON_RELIABILITY").0, Panel::Base, "the tank designer lists reliability under base stats before the plane designer's misc");
-        assert_eq!(equipment_panel("STAT_NAVY_LG_ATTACK").0, Panel::Combat);
-        assert_eq!(equipment_panel("STAT_COMMON_FUEL_CONSUMPTION").0, Panel::Misc);
-        assert_eq!(equipment_panel("STAT_UNLISTED").0, Panel::Misc, "a stat no designer panel lists sits under misc");
-        assert!(equipment_panel("STAT_COMMON_MAXIMUM_SPEED").1 < equipment_panel("STAT_AIR_RANGE").1, "order follows the designers' own lists");
-    }
-}

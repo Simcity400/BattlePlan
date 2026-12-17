@@ -688,6 +688,3 @@ pub fn roster(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

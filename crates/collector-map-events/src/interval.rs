@@ -257,15 +257,3 @@ pub fn row(
         .map_err(|_| "map event interval failed its own validation")?;
     Ok(row)
 }
-
-#[cfg(test)]
-pub(crate) fn reset_for_tests() {
-    EPOCH.store(0, Ordering::SeqCst);
-    START.store(true, Ordering::SeqCst);
-    OUTPUT_LOST.store(false, Ordering::SeqCst);
-    IN_FLIGHT.store(false, Ordering::SeqCst);
-    NEXT.store(1, Ordering::SeqCst);
-    HOUR.store(0, Ordering::SeqCst);
-    SEALED.store(false, Ordering::SeqCst);
-    WORLD.store(0, Ordering::SeqCst);
-}

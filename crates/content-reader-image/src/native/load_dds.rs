@@ -356,5 +356,5 @@ fn bc7(
     )))
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub(crate) mod tests;

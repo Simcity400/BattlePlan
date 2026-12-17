@@ -20,20 +20,8 @@ pub struct Program {
 }
 
 impl Program {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn selection(&self) -> &shader_pipeline::library::Selection {
-        &self.selection
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn layouts(&self) -> &[gpu::VertexLayout] {
-        &self.layouts
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn state(&self) -> &gpu::State {
-        &self.state
-    }
 
     pub fn new(
         selection: &shader_pipeline::library::Selection,
@@ -302,67 +290,8 @@ impl State {
         })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn packed_bytes(
-        &self,
-        vertices: u32,
-        instances: u32,
-    ) -> io::Result<shader_pipeline::vertices::PackedBuffers> {
-        let layouts = self.stream.vertex_layouts().map_err(io::Error::other)?;
-        with_buffers(&self.vertices, &layouts, |buffers| {
-            shader_pipeline::vertices::pack_native(&layouts, buffers, vertices, instances)
-                .map_err(io::Error::other)
-        })
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn snapshot(&self) -> Self {
-        let mut snapshot = Self::default();
-        snapshot.inherit(self);
-        for buffer in snapshot.vertices.values_mut() {
-            if let Bytes::Partial(allocation) = &buffer.bytes {
-                let copy = {
-                    let allocation = allocation.lock().unwrap_or_else(|e| e.into_inner());
-                    Partial {
-                        bytes: allocation.bytes.clone(),
-                        size: allocation.size,
-                        known: allocation.known.clone(),
-                    }
-                };
-                buffer.bytes = Bytes::Partial(Arc::new(Mutex::new(copy)));
-            }
-        }
-        snapshot
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn same_bindings(&self, other: &Self) -> bool {
-        self.stream.same_bindings(&other.stream)
-            && self.vertices.len() == other.vertices.len()
-            && self.vertices.iter().all(|(slot, a)| {
-                let Some(b) = other.vertices.get(slot) else {
-                    return false;
-                };
-                if a.offset != b.offset {
-                    return false;
-                }
-                match (&a.bytes, &b.bytes) {
-                    (Bytes::Complete(a), Bytes::Complete(b)) => {
-                        let (Ok(left), Ok(right)) = (a.load(), b.load()) else { return false };
-                        a.bytes(left.as_ref()) == b.bytes(right.as_ref())
-                    }
-                    (Bytes::Partial(a), Bytes::Partial(b)) => {
-                        if Arc::ptr_eq(a, b) {
-                            return true;
-                        }
-                        let a = a.lock().unwrap_or_else(|e| e.into_inner());
-                        let b = b.lock().unwrap_or_else(|e| e.into_inner());
-                        a.size == b.size && a.bytes == b.bytes && a.known == b.known
-                    }
-                    _ => false,
-                }
-            })
-    }
 }
 
 fn with_buffers<R>(

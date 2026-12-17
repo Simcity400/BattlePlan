@@ -276,9 +276,6 @@ impl<'a> DesignStatRow<'a> {
     }
 }
 
-pub fn has_stats(table: &Table, design: &str) -> bool {
-    table.position(&RowKey::from(design)).is_some()
-}
 
 pub fn stat_value(table: &Table, design: &str, keyword: &str) -> Value {
     let (Some(col), Some(index)) = (table.column(STATS.key), StatIndex::from_table(table)) else {

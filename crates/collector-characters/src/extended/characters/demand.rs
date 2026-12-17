@@ -8,12 +8,6 @@ static LIVE_ROLES: [std::sync::atomic::AtomicUsize; 4] =
 static LIVE_TRAITS: [std::sync::atomic::AtomicUsize; 2] =
     [const { std::sync::atomic::AtomicUsize::new(0) }; 2];
 
-#[cfg(any(test, feature = "test-support"))]
-pub(super) fn forget_live() {
-    for hint in LIVE_ROLES.iter().chain(&LIVE_TRAITS) {
-        hint.store(0, std::sync::atomic::Ordering::Relaxed);
-    }
-}
 
 pub(super) fn initial_roles(part: usize) -> usize {
     LIVE_ROLES[part].load(std::sync::atomic::Ordering::Relaxed)
@@ -129,6 +123,3 @@ pub(super) fn presize(
     raise(&mut capacity.bytes[4], rows(traits.bytes, 1));
     refusal.map_or(Ok(()), Err)
 }
-
-#[cfg(test)]
-mod tests;

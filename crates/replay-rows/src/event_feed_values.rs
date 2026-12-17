@@ -4,7 +4,7 @@ use crate::value::Value;
 use std::io;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct EventFeedScope {
     pub country: u32,
     pub random: [u32; 2],
@@ -21,7 +21,7 @@ pub struct EventFeedScope {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct EventFeedText {
     len: u16,
     bytes: [u8; Self::CAPACITY],

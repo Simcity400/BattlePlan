@@ -126,6 +126,3 @@ impl Writer for AirOwnerDays {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

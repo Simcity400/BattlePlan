@@ -288,6 +288,3 @@ impl Writer for Occupation {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

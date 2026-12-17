@@ -126,7 +126,4 @@ impl Ramp {
         Colour::from_oklab(self.lab[i].mix(self.lab[i + 1], x - i as f64), 1.0)
     }
 
-    pub fn at_signed(&self, s: f32) -> Colour {
-        self.at((s + 1.0) / 2.0)
-    }
 }

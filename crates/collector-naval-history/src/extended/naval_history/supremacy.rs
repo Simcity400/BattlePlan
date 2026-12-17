@@ -16,14 +16,6 @@ impl SupremacyJob {
         Self::default()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn fixture() -> Self {
-        Self {
-            log: RawLog::new(1 << 12, 1 << 20),
-            game_state: 0,
-            active: false,
-        }
-    }
 
     pub fn clear(&mut self) {
         self.log.clear();

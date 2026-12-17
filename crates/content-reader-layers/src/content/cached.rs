@@ -81,27 +81,6 @@ impl ResolvedLayers {
         )
     }
 
-    pub fn cached_serde_arc_lazy<T: Serialize + DeserializeOwned + Send + Sync + 'static>(
-        &self,
-        namespace: &str,
-        name: &str,
-        version: u32,
-        key: Digest,
-        build: impl FnOnce(&Self) -> io::Result<T>,
-    ) -> io::Result<Arc<T>> {
-        self.cached_bytes_lazy(
-            namespace,
-            name,
-            version,
-            key,
-            |layers| build(layers).map(Arc::new),
-            |value| {
-                let shared = Arc::clone(value);
-                Some(move || disk_cache::encode_serde(&*shared).ok())
-            },
-            |payload| disk_cache::decode_serde::<T>(payload).map(Arc::new),
-        )
-    }
 
     pub fn cached_bytes<T>(
         &self,

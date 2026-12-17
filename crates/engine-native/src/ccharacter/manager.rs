@@ -48,8 +48,6 @@ fn fresh_stamp() -> u64 {
 }
 
 impl PortraitCensus {
-    #[cfg(any(test, feature = "test-support"))]
-    pub const INITIAL_CAPACITY: usize = 65536;
 
     pub fn try_new(capacity: usize) -> std::io::Result<Self> {
         Ok(Self {
@@ -63,10 +61,6 @@ impl PortraitCensus {
         })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn new(capacity: usize) -> Self {
-        Self::try_new(capacity).unwrap()
-    }
 
     pub fn expect(&mut self, count: usize) {
         self.required = self.required.max(count);

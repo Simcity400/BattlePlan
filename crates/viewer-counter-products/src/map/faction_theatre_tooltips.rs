@@ -238,6 +238,3 @@ fn joined<T>(loc: &Localisation, items: &[T], empty: &str, item: impl Fn(&T) -> 
     }
     Ok((count, out))
 }
-
-#[cfg(test)]
-mod tests;

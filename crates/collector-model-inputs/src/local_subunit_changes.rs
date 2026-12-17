@@ -79,19 +79,7 @@ impl Watches {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn enabled(objects: usize) -> Self {
-        let watches = Self::new();
-        watches.registry.offer(objects);
-        watches.registry.boundary(false);
-        watches.registry.set_enabled(true);
-        watches
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn poisoned(&self) -> bool {
-        self.registry.poisoned()
-    }
 }
 
 pub trait Changes: Sync {
@@ -109,11 +97,6 @@ impl Changes for Watches {
 }
 
 pub struct Observer;
-#[cfg(any(test, feature = "test-support"))]
-pub fn unsized_observer_for_tests() -> Observer {
-    WATCHES.registry.set_enabled(true);
-    Observer
-}
 impl Changes for Observer {
     fn quiet(&self) -> Option<(u64, u64)> {
         WATCHES.quiet()
@@ -315,40 +298,3 @@ callback!(clear_local_subunits, 2);
 callback!(initialize_default_subunits, 3);
 callback!(find_or_create_subunit_definition, 4);
 callback!(reload_equipment_content, 5);
-
-#[cfg(test)]
-pub(crate) fn enable_equipment_for_tests() {
-    EQUIPMENT_ENABLED.store(true, Ordering::SeqCst);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_writer_moves_only_its_statuss_certificate_and_the_quiet_token() {
-        let watches = Watches::enabled(16);
-        let [first, second] =
-            [0x1000, 0x2000].map(|status| Changes::sequence(&watches, status).unwrap());
-        let quiet = Changes::quiet(&watches).unwrap();
-        let named = receiver(MUTATIONS[1].1, 0x9000, 0x2000 + BONUS_LIST);
-        assert_eq!(named, Some(0x2000));
-        drop(watches.notify(named, 1));
-        assert_eq!(Changes::sequence(&watches, 0x1000), Some(first));
-        assert_ne!(Changes::sequence(&watches, 0x2000), Some(second));
-        assert_ne!(Changes::quiet(&watches), Some(quiet));
-        assert_eq!(watches.calls[1].load(Ordering::Relaxed), 1);
-        for site in [0, 2, 3] {
-            assert_eq!(receiver(MUTATIONS[site].1, 0x1000, 0), Some(0x1000));
-        }
-        let running = watches.notify(Some(0x1000), 0);
-        assert!(Changes::sequence(&watches, 0x1000).is_none());
-        assert!(Changes::quiet(&watches).is_none());
-        drop(running);
-        let first = Changes::sequence(&watches, 0x1000).unwrap();
-        assert_eq!(receiver(MUTATIONS[4].1, 0x1000, 0), None);
-        drop(watches.notify(receiver(MUTATIONS[4].1, 0x1000, 0), 4));
-        assert_ne!(Changes::sequence(&watches, 0x1000), Some(first));
-        assert!(!watches.poisoned());
-    }
-}

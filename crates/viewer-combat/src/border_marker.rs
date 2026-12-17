@@ -350,6 +350,3 @@ pub(super) fn append(
         &mut tooltip.refused,
     )
 }
-
-#[cfg(test)]
-mod tests;

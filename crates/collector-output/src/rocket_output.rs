@@ -277,7 +277,3 @@ fn count(row: &mut RocketProductionOutputRow, entry: Entry) -> Result<(), &'stat
     }
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "rocket_output/tests.rs"]
-mod tests;

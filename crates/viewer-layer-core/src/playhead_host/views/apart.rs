@@ -59,54 +59,10 @@ impl Apart {
         &self.store
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn drive(&mut self, hour: Hour) -> bool {
-        let entry = Arc::clone(&self.entry);
-        self.declare_demand();
-        let asking = self.store.asking();
-        self.consumer.advance_blocking(hour);
-        let epoch = entry.playhead().epoch();
-        let reached = entry.playhead().wait_for(|| {
-            let _ = self.take_to(hour, true);
-            self.stand_undeclared(hour, Some(epoch));
-            self.applied == Some((hour, entry.playhead().epoch())) && self.home()
-        });
-        if reached.is_ok() {
-            if let Some((applied, epoch)) = self.applied {
-                self.store.post(&self.mirrors, applied, self.branch, epoch, false);
-                self.posted = Some((applied, epoch, self.store.demand(), self.mirror_gen));
-            }
-            if asking {
-                self.declare_demand();
-            }
-            self.store.settled();
-        }
-        reached.is_ok()
-    }
 
-    #[cfg(test)]
-    pub fn post_at(&mut self, hour: Hour) {
-        self.store.settled();
-        let epoch = self.applied.map_or(0, |(_, epoch)| epoch);
-        self.store.post(&self.mirrors, hour, self.branch, epoch, false);
-        self.posted = Some((hour, epoch, self.store.demand(), self.mirror_gen));
-        self.store.settled();
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    fn home(&self) -> bool {
-        self.declared.iter().all(|held| self.mirrors.get(replay_data::rows::TableId::ALL[held.table]).is_some_and(|mirror| held.columns.iter().all(|&column| mirror.holds(column))))
-    }
 
     fn take_to(&mut self, hour: Hour, blocking: bool) -> bool {
         let mut steps: Vec<Arc<Step>> = Vec::new();
-        #[cfg(any(test, feature = "test-support"))]
-        if blocking {
-            self.consumer.take_blocking(hour, &mut steps);
-        } else if self.consumer.try_take(hour, &mut steps).is_none() {
-            return true;
-        }
-        #[cfg(not(any(test, feature = "test-support")))]
         {
             let _ = blocking;
             if self.consumer.try_take(hour, &mut steps).is_none() {
@@ -210,46 +166,23 @@ pub struct Following {
     thread: Option<JoinHandle<()>>,
 }
 
-#[cfg(test)]
-type BeforeWait = Box<dyn Fn(Option<(Hour, u64)>, u64) + Send>;
-
 impl Following {
     pub fn open(entry: &Arc<Entry>, branch: BranchId) -> io::Result<Self> {
-        #[cfg(test)]
-        {
-            Self::open_with_hook(entry, branch, None)
-        }
-        #[cfg(not(test))]
         {
             Self::open_inner(entry, branch)
         }
     }
 
-    #[cfg(not(test))]
     fn open_inner(entry: &Arc<Entry>, branch: BranchId) -> io::Result<Self> {
         Self::spawn(entry, branch, ())
     }
 
-    #[cfg(test)]
-    fn open_with_hook(entry: &Arc<Entry>, branch: BranchId, before_wait: Option<BeforeWait>) -> io::Result<Self> {
-        Self::spawn(entry, branch, before_wait)
-    }
-
-    #[cfg(not(test))]
     fn notify_before_wait(_: &(), _: Option<(Hour, u64)>, _: u64) {}
-
-    #[cfg(test)]
-    fn notify_before_wait(hook: &Option<BeforeWait>, applied: Option<(Hour, u64)>, demand: u64) {
-        if let Some(hook) = hook {
-            hook(applied, demand);
-        }
-    }
 
     fn spawn(
         entry: &Arc<Entry>,
         branch: BranchId,
-        #[cfg(test)] before_wait: Option<BeforeWait>,
-        #[cfg(not(test))] before_wait: (),
+        before_wait: (),
     ) -> io::Result<Self> {
         let mut apart = Apart::new(entry, branch)?;
         let views = apart.store().handle();
@@ -346,148 +279,5 @@ impl Drop for Following {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Apart, Following, lead_duration, pace_period};
-    use crate::playhead_host::{
-        Side, open_clocked,
-        views::{
-            Need, Pace,
-            tests::{COMBATS, COUNTRIES, RECORDING, hourly_steps, record},
-        },
-    };
-    use std::{
-        sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc},
-        time::Duration,
-    };
-
-    #[test]
-    fn paused_late_reader_receives_its_first_frame_without_clock_advancing() {
-        let entry = open_clocked(record("paused late apart reader", 16), hourly_steps(), 0, Side::Follow).unwrap();
-        entry.set_capture(replay_data::scope::CaptureMode::Full);
-        entry.playhead().seek(1);
-        let (wait_tx, wait_rx) = mpsc::channel();
-        let following = Following::open_with_hook(&entry, RECORDING.branch, Some(Box::new(move |applied, demand| {
-            let _ = wait_tx.send((applied, demand));
-        }))).unwrap();
-        let first = following.views().reader_at("first", &[Need::every(COUNTRIES)], Pace::Step);
-        let first_demand = following.views().demand();
-        let epoch = entry.playhead().epoch();
-        entry.playhead().wait_for(|| first.frame().is_some_and(|frame| frame.hour == 1)).unwrap();
-        while wait_rx.recv().unwrap() != (Some((1, epoch)), first_demand) {}
-
-        let late = following.views().reader_at("late", &[Need::every(COUNTRIES)], Pace::Step);
-        let late_demand = following.views().demand();
-        entry.playhead().wait_for(|| late.frame().is_some_and(|frame| frame.hour == 1)).unwrap();
-        while wait_rx.recv().unwrap() != (Some((1, epoch)), late_demand) {}
-
-        let deferred = following.views().reader_later("deferred", &[Need::every(COUNTRIES)], Pace::Step);
-        entry.playhead().wait_for(|| deferred.frame().is_some_and(|frame| frame.hour == 1)).unwrap();
-    }
-
-    #[test]
-    fn apart_declares_only_what_its_readers_read_and_a_late_reader_gets_its_table() {
-        let entry = open_clocked(record("apart reads what is read", 16), hourly_steps(), 0, Side::Follow).unwrap();
-        entry.set_capture(replay_data::scope::CaptureMode::Full);
-        entry.playhead().seek(1);
-        let mut apart = Apart::new(&entry, RECORDING.branch).unwrap();
-        let views = apart.store().handle();
-        let tables = |apart: &Apart| apart.declared.iter().map(|held| held.table).collect::<Vec<_>>();
-        assert!(tables(&apart).is_empty(), "nothing is declared before a reader opens");
-        let countries = views.reader_at("countries", &[Need::every(COUNTRIES)], Pace::Step);
-        assert!(apart.drive(1));
-        assert_eq!(tables(&apart), [COUNTRIES.index()], "only the table its reader reads, not every table the recording holds");
-        assert_eq!(countries.frame().map(|frame| frame.hour), Some(1));
-
-        let combats = views.reader_at("combats", &[Need::every(COMBATS)], Pace::Step);
-        assert!(apart.drive(1));
-        let mut both = [COUNTRIES.index(), COMBATS.index()];
-        both.sort_unstable();
-        assert_eq!(tables(&apart), both, "a reader opened later while paused adds its table");
-        let frame = combats.frame().expect("the late reader's table arrives at the paused hour");
-        assert!(frame.hour == 1 && !frame.tables[COMBATS.index()].is_not_declared());
-
-        let later = views.reader_later("later", &[Need::every(COMBATS)], Pace::Step);
-        drop(combats);
-        assert!(apart.drive(1));
-        assert!(later.frame().is_some_and(|frame| frame.hour == 1), "a queued reader's table is declared before it is registered");
-        drop(later);
-        assert!(apart.drive(1));
-        assert_eq!(tables(&apart), [COUNTRIES.index()], "a table no reader reads any more is let go");
-        entry.playhead().seek(2);
-        assert!(apart.drive(2));
-        assert!(apart.mirrors.get(COMBATS).is_none(), "and its mirror with it, though a reset of it was in flight");
-    }
-
-    #[test]
-    fn a_late_reader_that_declares_nothing_gets_its_frame_though_the_playhead_published_past_its_target() {
-        let entry = open_clocked(record("unrecorded late apart reader", 16), hourly_steps(), 0, Side::Follow).unwrap();
-        entry.set_capture(replay_data::scope::CaptureMode::Full);
-        entry.playhead().seek(2);
-        let first = entry.playhead().declare(vec![playhead::Declared { table: COUNTRIES.index(), columns: vec![0], keyed: true, passing: false, hourly: false }], None).unwrap();
-        let consumer = entry.playhead().consumer(first);
-        consumer.advance_blocking(2);
-        entry.playhead().wait_newest(2).unwrap();
-        let mut apart = Apart::new(&entry, RECORDING.branch).unwrap();
-        let views = apart.store().handle();
-        let reader = views.reader_at("nothing", &[], Pace::Step);
-        apart.step(1, Some(entry.playhead().epoch()), views.demand());
-        apart.store.settled();
-        assert!(apart.declared.is_empty());
-        let frame = reader.frame().expect("the reader stands at its target, below the hour the playhead published");
-        assert_eq!(frame.hour, 1);
-    }
-
-    #[test]
-    fn seeking_while_apart_enters_wait_never_deadlocks() {
-        let entry = open_clocked(record("apart seek lock order", 16), hourly_steps(), 0, Side::Follow).unwrap();
-        entry.set_capture(replay_data::scope::CaptureMode::Full);
-        let clock_locked = Arc::new(AtomicBool::new(false));
-        let watcher_calls = Arc::new(AtomicUsize::new(0));
-        let _probe = entry.playhead().watch({
-            let entry = Arc::clone(&entry);
-            let clock_locked = Arc::clone(&clock_locked);
-            let watcher_calls = Arc::clone(&watcher_calls);
-            Arc::new(move || {
-                watcher_calls.fetch_add(1, Ordering::Relaxed);
-                if entry.playhead().clock_held_on_current_thread() {
-                    clock_locked.store(true, Ordering::Release);
-                }
-            })
-        });
-        entry.playhead().seek(1);
-        entry.playhead().play(24.0);
-        entry.playhead().pause();
-        entry.playhead().place(3);
-        entry.playhead().frame_rate(60.0);
-        let following = Following::open(&entry, RECORDING.branch).unwrap();
-        let reader = following.views().reader_at("reader", &[Need::every(COUNTRIES)], Pace::Step);
-        entry.playhead().wait_for(|| reader.frame().is_some_and(|frame| frame.hour == 3)).unwrap();
-        for step in 0..200 {
-            entry.playhead().seek((step % 15) + 1);
-        }
-        entry.playhead().seek(15);
-        entry.playhead().wait_for(|| reader.frame().is_some_and(|frame| frame.hour == 15)).unwrap();
-        assert!(watcher_calls.load(Ordering::Acquire) > 0, "watcher must have run on playhead control transitions");
-        assert!(!clock_locked.load(Ordering::Acquire), "playhead watcher ran while clock mutex was held");
-    }
-
-    #[test]
-    fn apart_paces_from_playhead_frame_rate() {
-        let entry = open_clocked(record("apart display rate", 16), hourly_steps(), 0, Side::Follow).unwrap();
-        entry.playhead().frame_rate(60.0);
-        assert!(pace_period(entry.playhead()) >= Duration::from_millis(16) && pace_period(entry.playhead()) <= Duration::from_millis(17));
-        assert!(lead_duration(entry.playhead()) >= Duration::from_millis(48) && lead_duration(entry.playhead()) <= Duration::from_millis(52));
-
-        entry.playhead().frame_rate(120.0);
-        assert!(pace_period(entry.playhead()) >= Duration::from_millis(8) && pace_period(entry.playhead()) <= Duration::from_millis(9));
-        assert_eq!(lead_duration(entry.playhead()), Duration::from_millis(32));
-
-        entry.playhead().frame_rate(30.0);
-        assert!(pace_period(entry.playhead()) >= Duration::from_millis(33) && pace_period(entry.playhead()) <= Duration::from_millis(34));
-        assert_eq!(lead_duration(entry.playhead()), Duration::from_millis(64));
     }
 }

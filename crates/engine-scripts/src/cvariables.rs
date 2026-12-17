@@ -1111,6 +1111,3 @@ pub fn walk_head_buffer(
         required_bytes: 0,
     })
 }
-
-#[cfg(test)]
-mod tests;

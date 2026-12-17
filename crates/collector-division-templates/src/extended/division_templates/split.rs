@@ -171,13 +171,6 @@ impl WalkPart {
             + self.speed_spans.capacity() * size_of::<(u32, Option<(usize, usize)>)>()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn visited(&self) -> usize {
-        self.events
-            .iter()
-            .filter(|event| matches!(event, Event::Demand(_)))
-            .count()
-    }
 
     pub(super) fn staged_speed_keys(&self) -> impl Iterator<Item = (usize, Option<&[u32]>)> + '_ {
         self.speed_spans.iter().map(|&(at, span)| {
@@ -369,10 +362,6 @@ fn occurrences(templates: &[u64], template: u64) -> usize {
 }
 
 impl Captured {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn taken_again(&self) -> usize {
-        self.stitching.overrides.len()
-    }
 
     pub(super) fn walk_split(
         &mut self,

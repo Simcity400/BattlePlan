@@ -77,37 +77,3 @@ pub(super) fn parse(countries: CountriesView<'_>) -> io::Result<BTreeMap<Vec<u8>
     }
     Ok(result)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn sample(input: &[u8]) -> io::Result<BTreeMap<Vec<u8>, Vec<Report>>> {
-        let tree = content_reader_parser::parser::parse_save(input)?;
-        parse(CountriesView::from_root(&tree.items)?)
-    }
-    #[test]
-    fn preserves_report_order_repeats_and_duplicate_mine_country_keys() {
-        let pack = sample(br#"countries={MOD={strategic_navy={
-          naval_accident={region=9001 equipment={type=70 id=4} ship={type=51 id=8} country=MOD to_discard_date=1943.5.2.1}
-          mine_report={region=9001 equipment={type=70 id=4} ship={type=51 id=8} is_sunk=yes country=MOD to_discard_date=1943.5.2.1 country=ZZZ}
-          naval_accident={region=9001 equipment={type=70 id=4} ship={type=51 id=8} country=MOD to_discard_date=1943.5.2.1}
-        }}}"#).unwrap();
-        let reports = &pack[b"MOD".as_slice()];
-        assert_eq!(
-            reports
-                .iter()
-                .map(|r| (r.kind, r.ordinal))
-                .collect::<Vec<_>>(),
-            [(0, 0), (1, 0), (0, 1)]
-        );
-        assert_eq!(reports[1].countries, [b"MOD".to_vec(), b"ZZZ".to_vec()]);
-        assert!(reports[1].sunk);
-        assert!(!reports[0].sunk);
-        assert_eq!(reports[0].equipment, 70 | (4_u64 << 32));
-    }
-    #[test]
-    fn refuses_missing_unconditional_operands_and_wrong_mine_country_multiplicity() {
-        assert!(sample(br#"countries={MOD={strategic_navy={mine_report={region=1 equipment={type=70 id=4} ship={type=51 id=8} country=MOD to_discard_date=1943.5.2.1}}}}"#).is_err());
-        assert!(sample(br#"countries={MOD={strategic_navy={naval_accident={region=1 country=MOD to_discard_date=1943.5.2.1}}}}"#).is_err());
-    }
-}

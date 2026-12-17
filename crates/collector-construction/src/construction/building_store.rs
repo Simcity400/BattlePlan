@@ -179,10 +179,6 @@ impl BuildingStore {
         self.bytes
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn counts(&self) -> Counts {
-        self.counts
-    }
 
     fn begin(&mut self) {
         if std::mem::take(&mut self.forgotten) {

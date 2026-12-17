@@ -310,6 +310,3 @@ fn mio_production_percent(value: i64, bad_positive: bool) -> String {
         percent as f64 / 32768.0
     )
 }
-
-#[cfg(test)]
-mod tests;

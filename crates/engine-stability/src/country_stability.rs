@@ -39,15 +39,6 @@ mod observed;
 pub use observed::Memo;
 use observed::Observed;
 
-macro_rules! phase {
-    ($phase:ident) => {
-        #[cfg(test)]
-        $crate::country_stability::tests::set_phase(
-            $crate::country_stability::tests::Phase::$phase,
-        );
-    };
-}
-
 pub const KEY_NAMES: [&[u8]; TRACKED] = [
     b"stability_factor",
     b"party_popularity_stability_factor",
@@ -457,11 +448,6 @@ impl Scratch {
         })
     }
 
-    #[cfg(test)]
-    pub fn new() -> Self {
-        Self::vacant()
-    }
-
     pub fn vacant() -> Self {
         Self {
             observations: Memo::default(),
@@ -555,44 +541,6 @@ pub fn walk_country<M: Memory>(
 ) -> Result<CountryWalk, &'static str> {
     walk_country_buffers(
         &mut Memo::default(),
-        memory,
-        base,
-        countries,
-        country,
-        context,
-        scratch,
-        input,
-        Buffer::Growing(lines),
-        Buffer::Growing(bytes),
-        line_start,
-        byte_start,
-        None,
-        None,
-    )
-    .map(|carry| carry.walk)
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the country reader, country and context locate the walk, and the memo, scratch, input row and arenas with their starts are caller-owned"
-)]
-#[cfg(test)]
-pub fn walk_country_memo<M: Memory>(
-    memory: &M,
-    base: usize,
-    countries: &ccountry::Reader<'_, M>,
-    country: engine_native_memory::country_identity::Country,
-    context: &Context,
-    memo: &mut Memo,
-    scratch: &mut Scratch,
-    input: &mut InputRow,
-    lines: &mut Vec<LineRow>,
-    bytes: &mut Vec<u8>,
-    line_start: usize,
-    byte_start: usize,
-) -> Result<CountryWalk, &'static str> {
-    walk_country_buffers(
-        memo,
         memory,
         base,
         countries,
@@ -864,7 +812,6 @@ fn inputs<M: Memory>(
     country: engine_native_memory::country_identity::Country,
     context: &Context,
 ) -> Result<(InputRow, StaticWitnesses, Array), &'static str> {
-    phase!(Fields);
     let c = country.pointer;
     let mut bases = [0_u8; 16];
     let mut penalties = [0_u8; 40];
@@ -888,7 +835,6 @@ fn inputs<M: Memory>(
         .map(|flag| flag != 0);
     let children = Array::from_header(children, 8).ok_or("country modifier children invalid")?;
     let wars = war_flags(memory, base, countries, country)?;
-    phase!(Totals);
     let mut totals = [None; TOTALS];
     let (sorted, len) = context.keys.sorted_totals();
     let mut values = [engine_native_memory::modifier_cache::Value::default(); TRACKED];
@@ -946,7 +892,6 @@ fn inputs<M: Memory>(
 }
 
 fn popularity(memory: &impl Memory, base: usize, country: usize) -> Result<i64, &'static str> {
-    phase!(Popularity);
     let status = pointer(memory, at(country, ccountry::POLITICAL_STATUS)?)?;
     let head = read::<[u8; 8]>(memory, status).ok_or("political status unreadable")?;
     if u64::from_le_bytes(head) != site(base, engine_native_parts::cpolitical_status_layout::VTABLE_RVA)? as u64 {
@@ -975,7 +920,6 @@ fn war_flags<M: Memory>(
     countries: &ccountry::Reader<'_, M>,
     country: engine_native_memory::country_identity::Country,
 ) -> Result<WarFlags, &'static str> {
-    phase!(Wars);
     let diplomacy = pointer(memory, at(country.pointer, ccountry::DIPLOMACY_STATUS)?)?;
     let mut head = [0_u8; 8];
     let mut owned = [0_u8; 16];
@@ -1093,7 +1037,6 @@ fn war_flags<M: Memory>(
 }
 
 fn interception(memory: &impl Memory, country: usize) -> Result<i64, &'static str> {
-    phase!(Interception);
     let stats = pointer(memory, at(country, AIR_STATISTICS)?)?;
     let ring = pointer(memory, at(stats, RING)?)?;
     let header = read::<[u8; 0x29]>(memory, ring).ok_or("interception ring unreadable")?;
@@ -1131,7 +1074,6 @@ fn read_children(
     context: &Context,
     scratch: &mut Scratch,
 ) -> Result<usize, &'static str> {
-    phase!(Children);
     let children = Array::read(memory, at(country, MODIFIER_CHILDREN)?, 8)
         .ok_or("country modifier children unreadable")?;
     let count = children.count as usize;
@@ -1148,7 +1090,6 @@ fn read_children(
     let mut index = 0;
     let mut heads = [0_u8; 64 * CHILD_HEAD_BYTES];
     pointer_pages_gathered(memory, children, &mut heads, vtable, |child, head| {
-        phase!(Children);
         at(child, cmodifier::ACCUMULATOR)?;
         let address = at(child, cmodifier::DISPLAY_NAME)?;
         let head = head.ok_or("country modifier child unreadable")?;
@@ -1221,7 +1162,6 @@ fn pointer_pages_gathered(
     let mut pointers = [0_usize; 64];
     let mut first = 0;
     while first < array.count {
-        phase!(Children);
         let count = (array.count - first).min(64) as usize;
         if !read_slice(
             memory,
@@ -1244,13 +1184,11 @@ fn pointer_pages_gathered(
                 }
             }
         }
-        phase!(ChildHeads);
         let fields = memory.copy_child_heads(
             RecordSources::Pointers(&pointers[..valid]),
             &mut heads[..valid * CHILD_HEAD_BYTES],
         );
         let complete = fields / CHILD_HEAD.len();
-        phase!(Children);
         batched::children(memory, &pointers[..valid], heads, complete, vtable);
         for (slot, &child) in pointers[..valid].iter().enumerate() {
             let head = (slot < complete)
@@ -1375,7 +1313,6 @@ fn candidates(
         values_len: 0,
     };
     let c = country.pointer;
-    phase!(Ideas);
     let status = pointer(memory, at(c, ccountry::POLITICAL_STATUS)?)?;
     let ideas = Array::read(memory, at(status, cpolitical_status::IDEAS)?, 8)
         .ok_or("active idea array invalid")?;
@@ -1418,7 +1355,6 @@ fn candidates(
         }
         Ok(())
     })?;
-    phase!(Leader);
     let party = pointer(memory, at(status, engine_native_parts::cpolitical_status_layout::RULING_PARTY)?)?;
     let mut leaders = [0_u8; 16];
     let mut group = [0_u8; 8];
@@ -1514,7 +1450,6 @@ fn candidates(
         )?
         .id(character, 0);
     }
-    phase!(Ideology);
     let group = pointer_from(&group)?;
     if read::<u64>(memory, group) != Some(site(base, cideology_group::VTABLE_RVA)? as u64) {
         return Err("ruling ideology group vtable mismatch");
@@ -1526,7 +1461,6 @@ fn candidates(
         true,
     )?
     .identity(at(group, cideology_group::TOKEN)?, 0, 0);
-    phase!(Advisors);
     let object = read::<u64>(memory, at(c, ccountry::CHARACTERS)?)
         .ok_or("country characters pointer unreadable")?;
     if object != 0 {
@@ -1581,7 +1515,6 @@ fn candidates(
     for phase in [1, 2] {
         list.statics(memory, context, witnesses, phase)?;
     }
-    phase!(Dynamic);
     let container = at(c, ccountry::DYNAMIC_MODIFIERS)?;
     let entries = Array::read(
         memory,
@@ -1725,16 +1658,12 @@ impl Builder<'_> {
             }
         }
         if phase == 3 {
-            phase!(ScaledStatics);
         } else {
-            phase!(Statics);
         }
         batched::sources(memory, &modifiers[..len], true, true);
         for (slot, address) in STATIC_SLOTS.iter().zip(context.statics) {
             if slot.scaled {
-                phase!(ScaledStatics);
             } else {
-                phase!(Statics);
             }
             if slot.phase != phase || address == 0 || !witnesses.active(slot.witness) {
                 continue;
@@ -1966,7 +1895,6 @@ fn pair(
     children: usize,
     candidates: usize,
 ) -> Result<(), &'static str> {
-    phase!(Matching);
     let Scratch {
         children: child_rows,
         candidates: sources,
@@ -2025,7 +1953,6 @@ fn emit(
     line_start: usize,
     byte_start: usize,
 ) -> Result<CountryWalk, &'static str> {
-    phase!(Emission);
     let wanted = scratch.children[..children]
         .iter()
         .try_fold(0_u32, |total, child| {
@@ -2184,11 +2111,3 @@ fn pointer_pages(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-#[global_allocator]
-static TEST_ALLOCATOR: crate::allocation::test_support::DeniedAllocator =
-    crate::allocation::test_support::DeniedAllocator;

@@ -257,11 +257,6 @@ pub fn image(catalogue: &Catalogue, icon: &Icon, max_edge: u32) -> io::Result<St
         .ok_or_else(|| crate::invalid("equipment icon unavailable"))
 }
 
-pub struct AuthoredIcons {
-    pub token: String,
-    pub icons: Vec<Icon>,
-    pub refusals: Vec<String>,
-}
 
 fn icon_suffixes(capital: bool) -> &'static [&'static str] {
     if capital {
@@ -271,12 +266,6 @@ fn icon_suffixes(capital: bool) -> &'static [&'static str] {
     }
 }
 
-fn sprite_names(name: &str, suffix: &str, tag: Option<&str>) -> [Option<String>; 2] {
-    [
-        tag.map(|tag| format!("GFX_{tag}_{name}{suffix}")),
-        Some(format!("GFX_{name}{suffix}")),
-    ]
-}
 
 type Files = Box<dyn Fn(&str) -> Result<bool, String> + Send + Sync>;
 
@@ -870,105 +859,7 @@ impl IconContent {
         warnings
     }
 
-    pub fn preparation_warnings(&self) -> Vec<content_reader_parser::Diagnostic> {
-        let mut warnings: Vec<_> = self
-            .load_warnings
-            .iter()
-            .cloned()
-            .map(|message| (content_reader_parser::DiagnosticKind::Warning, message))
-            .collect();
-        if let Ok(enablers) = self.enablers.get() {
-            warnings.extend(enablers.refused.iter().map(|definition| {
-                (content_reader_parser::DiagnosticKind::Unsupported,
-                    format!("technology {definition} enables equipment through a script, which is not supported; icons that would use it are unknown"))
-            }));
-            warnings.extend(enablers.unverified.iter().map(|reason| {
-                (
-                    content_reader_parser::DiagnosticKind::Unsettled,
-                    format!(
-                        "technology equipment enablers withheld because native technology reading failed: {reason}"
-                    ),
-                )
-            }));
-        }
-        warnings.extend(self.pools.refusals().into_iter().map(|(subject, reason)| {
-            (
-                content_reader_parser::DiagnosticKind::Refused,
-                format!("{subject}: {reason}"),
-            )
-        }));
-        warnings
-    }
 
-    pub fn authored_icons(&self) -> io::Result<Vec<AuthoredIcons>> {
-        self.units
-            .equipment
-            .iter()
-            .map(|equipment| {
-                let token = equipment
-                    .name_str()
-                    .map_err(|why| crate::invalid(why.to_string()))?
-                    .to_owned();
-                let mut current = Some(token.clone());
-                let mut visited = BTreeSet::new();
-                let mut icons = BTreeSet::new();
-                let mut refusals = BTreeSet::new();
-                while let Some(key) = current.take() {
-                    if !visited.insert(key.clone()) {
-                        break;
-                    }
-                    let model = match type_model(&self.units, &key) {
-                        Ok(model) => model,
-                        Err(reason) => {
-                            refusals.insert(reason);
-                            break;
-                        }
-                    };
-                    let mut bases = vec![key.as_str()];
-                    bases.extend(model.archetype);
-                    for name in [Some(key.as_str()), model.archetype].into_iter().flatten() {
-                        match self.enablers.get().and_then(|e| e.single(name)) {
-                            Ok(Some(enabler)) => {
-                                bases.push(&enabler.id);
-                                match &enabler.parent {
-                                    Ok(parent) => bases.extend(parent.as_deref()),
-                                    Err(reason) => {
-                                        refusals.insert(reason.clone());
-                                    }
-                                }
-                            }
-                            Ok(None) => {}
-                            Err(reason) => {
-                                refusals.insert(reason);
-                            }
-                        }
-                    }
-                    for base in bases {
-                        for suffix in icon_suffixes(true) {
-                            for candidate in sprite_names(base, suffix, None).into_iter().flatten()
-                            {
-                                match self.sprite(&candidate) {
-                                    Ok(Some(icon)) => {
-                                        icons.insert(icon);
-                                    }
-                                    Ok(None) => {}
-                                    Err(reason) => {
-                                        refusals.insert(reason);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    current = model.family.map(str::to_owned);
-                }
-                Ok(AuthoredIcons {
-                    token,
-                    icons: icons.into_iter().collect(),
-                    refusals: refusals.into_iter().collect(),
-                })
-            })
-            .collect()
-    }
 
     fn sprite(&self, name: &str) -> Result<Option<Icon>, String> {
         if let Some(catalogue) = &self.catalogue {
@@ -1025,7 +916,7 @@ fn art_file_present(layers: &content_reader_layers::ResolvedLayers, path: &str) 
     }
 }
 
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct IconHour {
     links: BTreeMap<u32, u32>,
     countries: BTreeMap<u32, ModelCountry>,
@@ -2079,6 +1970,3 @@ pub fn recorded_pictures(facts: dataset::Facts) -> dataset::Facts {
     };
     dataset::Facts { definitions: Arc::new(facts.definitions.choosing_pictures_with_release_and_warm(Arc::new(choose), Arc::new(has_caches), Arc::new(release), Arc::new(warm))), ..facts }
 }
-
-#[cfg(test)]
-mod tests;

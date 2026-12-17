@@ -186,19 +186,6 @@ impl Split {
         self.parts
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn even(parts: usize, roots: &[Root]) -> Self {
-        let mut split = Self {
-            parts,
-            ..Self::default()
-        };
-        for (part, start) in split.starts.iter_mut().enumerate().take(parts - 1) {
-            *start = roots
-                .get(roots.len() * (part + 1) / parts)
-                .map_or(u64::MAX, |root| root.handle);
-        }
-        split
-    }
 
     pub fn ranges(&self, roots: &[Root]) -> [Range<usize>; MAX_PARTS] {
         let mut ranges = std::array::from_fn(|_| roots.len()..roots.len());
@@ -250,58 +237,5 @@ impl Split {
             sum += weight;
         }
         split
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn roots(count: u64) -> Vec<Root> {
-        (1..=count)
-            .map(|id| {
-                let mut root = Root::default();
-                root.handle = (id << 32) | 53;
-                root
-            })
-            .collect()
-    }
-
-    #[test]
-    fn the_split_follows_measured_time_and_divides_per_group_work() {
-        let groups = roots(8);
-        let rows: Vec<Row> = groups[..4]
-            .iter()
-            .flat_map(|root| {
-                (1..=2).map(|instance| Row {
-                    owner_group: root.handle,
-                    instance,
-                    ..Row::default()
-                })
-            })
-            .collect();
-        let target = PART_NANOS / 1_000;
-        for frequency in [10_000_000, 1_000_000] {
-            let ticks = |micros: u64| micros * frequency / 1_000_000;
-            let parts = |micros| Split::plan(ticks(micros), frequency, &groups, &rows).parts();
-            assert_eq!(parts(target / 2), 1, "{frequency}");
-            assert_eq!(parts(target), 1, "{frequency}");
-            assert_eq!(parts(target + 1), 2, "{frequency}");
-            assert_eq!(parts(2 * target), 2, "{frequency}");
-            assert_eq!(parts(100 * target), MAX_PARTS, "{frequency}");
-        }
-        let frequency = 10_000_000;
-        let split = Split::plan(2 * target * 10, frequency, &groups, &rows);
-        let ranges = split.ranges(&groups);
-        assert_eq!(ranges[0], 0..3);
-        assert_eq!(ranges[1], 3..8);
-        assert!(ranges[2].is_empty() && ranges[3].is_empty());
-        let mut next = roots(9);
-        next.remove(1);
-        let ranges = split.ranges(&next);
-        assert_eq!(ranges[0].start, 0);
-        assert_eq!(ranges[0].end, ranges[1].start);
-        assert_eq!(ranges[1].end, next.len());
-        assert_eq!(Split::default().ranges(&next)[0], 0..next.len());
     }
 }

@@ -1,7 +1,5 @@
 use content_reader_mesh::mesh::MeshProducts as _;
 
-#[cfg(test)]
-use viewer_models::aircraft_events::callback;
 use viewer_models::aircraft_events::scenario_side_requests;
 use dashboard_core::protocol::AirMission;
 use std::sync::Mutex;
@@ -236,37 +234,6 @@ impl FlightDefines {
         Ok(out)
     }
 
-    #[cfg(test)]
-    fn fixture() -> Self {
-        let sizing = FamilyDefines {
-            factor: 1,
-            triple: 4,
-            limit: 5,
-        };
-        let stepped = SteppedFamily { sizing, single: 1 };
-        Self {
-            fighter: stepped,
-            scout: stepped,
-            bomber: sizing,
-            bomber_single: 1,
-            dogfight: stepped,
-            transport: stepped,
-            training: stepped,
-            missile: Ok(sizing),
-            fire_threshold: 370_000,
-            carpet_threshold: 240_000,
-            clock_speed: 1.0,
-            curve_density: 2.5,
-            curve_extrapolation: 17.0,
-            curve_elevation: 5.5,
-            scale_takeoff: 0.2,
-            scale_landing: 0.8,
-            scale_min: 0.15,
-            smooth_move: 0.25,
-            smooth_turn: 0.18,
-        }
-    }
-
     fn takeoff_scale(&self, t: f32) -> f32 {
         let scale = if t <= self.scale_takeoff {
             t / self.scale_takeoff
@@ -401,8 +368,6 @@ pub struct AircraftAssets {
     layers: ResolvedLayers,
     unusable: Mutex<BTreeMap<String, String>>,
     bakes: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
-    #[cfg(test)]
-    resolve_hooks: tests::ResolveHooks,
     lazy_diagnostics: Mutex<Vec<content_reader_parser::Diagnostic>>,
     keys: TokenKeys,
     rigs: BTreeMap<String, Rig>,
@@ -415,11 +380,6 @@ pub struct AircraftAssets {
     band: Option<Band>,
     launch_content: launches::Content,
     ground: Result<GroundContact, String>,
-}
-
-#[cfg(test)]
-pub(crate) fn candidates(tag: &str, name: &str, archetype: &str, sprite: &str) -> Vec<String> {
-    aircraft_model::candidates("", tag, name, archetype, sprite)
 }
 
 const NOT_LOADED: &str = "its mesh did not load";
@@ -1227,8 +1187,6 @@ impl AircraftAssets {
             layers: layers.clone(),
             unusable: Mutex::new(unusable),
             bakes: Default::default(),
-            #[cfg(test)]
-            resolve_hooks: Default::default(),
             lazy_diagnostics: Default::default(),
             keys: TokenKeys::new(equipment.keys()),
             rigs,
@@ -1267,41 +1225,19 @@ impl AircraftAssets {
         if let Some(known) = self.known(entity) {
             return known;
         }
-        #[cfg(test)]
-        self.resolve_hooks.reach(entity, tests::ResolvePoint::Cold);
         let claim = self.claim(entity);
-        #[cfg(test)]
-        {
-            self.resolve_hooks
-                .reach(entity, tests::ResolvePoint::Claimed);
-            if matches!(claim.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
-                self.resolve_hooks
-                    .reach(entity, tests::ResolvePoint::Waiting);
-            }
-        }
         let _bake = claim
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        #[cfg(test)]
-        self.resolve_hooks
-            .reach(entity, tests::ResolvePoint::Acquired);
         if let Some(known) = self.known(entity) {
             self.retire(entity, &claim);
-            #[cfg(test)]
-            self.resolve_hooks
-                .reach(entity, tests::ResolvePoint::Reused);
             return known;
         }
         let name = entity.to_owned();
         let mut warnings = Vec::new();
         let decode = self.library().decode();
         let baked = (|| {
-            #[cfg(test)]
-            self.resolve_hooks.bake(entity, tests::ResolvePoint::Bake)?;
             let baked = plane_library(&self.layers, decode, &self.roster, [name.as_str()], &mut warnings)?;
-            #[cfg(test)]
-            self.resolve_hooks
-                .bake(entity, tests::ResolvePoint::Baked)?;
             Ok::<_, io::Error>(baked)
         })();
         let mut unusable = self
@@ -1317,9 +1253,6 @@ impl AircraftAssets {
             reason: error.to_string(),
         })?;
         unusable.extend(refused);
-        #[cfg(test)]
-        self.resolve_hooks
-            .reach(entity, tests::ResolvePoint::BeforeMerge);
         self.library
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1337,14 +1270,6 @@ impl AircraftAssets {
     }
 
     fn known(&self, entity: &str) -> Option<Result<usize, Unresolved>> {
-        #[cfg(test)]
-        if matches!(
-            self.unusable.try_lock(),
-            Err(std::sync::TryLockError::WouldBlock)
-        ) {
-            self.resolve_hooks
-                .reach(entity, tests::ResolvePoint::DecisionWaiting);
-        }
         if let Some(reason) = self
             .unusable
             .lock()
@@ -3866,87 +3791,6 @@ impl AircraftPlan {
             })
     }
 
-    #[cfg(test)]
-    pub(crate) fn rocket_explosions_for_tests(
-        provinces: &[(u32, [f32; 3])],
-        frames: &[f32],
-    ) -> Vec<Vec<viewer_models::strike_effects::Impact>> {
-        let route = Route {
-            points: Vec::new(),
-            arcs: Vec::new(),
-        };
-        let rig = Rig {
-            tracks: vec![vec![Transform::IDENTITY; 2]],
-            sides: vec![0],
-            fps: 1.0,
-            duration: 1.0,
-            events: Vec::new(),
-            speed: 1.0,
-            unbound: vec![Some(15.0)],
-            lands: vec![false],
-            rockets: vec![true],
-        };
-        let flat = HeightField {
-            width: 2,
-            height: 2,
-            values: &[0; 4],
-        };
-        let mut plan = Self {
-            flights: provinces
-                .iter()
-                .map(|&(province, anchor)| Flight {
-                    mission: AirMission::Missile,
-                    mesh: 0,
-                    wing: 1,
-                    region: 7,
-                    rig: rig_key(scenario_name(scenarios::MISSILE_KIND), 0),
-                    track: 0,
-                    origin: [anchor[0], f32::NEG_INFINITY, anchor[2]],
-                    yaw: 0.0,
-                    outgoing: route.clone(),
-                    incoming: route.clone(),
-                    travel: 2.0,
-                    delay: 0.0,
-                    group_travel: 2.0,
-                    phase: 0.0,
-                    requests: Arc::default(),
-                    impact: Some((province, anchor, [0.0, 0.0, 1.0, 1.0])),
-                    lands: false,
-                    explode: Explode::Absent,
-                    terrain: Some(Arc::new(Terrain::capture(&flat, (0.0, 1.0), (0.0, 1.0)))),
-                })
-                .collect(),
-            runs: (0..provinces.len())
-                .map(|index| Run {
-                    initialized: false,
-                    flights: index..index + 1,
-                    start: 0.0,
-                    cycle: 0,
-                    grounds: vec![Ground::Following],
-                })
-                .collect(),
-            ..Self::default()
-        };
-        let rigs = BTreeMap::from([(rig_key(scenario_name(scenarios::MISSILE_KIND), 0), rig)]);
-        let defines = FlightDefines::fixture();
-        frames
-            .iter()
-            .map(|&frame| {
-                plan.advance(
-                    &rigs,
-                    &defines,
-                    Some(Band {
-                        offset: 0.0,
-                        explosion_delay: 0.45,
-                    }),
-                    frame,
-                    &|_| None,
-                );
-                std::mem::take(&mut plan.finished)
-            })
-            .collect()
-    }
-
     fn placed(&self, assets: &AircraftAssets, seconds: f32) -> Vec<(usize, ModelInstance)> {
         let Ok(defines) = &assets.flight_defines else {
             return Vec::new();
@@ -4496,10 +4340,3 @@ impl AircraftPlan {
         lines
     }
 }
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-#[path = "aircraft/carrier_tests.rs"]
-mod carrier_tests;

@@ -76,6 +76,3 @@ pub(super) fn parse_with_countries(
     }
     Ok(pack)
 }
-
-#[cfg(test)]
-mod tests;

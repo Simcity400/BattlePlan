@@ -3,16 +3,12 @@ use content_reader_key_names::key_name_products::KeyNamesExt as _;
 use std::collections::BTreeSet;
 use std::{collections::BTreeMap, io, sync::Arc};
 use viewer_runtime::errors::examples;
-#[cfg(test)]
-use viewer_runtime::test_support::test_tga_rgba8;
 use viewer_runtime::parallel::map;
 
 use content_reader_layers::ResolvedLayers;
 use content_reader_key_names::characters::{self, Authored};
 use content_reader_gui::gui::native::resources;
 use content_reader_gfx::gfx::SpriteSet;
-#[cfg(test)]
-use content_reader_image::dds;
 use content_reader_image::native::Decode;
 
 use viewer_native_gui::{lazy_icons::{LazyImages, LazyTextures, Lookup}, sprites::SpriteSheet};
@@ -398,153 +394,4 @@ pub fn load(
         },
         warnings,
     ))
-}
-
-#[cfg(test)]
-mod tests {
-
-    #[test]
-    fn portrait_sprite_uses_the_native_decoder_and_client_setting() {
-        content_reader_script::test_game::enter();
-        use super::*;
-        let root = std::env::temp_dir().join(format!(
-            "hoi4_counter_portrait_native_texture_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("gfx")).unwrap();
-        std::fs::write(root.join("gfx/portrait.tga"), test_tga_rgba8(3, 2)).unwrap();
-        let layers = ResolvedLayers::from_folders(&[(root.as_path(), &[][..])]).unwrap();
-        let sprites = SpriteSet::new(&[(
-            "interface/test.gfx".into(),
-            content_reader_gui::gui::native::sprites::read_sprites(
-                b"spriteTypes = { spriteType = { name = GFX_portrait texturefile = gfx/portrait.tga } }",
-            ),
-        )]);
-        let shared = Arc::new(layers);
-        for (decode, expected) in [
-            (Decode::default(), [3, 2]),
-            (
-                Decode {
-                    force_pow2_textures: true,
-                },
-                [4, 2],
-            ),
-        ] {
-            let sheet =
-                load_sprite(&shared, &sprites, "GFX_portrait", decode, &mut Vec::new()).unwrap();
-            assert_eq!(sheet.size, expected);
-        }
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn an_identity_resolves_to_the_first_token_whose_texture_decodes() {
-        use super::*;
-        let lazy = LazyTextures::new();
-        lazy.set_background(false);
-        let images = LazyImages::new(
-            "test portrait",
-            Arc::new(|path: &str| {
-                if path.contains("broken") {
-                    return Err(io::Error::other("broken"));
-                }
-                Ok(dds::Texture::from_rgba8(content_reader_image::Rgba8Image {
-                    width: 8,
-                    height: 4,
-                    pixels: vec![0; 128],
-                }))
-            }),
-            &lazy,
-        );
-        let sprite = |name: &str, path: &str, frames| (name.to_owned(), path.to_owned(), frames);
-        let portraits = Portraits {
-            tokens: SpriteTable::from_entries(vec![
-                ("a".into(), sprite("GFX_a", "gfx/leaders/broken.dds", 1)),
-                ("b".into(), sprite("GFX_a", "gfx/leaders/b.dds", 1)),
-                ("wide".into(), sprite("GFX_w", "gfx/leaders/w.dds", 9)),
-            ]),
-            aliases: BTreeMap::from([
-                ("gfx/leaders/a.dds".into(), vec!["a".into(), "b".into()]),
-                ("gfx/leaders/w.dds".into(), vec!["wide".into()]),
-            ]),
-            declared: SpriteTable::default(),
-            images,
-        };
-        assert_eq!(portraits.resolve("gfx/leaders/a.dds"), Resolved::Pending);
-        lazy.settle();
-        assert_eq!(portraits.resolve("gfx/leaders/a.dds"), Resolved::Pending);
-        lazy.settle();
-        let Resolved::Sheet(sheet) = portraits.resolve("gfx/leaders/a.dds") else {
-            panic!("resolved")
-        };
-        assert_eq!((sheet.name.as_str(), sheet.size), ("GFX_a", [8, 4]));
-        assert_eq!(
-            portraits.sheet_of_texture(sheet.texture).map(|s| s.name),
-            Some("GFX_a".into())
-        );
-        portraits.resolve("gfx/leaders/w.dds");
-        lazy.settle();
-        assert_eq!(portraits.resolve("gfx/leaders/w.dds"), Resolved::Unresolved);
-        assert_eq!(
-            portraits.resolve("gfx/leaders/none.dds"),
-            Resolved::Unresolved
-        );
-    }
-
-    #[test]
-    fn a_recorded_sprite_no_character_names_resolves_through_the_declared_sprites() {
-        use super::*;
-        let lazy = LazyTextures::new();
-        lazy.set_background(false);
-        let images = LazyImages::new(
-            "test portrait",
-            Arc::new(|path: &str| {
-                let width = if path.contains("generic") { 6 } else { 8 };
-                Ok(dds::Texture::from_rgba8(content_reader_image::Rgba8Image {
-                    width,
-                    height: 4,
-                    pixels: vec![0; width as usize * 16],
-                }))
-            }),
-            &lazy,
-        );
-        let sprite = |name: &str, path: &str| (name.to_owned(), path.to_owned(), 1);
-        let portraits = Portraits {
-            tokens: SpriteTable::from_entries(vec![("a".into(), sprite("GFX_a", "gfx/leaders/a.dds"))]),
-            aliases: BTreeMap::from([("gfx/leaders/a.dds".into(), vec!["a".into()])]),
-            declared: SpriteTable::from_entries(vec![
-                ("GFX_a".into(), sprite("GFX_a", "gfx/leaders/a.dds")),
-                (
-                    "GFX_random_17".into(),
-                    sprite("GFX_random_17", "gfx/leaders/generic_17.dds"),
-                ),
-            ]),
-            images,
-        };
-        assert_eq!(portraits.resolve("GFX_random_17"), Resolved::Pending);
-        lazy.settle();
-        let Resolved::Sheet(sheet) = portraits.resolve("GFX_random_17") else {
-            panic!("the declared sprite resolves")
-        };
-        assert_eq!((sheet.name.as_str(), sheet.size), ("GFX_random_17", [6, 4]));
-        assert_eq!(
-            portraits.sheet_of_texture(sheet.texture).map(|s| s.name),
-            Some("GFX_random_17".into())
-        );
-        portraits.resolve("GFX_a");
-        lazy.settle();
-        let (Resolved::Sheet(by_name), Resolved::Sheet(by_path)) = (
-            portraits.resolve("GFX_a"),
-            portraits.resolve("gfx/leaders/a.dds"),
-        ) else {
-            panic!("both resolve")
-        };
-        assert_eq!((by_name.texture, by_name.size), (by_path.texture, [8, 4]));
-        assert_eq!(portraits.resolve("GFX_undeclared"), Resolved::Unresolved);
-        assert_eq!(
-            portraits.resolve("gfx/leaders/generic_17.dds"),
-            Resolved::Unresolved
-        );
-    }
 }

@@ -1,6 +1,4 @@
 
-#[cfg(any(test, feature = "test-support"))]
-use std::collections::BTreeMap;
 use std::collections::{BTreeSet, HashMap};
 use std::{borrow::Cow, cell::RefCell};
 
@@ -25,8 +23,6 @@ use super::{
     sprites::{Batch, SpriteSheet},
 };
 
-#[cfg(any(test, feature = "test-support"))]
-use super::sprites::{Exact, Quad};
 
 pub fn lossy(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
@@ -126,24 +122,7 @@ impl DiagnosticKind {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Counts(pub BTreeMap<&'static str, u64>);
 
-#[cfg(any(test, feature = "test-support"))]
-impl Counts {
-    pub fn refused(&mut self, refusals: &[Refusal]) {
-        for refusal in refusals {
-            *self.0.entry(refusal.kind.name()).or_default() += 1;
-        }
-    }
-
-    pub fn noted(&mut self, diagnostics: &[Diagnostic]) {
-        for diagnostic in diagnostics {
-            *self.0.entry(diagnostic.kind.name()).or_default() += 1;
-        }
-    }
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpriteInfo {
@@ -714,17 +693,6 @@ pub struct Layout {
     pub read_flags: bool,
 }
 
-#[cfg(any(test, feature = "test-support"))]
-impl Layout {
-    pub fn as_drawn(mut self) -> Self {
-        for part in &mut self.parts {
-            if matches!(part.shading.settles(), Settles::Program(_)) && !part.shading.changing() {
-                (part.shading.since, part.shading.animation, part.shading.time) = (0.0, 0.0, 0.0);
-            }
-        }
-        self
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
@@ -1050,34 +1018,7 @@ fn frame_from_extent(
     })
 }
 
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RootPlacement {
-    Constructed,
-    Set([i32; 2]),
-    Anchored([i32; 2]),
-}
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn root_origin(
-    window: &Element,
-    parent: [i32; 2],
-    placement: RootPlacement,
-) -> Result<[i32; 2], String> {
-    let container = window
-        .container()
-        .ok_or_else(|| format!("{} is not a containerWindowType", window.path))?;
-    let frame = container_frame(window, Some(parent))?;
-    let anchor = |point: [i32; 2]| {
-        let anchor = compute_anchor(container.orientation, container.origo, parent, frame.size);
-        [point[0] + anchor[0], point[1] + anchor[1]]
-    };
-    Ok(match placement {
-        RootPlacement::Constructed => frame.at,
-        RootPlacement::Set(point) => point,
-        RootPlacement::Anchored(point) => anchor(point),
-    })
-}
 
 fn cornered_quads(
     size: [i32; 2],
@@ -1413,23 +1354,6 @@ fn layout(
         drawn.target = target;
     }
     Ok(Some(drawn.finish(frame.size)))
-}
-
-#[cfg(test)]
-pub(super) fn partial_layout_for_tests(
-    window: &Element,
-    parent: [i32; 2],
-    resources: &dyn Resources,
-) -> (Layout, Refusals) {
-    let bindings = Bindings {
-        regions: true,
-        ..Bindings::default()
-    };
-    let frame = container_frame(window, Some(parent)).unwrap();
-    let mut walk = Walk::new(resources, &bindings);
-    let _ = walk.window(window, [0, 0], frame, None);
-    let refusals = std::mem::take(&mut walk.refusals);
-    (walk.finish(frame.size), refusals)
 }
 
 pub fn pointed_button(
@@ -4375,10 +4299,6 @@ struct GridBounds {
     extent: [i32; 2],
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn item_offset(window: &Element, viewport: [i32; 2]) -> Result<[i32; 2], String> {
-    Ok(container_frame(window, Some(viewport))?.at)
-}
 
 fn next_slot(grid: &native::Grid, last: Option<[i32; 2]>) -> Option<[i32; 2]> {
     let [horizontal, vertical] = grid.max_slots;
@@ -4718,20 +4638,7 @@ impl GridLayout {
 }
 
 impl Holder {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn finalize(
-        &self,
-        grid: &Element,
-        viewport: [i32; 2],
-        items: &[&Element],
-    ) -> Result<Vec<[i32; 2]>, Refusal> {
-        Ok(finalize_grid(grid, self.content, viewport, items, self.position)?.places())
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn item_opacity(&self) -> Option<f32> {
-        (self.opacity != 1.0).then_some(self.opacity)
-    }
 
     pub fn place(&self, place: [i32; 2], item: &Layout) -> Vec<Part> {
         self.place_parts(place, &item.parts)
@@ -5023,9 +4930,6 @@ fn draw_part(
     if part.shading.compiled.is_some() {
         return super::native_shader::draw::emit(part, origin, sheets, batch);
     }
-    #[cfg(any(test, feature = "test-support"))]
-    return draw_fixture_part(part, origin, sheets, batch, previous);
-    #[cfg(not(any(test, feature = "test-support")))]
     {
         let _ = previous;
         Err(Refusal::new(
@@ -5036,345 +4940,3 @@ fn draw_part(
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-fn draw_fixture_part(
-    part: &Part,
-    origin: [i32; 2],
-    sheets: &dyn Sheets,
-    batch: &mut Batch,
-    previous: &mut Option<Kept>,
-) -> Result<(), Refusal> {
-    let [ox, oy] = origin.map(|value| value as f32);
-    let scissor = part.clip.map(|clip| {
-        [
-            clip[0] + origin[0],
-            clip[1] + origin[1],
-            clip[2] + origin[0],
-            clip[3] + origin[1],
-        ]
-    });
-    let before = |what: &str| {
-        Refusal::new(
-            &part.path,
-            RefusalKind::MissingInput,
-            format!(
-                "{what}, which keeps what the game's previous draw bound, and that draw is not \
-                 this window's: the state is outside the recording"
-            ),
-        )
-    };
-    let (blend, bound) = match part.shading.fixture {
-        Some((fixture, blend, samplers)) => {
-            let mut bound = Kept {
-                technique: fixture.id,
-                samplers: [None; 3],
-                lod_bias: [0.0; 3],
-            };
-            for (index, slot) in [0, 1, 5].into_iter().enumerate() {
-                match samplers[slot] {
-                    Some(sampler) => {
-                        bound.samplers[index] = Some(sampler.packed());
-                        bound.lod_bias[index] = sampler.lod_bias;
-                    }
-                    None => {
-                        let kept = previous.and_then(|previous| {
-                            Some((previous.samplers[index]?, previous.lod_bias[index]))
-                        });
-                        match kept {
-                            Some((sampler, bias)) => {
-                                bound.samplers[index] = Some(sampler);
-                                bound.lod_bias[index] = bias;
-                            }
-                            None if index == 0 => {
-                                return Err(before("its effect declares no sampler for slot 0"));
-                            }
-                            None => {}
-                        }
-                    }
-                }
-            }
-            (blend, bound)
-        }
-        None => {
-            if matches!(part.kind, PartKind::Sprite { masked: true, .. }) {
-                return Err(Refusal::new(
-                    &part.path,
-                    RefusalKind::NullRead,
-                    "its effect lacks the technique it draws with, and with its masking texture \
-                     bound the binder reads through the null technique record: the game crashes",
-                ));
-            }
-            let kept = previous.ok_or_else(|| {
-                before(
-                    "its effect lacks the technique it draws with, so the null technique record \
-                     keeps the program and the slot samplers",
-                )
-            })?;
-            (Blend::Off, kept)
-        }
-    };
-    *previous = Some(bound);
-    let (technique, lod_bias) = (bound.technique, bound.lod_bias);
-    let samplers = bound
-        .samplers
-        .iter()
-        .enumerate()
-        .fold(0, |packed, (index, slot)| {
-            packed | slot.unwrap_or(0) << (10 * index)
-        });
-    let exact = |corners: [[f32; 2]; 4], uv: [[f32; 2]; 4]| Exact {
-        native: None,
-        corners: corners.map(|[x, y]| [x + ox, y + oy]),
-        uv,
-        scissor,
-        technique,
-        blend,
-        samplers,
-        lod_bias,
-        second: None,
-        masking: None,
-        offsets: [0.0; 4],
-        inputs: [part.shading.since, part.shading.animation, 0.0, 0.0],
-        second_color: [0.0; 4],
-    };
-    let corners_uv = |[u0, v0, u1, v1]: [f32; 4]| [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
-    let project = |corners: [[f32; 2]; 4], [fx, fy]: [f32; 2]| {
-        corners.map(|[x, y]| [(x + ox) * fx - ox, (y + oy) * fy - oy])
-    };
-    let quad = |texture: usize, color: [f32; 4], exact: Exact| Quad {
-        texture,
-        rect: [0.0; 4],
-        uv: [0.0; 4],
-        color,
-        rotation: None,
-        layer: 0,
-        shade: 0.0,
-        exact: Some(exact),
-        anchor: None,
-        present: None,
-        zoom: None,
-    };
-    let missing = |what: String| Refusal::new(&part.path, RefusalKind::MissingResource, what);
-    match &part.kind {
-        PartKind::Animated(_) | PartKind::TextSprite { .. } => {
-            return Err(Refusal::new(
-                &part.path,
-                RefusalKind::CustomEffect,
-                "this layout fixture has no compiled effect asset",
-            ));
-        }
-        PartKind::Sprite {
-            sprite,
-            geometry,
-            uv,
-            offsets,
-            masked,
-        } => {
-            let sheet = sheets
-                .sheet(sprite)
-                .ok_or_else(|| missing(format!("sprite {} is not loaded", lossy(sprite))))?;
-            let masking = if *masked {
-                Some(
-                    sheets
-                        .masking(sprite)
-                        .ok_or_else(|| {
-                            missing(format!(
-                                "sprite {}'s masking texture is not loaded",
-                                lossy(sprite)
-                            ))
-                        })?
-                        .texture,
-                )
-            } else {
-                None
-            };
-            let exact = Exact {
-                offsets: *offsets,
-                masking,
-                ..exact(geometry.corners(), corners_uv(*uv))
-            };
-            batch.push(quad(sheet.texture, part.color, exact));
-        }
-        PartKind::Cell {
-            texture,
-            masking,
-            uv,
-            geometry,
-        } => {
-            let mut exact = exact(geometry.corners(), corners_uv(*uv));
-            if let Some(sprite) = masking {
-                exact.masking = Some(
-                    sheets
-                        .masking(sprite)
-                        .ok_or_else(|| {
-                            missing(format!(
-                                "sprite {}'s masking texture is not loaded",
-                                lossy(sprite)
-                            ))
-                        })?
-                        .texture,
-                );
-            }
-            batch.push(quad(*texture, part.color, exact));
-        }
-        PartKind::Progress {
-            sprite,
-            geometry,
-            uv,
-            state,
-            colors,
-            textured,
-        } => {
-            let (texture, second) = if *textured {
-                let [one, two] = sheets.progress(sprite).ok_or_else(|| {
-                    missing(format!(
-                        "progress bar {}'s textures are not loaded",
-                        lossy(sprite)
-                    ))
-                })?;
-                (one.texture, Some(two.texture))
-            } else {
-                (super::sprites::NO_TEXTURE, None)
-            };
-            let exact = Exact {
-                second,
-                inputs: [0.0, 0.0, *state, 0.0],
-                second_color: colors[1],
-                ..exact(geometry.corners(), *uv)
-            };
-            batch.push(quad(texture, colors[0], exact));
-        }
-        PartKind::Tiles { sprite, quads, .. } => {
-            let sheet = sheets
-                .sheet(sprite)
-                .ok_or_else(|| missing(format!("sprite {} is not loaded", lossy(sprite))))?;
-            for ([x, y, w, h], uv) in quads {
-                let exact = exact(
-                    [[*x, *y], [x + w, *y], [x + w, y + h], [*x, y + h]],
-                    corners_uv(*uv),
-                );
-                batch.push(quad(sheet.texture, part.color, exact));
-            }
-        }
-        PartKind::MaskedFlag {
-            sprite,
-            flag,
-            flag_coords,
-            rect,
-            ..
-        } => {
-            let mask = sheets.mask(sprite).ok_or_else(|| {
-                missing(format!(
-                    "masked shield {}'s mask is not loaded",
-                    lossy(sprite)
-                ))
-            })?;
-            let [x, y, w, h] = *rect;
-            let exact = Exact {
-                second: Some(mask.texture),
-                offsets: *flag_coords,
-                ..exact(
-                    [[x, y], [x + w, y], [x + w, y + h], [x, y + h]],
-                    corners_uv([0.0, 0.0, 1.0, 1.0]),
-                )
-            };
-            batch.push(quad(*flag, part.color, exact));
-        }
-        PartKind::Inline {
-            source,
-            rect,
-            uv,
-            modulate,
-            projection,
-            ..
-        } => {
-            let texture = match source {
-                InlineSource::Sprite(sprite) => {
-                    sheets
-                        .sheet(sprite)
-                        .ok_or_else(|| missing(format!("sprite {} is not loaded", lossy(sprite))))?
-                        .texture
-                }
-                InlineSource::Texture(texture) => *texture,
-            };
-            let [x, y, w, h] = *rect;
-            let exact = Exact {
-                second_color: *modulate,
-                ..exact(
-                    project(
-                        [[x, y], [x + w, y], [x + w, y + h], [x, y + h]],
-                        *projection,
-                    ),
-                    corners_uv(*uv),
-                )
-            };
-            batch.push(quad(texture, part.color, exact));
-        }
-        PartKind::Fan {
-            sprite,
-            centre,
-            radius,
-            rotation,
-            weights,
-        } => {
-            let [one, two] = sheets.progress(sprite).ok_or_else(|| {
-                missing(format!(
-                    "circular progress bar {}'s textures are not loaded",
-                    lossy(sprite)
-                ))
-            })?;
-            let rim = |angle: f32| {
-                (
-                    [
-                        centre[0] + angle.cos() * radius[0],
-                        centre[1] - angle.sin() * radius[1],
-                    ],
-                    [angle.cos(), angle.sin()],
-                )
-            };
-            let mut previous = rim(*rotation);
-            let mut k = 0i32;
-            for (sector, weight) in weights.iter().enumerate() {
-                for _ in 0..(*weight).max(0) {
-                    k += 1;
-                    let next = rim((k as f32 * 6.283_185_5) / 100.0 + rotation);
-                    let exact = Exact {
-                        second: Some(two.texture),
-                        inputs: [0.0, 0.0, sector as f32, 0.0],
-                        ..exact(
-                            [previous.0, *centre, next.0, next.0],
-                            [previous.1, [0.0, 0.0], next.1, next.1],
-                        )
-                    };
-                    batch.push(quad(one.texture, part.color, exact));
-                    previous = next;
-                }
-            }
-        }
-        PartKind::Text {
-            glyphs,
-            scale,
-            modulate,
-            projection,
-            ..
-        } => {
-            for glyph in glyphs {
-                let [x, y] = glyph.at;
-                let [w, h] = glyph.size.map(|value| value as f32 * scale);
-                let corners = project(
-                    [[x, y], [x + w, y], [x + w, y + h], [x, y + h]],
-                    *projection,
-                );
-                let exact = Exact {
-                    second_color: *modulate,
-                    ..exact(corners, corners_uv(glyph.uv))
-                };
-                batch.push(quad(glyph.texture, glyph.color, exact));
-            }
-        }
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests;

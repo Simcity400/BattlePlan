@@ -90,14 +90,6 @@ impl Content {
     pub(super) fn max_delay(&self) -> Result<f32, &'static str> {
         self.max_delay
     }
-
-    #[cfg(test)]
-    pub(super) fn for_tests(sites: Sites, max_delay: f32) -> Self {
-        Self {
-            sites: Ok(sites),
-            max_delay: Ok(max_delay),
-        }
-    }
 }
 
 pub(super) fn max_delay(defines: &Defines) -> Result<f32, &'static str> {

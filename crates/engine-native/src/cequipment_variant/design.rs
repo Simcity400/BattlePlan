@@ -138,28 +138,6 @@ fn entries(
     Ok(result)
 }
 
-#[cfg(test)]
-pub(super) fn read_design(
-    memory: &impl Memory,
-    base: usize,
-    object: usize,
-) -> Result<VariantDesignState, &'static str> {
-    let mut bytes = [0; DESIGN_WIDTH];
-    if memory.copy_records(RecordSources::Pointers(&[object]), DESIGN_LAYOUT.current(), &mut bytes)
-        != DESIGN_FIELDS.len()
-    {
-        return Err("variant design fields unreadable");
-    }
-    read_design_prefetched(
-        memory,
-        base,
-        object,
-        &bytes,
-        &mut engine_native_parts::creference_registry::ScopedResolver::new(base),
-    )
-    .map(|(state, _, _)| state)
-}
-
 const CACHE_OFFSET: usize = 250;
 pub(super) const DESIGN_FIELDS: [RecordField; 8] = [
     RecordField {

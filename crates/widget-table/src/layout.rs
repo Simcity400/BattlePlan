@@ -599,10 +599,6 @@ impl Placed {
         self.outs.iter().filter_map(|o| o.spoken.as_ref())
     }
 
-    pub fn all_marks(&self) -> impl Iterator<Item = (u16, &Mark)> {
-        let own = self.marks.iter().chain(&self.scrolled).map(|(t, m)| (*t, m));
-        own.chain(self.outs.iter().flat_map(|o| o.marks.iter().map(move |m| (u16::try_from(o.column).unwrap_or(CELL), m))))
-    }
 }
 
 impl TableLayout {
@@ -665,8 +661,6 @@ impl TableLayout {
 }
 
 fn visit<T>(_: &T) {
-    #[cfg(test)]
-    crate::work::add(&crate::work::VISITS, 1);
 }
 
 pub struct TableRows<'a> {

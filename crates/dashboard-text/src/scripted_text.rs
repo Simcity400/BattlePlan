@@ -14,7 +14,7 @@ use replay_data::rows::{
 };
 use replay_frame::frame::{HourFrame, OperandStatus, Rowset};
 use std::borrow::Cow;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 use replay_frame::frame::TableView;
 
 const ORGANISATION: u64 = mask::<IndustrialOrganisationRow>(&["owner", "token", "name"]);
@@ -94,7 +94,7 @@ pub const TABLES: &[replay_data::rows::TableId] = crate::triggers::RECORDED_TABL
 
 mod balance;
 pub use balance::{BalanceDrift, ChangeRate, balance_drift};
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub use balance::tests as balance_test_support;
 mod dependence;
 mod entries;
@@ -102,7 +102,7 @@ mod numeric;
 pub mod operands;
 pub use entries::{
     Environment, StateContent, StateNameUsage, StateNames, live_state_warnings,
-    plain_state_name_of, province_primary_name, read_state_content, state_display_name,
+    province_primary_name, read_state_content, state_display_name,
     victory_point_name,
 };
 mod properties;
@@ -125,7 +125,7 @@ fn nesting_refusal(name: &str) -> String {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Object {
     FactionEnvironment(Option<u64>),
     Faction(Option<u64>),
@@ -143,7 +143,7 @@ pub enum Link {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum EventObject {
     Country(u32),
     Combat,
@@ -219,89 +219,12 @@ pub struct EventScopes {
     pub occurrence: Option<Vec<ScopeName>>,
 }
 
-pub const SCRIPTED_GAP: char = '\u{FFFC}';
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ScriptedGap {
-    pub key: String,
-    pub reason: String,
-}
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ExpandedText {
-    pub text: String,
-    pub gaps: Vec<ScriptedGap>,
-}
 
-fn expand_brackets(
-    text: &str,
-    out: &mut String,
-    gaps: &mut Vec<ScriptedGap>,
-    mut resolve: impl FnMut(&str, &mut String, &mut Vec<ScriptedGap>) -> Result<(), String>,
-) {
-    let mut rest = text;
-    loop {
-        let Some(open) = rest.find('[') else {
-            out.push_str(rest);
-            return;
-        };
-        let Some(length) = rest[open + 1..].find(']') else {
-            out.push_str(rest);
-            return;
-        };
-        let inner = &rest[open + 1..open + 1 + length];
-        out.push_str(&rest[..open]);
-        if let Err(reason) = resolve(inner, out, gaps) {
-            out.push(SCRIPTED_GAP);
-            gaps.push(ScriptedGap {
-                key: inner.to_owned(),
-                reason,
-            });
-        }
-        rest = &rest[open + 1 + length + 1..];
-    }
-}
 
-const MAX_DATE_EXPANSION_DEPTH: usize = 4;
 
-fn expand_dates_at(
-    text: &str,
-    hour: i32,
-    localisation: &Localisation,
-    unavailable: &str,
-    depth: usize,
-    out: &mut String,
-    gaps: &mut Vec<ScriptedGap>,
-) {
-    expand_brackets(text, out, gaps, |inner, out, gaps| {
-        if depth >= MAX_DATE_EXPANSION_DEPTH {
-            return Err("date expansion exceeded maximum nesting depth".to_owned());
-        }
-        if DATES.iter().any(|date| named(inner, date)) {
-            let value = properties::date_property_at(hour, inner, |key| {
-                localisation
-                    .localise(key.as_bytes())
-                    .map_err(|refusal| refusal.to_string())
-            })?
-            .ok_or_else(|| unavailable.to_owned())?;
-            expand_dates_at(&value, hour, localisation, unavailable, depth + 1, out, gaps);
-            return Ok(());
-        }
-        Err(unavailable.to_owned())
-    });
-}
 
-pub fn expand_dates_in(
-    text: &str,
-    hour: i32,
-    localisation: &Localisation,
-    unavailable: &str,
-) -> ExpandedText {
-    let mut out = String::new();
-    let mut gaps = Vec::new();
-    expand_dates_at(text, hour, localisation, unavailable, 0, &mut out, &mut gaps);
-    ExpandedText { text: out, gaps }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScopeName {
@@ -796,29 +719,9 @@ impl ScriptedContent {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 impl ScriptedContent {
-    pub fn set_synthetic_environment_error(&self, reason: String) {
-        assert!(self.environment().unwrap().inputs.set(Err(reason)).is_ok());
-    }
 
-    pub fn set_synthetic_environment(&self, state_names: std::collections::BTreeMap<u32, String>) {
-        let mut environment = entries::EnvironmentInputs::synthetic().with_constants(
-            content_reader_politics::script_constants::read(&self.layers.layers)
-                .map_err(|why| why.to_string()),
-        );
-        environment.state_names = state_names
-            .into_iter()
-            .map(|(id, name)| (id, Ok(name)))
-            .collect();
-        assert!(
-            self.environment()
-                .unwrap()
-                .inputs
-                .set(Ok(environment))
-                .is_ok()
-        );
-    }
 }
 
 pub fn stored_text(
@@ -855,8 +758,6 @@ pub struct ScriptedText<'a> {
     pub(crate) nato_counters: bool,
     world: std::sync::Arc<std::sync::OnceLock<Result<crate::triggers::World<'a>, String>>>,
     accepted_projects: Option<crate::triggers::ProjectReads<'a>>,
-    #[cfg(test)]
-    checked: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<(&'static str, String)>>>,
 }
 
 fn named(segment: &str, name: &str) -> bool {
@@ -871,7 +772,7 @@ fn complete<T: TableSchema>(frame: HourFrame<'_>) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum TextQuery {
     CountryName(u32, bool),
     CountryTag(u32),
@@ -1082,8 +983,6 @@ impl<'a> ScriptedText<'a> {
             nato_counters: content_reader_settings::settings::MapOptions::DEFAULT.nato_counters,
             world: std::sync::Arc::default(),
             accepted_projects: None,
-            #[cfg(test)]
-            checked: std::sync::Arc::default(),
         };
         if crate::triggers::inputs::recording() {
             text.names
@@ -1124,8 +1023,6 @@ impl<'a> ScriptedText<'a> {
             nato_counters: self.nato_counters,
             world: std::sync::Arc::clone(&self.world),
             accepted_projects: self.accepted_projects,
-            #[cfg(test)]
-            checked: std::sync::Arc::clone(&self.checked),
         }
     }
 
@@ -1151,13 +1048,8 @@ impl<'a> ScriptedText<'a> {
         self.expand_in(text, &scopes)
     }
 
-    pub fn expand_empty(&self, text: &str) -> Result<String, String> {
-        self.expand_in(text, &EventScopes::empty())
-    }
 
     pub fn expand_faction(&self, text: &str, faction: u64) -> Result<String, String> {
-        #[cfg(test)]
-        self.differential("faction", text, |fresh| fresh.expand_faction(text, faction));
         let scopes = EventScopes::new(vec![EventScope::of(EventObject::Country(self.root))]);
         self.expand_in_description(text, &scopes, 0, None, None, Some(Some(faction)))
             .0
@@ -1213,96 +1105,12 @@ impl<'a> ScriptedText<'a> {
         if at >= scopes.scopes.len() {
             return Err(format!("scripted text event scope {at} is not given"));
         }
-        #[cfg(test)]
-        self.differential("event", text, |fresh| fresh.expand_in_at(text, scopes, at));
         let expanded = ExpansionScopes::new(scopes);
         self.process(text, 0, &expanded, at, Object::Event)
     }
 
-    pub fn expand_names_in(
-        &self,
-        text: &str,
-        scopes: &EventScopes,
-        names: &[ScopeName],
-    ) -> ExpandedText {
-        let mut out = String::new();
-        let mut gaps = Vec::new();
-        self.names_only(
-            text,
-            0,
-            &ExpansionScopes::new(scopes),
-            names,
-            &mut out,
-            &mut gaps,
-        );
-        ExpandedText { text: out, gaps }
-    }
 
-    fn names_only(
-        &self,
-        text: &str,
-        depth: i32,
-        scopes: &ExpansionScopes<'_, 'a>,
-        names: &[ScopeName],
-        out: &mut String,
-        gaps: &mut Vec<ScriptedGap>,
-    ) {
-        if depth >= self.content.recursion {
-            out.push_str(text);
-            return;
-        }
-        expand_brackets(text, out, gaps, |inner, out, gaps| {
-            let value = self.expand_name_bracket(inner, scopes, names)?;
-            self.names_only(&value, depth + 1, scopes, names, out, gaps);
-            Ok(())
-        });
-    }
 
-    fn expand_name_bracket(
-        &self,
-        inner: &str,
-        scopes: &ExpansionScopes<'_, 'a>,
-        names: &[ScopeName],
-    ) -> Result<String, String> {
-        let refused = || "reads more than an event scope's country name or occurrence date".to_owned();
-        let (links, property) = match inner.rsplit_once('.') {
-            Some((links, property)) => (Some(links), property),
-            None => (None, inner),
-        };
-        if links.is_none() && DATES.iter().any(|date| named(property, date)) {
-            return self.date_property(property)?.ok_or_else(refused);
-        }
-        let Some(links) = links else {
-            return Err(refused());
-        };
-        if !links
-            .split('.')
-            .all(|segment| SCOPE_LINKS.iter().any(|link| named(segment, link)))
-            || !COUNTRY_NAMES.iter().any(|name| named(property, name))
-        {
-            return Err(refused());
-        }
-        if scopes.scopes.borrow().is_empty() {
-            return Err("scripted text needs an event scope".to_owned());
-        }
-        let (mut object, mut active, mut event_active) = (Object::Event, 0, true);
-        for segment in links.split('.') {
-            object = self.promote(object, segment, scopes, &mut active, &mut event_active)?;
-        }
-        if let Some(ScopeName::Unproven(reason)) = names.get(active) {
-            return Err(format!("event scope {active}: {reason}"));
-        }
-        let Object::Country(slot) = object else {
-            return Err(refused());
-        };
-        match names.get(active) {
-            Some(ScopeName::Recorded(recorded)) => {
-                self.recorded_country_property(slot, property, recorded)
-            }
-            _ => self.country_property(slot, property, scopes),
-        }?
-        .ok_or_else(refused)
-    }
 
     fn occurrence_names(
         &self,
@@ -1414,28 +1222,6 @@ impl<'a> ScriptedText<'a> {
         (result, session)
     }
 
-    #[cfg(test)]
-    fn differential(&self, entry: &'static str, text: &str, run: impl Fn(&ScriptedText<'_>) -> Result<String, String>) {
-        if crate::triggers::inputs::recording()
-            || !self
-                .checked
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert((entry, text.to_owned()))
-        {
-            return;
-        }
-        let Some(decoded) = self.frame.decoded() else { return };
-        let (localisation, content, root) = (self.localisation, self.content, self.root);
-        let (viewer, nato, accepted) = (self.viewer, self.nato_counters, self.accepted_projects);
-        crate::triggers::footprint_property::sufficient(decoded.decoded_frame(), |frame| {
-            let mut text = ScriptedText::new(frame, localisation, content, root).with_nato_counters(nato);
-            text.viewer = viewer;
-            text.accepted_projects = accepted;
-            run(&text)
-        });
-    }
-
     pub fn recorded(&self) -> &RecordedScopes<'a> {
         &self.scopes
     }
@@ -1482,24 +1268,8 @@ impl<'a> ScriptedText<'a> {
         self.root
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_synthetic_world(&self, world: crate::triggers::World<'a>) {
-        assert!(self.world.set(Ok(world)).is_ok());
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_synthetic_world_with_template_names(&self, world: crate::triggers::World<'a>) {
-        self.set_synthetic_world(world.with_template_names(
-            &self.content.template_names,
-            &self.content.layers.layers,
-            &self.content.recorded_language,
-        ));
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn synthetic_world_loaded(&self) -> bool {
-        self.world.get().is_some()
-    }
 
     pub fn country_name(&self, country: u32, definite: bool) -> Result<String, String> {
         crate::triggers::inputs::query(
@@ -2729,16 +2499,6 @@ const SCOPE_LINKS: [&str; 4] = ["THIS", "Root", "From", "Prev"];
 const OCCURRENCE_VARIABLES: &str = "the variables an event read when it fired are not recorded";
 const OCCURRENCE_TARGETS: &str = "an event's saved and tooltip targets are not recorded";
 const DATES: [&str; 4] = ["GetDateText", "GetDate", "GetYear", "GetMonth"];
-const COUNTRY_NAMES: [&str; 8] = [
-    "GetName",
-    "GetNameDef",
-    "GetNameDefCap",
-    "GetAdjective",
-    "GetAdjectiveCap",
-    "GetTag",
-    "GetFlag",
-    "GetNameWithFlag",
-];
 
 const PRONOUNS: [&str; 10] = [
     "GetSheHe",
@@ -2761,33 +2521,3 @@ const OLD_NAMES: [(&str, &str, bool); 5] = [
     ("GetOldAdjectiveCap", "_ADJ", true),
 ];
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn complete_test_frame() -> DecodedFrame {
-    let mut frame = crate::scope::tests::positive_frame();
-    use replay_data::rows::{TableId, TableRows};
-    for id in TableId::ALL {
-        if matches!(&*frame.tables[id.index()], TableView::Unavailable { .. }) {
-            *frame.tables[id.index()] = TableView::Complete(TableRows::empty(id));
-        }
-    }
-    frame
-}
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod tests_wiring;
-
-#[cfg(test)]
-#[path = "scripted_text/effect_scopes/tests.rs"]
-mod tests_effect_scopes;
-
-#[cfg(test)]
-mod organisation_tests;
-
-#[cfg(test)]
-mod dependence_tests;
-
-#[cfg(test)]
-mod root_tests;

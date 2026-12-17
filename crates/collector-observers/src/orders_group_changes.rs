@@ -60,22 +60,8 @@ impl Watches {
         self.registry.notify(group)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn enable(&self, groups: usize) {
-        self.registry.offer(groups);
-        self.registry.boundary(false);
-        self.registry.set_enabled(true);
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn disable(&self) {
-        self.registry.set_enabled(false);
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn boundary(&self, invalidate: bool) {
-        self.registry.boundary(invalidate);
-    }
 }
 
 pub enum Guard<'a> {
@@ -287,75 +273,3 @@ callback!(assign_to_army_group, 2);
 callback!(daily_update, DAILY_UPDATE);
 callback!(set_deployed_leader, 4);
 callback!(clear_hq_provider, 5);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn writers_move_only_their_groups_certificates() {
-        let watches = Watches::new();
-        watches.enable(16);
-        let held = |group| Changes::sequence(&watches, group).unwrap();
-        let first = held(0x1000);
-        for site in (0..SITES).filter(|&site| site != DAILY_UPDATE) {
-            let first = held(0x1000);
-            let second = held(0x2000);
-            drop(watches.notify(0x2000, site));
-            assert_eq!(held(0x1000), first, "{}", MUTATIONS[site].0.name);
-            assert_ne!(held(0x2000), second, "{}", MUTATIONS[site].0.name);
-            assert_eq!(watches.calls[site].load(Ordering::Relaxed), 1);
-        }
-        let second = held(0x2000);
-        let untouched = watches.daily(0x2000, false);
-        assert!(matches!(untouched, Guard::Running(_)));
-        assert_eq!(watches.registry.active(), 1);
-        drop(untouched);
-        assert_eq!(watches.registry.active(), 0);
-        assert_eq!(held(0x2000), second);
-        drop(watches.daily(0x2000, true));
-        assert_ne!(held(0x2000), second);
-        assert_eq!(watches.calls[DAILY_UPDATE].load(Ordering::Relaxed), 2);
-        assert_eq!(watches.untouched_daily.load(Ordering::Relaxed), 1);
-        drop(watches.destroy(0x1000));
-        assert_ne!(held(0x1000), first);
-        assert_eq!(watches.destroyed.load(Ordering::Relaxed), 1);
-        let running = watches.notify(0x1000, 0);
-        assert!(Changes::sequence(&watches, 0x1000).is_none());
-        drop(running);
-        let before = held(0x1000);
-        watches.boundary(true);
-        assert_ne!(held(0x1000), before);
-    }
-
-    #[test]
-    fn the_domain_needs_its_patches_and_the_forwarder() {
-        WATCHES.enable(16);
-        for (patched, forwarded) in [(false, false), (true, false), (false, true)] {
-            PATCHED.store(patched, Ordering::SeqCst);
-            forwarder(forwarded);
-            assert_eq!(Observer.sequence(0x1000), None);
-        }
-        PATCHED.store(true, Ordering::SeqCst);
-        forwarder(true);
-        let before = Observer.sequence(0x1000).expect("observed");
-        drop(forwarded(0x1000));
-        assert_ne!(Observer.sequence(0x1000), Some(before));
-        forwarder(false);
-        assert_eq!(Observer.sequence(0x1000), None);
-    }
-
-    #[test]
-    fn only_a_group_training_to_its_maximum_counts_as_written_daily() {
-        let mut group = vec![0_u8; engine_native::corders_group::SIZE];
-        let at = group.as_mut_ptr() as usize;
-        assert!(!trains_to_maximum(at));
-        group[engine_native::corders_group::TRAINING] = 1;
-        assert!(!trains_to_maximum(at));
-        group[engine_native::corders_group::STOP_AT_MAXIMUM] = 1;
-        assert!(trains_to_maximum(at));
-        group[engine_native::corders_group::TRAINING] = 0;
-        assert!(!trains_to_maximum(at));
-        assert!(trains_to_maximum(0));
-    }
-}

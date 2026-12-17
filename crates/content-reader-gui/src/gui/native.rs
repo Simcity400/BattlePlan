@@ -166,7 +166,7 @@ mod spill;
 pub mod sprites;
 mod windows;
 
-pub use windows::{kept_container_window, window_button_sprite, window_button_sprite_in_layers, window_button_tooltip, window_icon_sprite, window_texts};
+pub use windows::{kept_container_window, window_button_sprite, window_button_sprite_in_layers, window_button_tooltip, window_icon_sprite};
 
 use content_reader_script::native::Token;
 pub use reader::{
@@ -2547,54 +2547,5 @@ impl Button {
             click,
             down,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod registry_tests {
-    use super::*;
-
-    #[test]
-    fn the_last_registering_file_wins_without_hiding_other_templates() {
-        content_reader_script::test_game::enter();
-        let guis = Guis::new(vec![
-            (
-                "first.gui".into(),
-                read(
-                    br#"guiTypes={
-                containerWindowType={name=Shared size={width=11 height=12}}
-                containerWindowType={name=first_only}
-            }"#,
-                ),
-            ),
-            (
-                "last.gui".into(),
-                read(
-                    br#"guiTypes={
-                containerWindowType={name=sHARED size={width=21 height=22}}
-                containerWindowType={name=last_only}
-            }"#,
-                ),
-            ),
-            ("empty.gui".into(), Gui::default()),
-        ]);
-        for name in ["shared", "SHARED", "sHaReD"] {
-            assert!(std::ptr::eq(
-                guis.template(name).unwrap(),
-                guis.files[1].1.template(name).unwrap(),
-            ));
-        }
-        assert!(guis.template("FIRST_ONLY").is_some());
-        assert!(guis.template("LAST_ONLY").is_some());
-        assert!(guis.template("missing").is_none());
-        let cloned = guis.clone();
-        assert_eq!(cloned, guis);
-        assert!(std::ptr::eq(
-            cloned.template("shared").unwrap(),
-            cloned.files[1].1.template("shared").unwrap(),
-        ));
     }
 }

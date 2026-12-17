@@ -44,23 +44,6 @@ pub const TASK_FORCE_CLASS: u32 = 1;
 pub const RAILWAY_GUN_CLASS: u32 = 13;
 pub const MOVEMENT_MODIFIER: usize = 0xb8;
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn movement_combat(
-    memory: &impl Memory,
-    base: usize,
-    combat: usize,
-    attackers: &mut Vec<usize>,
-) -> Result<Option<i64>, &'static str> {
-    let start = attackers.len();
-    let result = movement_combat_side(memory, base, combat, attackers).and_then(|side| {
-        side.complete?;
-        movement_combat_word(memory, combat, side.land)
-    });
-    if result.is_err() {
-        attackers.truncate(start);
-    }
-    result
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MovementCombatSide {

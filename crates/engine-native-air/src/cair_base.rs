@@ -1220,6 +1220,3 @@ fn carrier_demand_inner(
     }
     Ok(demand)
 }
-
-#[cfg(test)]
-mod tests;

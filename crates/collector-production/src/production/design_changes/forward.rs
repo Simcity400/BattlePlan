@@ -121,10 +121,6 @@ impl Forwarding {
             self.publish(receiver, token);
         }
     }
-    #[cfg(test)]
-    fn available(&'static self, available: bool) {
-        self.available_at(self.admission.load(Ordering::SeqCst), available);
-    }
     fn available_at(&'static self, token: u64, available: bool) {
         self.available_at_with(token, available, || {});
     }
@@ -321,6 +317,3 @@ pub(super) unsafe fn idea_invalidation(receiver: usize) -> Option<Invocation<'st
 pub(super) unsafe fn content_invalidation() -> Option<Invocation<'static>> {
     unsafe { FORWARDING.begin(Writer::ContentInvalidation, 0) }
 }
-
-#[cfg(test)]
-mod tests;

@@ -172,11 +172,6 @@ impl MirrorTexts {
         self.extra_bytes + self.pages.capacity() * std::mem::size_of::<Arc<TextPage>>()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn bytes_walked(&self) -> usize {
-        self.extra.values().map(|text| text.len() + 40).sum::<usize>()
-            + self.pages.capacity() * std::mem::size_of::<Arc<TextPage>>()
-    }
 }
 
 const EMPTY_SLOT: u32 = u32::MAX;
@@ -342,8 +337,6 @@ impl Mirror {
             head: None,
             gap: false,
             refused: 0,
-            #[cfg(any(test, feature = "test-support"))]
-            moved: 0,
             listed: None,
             rows_from: None,
         }

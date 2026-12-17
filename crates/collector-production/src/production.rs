@@ -1730,14 +1730,6 @@ impl Captured {
         ]
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn tables(&self) -> [TableView; N] {
-        self.table_inputs(None).map(|input| match input {
-            TableInput::Sampled(view) => view,
-            TableInput::SharedComplete(rows) => TableView::Complete((*rows).clone()),
-            _ => unreachable!("projection without a baseline always samples rows"),
-        })
-    }
 
     pub fn table_inputs(&self, mut projection: Option<&mut Projection<'_>>) -> [TableInput; N] {
         let history = self.changes.history();
@@ -2308,12 +2300,3 @@ fn definitions_input(
     definitions_owned(source, bytes).into()
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub mod production_rest_test_kit;
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-#[path = "variants_scale_tests.rs"]
-mod variant_scale_tests;

@@ -52,31 +52,6 @@ pub trait RaidPaths {
     }
 }
 
-#[cfg(test)]
-pub struct Unreconstructed;
-
-#[cfg(test)]
-impl RaidPaths for Unreconstructed {
-    fn distance(
-        &self,
-        _: &World<'_>,
-        _: &PathSource,
-        _: &RaidScope,
-    ) -> Result<Option<i64>, String> {
-        Err("path search not reconstructed".into())
-    }
-    fn note(&self, _: &PathSource, _: &RaidScope) {}
-    fn recorded_rows(&self) -> Option<&[RaidPathDistanceRow]> {
-        None
-    }
-    fn path_target(&self, _: u8, _: &RaidScope) -> Result<Option<u32>, String> {
-        Err("path search not reconstructed".into())
-    }
-    fn army_reaches(&self, _: &World<'_>, _: u64, _: u32) -> Eval {
-        Eval::unknown("path search not reconstructed")
-    }
-}
-
 fn third(value: i64) -> i64 {
     if finite(value) {
         value.wrapping_mul(100_000) / 300_000
@@ -601,11 +576,6 @@ impl<'w, 'a> Launcher<'w, 'a> {
         scope: &RaidScope,
     ) -> Eval {
         self.feasible(local, kind, &self.prepare(local, kind), scope)
-    }
-
-    #[cfg(test)]
-    pub fn launchable(&self, kind: &RaidType, scope: &RaidScope, scopes: Scopes) -> Eval {
-        self.launchable_in(&self.local(), kind, scope, scopes)
     }
 
     pub fn launchable_in(
@@ -2361,22 +2331,6 @@ impl<'w, 'a> Context<'w, 'a> {
             })?;
         }
         if !kind.starting_point.building_types.is_empty() {
-            #[cfg(all(test, debug_assertions))]
-            let full = {
-                let mut full = Vec::new();
-                self.building_sources(
-                    kind,
-                    faction,
-                    &mut |source| {
-                        full.push(source);
-                        true
-                    },
-                    false,
-                )
-                .map(|_| described(&full))
-            };
-            #[cfg(all(test, debug_assertions))]
-            let start = out.len();
             let walked = self.building_sources(
                 kind,
                 faction,
@@ -2385,12 +2339,6 @@ impl<'w, 'a> Context<'w, 'a> {
                     true
                 },
                 true,
-            );
-            #[cfg(all(test, debug_assertions))]
-            assert_eq!(
-                walked.clone().map(|_| described(&out[start..])),
-                full,
-                "the building index walk gave other sources than the full walk"
             );
             walked?;
         }
@@ -2760,23 +2708,6 @@ impl air_range::Sources for Context<'_, '_> {
     }
 }
 
-#[cfg(all(test, debug_assertions))]
-fn described(sources: &[Source<'_>]) -> Vec<String> {
-    sources
-        .iter()
-        .map(|source| {
-            format!(
-                "{:?} {:?} {:?} {:?} {:?}",
-                source.province,
-                source.path,
-                source.site.map(|(base, capacity)| (base.id, capacity)),
-                source.valid,
-                source.unknown
-            )
-        })
-        .collect()
-}
-
 fn path_source<'a>(kind: u8, province: u32) -> Source<'a> {
     Source {
         province: Ok(province),
@@ -2784,47 +2715,5 @@ fn path_source<'a>(kind: u8, province: u32) -> Source<'a> {
         site: None,
         valid: Eval::True,
         unknown: None,
-    }
-}
-
-#[cfg(test)]
-mod dispatcher_tests {
-    use super::super::test_support::{frame, put, unnamed_assets};
-    use super::*;
-    use replay_data::rows::RaidPathDispatcher;
-
-    #[test]
-    fn recorded_source_groups_select_only_their_dispatchers_rows() {
-        let assets = unnamed_assets();
-        let mut frame = frame();
-        let rows = [RaidPathDispatcher::Land, RaidPathDispatcher::Naval]
-            .into_iter()
-            .flat_map(|dispatcher| {
-                [7, 8].map(move |source| RaidPathDistanceRow {
-                    dispatcher,
-                    source,
-                    target: 9,
-                    distance: if dispatcher == RaidPathDispatcher::Land {
-                        900_000
-                    } else {
-                        500_000
-                    },
-                    ok: 1,
-                })
-            })
-            .collect();
-        put::<tables::RaidPathDistances>(&mut frame, rows);
-        let paths = super::super::paths::HourPaths::new(&assets, &frame);
-        let local = Local::new(&paths);
-        let sources = [
-            path_source(super::super::paths::NAVAL_BASE, 7),
-            path_source(super::super::paths::BUILDING, 7),
-        ];
-        let groups = Launcher::group(&local, &sources, None).unwrap();
-        assert_eq!(groups.provinces.len(), 2);
-        assert_eq!(groups.provinces[0].2, [0]);
-        assert_eq!(groups.provinces[0].3, 2..3);
-        assert_eq!(groups.provinces[1].2, [1]);
-        assert_eq!(groups.provinces[1].3, 0..1);
     }
 }

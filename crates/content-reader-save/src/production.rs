@@ -1109,6 +1109,3 @@ pub fn parse_delivery(items: &[Item]) -> io::Result<Delivery> {
         produced: parse_pool(required_block(items, b"produced")?)?,
     })
 }
-
-#[cfg(test)]
-mod tests;

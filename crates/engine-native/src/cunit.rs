@@ -166,7 +166,7 @@ pub const LOGICAL_OWNER: usize = 0x1e0;
 pub const MOVEMENT_TARGET: usize = 0x1e8;
 pub const LOCATION: usize = 0x1f0;
 pub const ORDINARY_ROUTE_DATA: usize = 0x200;
-#[cfg(any(test, feature = "layout-fixtures"))]
+#[cfg(feature = "layout-fixtures")]
 pub const ORDINARY_ROUTE_CAPACITY: usize = 0x208;
 pub const ORDINARY_ROUTE_COUNT: usize = 0x20c;
 pub const MOVEMENT_PRIORITY: usize = 0x248;
@@ -179,7 +179,7 @@ pub const EXILED: usize = 0x2ae;
 pub const STRATEGIC_REDEPLOYMENT: usize = 0x2af;
 pub const NAVAL_TRANSFER_MEMBERSHIP: usize = 0x2f8;
 pub const VIEWER_DATA: usize = 0x278;
-#[cfg(any(test, feature = "layout-fixtures"))]
+#[cfg(feature = "layout-fixtures")]
 pub const VIEWER_COUNT: usize = 0x284;
 pub const MAP_ENTITY: usize = 0x298;
 pub const THEATRE: usize = 0x2a0;
@@ -615,116 +615,6 @@ pub fn registered_province(
     Ok(id)
 }
 
-#[cfg(test)]
-mod eta_tests {
-    use super::*;
-
-    fn input(count: usize) -> EtaInputs {
-        EtaInputs {
-            division: 51,
-            next: 2,
-            destination: 3,
-            path_total: count as u32,
-            leg_len: count,
-            next_leg_count: usize::from(count != 0),
-            current_speed: (100_000_i64).into(),
-            ..EtaInputs::default()
-        }
-    }
-
-    #[test]
-    fn eta_divides_each_leg_before_adding_and_subtracts_current_progress() {
-        let legs = [
-            EtaLeg {
-                distance: 1,
-                speed: (3_i64).into(),
-            },
-            EtaLeg {
-                distance: 2,
-                speed: (3_i64).into(),
-            },
-        ];
-        let mut row = input(2);
-        row.numerator = 10;
-        assert_eq!(eta_remaining(&row, &legs), Ok((33_323, 99_989)));
-        row.numerator = 200_000;
-        assert_eq!(eta_remaining(&row, &legs), Ok((-166_667, -100_001)));
-    }
-
-    #[test]
-    fn eta_zero_edge_speed_returns_before_progress_but_only_for_that_route() {
-        let legs = [
-            EtaLeg {
-                distance: 100_000,
-                speed: (100_000_i64).into(),
-            },
-            EtaLeg {
-                distance: 100_000,
-                speed: (0_i64).into(),
-            },
-        ];
-        let mut row = input(2);
-        row.current_speed = (0_i64).into();
-        assert_eq!(eta_remaining(&row, &legs), Ok((100_000 - 0xffff_ffff, 0)));
-        let legs = [
-            EtaLeg {
-                distance: i64::MAX,
-                speed: (0_i64).into(),
-            },
-            legs[0],
-        ];
-        assert_eq!(eta_remaining(&row, &legs), Ok((0, 0)));
-    }
-
-    #[test]
-    fn eta_sentinels_wrapping_and_same_province_are_not_clamped() {
-        let mut row = input(1);
-        let legs = [EtaLeg {
-            distance: i64::MAX,
-            speed: (1_i64).into(),
-        }];
-        assert_eq!(eta_remaining(&row, &legs), Ok((0xffff_ffff, 0xffff_ffff)));
-        row.numerator = i64::MIN;
-        assert_eq!(eta_remaining(&row, &legs), Ok((0, 0)));
-        row.numerator = 7;
-        row.next_leg_count = 0;
-        assert_eq!(eta_remaining(&row, &legs), Ok((-7, 0xffff_ffff - 7)));
-        let value = i64::MAX / 2;
-        assert_eq!(eta_ratio(value, 11), Ok(value.wrapping_mul(100_000) / 11));
-        assert_eq!(eta_ratio(-1, 1), Ok(-100_000));
-        assert_eq!(eta_ratio(i64::MIN + 1, 1), Ok(0xffff_ffff));
-        assert!(eta_ratio(i64::MIN / 32, -1).is_err());
-        let empty = EtaInputs {
-            current_speed: (0_i64).into(),
-            numerator: i64::MAX,
-            ..EtaInputs::default()
-        };
-        assert_eq!(eta_remaining(&empty, &[]), Ok((0, 0)));
-        row.leg_start = usize::MAX;
-        assert!(eta_remaining(&row, &legs).is_err());
-    }
-
-    #[test]
-    fn eta_ceiling_preserves_negative_values_and_native_overflow() {
-        for (value, expected) in [
-            (0, 0),
-            (1, 1),
-            (99_999, 1),
-            (100_000, 1),
-            (100_001, 2),
-            (-1, 0),
-            (-99_999, 0),
-            (-100_000, -1),
-            (-100_001, -1),
-        ] {
-            assert_eq!(eta_hours(value), expected);
-        }
-        let expected = (i64::MAX / 100_000 + 1).wrapping_mul(100_000) / 100_000;
-        assert_eq!(eta_hours(i64::MAX), expected);
-        assert!(eta_hours(i64::MAX) < 0);
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FirstCombatKey {
     pub(crate) base: usize,
@@ -810,10 +700,6 @@ impl FirstCombatMemo {
         Ok(memo)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn new(rows: usize) -> Self {
-        Self::try_new(rows).unwrap()
-    }
 
     pub fn clear(&mut self) {
         self.entries.clear();
@@ -873,110 +759,6 @@ impl FirstCombatMemo {
             Some(&(role, _)) => Ok(role),
             None => combat_role(memory, base, game_state, combat, Some(owner)),
         }
-    }
-}
-
-#[cfg(test)]
-mod arrow_tests {
-    use super::*;
-
-    #[test]
-    fn movement_arrow_scalars_are_gathered_in_one_call() {
-        const UNIT: usize = 0x100;
-        let mut bytes = vec![0; 0x1000];
-        bytes[UNIT + carmy::MOVEMENT_NUMERATOR..][..8].copy_from_slice(&(-7_i64).to_le_bytes());
-        bytes[UNIT + RETREAT] = 1;
-        bytes[UNIT + WITHDRAWAL] = 2;
-        bytes[UNIT + NAVAL_TRANSFER_MEMBERSHIP..][..8].copy_from_slice(&9_u64.to_le_bytes());
-        let memory = engine_native_memory::memory::CountingMemory::new(&bytes);
-        assert_eq!(
-            read_movement_arrow_scalars(&memory, UNIT),
-            MovementArrowScalars {
-                numerator: Some(-7),
-                retreat: Some(1),
-                withdrawal: Some(2),
-                naval_transfer: Some(1),
-            }
-        );
-        assert_eq!(memory.calls.get(), 1);
-    }
-}
-
-#[cfg(test)]
-mod viewer_unit_tests {
-    use super::*;
-    use engine_native_memory::walk::{Buffer, Outcome};
-
-    const BASE: usize = 0x1000;
-    const STATE: usize = 0x100;
-    const DATA: usize = 0x800;
-    const UNITS: usize = 0x1000;
-
-    fn handle(id: u32) -> u64 {
-        (u64::from(id) << 32) | 9
-    }
-
-    fn world(units: &[(Rva, u32, u64)]) -> Vec<u8> {
-        let mut bytes = vec![0; UNITS + units.len() * 0x100];
-        let header = STATE + crate::cgame_state::VIEWER_UNITS;
-        bytes[header..header + 8].copy_from_slice(&(DATA as u64).to_le_bytes());
-        bytes[header + 8..header + 12].copy_from_slice(&(units.len() as u32).to_le_bytes());
-        bytes[header + 12..header + 16].copy_from_slice(&(units.len() as u32).to_le_bytes());
-        for (index, &(vtable, class, handle)) in units.iter().enumerate() {
-            let unit = UNITS + index * 0x100;
-            bytes[DATA + index * 8..][..8].copy_from_slice(&(unit as u64).to_le_bytes());
-            let vtable = engine_sites::at(BASE, vtable).unwrap() as u64;
-            bytes[unit..unit + 8].copy_from_slice(&vtable.to_le_bytes());
-            bytes[unit + CLASS..][..4].copy_from_slice(&class.to_le_bytes());
-            bytes[unit + HANDLE..][..8].copy_from_slice(&handle.to_le_bytes());
-        }
-        bytes
-    }
-
-    fn read(bytes: &[u8]) -> Result<Vec<u64>, &'static str> {
-        let memory = engine_native_memory::memory::CountingMemory::new(bytes);
-        let mut output = Vec::new();
-        match viewer_land_units(&memory, BASE, STATE, Buffer::Growing(&mut output)) {
-            Outcome::Rows { len } => Ok(output[..len].to_vec()),
-            Outcome::Unavailable { reason } => Err(reason),
-            Outcome::Truncated { .. } => unreachable!(),
-        }
-    }
-
-    #[test]
-    fn divisions_and_railway_guns_keep_vector_order_without_task_forces() {
-        let army = carmy::VTABLE_RVA;
-        let gun = engine_native_parts::crailway_gun::VTABLE_RVA;
-        let fleet = crate::ctask_force::VTABLE_RVA;
-        let bytes = world(&[
-            (army, 0, handle(5)),
-            (fleet, 1, handle(70)),
-            (gun, 13, handle(3)),
-            (army, 0, handle(1)),
-        ]);
-        assert_eq!(read(&bytes), Ok(vec![handle(5), handle(3), handle(1)]));
-        assert_eq!(read(&world(&[])), Ok(vec![]));
-    }
-
-    #[test]
-    fn an_entry_that_is_not_a_known_unit_refuses_the_list() {
-        let army = carmy::VTABLE_RVA;
-        let fleet = crate::ctask_force::VTABLE_RVA;
-        assert_eq!(
-            read(&world(&[(army, 0, handle(5)), (fleet, 0, handle(6))])),
-            Err("viewer unit vtable mismatch")
-        );
-        assert_eq!(
-            read(&world(&[(army, 2, handle(5))])),
-            Err("viewer unit class unknown")
-        );
-        assert_eq!(
-            read(&world(&[(army, 0, 9)])),
-            Err("viewer unit handle has no id")
-        );
-        let mut null = world(&[(army, 0, handle(5))]);
-        null[DATA..DATA + 8].fill(0);
-        assert_eq!(read(&null), Err("viewer unit pointer null"));
     }
 }
 

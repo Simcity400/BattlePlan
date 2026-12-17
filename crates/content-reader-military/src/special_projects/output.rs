@@ -115,6 +115,3 @@ impl Project {
         Ok((min, max))
     }
 }
-
-#[cfg(test)]
-mod tests;

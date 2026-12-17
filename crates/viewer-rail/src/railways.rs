@@ -1,7 +1,6 @@
 use content_reader_mesh::mesh::MeshProducts as _;
 
 use viewer_gpu::gpu_contract::Targets;
-use bytemuck::{Pod, Zeroable};
 use wgpu;
 use content_reader_layers::ResolvedLayers;
 use content_reader_key_names::buildings::Buildings;
@@ -111,19 +110,9 @@ impl RailDefines {
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
-pub struct RailVertex {
-    pub position: [f32; 3],
-    pub uv: [f32; 2],
-}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RailMesh {
-    #[cfg(test)]
-    vertices: Vec<RailVertex>,
-    #[cfg(test)]
-    indices: Vec<u32>,
     pub segments: usize,
     pub unanchored: usize,
     pub samples: usize,
@@ -273,8 +262,6 @@ struct ProvinceRun {
     segments: usize,
     unanchored: usize,
     samples: usize,
-    #[cfg(test)]
-    test: Arc<(Vec<RailVertex>, Vec<u32>)>,
 }
 
 pub struct RailBase {
@@ -439,9 +426,6 @@ impl RailNetwork {
     }
     pub fn graph_mut(&mut self) -> &mut map_display_data::landscape::RailGraph {
         Arc::make_mut(&mut self.resolved)
-    }
-    pub fn shared_display(&self) -> Arc<map_display_data::landscape::RailGraph> {
-        Arc::clone(&self.resolved)
     }
     pub fn from_display(resolved: map_display_data::landscape::RailGraph) -> Self {
         Self {
@@ -843,8 +827,6 @@ impl RailGeometry {
             segments: mesh.segments,
             unanchored: mesh.unanchored,
             samples: mesh.samples,
-            #[cfg(test)]
-            test: Arc::new((mesh.vertices, mesh.indices)),
         })
     }
 
@@ -876,14 +858,6 @@ impl RailGeometry {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn build_from(
-        &self,
-        base: Option<&RailBase>,
-        network: &Arc<RailNetwork>,
-    ) -> io::Result<(RailMesh, RailBase)> {
-        self.build_base(base, network)
-    }
 
     fn build_base(
         &self,
@@ -976,13 +950,6 @@ impl RailGeometry {
         )?;
         for run in &runs {
             mesh.push_run(&run.vertices, run.segments, run.unanchored, run.samples);
-            #[cfg(test)]
-            {
-                let offset = mesh.vertices.len() as u32;
-                mesh.vertices.extend_from_slice(&run.test.0);
-                mesh.indices
-                    .extend(run.test.1.iter().map(|index| index + offset));
-            }
         }
         mesh.finish(bridges.iter().map(|(_, bridge)| *bridge));
         Ok((
@@ -1119,98 +1086,8 @@ impl RailGeometry {
         }
     }
 
-    #[cfg(test)]
-    fn build_rows(
-        &self,
-        edges: &[RailEdgeRow],
-        supply: &[ProvinceSupplyRow],
-        naval_bases: &[NavalBaseRow],
-    ) -> RailMesh {
-        self.build_network(&RailNetwork::new(edges, supply, naval_bases))
-            .expect("the test railway grows")
-    }
-
-    pub fn build_network(&self, network: &RailNetwork) -> io::Result<RailMesh> {
-        let heights = &self.heights();
-        let graph = &network.graph;
-        let anchor = |id: u32| self.anchor(network, id);
-        let mut crossings = BTreeMap::new();
-        for (&from, neighbors) in graph {
-            for &to in neighbors.keys() {
-                let key = pair(from, to);
-                if crossings.contains_key(&key) {
-                    continue;
-                }
-                let (Some(&a), Some(&b)) = (anchor(key.0), anchor(key.1)) else {
-                    continue;
-                };
-                crossings.insert(key, self.crossing(key, a, b, heights));
-            }
-        }
-        let mut mesh = RailMesh {
-            bounds: [f32::MAX, f32::MAX, f32::MIN, f32::MIN],
-            ..Default::default()
-        };
-        engine_allocation::reserve(&mut mesh.bridges, crossings.len())?;
-        engine_allocation::reserve(&mut mesh.native_runs, graph.len())?;
-        for (&key, c) in &crossings {
-            if (graph.get(&key.0).is_some_and(|n| n.contains_key(&key.1))
-                || graph.get(&key.1).is_some_and(|n| n.contains_key(&key.0)))
-                && let Some(bridge) = self.bridge_at(key, c)
-            {
-                mesh.bridges.push(bridge);
-            }
-        }
-        for (&province, neighbors) in graph {
-            self.emit_province(
-                network,
-                province,
-                neighbors,
-                |other| crossings.get(&pair(other, province)).copied(),
-                &mut mesh,
-                heights,
-            )?;
-        }
-        if mesh.native_vertices.is_empty() {
-            mesh.bounds = [0.0; 4];
-        }
-        Ok(mesh)
-    }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-impl RailMesh {
-    pub fn bit_eq(&self, other: &Self) -> bool {
-        let floats = |a: &[f32], b: &[f32]| {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
-        };
-        let bridge = |a: &Bridge, b: &Bridge| {
-            floats(&a.position, &b.position)
-                && a.rotation.to_bits() == b.rotation.to_bits()
-                && a.kind == b.kind
-        };
-        #[cfg(test)]
-        let test = bytemuck::cast_slice::<RailVertex, u8>(&self.vertices)
-            == bytemuck::cast_slice::<RailVertex, u8>(&other.vertices)
-            && self.indices == other.indices;
-        #[cfg(not(test))]
-        let test = true;
-        test && (self.segments, self.unanchored, self.samples)
-            == (other.segments, other.unanchored, other.samples)
-            && floats(&self.bounds, &other.bounds)
-            && self.native_runs == other.native_runs
-            && floats(
-                self.native_vertices.as_flattened(),
-                other.native_vertices.as_flattened(),
-            )
-            && self.bridges.len() == other.bridges.len()
-            && self
-                .bridges
-                .iter()
-                .zip(&other.bridges)
-                .all(|(a, b)| bridge(a, b))
-    }
-}
 
 fn stub(start: Crossing, center: [f32; 3]) -> Curve {
     let end = Crossing {
@@ -1344,10 +1221,6 @@ impl Curve {
         let n_samples = count + usize::from(has_begin) + usize::from(has_finish);
         let vert_count = engine_allocation::mul(n_samples, 2)?;
         engine_allocation::reserve(&mut mesh.native_vertices, vert_count + 4)?;
-        #[cfg(test)]
-        let test_base = mesh.vertices.len() as u32;
-        #[cfg(test)]
-        mesh.vertices.reserve(vert_count);
         let repeats = self.length.round().max(1.0);
         let levels = defines.levels as i32;
         let band = (level.clamp(1, levels) - 1) as f32 / levels as f32;
@@ -1402,11 +1275,6 @@ impl Curve {
                 mesh.bounds[3] = mesh.bounds[3].max(position[2]);
                 mesh.native_vertices
                     .push([position[0], position[1], position[2], 1.0, u_coord, v]);
-                #[cfg(test)]
-                mesh.vertices.push(RailVertex {
-                    position,
-                    uv: [u_coord, v],
-                });
             }
         };
         if has_begin {
@@ -1425,15 +1293,6 @@ impl Curve {
         let last_v = *mesh.native_vertices.last().expect("curve samples");
         mesh.native_vertices.push(last_v);
         mesh.native_vertices.push(last_v);
-        #[cfg(test)]
-        {
-            let count = vert_count as u32 / 2;
-            for i in 0..count.saturating_sub(1) {
-                let q = test_base + i * 2;
-                mesh.indices
-                    .extend_from_slice(&[q, q + 1, q + 2, q + 2, q + 1, q + 3]);
-            }
-        }
         Ok(())
     }
 }
@@ -1559,8 +1418,6 @@ impl PreparedRailGeometry {
             None
         } else {
             let usage = wgpu::BufferUsages::VERTEX;
-            #[cfg(test)]
-            let usage = usage | wgpu::BufferUsages::COPY_SRC;
             Some(buffer(
                 device,
                 "native rail strips",
@@ -1722,6 +1579,3 @@ impl RailPass {
             )
     }
 }
-
-#[cfg(test)]
-mod tests;

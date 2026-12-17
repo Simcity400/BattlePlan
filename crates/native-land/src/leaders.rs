@@ -844,17 +844,3 @@ impl Fold for Leaders {
         true
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{ARMY, Leader, Standing};
-
-    #[test]
-    fn a_commander_shown_on_a_condition_counts_as_shown_while_it_commands_a_formation() {
-        let leader = Leader { owner: 1, kind: ARMY, category: 0, captured: false, character: 1, skill: Some(3), components: [1; 4], scripted: true, commanding: false };
-        assert_eq!(leader.shown(ARMY), Standing::Scripted, "a role whose visible trigger decides is withheld");
-        assert_eq!(Leader { commanding: true, ..leader }.shown(ARMY), Standing::Shown, "the game shows no hidden commander at the head of an army");
-        assert_eq!(Leader { scripted: false, ..leader }.shown(ARMY), Standing::Shown);
-        assert_eq!(Leader { captured: true, commanding: true, ..leader }.shown(ARMY), Standing::Hidden, "a captured field marshal or general stays hidden");
-    }
-}

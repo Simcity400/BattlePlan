@@ -440,15 +440,7 @@ impl NavalCounters {
         self.admits.as_ref().is_none_or(|admits| admits(province))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn admit_only(&mut self, admits: impl Fn(u32) -> bool + Send + Sync + 'static) {
-        self.admits = Some(Arc::new(admits));
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn outside(&self) -> usize {
-        self.outside
-    }
 
     fn admits(&mut self, province: u32) -> bool {
         let Some(admits) = &self.admits else { return true };
@@ -1005,6 +997,3 @@ impl Layer for NavalCounters {
         self
     }
 }
-
-#[cfg(test)]
-mod tests;

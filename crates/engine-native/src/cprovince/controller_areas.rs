@@ -774,7 +774,3 @@ impl Store {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "controller_areas/tests.rs"]
-mod tests;

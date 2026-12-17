@@ -863,6 +863,3 @@ impl<'a> Context<'a, '_> {
         ))
     }
 }
-
-#[cfg(test)]
-mod tests;

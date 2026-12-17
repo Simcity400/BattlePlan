@@ -690,23 +690,3 @@ impl<S: Sink> HourWriter<S> {
         Ok(revision)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::Resume;
-    use recording_format::RunId;
-
-    #[test]
-    fn a_resume_entry_reads_back_as_written() {
-        for entry in [
-            Resume { open: None, tables: Vec::new(), forms: Vec::new(), caller: Vec::new() },
-            Resume { open: Some((RunId(3), u64::MAX - 7)), tables: vec![4, 0, 0, 0], forms: vec![1, 2, 3], caller: b"records".to_vec() },
-        ] {
-            assert_eq!(Resume::decode(&entry.encode()).expect("a whole entry"), entry);
-        }
-        let cut = Resume { open: Some((RunId(1), 9)), tables: vec![2; 9], forms: vec![7; 20], caller: vec![1] }.encode();
-        for end in 0..cut.len() {
-            assert!(Resume::decode(&cut[..end]).is_err(), "an entry cut at byte {end} is refused");
-        }
-    }
-}

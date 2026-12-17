@@ -444,6 +444,3 @@ fn walk_buffer(
         outcome: result.unwrap_or_else(|reason| Outcome::Unavailable { reason }),
     }
 }
-
-#[cfg(test)]
-mod tests;

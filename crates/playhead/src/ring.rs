@@ -60,21 +60,6 @@ impl Ring {
         Self { epoch: 0, size, ahead: usize::MAX, budget: None, next_seq: 0, built: VecDeque::new(), payload_offsets: VecDeque::from([0]), lent: Vec::new(), consumers: Vec::new(), orphans: Vec::new(), taken: None, reset: None, published: None, published_in: 0, bound: usize::MAX }
     }
 
-    pub(crate) fn share_budget(&mut self, budget: Arc<crate::ByteBudget>) -> std::io::Result<()> {
-        if self.budget.as_ref().is_some_and(|held| Arc::ptr_eq(held, &budget)) { return Ok(()); }
-        if self.budget.is_some() { return Err(std::io::Error::other("The playhead already has a different payload budget")); }
-        let mut steps = self.steps();
-        steps.sort_unstable_by_key(Arc::as_ptr);
-        steps.dedup_by(|a, b| Arc::ptr_eq(a, b));
-        for step in steps {
-            let mut charge = budget.charge();
-            charge.resize(step.payload());
-            *step.charge.lock().unwrap() = Some(charge);
-        }
-        self.budget = Some(budget);
-        self.lent.clear();
-        Ok(())
-    }
 
     fn admit(&self, step: &Step) {
         if let Some(budget) = &self.budget {
@@ -101,10 +86,6 @@ impl Ring {
         self.size
     }
 
-    pub(crate) fn lead(&self, head: Hour) -> (usize, usize, bool) {
-        let (past, bytes) = (self.past(head), self.past_bytes(head));
-        (past, bytes, past > 0 && past < self.size && (bytes >= self.ahead || self.budget.as_ref().is_some_and(|b| b.full())))
-    }
 
     fn past_bytes(&self, head: Hour) -> usize {
         self.payload_between(self.built.partition_point(|step| step.last <= head), self.built.len())
@@ -133,23 +114,8 @@ impl Ring {
         self.built.len() - self.built.partition_point(|step| step.last <= head)
     }
 
-    #[cfg(test)]
-    pub(crate) fn steps_kept(&self) -> usize {
-        self.built.len()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn trailing_bytes(&self) -> usize {
-        self.built.range(..self.trailing_end()).map(|step| step.payload()).sum()
-    }
-
     pub(crate) fn set_bound(&mut self, bytes: usize) {
         self.bound = bytes;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn largest_kept(&self) -> usize {
-        self.built.iter().map(|step| step.payload()).max().unwrap_or(0)
     }
 
     fn trailing_end(&self) -> usize {
@@ -278,11 +244,6 @@ impl Ring {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn asked(&self, id: usize) -> bool {
-        self.consumers.get(id).and_then(Option::as_ref).is_some_and(|seat| seat.asks)
-    }
-
     pub(crate) fn reader_of(&self, id: usize) -> Option<Reader> {
         self.consumers.get(id)?.as_ref().map(|seat| seat.reader)
     }
@@ -382,10 +343,6 @@ impl Ring {
         taken
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn has_ready(&self, id: usize, head: Hour) -> bool {
-        self.reaches(id, head)
-    }
 
     pub(crate) fn ahead(&self, id: usize, out: &mut Vec<Arc<Step>>) {
         let Some(seat) = self.consumers[id].as_ref().filter(|seat| seat.parked.is_none()) else { return };

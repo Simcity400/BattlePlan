@@ -200,33 +200,11 @@ impl PreparedCampaigns {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn release(&mut self, id: &str) {
-        if let Some(Ok(prepared)) = self.entries.get_mut(&id.to_ascii_lowercase()) {
-            prepared.lease = None;
-        }
-    }
-
     pub(crate) fn exchange_lease(&mut self, id: &str, mut file: Option<File>) -> Option<File> {
         if let Some(Ok(prepared)) = self.entries.get_mut(&id.to_ascii_lowercase()) {
             std::mem::swap(&mut prepared.lease, &mut file);
         }
         file
-    }
-
-    #[cfg(test)]
-    pub(crate) fn retake(&mut self, id: &str, file: Option<File>) {
-        if let Some(Ok(prepared)) = self.entries.get_mut(&id.to_ascii_lowercase()) {
-            prepared.lease = file;
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn history_path(&self, id: &str) -> io::Result<Option<PathBuf>> {
-        match recording_files::unsaved_recording(&self.directory, id.as_bytes())? {
-            Some(unsaved) => Ok(Some(unsaved)),
-            None => recording_files::recording_of(&self.directory, id.as_bytes()),
-        }
     }
 
     pub fn event_feed_sequence(&self) -> Option<u64> {
@@ -582,6 +560,3 @@ fn event_feed_history(
     )?;
     Ok((maximum, generation, counts))
 }
-
-#[cfg(test)]
-mod tests;

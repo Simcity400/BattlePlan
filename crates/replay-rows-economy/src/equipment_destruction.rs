@@ -5,7 +5,7 @@ pub const EQUIPMENT_DESTRUCTION_PARTIAL_REASON: &str =
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum EquipmentDestructionCoverage {
     #[default]
     Complete = 0,
@@ -37,7 +37,7 @@ impl NativeValue for EquipmentDestructionCoverage {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum DivisionDeletionDisposition {
     #[default]
     Loss = 0,
@@ -92,7 +92,7 @@ impl NativeValue for DivisionDeletionDisposition {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct DivisionEquipmentDeletionRow {
     pub division_handle: u64,
     pub country: u32,

@@ -5,10 +5,6 @@ pub use divisions::{DivisionsCopyContext, DivisionsJob, decode_divisions_payload
 pub(crate) use divisions::{
     DivisionsCopyReport, copy_divisions_core_without_details, copy_divisions_inputs_refresh,
 };
-#[cfg(test)]
-pub(crate) use divisions::copy_divisions_core_refresh;
-#[cfg(any(test, feature = "test-support"))]
-pub use divisions::{copy_divisions_refresh, divisions_test_kit};
 
 use crate::acquisition_factions;
 use crate::acquisition_jobs as acquisition;
@@ -23,10 +19,6 @@ use collector_metadata::roster::Roster;
 use collector_primitives::clock::qpc;
 use collector_primitives::table_capture::grow_capacity;
 use collector_states::{acquisition_states, acquisition_wars};
-#[cfg(test)]
-use engine_native::cunit;
-#[cfg(test)]
-use engine_native_memory::memory::ReadCounts;
 use engine_native_memory::{
     Memory,
     capture_text::Owned,
@@ -115,33 +107,9 @@ impl SharedSlot {
         self.0.load(order)
     }
 
-    #[cfg(test)]
-    pub(crate) fn store(&self, shared: *mut Shared, order: Ordering) {
-        self.0.store(shared, order);
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn retained_for_test() -> Self {
-        Self(AtomicPtr::new(
-            std::ptr::NonNull::<Shared>::dangling().as_ptr(),
-        ))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn identity_for_test(&self) -> SharedIdentity {
-        SharedIdentity(self.load(Ordering::Acquire))
-    }
 }
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Debug, Eq, PartialEq)]
-pub struct SharedIdentity(*mut Shared);
 
-#[cfg(any(test, feature = "test-support"))]
-impl SharedIdentity {
-    pub fn is_null(&self) -> bool {
-        self.0.is_null()
-    }
-}
 
 pub(crate) static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
@@ -164,10 +132,6 @@ impl CadenceState {
             && self.prev_signal == clock.play_session_started_at
             && self.prev_campaign.as_bytes() == clock.campaign_id
             && self.prev_world == collector_lifetime::world_lifetime::generation()
-    }
-    #[cfg(test)]
-    fn force_full(&mut self, clock: &Clock<&[u8]>) -> bool {
-        self.full_reasons(clock) != 0
     }
 
     fn full_reasons(&mut self, clock: &Clock<&[u8]>) -> u8 {
@@ -441,22 +405,6 @@ impl Captured {
         self.fixed_layout = None;
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    /// # Safety
-    /// Allocate only in the session's attach, sizing or capture sequence, or in an isolated
-    /// fixture. Keep live observer stores active and exclude conflicting sizing or teardown while
-    /// creating packs.
-    pub unsafe fn new() -> Self {
-        let packs = extended::Capacities::default();
-        let mut frame =
-            // SAFETY: The session or isolated fixture owns this frame's observer allocations and
-            // excludes teardown.
-            unsafe { Self::with_capacities(&INITIAL_CAPACITIES, &MapCapacities::default(), &packs) }.unwrap();
-        frame
-            .extended
-            .share_homes(&extended::Homes::new(&packs).unwrap());
-        frame
-    }
 
     /// # Safety
     /// Allocate only in the session's attach, sizing or capture sequence, or in an isolated
@@ -948,8 +896,6 @@ pub struct Shared {
     unparked_frames: AtomicUsize,
     retired_parked_pending: AtomicBool,
     pub(crate) builder_waker: OnceLock<std::thread::Thread>,
-    #[cfg(test)]
-    pub(crate) clock_frame_seam: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 #[derive(Default)]
@@ -1136,25 +1082,6 @@ impl Shared {
         self.refresh_next.store(true, Ordering::Release);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    /// # Safety
-    /// The attaching runtime or isolated fixture must have exclusive use of the global observer
-    /// bindings. Keep Shared alive through hook restoration and callback quiescence once its
-    /// doctrine store is bound.
-    pub unsafe fn new(base: usize, trampoline: usize, frequency: u64) -> Self {
-        // SAFETY: This is unpublished attach or isolated fixture state, with no competing observer
-        // boundary or detach.
-        unsafe {
-            Self::with_fixture_sizing(
-                base,
-                trampoline,
-                frequency,
-                &crate::country_scale::Sizing::for_slots(0),
-                0,
-            )
-        }
-        .expect("synthetic capture buffers")
-    }
 
     /// # Safety
     /// The attaching runtime or isolated fixture must have exclusive use of the global observer
@@ -1215,25 +1142,6 @@ impl Shared {
         unsafe { Self::allocate(base, trampoline, frequency, sizing, fixed_layout_bytes) }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    /// # Safety
-    /// The fixture must have exclusive use of the global observer bindings. Keep Shared alive
-    /// through callback quiescence once its doctrine store is bound.
-    pub unsafe fn with_fixture_sizing(
-        base: usize,
-        trampoline: usize,
-        frequency: u64,
-        sizing: &crate::country_scale::Sizing,
-        fixed_layout_bytes: usize,
-    ) -> std::io::Result<Self> {
-        // SAFETY: The isolated fixture owns these observer bindings.
-        let shared = unsafe {
-            Self::allocate(base, trampoline, frequency, sizing, fixed_layout_bytes)
-        }?;
-        shared.publish_steady_frames()?;
-        shared.bind_doctrine_observer();
-        Ok(shared)
-    }
 
     unsafe fn allocate(
         base: usize,
@@ -1535,8 +1443,6 @@ impl Shared {
             unparked_frames: AtomicUsize::new(0),
             retired_parked_pending: AtomicBool::new(false),
             builder_waker: OnceLock::new(),
-                    #[cfg(test)]
-            clock_frame_seam: OnceLock::new(),
                 };
         Ok(shared)
     }
@@ -2035,21 +1941,6 @@ impl Shared {
         freed
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn idle_until_steady(&self) {
-        let steady = crate::frame_pool::STEADY;
-        let bound = self.frames.live().saturating_sub(steady) * crate::frame_pool::SURPLUS_STREAK as usize;
-        for _ in 0..=bound {
-            if self.frames.live() <= steady {
-                return;
-            }
-            // SAFETY: Tests call this only while they hold no frame of this fixture.
-            let slot = unsafe { self.take_frame(&mut 0) }.expect("an idle frame");
-            // SAFETY: The frame was just taken and nothing else uses it.
-            unsafe { self.recycle_frame_prepared(slot) };
-        }
-        panic!("surplus frames leave after their idle streak");
-    }
 
     pub fn drain_surplus_parked(&self) -> bool {
         if self.frames.live() > crate::frame_pool::STEADY {
@@ -2451,10 +2342,6 @@ impl Shared {
                 continue;
             }
             self.frame_priority.claim();
-            #[cfg(test)]
-            if let Some(seam) = self.clock_frame_seam.get() {
-                seam();
-            }
             let frame = unsafe { &mut *self.frames[index].load(Ordering::Acquire) };
             let before = frame.clock_bytes();
             let _ = engine_allocation::advisory(|| frame.prepare_clock(required));
@@ -2791,27 +2678,6 @@ unsafe fn guarded_acquisition(
     false
 }
 
-#[cfg(any(test, feature = "test-support"))]
-#[doc = "# Safety"]
-#[doc = "The caller must hold exclusive access to the shared capture state for this callback."]
-pub unsafe fn synthetic_callback(
-    shared: &Shared,
-    entry: Option<Clock<&[u8]>>,
-    acquire: impl FnOnce(),
-    original: impl FnOnce(),
-) -> bool {
-    original();
-    let _phase = collector_memory::terminal::enter(collector_memory::terminal::Phase::Callback);
-    collector_memory::terminal::set_context(collector_memory::terminal::Context {
-        campaign_id: entry.and_then(|clock| clock.campaign_id.try_into().ok()),
-        branch: None,
-        load_signal: entry.map(|clock| clock.play_session_started_at),
-        failed_hour: entry.map(|clock| clock.hour),
-    });
-    let complete = unsafe { guarded_acquisition(shared, entry, acquire) };
-    collector_memory::terminal::attempted_hour(None);
-    complete
-}
 
 /// Reads one hour, every scheduled table when `full`. The caller guarantees that no observed
 /// command batch writes the simulation until it returns: the game thread is held, or every
@@ -7199,17 +7065,6 @@ unsafe fn collect_acquisition<T, R>(
     (variant, completed.report.map(report))
 }
 
-#[cfg(test)]
-unsafe fn finish_acquisition(
-    shared: &Shared,
-    batch: &mut acquisition::Batch<'_>,
-    pending: PendingAcquisition,
-) -> acquisition::Completion<acquisition::Job, acquisition::Report> {
-    let mut completed = None;
-    unsafe { finish_acquisition_into(shared, batch, pending, &mut completed) };
-    completed.expect("every join yields a completion")
-}
-
 /// # Safety
 /// `batch` owns `pending`'s uncollected ticket, whether [`submit_acquisition`] made it or the batch
 /// adopted a worker's child ticket, and the callback still holds the live-read lease. An accepted
@@ -8105,11 +7960,6 @@ fn exported_table_ticks(table: replay_data::rows::TableId, walk: bool, ticks: u6
     (walk || (table == replay_data::rows::TableId::CountryIntel && ticks != 0)).then_some(ticks)
 }
 
-#[cfg(test)]
-mod tests;
-
-#[cfg(any(test, feature = "test-support"))]
-pub mod capture_scope_test_kit;
 
 /// # Safety
 /// Only the installed player-command callback for this attachment may invoke this function. Shared

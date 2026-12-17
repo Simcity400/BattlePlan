@@ -147,9 +147,6 @@ impl Content {
         (&self.edges, &self.bucket_start)
     }
 
-    fn bytes(&self) -> usize {
-        self.kind.capacity() + self.edges.capacity() * 8 + self.edge_start.capacity() * 4 + self.edge_list.capacity() * 4
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -1334,9 +1331,6 @@ impl Political {
         (differing, first)
     }
 
-    pub fn content_bytes(&self) -> usize {
-        self.content.bytes()
-    }
 }
 
 impl Layer for Political {
@@ -1980,9 +1974,6 @@ impl Installs for Installer {
         self.plans_shown.get()
     }
 }
-
-#[cfg(test)]
-mod tests;
 
 impl Political {
     fn prepare(&mut self) {

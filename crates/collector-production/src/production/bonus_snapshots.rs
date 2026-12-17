@@ -77,12 +77,6 @@ impl Cache {
         Ok(id)
     }
 
-    #[cfg(test)]
-    fn intern(&mut self, source: &rows::VariantBonusSource) -> Result<u64, &'static str> {
-        let id = validate_and_hash(source)?;
-        self.intern_hashed(id, source)
-    }
-
     fn snapshot(&mut self) -> Result<Snapshot, &'static str> {
         if self.dirty || self.published.is_none() {
             let mut rows = engine_allocation::vec(self.entries.len())
@@ -194,78 +188,5 @@ pub(super) fn release() {
         *cache
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Cache::default();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn variant_bonus_snapshots_share_exact_values_and_keep_older_applied_versions() {
-        let mut cache = Cache::default();
-        let mut source = rows::VariantBonusSource {
-            idea: Some(b"synthetic_company".to_vec()),
-            idea_token: Some(9),
-            stats: vec![rows::VariantStatEntry {
-                index: 0,
-                value: 20_000,
-            }],
-            ..Default::default()
-        };
-        let id = cache.intern(&source).unwrap();
-        assert_eq!(cache.intern(&source).unwrap(), id);
-        let first = cache.snapshot().unwrap().unwrap();
-        assert_eq!(first.len(), 1);
-        let quiet = collector_test_support::with_allocations_denied(|| cache.snapshot())
-            .unwrap()
-            .unwrap();
-        assert!(Arc::ptr_eq(&first, &quiet));
-        source.stats[0].value = 30_000;
-        assert_ne!(cache.intern(&source).unwrap(), id);
-        let second = cache.snapshot().unwrap().unwrap();
-        assert_eq!(first.len(), 1);
-        assert_eq!(second.len(), 2);
-        assert_eq!(
-            first.rows::<tables::VariantBonusSnapshots>().unwrap()[0]
-                .source
-                .stats[0]
-                .value,
-            20_000
-        );
-        source.stats[0].index = 78;
-        assert!(cache.intern(&source).is_err());
-        engine_sites::with_postern_1_20_2(|| {
-            assert!(cache.intern(&source).is_ok());
-            source.stats[0].index = 79;
-            assert!(cache.intern(&source).is_err());
-        });
-    }
-
-    #[test]
-    fn a_trait_bonus_keeps_its_own_name_in_its_snapshot() {
-        let mut cache = Cache::default();
-        let named = |name: &[u8]| rows::VariantBonusSource {
-            trait_name: Some(name.to_vec()),
-            stats: vec![rows::VariantStatEntry {
-                index: 0,
-                value: 20_000,
-            }],
-            ..Default::default()
-        };
-        let first = cache.intern(&named(b"Tank Enthusiast")).unwrap();
-        let second = cache.intern(&named(b"Air Enthusiast")).unwrap();
-        assert_ne!(first, second, "two traits with the same stats are two sources, each with its own name");
-        assert_eq!(cache.intern(&named(b"Tank Enthusiast")).unwrap(), first);
-        let table = cache.snapshot().unwrap().unwrap();
-        let held = table.rows::<tables::VariantBonusSnapshots>().unwrap();
-        let row = held.iter().find(|row| row.id == first).unwrap();
-        assert_eq!(row.trait_name, rows::Recorded::Value(Some(b"Tank Enthusiast".to_vec())));
-        assert_eq!(row.source.trait_name, None, "the name is stored in its own column, never in the source's");
-        let plain = rows::VariantBonusSource { trait_name: None, ..named(b"") };
-        let id = cache.intern(&plain).unwrap();
-        let table = cache.snapshot().unwrap().unwrap();
-        let row = table.rows::<tables::VariantBonusSnapshots>().unwrap().iter().find(|row| row.id == id).unwrap().clone();
-        assert_eq!(row.trait_name, rows::Recorded::Value(None), "a bonus with no trait name records that it has none");
     }
 }

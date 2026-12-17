@@ -284,11 +284,6 @@ fn copy_tags(memory: &impl Memory, list: Array, tags: &mut [u32]) -> Result<(), 
     Ok(())
 }
 
-#[cfg(test)]
-pub(crate) fn capture_exile(memory: &impl Memory, countries: &engine_native::ccountry::Reader<'_, impl Memory>, pointer: usize, tags: &mut Vec<u32>) -> Result<Exile, &'static str> {
-    capture_exile_buffer(memory, countries, pointer, engine_native_memory::walk::Buffer::Growing(tags))
-}
-
 pub fn capture_exile_buffer(
     memory: &impl Memory,
     countries: &engine_native::ccountry::Reader<'_, impl Memory>,
@@ -405,10 +400,6 @@ pub fn capture_modifiers_buffer(
     }
 
     Ok(count)
-}
-#[cfg(test)]
-pub(crate) fn capture_context(memory: &impl Memory, base: usize, countries: &engine_native::ccountry::Reader<'_, impl Memory>, sources: &mut crate::combat_sources::Sources, pointer: usize, expected_handle: u64, terms: &mut Vec<WidthTerm>) -> Result<ContextRow, &'static str> {
-    capture_context_buffer(memory, base, countries, sources, pointer, expected_handle, engine_native_memory::walk::Buffer::Growing(terms))
 }
 
 
@@ -744,6 +735,3 @@ fn commander(memory: &impl Memory, base: usize, group: usize) -> Result<u64, &'s
     }
     Ok(handle)
 }
-
-#[cfg(test)]
-mod tests;

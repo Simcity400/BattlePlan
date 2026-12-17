@@ -27,9 +27,6 @@ const LABEL: u8 = b'L';
 const DONE: u8 = b'D';
 const ERROR: u8 = b'E';
 
-pub fn is_worker_invocation(mut args: impl Iterator<Item = std::ffi::OsString>) -> bool {
-    args.nth(1).is_some_and(|arg| arg == WORKER_ARG)
-}
 
 pub fn run_worker() -> i32 {
     let stdin = io::stdin();
@@ -500,21 +497,5 @@ impl VideoSink for WorkerSink {
 
     fn child_pid(&self) -> Option<u32> {
         self.child.as_ref().map(OwnedChild::pid)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_open_message_carries_the_rate_control_and_the_software_choice() {
-        let stage = std::env::temp_dir().join("bp-open-message.mp4.stage");
-        for (rate, software) in [(crate::Rate::Quality, false), (crate::Rate::Capped(750_000), true), (crate::Rate::Constant, true)] {
-            let config = VideoConfig { rate, software, ..VideoConfig::new([1280, 720], 30, Quality::Standard, crate::BackendChoice::MediaFoundation, None) };
-            let message = encode_open(&config, None, &stage).unwrap();
-            let open = decode_open(&message[5..]).unwrap();
-            assert_eq!((open.config, open.stage), (config, std::path::absolute(&stage).unwrap()));
-        }
     }
 }

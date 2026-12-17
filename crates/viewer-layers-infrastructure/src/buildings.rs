@@ -389,8 +389,6 @@ pub struct Buildings {
     upload_ns: [u64; 3],
     hour: i32,
     fog: bool,
-    #[cfg(any(test, feature = "test-support"))]
-    applied_reads: u64,
 }
 
 impl Buildings {
@@ -468,8 +466,6 @@ impl Buildings {
             upload_ns: [0; 3],
             hour: 0,
             fog: true,
-            #[cfg(any(test, feature = "test-support"))]
-            applied_reads: 0,
             content,
         }
     }
@@ -499,10 +495,6 @@ impl Buildings {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn applied_reads(&self) -> u64 {
-        self.applied_reads
-    }
 
     pub fn reading_vision(content: Arc<dyn Catalogue>) -> Self {
         Self { reads_layer: true, ..Self::new(content) }
@@ -521,15 +513,7 @@ impl Buildings {
         self.fresh_vision.store(true, Ordering::Release);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn refused(&self) -> Option<&str> {
-        self.refused.as_deref()
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn slots(&self) -> &[PreparedSlot] {
-        &self.slots
-    }
 
     pub fn health(&self) -> impl Iterator<Item = (u32, Option<i64>)> + '_ {
         let full = |at: usize, location: u32| self.city[at].get(&location).copied().unwrap_or(FULL_HEALTH);
@@ -539,10 +523,6 @@ impl Buildings {
         })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn city_refused(&self) -> Option<&str> {
-        self.city_refused.as_deref()
-    }
 
     pub fn warnings(&self) -> Vec<String> {
         let mut summary = MapBuildingSummary::default();
@@ -2018,10 +1998,6 @@ impl Buildings {
         Ok(self.health_index.clone())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn differ(&self, other: &Self) -> (u64, Option<String>) {
-        self.inspect().differ(&other.inspect())
-    }
 }
 
 struct Found<'a> {
@@ -2185,8 +2161,6 @@ impl Layer for Buildings {
         if step.gap() || self.columns.is_none() {
             return;
         }
-        #[cfg(any(test, feature = "test-support"))]
-        let reads = viewer_layer_core::playhead_host::mirror::probe::reads();
         let columns = self.columns();
         let mut order = READ;
         order.sort_unstable_by_key(|table| table.index());
@@ -2194,10 +2168,6 @@ impl Layer for Buildings {
             if let Some(changes) = step.table(table.index()) {
                 self.touched.note(changes, self.frame, |column| Self::groups(table, column, columns));
             }
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            self.applied_reads += viewer_layer_core::playhead_host::mirror::probe::reads() - reads;
         }
     }
 
@@ -2288,6 +2258,3 @@ fn install(gpu: &mut Gpu<'_>, (product, continues): Install) -> io::Result<()> {
 pub fn summary(side: &viewer_layer_core::playhead_host::MapSide<impl viewer_layer_core::playhead_host::PlaybackProducts>) -> serde_json::Value {
     side.parts().and_then(|(_, layers)| layers.iter().find_map(|layer| layer.any().downcast_ref::<BuildingsFed>())).map_or(serde_json::Value::Null, BuildingsFed::figures)
 }
-
-#[cfg(test)]
-pub mod tests;

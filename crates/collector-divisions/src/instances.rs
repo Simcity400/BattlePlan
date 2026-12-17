@@ -65,26 +65,7 @@ fn instances<M: Memory + 'static>() {
     black_box(crate::orders_parts::Part::run as fn(&mut _, &M, _));
 }
 
-#[cfg(feature = "test-support")]
-fn tested<M: Memory + 'static>() {
-    black_box(
-        crate::extended::division_presentation::Captured::capture_owned
-            as fn(&mut _, &M, _, _) -> _,
-    );
-    black_box(
-        crate::extended::province_unit_order::Capacities::presize as fn(&mut _, &M, _, _) -> _,
-    );
-    black_box(
-        crate::extended::division_presentation::Capacities::presize_names
-            as fn(&mut _, &M, _, _) -> _,
-    );
-    black_box(crate::extended::province_unit_order::Captured::capture as fn(&mut _, &M, _, _) -> _);
-}
 
 pub fn shared() {
     instances::<engine_native_memory::memory::LiveMemory>();
-    #[cfg(feature = "test-support")]
-    instances::<engine_native_memory::test_memory::TestMemory<'static>>();
-    #[cfg(feature = "test-support")]
-    tested::<engine_native_memory::test_memory::TestMemory<'static>>();
 }

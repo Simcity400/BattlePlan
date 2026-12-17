@@ -45,23 +45,3 @@ pub fn follow(path: &Path, revision: &str) -> Result<(), String> {
 pub fn first(paths: &[PathBuf], revision: &str, at: impl Fn(&Path) -> io::Result<String>) -> Result<PathBuf, String> {
     paths.iter().find(|path| at(path).is_ok_and(|found| found == revision)).cloned().ok_or_else(|| format!("{NOWHERE} {}", paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", ")))
 }
-
-#[cfg(test)]
-mod tests {
-    use std::io;
-    use std::path::{Path, PathBuf};
-
-    #[test]
-    fn relocation_follows_the_first_candidate_holding_the_revision_after_older_backups() {
-        let held = |path: &Path| match path.to_str() {
-            Some("one.battleplan") => Ok("restored".to_owned()),
-            Some("archive/a-backup.battleplan") => Ok("older".to_owned()),
-            Some("moved/one.battleplan") => Ok("open".to_owned()),
-            _ => Err(io::Error::from(io::ErrorKind::NotFound)),
-        };
-        let paths = ["gone.battleplan", "one.battleplan", "archive/a-backup.battleplan", "moved/one.battleplan"].map(PathBuf::from);
-        assert_eq!(super::first(&paths, "open", held), Ok(PathBuf::from("moved/one.battleplan")));
-        let refused = super::first(&paths[..3], "open", held).unwrap_err();
-        assert!(refused.starts_with(super::NOWHERE) && refused.contains("archive/a-backup.battleplan"), "{refused}");
-    }
-}

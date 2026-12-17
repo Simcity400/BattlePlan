@@ -64,10 +64,6 @@ pub fn fact_key(line: &str, k: usize) -> RowKey {
     RowKey::new(format!("{line}{FACT_KEY}{k}"))
 }
 
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    pub static FACT_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RangeBand {
@@ -377,10 +373,6 @@ impl TimeChartModel {
         self.series.line(key).map(|l| Trace { history: &l.history, scale: Scale::Linear })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn series(&self) -> &Series {
-        &self.series
-    }
 
     pub fn steps_from(&self, before: &TimeChartModel) -> (bool, bool) {
         let (a, b) = (&before.series, &self.series);
@@ -775,8 +767,6 @@ impl TimeChartModel {
             .iter()
             .enumerate()
             .filter_map(|(k, spec)| {
-                #[cfg(any(test, feature = "test-support"))]
-                FACT_READS.with(|c| c.set(c.get() + 1));
                 self.facts.value_at(&fact_key(line, k), hour).map(|(_, v)| (spec, v)).filter(|(_, v)| !matches!(v, Value::NotApplicable(_)))
             })
             .collect()
@@ -986,18 +976,8 @@ impl BuildError {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    pub static VALIDATION: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
-}
 
 fn counted(bands: u64, clones: u64) {
-    #[cfg(any(test, feature = "test-support"))]
-    VALIDATION.with(|v| {
-        let (b, c) = v.get();
-        v.set((b + bands, c + clones));
-    });
-    #[cfg(not(test))]
     let _ = (bands, clones);
 }
 

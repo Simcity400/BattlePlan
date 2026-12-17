@@ -2325,7 +2325,7 @@ fn notices_wait_behind_a_top_bar_icon_and_list_in_its_popover() {
     let shown = |snapshot: &Value| named(snapshot, &titles);
     assert_eq!(named(&closed, &titles[..2]), 0, "closed, no notice is drawn over the page");
     let failed = usize::from(closed["app"]["writes"]["settings"]["state"] == "failed");
-    assert_eq!(named(&closed, &titles[2..]), failed, "a failed save alone stays in view, on its card, while the save stands failed (ADR 1421)");
+    assert_eq!(named(&closed, &titles[2..]), failed, "a failed save alone stays in view, on its card, while the save stands failed");
     let icon = find(&closed, app_shell::chrome::NOTICES).and_then(rect).expect("the notices icon is in the top bar");
     let frames: Vec<[f64; 4]> = closed["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["hidden"] == false).map(|w| {
         let r: Vec<f64> = w["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();

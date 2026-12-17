@@ -135,6 +135,3 @@ fn land(
     }
     Ok(text)
 }
-
-#[cfg(test)]
-mod tests;

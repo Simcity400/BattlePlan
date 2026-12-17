@@ -52,11 +52,6 @@ pub const RULE: OptionSpec = OptionSpec {
     },
 };
 
-pub const BREAKDOWN_RULE: OptionSpec = OptionSpec {
-    name: "rule",
-    label: "Rule",
-    kind: OptionKind::Choice { choices: &[("controlled", "Controlled"), ("owned", "Owned")], default: "controlled" },
-};
 
 #[derive(Clone, Copy, Debug)]
 pub struct MeasureInfo {

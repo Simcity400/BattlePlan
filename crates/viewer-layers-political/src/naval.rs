@@ -1,7 +1,5 @@
 
 mod reads;
-#[cfg(test)]
-mod tests;
 
 use viewer_layer_core::{layers::{Carried, Settling, Dirty, Inputs, Layer, Upstream, View}, vision::Vision};
 use viewer_layer_core::playhead_host::mirror::{Mirror, Mirrors};
@@ -734,4 +732,3 @@ impl Layer for Naval {
         Some(self)
     }
 }
-

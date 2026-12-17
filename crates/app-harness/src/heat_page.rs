@@ -1,19 +1,14 @@
 use std::sync::Arc;
 
-use scene_marks::{ArtId, Fades, Patch, Rect, RampId};
-use scene_render::{Layer, Placement};
-use scene_style::{FamilyStyles, RampKind, Scale, Theme, Tokens};
-use scene_text::TextSystem;
-use widget_core::body::Subject;
-use widget_core::model::{Model, Paint, Valid};
+use scene_marks::{RampId};
+use scene_style::{RampKind, Tokens};
+use widget_core::model::{Paint, Valid};
 use widget_core::paint::ramp_id;
 use widget_core::value::{Bound, Reason};
-use widget_core::{Art, Body, Clock, Ctx, Fixed, Format, FrameContent, Panel, TimeChip, Value};
-use widget_heat::{Category, Entry, Head, HeatLanes, HeatMatrix, LaneHead, LanesBuilder, LanesModel, MatrixBuilder, MatrixModel, Scale as HeatScale, Tile};
+use widget_core::{Art, Fixed, Format, FrameContent, TimeChip, Value};
+use widget_heat::{Category, Entry, Head, LaneHead, LanesBuilder, LanesModel, MatrixBuilder, MatrixModel, Scale as HeatScale, Tile};
 
-use crate::Look;
-use crate::family_page::{Flags, JAN_1936, NAMES, TAGS, flags, look, wave};
-use crate::page::{PageConfig, StepStats};
+use crate::family_page::{JAN_1936, NAMES, TAGS, wave};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeatKind {
@@ -28,7 +23,6 @@ pub enum HeatKind {
     NavalDrill,
 }
 
-pub const HEAT: [HeatKind; 9] = [HeatKind::TradeFlows, HeatKind::Relations, HeatKind::Coverage, HeatKind::Spies, HeatKind::Air, HeatKind::Weather, HeatKind::Convoys, HeatKind::AirDrill, HeatKind::NavalDrill];
 
 fn known(v: i64) -> Value {
     Value::known(Fixed::integer(i128::from(v)))
@@ -412,167 +406,12 @@ pub fn frame(kind: HeatKind, playing: bool) -> FrameContent {
     }
 }
 
-fn subject() -> Subject {
-    Subject { subject: "this heat map".into(), things: "cells".into(), loading_label: None, pinned: true }
-}
 
-pub enum HeatPanel {
-    Matrix(Box<Panel<HeatMatrix>>, Option<Box<Valid<MatrixModel>>>),
-    Lanes(Box<Panel<HeatLanes>>, Option<Box<Valid<LanesModel>>>),
-}
 
-pub struct HeatLive {
-    pub kind: HeatKind,
-    pub panel: HeatPanel,
-    reading: i32,
-}
-
-impl HeatLive {
-    pub fn new(kind: HeatKind, size: (f32, f32)) -> Self {
-        widget_frame::install();
-        let panel = if matrix(kind, JAN_1936).is_some() {
-            HeatPanel::Matrix(Box::new(Panel::new(frame(kind, true), subject(), size)), None)
-        } else {
-            let mut panel = Box::new(Panel::new(frame(kind, true), subject(), size));
-            if let Some(into) = lanes(kind, JAN_1936).and_then(|m| m.spec.0.drill.clone()).and_then(|d| d.trail.into_iter().next()) {
-                panel.set_drilling(widget_core::Drilling { steps: vec![into], ..widget_core::Drilling::default() });
-            }
-            HeatPanel::Lanes(panel, None)
-        };
-        Self { kind, panel, reading: i32::MIN }
-    }
-
-    pub fn step(&mut self, cx: &Ctx<'_>, hour: f64, clock: &Clock, fades: Fades, playing: bool) -> (Patch, bool) {
-        let k = hour.floor() as i32;
-        let fresh = k != self.reading;
-        self.reading = k;
-        let ahead = clock.interval.is_finite() && clock.interval * 60.0 >= 1.0;
-        match &mut self.panel {
-            HeatPanel::Matrix(p, held) => {
-                if fresh {
-                    let next = matrix(self.kind, k).expect("a view");
-                    let now = match held.take() {
-                        Some(mut h) => {
-                            let d = h.diff(&next);
-                            h.apply(&d).expect("a diff applies to the model it was taken from");
-                            *h
-                        }
-                        None => next,
-                    };
-                    p.set_body(Body::Picture);
-                    p.set_model(now, ahead.then(|| matrix(self.kind, k + 1)).flatten());
-                    p.set_frame(frame(self.kind, playing));
-                }
-                let rebuilt = p.rebuild(cx, fades);
-                if let Some(r) = p.recycle() {
-                    *held = Some(Box::new(r));
-                }
-                p.pose(cx, clock);
-                (p.patch(), rebuilt)
-            }
-            HeatPanel::Lanes(p, held) => {
-                if fresh {
-                    let next = lanes(self.kind, k).expect("a view");
-                    let now = match held.take() {
-                        Some(mut h) => {
-                            let d = h.diff(&next);
-                            h.apply(&d).expect("a diff applies to the model it was taken from");
-                            *h
-                        }
-                        None => next,
-                    };
-                    p.set_body(Body::Picture);
-                    p.set_model(now, ahead.then(|| lanes(self.kind, k + 1)).flatten());
-                    p.set_frame(frame(self.kind, playing));
-                }
-                let rebuilt = p.rebuild(cx, fades);
-                if let Some(r) = p.recycle() {
-                    *held = Some(Box::new(r));
-                }
-                p.pose(cx, clock);
-                (p.patch(), rebuilt)
-            }
-        }
-    }
-
-    pub fn scene(&self) -> &scene_marks::Scene {
-        match &self.panel {
-            HeatPanel::Matrix(p, _) => p.scene(),
-            HeatPanel::Lanes(p, _) => p.scene(),
-        }
-    }
-}
 
 pub fn ramps(tokens: &Tokens) -> [(RampId, &scene_style::Ramp); 2] {
     [RampKind::Sequential, RampKind::Diverging].map(|k| (ramp_id(k), tokens.ramp(k)))
 }
 
-pub struct HeatPage {
-    pub cfg: PageConfig,
-    pub tokens: Tokens,
-    pub styles: FamilyStyles,
-    pub widgets: Vec<(Placement, HeatLive)>,
-    pub hour: f64,
-}
 
-impl HeatPage {
-    pub fn new(cfg: PageConfig) -> Self {
-        let scale = Scale::new(cfg.scale).expect("positive scale");
-        let tokens = Tokens::resolve(Theme::built_in(cfg.mode), scale);
-        let styles = FamilyStyles::at(scale);
-        let cols = 3usize;
-        let rows = HEAT.len().div_ceil(cols);
-        let (pw, ph) = (cfg.size.0 as f32, cfg.size.1 as f32);
-        let gap = (styles.frame.body_pad_x * cfg.scale).round();
-        let cw = ((pw - gap * (cols as f32 + 1.0)) / cols as f32).floor();
-        let rh = ((ph - gap * (rows as f32 + 1.0)) / rows as f32).floor();
-        let widgets = HEAT
-            .iter()
-            .enumerate()
-            .map(|(i, &kind)| {
-                let (c, r) = ((i % cols) as f32, (i / cols) as f32);
-                let x = (gap + c * (cw + gap)).round();
-                let y = (gap + r * (rh + gap)).round();
-                (Placement { rect: Rect::new(x, y, x + cw, y + rh), layer: Layer::Page }, HeatLive::new(kind, (cw, rh)))
-            })
-            .collect();
-        HeatPage { cfg, tokens, styles, widgets, hour: f64::from(JAN_1936 + 24 * 40) }
-    }
-}
 
-impl crate::Page for HeatPage {
-    fn look(&self) -> Look {
-        look(&self.tokens)
-    }
-
-    fn ramps(&self) -> Vec<(RampId, &scene_style::Ramp)> {
-        ramps(&self.tokens).to_vec()
-    }
-
-    fn flags(&self) -> Vec<(ArtId, u32, u32, Vec<u8>)> {
-        flags(&self.styles, &self.tokens)
-    }
-
-    fn placements(&self) -> Vec<Placement> {
-        self.widgets.iter().map(|(p, _)| *p).collect()
-    }
-
-    fn step(&mut self, dt: f64, text: &TextSystem, out: &mut dyn FnMut(usize, &Placement, Patch)) -> StepStats {
-        self.hour += dt * self.cfg.hours_per_second;
-        let cx = Ctx::new(&self.tokens, &self.styles, text, crate::ctx_revision(self.cfg.mode, self.cfg.scale)).with_art(&Flags);
-        let interval = (1.0 / self.cfg.hours_per_second) as f32;
-        let clock = Clock { dt: dt as f32, fraction: self.hour.fract() as f32, interval, playing: true, reduced: false, reset: false };
-        let fades = crate::family_page::fades(&self.tokens, interval);
-        let mut stats = StepStats::default();
-        for (i, (placement, live)) in self.widgets.iter_mut().enumerate() {
-            let t = std::time::Instant::now();
-            let (p, rebuilt) = live.step(&cx, self.hour, &clock, fades, true);
-            stats.panel_seconds += t.elapsed().as_secs_f64();
-            stats.rebuilt += usize::from(rebuilt);
-            stats.marks += live.scene().mark_count();
-            stats.records += live.scene().record_count();
-            out(i, placement, p);
-        }
-        stats
-    }
-}

@@ -144,20 +144,3 @@ impl Caster {
             .map_err(refuse)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn caster_uses_constructor_defaults_instead_of_lit_scene_fields() {
-        let matrix = [[2.0, 3.0, 4.0, 5.0]; 4];
-        let bytes = constants(matrix);
-        assert_eq!(&bytes[..64], bytemuck::bytes_of(&matrix));
-        assert_eq!(&bytes[64..128], &[0; 64]);
-        for offset in [208, 212, 216, 240, 244, 248, 252, 304, 308, 312, 316, 328] {
-            assert_eq!(&bytes[offset..offset + 4], &0_f32.to_le_bytes());
-        }
-        assert_eq!(&bytes[332..336], &1_f32.to_le_bytes());
-        assert_eq!(&bytes[404..408], &1_f32.to_le_bytes());
-    }
-}

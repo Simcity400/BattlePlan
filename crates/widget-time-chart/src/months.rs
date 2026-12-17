@@ -185,9 +185,6 @@ impl MonthsPlace {
         if s.folded() { span_title(&self.cols[s.cols.0], &self.cols[s.cols.1], self.columns) } else { title(&self.cols[s.cols.0], self.columns) }
     }
 
-    pub fn hatched_titles(&self) -> Vec<String> {
-        self.slots.iter().filter(|s| self.unread(s) || self.short(s)).map(|s| self.slot_title(s)).collect()
-    }
 }
 
 pub const UNREAD_KEY: &str = widget_core::body::STATE_NOT_RECORDED;

@@ -467,7 +467,3 @@ pub fn building(
         )?,
     })
 }
-
-#[cfg(test)]
-#[path = "map_event_sites/tests.rs"]
-mod tests;

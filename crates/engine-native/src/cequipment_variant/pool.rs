@@ -220,10 +220,6 @@ pub fn walk(memory: &impl Memory, module_base: usize, pool: usize, output: &mut 
 pub fn count_stockpiles(memory: &impl Memory, module_base: usize, game_state: usize) -> Outcome {
     walk_stockpiles_buffer(memory, module_base, game_state, engine_native_memory::walk::Buffer::Count)
 }
-#[cfg(test)]
-pub(crate) fn walk_stockpiles(memory: &impl Memory, module_base: usize, game_state: usize, output: &mut Vec<StockpileRow>) -> Outcome {
-    walk_stockpiles_buffer(memory, module_base, game_state, engine_native_memory::walk::Buffer::Growing(output))
-}
 
 
 pub fn walk_stockpiles_buffer(
@@ -444,6 +440,3 @@ fn complete(len: usize, unread_rows: u32) -> Outcome {
         Outcome::Truncated { len, unread_rows }
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -9,8 +9,6 @@ use viewer_foundation::movement_timing::MovementContent;
 use viewer_foundation::perspective::{Sight, Vision};
 use viewer_foundation::unit_rules::SHIP_IN_PORT;
 use viewer_unit_reads::counter_move;
-#[cfg(test)]
-use viewer_unit_reads::counter_order;
 use viewer_unit_reads::task_force_visual::Placement;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -320,107 +318,4 @@ pub struct TodayNaval {
     pub ports: PortSummary,
     pub peace_conference: bool,
     pub forces_complete: bool,
-}
-
-#[cfg(test)]
-pub struct Fake<'a> {
-    pub row: &'a replay_data::rows::TaskForceRow,
-    pub kind: u32,
-    pub region: Option<u32>,
-    pub skips: viewer_unit_reads::task_force_visual::MissionSkips,
-    pub order: Option<counter_order::RecordedOrder>,
-    pub ships: BTreeMap<u64, (usize, i64)>,
-    pub ships_complete: bool,
-    pub docked: Result<bool, &'static str>,
-    pub linked: bool,
-    pub vision: Vision,
-}
-
-#[cfg(test)]
-impl<'a> Fake<'a> {
-    pub fn new(row: &'a replay_data::rows::TaskForceRow) -> Self {
-        Self {
-            row,
-            kind: 0,
-            region: None,
-            skips: Default::default(),
-            order: None,
-            ships: BTreeMap::new(),
-            ships_complete: true,
-            docked: Ok(true),
-            linked: true,
-            vision: Vision::default(),
-        }
-    }
-
-    pub fn sea(&self) -> Sea {
-        sea_place(&ForceFields::of(self.row), UnitKinds::All, self).0
-    }
-
-    pub fn port(&self) -> Port {
-        port_place(&ForceFields::of(self.row), self)
-    }
-}
-
-#[cfg(test)]
-impl NavalJoins for Fake<'_> {
-    fn owner(&self, raw: u32) -> Option<u32> {
-        self.linked.then_some(raw)
-    }
-
-    fn mixed(&self, force: u64, province: u32) -> Option<Option<u32>> {
-        self.order.as_ref().map(|order| order.mixed(force, province))
-    }
-
-    fn naval(&self, force: u64, province: u32) -> Option<Option<u32>> {
-        self.order.as_ref().map(|order| order.naval(force, province))
-    }
-
-    fn land(&self, _province: u32) -> bool {
-        true
-    }
-
-    fn region(&self, _province: u32) -> Option<u32> {
-        self.region
-    }
-
-    fn placement(&self, _force: &ForceFields) -> Result<Placement, &'static str> {
-        Ok(Placement { kind: self.kind, position: counter_move::Position::still([0.0; 3]), animator: None, unplaced_route: None })
-    }
-
-    fn skip(&self, _force: &ForceFields, kind: u32, region: Option<u32>) -> Option<bool> {
-        self.skips.skip(self.row, kind, region)
-    }
-
-    fn carries(&self, _force: u64) -> Option<bool> {
-        None
-    }
-
-    fn ships(&self, force: u64) -> Option<(usize, i64)> {
-        self.ships.get(&force).copied()
-    }
-
-    fn ships_complete(&self) -> bool {
-        self.ships_complete
-    }
-
-    fn ratio(&self, _force: u64) -> Option<(i64, i64)> {
-        None
-    }
-
-    fn vision(&self) -> &Vision {
-        &self.vision
-    }
-
-    fn type_tint(&self, _roster: u32, _logical: u32) -> Option<type_tint::Side> {
-        None
-    }
-
-    fn docked(&self, _force: u64) -> Result<bool, &'static str> {
-        self.docked
-    }
-
-    fn base(&self, _province: u32) -> bool {
-        true
-    }
 }

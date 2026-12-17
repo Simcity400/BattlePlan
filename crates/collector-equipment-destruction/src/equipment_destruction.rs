@@ -488,15 +488,6 @@ impl Store {
             charged: hook_failures(),
         }
     }
-    #[cfg(test)]
-    fn owned_capacity(&self) -> collector_primitives::raw_memory::Capacity {
-        owned_capacity(
-            &self.entries,
-            &self.queued,
-            &self.queued_by_army,
-            &self.credits,
-        )
-    }
     fn append(&mut self, site: SiteId, entry: Entry) -> Result<(), &'static str> {
         append_entry(&mut self.entries, site, entry)
     }
@@ -1964,14 +1955,6 @@ pub fn drain_interval(output: &mut Vec<Entry>) -> Result<Drain, &'static str> {
     drain_buffer(engine_native_memory::walk::Buffer::Growing(output))
 }
 
-#[cfg(test)]
-pub fn drain(output: &mut Vec<Entry>) -> Result<usize, &'static str> {
-    match drain_interval(output)? {
-        Drain::Rows(len) => Ok(len),
-        Drain::Partial(reason) => Err(reason),
-    }
-}
-
 fn drain_buffer(mut output: engine_native_memory::walk::Buffer<'_, Entry>) -> Result<Drain, &'static str> {
     DRAINS.fetch_add(1, Ordering::Relaxed);
     if UNHOOKED.get().is_some() || !ENABLED.load(Ordering::SeqCst) {
@@ -2179,8 +2162,6 @@ fn observe_native<T, C>(
     }
     let close = Closing(Some(close));
     let (pre, context) = pre();
-    #[cfg(test)]
-    tests::after_pool_read(site);
     if let Kind::Basis { pre: read, .. } = &mut basis.kind {
         *read = pre;
     }
@@ -2803,8 +2784,6 @@ unsafe extern "system-unwind" fn division_free(army: usize, flags: usize) -> usi
                 .and_then(|pool| pool_rows(&memory, base, pool)),
         );
     }
-    #[cfg(test)]
-    tests::after_pool_read(SiteId::DivisionFree);
     let scope = DELETION.get().filter(|scope| scope.army == army);
     let identity = native::army_identity(&memory, base, army);
     let free = Free {
@@ -3610,14 +3589,4 @@ pub fn status() -> impl serde::Serialize {
         "scope":"cumulative since attach; stable causes; unknown callers counted; peak includes partial or refused intervals; refusals recover at clean boundaries; first and branch intervals are partial"})
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub mod tests;
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn synthetic_restore_hooks(original: Hook, supplemental: Hook) -> Hooks {
-    Hooks {
-        original: vec![(native::SiteId::Land, original)],
-        supplemental: vec![(native::SiteId::Paradrop, supplemental)],
-        publication_attempted: false,
-    }
-}

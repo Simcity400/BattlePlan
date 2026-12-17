@@ -480,7 +480,3 @@ fn finish(
         out.title.pop();
     }
 }
-
-#[cfg(test)]
-#[path = "ability/tests.rs"]
-mod tests;

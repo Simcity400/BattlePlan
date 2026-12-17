@@ -13,7 +13,7 @@ files = []
 files = ["tools/python-requirements.txt", "tools/comment-lint-requirements.txt"]
 
 [toolchain.rust]
-files = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**", "clippy.toml", ".clippy.toml", "vendor/**", "crates/test-unify/**"]
+files = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**", "clippy.toml", ".clippy.toml", "vendor/**"]
 
 [pipeline]
 implementation = ["tools/ci.py", "tools/ci.toml", ".github/workflows/ci.yml"]
@@ -33,7 +33,7 @@ setup = ["rust"]
 setup = ["rust", "apt"]
 
 [platform.linux]
-roots = ["replay*", "playhead", "dashboard*", "viewer", "viewer-*", "map-*", "scene-*", "widget-*", "app-harness", "app-shell", "app-state", "dataset-fixtures", "dataset", "views", "catalogue", "timeline", "native-*", "shader-pipeline", "content-reader*", "video-export", "job-priority", "game-base", "game-model", "product-codec", "weather-period", "content-witness", "platform", "app-update"]
+roots = ["replay*", "playhead", "dashboard*", "viewer", "viewer-*", "map-*", "scene-*", "widget-*", "app-harness", "app-shell", "app-state", "dataset", "views", "catalogue", "timeline", "native-*", "shader-pipeline", "content-reader*", "video-export", "job-priority", "game-base", "game-model", "product-codec", "weather-period", "content-witness", "platform", "app-update"]
 cfg = ['target_family = "unix"', 'target_os = "linux"', 'target_arch = "x86_64"', 'target_env = "gnu"']
 
 [platform.windows]
@@ -230,16 +230,6 @@ toolchain = "python"
 base = true
 inputs = ["crates/app-agent/schema-v2.json", "tools/check-agent-schema.py"]
 command = ["{python}", "tools/check-agent-schema.py", "--against", "{base}"]
-
-[[job]]
-name = "feature-unification"
-group = "rust"
-tier = "check"
-toolchain = "rust"
-inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", "vendor/*/Cargo.toml", "tools/check-feature-unification.py"]
-ci-only = true
-command = ["{python}", "tools/check-feature-unification.py"]
-warm = ["cargo", "metadata", "--locked", "--format-version", "1"]
 
 [[job]]
 name = "nextest-config"

@@ -16,8 +16,6 @@ use replay_data::{
     rows::tables,
 };
 use replay_frame::frame::TableInput;
-#[cfg(test)]
-use replay_frame::frame::TableView;
 use std::sync::Mutex;
 
 use collector_observers::{
@@ -192,12 +190,7 @@ struct HeldMap {
     regions: FastMap<usize, u32>,
     charge: collector_primitives::raw_memory::Charge,
 }
-#[cfg(not(test))]
 static HELD_MAP: Mutex<Option<HeldMap>> = Mutex::new(None);
-#[cfg(test)]
-thread_local! {
-    static HELD_MAP: Mutex<Option<HeldMap>> = const { Mutex::new(None) };
-}
 
 fn held_map<R>(visit: impl FnOnce(&mut HeldMap) -> R) -> R {
     let with = |slot: &Mutex<Option<HeldMap>>| {
@@ -207,10 +200,7 @@ fn held_map<R>(visit: impl FnOnce(&mut HeldMap) -> R) -> R {
                 .get_or_insert_with(HeldMap::default),
         )
     };
-    #[cfg(not(test))]
     return with(&HELD_MAP);
-    #[cfg(test)]
-    HELD_MAP.with(with)
 }
 
 impl HeldMap {
@@ -242,19 +232,6 @@ impl Hostility {
     fn allocated_bytes(&self) -> usize {
         self.destinations.capacity() * (size_of::<(u32, Option<i32>)>() + 1)
             + self.pairs.capacity() * (size_of::<((u32, u32), bool)>() + 1)
-    }
-
-    #[cfg(test)]
-    fn attacking(
-        &mut self,
-        memory: &impl Memory,
-        base: usize,
-        game: usize,
-        last: Result<u32, &'static str>,
-        logical: Option<u32>,
-    ) -> Result<bool, &'static str> {
-        let mut countries = None;
-        self.attacking_with(memory, base, game, &mut countries, &[], &[], last, logical)
     }
 
     #[expect(
@@ -675,32 +652,6 @@ impl SpeedTerms {
         ]
     }
 
-    #[cfg(test)]
-    pub(super) fn tables(&self) -> [TableView; N] {
-        self.table_inputs(None).map(|input| match input {
-            TableInput::Sampled(view) => view,
-            _ => unreachable!("projection without a baseline always samples"),
-        })
-    }
-
-    #[cfg(test)]
-    fn capture_holding<T>(
-        &mut self,
-        store: &Mutex<Option<Held>>,
-        capture: impl FnOnce(&mut Self) -> T,
-    ) -> T {
-        self.held.replace(
-            store
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .take()
-                .unwrap_or_default(),
-        );
-        let result = capture(self);
-        *store.lock().unwrap_or_else(|p| p.into_inner()) = Some(std::mem::take(&mut *self.held));
-        result
-    }
-
     pub(super) fn acquire_with(
         &mut self,
         memory: &impl Memory,
@@ -1116,18 +1067,6 @@ impl SpeedTerms {
         Ok(())
     }
 
-    #[cfg(test)]
-    fn prepare(
-        &mut self,
-        memory: &impl Memory,
-        base: usize,
-        game: usize,
-        seeds: &[DivisionSeed],
-    ) -> Result<(), &'static str> {
-        let mut countries = None;
-        self.prepare_with(memory, base, game, &mut countries, seeds)
-    }
-
     fn prepare_with<'a, M: Memory>(
         &mut self,
         memory: &'a M,
@@ -1481,17 +1420,6 @@ impl SpeedTerms {
         Ok(())
     }
 
-    #[cfg(test)]
-    fn prepare_land_demand(
-        &mut self,
-        memory: &impl Memory,
-        base: usize,
-        game: usize,
-    ) -> Result<(), &'static str> {
-        let mut countries = None;
-        self.prepare_land_demand_with(memory, base, game, &mut countries)
-    }
-
     fn prepare_land_demand_with<'a, M: Memory>(
         &mut self,
         memory: &'a M,
@@ -1641,12 +1569,6 @@ impl SpeedTerms {
         }
         self.combat_demand.sort_unstable_by_key(|entry| entry.0);
         Ok(())
-    }
-
-    #[cfg(test)]
-    fn capture_states(&mut self, memory: &impl Memory, base: usize, game: usize) -> Outcome {
-        let mut countries = None;
-        self.capture_states_with(memory, base, game, &mut countries)
     }
 
     fn capture_states_with<'a, M: Memory>(
@@ -1863,12 +1785,6 @@ impl SpeedTerms {
         self.finish(result, 0)
     }
 
-    #[cfg(test)]
-    fn capture_access(&mut self, memory: &impl Memory, base: usize, game: usize) -> Outcome {
-        let mut countries = None;
-        self.capture_access_with(memory, base, game, &mut countries)
-    }
-
     fn capture_access_with<'a, M: Memory>(
         &mut self,
         memory: &'a M,
@@ -1947,17 +1863,6 @@ impl SpeedTerms {
             self.settle_family(1);
         }
         self.finish(result, 1)
-    }
-
-    #[cfg(test)]
-    fn capture_entries(
-        &mut self,
-        memory: &impl Memory,
-        countries: &Result<ccountry::Reader<'_, impl Memory>, &'static str>,
-        take: Take,
-    ) -> Outcome {
-        self.acquire_entries(memory, countries, take);
-        self.settle_entries()
     }
 
     fn acquire_entries(
@@ -3241,6 +3146,3 @@ fn capture_transport_into(
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

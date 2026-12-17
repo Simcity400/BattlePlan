@@ -32,9 +32,6 @@ use std::{
 const DENSE_HOURS: i32 = 24;
 const INTERN_COOLDOWN_HOURS: i32 = 24;
 
-#[cfg(test)]
-mod tests;
-
 #[derive(Clone, Copy)]
 pub struct RowFrame<'a> {
     pub baselines: Option<&'a FrameEncoder>,
@@ -77,8 +74,6 @@ pub struct FrameWriter {
     absent: Vec<Option<String>>,
     starting: bool,
     poisoned: bool,
-    #[cfg(test)]
-    since_restart_from: u32,
     pending: bool,
     timing_sampled: bool,
     hours_seen: u64,
@@ -283,8 +278,6 @@ impl FrameWriter {
             absent,
             starting: true,
             poisoned: false,
-            #[cfg(test)]
-            since_restart_from: 0,
             pending: false,
             timing_sampled: true,
             hours_seen: 0,

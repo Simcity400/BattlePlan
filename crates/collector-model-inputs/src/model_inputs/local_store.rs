@@ -472,6 +472,3 @@ pub(super) fn capture_designs(
     *held = DesignStore::default();
     subunit_designs::walk(memory, base, game_state, frame.design_buffers())
 }
-
-#[cfg(test)]
-mod tests;

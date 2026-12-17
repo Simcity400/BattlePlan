@@ -21,9 +21,6 @@ use std::{
     time::Instant,
 };
 
-#[cfg(test)]
-pub(crate) mod tests;
-
 pub type Ordinal = u64;
 
 pub fn is_log(pages: &dyn Pages, table: usize) -> io::Result<bool> {

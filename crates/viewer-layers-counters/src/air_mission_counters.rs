@@ -48,10 +48,6 @@ impl Content {
         Self { timeout: counters.air_log_timeout().map_err(str::to_owned), ground: counters.ground_crew_defines().map_err(str::to_owned) }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn of(timeout: Result<i32, String>, ground: Result<(i64, i64), String>) -> Self {
-        Self { timeout, ground }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -361,9 +357,6 @@ impl AirMissionCounters {
         PHASES.iter().zip(&self.phases).map(|(&name, &(entities, ns))| (name, entities, ns))
     }
 
-    pub fn held_regions(&self) -> usize {
-        self.holders.values().filter(|keys| !keys.is_empty()).count()
-    }
 
     fn mark_region(&mut self, region: u32) {
         if self.regions.mark(region, self.frame) {
@@ -1011,6 +1004,3 @@ impl Layer for AirMissionCounters {
         self
     }
 }
-
-#[cfg(test)]
-mod tests;

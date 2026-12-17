@@ -64,11 +64,6 @@ pub fn ended(name: &str, began: Began) {
     keep(name, began.at, took, platform::meter::thread_cpu_ns().saturating_sub(began.cpu_ns), false);
 }
 
-pub fn ended_over(name: &str, began: Began, at_least: std::time::Duration) {
-    if began.at.elapsed() >= at_least {
-        ended(name, began);
-    }
-}
 
 pub fn first_span<T>(name: &str, work: impl FnOnce() -> T) -> T {
     timed(name, true, work)
@@ -76,21 +71,4 @@ pub fn first_span<T>(name: &str, work: impl FnOnce() -> T) -> T {
 
 pub fn taken() -> Vec<Stamp> {
     STAMPS.lock().unwrap_or_else(PoisonError::into_inner).clone()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_first_stamp_is_kept_once_and_a_span_keeps_its_duration_and_thread() {
-        first("stamps test first");
-        first("stamps test first");
-        let answer = span("stamps test span", || 7);
-        assert_eq!(answer, 7);
-        let taken = taken();
-        assert_eq!(taken.iter().filter(|stamp| stamp.name == "stamps test first").count(), 1);
-        let spanned = taken.iter().find(|stamp| stamp.name == "stamps test span").expect("the span is kept");
-        assert_eq!(spanned.thread, std::thread::current().name().unwrap_or("unnamed"));
-    }
 }

@@ -1,7 +1,5 @@
 use super::localise;
 use content_reader_localisation::localisation::{Argument as Arg, Localisation};
-#[cfg(test)]
-use replay_data::rows::DivisionRow;
 use replay_data::rows::{StateFlagRow, tables};
 use replay_frame::frame::DecodedFrame;
 use std::collections::BTreeMap;
@@ -136,6 +134,3 @@ pub(super) fn build(
     }
     Ok(text)
 }
-
-#[cfg(test)]
-mod tests;

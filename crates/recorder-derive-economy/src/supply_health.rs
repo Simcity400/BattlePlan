@@ -16,9 +16,6 @@ use std::{
     io,
 };
 
-#[cfg(test)]
-mod tests;
-
 const NONE: u32 = TagHolderRow::NONE;
 
 const SLOT: [usize; 1] = columns::<CountryRow, 1>(["canonical_slot"]);

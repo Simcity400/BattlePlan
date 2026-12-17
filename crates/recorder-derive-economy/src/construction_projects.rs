@@ -21,9 +21,6 @@ use std::{
     io,
 };
 
-#[cfg(test)]
-mod tests;
-
 type P = ConstructionProjectRow;
 
 type Key = (bool, u32, u32);

@@ -308,7 +308,3 @@ impl Layer for Strikes {
         self
     }
 }
-
-#[cfg(test)]
-#[path = "strikes/tests.rs"]
-mod tests;

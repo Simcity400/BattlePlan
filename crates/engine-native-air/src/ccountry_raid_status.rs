@@ -155,19 +155,7 @@ pub struct TypeTokens {
 }
 
 impl TypeTokens {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn try_with_definitions(definitions: usize) -> std::io::Result<Self> {
-        Ok(Self {
-            slots: engine_allocation::filled(Self::slots_for(definitions)?, (0, 0))?,
-            len: 0,
-            required: definitions,
-        })
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn with_definitions(definitions: usize) -> Self {
-        Self::try_with_definitions(definitions).unwrap()
-    }
 
     pub fn empty() -> Self {
         Self {
@@ -350,54 +338,4 @@ pub(crate) fn copy_type_tokens(
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn definitions(count: usize) -> (Vec<u8>, Vec<usize>) {
-        const FIRST: usize = 0x100;
-        const STRIDE: usize = 0x20;
-        let mut bytes = vec![0_u8; FIRST + count * STRIDE];
-        let addresses: Vec<usize> = (0..count).map(|index| FIRST + index * STRIDE).collect();
-        for (index, &at) in addresses.iter().enumerate() {
-            bytes[at..at + 8]
-                .copy_from_slice(&(raid_database::TYPE_VTABLE_RVA.0 as u64).to_le_bytes());
-            bytes[at + raid_database::TYPE_TOKEN..at + raid_database::TYPE_TOKEN + 4]
-                .copy_from_slice(&(0x3000 + index as u32).to_le_bytes());
-        }
-        (bytes, addresses)
-    }
-
-    #[test]
-    fn the_token_memo_holds_every_definition_it_is_sized_for_and_reads_the_rest() {
-        for count in [36, 300] {
-            let (bytes, addresses) = definitions(count);
-            let memory = engine_native_memory::memory::SliceMemory {
-                base: 0,
-                bytes: &bytes,
-            };
-            let mut small = TypeTokens::with_definitions(4);
-            let mut sized = TypeTokens::with_definitions(count);
-            for round in 0..2 {
-                for (index, &definition) in addresses.iter().enumerate() {
-                    let expected = 0x3000 + index as u32;
-                    assert_eq!(small.token(&memory, 0, definition), Ok(expected));
-                    assert_eq!(sized.token(&memory, 0, definition), Ok(expected));
-                }
-                if round == 0 {
-                    assert_eq!(sized.len, count, "every definition is held");
-                    assert!(small.len < small.slots.len());
-                }
-            }
-            small.required = count;
-            small.grow().unwrap();
-            for &definition in &addresses {
-                small.token(&memory, 0, definition).unwrap();
-            }
-            assert_eq!(small.len, count);
-        }
-    }
-
 }

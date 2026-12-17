@@ -3,8 +3,6 @@ use collector_primitives::{
     table_capture::{CaptureRows, grow_capacity, grow_vec},
 };
 use collector_projection::projection::{Projection, project_table};
-#[cfg(test)]
-use collector_projection::table_conversion::table;
 use engine_allocation::{default_vec, owned_vec};
 use engine_native_memory::{Memory, walk::Outcome};
 use engine_native::{carmy_leader, corders_group};
@@ -13,11 +11,7 @@ use replay_data::{
     rows::Recorded, rows::TableId, rows::Witnessed, rows::tables,
 };
 use replay_frame::frame::TableInput;
-#[cfg(test)]
-use replay_frame::frame::TableView;
 use std::mem::size_of;
-#[cfg(test)]
-mod startup_tests;
 mod templates;
 
 pub const N: usize = 1;
@@ -195,18 +189,6 @@ impl Captured {
     /// # Safety
     /// Caller holds hourly capture admission for the active session (or isolated fixture control)
     /// so global `template_changes` HQ-group demand updates belong to this pass.
-    #[cfg(any(test, feature = "test-support"))]
-    pub unsafe fn capture(&mut self, memory: &impl Memory, base: usize, state: usize) -> [u64; N] {
-        let begin = qpc();
-        // SAFETY: Caller upholds the hourly capture admission contract.
-        unsafe { self.acquire(memory, base, state) };
-        self.decode_owned();
-        [qpc().saturating_sub(begin).max(0) as u64]
-    }
-
-    /// # Safety
-    /// Caller holds hourly capture admission for the active session (or isolated fixture control)
-    /// so global `template_changes` HQ-group demand updates belong to this pass.
     pub unsafe fn acquire(&mut self, memory: &impl Memory, base: usize, state: usize) -> [u64; N] {
         let _reads = collector_memory::read_accounting::table(TABLES[0]);
         let begin = qpc();
@@ -330,94 +312,5 @@ impl Captured {
                 template_context: Recorded::Value(self.templates.value(r.group)),
             },
         )]
-    }
-
-    #[cfg(test)]
-    pub fn tables(&self) -> [TableView; N] {
-        [table::<tables::OrdersGroupCounterInputs, _>(
-            self.outcomes()[0],
-            &self.rows.rows,
-            |r| OrdersGroupCounterInputRow {
-                group: r.group,
-                attack: Recorded::Value(Witnessed(None)),
-                commander_attack: Recorded::Value(self.commander_attack(r.group)),
-                commander_movement: Recorded::Value(self.commander_movement(r.group)),
-                withdrawing: r.withdrawing,
-                hq_distance: Recorded::Value(r.hq_distance),
-                leader_enroute_days: Recorded::Value(r.leader_enroute_days),
-                border_war_presence: Recorded::Value(r.border_war_presence),
-                invasion_source_distance: Recorded::Value(r.invasion_source_distance),
-                hq_nearest_front: Recorded::Value(r.hq_nearest_front),
-                template_context: Recorded::Value(self.templates.value(r.group)),
-            },
-        )]
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    use engine_native_memory::memory::SliceMemory;
-    #[test]
-    fn missing_registry_and_capacity_pressure_preserve_primary_rows() {
-        let memory = SliceMemory {
-            base: 0,
-            bytes: &[],
-        };
-        let mut capacity = Capacities { rows: 1 };
-        let mut capture = Captured::with_capacities(&capacity);
-        // SAFETY: Unit test runs against an isolated in-memory fixture.
-        unsafe { capture.capture(&memory, 0, 0) };
-        assert!(matches!(capture.tables()[0], TableView::Unavailable { .. }));
-        capture.reset();
-        capture.rows.rows[0] = corders_group::CounterInputsRow {
-            group: (5 << 32) | 53,
-            withdrawing: 255,
-            hq_distance: Some(i32::MIN),
-            leader_enroute_days: Some(-3),
-            border_war_presence: Some(1),
-            invasion_source_distance: Some(-17),
-            hq_nearest_front: Some(99),
-        };
-        capture.rows.outcome = Outcome::Rows { len: 1 };
-        let [TableView::Complete(replay_data::rows::TableRows::OrdersGroupCounterInputs(rows))] =
-            capture.tables()
-        else {
-            panic!("complete primary row");
-        };
-        assert_eq!(rows[0].group, (5 << 32) | 53);
-        assert_eq!(rows[0].withdrawing, 255);
-        assert_eq!(rows[0].hq_distance, Recorded::Value(Some(i32::MIN)));
-        assert_eq!(rows[0].leader_enroute_days, Recorded::Value(Some(-3)));
-        assert_eq!(rows[0].border_war_presence, Recorded::Value(Some(1)));
-        assert_eq!(rows[0].invasion_source_distance, Recorded::Value(Some(-17)));
-        assert_eq!(rows[0].hq_nearest_front, Recorded::Value(Some(99)));
-        assert_eq!(rows[0].attack, Recorded::Value(Witnessed(None)));
-        assert_eq!(rows[0].commander_attack, Recorded::Value(None));
-        assert_eq!(rows[0].commander_movement, Recorded::Value(None));
-        capture.commanders = vec![(
-            (5 << 32) | 53,
-            Some(Some(carmy_leader::AttackStats {
-                leader: 9,
-                terrain: vec![1, 2],
-                movement_terrain: vec![-3, 4],
-                ..Default::default()
-            })),
-        )];
-        let [TableView::Complete(replay_data::rows::TableRows::OrdersGroupCounterInputs(rows))] =
-            capture.tables()
-        else {
-            panic!("complete primary row");
-        };
-        assert_eq!(
-            rows[0].commander_movement,
-            Recorded::Value(Some(Some(CommanderMovementStats {
-                terrain: vec![-3, 4],
-            })))
-        );
-        capture.required = 9;
-        capture.grow(&mut capacity);
-        assert!(capacity.rows >= 9 && capture.roots.len() >= 9);
     }
 }

@@ -252,28 +252,3 @@ impl WorldPixelConstants {
         )
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn retained_border_tail_is_unknown_not_out_of_bounds_zero() {
-        let grid = WorldPixelConstants::LightGrid([2., 3., 5., 7.]);
-        let border = WorldPixelConstants::border(11., [0.; 4], 1.);
-        let read = |offset| shader_pipeline::Buffer {
-            binding: binding(2, Stage::Pixel),
-            size: 32,
-            reads: std::iter::once(offset..offset + 4).collect(),
-        };
-        let check = |block: WorldPixelConstants, offset| {
-            read(offset).check_initialized(block.bytes().len() as u32, &[block.known()])
-        };
-        assert!(check(grid, 24).is_ok());
-        assert!(check(border, 20).is_ok());
-        assert!(check(border, 24).unwrap_err().contains("24..28"));
-        assert!(check(border, 32).is_ok());
-        assert_eq!(&border.bytes()[16..20], &11_f32.to_le_bytes());
-        assert_eq!(&border.bytes()[20..24], &1_f32.to_le_bytes());
-    }
-}

@@ -671,9 +671,6 @@ impl Captured {
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 static ORDERED_ENEMY_REFUSALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub fn ordered_enemy_data() -> impl serde::Serialize {
     crate::status::status!({"ordered_diplomacy_enemy_capture_refused":ORDERED_ENEMY_REFUSALS.load(Relaxed)})

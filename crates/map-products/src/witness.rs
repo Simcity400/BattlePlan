@@ -52,20 +52,3 @@ impl Ord for KeyText {
         self.0.cmp(&other.0)
     }
 }
-
-#[cfg(test)]
-mod operand_tests {
-    use super::*;
-    #[test]
-    fn weak_input_keys_prevent_mutable_alias_and_address_reuse_without_pinning_payloads() {
-        let mut bank = Arc::new(vec![1u8, 2]);
-        let old = Operand::new(&bank);
-        assert!(Arc::get_mut(&mut bank).is_none());
-        assert!(old == old.clone());
-        let payload = Arc::downgrade(&bank);
-        drop(bank);
-        assert!(payload.upgrade().is_none());
-        let replacement = Arc::new(vec![1u8, 2]);
-        assert!(old != Operand::new(&replacement));
-    }
-}

@@ -314,23 +314,6 @@ fn capture_state_bodies(
     Ok(())
 }
 
-#[cfg(test)]
-pub(crate) fn capture_naval(
-    memory: &impl Memory,
-    base: usize,
-    navy: usize,
-    scratch: &mut Vec<Occurrence>,
-    output: &mut Vec<LaunchNavalBase>,
-) -> NavalCapture {
-    capture_naval_buffer(
-        memory,
-        base,
-        navy,
-        engine_native_memory::walk::Buffer::Growing(scratch),
-        engine_native_memory::walk::Buffer::Growing(output),
-    )
-}
-
 pub fn capture_naval_buffer(
     memory: &impl Memory,
     base: usize,
@@ -411,6 +394,3 @@ pub fn capture_naval_buffer(
         provider: result.map(NavalProvider::Bases),
     }
 }
-
-#[cfg(test)]
-mod tests;

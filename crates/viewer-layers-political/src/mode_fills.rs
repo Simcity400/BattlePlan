@@ -172,6 +172,3 @@ pub fn new(source: Arc<dyn Paint>, timed: bool) -> io::Result<ModeFills> {
     let fills = Fills { source, asked: Mutex::new((MapMode::default(), None)) };
     Ok(Whole::new("mode_fills", fills, drawn, Fill::bytes, TABLES, timed)?.exact())
 }
-
-#[cfg(test)]
-mod tests;

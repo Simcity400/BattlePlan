@@ -6,7 +6,7 @@ use widget_data::model::{RowKey, Table};
 use widget_data::{Format, Text, TextValue, Value};
 
 use crate::labels::Labels;
-use crate::{Beside, CountryScope, OptionKind, OptionSpec, Options, When};
+use crate::{Beside, CountryScope, OptionKind, OptionSpec, Options};
 
 pub const TOP: OptionSpec = OptionSpec { name: "top", label: "Countries Shown", kind: OptionKind::Count { min: 1, max: 1_500, default: Some(10) } };
 pub const TOP_CHOICES: &[u32] = &[5, 10, 15, 20];
@@ -31,10 +31,7 @@ pub const SCOPE: OptionSpec = OptionSpec {
     label: "Countries",
     kind: OptionKind::Choice { choices: &[(SELECTED, "Selected Country"), (EVERY, "Every Country"), (CHOSEN, "Chosen Countries")], default: SELECTED },
 };
-pub const SCOPED_COUNTRY: OptionSpec = OptionSpec { kind: COUNTRY.kind.shown_when(When::equal(SCOPE.name, SELECTED)), ..COUNTRY };
-pub const SCOPED_COUNTRIES: OptionSpec = OptionSpec { label: "Chosen Countries", kind: COUNTRIES.kind.shown_when(When::equal(SCOPE.name, CHOSEN)), ..COUNTRIES };
 
-pub const SHARED_TAG: &str = "More than one country holds this tag at this hour.";
 pub const COUNTRY_ABSENT: &str = "Country Not Present";
 
 pub fn banked_days(value: Option<&Value>) -> TextValue {

@@ -21,22 +21,6 @@ pub(crate) use at_hour::{MirrorTexts, PendingFill};
 const ABSENT: u16 = u16::MAX;
 pub const UNREAD_REASON: &str = "its recorded reason was not read";
 
-#[cfg(any(test, feature = "test-support"))]
-pub mod probe {
-    use std::cell::Cell;
-
-    thread_local! {
-        static READS: Cell<u64> = const { Cell::new(0) };
-    }
-
-    pub fn read() {
-        READS.with(|reads| reads.set(reads.get() + 1));
-    }
-
-    pub fn reads() -> u64 {
-        READS.with(Cell::get)
-    }
-}
 
 pub type Keys = foldhash::fast::RandomState;
 
@@ -246,8 +230,6 @@ pub struct Resolved<'m>(Option<&'m Column>);
 impl<'m> Resolved<'m> {
     #[inline]
     pub fn bits(&self, slot: u32) -> Cell<u64> {
-        #[cfg(any(test, feature = "test-support"))]
-        probe::read();
         let Some(held) = self.0 else { return Cell::Unrecorded };
         let slot = slot as usize;
         if slot >= held.cells.len() {
@@ -262,8 +244,6 @@ impl<'m> Resolved<'m> {
 
     #[inline]
     pub fn list(&self, slot: u32) -> Cell<&'m [u8]> {
-        #[cfg(any(test, feature = "test-support"))]
-        probe::read();
         let Some(held) = self.0 else { return Cell::Unrecorded };
         if let Some(standing) = held.standing(slot as usize) {
             return match standing {
@@ -495,8 +475,6 @@ pub struct Mirror {
     head: Option<Hour>,
     gap: bool,
     refused: u64,
-    #[cfg(any(test, feature = "test-support"))]
-    moved: u64,
     listed: Option<HashMap<u64, u32, Keys>>,
     rows_from: Option<Hour>,
 }
@@ -520,8 +498,6 @@ impl Mirror {
             head: self.head,
             gap: self.gap,
             refused: self.refused,
-            #[cfg(any(test, feature = "test-support"))]
-            moved: self.moved,
             listed: self.listed.clone(),
             rows_from: self.rows_from,
         }
@@ -545,8 +521,6 @@ impl Mirror {
             head: None,
             gap: false,
             refused: 0,
-            #[cfg(any(test, feature = "test-support"))]
-            moved: 0,
             listed: self.listed.as_ref().map(|_| HashMap::default()),
             rows_from: None,
         }
@@ -612,8 +586,6 @@ impl Mirror {
             head: lane.head(),
             gap: false,
             refused: 0,
-            #[cfg(any(test, feature = "test-support"))]
-            moved: 0,
             listed,
             rows_from: None,
         }
@@ -763,10 +735,6 @@ impl Mirror {
     fn renumber(&mut self, old: &[u32]) {
         debug_assert!(old.windows(2).all(|pair| pair[0] < pair[1]), "a renumber lists the old slots ascending");
         let first = old.iter().enumerate().position(|(new, &from)| from as usize != new).unwrap_or(old.len());
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            self.moved += (old.len() - first) as u64;
-        }
         self.live.renumber(old, first);
         if let Some(keys) = &mut self.keys {
             if keys.len() < old.len() {
@@ -781,10 +749,6 @@ impl Mirror {
         self.columns.iter_mut().for_each(|column| column.renumber(old, first));
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn moved(&self) -> u64 {
-        self.moved
-    }
 
     pub fn table(&self) -> TableId {
         TableId::ALL[self.table]
@@ -808,8 +772,6 @@ impl Mirror {
 
     #[inline]
     pub fn live(&self, slot: u32) -> bool {
-        #[cfg(any(test, feature = "test-support"))]
-        probe::read();
         self.live.get(slot as usize)
     }
 
@@ -818,22 +780,16 @@ impl Mirror {
     }
 
     pub fn rows(&self) -> impl Iterator<Item = u32> + '_ {
-        #[cfg(any(test, feature = "test-support"))]
-        probe::read();
         self.live.ones()
     }
 
     #[inline]
     pub fn key(&self, slot: u32) -> Option<u128> {
-        #[cfg(any(test, feature = "test-support"))]
-        probe::read();
         self.keys.as_ref().and_then(|keys| keys.get(slot as usize).copied())
     }
 
     #[inline]
     pub fn slot(&self, key: u128) -> Option<u32> {
-        #[cfg(any(test, feature = "test-support"))]
-        probe::read();
         let keys = self.keys.as_ref()?;
         self.index.get_or_init(|| KeyIndex::from_slots(keys, self.live.ones(), self.live.count())).find(key, keys)
     }
@@ -882,19 +838,6 @@ impl Mirror {
         self.position.get(column).filter(|&&at| at != ABSENT).map(|&at| &self.columns[at as usize])
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn owned(&self, column: usize, slot: u32) -> Cell<Vec<u8>> {
-        let Some(held) = self.column(column) else { return Cell::Unrecorded };
-        match (held.standing(slot as usize), &held.cells) {
-            (Some(Cell::Missing), _) => Cell::Missing,
-            (Some(_), _) => Cell::Unrecorded,
-            (None, Cells::Lists(cells)) => Cell::Value(cells[slot as usize].to_vec()),
-            (None, Cells::W1(cells)) => Cell::Value(vec![cells[slot as usize]]),
-            (None, Cells::W2(cells)) => Cell::Value(cells[slot as usize].to_le_bytes().to_vec()),
-            (None, Cells::W4(cells)) => Cell::Value(cells[slot as usize].to_le_bytes().to_vec()),
-            (None, Cells::W8(cells)) => Cell::Value(cells[slot as usize].to_le_bytes().to_vec()),
-        }
-    }
 
     pub fn raw_cell(&self, column: usize, slot: u32) -> Option<u64> {
         self.raw(column, slot).value()
@@ -1008,46 +951,6 @@ impl Mirror {
         })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn differs_by_key(&self, other: &Self, kinds: &[Kind]) -> Option<String> {
-        let standing = |mirror: &Self| mirror.status().map(|status| if let Status::Unavailable { .. } = status { Status::Unavailable { reason: 0 } } else { status });
-        if standing(self) != standing(other) || self.reason() != other.reason() {
-            return Some(format!("its standing reads {:?} {:?} against {:?} {:?}", self.status(), self.reason(), other.status(), other.reason()));
-        }
-        if !matches!(self.status(), Some(Status::Complete | Status::Truncated { .. })) {
-            return None;
-        }
-        let keyed = |mirror: &Self| -> Result<std::collections::BTreeMap<u128, u32>, String> {
-            mirror.rows().map(|slot| mirror.key(slot).map(|key| (key, slot)).ok_or_else(|| format!("live slot {slot} has no key"))).collect()
-        };
-        let (mine, theirs) = match (keyed(self), keyed(other)) {
-            (Ok(mine), Ok(theirs)) => (mine, theirs),
-            (Err(why), _) | (_, Err(why)) => return Some(why),
-        };
-        if mine.keys().ne(theirs.keys()) {
-            return Some(format!("it holds live keys {:?} against {:?}", mine.keys().collect::<Vec<_>>(), theirs.keys().collect::<Vec<_>>()));
-        }
-        for (key, (&slot, &held)) in mine.keys().zip(mine.values().zip(theirs.values())) {
-            for column in other.columns.iter().map(|column| column.index) {
-                if !self.holds(column) {
-                    return Some(format!("it holds no column {column}"));
-                }
-                let kind = kinds.get(column).copied();
-                let differs = match kind {
-                    Some(Kind::U32List | Kind::U64List | Kind::Opaque) => self.list_cell(column, slot) != other.list_cell(column, held),
-                    Some(Kind::Bytes) => match (self.cell(column, slot), other.cell(column, held)) {
-                        (Cell::Value(mine), Cell::Value(theirs)) => self.string(mine as u32) != other.string(theirs as u32),
-                        (mine, theirs) => mine != theirs,
-                    },
-                    _ => self.cell(column, slot) != other.cell(column, held),
-                };
-                if differs {
-                    return Some(format!("key {key} column {column} reads {:?} against {:?}", self.owned(column, slot), other.owned(column, held)));
-                }
-            }
-        }
-        None
-    }
 
     pub fn status(&self) -> Option<Status> {
         (!self.gap).then_some(self.status.0)
@@ -1121,28 +1024,6 @@ impl Mirror {
         self.refused
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn bytes_walked(&self) -> usize {
-        let columns: usize = self
-            .columns
-            .iter()
-            .map(|column| {
-                let cells = match &column.cells {
-                    Cells::Lists(cells) => cells.capacity() * 24 + cells.iter().map(Vec::capacity).sum::<usize>(),
-                    held => held.bytes(),
-                };
-                cells + column.missing.as_ref().map_or(0, Bits::bytes) + column.unrecorded.as_ref().map_or(0, Bits::bytes)
-            })
-            .sum();
-        self.live.bytes()
-            + self.keys.as_ref().map_or(0, |keys| keys.capacity() * 16)
-            + self.index.get().map_or(0, KeyIndex::bytes)
-            + columns
-            + self.position.capacity() * 2
-            + self.watched.capacity() * size_of::<usize>()
-            + self.texts.bytes_walked()
-            + self.listed.as_ref().map_or(0, |listed| listed.capacity() * 16)
-    }
 
     pub fn bytes(&self) -> usize {
         self.live.bytes()

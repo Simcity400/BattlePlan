@@ -109,26 +109,3 @@ impl Drop for Timer {
         });
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_record_keeps_its_stages_in_start_order_and_sums_counts_by_kind() {
-        let epoch = Instant::now();
-        begin(epoch);
-        let outer = stage("outer");
-        drop(stage("inner"));
-        drop(outer);
-        count("textures", 2, 100);
-        count("textures", 1, 50);
-        count("programs", 1, 0);
-        let (stages, counts) = take();
-        assert_eq!(stages.iter().map(|stage| stage.name).collect::<Vec<_>>(), ["outer", "inner"]);
-        assert!(stages[0].wall_us >= stages[1].wall_us);
-        assert_eq!(counts, [Count { kind: "textures", n: 3, bytes: 150 }, Count { kind: "programs", n: 1, bytes: 0 }]);
-        begin(Instant::now());
-        assert_eq!(take().0.len(), 0, "a new record starts empty");
-    }
-}

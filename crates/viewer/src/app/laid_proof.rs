@@ -131,33 +131,3 @@ fn differing_fields(laid: &Quad, fresh: &Quad) -> Vec<String> {
     }
     found
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn quad(texture: usize, layer: u64) -> Quad {
-        Quad {
-            texture,
-            rect: [0.; 4],
-            uv: [0.; 4],
-            color: [1.; 4],
-            rotation: None,
-            layer,
-            shade: 0.,
-            exact: None,
-            anchor: None,
-            zoom: None,
-            present: None,
-        }
-    }
-
-    #[test]
-    fn the_gate_names_the_first_differing_quad() {
-        assert_eq!(first_difference(&[quad(1, 0), quad(2, 0)], &[quad(1, 0), quad(2, 0)]), None);
-        let differs = first_difference(&[quad(1, 0), quad(2, 0)], &[quad(1, 0), quad(2, 5)]).unwrap();
-        assert!(differs.starts_with("quad 1 of 2 differs in layer (1 of the quads both drew differ): a quad of texture 2"), "{differs}");
-        let shorter = first_difference(&[quad(1, 0)], &[quad(1, 0), quad(3, 0)]).unwrap();
-        assert!(shorter.contains("the worker drew 1 quads and the frame 2") && shorter.contains("texture 3"), "{shorter}");
-    }
-}

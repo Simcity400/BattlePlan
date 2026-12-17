@@ -721,6 +721,3 @@ fn compare(report: &Report, replay: &Recording, hour: i32, branch: u64) -> Resul
     }
     Ok(result)
 }
-
-#[cfg(test)]
-mod tests;

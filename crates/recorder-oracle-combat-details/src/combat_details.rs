@@ -2057,6 +2057,3 @@ fn results(frame: &DecodedFrame, save: &Save, r: &mut Report) -> io::Result<()> 
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

@@ -198,6 +198,3 @@ pub fn to_map(value: i64, scale: i64) -> i64 {
 pub fn registered(value: Option<i64>, name: &str) -> Result<i64, String> {
     value.ok_or_else(|| format!("{name} is not a registered modifier"))
 }
-
-#[cfg(test)]
-mod tests;

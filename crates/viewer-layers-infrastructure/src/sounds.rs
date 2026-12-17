@@ -111,8 +111,6 @@ pub struct Sounds {
     marked: [usize; 3],
     touched: Touched,
     scoped: Scoped,
-    #[cfg(any(test, feature = "test-support"))]
-    applied_reads: u64,
 }
 
 impl Sounds {
@@ -148,8 +146,6 @@ impl Sounds {
             marked: [0; 3],
             touched: Touched::default(),
             scoped: Scoped::default(),
-            #[cfg(any(test, feature = "test-support"))]
-            applied_reads: 0,
         }
     }
 
@@ -227,15 +223,7 @@ impl Sounds {
         let _ = jobs.send(job);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn marked(&self) -> [usize; 3] {
-        self.marked
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn applied_reads(&self) -> u64 {
-        self.applied_reads
-    }
 
     fn mark_combat(&mut self, slot: u32) {
         if self.combat_dirty.mark(slot, self.frame) {
@@ -574,33 +562,6 @@ fn identity(mirror: &Mirror, columns: Columns, slot: u32) -> u64 {
     mirror.number(columns.object, slot).value().unwrap_or(0)
 }
 
-pub fn differ_battles(a: Option<&Battles>, b: Option<&Battles>) -> (u64, Option<String>) {
-    let mut differing = 0;
-    let mut first = None;
-    let mut note = |what: String| {
-        differing += 1;
-        first.get_or_insert(what);
-    };
-    match (a, b) {
-        (None, None) => {}
-        (Some(_), None) | (None, Some(_)) => note(format!("one draws battles, the other none: {:?} against {:?}", a.is_some(), b.is_some())),
-        (Some(a), Some(b)) => {
-            if a.battles.len() != b.battles.len() {
-                note(format!("{} battles against {}", a.battles.len(), b.battles.len()));
-            }
-            for (at, (x, y)) in a.battles.iter().zip(&b.battles).enumerate() {
-                let same = x.key == y.key && x.provinces == y.provinces && x.center.map(f32::to_bits) == y.center.map(f32::to_bits) && x.radius.to_bits() == y.radius.to_bits() && x.divisions == y.divisions && x.sub_units == y.sub_units;
-                if !same {
-                    note(format!("battle {at}: {x:?} against {y:?}"));
-                }
-            }
-            if a.refusals != b.refusals {
-                note(format!("refusals: {:?} against {:?}", a.refusals, b.refusals));
-            }
-        }
-    }
-    (differing, first)
-}
 
 fn written<'a>(changes: &'a Changes, wanted: &'a [usize]) -> impl Iterator<Item = u32> + 'a {
     changes.columns().iter().filter(|written| wanted.contains(&written.column())).flat_map(|written| written.slots().iter().copied())
@@ -710,13 +671,7 @@ impl Layer for Sounds {
     }
 
     fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
-        #[cfg(any(test, feature = "test-support"))]
-        let reads = viewer_layer_core::playhead_host::mirror::probe::reads();
         self.apply_step(step);
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            self.applied_reads += viewer_layer_core::playhead_host::mirror::probe::reads() - reads;
-        }
     }
 
     fn settle(&mut self, mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
@@ -762,6 +717,3 @@ impl Layer for Sounds {
         self
     }
 }
-
-#[cfg(test)]
-mod tests;

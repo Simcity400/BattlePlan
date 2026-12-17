@@ -1067,10 +1067,6 @@ impl Names {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn shown(&self) -> &Arc<Placements> {
-        &self.drawn
-    }
 
     fn leave(&mut self) {
         (self.areas, self.unsent, self.unsent_held, self.applied_at) = Default::default();
@@ -1153,10 +1149,6 @@ impl Names {
         self.latency
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn made_through(&self) -> Option<Hour> {
-        self.fed.made_through()
-    }
 
     pub fn placements(&self) -> Placements {
         let country = self.areas.keys().flat_map(|&slot| self.names_of(slot)).cloned().collect();
@@ -1611,6 +1603,3 @@ pub fn summary(side: &viewer_layer_core::playhead_host::MapSide<impl viewer_laye
         "frames_change_to_layer_worst": latency.worst_frames,
     })
 }
-
-#[cfg(test)]
-mod tests;

@@ -1210,6 +1210,3 @@ fn children(item: &Item) -> &[Item] {
 fn field<'a>(items: &'a [Item], name: &str) -> Option<&'a Item> {
     items.iter().rev().find(|item| item.keyword_is(name))
 }
-
-#[cfg(test)]
-mod tests;

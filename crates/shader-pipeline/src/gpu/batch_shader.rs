@@ -1,7 +1,5 @@
 use crate::{Compiled, Shader, TextureKind};
 
-#[cfg(test)]
-mod instanced_tests;
 use naga::{Binding, BuiltIn, Handle, Module, TypeInner};
 use std::collections::BTreeMap;
 

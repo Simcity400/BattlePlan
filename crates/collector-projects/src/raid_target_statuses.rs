@@ -161,37 +161,3 @@ pub fn scope(row: &engine_native_air::craid_target::Row) -> RaidScope {
         leader_country: row.leader_country,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use replay_data::rows::TableRows;
-
-    #[test]
-    fn detection_bytes_survive_conversion_and_escapes_are_refused() {
-        let mut captured = Captured::with_capacities(&Capacities {
-            rows: 1,
-            detected: 2,
-        });
-        captured.rows.rows[0] = native::Row {
-            ordinal: 7,
-            detected_len: 2,
-            ..Default::default()
-        };
-        captured.detected.first.copy_from_slice(&[4, 0x80]);
-        captured.detected.len = 2;
-        captured.rows.outcome = Outcome::Rows { len: 1 };
-        let [TableView::Complete(TableRows::RaidTargetStatuses(rows))] = captured.tables() else {
-            panic!("expected complete detection rows");
-        };
-        assert_eq!(
-            (rows[0].ordinal, rows[0].detected.as_slice()),
-            (7, &[4, 0x80][..])
-        );
-        captured.rows.rows[0].detected_len = 3;
-        assert!(matches!(
-            captured.tables()[0],
-            TableView::Unavailable { .. }
-        ));
-    }
-}

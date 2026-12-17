@@ -920,13 +920,6 @@ impl Captured {
         ]
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn tables(&self) -> [TableView; N] {
-        self.table_inputs(None).map(|input| match input {
-            TableInput::Sampled(view) => view,
-            _ => unreachable!("no projection supplied"),
-        })
-    }
 
     pub fn table_inputs(
         &self,
@@ -1198,27 +1191,6 @@ fn merge_supply(
     Ok(())
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn capture_references(
-    memory: &impl Memory,
-    base: usize,
-    game_state: usize,
-    wings: &[WingIdentity],
-    registered: Option<&[cair_regional_mission::Row]>,
-    handles: &mut Vec<u64>,
-    output: &mut Vec<BaseWitness>,
-) -> Result<Outcome, &'static str> {
-    capture_references_buffer(
-        memory,
-        base,
-        game_state,
-        wings,
-        registered,
-        Buffer::Growing(handles),
-        Buffer::Growing(output),
-        None,
-    )
-}
 
 fn capture_references_buffer(
     memory: &impl Memory,
@@ -1359,25 +1331,6 @@ fn capture_patrol_combats(
             .ok_or("naval-patrol country slot is empty")?;
         engine_air_history::air_kamikaze::task_force_combats(memory, base, country, emit)
     })
-}
-#[cfg(any(test, feature = "test-support"))]
-pub fn patrol_combats(
-    scratch: &mut Vec<u64>,
-    count: usize,
-    combats: &mut Vec<rows::AirNavalPatrolCombatRow>,
-    walk: impl FnMut(
-        u32,
-        &mut dyn FnMut(
-            engine_air_history::air_kamikaze::TaskForceCombat,
-        ) -> Result<(), &'static str>,
-    ) -> Result<(), &'static str>,
-) -> Result<(Outcome, (usize, usize)), &'static str> {
-    patrol_combats_buffer(
-        Buffer::Growing(scratch),
-        count,
-        Buffer::Growing(combats),
-        walk,
-    )
 }
 
 fn patrol_combats_buffer(
@@ -1669,14 +1622,8 @@ mod wing_map_flags;
 mod wing_raid_flags;
 mod wing_store;
 pub use mission_store::{MissionReuse, MissionStore};
-#[cfg(any(test, feature = "test-support"))]
-pub use registration_reuse::DecodedCounts;
 pub use registration_reuse::DecodedRegistrations;
-#[cfg(any(test, feature = "test-support"))]
-pub use registration_store::Counts as RegistrationCounts;
 pub use registration_store::RegistrationStore;
-#[cfg(test)]
-use wing::WING_PACK_N;
 pub use wing::{
     AirWingCopyContext, AirWingCopyReport, AirWingJob, WING_PARTS, copy_air_refresh,
     decode_air_payload, decode_air_payload_owned, part_starts, retained_store_bytes,
@@ -1685,8 +1632,6 @@ pub use wing_map_flags::Store as WingMapFlagsStore;
 pub use wing_store::{WingReuse, WingStore};
 
 mod stats;
-#[cfg(test)]
-use stats::{AIR_STATS_N, STATS_MASK, copy_stats_channels, sspan};
 pub use stats::{
     AirStatsCopyContext, AirStatsCopyReport, AirStatsJob, copy_air_stats_refresh,
     decode_air_stats_payload,
@@ -1703,49 +1648,8 @@ pub use bases::{
     AirBasesMemoContext, AirBasesMemoReport, AirBasesShard, HeldSegment,
     copy_air_bases_parallel, copy_air_bases_refresh,
 };
-#[cfg(any(test, feature = "test-support"))]
-pub use bases::copy_air_bases_fixture;
-#[cfg(test)]
-use bases::{
-    AIR_REGISTRATIONS_MASK, CarryRun, bases_pool_u32, bspan, copy_air_bases_pass, resolve_link,
-};
-#[cfg(test)]
-pub(super) use state_fuel_inputs::Packet as StateFuelPacket;
 
-#[cfg(test)]
-mod census_store_tests;
-#[cfg(any(test, feature = "test-support"))]
-pub mod registration_store_tests;
 
-#[cfg(any(test, feature = "test-support"))]
-mod tests;
 
-#[cfg(test)]
-mod transport_witness_tests;
 
-#[cfg(test)]
-mod fixed_mirror_gather_tests;
 
-#[cfg(any(test, feature = "test-support"))]
-pub mod wing_test_kit;
-
-#[cfg(any(test, feature = "test-support"))]
-pub mod stats_test_kit;
-
-#[cfg(test)]
-mod air_bases_memo_tests;
-
-#[cfg(any(test, feature = "test-support"))]
-pub mod air_bases_test_kit;
-
-#[cfg(test)]
-#[path = "air_mission_scale_tests.rs"]
-mod mission_scale_tests;
-
-#[cfg(test)]
-#[path = "air/wing_store_tests.rs"]
-mod wing_store_tests;
-
-#[cfg(test)]
-#[path = "air/mission_store_tests.rs"]
-mod mission_store_tests;

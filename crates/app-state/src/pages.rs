@@ -127,7 +127,6 @@ impl Kind for PagesEffect {
 pub const KEEP_A_PAGE: &str = "Keep at least one page";
 pub const NO_PAGE: &str = "That page no longer exists.";
 pub const NO_WIDGET: &str = "That widget is no longer on this layout.";
-pub const NAME_A_PAGE: &str = "Enter a page name.";
 
 fn rearranged(draft: Vec<Placement>, catalogue: &Catalogue, id: PlacementId, target: impl FnOnce(Cell) -> Cell) -> Option<Vec<Placement>> {
     let placement = draft.iter().find(|placement| placement.id == id)?;

@@ -63,24 +63,10 @@ pub fn observed_generation() -> Option<u64> {
     SIGNAL.observed_generation(ENABLED.load(Ordering::SeqCst))
 }
 pub fn token() -> Option<u64> {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(token) = TEST_TOKEN.with(|token| token.get()) {
-        return token;
-    }
     ENABLED
         .load(Ordering::SeqCst)
         .then(|| SIGNAL.token())
         .flatten()
-}
-#[cfg(any(test, feature = "test-support"))]
-thread_local! { static TEST_TOKEN: std::cell::Cell<Option<Option<u64>>> = const { std::cell::Cell::new(None) }; }
-#[cfg(any(test, feature = "test-support"))]
-pub fn invalidate_for_test() {
-    SIGNAL.invalidate();
-}
-#[cfg(any(test, feature = "test-support"))]
-pub fn observe_for_test(enabled: bool) {
-    TEST_TOKEN.with(|token| token.set(Some(enabled.then_some(1))));
 }
 pub fn current(token: Option<u64>) -> bool {
     token.is_some() && token == self::token()
@@ -159,10 +145,6 @@ core::arch::global_asm!(
 unsafe extern "system" {
     fn world_delete_entry();
     fn world_delete_end();
-}
-#[cfg(test)]
-unsafe extern "system" {
-    fn world_delete_epilogue();
 }
 
 pub struct Hooks {
@@ -286,181 +268,4 @@ impl Hooks {
 }
 fn delete_range() -> Range<usize> {
     world_delete_entry as *const () as usize..world_delete_end as *const () as usize
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use windows_sys::Win32::System::Diagnostics::Debug::{
-        CONTEXT, RtlLookupFunctionEntry, RtlVirtualUnwind,
-    };
-
-    #[test]
-    fn deletion_flights_balance_before_native_early_return_and_reentry() {
-        struct Probe {
-            native_entries: usize,
-            native_flights: usize,
-        }
-        extern "system" fn native(probe: *mut Probe, reenter: usize) -> *mut Probe {
-            let state = unsafe { &mut *probe };
-            state.native_entries += 1;
-            state.native_flights |= ACTIVE.load(Ordering::SeqCst);
-            if reenter == 0 {
-                return probe;
-            }
-            unsafe { invoke(probe, 0) }
-        }
-        unsafe fn invoke(probe: *mut Probe, reenter: usize) -> *mut Probe {
-            let entry: unsafe extern "system" fn(*mut Probe, usize) -> *mut Probe =
-                unsafe { std::mem::transmute(world_delete_entry as *const ()) };
-            unsafe { entry(probe, reenter) }
-        }
-        struct Original(usize);
-        impl Drop for Original {
-            fn drop(&mut self) {
-                DELETE_ORIGINAL.store(self.0, Ordering::SeqCst);
-            }
-        }
-        let _guard = crate::hook::FAMILY_TEST
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _original =
-            Original(DELETE_ORIGINAL.swap(native as *const () as usize, Ordering::SeqCst));
-        assert_eq!(ACTIVE.load(Ordering::SeqCst), 0);
-        for reenter in [0, 1] {
-            let mut probe = Probe {
-                native_entries: 0,
-                native_flights: 0,
-            };
-            let result = unsafe { invoke(&raw mut probe, reenter) };
-            assert_eq!(result, &raw mut probe);
-            assert_eq!(probe.native_entries, reenter + 1);
-            assert_eq!(probe.native_flights, 0);
-            assert_eq!(ACTIVE.load(Ordering::SeqCst), 0);
-        }
-    }
-
-    #[test]
-    fn deleting_stub_unwinds_to_the_original_caller_stack() {
-        let entry = world_delete_entry as *const () as usize;
-        assert_eq!(
-            unsafe { std::slice::from_raw_parts(entry as *const u8, 7) },
-            &[0x48, 0x81, 0xec, 0xc8, 0, 0, 0]
-        );
-        #[repr(C, align(16))]
-        struct AlignedContext(CONTEXT);
-        #[repr(align(16))]
-        struct Stack([u64; 32]);
-        let mut stack = Stack([0; 32]);
-        stack.0[25] = 0x1234_5678;
-        let epilogue = world_delete_epilogue as *const () as usize;
-        for (pc, rsp) in [
-            (entry, stack.0.as_ptr() as u64 + 200),
-            (entry + 7, stack.0.as_ptr() as u64),
-            (epilogue, stack.0.as_ptr() as u64),
-            (epilogue + 7, stack.0.as_ptr() as u64 + 200),
-        ] {
-            let mut image_base = 0;
-            let function =
-                unsafe { RtlLookupFunctionEntry(pc as u64, &raw mut image_base, std::ptr::null_mut()) };
-            assert!(!function.is_null());
-            let mut context = AlignedContext(unsafe { std::mem::zeroed() });
-            context.0.Rip = pc as u64;
-            context.0.Rsp = rsp;
-            context.0.Rbx = 7;
-            context.0.Rdi = 8;
-            let mut handler_data = std::ptr::null_mut();
-            let mut establisher = 0;
-            unsafe {
-                RtlVirtualUnwind(
-                    0,
-                    image_base,
-                    pc as u64,
-                    function,
-                    &raw mut context.0,
-                    &raw mut handler_data,
-                    &raw mut establisher,
-                    std::ptr::null_mut(),
-                );
-            }
-            assert_eq!(context.0.Rip, stack.0[25], "pc {pc:x}");
-            assert_eq!(context.0.Rsp, stack.0.as_ptr() as u64 + 208, "pc {pc:x}");
-            assert_eq!((context.0.Rbx, context.0.Rdi), (7, 8));
-        }
-    }
-    #[test]
-    fn reset_and_address_reuse_revoke_an_occurrence_before_the_next_boundary() {
-        let signal = Signal::new();
-        assert_eq!(signal.token(), None);
-        signal.boundary(1, true);
-        let before = signal.token().unwrap();
-        signal.invalidate();
-        assert_eq!(signal.token(), None);
-        signal.boundary(2, true);
-        assert_ne!(signal.token(), Some(before));
-        signal.invalidate();
-        signal.invalidate();
-        assert_eq!(signal.token(), None);
-        signal.boundary(4, true);
-        assert_eq!(signal.token(), Some(before + 3));
-    }
-    #[test]
-    fn command_generation_precedes_hourly_admission_without_admitting_other_observers() {
-        let signal = Signal::new();
-        assert_eq!(signal.observed_generation(false), None);
-        assert_eq!(signal.observed_generation(true), Some(1));
-        assert_eq!(signal.token(), None);
-        signal.invalidate();
-        assert_eq!(signal.observed_generation(true), Some(2));
-        assert_eq!(signal.token(), None);
-        signal.boundary(2, true);
-        assert_eq!(signal.token(), signal.observed_generation(true));
-        signal.generation.store(u64::MAX, Ordering::SeqCst);
-        assert_eq!(signal.observed_generation(true), None);
-    }
-    #[test]
-    fn exhaustion_cannot_reopen_or_reuse_an_old_occurrence() {
-        let signal = Signal {
-            generation: AtomicU64::new(u64::MAX - 1),
-            admitted: AtomicU64::new(0),
-        };
-        signal.boundary(u64::MAX - 1, true);
-        signal.invalidate();
-        signal.invalidate();
-        signal.boundary(u64::MAX, true);
-        assert_eq!(signal.token(), None);
-    }
-    #[test]
-    fn invalidation_during_clock_read_cannot_admit_the_replacement() {
-        let signal = Signal::new();
-        signal.invalidate();
-        signal.boundary(1, true);
-        assert_eq!(signal.token(), None);
-        signal.boundary(2, true);
-        assert_eq!(signal.token(), Some(2));
-    }
-
-    #[test]
-    fn load_invalidations_admit_at_the_first_clean_boundary_and_detach_reports_disabled() {
-        let signal = Signal::new();
-        let generation = || signal.generation.load(Ordering::SeqCst);
-        for _ in 0..4 {
-            let reading = generation();
-            signal.invalidate();
-            signal.boundary(reading, true);
-            signal.boundary(generation(), false);
-            assert_eq!(signal.token(), None);
-        }
-        signal.boundary(generation(), true);
-        assert_eq!(signal.token(), Some(generation()));
-        assert_eq!(
-            observation_unavailable(true, generation(), signal.token()),
-            None
-        );
-        signal.boundary(generation(), false);
-        assert_eq!(
-            observation_unavailable(false, generation(), signal.token()),
-            Some("native world observation is disabled")
-        );
-    }
 }

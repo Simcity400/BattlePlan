@@ -329,6 +329,3 @@ pub fn read_policies(
     }
     Ok(catalog)
 }
-
-#[cfg(test)]
-mod tests;

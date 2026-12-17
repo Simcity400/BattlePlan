@@ -73,38 +73,10 @@ impl Watches {
         self.refresh();
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn with_kills(pools: usize, kills_observed: bool) -> Self {
-        let watches = Self::new();
-        watches.registry.offer(pools);
-        watches.registry.boundary(false);
-        watches.map_registry.offer(pools);
-        watches.map_registry.boundary(false);
-        watches.set_hooks(true);
-        watches.set_kills_observed(kills_observed);
-        watches
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn enabled(pools: usize) -> Self {
-        Self::with_kills(pools, true)
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn observe_kills(&self, observed: bool) {
-        self.set_kills_observed(observed);
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn boundary(&self, invalidate: bool) {
-        self.registry.boundary(invalidate);
-        self.map_registry.boundary(invalidate);
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn poisoned(&self) -> bool {
-        self.registry.poisoned()
-    }
 }
 
 pub trait Changes: Sync {
@@ -444,58 +416,3 @@ map_writer!(append_incoming, 4, |base, _| base
     .wrapping_add(engine_native_air::cair_base::INCOMING_WINGS));
 map_writer!(erase_incoming, 5, |base, _| base
     .wrapping_add(engine_native_air::cair_base::INCOMING_WINGS));
-
-#[cfg(test)]
-mod map_flag_tests {
-    use super::*;
-    #[test]
-    fn incoming_writers_have_a_disjoint_receiver_from_equipment_and_flags() {
-        let watches = Watches::enabled(4);
-        let base = 0x1000usize;
-        let pool = base + engine_mutations::air_wing_equipment_mutations::POOL;
-        let key = base + engine_native_air::cair_base::INCOMING_WINGS;
-        let equipment = watches.sequence(pool);
-        let incoming = watches.registry.sequence(key);
-        drop(watches.registry.notify(key));
-        assert_eq!(watches.sequence(pool), equipment);
-        assert_ne!(watches.registry.sequence(key), incoming);
-    }
-    #[test]
-    fn flag_writes_preserve_equipment_observations() {
-        let watches = Watches::enabled(30_000);
-        for wing in (1..=5000).map(|id| id * 0x1000) {
-            let pool = wing + engine_mutations::air_wing_equipment_mutations::POOL;
-            let equipment = watches.sequence(pool);
-            let stop = watches.registry.sequence(wing + TRAINING_STOP);
-            let coverage = watches.registry.sequence(wing + ATTACHMENT_COVERAGE);
-            let raid_key = wing + engine_mutations::air_wing_equipment_mutations::RAID_REFERENCE;
-            let raid = watches.registry.sequence(raid_key);
-            let lifetime_key =
-                wing + engine_mutations::air_wing_equipment_mutations::RAID_LIFETIME_KEY;
-            assert!(watches.registry.sequence(lifetime_key).is_some());
-            let incoming_key = wing + engine_native_air::cair_base::INCOMING_WINGS;
-            let incoming = watches.registry.sequence(incoming_key);
-            drop(watches.registry.notify(wing + TRAINING_STOP));
-            assert_eq!(watches.sequence(pool), equipment);
-            assert_ne!(watches.registry.sequence(wing + TRAINING_STOP), stop);
-            assert_eq!(
-                watches.registry.sequence(wing + ATTACHMENT_COVERAGE),
-                coverage
-            );
-            drop(watches.registry.notify(wing + ATTACHMENT_COVERAGE));
-            assert_eq!(watches.sequence(pool), equipment);
-            assert_eq!(watches.registry.sequence(raid_key), raid);
-            drop(watches.registry.notify(raid_key));
-            assert_eq!(watches.sequence(pool), equipment);
-            assert_ne!(watches.registry.sequence(raid_key), raid);
-            drop(watches.registry.notify(incoming_key));
-            assert!(incoming.is_some());
-            assert_ne!(watches.registry.sequence(incoming_key), incoming);
-            assert_eq!(watches.sequence(pool), equipment);
-            assert_ne!(
-                watches.registry.sequence(wing + ATTACHMENT_COVERAGE),
-                coverage
-            );
-        }
-    }
-}

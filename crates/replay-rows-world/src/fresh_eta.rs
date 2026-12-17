@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct OwnerTransportSpeedRow {
     pub owner: u32,
     pub region: u32,
@@ -12,7 +12,7 @@ typed_codec!(OwnerTransportSpeedRow, 64, |row| (row.owner as u128) << 32 | row.r
 { 0 => (speed): OptionalI64 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct MovementStateTermRow {
     pub state: u32,
     pub roster: u32,
@@ -24,7 +24,7 @@ typed_codec!(MovementStateTermRow, 96, |row| (row.state as u128) << 64 | (row.ro
 { 0 => (terms): Opaque }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct StateMovementTerms {
     pub army_speed: Option<i64>,
     pub attack_speed: Option<i64>,
@@ -47,7 +47,7 @@ impl StateMovementTerms {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct CoreSupplyAccessRow {
     pub owner: u32,
     pub province: u32,
@@ -58,7 +58,7 @@ typed_codec!(CoreSupplyAccessRow, 64, |row| (row.owner as u128) << 32 | row.prov
 { 0 => (access): Opaque }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct CountryUnitSpeedEntryRow {
     pub country: u32,
     pub key: u32,
@@ -69,7 +69,7 @@ typed_codec!(CountryUnitSpeedEntryRow, 64, |row| (row.country as u128) << 32 | r
 { 0 => (entry): Opaque }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct RiverRelationRow {
     pub owner: u32,
     pub controller: u32,
@@ -80,7 +80,7 @@ typed_codec!(RiverRelationRow, 64, |row| (row.owner as u128) << 32 | row.control
 { 0 => (entry): Opaque }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct RailwayBuildingState {
     pub building: Option<RailwayBuildingHealth>,
 }
@@ -89,7 +89,7 @@ value_struct!(RailwayBuildingState {
 });
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct RailwayBuildingHealth {
     pub level: i16,
     pub healthy: i16,
@@ -102,7 +102,7 @@ value_struct!(RailwayBuildingHealth {
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct RailwaySelectionInputs {
     pub levels: Option<Vec<i32>>,
     pub pair_count: Option<i32>,

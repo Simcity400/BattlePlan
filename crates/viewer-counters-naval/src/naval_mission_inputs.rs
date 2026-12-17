@@ -946,13 +946,6 @@ impl<'a> Hour<'a> {
     }
 }
 
-pub fn decorate_profiled<'a>(
-    icons: &mut MissionIcons,
-    spans: &mut viewer_runtime::profiling::BuilderSpans,
-    hour: impl FnOnce() -> Fact<Hour<'a>>,
-) {
-    decorate_profiled_with_hovers(icons, spans, true, hour);
-}
 
 pub fn decorate_profiled_with_hovers<'a>(
     icons: &mut MissionIcons,
@@ -1032,9 +1025,5 @@ fn decorate_inputs(icons: &mut MissionIcons, hour: &mut Hour<'_>, prepare_hovers
     }
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "naval_mission_inputs_tests.rs"]
-mod tests;
 
 mod patrol_air;

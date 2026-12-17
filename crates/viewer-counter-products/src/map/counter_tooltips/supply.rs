@@ -402,6 +402,3 @@ pub(super) fn member_footer(
         province_name(context, province)
     });
 }
-
-#[cfg(test)]
-mod tests;

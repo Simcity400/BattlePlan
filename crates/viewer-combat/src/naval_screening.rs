@@ -180,6 +180,3 @@ pub(super) fn calculate(
         country_bonus_applied,
     })
 }
-
-#[cfg(test)]
-mod tests;

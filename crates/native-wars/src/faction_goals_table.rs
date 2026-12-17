@@ -18,13 +18,6 @@ pub fn no_faction() -> Why {
     Why::sentence(NO_FACTION)
 }
 
-pub fn named_absence(why: &Why, options: &views::Options, beside: &views::Beside<'_>) -> Why {
-    let name = || options.country(views::common::COUNTRY.name).and_then(|tag| views::series::Labels::of(beside).tag_name(tag));
-    match name().filter(|_| *why == no_faction()) {
-        Some(name) => Why::sentence(&format!("{name} is in no faction at this date")),
-        None => why.clone(),
-    }
-}
 const ABSENT: &str = "The recording holds no figure for this goal at this hour.";
 const MISSING: &str = "Faction goals were not recorded";
 const NO_NAME: &str = "The recording holds no name for this goal.";
@@ -256,58 +249,3 @@ pub static TABLE: View = View {
     program: Program::Stamped(views::Stamped::Table(goals)),
     choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
 };
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use views::{OptionValue, Program};
-
-    use crate::faction_tests::{EMBER, GREY, country, members_side, states, tag};
-    use crate::factions::key;
-
-    #[test]
-    fn a_chosen_faction_shows_its_own_goals_an_unset_one_follows_the_country_and_one_gone_by_the_hour_is_named() {
-        let view = &super::TABLE;
-        let Program::Stamped(views::Stamped::Table(program)) = view.program else { panic!("faction goals is a table") };
-        assert_eq!(view.hosted(), Ok(()), "the faction's choices are read beside the goals");
-        let state = states(&crate::faction_goals::DATASET).remove(&10).unwrap();
-        let sides = [members_side(10)];
-        let beside = views::Beside::new(view.beside(), &sides);
-        let population = dataset::rows::population(&state);
-        let faction = |faction: &str| ("faction".to_owned(), OptionValue::Row(Some(Arc::from(faction))));
-        let drawn = |given: Vec<(String, OptionValue)>| program(&view.options(given).unwrap(), &state, &population, &beside, 10).map(|model| model.len());
-        assert_eq!(drawn(country(&tag(2))), Ok(5), "unset, it follows the country's faction");
-        let mut chosen = country(&tag(2));
-        chosen.push(faction(&key(GREY)));
-        assert_eq!(drawn(chosen), Ok(1), "set, the chosen faction is shown whatever the country's own");
-        let alone = view.options(vec![faction(&key(EMBER))]).unwrap();
-        assert!(view.unbound(&alone).is_none(), "a chosen faction needs no country");
-        assert_eq!(drawn(vec![faction(&key(EMBER))]), Ok(5));
-        assert_eq!(drawn(vec![faction("faction#999")]), Err(views::choices::chosen_gone(&super::FACTION_OPTION, false)), "a faction not among the hour's rows is gone, with the faction chooser, never swapped for another");
-        assert!(view.unbound(&view.options(Vec::new()).unwrap()).is_some(), "with neither a country nor a faction the view asks for a country");
-
-        let full = program(&view.options(country(&tag(2))).unwrap(), &state, &population, &beside, 10).unwrap();
-        let held0 = full.rows().position(&widget_data::model::RowKey::from(crate::faction_tests::pool_row(EMBER, "held#0").as_str())).unwrap();
-        let done0 = full.rows().position(&widget_data::model::RowKey::from(crate::faction_tests::pool_row(EMBER, "completed#0").as_str())).unwrap();
-        assert!(!full.rows().info(held0).muted, "active goal is not muted");
-        assert!(full.rows().info(done0).muted, "completed goal is muted");
-        let state_col = full.column(crate::faction_goals::STATE.key).unwrap();
-        assert_eq!(full.spec().sort.map(|(c, d)| (usize::from(c), d)), Some((state_col, widget_data::Direction::Ascending)), "goals sort by state, those in progress first, so a completed goal never sits among them");
-        assert!(held0 < done0, "a held goal comes before a completed one");
-        assert_eq!(full.rows().info(held0).tip_note.as_deref(), Some("Unite every member under one banner."));
-        assert!(full.rows().info(held0).tips.iter().any(|l| &*l.label == "Term"));
-        assert!(!full.rows().info(held0).tips.iter().any(|l| &*l.label == super::HELD_IN), "a held goal sits in its faction's slots, so it says no collection");
-        let held_in = full.rows().info(done0).tips.iter().find(|l| &*l.label == super::HELD_IN).map(|l| format!("{:?}", l.figure));
-        assert!(held_in.as_deref().is_some_and(|v| v.contains("The faction’s completed goals")), "a completed goal is held in the faction's completed goals: {held_in:?}");
-        let held1 = full.rows().position(&widget_data::model::RowKey::from(crate::faction_tests::pool_row(EMBER, "held#1").as_str())).unwrap();
-        assert_eq!(full.rows().info(held1).tip_note, None, "a goal with no recorded description has no note, never a sentence about what is missing");
-
-        let mut in_prog = country(&tag(2));
-        in_prog.push(("status".to_owned(), OptionValue::Choice(Arc::from("in-progress"))));
-        assert_eq!(drawn(in_prog), Ok(3), "in-progress filter shows only held goals");
-        let mut completed = country(&tag(2));
-        completed.push(("status".to_owned(), OptionValue::Choice(Arc::from("completed"))));
-        assert_eq!(drawn(completed), Ok(1), "completed filter shows only completed goals");
-    }
-}

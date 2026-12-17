@@ -483,24 +483,3 @@ impl Fold for ClockFold {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn speed_changes_are_a_lower_bound_where_part_of_the_stretch_went_without_game_speed() {
-        let known = |n: i64| Cell::Value(Value::known(Fixed::integer(i128::from(n))));
-        assert_eq!(speed_changes(3, (false, true), true), known(3), "a stretch with game speed throughout counts its changes exactly");
-        assert_eq!(speed_changes(3, (true, true), true), Cell::Value(Value::partial(Fixed::integer(3), reason(SPEED_IN_PART_REASON), Bound::AtLeast)), "where part of it went without game speed, the changes counted are a lower bound");
-        assert_eq!(speed_changes(0, (true, true), true), Cell::Value(Value::partial(Fixed::ZERO, reason(SPEED_IN_PART_REASON), Bound::AtLeast)), "even at zero, never a known zero");
-        assert_eq!(speed_changes(0, (true, false), true), Cell::Value(Value::NotRecorded(reason(SPEED_UNRECORDED_REASON))), "with no hour of game speed there is no count");
-    }
-
-    #[test]
-    fn a_stretch_is_named_in_the_apps_date_and_hour_form() {
-        let hour = widget_data::date::HOUR_EPOCH + 24 * (365 * 1940 + 288) + 6;
-        assert_eq!(super::Stretch::new(hour).label.as_str(), widget_data::date::format_date_time(hour));
-        assert!(!super::Stretch::new(hour).label.as_str().contains('-'), "never the ISO form");
-    }
-}

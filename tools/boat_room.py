@@ -1,4 +1,4 @@
-"""The room a Boat machine keeps for a job: its build trees are a cache, freed before a job that would not fit (ADR 1001)."""
+"""The room a Boat machine keeps for a job: its build trees are a cache, freed before a job that would not fit."""
 from pathlib import Path
 import shutil
 

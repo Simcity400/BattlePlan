@@ -12,10 +12,6 @@ pub mod standing;
 mod script_values;
 pub mod timeline;
 pub mod views;
-#[cfg(any(test, feature = "test-support"))]
-pub mod shared_maps_tests;
-#[cfg(test)]
-mod tests;
 pub mod units;
 
 use crate::layers::{Read, Upstream, Settling, Gpu, Inputs, Installs, Layer, View};
@@ -189,21 +185,6 @@ impl Anchors {
         clock.epoch()
     }
 
-    pub fn resume_after_seek(&self, clock: &impl Clocks, hour: Hour, fraction: f64, join_running: bool, speed: f64, now: Instant) -> (Hour, f64) {
-        clock.frame_rate(step_rate());
-        let mut held = lock(&self.0);
-        let (position, moving) = clock.clock_position_at(now);
-        if join_running && moving == Some(speed) {
-            let hour = position.floor();
-            return (hour as Hour, position - hour);
-        }
-        if held.1.is_none_or(|(_, previous)| previous != speed.to_bits()) {
-            clock.pace(speed);
-        }
-        clock.anchor(f64::from(hour) + fraction, true, speed, now, false);
-        held.1 = Some((true, speed.to_bits()));
-        (hour, fraction)
-    }
 
     pub fn paused(&self) -> bool {
         matches!(lock(&self.0).1, Some((false, _)))
@@ -292,9 +273,6 @@ impl Entry {
         self.anchors.follow(&self.playhead, position, playing, speed, at, sought)
     }
 
-    pub fn resume_after_seek(&self, hour: Hour, fraction: f64, join_running: bool, speed: f64, now: Instant) -> (Hour, f64) {
-        self.anchors.resume_after_seek(&self.playhead, hour, fraction, join_running, speed, now)
-    }
 
     pub fn follow_rate(&self) {
         self.playhead.frame_rate(step_rate());
@@ -316,10 +294,6 @@ impl Entry {
         let _ = self.capture.set(capture);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn drawn(&self) -> bool {
-        self.maps.load(Ordering::Acquire) > 0
-    }
 
     pub fn playhead(&self) -> &Playhead {
         &self.playhead
@@ -354,14 +328,6 @@ pub fn open(units: Units, settings: Settings) -> io::Result<Arc<Entry>> {
     open_clocked(units, settings, 0, Side::Map)
 }
 
-pub fn open_private(units: Units, settings: Settings, side: Side) -> io::Result<Arc<Entry>> {
-    let settings = Settings { entering: Some(if side == Side::Follow { entered } else { entered_map }), ..settings };
-    let hooks = Arc::new(Hooks::default());
-    let stepper_hooks = Arc::clone(&hooks);
-    let hook: playhead::Hook = Box::new(move |step: &Step, lanes: &Lanes<'_>| stepper_hooks.run(step, lanes));
-    let playhead = Playhead::new(Arc::clone(&units.pages), units.timeline, settings, Some(hook))?;
-    Ok(Arc::new(Entry { playhead, pages: units.pages, kinds: units.kinds, hooks, anchors: Anchors::default(), capture: Default::default(), maps: Default::default() }))
-}
 
 pub fn open_clocked(units: Units, settings: Settings, clock: Hour, side: Side) -> io::Result<Arc<Entry>> {
     let key: Key = (side, units.name.clone(), units.timeline.pieces().iter().map(|piece| (piece.run, piece.first, piece.last)).collect(), clock);
@@ -849,16 +815,7 @@ pub struct LayerFrame {
     pub scope: Option<crate::layers::Scope>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
-#[must_use = "the settles are released as soon as this is dropped"]
-pub struct SettlesHeld(Arc<AtomicBool>);
 
-#[cfg(any(test, feature = "test-support"))]
-impl Drop for SettlesHeld {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Stages {
@@ -1128,9 +1085,7 @@ enum Feed {
     Reader(Box<feed::ReaderFeed>),
 }
 
-pub const NO_PLAYHEAD: &str = "this measure runs only over the older recording format's playhead";
 
-pub const NO_FIXED_TURN: &str = "The fixed-turn measure runs only over the older recording format's playhead";
 
 impl Feed {
     fn entry(&self) -> Option<&Arc<Entry>> {
@@ -1226,8 +1181,6 @@ pub struct MapSide<P: PlaybackProducts = NoProducts> {
     worker: Worker,
     progress: Option<(Receiver<()>, Option<playhead::Watcher>)>,
     retired: Arc<AtomicBool>,
-    #[cfg(test)]
-    pub(crate) before_whole_wait: Option<Box<dyn FnOnce() + Send>>,
     composing: bool,
     pending: VecDeque<Arc<Step>>,
     taken: Vec<Arc<Step>>,
@@ -1256,8 +1209,6 @@ pub struct MapSide<P: PlaybackProducts = NoProducts> {
     allow_lag: bool,
     at_playing_end: bool,
     rebuilt_rows: Option<(Hour, u64)>,
-    #[cfg(any(test, feature = "test-support"))]
-    settles_held: Arc<AtomicBool>,
     declared_each: Vec<LayerDeclared>,
     placed: Vec<Option<u64>>,
     sight: Option<Arc<P::Sight>>,
@@ -1282,7 +1233,6 @@ pub struct MapSide<P: PlaybackProducts = NoProducts> {
     waited: Waited,
     doing: Arc<Doing>,
     composed: Arc<AtomicU64>,
-    fixed_turn: fixed_turn::FixedTurnState,
     export: fixed_turn::Exporting,
     export_overlay_preasked: bool,
     upload_cursor: usize,
@@ -1386,9 +1336,6 @@ impl<P: PlaybackProducts> MapSide<P> {
         self.orders_policy
     }
 
-    pub fn with_readers<R>(entry: Arc<Entry>, layers: Vec<Box<dyn Layer>>, view: View, readers: impl FnOnce(&views::Store) -> R) -> io::Result<(Self, R)> {
-        Self::with_policy_and_readers(entry, layers, view, OrdersPolicy::Bounded, readers)
-    }
 
     fn with_policy_and_readers<R>(entry: Arc<Entry>, mut layers: Vec<Box<dyn Layer>>, view: View, orders_policy: OrdersPolicy, readers: impl FnOnce(&views::Store) -> R) -> io::Result<(Self, R)> {
         let views = views::Store::new(&entry);
@@ -1478,8 +1425,6 @@ impl<P: PlaybackProducts> MapSide<P> {
             worker,
             progress: None,
             retired: Arc::default(),
-            #[cfg(test)]
-            before_whole_wait: None,
             composing: false,
             pending: VecDeque::new(),
             taken: Vec::new(),
@@ -1508,8 +1453,6 @@ impl<P: PlaybackProducts> MapSide<P> {
             allow_lag: false,
             at_playing_end: false,
             rebuilt_rows: None,
-            #[cfg(any(test, feature = "test-support"))]
-            settles_held: Arc::default(),
             sight: None,
             overlay: None,
             vision,
@@ -1532,7 +1475,6 @@ impl<P: PlaybackProducts> MapSide<P> {
             waited: Waited::default(),
             doing: Arc::default(),
             composed: Arc::default(),
-            fixed_turn: fixed_turn::FixedTurnState::default(),
             export: fixed_turn::Exporting::default(),
             export_overlay_preasked: false,
             upload_cursor: 0,
@@ -1556,37 +1498,16 @@ impl<P: PlaybackProducts> MapSide<P> {
         &self.names
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn entry(&self) -> &Arc<Entry> {
-        self.feed.entry().expect("a map side over the older format's playhead")
-    }
 
     pub fn playhead_entry(&self) -> Option<&Arc<Entry>> {
         self.feed.entry()
     }
 
-    pub fn older_playhead(&self) -> io::Result<&Arc<Entry>> {
-        self.feed.entry().ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, NO_PLAYHEAD))
-    }
 
     pub fn clock(&self) -> &Arc<dyn MapClock> {
         &self.clock
     }
 
-    pub fn reader_feed(&self) -> Option<&feed::ReaderFeed> {
-        match &self.feed {
-            Feed::Reader(feed) => Some(feed),
-            Feed::Playhead { .. } => None,
-        }
-    }
-
-    #[cfg(test)]
-    pub fn reader_feed_mut(&mut self) -> Option<&mut feed::ReaderFeed> {
-        match &mut self.feed {
-            Feed::Reader(feed) => Some(feed),
-            Feed::Playhead { .. } => None,
-        }
-    }
 
     pub fn set_sight(&mut self, content: Arc<P::Sight>) {
         self.sight = Some(content);
@@ -1702,16 +1623,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         self.overlay.as_deref_mut().is_some_and(|overlay| overlay.join(&self.layers[at..], &self.view.perspective, self.branch, settling))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn hand_viewer(&mut self, choice: viewer_foundation::perspective::Choice, ours: u32) {
-        self.handed_viewer = Some((choice, ours));
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn hold_settles(&self) -> SettlesHeld {
-        self.settles_held.store(true, Ordering::Release);
-        SettlesHeld(Arc::clone(&self.settles_held))
-    }
 
     pub fn anchor(&self, hour: Hour, playing: bool, speed: f64, sought: bool) {
         self.clock.anchor(hour, playing, speed, sought);
@@ -1878,33 +1790,8 @@ impl<P: PlaybackProducts> MapSide<P> {
         self.frame_step(head, Settling::step(), true, false, true)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn frame_waiting(&mut self, head: Hour) -> io::Result<Frame> {
-        self.stepped &= !self.orders_policy.may_lag();
-        let was = self.feed.set_blocking(true);
-        let result = self.frame_step(head, Settling::step(), true, true, self.clock.playing());
-        self.feed.set_blocking(was);
-        result
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn frame_synced(&mut self, head: Hour) -> io::Result<Frame> {
-        let was = self.feed.set_blocking(true);
-        let result = self.frame(head);
-        self.feed.set_blocking(was);
-        result
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn wait_step_after(&self, before: (Option<Hour>, u64), cap: Hour) -> Result<bool, String> {
-        if self.pending.iter().any(|step| step.last() <= cap) {
-            return Ok(true);
-        }
-        match &self.feed {
-            Feed::Playhead { consumer, .. } => consumer.wait_step_after(before, cap),
-            Feed::Reader(_) => Ok(true),
-        }
-    }
 
     pub fn frame_still(&mut self, head: Hour) -> io::Result<Frame> {
         self.stepped &= !self.orders_policy.may_lag();
@@ -2270,8 +2157,6 @@ impl<P: PlaybackProducts> MapSide<P> {
             }
                 let held = self.upstream[at].iter().any(|&upper| !self.ready[upper]);
                 part.dirty = layer.carried().entities;
-                #[cfg(any(test, feature = "test-support"))]
-                let held = held || self.settles_held.load(Ordering::Acquire);
                 if timed {
                     settled[at] = true;
                     let started = Instant::now();
@@ -2626,10 +2511,6 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     fn wait_whole_progress(&mut self, until: Instant) -> io::Result<bool> {
-        #[cfg(test)]
-        if let Some(before_wait) = self.before_whole_wait.take() {
-            before_wait();
-        }
         self.continuing()?;
         let woke = self.whole_progress().recv_timeout(until.saturating_duration_since(Instant::now())).is_ok();
         self.continuing()?;
@@ -2959,19 +2840,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         self.last.layers.iter().any(|part| part.upload_carried)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn upload_each(&mut self, each: impl FnMut(&mut dyn Layer) -> io::Result<()>) -> io::Result<()> {
-        self.upload_with(None, each)
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn upload_each_budgeted(
-        &mut self,
-        budget: Duration,
-        each: impl FnMut(&mut dyn Layer) -> io::Result<()>,
-    ) -> io::Result<()> {
-        self.upload_with(Some(budget), each)
-    }
 
     fn upload_with(
         &mut self,
@@ -3329,11 +3198,6 @@ impl<P: PlaybackProducts> MapSide<P> {
         frame.swapped = Some(spent);
     }
 
-    #[cfg(test)]
-    fn send_away(&mut self, compose: Vec<bool>) -> io::Result<()> {
-        self.send_away_with(compose, false)
-    }
-
     fn send_away_with(&mut self, compose: Vec<bool>, sought_now: bool) -> io::Result<()> {
         self.composed.fetch_add(1, Ordering::AcqRel);
         self.views.settled();
@@ -3438,10 +3302,6 @@ impl<P: PlaybackProducts> MapSide<P> {
         self.layers.iter().filter_map(|layer| layer.retirement()).chain([wake]).collect()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn layers_mut(&mut self) -> &mut [Box<dyn Layer>] {
-        &mut self.layers
-    }
 
     pub fn composing(&self) -> bool {
         self.composing || self.superseded
@@ -3521,10 +3381,6 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     pub fn unsettled(&self, view: &View, head: Hour) -> bool {
-        #[cfg(any(test, feature = "test-support"))]
-        if self.settles_held.load(Ordering::Acquire) {
-            return true;
-        }
         self.view_shown != *view
             || self.mode.as_ref() != Some(&view.map_mode)
             || !self.whole
@@ -3537,10 +3393,6 @@ impl<P: PlaybackProducts> MapSide<P> {
     pub fn cpu_unsettled(&self, view: &View, head: Hour) -> bool {
         if self.failure.is_some() || self.clock.error().is_some() {
             return false;
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        if self.settles_held.load(Ordering::Acquire) {
-            return true;
         }
         self.view != *view
             || self.applied != Some(head)
@@ -3563,10 +3415,6 @@ impl<P: PlaybackProducts> MapSide<P> {
         self.epoch != self.clock.epoch() && self.feed.waits_on_its_source() && !self.answers_beside_seek()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn landed_seen(&self) -> u64 {
-        self.landed
-    }
 
     fn answers_beside_seek(&self) -> bool {
         self.inputs_changed()

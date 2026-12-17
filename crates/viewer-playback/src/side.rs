@@ -390,42 +390,7 @@ impl SideThread {
         Ok(made)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn wait_window(&mut self, mut done: impl FnMut(&mut Self) -> bool) -> Result<(), String> {
-        loop {
-            if done(self) {
-                return Ok(());
-            }
-            let mut turn = lock(&self.shared.held);
-            while turn.framed && turn.side.failure().is_none() && !turn.stop {
-                turn = self.shared.signal.wait(turn).unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
-            if let Some(failure) = turn.side.failure() {
-                let failure = failure.to_owned();
-                self.products.failure = Some(failure.clone());
-                return Err(failure);
-            }
-            if turn.stop {
-                return Err("the map's side thread stopped".to_owned());
-            }
-            self.products.missed = None;
-            let mut window = Window { turn, signal: &self.shared.signal, products: &mut self.products };
-            window.take(Default::default());
-            drop(window);
-        }
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn driven<T>(&mut self, drive: impl FnOnce(&mut MapSide) -> T) -> T {
-        let turn = lock(&self.shared.held);
-        self.products.missed = None;
-        let mut window = Window { turn, signal: &self.shared.signal, products: &mut self.products };
-        let made = drive(window.side_mut());
-        window.take(Wants { warnings: true, highlight: false });
-        drop(window.take_overlay());
-        drop(window.take_combat());
-        made
-    }
 
     pub fn products(&self) -> &Products {
         &self.products
@@ -697,27 +662,16 @@ impl SideThread {
         result
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn with_side_mut<T>(&self, change: impl FnOnce(&mut MapSide) -> T) -> T {
-        change(&mut lock(&self.shared.held).side)
-    }
 
     pub fn views(&self) -> &views::Views {
         &self.views
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn entry(&self) -> &Arc<Entry> {
-        self.entry.as_ref().expect("a map side over the older format's playhead")
-    }
 
     pub fn playhead_entry(&self) -> Option<&Arc<Entry>> {
         self.entry.as_ref()
     }
 
-    pub fn older_playhead(&self) -> io::Result<&Arc<Entry>> {
-        self.entry.as_ref().ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, viewer_layer_core::playhead_host::NO_PLAYHEAD))
-    }
 
     pub fn clock(&self) -> &Arc<dyn MapClock> {
         &self.clock
@@ -1049,17 +1003,6 @@ impl LayIns {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn with_icons(
-        resources: Option<(viewer_map_icons::resource_icons::HourIcons, u64)>,
-        occupation: Option<(viewer_map_icons::occupation_icons::Marks, u64)>,
-    ) -> Self {
-        Self {
-            resources,
-            occupation,
-            ..Self::default()
-        }
-    }
 
     pub fn set(&self, tables: &mut crate::document::OverlayTables) {
         if let Some((labels, ours)) = &self.labels {
@@ -1453,6 +1396,3 @@ impl Products {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

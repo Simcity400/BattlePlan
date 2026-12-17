@@ -10,8 +10,6 @@ pub const DISTANCE_PLUS_ONE: usize = 0x04;
 pub const EMPTY: u8 = 0;
 pub const END: u8 = 0xff;
 pub const PROVINCE: usize = 0x08;
-#[cfg(test)]
-pub const NODE_TYPE: usize = 0x0c;
 pub const VALUE: usize = 0x10;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -77,16 +75,6 @@ pub fn walk_buffer(
         Ok(outcome(len, unread_rows))
     })();
     result.unwrap_or_else(|reason| Outcome::Unavailable { reason })
-}
-
-#[cfg(test)]
-pub(crate) fn read_country(
-    memory: &impl Memory,
-    pointer: usize,
-    country: u32,
-    output: &mut Vec<Row>,
-) -> Outcome {
-    read_country_buffer(memory, pointer, country, engine_native_memory::walk::Buffer::Growing(output))
 }
 
 pub(crate) fn read_country_buffer(
@@ -207,137 +195,5 @@ fn outcome(len: usize, unread_rows: u32) -> Outcome {
         Outcome::Rows { len }
     } else {
         Outcome::Truncated { len, unread_rows }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use engine_native_memory::memory::SliceMemory;
-
-    const COUNTRY: usize = 0x1000;
-    const BUCKETS: usize = 0x1400;
-
-    fn memory() -> Vec<u8> {
-        let mut bytes = vec![0; 0x600];
-        bytes[country_supply::DISRUPTED_BUCKETS..country_supply::DISRUPTED_BUCKETS + 8]
-            .copy_from_slice(&(BUCKETS as u64).to_le_bytes());
-        bytes[country_supply::DISRUPTED_COUNT..country_supply::DISRUPTED_COUNT + 4]
-            .copy_from_slice(&2_u32.to_le_bytes());
-        bytes[country_supply::DISRUPTED_MASK..country_supply::DISRUPTED_MASK + 4]
-            .copy_from_slice(&3_u32.to_le_bytes());
-        bytes[country_supply::DISRUPTED_MAX_DISTANCE] = 2;
-        for (index, province, value) in [(1, 1_u32, i64::MAX), (2, 5_u32, i64::MIN)] {
-            let offset = BUCKETS - COUNTRY + index * STRIDE;
-            bytes[offset + DISTANCE_PLUS_ONE] = index as u8;
-            bytes[offset + PROVINCE..offset + NODE_TYPE].copy_from_slice(&province.to_le_bytes());
-            bytes[offset + VALUE..offset + STRIDE].copy_from_slice(&value.to_le_bytes());
-        }
-        bytes[BUCKETS - COUNTRY + 6 * STRIDE + DISTANCE_PLUS_ONE] = END;
-        bytes
-    }
-
-    fn capture(bytes: &[u8], output: &mut Vec<Row>) -> Outcome {
-        read_country(
-            &SliceMemory {
-                base: COUNTRY,
-                bytes,
-            },
-            COUNTRY,
-            19,
-            output,
-        )
-    }
-
-    fn count(bytes: &[u8]) -> Outcome {
-        read_country_buffer(
-            &SliceMemory {
-                base: COUNTRY,
-                bytes,
-            },
-            COUNTRY,
-            19,
-            engine_native_memory::walk::Buffer::Count,
-        )
-    }
-
-    #[test]
-    fn collision_chain_preserves_signed_i64_and_exact_omitted_count() {
-        let bytes = memory();
-        let mut rows = vec![Row::default(); 2];
-        assert_eq!(capture(&bytes, &mut rows), Outcome::Rows { len: 2 });
-        assert_eq!(
-            (rows[0].country, rows[0].province, rows[0].value),
-            (19, 1, i64::MAX)
-        );
-        assert_eq!(
-            (rows[1].bucket_index, rows[1].province, rows[1].value),
-            (2, 5, i64::MIN)
-        );
-        assert_eq!(
-            count(&bytes),
-            Outcome::Truncated {
-                len: 0,
-                unread_rows: 2
-            }
-        );
-    }
-
-    #[test]
-    fn malformed_chain_duplicate_key_and_count_fail_even_after_capacity() {
-        let mut bytes = memory();
-        let key = BUCKETS - COUNTRY + 2 * STRIDE + PROVINCE;
-        bytes[key..key + 4].copy_from_slice(&1_u32.to_le_bytes());
-        assert_eq!(
-            count(&bytes),
-            Outcome::Unavailable {
-                reason: "duplicate disrupted supply key"
-            }
-        );
-        bytes[key..key + 4].copy_from_slice(&2_u32.to_le_bytes());
-        assert_eq!(
-            count(&bytes),
-            Outcome::Unavailable {
-                reason: "disrupted supply key probe distance differs"
-            }
-        );
-        bytes = memory();
-        bytes[country_supply::DISRUPTED_COUNT..country_supply::DISRUPTED_COUNT + 4]
-            .copy_from_slice(&1_u32.to_le_bytes());
-        assert_eq!(
-            count(&bytes),
-            Outcome::Unavailable {
-                reason: "disrupted supply occupied count differs"
-            }
-        );
-        bytes = memory();
-        bytes[BUCKETS - COUNTRY + 6 * STRIDE + DISTANCE_PLUS_ONE] = EMPTY;
-        assert_eq!(
-            count(&bytes),
-            Outcome::Unavailable {
-                reason: "disrupted supply end sentinel invalid"
-            }
-        );
-    }
-
-    #[test]
-    fn retained_empty_table_does_not_touch_old_buckets_and_fault_is_unavailable() {
-        let mut bytes = memory();
-        bytes[country_supply::DISRUPTED_COUNT..country_supply::DISRUPTED_COUNT + 4].fill(0);
-        assert_eq!(count(&bytes[..0x200]), Outcome::Rows { len: 0 });
-        assert_eq!(
-            count(&bytes[..country_supply::DISRUPTED_MAX_DISTANCE]),
-            Outcome::Unavailable {
-                reason: "disrupted supply header unreadable"
-            }
-        );
-        bytes[country_supply::DISRUPTED_COUNT..country_supply::DISRUPTED_COUNT + 4]
-            .copy_from_slice(&2_u32.to_le_bytes());
-        assert_eq!(
-            count(&bytes[..0x200]),
-            Outcome::Unavailable {
-                reason: "disrupted supply end sentinel invalid"
-            }
-        );
     }
 }

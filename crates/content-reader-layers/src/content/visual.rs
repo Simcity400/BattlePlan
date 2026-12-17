@@ -793,8 +793,5 @@ fn mount(
     Ok(plan)
 }
 
-#[cfg(test)]
-mod tests;
-
-#[cfg(any(test, feature = "layer-fixtures"))]
+#[cfg(feature = "layer-fixtures")]
 pub mod fixtures;

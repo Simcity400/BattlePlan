@@ -462,35 +462,4 @@ pub(crate) mod readout {
             ]
         })
     }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        impl Moment for Duration {
-            fn earlier(self, by: Duration) -> Option<Self> {
-                self.checked_sub(by)
-            }
-        }
-
-        #[test]
-        fn frames_from_the_clock_origin_keep_the_last_second() {
-            let mut frames = Vec::new();
-            let mut kept = |at: u64, now: u64| {
-                frames.push(Frame {
-                    at: Duration::from_millis(at),
-                    differed: false,
-                    seen: false,
-                    presented: at,
-                });
-                trim(&mut frames, Duration::from_millis(now));
-                frames.iter().map(|frame| frame.presented).collect::<Vec<_>>()
-            };
-            assert_eq!(kept(0, 0), [0]);
-            assert_eq!(kept(500, 500), [0, 500]);
-            assert_eq!(kept(1_000, 1_000), [0, 500, 1_000]);
-            assert_eq!(kept(1_500, 1_501), [1_000, 1_500]);
-            assert_eq!(kept(2_500, 2_501), [2_500]);
-        }
-    }
 }

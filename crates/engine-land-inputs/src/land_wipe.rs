@@ -183,7 +183,3 @@ fn identity(
     }
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "land_wipe_tests.rs"]
-mod tests;

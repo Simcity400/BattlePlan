@@ -328,6 +328,3 @@ fn count_scattered<const N: usize>(destinations: &[&mut [u8]; N], completed: usi
     }
     counts
 }
-
-#[cfg(test)]
-mod tests;

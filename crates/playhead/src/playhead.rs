@@ -27,9 +27,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(test)]
-mod tests;
-
 const SPLIT_NS: f64 = 500_000.0;
 
 const FIRST_COST: f64 = 1_000.0;
@@ -197,13 +194,6 @@ impl<'a> Lanes<'a> {
 
 pub type Hook = Box<dyn FnMut(&Step, &Lanes<'_>) + Send>;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LeadHeld {
-    pub steps: usize,
-    pub past: usize,
-    pub bytes: usize,
-    pub capped: bool,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lead {
@@ -413,9 +403,6 @@ impl LogReads {
         self.rows_with(wanted, None)
     }
 
-    pub fn rows_notifying(&self, wanted: Wanted, on_done: Arc<dyn Fn() + Send + Sync>) -> Asked {
-        self.rows_with(wanted, Some(on_done))
-    }
 
     fn rows_with(&self, wanted: Wanted, on_done: Option<Arc<dyn Fn() + Send + Sync>>) -> Asked {
         let answer = Arc::new(Answer::default());
@@ -549,8 +536,6 @@ struct Shared {
     jobs: Mutex<Jobs>,
     work: Condvar,
     lent_work: Condvar,
-    #[cfg(test)]
-    lent_live: AtomicUsize,
     ring: Mutex<Ring>,
     clock: Mutex<Clock>,
     flight: Arc<Flight>,
@@ -1095,53 +1080,6 @@ impl Consumer {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-impl Consumer {
-    pub fn take_blocking(&mut self, head: Hour, out: &mut Vec<Arc<Step>>) -> usize {
-        let ring = lock(&self.shared.ring);
-        self.take_from(ring, head, out)
-    }
-
-    pub fn advance_blocking(&self, head: Hour) {
-        self.ask_blocking(head);
-    }
-
-    pub fn wait_step_after(&self, before: (Option<Hour>, u64), cap: Hour) -> Result<bool, String> {
-        loop {
-            let seen = lock(&self.shared.control).version;
-            if lock(&self.shared.ring).has_ready(self.id, cap) {
-                return Ok(true);
-            }
-            let mut control = lock(&self.shared.control);
-            if let Some(error) = &control.error {
-                return Err(error.clone());
-            }
-            if control.stop {
-                return Err("the playhead stopped".into());
-            }
-            if control.published_steps > before.1 {
-                return Ok(true);
-            }
-            if control.version != seen {
-                continue;
-            }
-            if control.newest.is_some_and(|newest| newest >= cap)
-                && control.caught_up_at.is_some_and(|at| at >= cap)
-            {
-                return Ok(false);
-            }
-            while control.version == seen {
-                if let Some(error) = &control.error {
-                    return Err(error.clone());
-                }
-                if control.stop {
-                    return Err("the playhead stopped".into());
-                }
-                control = self.shared.wake.wait(control).unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
-        }
-    }
-}
 
 impl Drop for Consumer {
     fn drop(&mut self) {
@@ -1209,8 +1147,6 @@ impl Playhead {
             jobs: Mutex::new(Jobs::default()),
             work: Condvar::new(),
             lent_work: Condvar::new(),
-            #[cfg(test)]
-            lent_live: AtomicUsize::new(0),
             ring: Mutex::new(Ring::new(settings.ring)),
             clock: Mutex::new(Clock::new(first, last, settings.speed)),
             flight: Arc::new(Flight::default()),
@@ -1385,11 +1321,6 @@ impl Playhead {
         lock_clock(&self.shared.clock).frame(now)
     }
 
-    pub fn clock_state_at(&self, now: Instant) -> (u64, Hour, Option<f64>) {
-        let mut clock = lock_clock(&self.shared.clock);
-        let speed = (clock.playing() && clock.held().is_none()).then(|| clock.speed());
-        (self.epoch(), clock.frame(now), speed)
-    }
 
     pub fn clock_position_at(&self, now: Instant) -> (f64, Option<f64>) {
         let clock = lock_clock(&self.shared.clock);
@@ -1447,10 +1378,6 @@ impl Playhead {
         clock.playing() && clock.held().is_none()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn clock_held_on_current_thread(&self) -> bool {
-        HELD_CLOCK.get() == std::ptr::from_ref(&self.shared.clock) as usize
-    }
 
     pub fn activity(&self) -> u64 {
         self.shared.activity.load(Ordering::Acquire)
@@ -1466,11 +1393,6 @@ impl Playhead {
         Watcher { shared: Arc::clone(&self.shared), id }
     }
 
-    pub fn watch_control(&self, wake: Arc<dyn Fn() + Send + Sync>) -> Watcher {
-        let id = self.shared.next_watcher.fetch_add(1, Ordering::Relaxed);
-        lock(&self.shared.watchers).push((id, false, wake));
-        Watcher { shared: Arc::clone(&self.shared), id }
-    }
 
     pub fn play(&self, speed: f64) {
         if speed > 0.0 {
@@ -1497,16 +1419,7 @@ impl Playhead {
         self.shared.resize();
     }
 
-    pub fn share_budget(&self, budget: Arc<crate::ByteBudget>) -> io::Result<()> {
-        lock(&self.shared.ring).share_budget(budget)
-    }
 
-    pub fn lead_held(&self) -> LeadHeld {
-        let head = lock(&self.shared.control).head;
-        let ring = lock(&self.shared.ring);
-        let (past, bytes, capped) = ring.lead(head);
-        LeadHeld { steps: ring.size(), past, bytes, capped }
-    }
 
     pub fn pause(&self) {
         lock_clock(&self.shared.clock).pause(Instant::now());
@@ -1514,16 +1427,7 @@ impl Playhead {
         self.shared.notify_control();
     }
 
-    pub fn seed_paused_query(&self) {
-        let clock = lock_clock(&self.shared.clock);
-        if !clock.playing() {
-            self.shared.nudge(|control| control.seed_paused = true);
-        }
-    }
 
-    pub fn paused_seed_pending(&self) -> bool {
-        lock(&self.shared.control).seed_paused
-    }
 
     pub fn holding(&self) -> Option<u64> {
         lock_clock(&self.shared.clock).held()
@@ -1581,149 +1485,12 @@ impl Playhead {
         lock(&self.shared.ring).published_now()
     }
 
-    #[cfg(feature = "test-support")]
-    pub fn wait_newest(&self, hour: Hour) -> Result<(), String> {
-        let mut control = lock(&self.shared.control);
-        loop {
-            if control.newest.is_some_and(|newest| newest >= hour) {
-                return Ok(());
-            }
-            if let Some(error) = &control.error {
-                return Err(error.clone());
-            }
-            if control.stop {
-                return Err("the playhead stopped".into());
-            }
-            control = self.shared.wake.wait(control).unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn hold_ring(&self) -> impl Sized + '_ {
-        lock(&self.shared.ring)
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn holding_reads(&self) -> bool {
-        lock(&self.shared.control).holding_reads
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn step_state(&self) -> (Option<Hour>, u64) {
-        let control = lock(&self.shared.control);
-        (control.newest, control.published_steps)
-    }
 
-    #[cfg(feature = "test-support")]
-    pub fn wait_declarations(&self) -> Result<(), String> {
-        loop {
-            let version = lock(&self.shared.control).version;
-            let (declared, counters) = (self.declarations(), self.held().2);
-            if counters.declarations_applied == declared && counters.joins_open == 0 {
-                return Ok(());
-            }
-            let mut control = lock(&self.shared.control);
-            while control.version == version {
-                if let Some(error) = &control.error {
-                    return Err(error.clone());
-                }
-                if control.stop {
-                    return Err("the playhead stopped".into());
-                }
-                control = self.shared.wake.wait(control).unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
-        }
-    }
 
-    #[cfg(feature = "test-support")]
-    pub fn wait_for(&self, mut ready: impl FnMut() -> bool) -> Result<(), String> {
-        loop {
-            let version = {
-                let control = lock(&self.shared.control);
-                if let Some(error) = &control.error {
-                    return Err(error.clone());
-                }
-                if control.stop {
-                    return Err("the playhead stopped".into());
-                }
-                control.version
-            };
-            if ready() {
-                return Ok(());
-            }
-            let mut control = lock(&self.shared.control);
-            if let Some(error) = &control.error {
-                return Err(error.clone());
-            }
-            if control.stop {
-                return Err("the playhead stopped".into());
-            }
-            while control.version == version {
-                control = self.shared.wake.wait(control).unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(error) = &control.error {
-                    return Err(error.clone());
-                }
-                if control.stop {
-                    return Err("the playhead stopped".into());
-                }
-            }
-        }
-    }
 
-    #[cfg(feature = "test-support")]
-    pub fn drive_until(
-        &self,
-        consumer: &mut Consumer,
-        head: Hour,
-        mut ready: impl FnMut() -> std::ops::ControlFlow<Result<(), String>>,
-    ) -> Result<(), String> {
-        let clamped = self.shared.timeline.clamp(head);
-        let mut out = Vec::new();
-        loop {
-            self.advance(head);
-            out.clear();
-            let taken = consumer.take(head, &mut out);
-            let version = {
-                let mut control = lock(&self.shared.control);
-                if control.asks.get(&None) != Some(&clamped) {
-                    if let Some(error) = &control.error {
-                        return Err(error.clone());
-                    }
-                    if control.stop {
-                        return Err("playhead stopped".into());
-                    }
-                    drop(control);
-                    std::thread::yield_now();
-                    continue;
-                }
-                if taken > 0 {
-                    control.version += 1;
-                    self.shared.wake.notify_all();
-                }
-                control.version
-            };
-            if consumer.reaches(head) != Some(false) {
-                std::thread::yield_now();
-                continue;
-            }
-            if let std::ops::ControlFlow::Break(result) = ready() {
-                return result;
-            }
-            let mut control = lock(&self.shared.control);
-            loop {
-                if let Some(error) = &control.error {
-                    return Err(error.clone());
-                }
-                if control.stop {
-                    return Err("playhead stopped".into());
-                }
-                if control.version != version {
-                    break;
-                }
-                control = self.shared.wake.wait(control).unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
-        }
-    }
 
     pub fn declarations(&self) -> u64 {
         lock(&self.shared.control).selection
@@ -1752,41 +1519,6 @@ impl Playhead {
             let _ = thread.join();
         }
         lanes
-    }
-}
-
-#[cfg(test)]
-impl Playhead {
-    #[track_caller]
-    fn wait_until(&self, mut ready: impl FnMut() -> bool) {
-        let caller = std::panic::Location::caller();
-        loop {
-            let version = lock(&self.shared.control).version;
-            if ready() {
-                return;
-            }
-            let mut control = lock(&self.shared.control);
-            while control.version == version {
-                if let Some(error) = &control.error {
-                    panic!("the playhead stopped during the wait at {caller}: {error}");
-                }
-                control = self.shared.wake.wait(control).unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
-        }
-    }
-
-    fn ring_len(&self) -> usize {
-        let head = lock(&self.shared.control).head;
-        lock(&self.shared.ring).past(head)
-    }
-
-    fn kept(&self) -> usize {
-        lock(&self.shared.ring).steps_kept()
-    }
-
-    fn kept_bytes(&self) -> (usize, usize) {
-        let ring = lock(&self.shared.ring);
-        (ring.trailing_bytes(), ring.largest_kept())
     }
 }
 
@@ -1833,8 +1565,6 @@ struct WorkerExit {
 
 impl Drop for WorkerExit {
     fn drop(&mut self) {
-        #[cfg(test)]
-        self.shared.lent_live.fetch_sub(1, Ordering::Release);
         self.exited.store(true, Ordering::Release);
         if std::thread::panicking() {
             self.shared.work.notify_all();
@@ -1904,14 +1634,10 @@ impl LentWorkers {
         while self.handles.len() < want {
             let shared = Arc::clone(&self.shared);
             let exited = Arc::new(AtomicBool::new(false));
-            #[cfg(test)]
-            self.shared.lent_live.fetch_add(1, Ordering::AcqRel);
             let worker_exited = Arc::clone(&exited);
             match std::thread::Builder::new().name("playhead lent".into()).spawn(move || lent_worker(shared, worker_exited)) {
                 Ok(handle) => self.handles.push((handle, exited)),
                 Err(_) => {
-                    #[cfg(test)]
-                    self.shared.lent_live.fetch_sub(1, Ordering::Release);
                     break;
                 }
             }

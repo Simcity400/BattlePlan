@@ -18,11 +18,6 @@ impl Categories {
         })
     }
 
-    #[cfg(test)]
-    pub fn with_capacity(capacity: usize) -> Self {
-        Self::try_with_capacity(capacity).unwrap()
-    }
-
     pub fn clear(&mut self) {
         self.entries.clear();
     }

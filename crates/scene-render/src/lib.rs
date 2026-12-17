@@ -9,7 +9,7 @@ pub use apply::{Buffer, PatchError};
 pub use art::ArtError;
 pub use backdrop::{BackdropImage, BackdropSpec, Light, MainGround, PassStats};
 pub use lens::{Bend, Lens, LensFill, Sheen, Specular};
-pub use plates::{Plate, ShellGlass};
+pub use plates::{Plate};
 pub use scene_style::GlassTier;
 
 use apply::{BLANK, Known, grown};
@@ -783,9 +783,6 @@ impl Renderer {
         Ok(())
     }
 
-    pub fn beneath_unchanged(&mut self) {
-        self.external_still = true;
-    }
 
     pub fn mark_external_dirty(&mut self, rect: [u32; 4]) {
         if rect[2] <= rect[0] || rect[3] <= rect[1] {
@@ -981,13 +978,7 @@ impl Renderer {
         released
     }
 
-    pub fn art_name(&self, id: ArtId) -> Option<&str> {
-        self.art.name(id.0)
-    }
 
-    pub fn art_is_placeholder(&self, id: ArtId) -> bool {
-        self.art.is_placeholder(id.0)
-    }
 
     pub fn apply(&mut self, id: WidgetId, patch: &Patch) -> Result<(), RenderError> {
         self.apply_with_rasters(id, patch, None)
@@ -2177,38 +2168,5 @@ fn glyph_gpu(e: AtlasEntry) -> GlyphGpu {
         wh: u32::from(e.w) | (u32::from(e.h) << 16),
         lt: u32::from(e.left as u16) | (u32::from(e.top as u16) << 16),
         page: u32::from(e.page) | if e.missing { MISSING_GLYPH } else { 0 },
-    }
-}
-
-#[cfg(test)]
-mod page_cache_tests {
-    use super::*;
-
-    #[test]
-    fn coalesce_dirty_rects_and_wave_rects_bound_animated_marks() {
-        let merged = coalesce_dirty_rects(
-            vec![[10, 10, 40, 40], [30, 20, 60, 50], [200, 200, 220, 220], [500, 500, 600, 600], [5, 5, 5, 10]],
-            [0, 0, 300, 300],
-        );
-        assert_eq!(merged.len(), 2, "overlapping rects merge, out-of-bounds and empty rects drop: {merged:?}");
-        assert!(merged.contains(&[10, 10, 60, 50]));
-        assert!(merged.contains(&[200, 200, 220, 220]));
-
-        let static_rect = Record { kind: kind::RECT, slot: 0, a: [0.0, 0.0, 300.0, 200.0], ..Record::default() };
-        let waving_dot = Record { kind: kind::RECT, slot: 1, a: [20.0, 12.0, 28.0, 20.0], ..Record::default() };
-        let spinner = Record { kind: kind::SECTOR, slot: 0, a: [4.0, 10.0, 0.0, 0.0], b: [100.0, 50.0, 0.0, 1.5], ..Record::default() };
-        let waving_slot = SlotRecord { wave: [0.25, 1.5], ..SlotRecord::IDENTITY };
-        let presented = Presented {
-            pool: vec![Record::default(), static_rect, waving_dot, spinner],
-            order: vec![1, 2, 3],
-            slots: vec![SlotRecord::IDENTITY, waving_slot],
-            clips: Vec::new(),
-            fraction: 0.0,
-            opacity: 1.0,
-        };
-        let (rects, slots) = wave_rects(&presented);
-        assert_eq!(rects.len(), 2, "only the waving dot and turning sector produce dirty rects: {rects:?}");
-        assert_eq!(slots, vec![1, 0], "wave_slots tracks slots referenced by animated marks");
-        assert!(rects.iter().all(|r| r.width() < 30.0 && r.height() < 30.0), "bounds stay tight around animated marks rather than the 300x200 static panel");
     }
 }

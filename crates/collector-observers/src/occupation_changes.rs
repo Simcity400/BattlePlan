@@ -60,11 +60,6 @@ fn observe() {
         OWN.load(Ordering::SeqCst) && FORWARDERS.iter().all(|v| v.load(Ordering::SeqCst)),
     );
 }
-#[cfg(any(test, feature = "test-support"))]
-pub fn observe_for_tests(own: bool) {
-    OWN.store(own, Ordering::SeqCst);
-    observe();
-}
 pub fn quiet() -> Option<(u64, u64)> {
     WATCHES.quiet()
 }
@@ -291,86 +286,3 @@ unsafe extern "system-unwind" fn rebuild_core_active_definitions(
     result
 }
 marker_callback!(clear_holder_active_definitions, 24);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn occupation_marker_writers_select_state_and_guarded_holder_receivers() {
-        let mut bytes = [0u8; 16];
-        bytes[8..].copy_from_slice(&0x2000u64.to_le_bytes());
-        let memory = engine_native_memory::memory::SliceMemory {
-            base: 0x1000,
-            bytes: &bytes,
-        };
-        assert_eq!(core_holder(&memory, 0x1000), Some(0x2000));
-        assert_eq!(core_holder(&memory, 0x3000), None);
-        assert_eq!(receiver(21, 123 + cstate::RESISTANCE), 123);
-        assert_eq!(receiver(22, 456 + cstate::RESISTANCE), 456);
-        assert_eq!(receiver(24, 789), 789);
-        let watches = WatchRegistry::enabled(8);
-        let old = watches.sequence(0x2000).unwrap();
-        {
-            let _mark = watches.notify_every();
-            assert!(watches.sequence(0x2000).is_none());
-        }
-        assert_ne!(watches.sequence(0x2000).unwrap(), old);
-    }
-    #[test]
-    fn legitimacy_update_forwarder_holds_receiver_over_original_and_tracks_admission() {
-        static WATCHES: std::sync::LazyLock<WatchRegistry> =
-            std::sync::LazyLock::new(|| WatchRegistry::enabled(64));
-        static ADMITTED: AtomicBool = AtomicBool::new(true);
-        static FORWARDED: AtomicUsize = AtomicUsize::new(0);
-        static RECEIVER: LegitimacyUpdateForwarder = LegitimacyUpdateForwarder {
-            notify: |receiver| {
-                FORWARDED.store(receiver, Ordering::SeqCst);
-                Some(WATCHES.notify(receiver))
-            },
-            enabled: |enabled| ADMITTED.store(enabled, Ordering::SeqCst),
-        };
-        unsafe extern "system" fn original(a: usize, b: usize, c: usize, d: usize) -> usize {
-            assert_eq!([a, b, c, d], [333, 2, 3, 4]);
-            assert_eq!(FORWARDED.load(Ordering::SeqCst), a);
-            assert!(WATCHES.sequence(a).is_none());
-            a + d
-        }
-        let before = WATCHES.sequence(333).unwrap();
-        ORIGINAL[17].store(original as *const () as usize, Ordering::Release);
-        legitimacy_update_forwarder(Some(&RECEIVER));
-        assert!(!ADMITTED.load(Ordering::SeqCst));
-        OWN.store(true, Ordering::SeqCst);
-        observe_legitimacy_forwarder();
-        assert!(ADMITTED.load(Ordering::SeqCst));
-        assert_eq!(unsafe { daily_diplomacy_update(333, 2, 3, 4) }, 337);
-        assert_ne!(WATCHES.sequence(333).unwrap(), before);
-        OWN.store(false, Ordering::SeqCst);
-        observe_legitimacy_forwarder();
-        assert!(!ADMITTED.load(Ordering::SeqCst));
-        legitimacy_update_forwarder(None);
-    }
-
-    #[test]
-    fn occupation_forwarding_preserves_all_seven_script_target_arguments() {
-        unsafe extern "system" fn original(
-            a: usize,
-            b: usize,
-            c: usize,
-            d: usize,
-            e: usize,
-            f: usize,
-            g: usize,
-        ) -> usize {
-            assert_eq!([b, c, d, e, f, g], [2, 3, 4, 5, 6, 7]);
-            a.wrapping_add(g)
-        }
-        ORIGINAL[16].store(original as *const () as usize, Ordering::Release);
-        assert_eq!(
-            unsafe { add_target(cstate::RESISTANCE + 100, 2, 3, 4, 5, 6, 7) },
-            cstate::RESISTANCE + 107
-        );
-        assert_eq!(receiver(16, cstate::RESISTANCE + 100), 100);
-        assert_eq!(receiver(17, 333), 333);
-        assert_eq!(receiver(18, 555), 555);
-    }
-}

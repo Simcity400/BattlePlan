@@ -2,7 +2,6 @@
 use dataset::rows::{label, reason};
 use dataset::stream_replay::{HistoryReplay, Run};
 use dataset::{ART, NAME, State};
-use game_model::calendar::game_date;
 use game_model::leader_career::{
     COMMAND_ARMY_GROUP, COMMAND_NAVY, KIND_NAVY, LeaderRank, experience_points_text, experience_progress, experience_whole, leader_rank_cmp,
 };
@@ -97,14 +96,6 @@ pub enum TraitDateRead {
 }
 
 impl TraitDateRead {
-    pub fn short_label(&self) -> String {
-        match self {
-            Self::HeldBefore(hour) | Self::Gained(hour) | Self::FirstObserved(hour) => {
-                game_date(*hour).map_or_else(|| format_day(*hour), |d| d.year.to_string())
-            }
-            Self::NotRecorded(_) => "date not recorded".to_owned(),
-        }
-    }
 
     pub fn detail_label(&self) -> String {
         match self {

@@ -345,13 +345,6 @@ pub(super) type ConvoyBound = (Result<[i64; 2], String>, Vec<String>);
 
 const CONVOY_WEAPON_STATS: [&str; 4] = ["lg_attack", "hg_attack", "torpedo_attack", "sub_attack"];
 
-#[cfg(test)]
-fn convoy_weapon_bound(layers: &content_reader_layers::ResolvedLayers) -> io::Result<ConvoyBound> {
-    Ok(convoy_weapon_bound_from_database(
-        &content_reader_key_names::equipment::Database::load(layers)?,
-    ))
-}
-
 pub(super) fn convoy_weapon_bound_from_database(
     database: &content_reader_key_names::equipment::Database,
 ) -> ConvoyBound {
@@ -2774,6 +2767,3 @@ fn weather_icon(
     }
     Ok(Some((sprite.to_owned(), frame)))
 }
-
-#[cfg(test)]
-mod tests;

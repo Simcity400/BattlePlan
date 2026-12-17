@@ -1035,15 +1035,6 @@ fn transport_context(
     Ok(row)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the army and expected handle identify one context, and the sources and each term arena are caller-owned"
-)]
-#[cfg(test)]
-pub(crate) fn capture_context(memory: &impl Memory, base: usize, game: usize, sources: &mut Sources, army: usize, expected_handle: u64, modifiers: &mut Vec<ModifierTerm>, supply: &mut Vec<SupplyTerm>, acclimatization_terms: &mut Vec<AcclimatizationTerm>, transport_terms: &mut Vec<TransportTerm>, transport_start: usize) -> Result<ContextRow, &'static str> {
-    capture_context_buffer(memory, base, game, sources, army, expected_handle, Buffer::Growing(modifiers), Buffer::Growing(supply), Buffer::Growing(acclimatization_terms), transport_terms, transport_start)
-}
-
 pub fn capture_context_buffer(
     memory: &impl Memory,
     base: usize,
@@ -1322,6 +1313,3 @@ pub fn capture_context_buffer(
 }
 
 pub mod speed;
-
-#[cfg(test)]
-mod tests;

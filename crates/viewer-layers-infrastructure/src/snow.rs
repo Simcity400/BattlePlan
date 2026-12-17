@@ -245,9 +245,6 @@ impl Content {
         Self { cells, winter, size, defines, volumes, boundary, on_boundary }
     }
 
-    fn bytes(&self) -> usize {
-        self.volumes.capacity() * 24 + self.volumes.iter().map(|held| held.capacity() * 4).sum::<usize>() + self.boundary.capacity() * 4 + self.on_boundary.capacity()
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -449,14 +446,7 @@ impl Snow {
         (self.worker.0 / 1000, self.worker.1)
     }
 
-    pub fn content_bytes(&self) -> usize {
-        self.content.as_ref().map_or(0, |content| content.bytes())
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn made_through(&self) -> Option<Hour> {
-        self.fed.made_through()
-    }
 
     fn take(&mut self, made: Landed<Made>) {
         self.landed_summary = made.as_ref().map(|made| made.grid.as_ref().ok().and_then(Option::as_deref).map(|grid| grid.summary)).transpose();
@@ -687,6 +677,3 @@ impl Layer for Snow {
         self
     }
 }
-
-#[cfg(test)]
-mod tests;

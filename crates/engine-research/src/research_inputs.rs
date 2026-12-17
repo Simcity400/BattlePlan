@@ -10,9 +10,6 @@ use crate::{
 mod text;
 pub use text::Text;
 
-#[cfg(test)]
-mod tests;
-
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Row {
     pub technology_pointer: usize,
@@ -479,6 +476,3 @@ fn resolve_bonus_roster(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod serial;

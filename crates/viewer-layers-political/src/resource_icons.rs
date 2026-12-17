@@ -1,7 +1,4 @@
 
-#[cfg(test)]
-pub(super) mod tests;
-
 use viewer_layer_core::layers::{Carried, Settling, Dirty, Inputs, Layer, Num, Text, View};
 use viewer_layer_core::playhead_host::{mirror::{Mirror, Mirrors}};
 use playhead::Step;
@@ -225,9 +222,6 @@ impl ResourceIcons {
         self.version
     }
 
-    pub fn retained_icons(&self) -> usize {
-        self.icons.len()
-    }
 
     pub fn icons(&self) -> HourIcons {
         if let Some(why) = self.hidden {

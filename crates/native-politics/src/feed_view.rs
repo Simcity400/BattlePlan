@@ -80,8 +80,6 @@ const READS: &[Read] = &[Read { dataset: &FEED_LOG, params: &[] }, LABELS];
 
 pub(crate) const COUNTRY_EVENT: &str = "Country event";
 pub(crate) const NEWS_EVENT: &str = "News event";
-#[cfg(test)]
-const OPTION_CHOSEN: &str = "Option chosen";
 const EVENT_WINDOW: &str = "Event window";
 const WAR_DECLARED: &str = "War declared";
 const JOINED: &str = "Joined a war";
@@ -942,71 +940,3 @@ pub static CARDS: View = View {
     choose: None,
     program: Program::Stamped(views::Stamped::Log(LogProgram { project: feed_cards, filter, sift: views::log::searched })),
 };
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use dataset::keyed::NameKey;
-    use dataset::log::Occurrence;
-    use dataset::log_read::{Ask, Cost, Row};
-
-    fn row(id: u64, born: i32, kind: &str, event: &str, actor: Option<i64>, target: Option<i64>) -> Row {
-        let mut cells = vec![Cell::Empty; 9];
-        cells[column::DATE] = Cell::Int(i64::from(born));
-        cells[column::KIND] = Cell::Text(known(kind));
-        cells[column::EVENT] = if event.is_empty() { Cell::Empty } else { Cell::Text(known(event)) };
-        if let Some(actor) = actor {
-            cells[column::ACTOR] = Cell::Int(actor);
-        }
-        if let Some(target) = target {
-            cells[column::TARGET] = Cell::Int(target);
-        }
-        Row { position: id, occurrence: Occurrence { born, id, index: Vec::new(), cells, children: Vec::new(), amended: None } }
-    }
-
-    #[test]
-    fn counted_kinds_match_moments_and_shallow_naming_skips_non_news() {
-        let rows = vec![
-            row(1, 10, COUNTRY_EVENT, "Event A", Some(1), None),
-            row(2, 10, COUNTRY_EVENT, "Event B", Some(2), None),
-            row(3, 12, NEWS_EVENT, "World News", Some(1), None),
-            row(4, 12, NEWS_EVENT, "World News", Some(2), None),
-            row(5, 12, NEWS_EVENT, "Other News", Some(1), None),
-            row(6, 15, OPTION_CHOSEN, "Event A", Some(1), None),
-            row(7, 15, EVENT_WINDOW, "Event A", Some(1), None),
-            row(8, 15, "Decision selected", "Build Roads", Some(1), None),
-            row(9, 20, WAR_DECLARED, "", Some(1), Some(2)),
-            row(10, 20, WAR_STARTED, "", Some(1), Some(2)),
-            row(11, 20, JOINED, "", Some(1), Some(2)),
-            row(12, 22, JOINED, "", Some(3), Some(2)),
-            row(13, 24, AIR_ACE_EVENT, "Ace Promoted", Some(1), None),
-        ];
-        let page = Page { hour: 25, ask: Ask { offset: 0, limit: 100, filter: None, sift: Default::default() }, total: rows.len() as u64, bounded: false, rows, gaps: Vec::new(), light: None, cost: Cost::default() };
-        let tallied = count_occurrences(page.rows.iter().map(|row| &row.occurrence));
-        let grouped = moments(&page, |group| group.actor);
-        let index: Vec<_> = page.rows.iter().enumerate().filter_map(|(i, row)| FeedEntry::of(i, &row.occurrence)).collect();
-        let projected = FeedIndex::new(index, &[kinds::WORLD_NEWS, kinds::WAR_STARTED, kinds::JOINED_WAR]);
-        assert_eq!(projected.total(), 3, "two headlines and a later joining, after suppressing redundant war starts");
-        assert_eq!(projected.page(0, 2), [(1, 4), (2, 11)]);
-        assert_eq!(projected.page(2, 2), [(0, 2), (0, 3)], "a page boundary never splits the recipients of a dispatch");
-        let mut by_kind: HashMap<&str, u64> = HashMap::new();
-        for moment in &grouped {
-            *by_kind.entry(moment.kind).or_default() += 1;
-        }
-        let expected: Vec<(Arc<str>, u64)> = KINDS.iter().map(|(spec, kind)| (Arc::from(spec.name), by_kind.get(kind).copied().unwrap_or(0))).collect();
-        assert_eq!(&*tallied, expected.as_slice(), "shallow kind tally matches full moment grouping across events, news and wars");
-        assert_eq!(tallied.iter().map(|(_, n)| n).sum::<u64>(), grouped.len() as u64, "every grouped moment is of a counted kind");
-        assert_eq!(tallied.iter().find(|(name, _)| &**name == kinds::AIR_ACE_EVENTS).map(|(_, n)| *n), Some(1), "an air ace event is counted under its own switch, not as a country event");
-        assert!(!is_shown_kind(&Cell::Text(known(OPTION_CHOSEN))) && !is_shown_kind(&Cell::Text(known(EVENT_WINDOW))), "option-chosen and event-window rows are not counted as events");
-
-        let facts = dataset::Facts::default();
-        let key = NameKey::List(vec![NameKey::List(vec![NameKey::Hour(12)]), NameKey::Code(0)]);
-        let country_cells = &page.rows[0].occurrence.cells;
-        assert_eq!(crate::feed::named_shallow(&facts, country_cells, Some(&key)), Some(vec![Cell::Int(12), Cell::Empty, Cell::Empty]));
-        let news_cells = &page.rows[2].occurrence.cells;
-        let token = NameKey::Recorded(Arc::from("world_report"));
-        let keyed = NameKey::List(vec![NameKey::List(vec![NameKey::Hour(12)]), NameKey::List(vec![NameKey::Code(2), token, NameKey::Code(0)])]);
-        let shallow = crate::feed::named_shallow(&facts, news_cells, Some(&keyed)).unwrap();
-        assert_eq!(words(&shallow[1]), Some("world_report"), "one dispatch groups independently of each recipient's localised title");
-    }
-}

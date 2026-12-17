@@ -26,20 +26,6 @@ pub(super) struct PreparedInputs {
     pub(super) terrain: OnceLock<Option<content_reader_map::movement::MovementMap>>,
 }
 
-#[cfg(test)]
-impl PreparedInputs {
-    pub(super) fn assert_title_inputs_unread(&self) {
-        assert!(self.states.get().is_none());
-        assert!(self.buildings.get().is_none());
-        assert!(self.roles.get().is_none());
-        assert!(self.constants.get().is_none());
-        assert!(self.traits.get().is_none());
-        assert!(self.continents.get().is_none());
-        assert!(self.invasion_days.get().is_none());
-        assert!(self.surrender_limits.get().is_none());
-    }
-}
-
 struct PreparedStates {
     provinces: BTreeMap<u32, Vec<u32>>,
     impassable: BTreeSet<u32>,
@@ -102,7 +88,7 @@ impl ScriptedContent {
         frame: replay_frame::frame::HourFrame<'a>,
     ) -> Result<World<'a>, String> {
         let environment = self.prepared_environment().map_err(str::to_owned)?;
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(feature = "test-support")]
         if let Some(Ok(inputs)) = environment.inputs.get() {
             return Ok(inputs.world(self, environment, frame));
         }
@@ -196,7 +182,7 @@ impl PreparedContent for ScriptedContent {
     fn authored_states(&self) -> AuthoredStates<'_> {
         static PROVINCES: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         static IMPASSABLE: BTreeSet<u32> = BTreeSet::new();
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(feature = "test-support")]
         if let Ok(environment) = self.prepared_environment()
             && let Some(Ok(inputs)) = environment.inputs.get()
         {
@@ -405,7 +391,7 @@ impl PreparedContent for ScriptedContent {
         let environment = self
             .prepared_environment()
             .expect("a world has its initialized environment");
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(feature = "test-support")]
         if let Some(Ok(inputs)) = environment.inputs.get() {
             return inputs.geography(self, environment);
         }

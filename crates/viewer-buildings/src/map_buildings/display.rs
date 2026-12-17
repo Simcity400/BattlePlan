@@ -109,16 +109,6 @@ impl PreparedBuildings {
         })
     }
 
-    #[cfg(test)]
-    pub(super) fn install(
-        value: &data::Buildings,
-        groups: &[ProvinceSlots],
-        binding: impl Fn(&data::AssetKey) -> io::Result<usize>,
-        previous: Option<(&data::Buildings, &Self)>,
-    ) -> io::Result<Self> {
-        Self::install_with(value, groups, binding, previous, None)
-    }
-
     fn install_with(
         value: &data::Buildings,
         groups: &[ProvinceSlots],
@@ -299,13 +289,6 @@ impl MapBuildingAssets {
         })
     }
 
-    pub fn display_slot(&self, slot: &PreparedSlot) -> io::Result<data::Slot> {
-        let keys = self.keys();
-        slot.wire(
-            &|mesh| keys.get(mesh).cloned().ok_or_else(|| invalid("building mesh is outside its bank")),
-            &self.facts.ordered,
-        )
-    }
 
     fn display_groups(&self) -> Arc<Vec<data::Group>> {
         Arc::clone(self.display_groups.get_or_init(|| {

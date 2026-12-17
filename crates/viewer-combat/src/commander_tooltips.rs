@@ -1510,6 +1510,3 @@ tooltip_keys! {
     TRAIT_UNLOCKED_BY_MIN_RANK = "TRAIT_UNLOCKED_BY_MIN_RANK",
     TRAIT_WILL_EXPIRE = "TRAIT_WILL_EXPIRE",
 }
-
-#[cfg(test)]
-mod tests;

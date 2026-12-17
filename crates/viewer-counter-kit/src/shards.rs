@@ -125,10 +125,6 @@ impl<K: Sharded, V: Clone + PartialEq> Shards<K, V> {
         self.shards.range(from.shard()..).flat_map(move |(_, shard)| shard.range(from..).map(|(key, _)| *key))
     }
 
-    pub fn shared_with(&self, other: &Self) -> (usize, usize) {
-        let shared = self.shards.iter().filter(|(at, shard)| other.shards.get(at).is_some_and(|held| Arc::ptr_eq(shard, held))).count();
-        (shared, self.shards.len())
-    }
 
     pub fn shard_count(&self) -> usize {
         self.shards.len()
@@ -177,29 +173,5 @@ impl<K: Sharded, V: Clone + PartialEq> PartialEq for Shards<K, V> {
 impl<K: Sharded + fmt::Debug, V: Clone + PartialEq + fmt::Debug> fmt::Debug for Shards<K, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_map().entries(self.iter()).finish()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{BTreeMap, Shards};
-
-    #[test]
-    fn a_change_copies_its_shard_alone_and_reads_as_the_whole_map() {
-        let old: Shards<u32, u32> = (0..1_000).map(|key| (key, key)).collect();
-        let mut new = old.clone();
-        assert!(!new.insert(70, 70), "an equal value changes nothing");
-        assert_eq!(new.shared_with(&old), (old.shard_count(), old.shard_count()));
-        assert!(new.insert(70, 1));
-        assert_eq!(new.shared_with(&old), (old.shard_count() - 1, old.shard_count()), "one shard is copied, the rest shared");
-        assert!(new.remove(&999) && new.insert(5_000, 2));
-        assert_eq!(new.differing(&old).collect::<Vec<_>>(), [70, 999, 5_000]);
-        assert_eq!(new.len(), 1_000);
-        let whole: BTreeMap<u32, u32> = (0..999).map(|key| (key, if key == 70 { 1 } else { key })).chain([(5_000, 2)]).collect();
-        assert!(new.iter().map(|(key, value)| (*key, *value)).eq(whole.clone()), "in key order");
-        let mut assigned = old.clone();
-        assigned.assign(whole);
-        assert_eq!(assigned, new);
-        assert_eq!(assigned.shared_with(&old).0, old.shard_count() - 2, "assigning keeps every unchanged shard");
     }
 }

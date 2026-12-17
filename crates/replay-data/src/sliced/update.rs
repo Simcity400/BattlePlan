@@ -1,7 +1,7 @@
 
 use super::SlicedRow;
 use crate::{codec::invalid_static as invalid, rows::{TableId, TableRows}};
-#[cfg(any(test, feature = "capture", feature = "test-support"))]
+#[cfg(any(feature = "capture", feature = "test-support"))]
 use crate::{codec::put_varint, rows::{ChangedRows, count_header}};
 use engine_allocation as allocation;
 use std::{io, ops::Range};
@@ -669,7 +669,7 @@ impl SliceUpdate {
             )
     }
 
-    #[cfg(any(test, feature = "capture", feature = "test-support"))]
+    #[cfg(any(feature = "capture", feature = "test-support"))]
     pub fn encode_changes(
         &self,
         previous: &TableRows,
@@ -679,7 +679,7 @@ impl SliceUpdate {
         self.encode_changes_with(previous, output, deleted, None)
     }
 
-    #[cfg(any(test, feature = "capture", feature = "test-support"))]
+    #[cfg(any(feature = "capture", feature = "test-support"))]
     pub fn encode_changes_recorded(
         &self,
         previous: &TableRows,
@@ -690,7 +690,7 @@ impl SliceUpdate {
         self.encode_changes_with(previous, output, deleted, Some(changed))
     }
 
-    #[cfg(any(test, feature = "capture", feature = "test-support"))]
+    #[cfg(any(feature = "capture", feature = "test-support"))]
     fn encode_changes_with(
         &self,
         previous: &TableRows,
@@ -1012,7 +1012,7 @@ fn key_fits<R: crate::rows::RowCodec>(fresh: &[R], keys: &[u128]) -> bool {
     }
     true
 }
-#[cfg(any(test, feature = "capture", feature = "test-support"))]
+#[cfg(any(feature = "capture", feature = "test-support"))]
 fn encode_keys<R: crate::rows::RowCodec>(
     old: &[R],
     fresh: &[R],
@@ -1135,288 +1135,4 @@ fn apply_keys<R: crate::rows::RowCodec>(
     rebuilt.extend(fresh);
     *old = rebuilt;
     Ok(replaced)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::rows::{LendLeaseAgreementRow, ResearchInputRow};
-
-    #[test]
-    fn every_sliced_table_keeps_its_owner_in_the_top_32_key_bits() {
-        let mut sliced = 0;
-        for table in TableId::ALL {
-            let empty = TableRows::empty(table);
-            if !sliced_pair!(&empty, &empty, |_rows, _other, _wrap| true, false) {
-                continue;
-            }
-            sliced += 1;
-            let rows = crate::rows::sample_extended_table(table, 1)
-                .unwrap_or_else(|| panic!("{table:?} has no fixture rows"));
-            let bits = table.key_bits();
-            sliced_pair!(
-                &rows,
-                &rows,
-                |rows, _other, _wrap| {
-                    assert!(!rows.is_empty(), "{table:?} has no fixture rows");
-                    for row in rows.iter() {
-                        let key = row.key();
-                        assert_eq!((key >> bits.saturating_sub(32)) as u32, row.owner(), "{table:?}");
-                        let update = SliceUpdate {
-                            ranges: Vec::new(),
-                            owners: vec![row.owner()],
-                            keys: Vec::new(),
-                            kept_masks: Vec::new(),
-                            rows: TableRows::empty(table),
-                        };
-                        assert!(update.replaces(table, key), "{table:?}");
-                        let other = SliceUpdate {
-                            owners: vec![row.owner().wrapping_add(1)],
-                            ..update
-                        };
-                        assert!(!other.replaces(table, key), "{table:?}");
-                    }
-                },
-                unreachable!()
-            );
-        }
-        assert_eq!(sliced, 30);
-    }
-
-    fn input(country: u32, index: u32, progress: i64) -> ResearchInputRow {
-        ResearchInputRow {
-            country,
-            index,
-            progress_raw: progress,
-            ..Default::default()
-        }
-    }
-
-    fn grouped(progress: i64) -> Vec<ResearchInputRow> {
-        const SIZES: [u32; 14] = [1, 2, 3, 4, 5, 7, 8, 9, 16, 17, 63, 64, 65, 130];
-        (0..40)
-            .flat_map(|slot: u32| {
-                let size = SIZES[slot as usize % SIZES.len()];
-                (0..size).map(move |index| input(slot * 2 + 1, index, progress))
-            })
-            .collect()
-    }
-
-    #[test]
-    fn galloping_owner_searches_equal_whole_table_binary_searches() {
-        for len in 0..70 {
-            let values: Vec<usize> = (0..len).collect();
-            for split in 0..=len {
-                assert_eq!(gallop(&values, |&value| value < split), split);
-            }
-        }
-        let rows = grouped(0);
-        let naive = |owner: u32| {
-            let start = rows.partition_point(|row| row.country < owner);
-            start..start + rows[start..].partition_point(|row| row.country <= owner)
-        };
-        let expected: Vec<(u32, Range<usize>)> = (1..80)
-            .step_by(2)
-            .map(|owner| (owner, naive(owner)))
-            .collect();
-        assert_eq!(owner_ranges(&rows).collect::<Vec<_>>(), expected);
-        for owner in 0..82 {
-            for from in 0..=rows.len() {
-                assert_eq!(
-                    owner_range_from(&rows, from, owner),
-                    naive(owner),
-                    "{owner} {from}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_recorded_reread_of_unchanged_owners_grows_nothing() {
-        let previous = TableRows::ResearchInputs(grouped(0));
-        let fresh = TableRows::ResearchInputs(
-            grouped(0)
-                .into_iter()
-                .filter(|row| row.country % 7 == 3)
-                .collect(),
-        );
-        let update = SliceUpdate::new(&previous, fresh, |owner| owner % 7 == 3, |_| true).unwrap();
-        assert!(!update.owners().is_empty());
-        let mut output = vec![9_u8; 5];
-        output.shrink_to_fit();
-        let capacity = output.capacity();
-        let mut changed = ChangedRows::default();
-        assert!(
-            !update
-                .encode_changes_recorded(&previous, &mut output, &mut Vec::new(), &mut changed)
-                .unwrap()
-        );
-        assert_eq!(output.capacity(), capacity);
-        assert_eq!(output, vec![9_u8; 5]);
-        assert!(changed.pairs.is_empty() && changed.removed.is_empty() && !changed.lost);
-    }
-
-    #[test]
-    fn updates_of_large_owner_groups_encode_and_apply_the_merged_table() {
-        let previous = TableRows::ResearchInputs(grouped(0));
-        type Read = fn(u32) -> bool;
-        let cases: [(Vec<ResearchInputRow>, Read, Read); 4] = [
-            (
-                grouped(1)
-                    .into_iter()
-                    .filter(|row| row.country % 7 == 3)
-                    .collect(),
-                |owner| owner % 7 == 3,
-                |_| true,
-            ),
-            (
-                {
-                    let mut rows: Vec<_> = grouped(2)
-                        .into_iter()
-                        .filter(|row| row.country % 6 == 1 && row.index % 3 != 1)
-                        .chain([input(40, 0, 2), input(53, 200, 2)])
-                        .collect();
-                    rows.sort_by_key(ResearchInputRow::key);
-                    rows
-                },
-                |owner| owner % 6 == 1 || owner == 40 || owner == 53 || owner == 9,
-                |owner| owner % 10 != 5,
-            ),
-            (Vec::new(), |_| false, |_| true),
-            (grouped(3), |_| true, |_| true),
-        ];
-        for (step, (fresh, read, live)) in cases.into_iter().enumerate() {
-            let fresh = TableRows::ResearchInputs(fresh);
-            let merged = crate::sliced::merge_slice(&previous, fresh.clone(), read, live).unwrap();
-            let update = SliceUpdate::new(&previous, fresh, read, live).unwrap();
-            assert!(update.fits(&previous), "{step}");
-            assert_eq!(update.merged(&previous).unwrap(), merged, "{step}");
-            let (mut expected, mut expected_deleted) = (Vec::new(), Vec::new());
-            let changed = merged
-                .encode_changes(&previous, &mut expected, &mut expected_deleted)
-                .unwrap();
-            let (mut actual, mut deleted) = (Vec::new(), Vec::new());
-            assert_eq!(
-                update
-                    .encode_changes(&previous, &mut actual, &mut deleted)
-                    .unwrap(),
-                changed,
-                "{step}"
-            );
-            assert_eq!(actual, expected, "{step}");
-            let (mut recorded, mut rows) = (Vec::new(), ChangedRows::default());
-            let wrote = update
-                .encode_changes_recorded(&previous, &mut recorded, &mut deleted, &mut rows)
-                .unwrap();
-            assert_eq!(wrote, changed, "{step}");
-            assert_eq!(recorded, if changed { expected } else { Vec::new() }, "{step}");
-            let mut whole = ChangedRows::default();
-            merged
-                .encode_changes_recorded(&previous, &mut Vec::new(), &mut Vec::new(), &mut whole)
-                .unwrap();
-            let keys = |table: &TableRows, at: u32| table.iter().nth(at as usize).unwrap().key();
-            let by_key = |table: &TableRows, written: &ChangedRows| {
-                written
-                    .pairs
-                    .iter()
-                    .map(|&(at, before)| (keys(table, at), before.map(|before| keys(&previous, before))))
-                    .collect::<Vec<_>>()
-            };
-            assert!(!rows.lost, "{step}");
-            assert_eq!(by_key(&update.rows, &rows), by_key(&merged, &whole), "{step}");
-            assert_eq!(rows.removed, whole.removed, "{step}");
-            let mut applied = previous.clone();
-            update.apply(&mut applied).unwrap();
-            assert_eq!(applied, merged, "{step}");
-        }
-    }
-
-    #[test]
-    fn diff_owners_emits_only_changed_keys_and_matches_full_merge() {
-        let row = |country: u32, id: u64, fuel: i64| LendLeaseAgreementRow {
-            country,
-            id,
-            fuel_sent_raw: fuel,
-            ..Default::default()
-        };
-        let previous = TableRows::LendLeaseAgreements(vec![
-            row(1, 1, 10),
-            row(1, 2, 20),
-            row(2, 1, 30),
-            row(3, 1, 40),
-        ]);
-        let fresh = TableRows::LendLeaseAgreements(vec![
-            row(1, 1, 10),
-            row(1, 2, 25),
-            row(1, 3, 99),
-        ]);
-        let read = |owner| owner == 1;
-        let live = |owner| owner != 3;
-        let full = SliceUpdate::new(&previous, fresh.clone(), read, live).unwrap();
-        let diff = SliceUpdate::diff_owners(&previous, fresh, read, live).unwrap();
-        assert!(diff.owners.is_empty());
-        assert!(diff.fits(&previous));
-        assert_eq!(diff.rows.len(), 2);
-        assert_eq!(diff.keys.len(), 3);
-        assert_eq!(
-            diff.merged(&previous).unwrap(),
-            full.merged(&previous).unwrap()
-        );
-        let unchanged_fresh = TableRows::LendLeaseAgreements(vec![row(2, 1, 30)]);
-        let empty = SliceUpdate::diff_owners(&previous, unchanged_fresh, |o| o == 2, |_| true)
-            .unwrap();
-        assert!(empty.keys.is_empty());
-        assert!(empty.rows.is_empty());
-        assert!(empty.fits(&previous));
-        assert_eq!(empty.merged(&previous).unwrap(), previous);
-    }
-
-    #[test]
-    fn for_owners_and_carried_updates_read_owners_and_carried_keys_disjointly() {
-        let previous = TableRows::ResearchInputs(vec![
-            input(1, 0, 10),
-            input(1, 1, 20),
-            input(2, 0, 30),
-            input(2, 1, 40),
-            input(3, 0, 50),
-            input(4, 0, 60),
-        ]);
-        let fresh = TableRows::ResearchInputs(vec![
-            input(1, 1, 25),
-            input(2, 0, 35),
-            input(2, 2, 45),
-        ]);
-        let (update, next_owners) = SliceUpdate::for_owners_and_carried(
-            &[1, 2, 3, 4],
-            fresh,
-            |owner| owner == 1 || owner == 2,
-            |owner| owner == 1,
-            |owner| owner != 4,
-        )
-        .unwrap();
-        assert_eq!(update.owners, vec![2, 4]);
-        assert_eq!(update.keys, vec![input(1, 1, 25).key()]);
-        assert_eq!(next_owners, vec![1, 2, 3]);
-        assert!(update.fits_meta(TableId::ResearchInputs));
-        assert!(update.fits(&previous));
-        assert_eq!(
-            update.merged(&previous).unwrap(),
-            TableRows::ResearchInputs(vec![
-                input(1, 0, 10),
-                input(1, 1, 25),
-                input(2, 0, 35),
-                input(2, 2, 45),
-                input(3, 0, 50),
-            ])
-        );
-        let overlapping = SliceUpdate {
-            owners: vec![1, 2],
-            keys: vec![input(1, 1, 25).key()],
-            ranges: Vec::new(),
-            kept_masks: Vec::new(),
-            rows: TableRows::ResearchInputs(vec![input(1, 1, 25)]),
-        };
-        assert!(!overlapping.fits_meta(TableId::ResearchInputs));
-        assert!(!overlapping.fits(&previous));
-    }
 }

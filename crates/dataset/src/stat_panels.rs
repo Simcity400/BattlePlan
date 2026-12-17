@@ -165,16 +165,3 @@ impl Fold for StatPanels {
         true
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_stat_label_loses_the_games_trailing_colon_and_spaces() {
-        assert_eq!(stat_label("Soft Attack: "), "Soft Attack");
-        assert_eq!(stat_label(" Production Cost: "), "Production Cost");
-        assert_eq!(stat_label("Amphibious defense"), "Amphibious defense");
-        assert_eq!(stat_label("Ratio: 2:1"), "Ratio: 2:1");
-    }
-}

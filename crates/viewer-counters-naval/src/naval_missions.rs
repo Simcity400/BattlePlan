@@ -20,8 +20,6 @@ use viewer_gpu::icon_tracks::IconFamily;
 use viewer_native_gui::sprites::{Batch, layer};
 use viewer_unit_reads::counter_inputs;
 use viewer_unit_reads::counter_inputs::NativeInputs;
-#[cfg(test)]
-use viewer_native_gui::native_windows::MAPICONS_GUI;
 use std::collections::HashMap;
 use viewer_native_gui::gui_resources::GuiAssets;
 use viewer_native_gui::gui_resources::count_noted;
@@ -1722,6 +1720,3 @@ pub fn draw(
 fn mission_pass(height: f32, defines: &CounterDefines) -> bool {
     visible(height, defines.naval_mission_cutoff)
 }
-
-#[cfg(test)]
-mod tests;

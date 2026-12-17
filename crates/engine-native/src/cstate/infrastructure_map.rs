@@ -551,6 +551,3 @@ pub fn snapshot(memory: &impl Memory, base: usize, game: usize, census: engine_n
         row.infrastructure = hour.state_of(row.id).and_then(|state| hour.fresh(state)).map(|(_, proof)| proof.value).ok();
     }
 }
-
-#[cfg(test)]
-mod tests;

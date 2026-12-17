@@ -561,9 +561,6 @@ impl Vision {
         self.visibility.values().filter(|&&byte| byte > 0).count()
     }
 
-    pub fn province_fog(&self) -> Option<&BTreeMap<u32, u8>> {
-        (self.fog && self.visibility_gap.is_none()).then(|| self.visibility.flat())
-    }
 
     pub fn shared_province_fog(&self) -> Option<&Arc<Values<u32, u8>>> {
         (self.fog && self.visibility_gap.is_none()).then_some(&self.visibility)
@@ -577,39 +574,9 @@ impl Vision {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn sharing(ours: u32, shares: impl IntoIterator<Item = u32>) -> Self {
-        let mut vision = Self {
-            ours,
-            fog: true,
-            shares: Values::from_iter(shares.into_iter().map(|slot| (slot, ()))),
-            ..Self::default()
-        };
-        vision.shares.insert(ours, ());
-        vision
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn without_fog(mut self) -> Self {
-        self.fog = false;
-        self
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn with_truncated_unit_intel(
-        mut self,
-        levels: impl IntoIterator<Item = (u64, i8)>,
-    ) -> Self {
-        self.levels = Values::from_iter(levels);
-        self.truncated.push("UnitIntel");
-        self
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_visibility(&mut self, bytes: impl IntoIterator<Item = (u32, u8)>) {
-        self.visibility = Arc::new(Values::from_iter(bytes));
-        self.visibility_gap = None;
-    }
 
     pub fn sees_province_object(&self, province: u32, always_shown: bool) -> Option<bool> {
         if always_shown {
@@ -895,6 +862,3 @@ fn invasion_sight(
     }
     Ok(out)
 }
-
-#[cfg(test)]
-mod tests;

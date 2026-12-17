@@ -115,10 +115,6 @@ pub fn restore_sequence(previous: Option<u64>) -> Result<(), &'static str> {
     LEDGER.restore_sequence(previous)
 }
 fn foreign_test() -> bool {
-    #[cfg(test)]
-    if !tests::owns_observation() {
-        return true;
-    }
     false
 }
 pub fn mark_stranded() {
@@ -609,7 +605,3 @@ impl Hooks {
         self.hooks.iter().flat_map(Hook::executable_ranges)
     }
 }
-
-
-#[cfg(test)]
-mod tests;

@@ -114,15 +114,7 @@ fn freeze_project_variables(
     }))
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn deferred_variable_allocation_fixture() -> Captured {
-    let mut captured = Captured::vacant();
-    captured.project_runtime = runtime::Runtime::allocation_failure_fixture();
-    captured
-}
 
-#[cfg(any(test, feature = "test-support"))]
-pub mod variable_test_kit;
 
 pub const N: usize = 20;
 pub const TABLES: [TableId; N] = [
@@ -567,26 +559,6 @@ impl Captured {
         grow_vec(&mut self.candidates, capacity.program_candidates);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn capture(
-        &mut self,
-        memory: &impl Memory,
-        base: usize,
-        game_state: usize,
-        hour: i32,
-        force_full: bool,
-    ) -> [u64; N] {
-        self.capture_selected(
-            memory,
-            memory,
-            base,
-            game_state,
-            hour,
-            force_full,
-            &mut SliceFingerprints::new(),
-            &crate::country_input_changes::Observer,
-        )
-    }
 
     #[expect(
         clippy::too_many_arguments,
@@ -2101,8 +2073,6 @@ mod cold_parts;
 mod owned;
 mod runtime;
 pub use cold_parts::{ProjectDispatch, ProjectPart};
-#[cfg(test)]
-use owned::{CensusEntry, M_PROGRAMS, ProjectCensus, copy_program_row, span};
 pub use owned::{ProjectsCopyContext, ProjectsCopyReport, ProjectsJob, copy_projects_refresh};
 
 fn capture_rows<R>(captured: &mut CaptureRows<R>, walk: impl FnOnce(&mut Vec<R>) -> Outcome) {
@@ -2167,40 +2137,7 @@ fn valid_names(
         })
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub mod projects_test_kit;
 
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-#[path = "projects_scale_tests.rs"]
-mod scale_tests;
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn scientist_spool_fixture(daily: bool, ordinal: u32) -> [TableView; N] {
-    let mut captured = Captured::with_capacities(&Capacities {
-        rows: [1; N],
-        ..Default::default()
-    });
-    captured.scientists.rows[0] = scientist_roster::Row {
-        character: 7,
-        country: 5000,
-        ordinal,
-        active: Some(1),
-        injury_days: daily.then_some(8),
-        template_visibility: daily.then_some(1),
-        template_origin: daily.then_some((0, 22, 17)),
-        ..Default::default()
-    };
-    captured
-        .scientist_names
-        .extend_from_slice(b"events/replacement.txt");
-    captured.scientists.outcome = Outcome::Rows { len: 1 };
-    captured.scientist_skills.outcome = Outcome::Rows { len: 0 };
-    captured.scientist_injury_read = daily;
-    captured.tables()
-}
 
 pub struct RestPrimary {
     game_state: usize,

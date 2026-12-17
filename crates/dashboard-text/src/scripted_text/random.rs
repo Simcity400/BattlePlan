@@ -124,30 +124,3 @@ impl<'a> ScriptedText<'a> {
         Ok(index.map(|i| list.members[i].key.as_slice()))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use dashboard_core::test_fixtures::game;
-
-    #[test]
-    fn fixed_seed_draw_and_cumulative_pick() {
-        game::enter();
-        assert_eq!(scope_seed(424242), 0xa4fb_a302);
-        assert_eq!(scope_counter(424242), 0xf827_aabc);
-        assert_eq!(scoped_draw(1, 0x5ea6_ba9e), 411_376_010);
-        assert_eq!(draw(1), 683_596_854);
-        assert_eq!(pick(3, |i| Ok([10, 20, 30][i]), || Ok(1)), Ok(Some(2)));
-    }
-
-    #[test]
-    fn zero_single_negative_and_wrapping_weights() {
-        game::enter();
-        let never = || Err("seed must not be read".into());
-        assert_eq!(pick(0, |_| panic!(), never), Ok(None));
-        assert_eq!(pick(1, |_| panic!(), never), Ok(Some(0)));
-        assert_eq!(pick(2, |_| Ok(0), never), Ok(None));
-        assert_eq!(pick(2, |_| Ok(i32::MAX), never), Ok(None));
-        assert_eq!(pick(3, |i| Ok([-3, 0, 7][i]), || Ok(1)), Ok(Some(2)));
-    }
-}

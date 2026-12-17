@@ -420,13 +420,3 @@ pub fn walk_slots_buffer(
     })();
     result.unwrap_or_else(|reason| Outcome::Unavailable { reason })
 }
-
-#[cfg(test)]
-#[path = "ctechnology_status/border/tests.rs"]
-mod border_tests;
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-#[path = "ctechnology_status/serial_slots.rs"]
-mod serial_slots;

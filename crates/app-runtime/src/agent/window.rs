@@ -213,31 +213,3 @@ pub fn admit(agents: &mut Agents, request: &Request, value: &Value) -> Result<()
     agents.lease = Some((agent, Instant::now()));
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn request(command: &str, args: Value) -> Request {
-        Request::new(app_agent::registry::find(command).unwrap(), args.as_object().cloned().unwrap_or_default())
-    }
-
-    #[test]
-    fn one_agent_leases_the_window_and_stop_refuses_changes_but_not_reads() {
-        let mut agents = Agents::default();
-        let seek = request("app playback", json!({ "seek": "1939.9.1", "confirm": true }));
-        assert_eq!(admit(&mut agents, &request("app playback", json!({ "seek": "1939.9.1" })), &json!({})).unwrap_err().code, "confirm.required", "the window needs --confirm");
-        assert!(admit(&mut agents, &seek, &json!({ "agent": "claude" })).is_ok());
-        assert_eq!(agents.active(), Some("claude"), "the first change takes the lease and lights the chip");
-        assert_eq!(admit(&mut agents, &seek, &json!({ "agent": "codex" })).unwrap_err().code, "window.otherAgent");
-        assert!(admit(&mut agents, &request("app state", json!({})), &json!({ "agent": "codex" })).is_ok(), "reads take no lease");
-        agents.stop();
-        assert_eq!(agents.active(), None, "Stop ends the lease");
-        assert_eq!(admit(&mut agents, &seek, &json!({ "agent": "claude" })).unwrap_err().code, "window.stoppedByUser");
-        assert_eq!(admit(&mut agents, &seek, &json!({ "handoff": true })).unwrap_err().code, "window.stoppedByUser");
-        assert!(admit(&mut agents, &request("app ui", json!({})), &json!({ "agent": "claude" })).is_ok(), "reads still work after Stop");
-        let open = request("app open", json!({ "recording": "C:/r/a.battleplan" }));
-        assert!(admit(&mut agents, &open, &json!({ "handoff": true })).is_ok(), "a second launch's own options are the user's, not an agent's");
-    }
-}

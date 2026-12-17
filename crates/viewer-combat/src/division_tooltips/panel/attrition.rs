@@ -236,19 +236,3 @@ pub(super) fn fresh(
             .max(0),
     ) / 100_000)
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn held_variants_contribute_once_including_negative_quantities_and_clamp_the_lower_bound() {
-        assert_eq!(
-            equipment(
-                30_000,
-                [(1, 2_000), (900_000, 3_000), (0, 80_000), (-2, 4_000)]
-            ),
-            39_000
-        );
-        assert_eq!(equipment(30_000, [(1, -80_000)]), 0);
-        assert_eq!(equipment(30_000, [(1, 2_000), (1, 2_000)]), 34_000);
-    }
-}

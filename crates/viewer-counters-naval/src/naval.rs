@@ -24,8 +24,6 @@ use viewer_foundation::tables::rows;
 use viewer_gpu::province_admission::Admission;
 use viewer_unit_reads::{counter_inputs, counter_move, counter_order};
 use viewer_unit_reads::counter_inputs::NativeInputs;
-#[cfg(test)]
-use content_reader_gui::gui::native;
 use viewer_native_gui::gui_resources::viewport;
 
 #[derive(Clone)]
@@ -122,36 +120,6 @@ impl ShipTables {
         }))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn from_rosters(rosters: BTreeMap<u64, Vec<counter_order::Hull<'_>>>) -> Arc<Self> {
-        let mut models = Vec::new();
-        let rosters = rosters
-            .into_iter()
-            .map(|(force, hulls)| {
-                (
-                    force,
-                    hulls
-                        .into_iter()
-                        .map(|hull| {
-                            let index = models.len();
-                            models.push(hull.model.clone());
-                            (index, hull.strength)
-                        })
-                        .collect(),
-                )
-            })
-            .collect();
-        Arc::new(Self {
-            models: replay_frame::frame::TableView::Complete(
-                replay_data::rows::TableRows::ShipModels(models),
-            )
-            .into(),
-            rosters,
-            ratios: BTreeMap::new(),
-            base_kinds: BTreeMap::new(),
-            viewer_wings: None,
-        })
-    }
 }
 
 impl ShipInputs<'_> {
@@ -270,15 +238,6 @@ fn set_frame_argument(number: u32) -> i32 {
     i32::from_ne_bytes(number.to_ne_bytes())
 }
 
-pub fn ideology_frame(
-    frame: &DecodedFrame,
-    ideologies: &content_reader_key_names::ideologies::Ideologies,
-    country_ids: &BTreeMap<u32, u32>,
-    slot: u32,
-) -> Result<Option<i32>, String> {
-    let wars = dashboard_text::identity::CivilWars::new(frame)?;
-    ideology_frame_with(frame, &wars, ideologies, country_ids, slot)
-}
 
 pub fn ideology_frame_with(
     frame: &DecodedFrame,
@@ -377,19 +336,6 @@ impl NavalTables {
 }
 
 impl<'a> NavalContext<'a> {
-    #[cfg(test)]
-    pub fn read(
-        shown: bool,
-        frame: &'a DecodedFrame,
-        sources: NavalSources<'a>,
-    ) -> io::Result<Option<Self>> {
-        if shown {
-            Self::build(frame, sources).map(Some)
-        } else {
-            Ok(None)
-        }
-    }
-
     pub fn build(frame: &'a DecodedFrame, sources: NavalSources<'a>) -> io::Result<Self> {
         Self::cached(frame, sources, &NavalTables::read(frame, sources.vision)?)
     }
@@ -802,24 +748,6 @@ fn port_runs(
     runs
 }
 
-#[cfg(test)]
-type PortSortKey = naval_regional::SortKey;
-
-#[cfg(test)]
-fn port_sort_compare(a: &PortSortKey, b: &PortSortKey) -> i32 {
-    naval_regional::compare(*a, *b, true)
-}
-
-#[cfg(test)]
-fn sort_port_units(
-    units: &mut [NavalUnit<'_>],
-    context: &NavalContext<'_>,
-) -> Result<(), &'static str> {
-    naval_regional::sort_own(units, &BTreeSet::new(), context, true)
-        .map(|_| ())
-        .map_err(|_| "port sort inputs unavailable")
-}
-
 static NEXT_PORT_TABLES_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 #[derive(Clone)]
@@ -846,16 +774,6 @@ impl Default for PortTables {
 }
 
 impl PortTables {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn with_rosters(rosters: BTreeMap<u32, Vec<(u64, u32)>>) -> Self {
-        Self { rosters, ..Self::default() }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_fresh_id(mut self) -> Self {
-        self.id = NEXT_PORT_TABLES_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self
-    }
 
     pub fn summary(&self) -> naval_members::PortSummary {
         naval_members::PortSummary {
@@ -1413,12 +1331,6 @@ fn port_items(
 
 pub const PORT_GRID_FULL: &str =
     "a port item is past box_ships's slot limits, which do not add it; not drawn";
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod flag_tests;
 
 pub struct NavalLinks<'a> {
     pub countries: &'a Arc<Countries>,

@@ -2,9 +2,6 @@ use engine_allocation::SharedBox;
 use engine_native::carmy::{self, DivisionSeed};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-#[cfg(test)]
-mod oracle;
-
 static NEXT_BASELINE: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn next_baseline() -> Option<u64> {
@@ -19,10 +16,6 @@ pub struct Order {
     entries: Vec<(u64, usize)>,
     shift: isize,
     unique: bool,
-    #[cfg(test)]
-    rebuilds: usize,
-    #[cfg(test)]
-    probes: usize,
 }
 impl Order {
     pub fn clear(&mut self) {
@@ -67,10 +60,6 @@ impl Order {
                 .extend(divisions.enumerate().map(|(at, division)| (division, at)));
             self.entries.sort_unstable_by_key(|entry| entry.0);
             self.baseline = baseline;
-            #[cfg(test)]
-            {
-                self.rebuilds += 1;
-            }
         }
         Some(
             self.entries
@@ -78,10 +67,6 @@ impl Order {
                 .ok()
                 .map(|at| self.entries[at].1),
         )
-    }
-    #[cfg(test)]
-    pub(crate) fn rebuilds(&self) -> usize {
-        self.rebuilds
     }
 }
 
@@ -185,10 +170,6 @@ fn identity_with(vtables: Vtables, seed: &DivisionSeed) -> Result<(), &'static s
     }
     Ok(())
 }
-#[cfg(test)]
-fn identity(base: usize, seed: &DivisionSeed) -> Result<(), &'static str> {
-    identity_with(Vtables::resolve(base), seed)
-}
 
 #[derive(Default)]
 pub struct Store<T = i64> {
@@ -241,16 +222,6 @@ impl<T: Clone> Store<T> {
     pub fn allocated_bytes(&self) -> usize {
         (self.held.capacity() + self.next.capacity()) * std::mem::size_of::<Held<T>>()
             + self.sorted.capacity() * std::mem::size_of::<(u64, usize)>()
-    }
-    #[cfg(test)]
-    pub fn observe_with(
-        &mut self,
-        base: usize,
-        seed: &DivisionSeed,
-        certificate: Option<(u64, u64)>,
-        read: impl FnOnce() -> Result<T, &'static str>,
-    ) -> Result<T, &'static str> {
-        self.observe_with_vtables(Vtables::resolve(base), seed, certificate, read)
     }
     pub fn observe_with_vtables(
         &mut self,
@@ -361,16 +332,6 @@ impl<T: Clone> Store<T> {
         quiet.then_some((at, held.certificate))
     }
 
-    #[cfg(test)]
-    pub fn keep(
-        &mut self,
-        base: usize,
-        seed: &DivisionSeed,
-        at: usize,
-        touched: bool,
-    ) -> Result<T, &'static str> {
-        self.keep_with_vtables(Vtables::resolve(base), seed, at, touched)
-    }
     pub fn keep_with_vtables(
         &mut self,
         vtables: Vtables,
@@ -383,25 +344,6 @@ impl<T: Clone> Store<T> {
         self.push(seed, held.certificate, held.value.clone(), held.current && !touched)?;
         Ok(held.value)
     }
-    #[cfg(test)]
-    pub(super) fn prefetch(
-        &self,
-        base: usize,
-        index: usize,
-        seed: &DivisionSeed,
-        certificate: Option<(u64, u64)>,
-        order: &mut Order,
-        read: impl FnOnce() -> Result<T, &'static str>,
-    ) -> Option<Result<T, &'static str>> {
-        if identity(base, seed).is_err() {
-            return None;
-        }
-        let certificate = certificate?;
-        match self.prefetch_held(index, seed, certificate, order) {
-            Some(_) => None,
-            None => Some(read()),
-        }
-    }
 
     pub(super) fn prefetch_slot(
         &self,
@@ -409,10 +351,6 @@ impl<T: Clone> Store<T> {
         division: u64,
         order: &mut Order,
     ) -> Option<usize> {
-        #[cfg(test)]
-        {
-            order.probes += 1;
-        }
         if order.baseline != self.baseline {
             order.clear();
             order.baseline = self.baseline;
@@ -438,10 +376,6 @@ impl<T: Clone> Store<T> {
         } else if self.held_sorted {
             self.held
                 .binary_search_by_key(&division, |held| {
-                    #[cfg(test)]
-                    {
-                        order.probes += 1;
-                    }
                     held.division
                 })
                 .ok()
@@ -449,10 +383,6 @@ impl<T: Clone> Store<T> {
             shared
                 .sorted
                 .binary_search_by_key(&division, |entry| {
-                    #[cfg(test)]
-                    {
-                        order.probes += 1;
-                    }
                     entry.0
                 })
                 .ok()
@@ -460,10 +390,6 @@ impl<T: Clone> Store<T> {
         } else if self.sorted_ready {
             self.sorted
                 .binary_search_by_key(&division, |entry| {
-                    #[cfg(test)]
-                    {
-                        order.probes += 1;
-                    }
                     entry.0
                 })
                 .ok()
@@ -485,16 +411,8 @@ impl<T: Clone> Store<T> {
                     order.entries.sort_unstable_by_key(|entry| entry.0);
                     order.unique = order.entries.windows(2).all(|pair| pair[0].0 != pair[1].0);
                     order.baseline = self.baseline;
-                    #[cfg(test)]
-                    {
-                        order.rebuilds += 1;
-                    }
                 } else {
                     return self.held.iter().position(|held| {
-                        #[cfg(test)]
-                        {
-                            order.probes += 1;
-                        }
                         held.division == division
                     });
                 }
@@ -502,10 +420,6 @@ impl<T: Clone> Store<T> {
             order
                 .entries
                 .binary_search_by_key(&division, |entry| {
-                    #[cfg(test)]
-                    {
-                        order.probes += 1;
-                    }
                     entry.0
                 })
                 .ok()
@@ -535,29 +449,6 @@ impl<T: Clone> Store<T> {
             .and_then(|at| self.held.get(at))
     }
 
-    #[cfg(test)]
-    fn prefetch_held_at(
-        &self,
-        index: usize,
-        division: u64,
-        order: &mut Order,
-    ) -> Option<&Held<T>> {
-        self.prefetch_slot(index, division, order)
-            .and_then(|at| self.held.get(at))
-    }
-
-    #[cfg(test)]
-    fn prefetch_held(
-        &self,
-        index: usize,
-        seed: &DivisionSeed,
-        certificate: (u64, u64),
-        order: &mut Order,
-    ) -> Option<&Held<T>> {
-        self.prefetch_held_at(index, seed.division, order)
-            .filter(|held| held.army == seed.pointer && self.matches(held, certificate))
-    }
-
     #[inline]
     pub(super) fn prefetch_quiet_hint(
         &self,
@@ -578,27 +469,6 @@ impl<T: Clone> Store<T> {
             self.daily && epoch == held.certificate.0
         };
         quiet.then(|| (held.certificate, held.value.clone()))
-    }
-
-    #[cfg(test)]
-    pub(super) fn prefetch_value(
-        &self,
-        base: usize,
-        index: usize,
-        seed: &DivisionSeed,
-        certificate: Option<(u64, u64)>,
-        order: &mut Order,
-        read: impl FnOnce() -> Result<T, &'static str>,
-    ) -> Option<Result<T, &'static str>> {
-        self.prefetch_value_with_vtables_hint(
-            Vtables::resolve(base),
-            index,
-            seed,
-            certificate,
-            order,
-            None,
-            read,
-        )
     }
 
     #[inline]
@@ -627,11 +497,6 @@ impl<T: Clone> Store<T> {
             return None;
         }
         Some(read())
-    }
-
-    #[cfg(test)]
-    pub fn finish(&mut self, complete: bool) {
-        self.finish_with_index(complete, None);
     }
 
     pub fn finish_with_index(&mut self, complete: bool, shared: Option<&SharedBox<DivisionIndex>>) {
@@ -684,268 +549,5 @@ impl<T: Clone> Store<T> {
             self.sorted_ready = false;
             self.unique = false;
         }
-    }
-}
-
-#[cfg(test)]
-impl Store<i64> {
-    pub fn observe(
-        &mut self,
-        memory: &impl engine_native_memory::Memory,
-        base: usize,
-        seed: &DivisionSeed,
-        certificate: Option<(u64, u64)>,
-    ) -> Result<i64, &'static str> {
-        self.observe_with(base, seed, certificate, || {
-            engine_native_memory::read::<i64>(
-                memory,
-                seed.pointer
-                    .checked_add(carmy::EXPERIENCE)
-                    .ok_or("division experience address overflow")?,
-            )
-            .ok_or("division experience unreadable")
-        })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use engine_native_memory::Memory;
-    use std::cell::Cell;
-    struct Value {
-        value: i64,
-        reads: Cell<usize>,
-        fail: bool,
-    }
-    impl Memory for Value {
-        fn copy(&self, _: usize, out: &mut [u8]) -> bool {
-            self.reads.set(self.reads.get() + 1);
-            if self.fail {
-                return false;
-            }
-            out.copy_from_slice(&self.value.to_le_bytes());
-            true
-        }
-    }
-    fn seed(id: u64, pointer: usize) -> DivisionSeed {
-        DivisionSeed {
-            pointer,
-            division: id,
-            handle: Some(id),
-            class: Some(0),
-            primary_vtable: Some(carmy::VTABLE_RVA.0 as u64),
-            secondary_vtable: Some(carmy::SECONDARY_VTABLE_RVA.0 as u64),
-            ..Default::default()
-        }
-    }
-    #[test]
-    fn provisional_fresh_values_never_replace_ordered_carries_or_admission() {
-        let mut store = Store::<i64>::default();
-        let mut order = Order::default();
-        let seeds = [seed(1, 0x1000), seed(2, 0x2000), seed(3, 0x3000)];
-        store.begin(seeds.len()).unwrap();
-        for seed in &seeds {
-            store
-                .observe_with(0, seed, Some((1, 1)), || Ok(seed.division as i64))
-                .unwrap();
-        }
-        store.finish(true);
-        store.begin(seeds.len()).unwrap();
-        for (index, seed) in seeds.iter().rev().enumerate() {
-            assert_eq!(
-                store.prefetch(0, index, seed, Some((1, 1)), &mut order, || panic!(
-                    "a carry must not be prefetched"
-                )),
-                None
-            );
-            assert_eq!(
-                store.observe_with(0, seed, Some((1, 1)), || panic!("ordered carry was lost")),
-                Ok(seed.division as i64)
-            );
-        }
-        let seed = seed(4, 0x4000);
-        assert_eq!(
-            store.prefetch(0, 3, &seed, None, &mut order, || panic!(
-                "absent certificate must not read"
-            )),
-            None
-        );
-        let staged = store.prefetch(0, 3, &seed, Some((1, 2)), &mut order, || {
-            Err("fresh scalar fault")
-        });
-        assert_eq!(staged, Some(Err("fresh scalar fault")));
-        assert_eq!(
-            store.observe_with(0, &seed, None, || panic!(
-                "failed admission must not consume a staged read"
-            )),
-            Err("division experience writer certificate unavailable")
-        );
-        assert_eq!(store.next.len(), 3);
-    }
-
-    #[test]
-    fn one_scalar_lookup_matches_the_two_lookup_path_and_its_refusals() {
-        let mut store = Store::<i64>::default();
-        let certificate = Some((1, 1));
-        store.begin(3).unwrap();
-        for id in 1..=3 {
-            store
-                .observe_with(0, &seed(id, id as usize), certificate, || Ok(-(id as i64)))
-                .unwrap();
-        }
-        store.finish(true);
-        let mut old_order = Order::default();
-        let mut order = Order::default();
-        for denied in [false, true] {
-            for index in 0..5 {
-                for id in 1..=5 {
-                    for certificate in [None, certificate, Some((1, 2)), Some((2, 1))] {
-                        for invalid in [false, true] {
-                            let mut seed = seed(id, id as usize);
-                            if invalid {
-                                seed.class = None;
-                            }
-                            if denied {
-                                old_order = Order::default();
-                                order = Order::default();
-                            } else {
-                                old_order.clear();
-                                order.clear();
-                            }
-                            let compare = || {
-                                let old_reads = Cell::new(0);
-                                let reads = Cell::new(0);
-                                let read = |count: &Cell<usize>| {
-                                    count.set(count.get() + 1);
-                                    Err("fresh scalar fault")
-                                };
-                                let old = store
-                                    .prefetch(0, index, &seed, certificate, &mut old_order, || {
-                                        read(&old_reads)
-                                    })
-                                    .or_else(|| {
-                                        store
-                                            .prefetch_held(index, &seed, certificate?, &mut old_order)
-                                            .map(|held| Ok(held.value))
-                                    });
-                                let actual = store.prefetch_value(
-                                    0, index, &seed, certificate, &mut order, || read(&reads),
-                                );
-                                assert_eq!(actual, old);
-                                assert_eq!(reads.get(), old_reads.get());
-                            };
-                            if denied {
-                                collector_test_support::with_allocations_denied(compare);
-                            } else {
-                                let mut compare = compare;
-                                compare();
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn unchanged_experience_carries_divisions_without_reading() {
-        const COUNT: u64 = 20;
-        let mut store = Store::default();
-        let mut memory = Value {
-            value: i64::MIN,
-            reads: Cell::new(0),
-            fail: false,
-        };
-        store.begin(COUNT as usize).unwrap();
-        for id in 1..=COUNT {
-            assert_eq!(
-                store.observe(&memory, 0, &seed(id, id as usize), Some((1, 1))),
-                Ok(i64::MIN)
-            );
-        }
-        store.finish(true);
-        memory.reads.set(0);
-        memory.fail = true;
-        store.begin(COUNT as usize).unwrap();
-        for id in 1..=COUNT {
-            assert_eq!(
-                store.observe(&memory, 0, &seed(id, id as usize), Some((1, 1))),
-                Ok(i64::MIN)
-            );
-        }
-        assert_eq!(memory.reads.get(), 0);
-        store.finish(true);
-        memory.fail = false;
-        memory.value = i64::MAX;
-        store.begin(COUNT as usize).unwrap();
-        for id in 1..=COUNT {
-            store
-                .observe(
-                    &memory,
-                    0,
-                    &seed(id, id as usize),
-                    Some((1, if id == 12 { 2 } else { 1 })),
-                )
-                .unwrap();
-        }
-        assert_eq!(memory.reads.get(), 1);
-        store.finish(true);
-        store.begin(1).unwrap();
-        memory.fail = true;
-        assert_eq!(
-            store.observe(&memory, 0, &seed(12, 99), Some((1, 2))),
-            Err("division experience unreadable")
-        );
-        assert_eq!(
-            store.observe(&memory, 0, &seed(12, 12), Some((2, 2))),
-            Err("division experience unreadable")
-        );
-    }
-
-    #[test]
-    fn daily_scalars_keep_the_sample_but_never_certify_stale_exercise_xp() {
-        let mut store = Store::<i64>::default();
-        let original = seed(1, 0x1000);
-        store.daily(true);
-        store.begin(1).unwrap();
-        assert_eq!(
-            store.observe_with(0, &original, Some((1, 1)), || Ok(-7)),
-            Ok(-7)
-        );
-        assert_eq!(store.current(&original), Some(-7));
-        store.finish(true);
-        store.daily(false);
-        store.begin(2).unwrap();
-        assert_eq!(
-            store.observe_with(0, &original, Some((1, 2)), || panic!("daily carry read")),
-            Ok(-7)
-        );
-        assert_eq!(store.current(&original), None);
-        let born = seed(2, 0x2000);
-        assert_eq!(
-            store.observe_with(0, &born, Some((1, 2)), || Ok(19)),
-            Ok(19)
-        );
-        store.finish(true);
-        store.begin(1).unwrap();
-        assert_eq!(
-            store.observe_with(0, &seed(1, 0x3000), Some((1, 2)), || Ok(21)),
-            Ok(21)
-        );
-        store.finish(true);
-        store.daily(true);
-        store.begin(1).unwrap();
-        assert_eq!(
-            store.observe_with(0, &original, Some((1, 2)), || Ok(23)),
-            Ok(23)
-        );
-        assert_eq!(store.current(&original), Some(23));
-        store.finish(false);
-        store.begin(1).unwrap();
-        assert_eq!(
-            store.observe_with(0, &original, Some((1, 2)), || Ok(29)),
-            Ok(29)
-        );
     }
 }

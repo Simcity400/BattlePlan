@@ -5,7 +5,6 @@ use widget_data::value::{Direction, Reason};
 use widget_data::Value;
 
 pub const RATIO: &str = "Ratio";
-pub const UNDIVIDED: &str = "The left figure is zero, so there is nothing to divide by.";
 pub const TOO_LARGE: &str = "The figures are too large to divide.";
 const DIVIDED_BY: &str = "\u{f7}";
 

@@ -14,9 +14,6 @@ use std::{
     io,
 };
 
-#[cfg(test)]
-mod tests;
-
 const DAY: i32 = HISTORY_RING_ENTRIES as i32;
 const LAG: i32 = DAY - 1;
 

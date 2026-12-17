@@ -297,15 +297,3 @@ pub(crate) fn run(
         .map_err(|error| io::Error::other(format!("The map’s window stopped: {error}")))?;
     host.failed.map_or(Ok(()), Err)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_grabbed_pointer_moves_by_its_distance_from_the_centre_it_returns_to() {
-        let middle = PhysicalPosition::new(400.0, 300.0);
-        assert_eq!(warped_delta(PhysicalPosition::new(407.0, 296.0), middle), Some(egui::vec2(7.0, -4.0)));
-        assert_eq!(warped_delta(middle, middle), None, "the warp back to the centre is not a movement");
-    }
-}

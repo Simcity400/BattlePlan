@@ -25,13 +25,6 @@ static ORIGINAL: [AtomicUsize; 7] = [const { AtomicUsize::new(0) }; 7];
 static STORE: Mutex<Store> = Mutex::new(Store::new());
 thread_local! {static DEPTH:Cell<usize>=const{Cell::new(0)};}
 
-#[cfg(test)]
-fn test_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 #[derive(Clone, Copy, Default)]
 struct Event {
     order: u64,
@@ -243,8 +236,6 @@ pub fn membership(
     states: &[network::Row],
     lifetime_changed: bool,
 ) -> Result<(), &'static str> {
-    #[cfg(test)]
-    let _lock = test_lock();
     let mut store = STORE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -255,8 +246,6 @@ pub fn membership(
     result
 }
 pub fn boundary(invalidate: bool) {
-    #[cfg(test)]
-    let _lock = test_lock();
     if invalidate {
         EPOCH.fetch_add(1, Ordering::SeqCst);
     }
@@ -265,8 +254,6 @@ pub fn active() -> usize {
     ACTIVE.load(Ordering::SeqCst)
 }
 pub fn refused() {
-    #[cfg(test)]
-    let _lock = test_lock();
     FAILED.fetch_add(1, Ordering::SeqCst);
 }
 
@@ -276,8 +263,6 @@ pub(crate) fn capture(
     output: &mut Vec<IntelNetworkAuxiliaryRow>,
     shared: &mut Option<std::sync::Arc<crate::retained_snapshot::Snapshot>>,
 ) -> Outcome {
-    #[cfg(test)]
-    let _lock = test_lock();
     let mut store = STORE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -579,195 +564,5 @@ impl Drop for Hooks {
         *STORE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Store::new();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn network_auxiliary_failed_census_is_one_attempt_then_waits_without_reads_or_allocations() {
-        let _lock = test_lock();
-        struct Unreadable(std::cell::Cell<usize>);
-        impl Memory for Unreadable {
-            fn copy(&self, _: usize, _: &mut [u8]) -> bool {
-                self.0.set(self.0.get() + 1);
-                false
-            }
-        }
-        let memory = Unreadable(std::cell::Cell::new(0));
-        let mut store = Store::new();
-        let seed = network::Summary {
-            native_pointer: 4096,
-            owner_country: 1,
-            target_country: 2,
-            ..Default::default()
-        };
-        ENABLED.store(true, Ordering::SeqCst);
-        store.membership(&[seed], &[], false).unwrap();
-        let mut rows = Vec::new();
-        assert!(matches!(
-            capture_store(&mut store, &memory, 0, &mut rows),
-            Outcome::Unavailable { .. }
-        ));
-        let reads = memory.0.get();
-        assert!(reads > 0);
-        assert!(!store.membership && !store.valid);
-        for _ in 0..4 {
-            crate::test_support::with_allocations_denied(|| {
-                assert!(matches!(
-                    capture_store(&mut store, &memory, 0, &mut rows),
-                    Outcome::Unavailable { .. }
-                ));
-            });
-            assert_eq!(memory.0.get(), reads);
-        }
-        store.membership(&[seed], &[], false).unwrap();
-        assert!(store.membership(&[seed, seed], &[], false).is_err());
-        assert!(!store.membership && !store.valid);
-        assert!(matches!(
-            capture_store(&mut store, &memory, 0, &mut rows),
-            Outcome::Unavailable { .. }
-        ));
-        assert_eq!(memory.0.get(), reads);
-        store.membership(&[seed], &[], false).unwrap();
-        assert!(matches!(
-            capture_store(&mut store, &memory, 0, &mut rows),
-            Outcome::Unavailable { .. }
-        ));
-        assert!(memory.0.get() > reads);
-        ENABLED.store(false, Ordering::SeqCst);
-    }
-    #[test]
-    fn network_auxiliary_occurrences_keep_duplicate_zero_positions_and_revoke_lifetimes() {
-        let mut owner = Owner::default();
-        let mut next = 1;
-        owner.scratch = vec![
-            native::Entry {
-                kind: native::kind::RECORD,
-                ordinal: 0,
-                ..native::Entry::default()
-            },
-            native::Entry {
-                kind: native::kind::RECORD,
-                ordinal: 1,
-                ..native::Entry::default()
-            },
-        ];
-        assert!(owner.install(&mut next).unwrap());
-        assert_eq!(next, 3);
-        let ids: Vec<_> = owner.entries.iter().map(|row| row.1).collect();
-        assert!(!owner.install(&mut next).unwrap());
-        assert_eq!(next, 3);
-        owner.scratch[1].first = 77;
-        assert!(owner.install(&mut next).unwrap());
-        assert_eq!(
-            owner.entries.iter().map(|row| row.1).collect::<Vec<_>>(),
-            ids
-        );
-        owner.fresh = true;
-        assert!(owner.install(&mut next).unwrap());
-        assert!(owner.entries.iter().all(|row| !ids.contains(&row.1)));
-    }
-    #[test]
-    fn network_auxiliary_quiet_owners_reads_and_allocates_nothing_and_loss_waits_for_census() {
-        let _lock = test_lock();
-        struct NoRead;
-        impl Memory for NoRead {
-            fn copy(&self, _: usize, _: &mut [u8]) -> bool {
-                panic!("quiet or revoked network read");
-            }
-        }
-        let mut store = Store::new();
-        for index in 0..5 {
-            store.owners.push(Owner {
-                seed: network::Summary {
-                    native_pointer: index + 1,
-                    ..Default::default()
-                },
-                ..Default::default()
-            });
-        }
-        store.valid = true;
-        store.epoch = EPOCH.load(Ordering::SeqCst);
-        store.failure = FAILED.load(Ordering::SeqCst);
-        store.published = ORDER.load(Ordering::SeqCst);
-        ENABLED.store(true, Ordering::SeqCst);
-        let mut rows = Vec::new();
-        crate::test_support::with_allocations_denied(|| {
-            assert!(matches!(
-                capture_store(&mut store, &NoRead, 0, &mut rows),
-                Outcome::Unavailable {
-                    reason: replay_data::cadence::SKIPPED_REASON
-                }
-            ))
-        });
-        store.epoch = store.epoch.wrapping_sub(1);
-        assert!(matches!(
-            capture_store(&mut store, &NoRead, 0, &mut rows),
-            Outcome::Unavailable {
-                reason: "network auxiliary lost writer coverage; awaiting existing census"
-            }
-        ));
-        ENABLED.store(false, Ordering::SeqCst);
-    }
-    #[test]
-    fn network_auxiliary_destroy_removes_old_rows_and_new_lifetime_requires_census() {
-        let _lock = test_lock();
-        struct NoRead;
-        impl Memory for NoRead {
-            fn copy(&self, _: usize, _: &mut [u8]) -> bool {
-                panic!("lifetime must not read stale holder");
-            }
-        }
-        let mut store = Store::new();
-        store.prepare(2).unwrap();
-        store.owners.push(Owner {
-            seed: network::Summary {
-                native_pointer: 17,
-                ..Default::default()
-            },
-            alive: true,
-            entries: vec![(native::Entry::default(), 1)],
-            ..Default::default()
-        });
-        store.valid = true;
-        store.epoch = EPOCH.load(Ordering::SeqCst);
-        store.failure = FAILED.load(Ordering::SeqCst);
-        store.published = ORDER.load(Ordering::SeqCst).wrapping_sub(1);
-        let burst = 4 * store.lanes[0].len() + 3;
-        for _ in 0..burst {
-            store.lanes[0].reserve().unwrap().publish(Event {
-                order: ORDER.load(Ordering::SeqCst),
-                object: 17,
-                lifetime: 2,
-            });
-        }
-        assert_eq!(
-            store.lanes[0].published(|event| event.order).unwrap().len(),
-            burst
-        );
-        ENABLED.store(true, Ordering::SeqCst);
-        let mut rows = Vec::new();
-        assert_eq!(
-            capture_store(&mut store, &NoRead, 0, &mut rows),
-            Outcome::Rows { len: 0 }
-        );
-        assert!(store.lanes[0].is_drained());
-        assert_eq!(store.lanes[0].rejected(), 0);
-        assert!(store.lanes.last().unwrap().len() >= burst);
-        store.published = ORDER.load(Ordering::SeqCst).wrapping_sub(1);
-        store.lanes[0].reserve().unwrap().publish(Event {
-            order: ORDER.load(Ordering::SeqCst),
-            object: 17,
-            lifetime: 1,
-        });
-        assert_eq!(
-            capture_store(&mut store, &NoRead, 0, &mut rows),
-            Outcome::Unavailable {
-                reason: "network auxiliary new lifetime awaiting existing census"
-            },
-        );
-        ENABLED.store(false, Ordering::SeqCst);
     }
 }

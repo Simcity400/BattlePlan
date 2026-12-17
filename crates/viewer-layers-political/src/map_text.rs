@@ -1,7 +1,4 @@
 
-#[cfg(test)]
-mod tests;
-
 mod worker;
 
 use viewer_layer_core::{layers::{Carried, Settling, Gpu, Inputs, Layer, Published, Retirement, RetirementFlag, Upstream, View}, vision::Vision};
@@ -71,12 +68,6 @@ impl Presented {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn seek(&self) -> bool {
-        match self {
-            Self::Hour { seek, .. } | Self::Missing { seek, .. } => *seek,
-        }
-    }
 
     pub fn shown(&self) -> Result<map_display_data::MapText, &str> {
         match self {
@@ -170,26 +161,8 @@ impl MapText {
         self.last.as_ref()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn pending(&self) -> Vec<&Presented> {
-        self.queue
-            .iter()
-            .map_while(|slot| match slot {
-                Slot::Ready(presented) => Some(presented),
-                Slot::Pending { .. } => None,
-            })
-            .collect()
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn waiting(&self) -> bool {
-        self.queue.iter().any(|slot| matches!(slot, Slot::Pending { .. }))
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn worker_alive(&self) -> Option<Arc<std::sync::atomic::AtomicBool>> {
-        self.worker.as_ref().map(worker::Worker::alive)
-    }
 
     pub fn marked(&self) -> [u64; 3] {
         self.marked

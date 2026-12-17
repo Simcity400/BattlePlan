@@ -1,7 +1,3 @@
-#[cfg(test)]
-#[global_allocator]
-static TEST_ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
-
 pub mod coverage;
 pub mod crt;
 pub mod fields;

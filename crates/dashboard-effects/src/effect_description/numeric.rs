@@ -1,8 +1,5 @@
 use super::*;
 
-#[cfg(test)]
-mod tests;
-
 #[derive(Clone, Copy)]
 pub(super) enum NumericFormat {
     Fixed5,

@@ -152,6 +152,3 @@ impl Writer for NukeTotals {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

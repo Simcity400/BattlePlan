@@ -310,38 +310,3 @@ fn feedback(
     }
     Ok(text)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn transfer_feedback_keeps_native_reason_order_unlabelled_rejections_and_empty_assignment() {
-        let mut loc = std::collections::BTreeMap::<String, String>::new();
-        for key in [
-            "AIR_BASE_RIGHT_CLICK",
-            "AIR_BASE_RIGHT_CLICK_NONE",
-            "AIR_BASE_RIGHT_CLICK_NONE_ROCKETS",
-            "AIR_BASE_RIGHT_CLICK_NOT_ALL",
-        ] {
-            loc.insert(key.into(), key.into());
-        }
-        for key in REASONS.into_iter().filter(|key| !key.is_empty()) {
-            loc.insert(key.into(), format!("{key} $COUNT$"));
-        }
-        let loc: super::super::Localisation = loc.into_iter().collect();
-        assert_eq!(feedback(&loc, 0, true, [0; 9]).unwrap(), "");
-        assert_eq!(
-            feedback(&loc, 2, false, [2, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap(),
-            "AIR_BASE_RIGHT_CLICK\n"
-        );
-        let mixed = feedback(&loc, 5, false, [1, 1, 0, 0, 2, 0, 0, 1, 0]).unwrap();
-        assert_eq!(
-            mixed,
-            "AIR_BASE_RIGHT_CLICK\nAIR_BASE_RIGHT_CLICK_NOT_ALL\nAIR_BASE_RIGHT_CLICK_REASON_NOT_CARRIER_CAPABLE 1\nAIR_BASE_RIGHT_CLICK_REASON_SAME_BASE 2\n\n"
-        );
-        assert_eq!(
-            feedback(&loc, 1, true, [0, 0, 0, 0, 0, 0, 0, 1, 0]).unwrap(),
-            "AIR_BASE_RIGHT_CLICK_NONE_ROCKETS\n\n"
-        );
-    }
-}

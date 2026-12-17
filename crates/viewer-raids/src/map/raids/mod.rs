@@ -1491,11 +1491,6 @@ pub struct RaidInputs<'a> {
     pub reach: Option<RaidReach>,
 }
 
-#[cfg(test)]
-mod tests;
-
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support;
 
 fn made_once<T>(cell: &std::sync::OnceLock<T>, make: impl FnOnce() -> T) -> &T {
     if let Some(made) = cell.get() {

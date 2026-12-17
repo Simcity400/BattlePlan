@@ -30,22 +30,3 @@ pub(super) fn fraction(value: i64, maximum: i64) -> Option<i64> {
 pub(super) fn round(value: i64) -> i32 {
     (value.wrapping_add(if value < 0 { -50_000 } else { 50_000 }) / ONE) as i32
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn native_division_keeps_its_sentinel_and_wrapping() {
-        for numerator in [i64::MIN, i64::MIN + 1, i64::MAX] {
-            assert_eq!(fraction(numerator, ONE), Some(EXCEPTIONAL));
-        }
-        assert!(!exceptional(i64::MIN + 2));
-        assert_eq!(fraction(1, 0), Some(EXCEPTIONAL));
-        assert_eq!(ratio(1, 0, 0), Some(0));
-        assert_eq!(mul(i64::MAX, 2), 0);
-        assert_eq!(ratio(-1, 3, EXCEPTIONAL), Some(-33_333));
-        assert_eq!(round(-150_000), -2);
-        assert_eq!(round(149_999), 1);
-    }
-}

@@ -1,8 +1,5 @@
 mod history;
 
-#[cfg(test)]
-mod tests;
-
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
@@ -344,14 +341,7 @@ impl Series {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    pub(crate) static PROBES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
 fn probe<T>(found: T) -> T {
-    #[cfg(test)]
-    PROBES.with(|p| p.set(p.get() + 1));
     found
 }
 

@@ -215,11 +215,6 @@ impl<R: Held> LeaderCarry<R> {
             + vector_bytes(&self.added_text)
     }
 
-    #[cfg(test)]
-    pub(super) fn counts(&self) -> Counts {
-        self.counts
-    }
-
     pub(super) fn begin_hour(&mut self) {
         self.active = false;
         self.all_carried = false;

@@ -51,8 +51,6 @@ pub(super) struct Worker {
     generation: Arc<AtomicU64>,
     serial: u64,
     stop: Arc<AtomicBool>,
-    #[cfg(any(test, feature = "test-support"))]
-    alive: Arc<AtomicBool>,
     held: Vec<(u64, Presented)>,
 }
 
@@ -76,8 +74,6 @@ impl Worker {
             generation,
             serial: 0,
             stop,
-            #[cfg(any(test, feature = "test-support"))]
-            alive,
             held: Vec::new(),
         })
     }
@@ -137,10 +133,6 @@ impl Worker {
         self.held.clear();
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn alive(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.alive)
-    }
 }
 
 impl Drop for Worker {

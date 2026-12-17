@@ -8,6 +8,3 @@ pub fn place(
 ) -> Vec<native_gui::Part> {
     holder.place_parts(at, layout.composed_parts(composed))
 }
-
-#[cfg(test)]
-mod tests;

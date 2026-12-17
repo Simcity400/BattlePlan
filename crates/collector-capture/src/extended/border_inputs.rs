@@ -110,6 +110,3 @@ pub(super) fn doctrine(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

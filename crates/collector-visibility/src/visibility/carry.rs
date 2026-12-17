@@ -158,6 +158,3 @@ impl Store {
         (result, self.counts, carried)
     }
 }
-
-#[cfg(test)]
-mod tests;

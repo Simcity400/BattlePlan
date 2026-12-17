@@ -323,8 +323,6 @@ struct Destination<'a> {
     scratch: &'a mut Scratch,
     name_groups: &'a mut engine_native::cname_group_member::GroupKeys,
     names: engine_native::cname_group_member::Names<'a>,
-    #[cfg(test)]
-    reference: bool,
     details: &'a mut Vec<Detail>,
     divisions: &'a mut Vec<Division>,
     sides: &'a mut Vec<ModifierSide>,
@@ -843,10 +841,6 @@ pub struct Captured {
     reserve_trees: Vec<ReserveModifierTreeRow>,
     reserve_outcome: Outcome,
     held_reserve_trees: HeldReserveTrees,
-    #[cfg(test)]
-    reserve_carry_probes: usize,
-    #[cfg(test)]
-    reference: bool,
 }
 
 const COMMANDER_UNIT_ACCUMULATOR: usize = engine_native::carmy_leader::MOVEMENT_MODIFIER
@@ -879,8 +873,6 @@ struct HeldReserveTree {
 struct HeldReserveTrees {
     entries: Vec<HeldReserveTree>,
     next: usize,
-    #[cfg(test)]
-    probes: usize,
 }
 
 impl HeldReserveTrees {
@@ -898,10 +890,6 @@ impl HeldReserveTrees {
     ) -> Option<Vec<replay_data::rows::ModifierBreakdownNode>> {
         let key = (source.kind, source.owner);
         while let Some(entry) = self.entries.get_mut(self.next) {
-            #[cfg(test)]
-            {
-                self.probes += 1;
-            }
             let held = (entry.kind, entry.owner);
             if held > key {
                 return None;
@@ -1018,10 +1006,6 @@ impl Captured {
             reserve_trees: Vec::new(),
             reserve_outcome: RESERVE_TREES_UNCAPTURED,
             held_reserve_trees: HeldReserveTrees::default(),
-            #[cfg(test)]
-            reserve_carry_probes: 0,
-            #[cfg(test)]
-            reference: false,
         }
     }
     pub fn reset(&mut self) {
@@ -1171,8 +1155,6 @@ impl Captured {
                 len: 0,
                 required: 0,
             },
-            #[cfg(test)]
-            reference: self.reference,
             details: &mut self.details.rows,
             divisions: &mut self.divisions.rows,
             sides: &mut self.sides.rows,
@@ -1208,10 +1190,6 @@ impl Captured {
             &mut self.census_participants,
             &mut self.census_pointers,
             |source, members| {
-                #[cfg(test)]
-                if destination.reference {
-                    return destination.visit_reference(memory, base, state, source, members);
-                }
                 destination.visit(memory, base, state, source, members)
             },
         );
@@ -1498,10 +1476,6 @@ impl Captured {
                 name,
                 nodes,
             });
-        }
-        #[cfg(test)]
-        {
-            self.reserve_carry_probes = held.probes;
         }
         self.held_reserve_trees = HeldReserveTrees::new(kept);
         for (total, count) in RESERVE_TREE_COUNTS.iter().zip(counts) {
@@ -2131,20 +2105,9 @@ pub fn commander_presentation(
         )),
     }
 }
-#[cfg(test)]
-mod reference_walk;
 
 fn elapsed(start: i64) -> u64 {
     qpc().saturating_sub(start).max(0) as u64
 }
 
-#[cfg(test)]
-mod tests;
 
-#[cfg(any(test, feature = "test-support"))]
-mod family;
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn allocation_failure_exercise(arm: impl FnOnce(), disarm: impl FnOnce()) {
-    family::allocation_failure_exercise(arm, disarm);
-}

@@ -87,7 +87,7 @@ def check_segment(words, text):
         refusals.append(("cargo-entry", "Use python tools/cargo.py <cargo args> for a shared local slot. Use --local for work needing local data or environment, and --portable for a source-only named test or Windows binary build."))
     if subcommand:
         if any(word == "--target-dir" or word.startswith("--target-dir=") for word in arguments):
-            refusals.append(("cargo-target-dir", "Every worktree shares one Cargo cache (ADR 1001): use python tools/cargo.py."))
+            refusals.append(("cargo-target-dir", "Every worktree shares one Cargo cache: use python tools/cargo.py."))
         if any(word in ("-j", "--jobs") or re.fullmatch(r"-j\d+|--jobs=\d+", word) for word in arguments):
             refusals.append(("cargo-jobs", "Leave Cargo's job count alone so mbx can schedule compilers across worktrees."))
         if subcommand == "check":
@@ -112,7 +112,7 @@ def check_segment(words, text):
 def check(command):
     refusals = []
     if TARGET_DIR_SET.search(command):
-        refusals.append(("cargo-target-dir", "Every worktree shares one Cargo cache (ADR 1001): never set CARGO_TARGET_DIR."))
+        refusals.append(("cargo-target-dir", "Every worktree shares one Cargo cache: never set CARGO_TARGET_DIR."))
     if re.search(r"smoke\.ps1\b", command, re.IGNORECASE) and re.search(r"-Action\s+Launch\b", command, re.IGNORECASE) and not re.search(r"dev\.py\s+run\b.*--game\b", command, re.IGNORECASE | re.DOTALL):
         refusals.append(("game-lock", "Launch through `python tools/dev.py run --game -- powershell -File tools/smoke.ps1 -Action Launch ...`, which holds the game lock."))
     for part in SEGMENT.findall(command):

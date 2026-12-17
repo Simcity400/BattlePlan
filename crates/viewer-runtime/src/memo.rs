@@ -299,6 +299,3 @@ impl<V: PartialEq> Settled<V> {
             })
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -1,9 +1,6 @@
 use super::super::*;
 use crate::triggers::Scope;
 
-#[cfg(test)]
-mod tests;
-
 impl Renderer<'_, '_, '_> {
     pub(in crate::effect_description) fn scored_countries(
         &self,

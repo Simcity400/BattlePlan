@@ -142,6 +142,3 @@ pub(crate) fn copy_pairs(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

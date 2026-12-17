@@ -986,7 +986,6 @@
    "fillInkDark",
    "fillInkLight",
    "trackGround",
-   "emptyMark",
    "blankGround",
    "ownMark"
   ],
@@ -1526,7 +1525,6 @@
    "exportNumberWidth",
    "exportProgressHeight",
    "menuWidth",
-   "pickerWidth",
    "pickerHeight",
    "noticePadX",
    "noticePadY",

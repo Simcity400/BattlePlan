@@ -20,7 +20,7 @@ Ship experience is truncated toward zero to hundredths. This preserves the level
 
 The unit supply footer rounds to hundredths half away from zero. A nonzero amount that would round to zero keeps one smallest printed amount with its sign. It encodes received and origin amounts as shortfalls from their associated requests, which keeps a fully supplied change in demand local to the request words. The origins tag marks the shortfall layout.
 
-[Display tests](../../crates/replay-data/src/rows/display_tests.rs) · [Supply footer wire fixtures](../../crates/replay-data/src/rows/supply_footer_tests.rs)
+Display tests · Supply footer wire fixtures
 
 ## Keep supply footer precision separate from movement inputs
 

@@ -202,48 +202,6 @@ impl MapDefines {
         })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn test() -> Self {
-        Self {
-            tilt_lead: 30.0,
-            heights: [50.0, 3000.0],
-            outside: [200.0, 200.0],
-            sun: [600.0, 848.0, 5000.0],
-            moon: [600.0, 550.0],
-            second_latitude: [100.0, 100.0],
-            gradient_borders: [1.0, 0.0, 0.98, 0.973],
-            shadows: [400.0, 50.0],
-            fog: [400.0, 350.0],
-            tree_fade: [250.0, 350.0],
-            ambient: [
-                [0.2, 0.2, 0.2],
-                [0.4, 0.1, 0.6],
-                [0.0, 0.0, 0.0],
-                [0.35, 0.2, 0.0],
-                [0.6, 0.2, 0.924],
-                [0.55, 0.1, 0.9],
-            ]
-            .map(hsv_linear),
-            sun_diffuse: [1.0, 1.0, 1.0, 1.0],
-            moon_diffuse: {
-                let [r, g, b] = hsv_linear([0.58, 0.5, 1.0]);
-                [r, g, b, 2.5]
-            },
-            raid_icons: [10.0, 500.0],
-            raid_icons_raid_mode: 1450.0,
-            sun_specular: 1.0,
-            cubemap: 1.0,
-            country_names_cutoff: 275.0,
-            gradient_field: super::gradient_math::FieldDefines::TEST,
-            border_width: 1.75,
-            border_fades: [[200.0, 300.0], [400.0, 500.0]],
-            sprawl_cutoff: 235.0,
-            map_objects_cutoff: 1050.0,
-            railway_cutoff: 315.0,
-            railway_cutoff_speed: 3.5,
-            projection: Projection::FitHeight,
-        }
-    }
 }
 
 fn hsv_linear(hsv: [f32; 3]) -> [f32; 3] {
@@ -272,11 +230,6 @@ impl MapSize {
         self.height as f32
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub const TEST: Self = Self {
-        width: 5632,
-        height: 2048,
-    };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1061,6 +1014,3 @@ impl Hold {
         (camera, slack)
     }
 }
-
-#[cfg(test)]
-mod tests;

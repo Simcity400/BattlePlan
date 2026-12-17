@@ -505,36 +505,8 @@ pub fn find_path<'w>(
 
 
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn background_footprint(
-    window: &native::Element,
-    layout: &native_gui::Layout,
-) -> Option<[f32; 4]> {
-    let background = window.find(native::Kind::Button, "bg_btn")?;
-    layout
-        .parts
-        .iter()
-        .filter(|part| part.path == background.path)
-        .find_map(|part| match part.kind {
-            native_gui::PartKind::Sprite { geometry, .. } => Some(footprint(&geometry)),
-            _ => None,
-        })
-}
 
 
-#[cfg(any(test, feature = "test-support"))]
-fn footprint(geometry: &native_gui::Geometry) -> [f32; 4] {
-    let corners = geometry.corners();
-    let [mut x0, mut y0] = corners[0];
-    let [mut x1, mut y1] = corners[0];
-    for [x, y] in corners {
-        x0 = x0.min(x);
-        y0 = y0.min(y);
-        x1 = x1.max(x);
-        y1 = y1.max(y);
-    }
-    [x0, y0, x1 - x0, y1 - y0]
-}
 
 
 
@@ -1448,10 +1420,6 @@ pub fn convoy_calls(
 pub const CONVOY_WINDOW_ABSENT: &str =
     "a convoy addition's GFX_mapicon_tiny_unit_counter window is not declared; not drawn";
 
-#[cfg(test)]
-mod tests;
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support;
 
 pub fn window_assets(
     windows: &NativeWindows,

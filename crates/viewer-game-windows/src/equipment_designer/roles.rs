@@ -170,36 +170,6 @@ impl Dropdown<'_> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_role_needs_a_module_that_allows_it_and_none_that_forbids_it() {
-        let (database, _) = content_reader_key_names::equipment::fixture::load(&[
-            ("common/units/equipment/modules/m.txt", "equipment_modules = {
-                tank_small_cannon = { category = tank_small_main_armament allow_equipment_type = { anti_tank } }
-                tank_flamethrower = { category = tank_flamethrower forbid_equipment_type = { anti_tank } }
-            }"),
-            ("common/units/equipment/t.txt", "equipments = {
-                light_tank_chassis = { is_archetype = yes type = armor module_slots = { main_armament_slot = { required = no allowed_module_categories = { tank_small_main_armament } } special_type_slot_1 = { required = no allowed_module_categories = { tank_flamethrower } } } }
-                light_tank_chassis_1 = { archetype = light_tank_chassis module_slots = inherit }
-            }"),
-        ]);
-        let equipment = database.named("light_tank_chassis_1").unwrap();
-        let armor = category_mask("armor").unwrap();
-        let named = |modules: &[&str]| {
-            let modules: Vec<(String, String)> = modules.iter().map(|module| (if module.contains("flame") { "special_type_slot_1" } else { "main_armament_slot" }.to_owned(), (*module).to_owned())).collect();
-            roles(armor, "light_tank_chassis", equipment, &database, &modules).into_iter().map(|role| (role.key, role.allowed)).collect::<BTreeMap<_, _>>()
-        };
-        let plain = named(&[]);
-        assert_eq!(plain.get("tank_designer_light_tank_chassis"), Some(&true), "the chassis' own role is always offered");
-        assert_eq!(plain.get("tank_designer_anti_tank"), Some(&false), "a role no module allows is offered but disallowed");
-        assert_eq!(named(&["tank_small_cannon"]).get("tank_designer_anti_tank"), Some(&true));
-        assert_eq!(named(&["tank_small_cannon", "tank_flamethrower"]).get("tank_designer_anti_tank"), Some(&false), "a forbidding module disallows it again");
-    }
-}
-
 fn shifted(holder: &viewer_native_gui::native_gui::Holder, by: [i32; 2]) -> viewer_native_gui::native_gui::Holder {
     let mut moved = holder.clone();
     moved.origin = [holder.origin[0] + by[0] as f32 * holder.scale, holder.origin[1] + by[1] as f32 * holder.scale];

@@ -1,16 +1,10 @@
-use scene_marks::{ArtId, Fades, Patch, RampId, Rect};
-use scene_render::{Layer, Placement};
-use scene_style::{FamilyStyles, RampKind, Scale, Theme, Tokens};
-use scene_text::TextSystem;
 use widget_core::body::Subject;
 use widget_core::value::{Bound, Reason};
-use widget_core::{Art, Body, Clock, Ctx, Fixed, Format, FrameContent, NumberFormat, Panel, Percent, Text, TextValue, TimeChip, Value};
+use widget_core::{Art, Fixed, Format, FrameContent, NumberFormat, Percent, Text, TextValue, TimeChip, Value};
 use widget_core::model::{Refusal, Valid};
-use widget_card::meter::{Figure, MeterBuilder, MeterModel, Meters, Who};
+use widget_card::meter::{Figure, MeterBuilder, MeterModel, Who};
 
-use crate::Look;
-use crate::family_page::{Flags, JAN_1936, NAMES, TAGS, look, wave};
-use crate::page::{PageConfig, StepStats};
+use crate::family_page::{NAMES, TAGS, wave};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MeterKind {
@@ -276,101 +270,7 @@ pub fn subject() -> Subject {
     Subject { subject: "these meters".into(), things: "meters".into(), loading_label: None, pinned: true }
 }
 
-pub struct MeterLive {
-    pub kind: MeterKind,
-    pub panel: Panel<Meters>,
-    reading: i32,
-}
 
-impl MeterLive {
-    pub fn new(kind: MeterKind, size: (f32, f32)) -> Self {
-        widget_frame::install();
-        let mut panel = Panel::new(frame(kind, true), subject(), size);
-        panel.set_body(Body::Picture);
-        Self { kind, panel, reading: i32::MIN }
-    }
 
-    pub fn step(&mut self, cx: &Ctx<'_>, hour: f64, clock: &Clock, fades: Fades, playing: bool) -> (Patch, bool) {
-        let k = hour.floor() as i32;
-        if k != self.reading {
-            self.reading = k;
-            let next = (clock.interval.is_finite() && clock.interval * 60.0 >= 1.0).then(|| model(self.kind, k + 1));
-            self.panel.set_model(model(self.kind, k), next);
-            self.panel.set_frame(frame(self.kind, playing));
-        }
-        let rebuilt = self.panel.rebuild(cx, fades);
-        self.panel.pose(cx, clock);
-        (self.panel.patch(), rebuilt)
-    }
-}
 
-pub struct MeterPage {
-    pub cfg: PageConfig,
-    pub tokens: Tokens,
-    pub styles: FamilyStyles,
-    pub widgets: Vec<(Placement, MeterLive)>,
-    pub hour: f64,
-}
 
-impl MeterPage {
-    pub fn new(cfg: PageConfig) -> Self {
-        let scale = Scale::new(cfg.scale).expect("positive scale");
-        let tokens = Tokens::resolve(Theme::built_in(cfg.mode), scale);
-        let styles = FamilyStyles::at(scale);
-        let cols = 3usize;
-        let rows = METERS.len().div_ceil(cols);
-        let (pw, ph) = (cfg.size.0 as f32, cfg.size.1 as f32);
-        let gap = (styles.frame.body_pad_x * cfg.scale).round();
-        let cw = ((pw - gap * (cols as f32 + 1.0)) / cols as f32).floor();
-        let rh = ((ph - gap * (rows as f32 + 1.0)) / rows as f32).floor();
-        let widgets = METERS
-            .iter()
-            .enumerate()
-            .map(|(i, &kind)| {
-                let (c, r) = ((i % cols) as f32, (i / cols) as f32);
-                let (x, y) = ((gap + c * (cw + gap)).round(), (gap + r * (rh + gap)).round());
-                (Placement { rect: Rect::new(x, y, x + cw, y + rh), layer: Layer::Page }, MeterLive::new(kind, (cw, rh)))
-            })
-            .collect();
-        MeterPage { cfg, tokens, styles, widgets, hour: f64::from(JAN_1936 + 2000) }
-    }
-
-    pub fn step(&mut self, dt: f64, text: &TextSystem, mut out: impl FnMut(usize, &Placement, Patch)) -> StepStats {
-        self.hour += dt * self.cfg.hours_per_second;
-        let cx = Ctx::new(&self.tokens, &self.styles, text, crate::ctx_revision(self.cfg.mode, self.cfg.scale)).with_art(&Flags);
-        let interval = (1.0 / self.cfg.hours_per_second) as f32;
-        let clock = Clock { dt: dt as f32, fraction: self.hour.fract() as f32, interval, playing: true, reduced: false, reset: false };
-        let fades = crate::family_page::fades(&self.tokens, interval);
-        let mut stats = StepStats::default();
-        for (i, (placement, live)) in self.widgets.iter_mut().enumerate() {
-            let (p, rebuilt) = live.step(&cx, self.hour, &clock, fades, true);
-            stats.rebuilt += usize::from(rebuilt);
-            stats.marks += live.panel.scene().mark_count();
-            stats.records += live.panel.scene().record_count();
-            out(i, placement, p);
-        }
-        stats
-    }
-}
-
-impl crate::Page for MeterPage {
-    fn look(&self) -> Look {
-        look(&self.tokens)
-    }
-
-    fn ramps(&self) -> Vec<(RampId, &scene_style::Ramp)> {
-        vec![(crate::page::SEQUENTIAL, self.tokens.ramp(RampKind::Sequential)), (crate::page::DIVERGING, self.tokens.ramp(RampKind::Diverging))]
-    }
-
-    fn flags(&self) -> Vec<(ArtId, u32, u32, Vec<u8>)> {
-        crate::family_page::flags(&self.styles, &self.tokens)
-    }
-
-    fn placements(&self) -> Vec<Placement> {
-        self.widgets.iter().map(|(p, _)| *p).collect()
-    }
-
-    fn step(&mut self, dt: f64, text: &TextSystem, out: &mut dyn FnMut(usize, &Placement, Patch)) -> StepStats {
-        MeterPage::step(self, dt, text, out)
-    }
-}

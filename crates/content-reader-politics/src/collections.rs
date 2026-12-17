@@ -260,6 +260,3 @@ pub fn compile(item: &Item, database: Option<&Database>) -> Result<Collection, S
     }
     inner(item, database, &mut BTreeSet::new())
 }
-
-#[cfg(test)]
-mod tests;

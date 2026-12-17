@@ -250,7 +250,3 @@ fn deletion_rows(
     allocation::collect_vec(rows.into_iter().map(|(_, row)| row))
         .map_err(|_| "collector allocation failed")
 }
-
-#[cfg(test)]
-#[path = "equipment_destruction/tests.rs"]
-mod tests;

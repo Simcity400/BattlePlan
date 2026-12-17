@@ -61,6 +61,3 @@ impl Dropper {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

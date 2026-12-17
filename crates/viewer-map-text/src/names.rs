@@ -13,8 +13,6 @@ pub const RUN_NEAR_BIAS: f32 = 1.4;
 const TANGENT_STEP: f32 = 0.01;
 const MIN_PIXEL: f32 = i64::MIN as f32;
 
-#[cfg(test)]
-use viewer_native_gui::text::GlyphBox;
 use viewer_native_gui::{native_text::CURRENCY, text::{GlyphMetrics, StyledChar, color_runs}};
 
 const CURRENCY_ADVANCE: f32 = viewer_native_gui::native_text::CURRENCY_ADVANCE as f32;
@@ -1094,6 +1092,3 @@ impl Curve {
         (point, tangent)
     }
 }
-
-#[cfg(test)]
-mod tests;

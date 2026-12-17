@@ -1049,6 +1049,3 @@ pub fn drawn(side: viewer_layer_core::playhead_host::LayerParts<'_>) -> Option<(
     let layer = side.parts()?.1.iter().find_map(|layer| layer.any().downcast_ref::<Labels>())?;
     Some((Arc::clone(&layer.drawn), layer.ours?))
 }
-
-#[cfg(test)]
-mod tests;

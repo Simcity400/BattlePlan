@@ -511,12 +511,6 @@ impl Assets {
         warnings
     }
 
-    pub fn localisation_assets(
-        &self,
-        localisation: &content_reader_localisation::localisation::Localisation,
-    ) -> (native_gui::Assets, Vec<String>) {
-        self.localisation_assets_with(native_gui::Assets::from_localisation(localisation))
-    }
 
     pub fn localisation_assets_with(
         &self,
@@ -876,16 +870,6 @@ fn native_window_assets(
         ));
     }
     assets.add_text(&super::find_view::victory_point_icon(1));
-    assets
-}
-
-#[cfg(test)]
-fn tooltip_assets(
-    windows: &NativeWindows,
-    localisation: &content_reader_localisation::localisation::Localisation,
-) -> native_gui::Assets {
-    let mut assets = native_gui::Assets::from_localisation(localisation);
-    assets.extend(shortcut_assets(windows));
     assets
 }
 
@@ -1508,9 +1492,6 @@ impl Assets {
         })
     }
 }
-
-#[cfg(test)]
-pub(crate) mod tests;
 
 fn unit_assets(subunits: &SubUnits) -> (native_gui::Assets, Vec<String>) {
     let mut assets = native_gui::Assets::default();

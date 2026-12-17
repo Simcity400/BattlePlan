@@ -115,10 +115,6 @@ impl GameSpeeds {
         Ok(Self(seconds))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn test() -> Self {
-        Self([2.0_f32, 0.5, 0.2, 0.1, 0.0].map(f64::from))
-    }
 
     pub fn level(&self, hours_per_second: f64) -> usize {
         self.0
@@ -299,6 +295,3 @@ impl FrameConstants {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

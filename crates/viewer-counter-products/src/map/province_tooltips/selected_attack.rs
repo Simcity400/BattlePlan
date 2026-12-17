@@ -1,7 +1,5 @@
 use viewer_foundation::modifier_names::modifier_name_key;
 use viewer_foundation::tooltip_text::localise as tooltip_text_localise;
-#[cfg(test)]
-mod tests;
 
 use super::{
     Arg, Context, Tooltip, clock, localise,

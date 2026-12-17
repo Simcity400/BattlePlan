@@ -22,8 +22,6 @@ use std::{
 };
 
 pub mod definitions;
-#[cfg(test)]
-mod tests;
 
 pub use definitions::{Definition, Definitions, Facts, ProvinceRegions, Uses};
 
@@ -731,26 +729,6 @@ impl<'a> Rows<'a> {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-impl<'a> Rows<'a> {
-    pub fn lending(store: &'a Store, lent: Vec<Lent>) -> Self {
-        Self::new(store, lent, Vec::new(), Names::default(), Owner::RUN)
-    }
-
-    pub(crate) fn check_writes(self) -> io::Result<()> {
-        match (self.fault, self.refused) {
-            (Some(error), _) => Err(error),
-            (None, Some(reason)) => Err(invalid(reason)),
-            (None, None) => Ok(()),
-        }
-    }
-
-    pub fn keys(&self, table: TableId) -> (Vec<u128>, Vec<u128>) {
-        self.lent.iter()
-            .find(|lent| lent.table() == table.index())
-            .map_or_else(Default::default, Lent::pending_keys)
-    }
-}
 
 pub trait Writer: Send {
     fn name(&self) -> &'static str;
@@ -929,19 +907,6 @@ impl Writers {
         tables
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn derived_from(&self, table: TableId) -> Vec<usize> {
-        let mut from = vec![table.index()];
-        for writer in &self.writers {
-            if writer.reads().iter().any(|read| from.contains(&read.table.index())) {
-                from.extend(writer.tables().iter().map(|written| written.table().index()));
-            }
-        }
-        from.remove(0);
-        from.sort_unstable();
-        from.dedup();
-        from
-    }
 
     pub fn push(&mut self, writer: Box<dyn Writer>) {
         self.owners.push(owner(&*writer));

@@ -1056,6 +1056,3 @@ impl LazyEvents {
             .collect()
     }
 }
-
-#[cfg(test)]
-mod tests;

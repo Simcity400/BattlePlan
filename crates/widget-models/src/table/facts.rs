@@ -13,7 +13,6 @@ use super::model::{Band, Figure, FlagList, HeadGroup, Icons, Kind, Mark as MarkC
 
 pub const RANK: &str = "Rank";
 pub const NONE: &str = "None";
-pub const NO_MARK: &str = "The game shows none here";
 pub const WON: &str = "Won";
 pub const LOST: &str = "Lost";
 pub const RATE: &str = "Win rate";

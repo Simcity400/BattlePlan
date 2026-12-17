@@ -286,19 +286,6 @@ impl GuiResources {
         self.window.as_ref().is_some_and(|art| art.loading())
     }
 
-    pub fn load_lazy_plain(&mut self, layers: &ResolvedLayers, name: &[u8]) -> Result<(), String> {
-        let (result, diagnostics) =
-            diagnostics::capture(|| self.load_lazy_plain_inner(layers, name));
-        diagnostics.credit();
-        result?;
-        self.sprites.remove(name);
-        self.sprite_diagnostics.remove(name);
-        self.lazy_plain.insert(
-            name.to_vec(),
-            LazyPlain { prepared: OnceLock::new(), diagnostics },
-        );
-        Ok(())
-    }
 
     pub fn load_lazy_plains_batch(
         &mut self,
@@ -358,30 +345,6 @@ impl GuiResources {
         Ok(())
     }
 
-    fn load_lazy_plain_inner(
-        &mut self,
-        layers: &ResolvedLayers,
-        name: &[u8],
-    ) -> Result<(), String> {
-        let registry = Arc::clone(&self.registry);
-        let Some(facts) = registry.sprite(name) else {
-            return Err(format!("undeclared lazy sprite {}", lossy(name)));
-        };
-        let Declared::Plain(plain) = &facts.kind else {
-            return Err(format!("lazy sprite {} is not plain", lossy(name)));
-        };
-        if !plain.masking_texture.is_empty()
-            || (!plain.legacy_lazy_load && !plain.animations.is_empty())
-            || !facts.refusals.is_empty()
-        {
-            return Err(format!(
-                "lazy sprite {} requires eager resources",
-                lossy(name)
-            ));
-        }
-        let _ = self.effect_result(layers, plain.effect(), false);
-        Ok(())
-    }
 
     pub fn has_lazy_plain(&self, name: &[u8]) -> bool {
         self.lazy_plain.contains_key(name)
@@ -1522,6 +1485,3 @@ impl Sheets for GuiResources {
         self.prepared(sprite)?.second.as_ref()
     }
 }
-
-#[cfg(test)]
-mod tests;

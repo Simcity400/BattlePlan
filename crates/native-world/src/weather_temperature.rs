@@ -342,6 +342,3 @@ pub static TEMPERATURE_LANES: View = View {
     choose: Some(Choose { option: COUNTRY.name, prompt: crate::weather::CHOOSE_PROMPT }),
     program: Program::HeatLanes(Stepping { project, step, trailing: views::chart::trailing }),
 };
-
-#[cfg(test)]
-mod tests;

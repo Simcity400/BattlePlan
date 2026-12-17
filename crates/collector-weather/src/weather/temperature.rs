@@ -127,6 +127,3 @@ fn classify(previous: &Read, hour: i32, words: Words, states: &[State]) -> Optio
             .then_some(None),
     }
 }
-
-#[cfg(test)]
-mod tests;

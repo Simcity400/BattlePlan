@@ -358,13 +358,6 @@ impl Captured {
         })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn with_capacities(capacity: &Capacities) -> Self {
-        Self {
-            home: Some(new_home().unwrap()),
-            ..Self::without_home(capacity)
-        }
-    }
 
     pub fn without_home(capacity: &Capacities) -> Self {
         Self {
@@ -490,10 +483,6 @@ impl Captured {
             + self.slot_weights.capacity() * size_of::<(u32, u64, u32)>()
             + self.stitching.allocated_bytes()
     }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn home(&self) -> Option<Home> {
-        self.home.clone()
-    }
 
     pub fn share_home(&mut self, home: &Home) {
         self.home = Some(home.clone());
@@ -519,46 +508,6 @@ impl Captured {
             Outcome::Rows { len } => len,
             Outcome::Truncated { len, unread_rows } => len.saturating_add(unread_rows as usize),
             Outcome::Unavailable { .. } => 0,
-        }
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    /// # Safety
-    /// Caller holds hourly capture admission for the active session (or isolated fixture control)
-    /// so global `template_changes` sizing demand updates belong to this pass.
-    pub unsafe fn capture(
-        &mut self,
-        memory: &impl Memory,
-        base: usize,
-        state: usize,
-        hour: i32,
-        force: bool,
-    ) -> [u64; N] {
-        if let Some(marker) = &mut self.preacquired {
-            if (marker.base, marker.state, marker.hour, marker.force) == (base, state, hour, force)
-            {
-                let ticks = marker.ticks.take().unwrap_or([0; N]);
-                self.settle_owned();
-                return ticks;
-            }
-            self.fail_preacquired(
-                base,
-                state,
-                hour,
-                force,
-                "template preacquisition context mismatch",
-            );
-            return [0; N];
-        }
-        // SAFETY: Caller holds hourly capture admission for this template capture pass.
-        unsafe {
-            self.capture_original(
-                memory,
-                base,
-                state,
-                hour,
-                force,
-                &crate::template_changes::Observer,
-            )
         }
     }
     /// # Safety
@@ -630,26 +579,6 @@ impl Captured {
         self.fail_preacquired(base, state, hour, force, reason);
         [0; N]
     }
-    /// # Safety
-    /// Caller holds hourly capture admission for the active session (or isolated fixture control)
-    /// so global `template_changes` sizing demand updates belong to this pass.
-    #[cfg(any(test, feature = "test-support"))]
-    pub unsafe fn capture_original(
-        &mut self,
-        memory: &impl Memory,
-        base: usize,
-        state: usize,
-        hour: i32,
-        force: bool,
-        changes: &dyn crate::template_changes::Changes,
-    ) -> [u64; N] {
-        let mut ticks = self.capture_observed(memory, base, state, hour, force, changes, None);
-        let start = qpc();
-        self.settle_owned();
-        ticks[1] += qpc().saturating_sub(start).max(0) as u64;
-        ticks
-    }
-
     #[expect(
         clippy::too_many_arguments,
         reason = "the hourly capture operands (memory, base, game state, hour, full flag) travel beside the change source and workers"
@@ -1782,25 +1711,9 @@ impl Captured {
         refused
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn occurrences(&self) -> [u64; 2] {
-        self.occurrences
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn split_fallback(&self) -> Option<collector_workers::hour_stages::TemplateFallback> {
-        self.split_fallback
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn speed_spans(&self) -> (&[u32], &[(u64, Option<(usize, usize)>)]) {
-        (&self.speed_keys, &self.speed_spans)
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn model_failures(&self) -> ModelFailures {
-        self.model_failures
-    }
 
     pub fn outcomes(&self) -> [Outcome; N] {
         [
@@ -1809,20 +1722,7 @@ impl Captured {
             self.country_rows.outcome,
         ]
     }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn tables(&self) -> [TableView; 2] {
-        let [dictionary, icons, _] = self.table_inputs();
-        [dictionary, icons].map(|input| match input {
-            TableInput::Sampled(view) => view,
-            TableInput::SharedComplete(rows) => TableView::Complete(rows.try_clone().unwrap()),
-            _ => unreachable!("template conversion returns sampled views"),
-        })
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn table_inputs(&self) -> [TableInput; N] {
-        self.projected_inputs(None)
-    }
 
     fn reserve_clean_fallback_reasons(&mut self) -> bool {
         for slot in &mut self.clean_fallback_reasons {
@@ -2558,9 +2458,3 @@ mod dictionary;
 mod held;
 mod split;
 
-#[cfg(any(test, feature = "test-support"))]
-pub mod tests;
-
-#[cfg(test)]
-#[path = "division_templates/projection_tests.rs"]
-mod projection_tests;

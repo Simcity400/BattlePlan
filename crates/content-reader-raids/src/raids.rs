@@ -963,6 +963,3 @@ pub fn resolve_launch_buildings(catalog: &mut Catalog, buildings: &crate::buildi
     }
     catalog.misreads.extend(misreads);
 }
-
-#[cfg(test)]
-mod tests;

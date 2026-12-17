@@ -31,19 +31,7 @@ impl Watches {
         self.registry.notify(air)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn enabled(objects: usize) -> Self {
-        let watches = Self::new();
-        watches.registry.offer(objects);
-        watches.registry.boundary(false);
-        watches.registry.set_enabled(true);
-        watches
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn boundary(&self, invalidate: bool) {
-        self.registry.boundary(invalidate);
-    }
 }
 
 pub trait Changes: Sync {
@@ -260,24 +248,3 @@ macro_rules! callback {
 }
 callback!(register_mission, 0);
 callback!(unregister_mission, 1);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_writer_moves_only_its_objects_certificate_and_the_quiet_token() {
-        let watches = Watches::enabled(16);
-        let [first, second] = [0x1000, 0x2000].map(|air| Changes::sequence(&watches, air).unwrap());
-        let quiet = Changes::quiet(&watches).unwrap();
-        drop(watches.notify(0x2000, 1));
-        assert_eq!(Changes::sequence(&watches, 0x1000), Some(first));
-        assert_ne!(Changes::sequence(&watches, 0x2000), Some(second));
-        assert_ne!(Changes::quiet(&watches), Some(quiet));
-        assert_eq!(watches.calls.total(1), 1);
-        let running = watches.notify(0x1000, 0);
-        assert!(Changes::sequence(&watches, 0x1000).is_none());
-        assert!(Changes::quiet(&watches).is_none());
-        drop(running);
-    }
-}

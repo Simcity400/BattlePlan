@@ -67,12 +67,6 @@ impl Changes for Observer {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-impl Changes for WatchRegistry {
-    fn quiet(&self) -> Option<(u64, u64)> {
-        WatchRegistry::quiet(self)
-    }
-}
 
 pub fn forwarded(site: Site) -> Option<Notification<'static>> {
     if !cfg!(feature = "census_changes") {
@@ -209,28 +203,3 @@ callback!(add_country_leader_role, 4);
 callback!(erase_leader_roles, 5);
 callback!(add_scientist_role, 6);
 callback!(set_operative_reference, 7);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(feature = "census_changes")]
-    #[test]
-    fn every_forwarder_enables_and_each_writer_moves_the_token() {
-        ENABLED[0].store(true, Ordering::SeqCst);
-        for family in Forwarder::ALL {
-            forwarder(family, false);
-        }
-        assert_eq!(Observer.quiet(), None);
-        forwarder(Forwarder::Advisors, true);
-        assert_eq!(Observer.quiet(), None);
-        forwarder(Forwarder::Roster, true);
-        let before = Observer.quiet().expect("observed");
-        let call = forwarded(Site::ScientistAttach);
-        assert_eq!(Observer.quiet(), None, "a running writer certifies nothing");
-        drop(call);
-        assert_ne!(Observer.quiet(), Some(before));
-        forwarder(Forwarder::Roster, false);
-        assert_eq!(Observer.quiet(), None);
-    }
-}

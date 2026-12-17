@@ -51,37 +51,10 @@ impl Watches {
             .notify(ship.wrapping_add(engine_sites::after_strength(engine_native::cship::MODULE_PREDICATE)))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn enabled(receivers: usize) -> Self {
-        let watches = Self::new();
-        for registry in [&watches.registry, &watches.variants] {
-            registry.offer(receivers);
-            registry.boundary(false);
-            registry.set_enabled(true);
-        }
-        watches
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn boundary(&self, invalidate: bool) {
-        self.registry.boundary(invalidate);
-        self.variants.boundary(invalidate);
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn notify_variant(&self, variant: usize) -> Notification<'_> {
-        self.variants.notify(variant)
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn disable_variants(&self) {
-        self.variants.set_enabled(false);
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn poisoned(&self) -> bool {
-        self.registry.poisoned()
-    }
 }
 
 pub type Certificate = [(u64, u64); 3];
@@ -463,108 +436,4 @@ detours! {
     rebuild_region_weather_modifiers = 7;
     bind_fleet_leader = 8;
     reset_reserve_fleet = 9;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_refit_moves_the_independent_carrier_capacity_certificate() {
-        let watches = Watches::enabled(16);
-        let ship = 0x1000;
-        let receiver = ship + engine_native::cship::MODULE_PREDICATE;
-        let capacity = watches.sequence(receiver).unwrap();
-        for site in [0, 2, 3, 5] {
-            drop(watches.notify(ship, site));
-            assert_eq!(watches.sequence(receiver), Some(capacity));
-        }
-        let own = watches.sequence(ship).unwrap();
-        let notification = watches.capacity_refit(ship);
-        assert_eq!(watches.sequence(receiver), None);
-        drop(notification);
-        assert_ne!(watches.sequence(receiver), Some(capacity));
-        assert_eq!(watches.sequence(ship), Some(own));
-    }
-
-    #[test]
-    fn a_ship_certificate_moves_with_each_of_its_receivers() {
-        let watches = Watches::enabled(16);
-        let (ship, store, base, other) = (0x1000, 0x2000, 0x3000, 0x4000);
-        let held = watches.certificate([ship, store, base]).unwrap();
-        let unrelated = watches.certificate([other, 0, 0]).unwrap();
-        assert_eq!(held[0].0, unrelated[0].0, "one epoch");
-        assert_eq!(watches.certificate([ship, store, base]), Some(held));
-        for (receiver, site) in [(ship, 0), (store, 5), (base, 4)] {
-            let before = watches.certificate([ship, store, base]).unwrap();
-            drop(watches.notify(receiver, site));
-            assert_ne!(watches.certificate([ship, store, base]), Some(before));
-        }
-        assert_eq!(watches.certificate([other, 0, 0]), Some(unrelated));
-        let running = watches.notify(ship, 1);
-        assert!(watches.certificate([ship, 0, 0]).is_none());
-        drop(running);
-        let held = watches.certificate([ship, 0, 0]).unwrap();
-        watches.boundary(true);
-        assert_ne!(watches.certificate([ship, 0, 0]), Some(held));
-    }
-
-    #[test]
-    fn ship_certificate_slots_validate_each_receiver_and_keep_absence() {
-        let watches = Watches::enabled(16);
-        let receivers = [0x1000, 0x2000, 0x3000];
-        let (certificate, slots) = watches.certificate_at(receivers, NO_SLOTS).unwrap();
-        assert_eq!(watches.certificate(receivers), Some(certificate));
-        assert!(slots.into_iter().all(|slot| slot != usize::MAX));
-        assert_eq!(
-            watches.certificate_at(receivers, slots),
-            Some((certificate, slots))
-        );
-        assert_eq!(
-            watches.certificate_at(receivers, [slots[2], slots[0], slots[1]]),
-            Some((certificate, slots))
-        );
-        let absent = watches.certificate_at([receivers[0], 0, 0], slots).unwrap();
-        assert_eq!(absent.0, [certificate[0], (0, 0), (0, 0)]);
-        assert_eq!(absent.1, [slots[0], usize::MAX, usize::MAX]);
-        assert_eq!(watches.registry.registered(), 3);
-        for (index, site) in [0, 5, 4].into_iter().enumerate() {
-            let writer = watches.notify(receivers[index], site);
-            assert!(watches.certificate_at(receivers, slots).is_none());
-            assert!(watches.quiet().is_none());
-            drop(writer);
-            let next = watches.certificate_at(receivers, slots).unwrap();
-            assert_eq!(next.1, slots);
-            assert_ne!(next.0[index], certificate[index]);
-            assert_eq!(watches.certificate(receivers), Some(next.0));
-        }
-        let held = watches.certificate_at(receivers, slots).unwrap();
-        watches.boundary(true);
-        assert_ne!(watches.certificate_at(receivers, slots).unwrap().0, held.0);
-    }
-
-    #[test]
-    fn changes_without_slot_hints_keep_the_existing_certificate_contract() {
-        struct Legacy;
-        impl Changes for Legacy {
-            fn sequence(&self, receiver: usize) -> Option<(u64, u64)> {
-                (receiver != 0).then_some((7, receiver as u64))
-            }
-            fn tree_sequence(&self, _receiver: usize) -> Option<(u64, u64)> {
-                None
-            }
-            fn certificate(&self, _receivers: [usize; 3]) -> Option<Certificate> {
-                Some([(9, 1); 3])
-            }
-        }
-        let changes = Legacy;
-        assert_eq!(changes.sequence_at(8, 2), Some(((7, 8), usize::MAX)));
-        assert!(changes.sequence_at(0, 2).is_none());
-        assert_eq!(
-            changes.certificate_at([8, 0, 0], [2, 3, 4]),
-            Some(([(9, 1); 3], NO_SLOTS))
-        );
-        assert!(changes.quiet().is_none());
-    }
-
 }

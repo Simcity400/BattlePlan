@@ -39,49 +39,16 @@ static FIRST_SITES_CACHE: RwLock<FirstSitesCache> = RwLock::new(FirstSitesCache 
 static SITES_HINT: AtomicUsize = AtomicUsize::new(0);
 static WINGS_HINT: AtomicUsize = AtomicUsize::new(0);
 
-#[cfg(test)]
-std::thread_local! {
-    static TEST_HINTS: std::cell::Cell<Option<[usize; 2]>> = const { std::cell::Cell::new(None) };
-}
 fn arena_hints() -> [usize; 2] {
-    #[cfg(test)]
-    if let Some(hints) = TEST_HINTS.with(std::cell::Cell::get) {
-        return hints;
-    }
     [
         SITES_HINT.load(Ordering::Relaxed),
         WINGS_HINT.load(Ordering::Relaxed),
     ]
 }
 fn note_arena_hints(sites: usize, wings: usize) -> bool {
-    #[cfg(test)]
-    if let Some(raised) = TEST_HINTS.with(|current| match current.get() {
-        Some([previous_sites, previous_wings]) => {
-            let next = [previous_sites.max(sites), previous_wings.max(wings)];
-            current.set(Some(next));
-            Some(next != [previous_sites, previous_wings])
-        }
-        None => None,
-    }) {
-        return raised;
-    }
     let previous_sites = SITES_HINT.fetch_max(sites, Ordering::Relaxed);
     let previous_wings = WINGS_HINT.fetch_max(wings, Ordering::Relaxed);
     sites > previous_sites || wings > previous_wings
-}
-#[cfg(test)]
-struct TestHints(Option<[usize; 2]>);
-#[cfg(test)]
-impl TestHints {
-    fn new() -> Self {
-        Self(TEST_HINTS.with(|current| current.replace(Some([0; 2]))))
-    }
-}
-#[cfg(test)]
-impl Drop for TestHints {
-    fn drop(&mut self) {
-        TEST_HINTS.with(|current| current.set(self.0));
-    }
 }
 
 pub const N: usize = 3;
@@ -163,16 +130,6 @@ impl AirCountry {
             start: 0,
         }
     }
-}
-
-#[cfg(test)]
-#[derive(Debug, PartialEq)]
-pub struct Witnessed<'a> {
-    pub countries: Vec<(native::AirRead, &'a [native::AirSite])>,
-    wings: &'a [native::WingRow],
-    required: [usize; 2],
-    outcome: Outcome,
-    allocation_failure: Option<&'static str>,
 }
 
 pub struct AirInputs {
@@ -444,22 +401,6 @@ impl AirInputs {
         self.written_wings = end;
         self.required_wings = self.required_wings.saturating_add(part.required_wings);
         Ok(())
-    }
-    #[cfg(test)]
-    pub fn witnessed(&self) -> Witnessed<'_> {
-        Witnessed {
-            countries: self.countries[..self.required_countries]
-                .iter()
-                .map(|country| {
-                    let end = country.start + country.read.len;
-                    (country.read, &self.sites.first[country.start..end])
-                })
-                .collect(),
-            wings: &self.wings.rows[..self.written_wings],
-            required: [self.required_wings, self.sites.required],
-            outcome: self.wings.outcome,
-            allocation_failure: self.allocation_failure,
-        }
     }
     pub fn finish(&mut self, parent: Outcome) {
         if !self.enabled {
@@ -811,6 +752,3 @@ fn read_value<T>(read: Result<T, &'static str>) -> (Option<T>, Vec<u8>) {
         Err(error) => (None, error_bytes(error)),
     }
 }
-
-#[cfg(test)]
-mod tests;

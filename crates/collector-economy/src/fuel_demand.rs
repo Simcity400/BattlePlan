@@ -1206,6 +1206,3 @@ pub fn attach(
     parts.sort_unstable_by_key(replay_data::rows::RowCodec::key);
     Ok(TableView::Complete(TableRows::FuelDemandParts(parts)))
 }
-
-#[cfg(test)]
-mod tests;

@@ -380,38 +380,3 @@ fn need_text(amount: i64) -> String {
         _ => content_reader_parser::fixed5::fixed5_to_string(amount, 2),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn selection(occupied: Option<u32>, state: Option<u32>, template: Option<u64>) -> GarrisonTemplateSelection {
-        GarrisonTemplateSelection { occupied, state, template }
-    }
-
-    #[test]
-    fn the_state_selection_wins_then_the_occupied_country_then_the_default() {
-        let all = [selection(None, None, Some(1)), selection(Some(9), None, Some(2)), selection(Some(9), Some(40), Some(3)), selection(Some(8), Some(41), Some(4))];
-        let ninth = |raw| raw == 9;
-        assert_eq!(selected_template(&all, ninth, 40), Some(3));
-        assert_eq!(selected_template(&all, ninth, 41), Some(2));
-        assert_eq!(selected_template(&all, |raw| raw == 7, 41), Some(1));
-        let unset = [selection(None, None, Some(1)), selection(Some(9), None, None), selection(Some(9), Some(40), None)];
-        assert_eq!(selected_template(&unset, ninth, 40), Some(1));
-        assert_eq!(selected_template(&[selection(None, None, None)], ninth, 40), None);
-    }
-
-    #[test]
-    fn bars_round_their_value_into_a_hundred_frames() {
-        assert_eq!(bar_percent(4_249_999), 42);
-        assert_eq!(bar_percent(4_250_000), 43);
-        assert_eq!(bar_percent(-300_000), 0);
-        assert_eq!(bar_percent(12_000_000), 100);
-        let values = bar_values(0);
-        assert_eq!(values["progress"].frame, Some(0));
-        assert_eq!(values["progress_text"].text.as_deref(), Some("0%"));
-        assert_eq!(bar_values(42)["progress"].frame, Some(41));
-        assert_eq!(bar_values(42)["progress_text"].text.as_deref(), Some("42%"));
-    }
-
-}

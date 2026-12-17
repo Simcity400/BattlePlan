@@ -703,26 +703,6 @@ fn walk_route_until(
     walk
 }
 
-#[cfg(any(test, feature = "test-support"))]
-fn chain(anchors: &[[f32; 3]], crossings: &[Option<[i32; 2]>]) -> Option<Vec<Hop>> {
-    if anchors.len() < 2 || crossings.len() != anchors.len() - 1 {
-        return None;
-    }
-    Some(
-        anchors
-            .windows(2)
-            .zip(crossings)
-            .enumerate()
-            .map(|(index, (pair, &crossing))| Hop {
-                from: pair[0],
-                to: pair[1],
-                crossing,
-                first: index == 0,
-                last: index + 2 == anchors.len(),
-            })
-            .collect(),
-    )
-}
 
 fn route_control_points(width: f32, hops: &[Hop]) -> Vec<[f32; 3]> {
     let mut points = Vec::with_capacity(hops.len() * 2 + 3);
@@ -905,25 +885,6 @@ impl RouteSample {
 }
 
 impl Motion {
-    #[cfg(test)]
-    fn from_route(
-        province: u32,
-        path: &[u32],
-        anchor: &dyn Fn(u32) -> Option<[f32; 3]>,
-        world: &RouteWorld<'_>,
-    ) -> Option<Self> {
-        Movement::build(
-            province,
-            path,
-            CounterClass::Division,
-            false,
-            false,
-            anchor,
-            world,
-        )?
-        .settled()
-    }
-
     pub fn route_sample(
         province: u32,
         path: &[u32],
@@ -939,17 +900,6 @@ impl Motion {
         Self::from_hops(world.width, &walk.hops, [start, next], &world.heights)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    fn new_with_crossings(
-        width: f32,
-        anchors: &[[f32; 3]],
-        crossings: &[Option<[i32; 2]>],
-        heights: &HeightField<'_>,
-    ) -> Option<Self> {
-        let hops = chain(anchors, crossings)?;
-        Self::from_hops(width, &hops, [anchors[0], anchors[1]], heights)
-            .and_then(|sample| sample.motion)
-    }
 
     fn from_hops(
         width: f32,
@@ -982,16 +932,6 @@ impl Motion {
         })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn new(width: f32, anchors: &[[f32; 3]]) -> Option<Self> {
-        let crossings = vec![None; anchors.len().saturating_sub(1)];
-        let flat = HeightField {
-            width: 2,
-            height: 2,
-            values: &[0; 4],
-        };
-        Self::new_with_crossings(width, anchors, &crossings, &flat)
-    }
 
     pub fn position(&self) -> [f32; 3] {
         self.at
@@ -1290,9 +1230,6 @@ impl DrawnLayout {
         self.token.continuity.store(continuity, std::sync::atomic::Ordering::Release);
     }
 
-    pub fn reproject(&self) -> Self {
-        Self::at_continuity(self.hour(), self.continuity())
-    }
 
     fn id(&self) -> u64 {
         self.token.id
@@ -1368,8 +1305,6 @@ pub struct MovementHistory {
     layouts: std::collections::HashMap<u64, HandedLayout>,
     continuity: u64,
     largest_glide: f32,
-    #[cfg(test)]
-    force_judge: bool,
 }
 
 #[derive(Debug)]
@@ -1564,10 +1499,6 @@ fn game_day(hour: i32) -> i64 {
 
 impl MovementHistory {
     fn judging_now(&self) -> bool {
-        #[cfg(test)]
-        if self.force_judge {
-            return true;
-        }
         judging()
     }
 
@@ -1802,16 +1733,6 @@ impl MovementHistory {
         Ok(track)
     }
 
-    pub fn layout_track(
-        &self,
-        layout: &DrawnLayout,
-        unit: Unit,
-    ) -> Option<Result<viewer_gpu::icon_tracks::Track, TrackRefusal>> {
-        self.layouts
-            .get(&layout.id())
-            .filter(|held| held.live.strong_count() > 0)
-            .and_then(|held| held.tracks.get(&unit).map(|handed| handed.outcome.clone()))
-    }
 
     pub(crate) fn judge_unit(
         &self,
@@ -2101,6 +2022,3 @@ impl Drop for ProfileTimer {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

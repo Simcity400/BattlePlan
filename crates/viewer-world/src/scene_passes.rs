@@ -4,12 +4,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
 };
-#[cfg(test)]
-use viewer_gpu::gpu_contract::compiled;
-
-#[cfg(test)]
-#[path = "scene_passes_tests.rs"]
-mod tests;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Pass {

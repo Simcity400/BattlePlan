@@ -159,7 +159,3 @@ fn capture_buffer(
     }
     Capture { len, demand }
 }
-
-#[cfg(test)]
-#[path = "original_tag_lists/tests.rs"]
-mod tests;

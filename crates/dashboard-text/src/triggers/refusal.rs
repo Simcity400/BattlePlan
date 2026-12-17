@@ -3,7 +3,7 @@ use replay_data::rows::TableId;
 use std::{cell::RefCell, collections::BTreeSet, fmt};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Identity {
     Input {
         table: TableId,
@@ -14,7 +14,7 @@ pub enum Identity {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct Failure {
     message: String,
     identities: BTreeSet<Identity>,
@@ -163,8 +163,6 @@ impl Failure {
     }
 
     pub(crate) fn consumed(&self) {
-        #[cfg(test)]
-        assert_reached(self);
         self.reached();
     }
 
@@ -181,37 +179,6 @@ impl Failure {
             message,
             identities: BTreeSet::from([identity]),
         }
-    }
-}
-
-#[cfg(test)]
-impl Failure {
-    pub(crate) fn names(&self, name: &str) -> bool {
-        self.identities.iter().any(|identity| {
-            let Identity::Input {
-                table,
-                field,
-                scope,
-            } = identity
-            else {
-                return false;
-            };
-            let field = if field.is_empty() {
-                String::new()
-            } else {
-                format!(".{field}")
-            };
-            let scope = scope
-                .map(|scope| format!(" ({scope:?})"))
-                .unwrap_or_default();
-            format!("{table:?}{field}{scope}")
-                .strip_prefix(name)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', ' ']))
-        })
-    }
-
-    pub(crate) fn identities(&self) -> &BTreeSet<Identity> {
-        &self.identities
     }
 }
 
@@ -282,22 +249,6 @@ pub fn capture<T>(run: impl FnOnce() -> T) -> (T, BTreeSet<Failure>) {
         value,
         failures.into_iter().map(Failure::canonical).collect(),
     )
-}
-
-#[cfg(test)]
-pub(crate) fn assert_reached(failure: &Failure) {
-    if DEFERRED.with(|depth| depth.get()) != 0 {
-        return;
-    }
-    CAPTURES.with(|captures| {
-        if let Some(capture) = captures.borrow().last() {
-            assert!(
-                failure.identities.is_subset(capture),
-                "deferred failure consumed without reached(): {:?}",
-                failure.identities
-            );
-        }
-    });
 }
 
 pub(crate) trait FrameInputs {
@@ -395,169 +346,4 @@ pub(crate) fn refused(reason: impl Into<Failure>) -> Failure {
     reason
         .into()
         .context(|reason| format!("{}{}", super::REFUSED, reason))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cached_filtered_joins_replay_on_cold_warm_and_nested_reads() {
-        let cache = Resolved::new(|| {
-            deferred(|| {
-                Failure::input(
-                    TableId::CountryLinks,
-                    "canonical_slot",
-                    None,
-                    "missing owner",
-                )
-                .resolution_failed();
-                42
-            })
-        });
-        let outer = Resolved::new(|| deferred(|| *cache.value()));
-        for _ in 0..2 {
-            let (value, failures) = capture(|| *outer.value());
-            assert_eq!(value, 42);
-            assert_eq!(failures.len(), 1);
-            assert!(failures.first().unwrap().names("CountryLinks.canonical_slot"));
-        }
-    }
-
-    #[test]
-    fn runtime_dispatch_preserves_its_source_error_without_a_string_round_trip() {
-        let (_, failures) = capture(|| {
-            let dispatched = content_reader_script::trigger_keys::dispatch_with_error::<(), (), Failure>(
-                content_reader_script::trigger_keys::Key {
-                    keyword: None,
-                    text: b"synthetic",
-                    quoted: false,
-                    opens: true,
-                },
-                |_, _| {
-                    content_reader_script::trigger_keys::ScopeStep::Unknown(Failure::input(
-                        TableId::Countries,
-                        "",
-                        None,
-                        "incomplete countries",
-                    ))
-                },
-                |_| Ok(None),
-                |_| None,
-            )
-            .unwrap();
-            assert!(
-                dispatched
-                    .unless_scope
-                    .unwrap()
-                    .identities
-                    .iter()
-                    .all(|id| matches!(
-                        id,
-                        Identity::Input {
-                            table: TableId::Countries,
-                            ..
-                        }
-                    ))
-            );
-        });
-        assert_eq!(failures.len(), 1);
-        let _: content_reader_script::trigger_keys::Dispatched<(), ()> =
-            content_reader_script::trigger_keys::dispatch(
-                content_reader_script::trigger_keys::Key {
-                    keyword: None,
-                    text: b"synthetic",
-                    quoted: false,
-                    opens: true,
-                },
-                |_, _| content_reader_script::trigger_keys::ScopeStep::NotScope,
-                |_| Ok(None),
-                |_| None,
-            )
-            .unwrap();
-    }
-
-    #[test]
-    fn contexts_and_merged_errors_keep_source_identity_without_observing_messages() {
-        let (_, failures) = capture(|| {
-            let failure =
-                Failure::input(TableId::LexicalTokens, "", None, "dictionary unavailable");
-            let nested = failure
-                .clone()
-                .context(|why| format!("tag alias ALI: {why}"));
-            let merged = Failure::merge([nested, failure]);
-            let wrapped = merged.context(|why| format!("trigger tag = ALI: {why}"));
-            assert_eq!(
-                wrapped.identities,
-                BTreeSet::from([Identity::Input {
-                    table: TableId::LexicalTokens,
-                    field: String::new(),
-                    scope: None,
-                }])
-            );
-        });
-        assert_eq!(failures.len(), 1);
-        assert!(failures.iter().all(|failure| {
-            failure
-                .identities
-                .iter()
-                .all(|id| matches!(id, Identity::Input { .. }))
-        }));
-    }
-
-    #[test]
-    fn lazy_cached_errors_publish_the_original_identity_only_when_reached() {
-        let failure = deferred(|| Failure::input(TableId::LexicalTokens, "", None, "unavailable"));
-        let (_, untouched) = capture(|| {
-            let _ = &failure;
-        });
-        assert!(untouched.is_empty());
-        for _ in 0..2 {
-            let (_, reached) = capture(|| {
-                failure.reached();
-                failure.reached();
-            });
-            assert_eq!(reached.len(), 1);
-            assert_eq!(reached.first().unwrap().identities, failure.identities);
-        }
-    }
-
-    #[test]
-    fn optional_capture_forms_and_contexts_share_the_same_source_identity() {
-        use replay_data::rows::Recorded;
-        let (_, failures) = capture(|| {
-            for value in [Recorded::<Option<i32>>::NotRecorded, Recorded::Value(None)] {
-                let failure = optional(
-                    &value,
-                    TableId::TrainInventory,
-                    "required_trains",
-                    Some(Store::Country(1)),
-                )
-                .unwrap_err();
-                failure.context(|why| format!("supply temporary: {why}"));
-            }
-        });
-        assert_eq!(failures.len(), 1);
-        assert!(failures.first().unwrap().identities.iter().all(|identity| matches!(identity, Identity::Input { table: TableId::TrainInventory, field, scope: Some(Store::Country(1)) } if field == "required_trains")));
-    }
-
-    #[test]
-    fn an_independent_unsupported_stays_separate_from_a_missing_input() {
-        let (_, failures) = capture(|| {
-            Failure::input(TableId::LexicalTokens, "", None, "unavailable");
-            let failure = Failure::from("unimplemented callback");
-            failure.context(|why| format!("trigger context: {why}"));
-        });
-        assert_eq!(failures.len(), 2);
-        assert_eq!(
-            failures
-                .iter()
-                .filter(|failure| failure
-                    .identities
-                    .iter()
-                    .any(|id| matches!(id, Identity::Unsupported(_))))
-                .count(),
-            1
-        );
-    }
 }

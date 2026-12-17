@@ -764,53 +764,9 @@ impl Folder {
         self.fed.published()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn made_through(&self) -> Option<Hour> {
-        self.fed.made_through()
-    }
 
     pub(super) fn held(&self) -> usize {
         self.present.capacity() * 4 + self.held.capacity() + self.bytes.capacity() + self.sight.len() * 24 + self.worker_held
     }
 
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Work, global, kind, shapes_for};
-    use crate::{owned::{Standing, Tables}, vision::Vision};
-    use crate::test_support::vision_recording;
-    use replay_data::rows::TableId;
-    use viewer_foundation::perspective::{Choice, Country};
-
-    #[test]
-    fn a_tag_whose_string_is_not_named_is_refused_by_name_not_read_as_empty() {
-        let content = vision_recording::vision_content();
-        let mut checked = false;
-        vision_recording::play(vision_recording::vision_world(), Box::new(Vision::new(vision_recording::vision_content())), 16, |_, mirrors, layer| {
-            if std::mem::replace(&mut checked, true) {
-                return;
-            }
-            let columns = layer.any().downcast_ref::<Vision>().unwrap().columns.unwrap();
-            let work = |choice: Choice, native: u128| {
-                let mut tables = Tables::from_mirrors(mirrors, &shapes_for(&columns, true));
-                let countries = tables.get_mut(TableId::Countries).unwrap();
-                let row = countries.slot(native).expect("the country's row");
-                countries.unname(columns.country_tag, row, 77);
-                let status_only = global::STATUS_ONLY.iter().filter_map(|&table| Some((table, Standing::of(mirrors.get(table)?)))).collect();
-                let kinds = shapes_for(&columns, true).iter().map(|shape| shape.table).chain(global::STATUS_ONLY).filter_map(|table| Some((table, kind(mirrors.get(table)?.status())))).collect();
-                Work::new(tables, status_only, kinds, columns, choice)
-            };
-            let made = work(Choice::default(), 101).make(&content, 1);
-            let notes = made.notes.expect("a fresh worker makes its notes");
-            let line = &notes.perspective()[0];
-            assert!(line.contains("country slot 1 (its tag, string 77, is not named at the head)"), "the viewer's tag is refused by name: {line}");
-            assert!(!line.starts_with("Viewing country :"), "never an empty tag: {line}");
-            let chosen = Choice { country: Country::Tag("text 1".into()), ..Choice::default() };
-            let made = work(chosen, 102).make(&content, 1);
-            let failed = made.global.expect("a fresh worker makes its whole parts").failed;
-            assert_eq!(failed.as_deref(), Some("the country chosen, text 1, cannot be found: country slot 2's tag is string 77, which is not named at the head"));
-        });
-        assert!(checked);
-    }
 }

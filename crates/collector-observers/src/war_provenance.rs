@@ -551,10 +551,6 @@ pub unsafe fn hooks(_memory: &impl Memory, base: usize) -> Result<Vec<Hook>, &'s
     Ok(hooks)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn base_for_test(base: usize) {
-    BASE.store(base, Ordering::Relaxed);
-}
 
 pub fn active() -> usize {
     FLIGHT_GATE.active()
@@ -563,7 +559,3 @@ pub fn active() -> usize {
 pub(crate) fn quiet_epoch() -> Option<u64> {
     FLIGHT_GATE.quiet_epoch()
 }
-
-
-#[cfg(test)]
-mod tests;

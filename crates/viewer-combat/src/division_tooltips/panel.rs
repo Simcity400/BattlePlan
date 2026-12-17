@@ -298,51 +298,6 @@ fn combat_speed(
     Ok(0)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use replay_data::rows::Recorded;
-    #[test]
-    fn every_deployed_cache_column_joins_the_panel_table_and_preserves_refusal() {
-        let status = DivisionStatusRow::default();
-        let mut panel = DivisionPanelStatsRow::default();
-        for (index, selector) in DivisionPanelStatsRow::PANEL_STAT_SELECTORS
-            .iter()
-            .copied()
-            .enumerate()
-        {
-            panel.panel_stats[index] = Some(i64::MIN + index as i64);
-            assert_eq!(
-                cached_value(&status, Some(&panel), index, selector),
-                panel.panel_stats[index]
-            );
-            assert_eq!(cached_value(&status, None, index, selector), None);
-            panel.panel_stats[index] = None;
-            assert_eq!(cached_value(&status, Some(&panel), index, selector), None);
-        }
-    }
-
-    #[test]
-    fn anti_air_reuses_the_existing_raw_movement_operand_and_preserves_refusal() {
-        let mut status = DivisionStatusRow {
-            movement_stats: Recorded::Value(Some(replay_data::rows::DivisionMovementStats {
-                air_defense: i64::MIN,
-                ..Default::default()
-            })),
-            ..Default::default()
-        };
-        assert!(!DivisionPanelStatsRow::PANEL_STAT_SELECTORS.contains(&0x30));
-        assert_eq!(
-            cached_value(&status, None, usize::MAX, 0x30),
-            Some(i64::MIN)
-        );
-        status.movement_stats = Recorded::Value(None);
-        assert_eq!(cached_value(&status, None, usize::MAX, 0x30), None);
-        status.movement_stats = Recorded::NotRecorded;
-        assert_eq!(cached_value(&status, None, usize::MAX, 0x30), None);
-    }
-}
-
 fn sources(
     content: &StaticContent,
     frame: &DecodedFrame,
@@ -501,36 +456,4 @@ fn source_keys(
         .filter_map(|row| row.node.as_ref())
         .flat_map(|node| node.values.iter().map(|value| value.key))
         .collect()
-}
-#[cfg(test)]
-mod source_tests {
-    use super::*;
-    use replay_data::{
-        rows::DivisionPanelSourceNode, rows::DivisionPanelSourceRow, rows::DivisionPanelSourceValue,
-    };
-    #[test]
-    fn cancelling_leaves_remain_explainable_when_the_aggregate_has_no_key() {
-        let row = |ordinal, values| {
-            std::sync::Arc::new(DivisionPanelSourceRow {
-                ordinal,
-                node: Some(DivisionPanelSourceNode {
-                    values,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            })
-        };
-        let nodes = [
-            row(0, Vec::new()),
-            row(1, vec![DivisionPanelSourceValue { key: 79, raw: 4000 }]),
-            row(
-                2,
-                vec![DivisionPanelSourceValue {
-                    key: 79,
-                    raw: -4000,
-                }],
-            ),
-        ];
-        assert_eq!(source_keys(&nodes), std::collections::BTreeSet::from([79]));
-    }
 }

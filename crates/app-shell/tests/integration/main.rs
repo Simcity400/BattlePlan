@@ -10,6 +10,7 @@ mod camera_mode;
 mod commander_dossier;
 mod compaction_follower;
 mod data_cli;
+mod datasets_sweep;
 mod detail_host;
 mod export_capture;
 mod export_dashboard;
@@ -20,3 +21,4 @@ mod identity;
 #[cfg(windows)]
 mod shutdown;
 mod special_project_window;
+mod widgets_sweep;

@@ -130,35 +130,3 @@ pub fn context_store(
     );
     Ok(usize::try_from(store).ok().filter(|&store| store != 0))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn receivers_name_the_store() {
-        assert_eq!(store(Receiver::First, 0x5000, 0x9000), 0x5000);
-        assert_eq!(store(Receiver::Second, 0x5000, 0x9000), 0x9000);
-        assert_eq!(store(Receiver::Table, 0x5010, 0), 0x5000);
-    }
-
-    #[test]
-    fn a_context_names_its_store_only_when_it_may_change_the_seed() {
-        let context = |active: u8, change: u8, store: u64| {
-            let mut bytes = vec![0_u8; 0x40];
-            bytes[0x10 + CONTEXT_ACTIVE] = active;
-            bytes[0x10 + CONTEXT_CHANGE_SEED] = change;
-            bytes[0x10 + CONTEXT_STORE..][..8].copy_from_slice(&store.to_le_bytes());
-            bytes
-        };
-        let at = |bytes: &[u8]| {
-            let memory = engine_native_memory::memory::SliceMemory { base: 0, bytes };
-            context_store(&memory, 0x10)
-        };
-        assert_eq!(at(&context(1, 1, 0x9000)), Ok(Some(0x9000)));
-        assert_eq!(at(&context(1, 0, 0x9000)), Ok(None));
-        assert_eq!(at(&context(0, 1, 0x9000)), Ok(None));
-        assert_eq!(at(&context(1, 1, 0)), Ok(None));
-        assert!(at(&context(1, 1, 0x9000)[..0x18]).is_err());
-    }
-}

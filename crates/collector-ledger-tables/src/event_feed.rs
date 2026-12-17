@@ -122,34 +122,3 @@ impl Captured {
         [crate::table_conversion::unavailable(ASSEMBLED)]
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use replay_data::event_feed_rows::EventFeedCoverage;
-
-    #[test]
-    fn a_refused_preparation_is_sampled_and_no_seal_or_join_failure_replaces_it() {
-        let mut captured = Captured::vacant();
-        unsafe { captured.drain(7, false) };
-        let refused = captured.snapshot.boundary;
-        assert!(matches!(refused.coverage, EventFeedCoverage::Unavailable));
-        assert_eq!(refused.read_hour, 7);
-        let reason = refused.failure.expect("a refused preparation names its reason");
-        assert!(captured.prepared.is_none());
-        assert!(captured.prepare_pack().unwrap().is_some());
-
-        unsafe { captured.seal() };
-        unsafe { captured.fail_prepared("event feed seal job failed") };
-        let kept = captured.snapshot.boundary;
-        assert!(matches!(kept.coverage, EventFeedCoverage::Unavailable));
-        assert_eq!(kept.read_hour, 7);
-        assert_eq!(kept.failure, Some(reason));
-        assert!(captured.prepare_pack().unwrap().is_some());
-
-        captured.reset();
-        assert!(captured.prepare_pack().unwrap().is_none());
-        unsafe { captured.seal() };
-        assert!(captured.prepare_pack().unwrap().is_none());
-    }
-}

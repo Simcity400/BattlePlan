@@ -1739,6 +1739,3 @@ fn pointer(memory: &impl Memory, object: usize, offset: usize) -> Option<usize> 
         .ok()
         .filter(|&pointer| pointer != 0)
 }
-
-#[cfg(test)]
-mod tests;

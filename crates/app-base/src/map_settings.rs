@@ -159,6 +159,3 @@ impl GameSettings {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

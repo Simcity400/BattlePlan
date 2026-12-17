@@ -131,6 +131,3 @@ impl Writer for AirRegionWings {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

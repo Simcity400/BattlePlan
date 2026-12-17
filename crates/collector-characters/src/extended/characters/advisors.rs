@@ -1,6 +1,6 @@
 use super::*;
 use engine_allocation::{default_vec, owned_vec, reserve, reserve_exact, resize, vec};
-#[cfg(any(test, feature = "advisor_profile"))]
+#[cfg(feature = "advisor_profile")]
 use std::cell::Cell;
 #[cfg(feature = "advisor_profile")]
 const DIAGNOSTIC_SLOTS: usize = 5;
@@ -171,24 +171,6 @@ impl Section {
         self.previous = empty_owned();
         self.update_charge();
     }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn decode(&self, captured: &mut Captured) {
-        let rows = self.result.outcome.len();
-        if let Err(reason) = captured.reserve_advisors(AdvisorDemand {
-            rows,
-            bytes: self.result.bytes_len,
-            overflowed: false,
-        }) {
-            captured
-                .advisors
-                .primary(ReadResult::rows(Outcome::Unavailable { reason }));
-        } else {
-            captured.advisors.rows.rows[..rows].copy_from_slice(&self.current.rows[..rows]);
-            captured.advisors.bytes.first[..self.result.bytes_len]
-                .copy_from_slice(&self.current.bytes[..self.result.bytes_len]);
-            captured.advisors.primary(self.result);
-        }
-    }
     fn prepare(&mut self) {
         if self.census {
             self.plan.prepare();
@@ -220,35 +202,6 @@ impl Section {
             None => self.plan.prepare(),
         }
         self.update_charge();
-    }
-    #[cfg(test)]
-    fn capture(
-        &mut self,
-        memory: &impl Memory,
-        context: CharactersCopyContext,
-        observer: &dyn Changes,
-    ) {
-        let roster =
-            ccharacter_manager::Roster::read(memory, context.base, context.game_state).unwrap();
-        let geometry = (0, roster.count());
-        self.capture_section(
-            memory,
-            context,
-            observer,
-            Source::Roster { roster, geometry },
-            false,
-        );
-    }
-    #[cfg(test)]
-    fn capture_section(
-        &mut self,
-        memory: &impl Memory,
-        context: CharactersCopyContext,
-        observer: &dyn Changes,
-        source: Source<'_>,
-        count_only: bool,
-    ) {
-        self.capture_section_mode(memory, context, observer, source, count_only)
     }
 
     fn capture_section_mode_parallel(
@@ -1552,15 +1505,6 @@ impl Modifiers {
         self.update_charge();
     }
 
-    #[cfg(test)]
-    fn capture<'a>(
-        &mut self,
-        memory: &impl Memory,
-        rows: impl Iterator<Item = &'a cadvisor::Row> + Clone,
-    ) {
-        self.capture_mode(memory, rows.map(|row| (None, row)))
-    }
-
     fn capture_mode_parallel<'a>(
         &mut self,
         memory: &impl Memory,
@@ -1974,19 +1918,6 @@ struct Quiet {
 }
 static LIVE_DEFINITIONS: [[std::sync::atomic::AtomicUsize; 3]; 2] =
     [const { [const { std::sync::atomic::AtomicUsize::new(0) }; 3] }; 2];
-#[cfg(any(test, feature = "test-support"))]
-pub(super) fn forget_live() {
-    for hint in [
-        &LIVE_MODIFIER_ROWS,
-        &LIVE_MODIFIER_BYTES,
-        &LIVE_TOOLTIP_BYTES,
-    ]
-    .into_iter()
-    .chain(LIVE_DEFINITIONS.iter().flatten())
-    {
-        hint.store(0, std::sync::atomic::Ordering::Relaxed);
-    }
-}
 pub(super) fn remember_definition_demand(demand: [cadvisor::DefinitionDemand; 2]) {
     for (storage, demand) in LIVE_DEFINITIONS.iter().zip(demand) {
         for (target, count) in storage
@@ -2058,13 +1989,6 @@ impl Cache {
             },
         );
         true
-    }
-    #[cfg(test)]
-    pub(super) fn observe_roles(
-        &mut self,
-        changes: &'static dyn collector_observers::character_changes::Changes,
-    ) {
-        self.modifiers.roles = RoleObservation::with(changes);
     }
     pub fn needs_growth(&self) -> bool {
         self.sections.iter().any(Section::needs_growth) || self.modifiers.needs_growth()
@@ -2562,5 +2486,3 @@ impl<M: Memory> Memory for Counted<'_, M> {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub mod tests;

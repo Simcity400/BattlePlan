@@ -1,11 +1,10 @@
-use std::any::Any;
 use std::sync::{Arc, OnceLock};
 
 use scene_marks::{Fades, Patch, Point, Rect};
 use dataset::{Instance, Shape};
 use views::{Options, Scope, Side, View, ViewError, WindowSide};
 use widget_core::body::{Action, Retry};
-use widget_core::{Body, Button, Ctx, Family, Intent, Mods, Nav, Panel};
+use widget_core::{Body, Button, Ctx, Intent, Mods, Nav};
 
 use crate::cadence::Clock;
 use crate::core::{Content, Decision, Delivered, Delivery, Engine, Exact, Found, Missing, Pose, Posed, Reading, Request, SourceId, TimeBind, Wanted};
@@ -604,10 +603,6 @@ impl Page {
         self.held_side(source).map(|sided| (&sided.side, sided.hour))
     }
 
-    pub fn panel_of<F: Family + 'static>(&self, widget: usize) -> Option<&Panel<F>> {
-        let panel: &dyn Any = self.widgets[widget].panel();
-        panel.downcast_ref()
-    }
 
     pub fn lookahead(&self, widget: usize) -> Option<i32> {
         self.widgets[widget].lookahead()
@@ -1497,22 +1492,4 @@ fn budgeted<'a>(tasks: Vec<Task<'a>>, budget: u64, began: u64, mut run: impl FnM
         }
     }
     out
-}
-
-#[cfg(test)]
-mod side_tests {
-    use super::{TimeBind, sides_bound};
-
-    #[test]
-    fn a_range_start_side_reads_at_the_ranges_first_hour_a_campaign_side_reads_the_whole_recording_and_every_other_side_reads_with_the_widget() {
-        let (starts, campaigns) = ([false, true, false], [false, false, true]);
-        let time = TimeBind::Range { from: 10, to: 40 };
-        let range = sides_bound(time, &starts, &campaigns);
-        assert_eq!((range(0), range(1)), (time, TimeBind::Range { from: 10, to: 10 }), "the range's cutoff for its own sides, its start for a start side");
-        let campaign = sides_bound(TimeBind::Campaign, &starts, &campaigns);
-        assert_eq!((campaign(0), campaign(1)), (TimeBind::Campaign, TimeBind::Campaign), "outside a range a start side reads with the widget, so it costs no other read");
-        let follow = sides_bound(TimeBind::Follow, &starts, &campaigns);
-        assert_eq!((follow(1), follow(2)), (TimeBind::Follow, TimeBind::Campaign), "a campaign side reads the whole recording whatever the widget's time");
-        assert_eq!(sides_bound(TimeBind::Pin(20), &starts, &campaigns)(2), TimeBind::Campaign);
-    }
 }

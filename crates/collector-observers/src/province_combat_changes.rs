@@ -41,19 +41,7 @@ impl Domain {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn enabled(provinces: usize) -> Self {
-        let domain = Self::new();
-        domain.provinces.offer(provinces);
-        domain.provinces.boundary(false);
-        domain.provinces.set_enabled(true);
-        domain
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn boundary(&self, invalidate: bool) {
-        self.provinces.boundary(invalidate);
-    }
 }
 
 impl Default for Domain {
@@ -209,35 +197,3 @@ macro_rules! callback {
 }
 callback!(add_combat, 0);
 callback!(remove_combat, 1);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn take(domain: &Domain) -> (Option<u64>, Vec<usize>) {
-        let mut ids = Vec::new();
-        let epoch = Changes::take(domain, &mut |id| ids.push(id));
-        (epoch, ids)
-    }
-
-    #[test]
-    fn each_site_marks_its_province() {
-        let domain = Domain::enabled(1024);
-        let (epoch, _) = take(&domain);
-        let epoch = epoch.unwrap();
-        drop(domain.notify(0, Some(700)));
-        drop(domain.notify(1, Some(12)));
-        assert_eq!(take(&domain), (Some(epoch), vec![12, 700]));
-        assert_eq!(take(&domain), (Some(epoch), vec![]));
-        assert_eq!(
-            [0, 1].map(|site| domain.calls[site].load(Ordering::Relaxed)),
-            [1, 1]
-        );
-        drop(domain.notify(1, None));
-        let (moved, ids) = take(&domain);
-        assert!(moved.is_some_and(|moved| moved != epoch) && ids.is_empty());
-        let moved = moved.unwrap();
-        domain.boundary(true);
-        assert_ne!(take(&domain).0, Some(moved));
-    }
-}

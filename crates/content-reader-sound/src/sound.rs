@@ -763,6 +763,3 @@ fn join(directory: &str, file: &str) -> String {
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
-
-#[cfg(test)]
-mod tests;

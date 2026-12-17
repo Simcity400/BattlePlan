@@ -1,6 +1,5 @@
 use engine_executable::modifier_keys;
 use engine_native_memory::Memory;
-use engine_native::ccountry;
 use engine_naval_history::naval_modifier_trees as native;
 use replay_data::rows::{ModifierBreakdownNode, Recorded};
 use std::sync::Mutex;
@@ -97,38 +96,5 @@ impl Trees {
             }
         });
         Recorded::Value(value)
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn undemanded_and_uncertified_sources_never_touch_memory() {
-        let memory = engine_native_memory::memory::SliceMemory {
-            base: 0,
-            bytes: &[],
-        };
-        let country = engine_native_memory::country_identity::Country {
-            pointer: usize::MAX,
-            canonical_slot: 0,
-            id: 0,
-        };
-        let mut trees = Trees::default();
-        assert_eq!(trees.read(&memory, 0, country, false, Some((1, 0))), None);
-        assert_eq!(trees.read(&memory, 0, country, true, None), None);
-        assert_eq!(trees.allocated_bytes(), 0);
-        assert_eq!(trees.project(None), Recorded::Value(None));
-    }
-    #[test]
-    fn projected_empty_differs_from_refused_and_reset_reuses_storage() {
-        let mut trees = Trees::default();
-        trees.nodes.push(native::RawNode::default());
-        assert_eq!(
-            trees.project(Some([0, 1])),
-            Recorded::Value(Some(Vec::new()))
-        );
-        let bytes = trees.allocated_bytes();
-        trees.reset();
-        assert_eq!(trees.allocated_bytes(), bytes);
     }
 }

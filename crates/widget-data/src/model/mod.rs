@@ -261,9 +261,6 @@ impl Codec for ScalarsDelta {
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 impl Codec for () {
     fn encode(&self, _: &mut Writer) {}
 

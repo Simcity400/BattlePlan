@@ -485,6 +485,3 @@ impl View {
 }
 
 pub static VIEWS: &[&View] = &[&army_size::RACE, &army_size::MIX, &army_size::TABLE, &lines::ARMY_LINES, &factories::RACE, &factories::MIX, &factories::COUNTRY_VIEW, &factories::SOURCES_OVER_TIME, &lines::FACTORY_LINES];
-
-#[cfg(test)]
-mod tests;

@@ -130,6 +130,3 @@ impl IdentityBatch {
             .map(|row| u64::from_le_bytes(self.slots[row * 8..][..8].try_into().unwrap()) as usize)
     }
 }
-
-#[cfg(test)]
-mod tests;

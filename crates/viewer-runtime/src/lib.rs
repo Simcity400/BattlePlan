@@ -1,7 +1,3 @@
-#[cfg(test)]
-#[global_allocator]
-static TEST_ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
-
 pub mod builder_pool;
 pub mod count_math;
 pub mod debug_fields;
@@ -35,8 +31,6 @@ pub mod redraws;
 pub mod resource_origins;
 pub mod retirement;
 pub mod simulation_rate;
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support;
 pub mod unit_class;
 pub mod unit_handle;
 pub mod view_record;

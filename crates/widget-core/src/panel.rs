@@ -170,12 +170,6 @@ fn shared_zoomed(cx: &Ctx<'_>, zoom: Scaled) -> Option<Arc<Zoomed>> {
     Some(result.0)
 }
 
-#[cfg(test)]
-pub(crate) fn with_zoom_cache_locked<R>(f: impl FnOnce() -> R) -> R {
-    let _guard = ZOOM_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    f()
-}
-
 fn bodied<'a>(zoomed: Option<&'a Arc<Zoomed>>, (zoom, names): (Scaled, bool), cx: &Ctx<'a>) -> Ctx<'a> {
     match zoomed.filter(|z| z.zoom == zoom && z.revision == cx.revision) {
         Some(z) => Ctx { tokens: &z.tokens, styles: &z.styles, text: cx.text.restyled(&z.tokens), names, ..*cx },
@@ -842,11 +836,6 @@ impl<F: Family> Panel<F> {
         Measure { frame: backed(std::borrow::Cow::Borrowed(&self.frame), self.drill()).into_owned(), footers: self.footers, size: self.size, state: self.state.clone(), zoom: self.scale(), zoomed: self.zoomed.clone(), natural: self.natural }
     }
 
-    #[cfg(test)]
-    pub(crate) fn zoomed_ptr(&self) -> Option<usize> {
-        self.zoomed.as_ref().map(|entry| Arc::as_ptr(entry) as usize)
-    }
-
     pub fn state(&self) -> &F::State {
         &self.state
     }
@@ -1297,19 +1286,8 @@ impl<F: Family> Panel<F> {
         Some((&**model, &laid.layout))
     }
 
-    pub(crate) fn unsettled(&self) -> Option<(F::State, F::State)> {
-        let (model, layout) = self.shown()?;
-        let again = F::settle(model, layout, &self.state);
-        (again != self.state).then(|| (self.state.clone(), again))
-    }
 
-    pub(crate) fn pointer(&self) -> Option<Point> {
-        self.pointer
-    }
 
-    pub(crate) fn picked_epoch(&self) -> Option<u64> {
-        self.picked
-    }
 
     pub fn drawn(&self) -> Vec<crate::fact::Drawn> {
         let mut d = self.shown().map_or_else(Vec::new, |(model, layout)| F::drawn(model, layout));

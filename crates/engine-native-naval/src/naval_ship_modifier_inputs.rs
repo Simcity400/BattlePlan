@@ -1041,6 +1041,3 @@ pub fn visit_sources<const TERMINAL: bool>(
     globals_kept(memory, base, &mut memo, emit)?;
     Ok(row)
 }
-
-#[cfg(test)]
-mod tests;

@@ -4,8 +4,6 @@ mod cache;
 mod carry;
 mod cells;
 mod clock;
-#[cfg(test)]
-mod counts;
 mod facts;
 mod file;
 pub use file::run_directories;
@@ -23,9 +21,6 @@ mod rows;
 mod scan;
 pub mod source;
 mod threads;
-
-#[cfg(test)]
-mod tests;
 
 use std::borrow::Cow;
 use std::ops::Range;

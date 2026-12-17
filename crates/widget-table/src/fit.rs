@@ -570,11 +570,6 @@ fn desired_content(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
     }
 }
 
-#[cfg(test)]
-pub fn natural(model: &TableModel, column: usize, sorted: Option<usize>, cx: &Ctx<'_>) -> f32 {
-    natural_with(model, column, sorted, true, Measure::AtRest, 0.0, cx)
-}
-
 fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named: bool, measure: Measure, lanes: f32, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let look = model.look(column);

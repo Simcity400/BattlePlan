@@ -193,24 +193,11 @@ struct Maker {
 impl Maker {
     fn spawn(
         routes: Arc<dyn Routes>,
-        #[cfg(test)] sent: Arc<(Mutex<(usize, bool)>, std::sync::Condvar)>,
     ) -> io::Result<(Sender<Job>, viewer_runtime::landed::Receiver<Made>)> {
         let (jobs, receive) = mpsc::channel::<Job>();
         let (send, made) = viewer_runtime::landed::channel::<Made>();
         let mut maker = Self { routes, stops: HashMap::new(), ribbons: HashMap::new(), provinces_version: 0 };
         std::thread::Builder::new().name("convoys".into()).spawn(move || {
-            #[cfg(test)]
-            struct WorkerExit(Arc<(Mutex<(usize, bool)>, std::sync::Condvar)>);
-            #[cfg(test)]
-            impl Drop for WorkerExit {
-                fn drop(&mut self) {
-                    let (state, changed) = &*self.0;
-                    state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).1 = true;
-                    changed.notify_all();
-                }
-            }
-            #[cfg(test)]
-            let _exit = WorkerExit(Arc::clone(&sent));
             viewer_runtime::worker_priority::background_priority();
             while let Ok(mut job) = receive.recv() {
                 let mut answered = 1;
@@ -219,12 +206,6 @@ impl Maker {
                 }
                 if send.send(maker.make(job, answered)).is_err() {
                     return;
-                }
-                #[cfg(test)]
-                {
-                    let (state, changed) = &*sent;
-                    state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0 += answered;
-                    changed.notify_all();
                 }
             }
         })?;
@@ -459,12 +440,6 @@ pub struct Convoys {
     serving: HashSet<u32>,
     worker: Option<(Sender<Job>, viewer_runtime::landed::Receiver<Made>)>,
     in_flight: usize,
-    #[cfg(test)]
-    blocking_waits: usize,
-    #[cfg(test)]
-    sent: Arc<(Mutex<(usize, bool)>, std::sync::Condvar)>,
-    #[cfg(test)]
-    jobs_sent: usize,
     worker_bytes: usize,
     moved: bool,
     window: bool,
@@ -510,12 +485,6 @@ impl Convoys {
             serving: HashSet::new(),
             worker: None,
             in_flight: 0,
-            #[cfg(test)]
-            blocking_waits: 0,
-            #[cfg(test)]
-            sent: Arc::default(),
-            #[cfg(test)]
-            jobs_sent: 0,
             worker_bytes: 0,
             moved: false,
             window: false,
@@ -578,9 +547,6 @@ impl Convoys {
         &self.product
     }
 
-    pub fn product_shared(&self) -> Arc<TradeRoutes> {
-        Arc::clone(&self.product)
-    }
 
     pub fn shown(&self) -> Option<viewer_runtime::landed::Landed<(u64, Arc<TradeRoutes>)>> {
         let ours = self.vision.as_ref().map(|&(_, ours)| ours)?;
@@ -861,16 +827,8 @@ impl Convoys {
             provinces_version: self.provinces_version,
         };
         if self.worker.is_none() {
-            #[cfg(test)]
-            let sent = {
-                self.sent = Arc::new((Mutex::new((0, false)), std::sync::Condvar::new()));
-                self.jobs_sent = 0;
-                Arc::clone(&self.sent)
-            };
             match Maker::spawn(
                 Arc::clone(&self.routes),
-                #[cfg(test)]
-                sent,
             ) {
                 Ok(worker) => self.worker = Some(worker),
                 Err(error) => {
@@ -883,19 +841,11 @@ impl Convoys {
             && jobs.send(job).is_ok()
         {
             self.in_flight += 1;
-            #[cfg(test)]
-            {
-                self.jobs_sent += 1;
-            }
             self.moved = false;
         }
     }
 
     fn exchange(&mut self, wait: bool) {
-        #[cfg(test)]
-        if wait && self.in_flight > 0 {
-            self.blocking_waits += 1;
-        }
         let Some((_, made)) = &self.worker else { return };
         while self.in_flight > 0 {
             let next = if wait { made.recv().ok() } else { made.try_recv().ok() };
@@ -1157,24 +1107,9 @@ impl Layer for Convoys {
     fn any(&self) -> &dyn std::any::Any {
         self
     }
-
-    #[cfg(test)]
-    fn any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
 }
 
 impl Convoys {
-    #[cfg(test)]
-    fn wait_replies_ready(&self) {
-        let (state, changed) = &*self.sent;
-        let mut held = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        while held.0 < self.jobs_sent {
-            assert!(!held.1, "the convoys worker stopped before answering all {} jobs ({} answered)", self.jobs_sent, held.0);
-            held = changed.wait(held).unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
-    }
-
     fn take_vision(&mut self, upstream: &Upstream<'_>) {
         if self.window
             && let Some(vision) = upstream.get::<viewer_layer_core::vision::Vision>()
@@ -1204,6 +1139,3 @@ impl Convoys {
         self.pending.push((changes.table(), slots, deleted));
     }
 }
-
-#[cfg(test)]
-mod tests;

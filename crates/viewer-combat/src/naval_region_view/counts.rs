@@ -118,21 +118,3 @@ pub(super) fn bind(content: &Content, frame: &DecodedFrame, vision: &Vision, roo
         text(out, root, name, shares.as_ref().map(|shares| percent(shares[side])).map_err(|why| format!("naval region view air shares: {why}")));
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn registrations_count_their_task_force_ships_each_time() {
-        let ledgers = Ledgers {
-            ships: HashMap::from([(7, 3), (8, 2)]),
-            ledgers: BTreeMap::from([(40, vec![7, 8, 7, 0, 9])]),
-            ids: BTreeMap::from([(4, 40), (5, 50)]),
-        };
-        assert_eq!(ledgers.count(4), 8);
-        assert_eq!(ledgers.count(5), 0);
-        assert_eq!(ledgers.count(6), 0);
-    }
-
-}

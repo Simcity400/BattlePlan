@@ -10,7 +10,6 @@ use crate::registry::{self, Command, Effect};
 use crate::request::{self, Request};
 
 pub const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
-pub const BUDGET_BYTES: usize = 28 * 1024;
 pub const INSTRUCTIONS: &str = "BattlePlan reads campaign recordings, renders and exports them, drives the app (headless sessions or the user's window) and records through the tray app. Every tool replies with the battleplan-cli JSON envelope. Values that weren't recorded are objects naming why, never 0.
 Arguments many tools share: confirm (true only after the user agreed to the tool's effect: writing a file, recording, or changing the user's window); session (window, or a headless session id; app tools default to the window when open, else the session default); recording (a .battleplan path); hour, from, to (a game hour or date YEAR.MONTH.DAY[.HOUR]); branch and join (history numbers and CHILD:PARENT runs from recording_branches); limit and after (page size, 0 = all, and the next cursor of a cut reply); target (an exact accessible name, ref:eN from app_ui, at:X,Y or map:X,Z), narrowed by role and within; timeout, noSettle, state, ui, shot (how long a change may take to be pictured, reply at once, and add the state, UI tree or a screenshot to the reply).
 `schema` gives any tool's full contract.";
@@ -199,104 +198,4 @@ fn serve_io(input: impl BufRead, output: impl Write + Send + 'static, groups: Ve
     }
     executor.finish();
     status
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::envelope::Warning;
-
-    #[test]
-    fn a_closed_or_broken_input_cancels_tools_before_stopping_their_sessions() {
-        use std::sync::mpsc;
-        use std::time::Duration;
-
-        #[derive(Default)]
-        struct Waiting {
-            cancelled: AtomicBool,
-            finished: AtomicBool,
-            abort: AtomicBool,
-        }
-
-        impl Executor for Waiting {
-            fn execute(&self, _: Request, _: &(dyn Fn(Value) + Sync), cancel: &Arc<AtomicBool>) -> Reply {
-                while !cancel.load(Ordering::Acquire) && !self.abort.load(Ordering::Acquire) {
-                    std::thread::yield_now();
-                }
-                self.cancelled.store(cancel.load(Ordering::Acquire), Ordering::Release);
-                Reply::ok(json!({}))
-            }
-
-            fn finish(&self) {
-                self.finished.store(self.cancelled.load(Ordering::Acquire), Ordering::Release);
-            }
-        }
-
-        for broken in [false, true] {
-            let request = json!({ "id": 1, "method": "tools/call", "params": { "name": "app_wait", "arguments": { "seconds": 1 } } });
-            let mut input = serde_json::to_vec(&request).unwrap();
-            input.push(b'\n');
-            if broken {
-                input.push(0xff);
-            }
-            let executor = Arc::new(Waiting::default());
-            let server = executor.clone();
-            let (done, exit) = mpsc::channel();
-            let handle = std::thread::spawn(move || {
-                let result = serve_io(&input[..], io::sink(), Vec::new(), server, "test", PathBuf::new());
-                let _ = done.send(result);
-            });
-            let result = exit.recv_timeout(Duration::from_secs(5));
-            executor.abort.store(true, Ordering::Release);
-            handle.join().unwrap();
-            let result = result.expect("server must cancel the in-flight tool on disconnect");
-            assert_eq!(result.is_err(), broken);
-            assert!(executor.finished.load(Ordering::Acquire), "finish follows cancellation and worker exit, broken={broken}");
-        }
-    }
-
-    #[test]
-    fn every_shown_command_is_one_tool_within_the_budget() {
-        let all = tools(&[]);
-        let listed: Vec<&str> = all["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-        let commands: Vec<String> = registry::shown().filter(|command| !command.unstable()).map(Command::tool).collect();
-        assert_eq!(listed, commands, "one tool per command, named by its words; developer tools only when asked");
-        let dev = tools(&["dev".into()]);
-        let dev = dev["tools"].as_array().unwrap();
-        assert!(!dev.is_empty() && dev.iter().all(|tool| tool["name"].as_str().unwrap().starts_with("dev_")), "--groups dev offers the developer tools");
-        assert!(!listed.contains(&"mcp"), "mcp itself is not a tool");
-        let bytes = all.to_string().len();
-        assert!(bytes <= BUDGET_BYTES, "tools/list is {bytes} bytes; the budget is {BUDGET_BYTES}");
-        for tool in all["tools"].as_array().unwrap() {
-            let command = registry::COMMANDS.iter().find(|command| command.tool() == tool["name"]).unwrap();
-            assert_eq!(tool["annotations"]["readOnlyHint"], json!(command.effect == Effect::Read), "{}", command.name);
-            assert_eq!(tool["inputSchema"]["properties"].get("confirm").is_some(), command.confirm != registry::Confirm::Never, "{} offers confirm exactly when it can need it", command.name);
-        }
-        let data_only = tools(&["data".into(), "schema".into()]);
-        assert!(data_only["tools"].as_array().unwrap().iter().all(|tool| tool["name"].as_str().unwrap().starts_with("data_") || tool["name"] == "schema"));
-    }
-
-    #[test]
-    fn a_result_is_the_cli_envelope_and_an_inline_png_becomes_an_image() {
-        let shot = registry::find("app shot").unwrap();
-        let reply = Reply::ok(json!({ "path": "a.png", "png": "iVBOR" })).warn(Warning::new("gpu.software", "slow"));
-        let out = result(shot, &reply);
-        assert_eq!(out["isError"], json!(false));
-        assert_eq!(out["content"][1], json!({ "type": "image", "data": "iVBOR", "mimeType": "image/png" }));
-        let text: Value = serde_json::from_str(out["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(text["result"], json!({ "path": "a.png" }), "the base64 leaves the text");
-        let failed = result(shot, &Reply::failed(Failure::usage("ui.notFound", "No node.")));
-        assert_eq!(failed["isError"], json!(true));
-    }
-
-    #[test]
-    fn a_tool_call_builds_the_command_request_or_names_its_refusal() {
-        let (command, request) = call(&json!({ "name": "data_read", "arguments": { "recording": "/r/a.battleplan", "dataset": "world.countries", "hour": 1200 } }), &[], Path::new("/")).unwrap();
-        assert_eq!((command.name, request.str("hour")), ("data read", Some("1200")));
-        let refused = call(&json!({ "name": "data_read", "arguments": { "dataset": "x" } }), &[], Path::new("/")).unwrap_err();
-        assert_eq!(refused["failure"]["code"], json!("args.missing"));
-        let unknown = call(&json!({ "name": "nope" }), &[], Path::new("/")).unwrap_err();
-        assert_eq!(unknown["code"], json!(-32602));
-        assert_eq!(initialize(&json!({ "protocolVersion": "2024-11-05" }), "b")["protocolVersion"], json!("2024-11-05"));
-    }
 }

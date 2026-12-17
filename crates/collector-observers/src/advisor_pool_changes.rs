@@ -58,24 +58,8 @@ impl Watches {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn enabled(objects: usize) -> Self {
-        let watches = Self::new();
-        watches.registry.offer(objects);
-        watches.registry.boundary(false);
-        watches.registry.set_enabled(true);
-        watches
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn boundary(&self, invalidate: bool) {
-        self.registry.boundary(invalidate);
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn poisoned(&self) -> bool {
-        self.registry.poisoned()
-    }
 }
 
 pub trait Changes: Sync {
@@ -97,23 +81,6 @@ impl Changes for Observer {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub struct Pair<'a> {
-    pub pools: &'a Watches,
-    pub characters: &'a crate::character_changes::Watches,
-}
-#[cfg(any(test, feature = "test-support"))]
-impl Changes for Pair<'_> {
-    fn sequence(&self, object: usize) -> Option<(u64, u64)> {
-        self.pools.registry.sequence(object)
-    }
-    fn character(&self, character: usize) -> Option<(u64, u64)> {
-        crate::character_changes::Changes::sequence(self.characters, character)
-    }
-    fn characters_quiet(&self) -> Option<(u64, u64)> {
-        self.characters.quiet()
-    }
-}
 
 fn receiver(receiver: Receiver, first: usize) -> Option<usize> {
     match receiver {

@@ -80,11 +80,6 @@ pub mod flag {
     pub const CONTENT: u8 = VALUE | PARTIAL | MISSING | ABSENT | EXACT | COARSE;
 }
 
-#[cfg(test)]
-thread_local! {
-    pub(crate) static THENS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Summary {
     pub first: f32,
@@ -170,8 +165,6 @@ impl Summary {
     }
 
     pub fn then(self, b: Summary) -> Summary {
-        #[cfg(test)]
-        THENS.with(|n| n.set(n.get() + 1));
         if self.is_empty() {
             return b;
         }

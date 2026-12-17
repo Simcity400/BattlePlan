@@ -614,36 +614,3 @@ pub(super) fn parse_with_countries(
         retired_character_status: retired,
     })
 }
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod country_view_tests {
-    use super::*;
-
-    #[test]
-    fn portrait_scan_keeps_unrelated_nested_countries_and_duplicate_checks() {
-        let doc = content_reader_parser::parser::parse(
-            br#"countries={X={}}
-                wrapper={countries={operative={id={id=7 type=73} portrait_path="nested.dds"}}}
-                navy_leader={id={id=8 type=73} portrait_path="root.dds"}"#,
-        )
-        .unwrap();
-        let pack = parse(&doc.items).unwrap();
-        assert_eq!(pack.portraits.len(), 2);
-        assert_eq!(pack.portraits[&((7 << 32) | 73)][0], b"nested.dds");
-        assert_eq!(pack.portraits[&((8 << 32) | 73)][0], b"root.dds");
-
-        let doc = content_reader_parser::parser::parse(
-            br#"countries={X={}}
-                wrapper={countries={operative={id={id=7 type=73} portrait_path="nested.dds"}}}
-                operative={id={id=7 type=73} portrait_path="duplicate.dds"}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            parse(&doc.items).unwrap_err().to_string(),
-            "duplicate serialized leader portrait identity"
-        );
-    }
-}

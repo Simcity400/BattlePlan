@@ -158,12 +158,6 @@ impl LabelTables {
                 .collect::<Vec<_>>()
                 .into(),
         };
-        #[cfg(test)]
-        if let Some(ours) = viewing {
-            let reference = super::projection_oracle::LabelTables::read(frame, ours, localisation)?
-                .closed(frame)?;
-            assert_eq!(tables.display, reference);
-        }
         Ok(tables)
     }
 

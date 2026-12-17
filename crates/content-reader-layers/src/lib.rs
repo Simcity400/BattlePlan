@@ -1,7 +1,3 @@
-#[cfg(test)]
-#[global_allocator]
-static TEST_ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
-
 pub mod content;
 pub mod disk_cache;
 pub mod kept;
@@ -9,7 +5,7 @@ pub mod parallel;
 pub mod script_files;
 pub mod stop;
 pub mod textures;
-#[cfg(any(test, feature = "layer-fixtures"))]
+#[cfg(feature = "layer-fixtures")]
 pub mod test_support;
 
 pub use content_reader_parser::fields::{invalid as content_error, is_content_error};

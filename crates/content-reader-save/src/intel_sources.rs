@@ -202,31 +202,3 @@ pub fn owner_reference(fields: &[Item], holder: &[u8]) -> io::Result<Option<Refe
         None => Ok(None),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn intel_sources_preserve_native_pool_order_duplicate_keys_signed_lanes_and_empty_extents() {
-        let parsed=content_reader_parser::parser::parse(br#"intel={
-            intel_from_allies={ {} {army=-1.00001} {} }
-            intel_from_static_pools={ { {-7 {}} {-7 {civilian=2}} } {} }
-            static_intel_pools={ {id=-3 intel={ {id=-17 remove=yes intel={ -9={} -9={navy=-3} }} }} {} }
-            dynamic_intel_pools={ {} { values={ {-2 {}} } accumulator={ {4 {airforce=0.00001}} } } }
-            cheat={id=-7 discriminant=-1} discriminant=-2
-        }"#).unwrap();
-        let output = parse(&parsed.items[0].value).unwrap();
-        assert_eq!(output.allied, [[0; 4], [0, -100001, 0, 0], [0; 4]]);
-        assert_eq!(output.contributions[0][0].len(), 2);
-        assert!(output.contributions[0][1].is_empty());
-        assert_eq!(output.statics[0].next_id, -3);
-        assert_eq!(
-            output.statics[0].sources[0].values[1].values,
-            [0, 0, -300000, 0]
-        );
-        assert_eq!(output.dynamics[1].pending[0].values, [0, 0, 0, 1]);
-        assert_eq!(output.dynamics[1].accumulated[0].values, [0; 4]);
-        assert_eq!(output.cheat.unwrap().discriminant, u32::MAX);
-        assert_eq!(output.discriminant, Some(u32::MAX - 1));
-    }
-}

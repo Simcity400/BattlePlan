@@ -82,15 +82,6 @@ impl WingStore {
         self.bytes
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn counts(&self) -> Counts {
-        self.counts
-    }
-
-    #[cfg(test)]
-    pub(super) fn held_rows(&self) -> &[WingEquipmentRow] {
-        &self.current.rows
-    }
 
     fn begin(&mut self, quiet: Option<(u64, u64)>) {
         if std::mem::take(&mut self.forgotten) {

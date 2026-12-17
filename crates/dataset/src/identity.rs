@@ -204,12 +204,6 @@ impl Identities {
         }).min()
     }
 
-    pub fn vacancy_after(&self, tag: &str, hour: i32, through: i32) -> Option<i32> {
-        self.held().histories(tag, None).filter_map(|runs| {
-            let at = runs.partition_point(|run| run.from <= hour);
-            runs[at..].iter().take_while(|run| run.from <= through).find(|run| run.look == Look::Vacant && !self.holds_country(tag, run.from)).map(|run| run.from)
-        }).min()
-    }
 
     pub fn vacancy_after_slot(&self, tag: &str, slot: u32, hour: i32, through: i32) -> Option<i32> {
         let runs = self.held().histories(tag, Some(slot)).next()?;

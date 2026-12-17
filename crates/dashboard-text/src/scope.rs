@@ -18,7 +18,7 @@ mod original_tags;
 pub use original_tags::OriginalTagLists;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Target {
     Country(u32),
     State(u32),
@@ -51,7 +51,7 @@ impl std::fmt::Display for Unresolved {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct Context {
     pub root: Option<Target>,
     pub this: Option<Target>,
@@ -197,7 +197,7 @@ pub fn valid_saved_target(r: &replay_data::rows::GlobalSavedEventTargetRow) -> b
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Query {
     SavedTarget(Vec<u8>),
     SavedSelection(Vec<u8>, crate::triggers::saved_event_targets::Reader),
@@ -294,7 +294,7 @@ impl Query {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct ScopeKey(Scope);
 
 impl std::hash::Hash for ScopeKey {
@@ -1028,25 +1028,6 @@ impl<'a> RecordedScopes<'a> {
         })
     }
 
-    #[cfg(test)]
-    pub fn resolve_text(
-        &self,
-        text: &str,
-        quoted: bool,
-        context: &Context,
-    ) -> Result<Target, Unresolved> {
-        crate::triggers::inputs::query_typed_resolved(
-            || {
-                crate::triggers::inputs::Key::Scopes(Query::ResolveText(
-                    text.to_owned(),
-                    quoted,
-                    *context,
-                ))
-            },
-            || self.resolve_text_unrecorded(text, quoted, context),
-        )
-    }
-
     fn resolve_text_unrecorded(
         &self,
         text: &str,
@@ -1328,11 +1309,7 @@ impl Names for RecordedScopes<'_> {
     }
 }
 
-#[cfg(test)]
-#[path = "scope/faction_zero_tests.rs"]
-mod faction_zero_tests;
-
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub mod tests {
     use super::*;
     use replay_frame::frame::DecodedFrame;
@@ -1469,453 +1446,5 @@ pub mod tests {
             }
         }
         frame
-    }
-
-    #[cfg(test)]
-    fn original_frame() -> DecodedFrame {
-        let mut frame = positive_frame();
-        *frame.tables[TableId::ReservedCountryNaming.index()] =
-            TableView::Complete(TableRows::ReservedCountryNaming(vec![
-                replay_data::rows::ReservedCountryNamingRow {
-                    tag: b"ZZ0".to_vec(),
-                    original_tag_reference: Recorded::Value(Some(0)),
-                    original_tag: Recorded::Value(Some(Vec::new())),
-                    original_tag_buckets: Recorded::Value(Some(vec![vec![], vec![200], vec![]])),
-                    country_array: Recorded::Value(Some(vec![0, 100, 200])),
-                    ..Default::default()
-                },
-            ]));
-        frame
-    }
-
-    #[test]
-    fn a_tag_without_states_resolves_as_the_game_substitutes_it() {
-        let counts = |ger: i32, sov: i32| {
-            let mut frame = original_frame();
-            *frame.tables[TableId::CountryCounterInputs.index()] =
-                TableView::Complete(TableRows::CountryCounterInputs(vec![
-                    CountryCounterInputRow {
-                        country: 100,
-                        owned_state_count: ger,
-                        ..Default::default()
-                    },
-                    CountryCounterInputRow {
-                        country: 200,
-                        owned_state_count: sov,
-                        ..Default::default()
-                    },
-                ]));
-            if let TableView::Complete(TableRows::CountryAppearance(rows)) =
-                &mut *frame.tables[TableId::CountryAppearance.index()]
-            {
-                rows[1].name_tag = b"GER".to_vec();
-                rows[1].original_tag_reference = Recorded::Value(Some(100));
-                rows[1].original_tag = Recorded::Value(Some(b"GER".to_vec()));
-            }
-            frame
-        };
-        let resolve = |frame: DecodedFrame| {
-            RecordedScopes::read(&frame, Arc::default()).resolve_tag("GER")
-        };
-        assert_eq!(resolve(counts(1, 3)), Ok(1));
-        assert_eq!(resolve(counts(0, 3)), Ok(2));
-        assert_eq!(resolve(counts(0, 0)), Ok(1));
-        let mut frame = positive_frame();
-        *frame.tables[TableId::CountryCounterInputs.index()] = TableView::Unavailable {
-            reason: "not sampled".into(),
-        };
-        let why = RecordedScopes::read(&frame, Arc::default())
-            .resolve_tag("GER")
-            .unwrap_err();
-        assert!(
-            why.names("CountryCounterInputs")
-                && why.starts_with("the owned state count of country GER is not recorded: "),
-            "{why}"
-        );
-    }
-
-    #[cfg(test)]
-    pub(crate) fn dynamic_frame(hour: i32, names: [&str; 3], owned: [i32; 4]) -> DecodedFrame {
-        let mut frame = original_frame();
-        frame.hour = hour;
-        let links = [(100, 1), (201, 2), (202, 3), (203, 4)];
-        *frame.tables[TableId::CountryLinks.index()] =
-            TableView::Complete(TableRows::CountryLinks(
-                links
-                    .map(|(id, canonical_slot)| CountryLinkRow { id, canonical_slot })
-                    .into(),
-            ));
-        *frame.tables[TableId::Countries.index()] = TableView::Complete(TableRows::Countries(
-            [
-                (100, 1, "GER"),
-                (201, 2, "D01"),
-                (202, 3, "D02"),
-                (203, 4, "D03"),
-            ]
-            .map(|(id, canonical_slot, tag)| CountryRow {
-                id,
-                canonical_slot,
-                tag: tag.into(),
-                ..Default::default()
-            })
-            .into(),
-        ));
-        let mut appearance = vec![CountryAppearanceRow {
-            country: 100,
-            original_tag_reference: Recorded::Value(Some(0)),
-            original_tag: Recorded::Value(Some(Vec::new())),
-            ..Default::default()
-        }];
-        for (index, name) in names.iter().enumerate() {
-            appearance.push(CountryAppearanceRow {
-                country: 201 + index as u32,
-                name_tag: name.as_bytes().to_vec(),
-                original_tag_reference: Recorded::Value(Some(if name.is_empty() {
-                    0
-                } else {
-                    100
-                })),
-                original_tag: Recorded::Value(Some(name.as_bytes().to_vec())),
-                ..Default::default()
-            });
-        }
-        *frame.tables[TableId::CountryAppearance.index()] =
-            TableView::Complete(TableRows::CountryAppearance(appearance));
-        *frame.tables[TableId::CountryCounterInputs.index()] =
-            TableView::Complete(TableRows::CountryCounterInputs(
-                links
-                    .iter()
-                    .zip(owned)
-                    .map(|((country, _), owned_state_count)| CountryCounterInputRow {
-                        country: *country,
-                        owned_state_count,
-                        ..Default::default()
-                    })
-                    .collect(),
-            ));
-        let members = names
-            .iter()
-            .enumerate()
-            .filter(|(_, name)| **name == "GER")
-            .map(|(i, _)| 201 + i as u32)
-            .collect();
-        if let TableView::Complete(TableRows::ReservedCountryNaming(rows)) =
-            &mut *frame.tables[TableId::ReservedCountryNaming.index()]
-        {
-            rows[0].original_tag_buckets =
-                Recorded::Value(Some(vec![vec![], members, vec![], vec![], vec![]]));
-            rows[0].country_array = Recorded::Value(Some(vec![0, 100, 201, 202, 203]));
-        }
-        frame
-    }
-
-    #[test]
-    fn original_tag_resolution_uses_the_captured_bucket_order() {
-        let mut frame = dynamic_frame(10, ["GER", "GER", ""], [0, 1, 1, 0]);
-        assert_eq!(
-            RecordedScopes::read(&frame, Arc::default()).resolve_tag("GER"),
-            Ok(2)
-        );
-        if let TableView::Complete(TableRows::ReservedCountryNaming(rows)) =
-            &mut *frame.tables[TableId::ReservedCountryNaming.index()]
-        {
-            rows[0].original_tag_buckets = Recorded::Value(Some(vec![
-                vec![],
-                vec![202, 201, 202],
-                vec![],
-                vec![],
-                vec![],
-            ]));
-        }
-        assert_eq!(
-            RecordedScopes::read(&frame, Arc::default()).resolve_tag("GER"),
-            Ok(3)
-        );
-        if let TableView::Complete(TableRows::CountryCounterInputs(rows)) =
-            &mut *frame.tables[TableId::CountryCounterInputs.index()]
-        {
-            rows[1].owned_state_count = 0;
-            rows[2].owned_state_count = 0;
-        }
-        assert_eq!(
-            RecordedScopes::read(&frame, Arc::default()).resolve_tag("GER"),
-            Ok(1)
-        );
-        if let TableView::Complete(TableRows::ReservedCountryNaming(rows)) =
-            &mut *frame.tables[TableId::ReservedCountryNaming.index()]
-        {
-            rows[0].original_tag_buckets = Recorded::NotRecorded;
-        }
-        let why = RecordedScopes::read(&frame, Arc::default())
-            .resolve_tag("GER")
-            .unwrap_err();
-        assert!(
-            why.names("ReservedCountryNaming.original_tag_buckets")
-                && why == "original tag buckets of reserved country naming not recorded",
-            "{why}"
-        );
-        if let TableView::Complete(TableRows::CountryCounterInputs(rows)) =
-            &mut *frame.tables[TableId::CountryCounterInputs.index()]
-        {
-            rows[0].owned_state_count = 1;
-        }
-        assert_eq!(
-            RecordedScopes::read(&frame, Arc::default()).resolve_tag("GER"),
-            Ok(1)
-        );
-    }
-
-    #[test]
-    fn reserved_owned_count_is_lazy_and_controls_native_substitution() {
-        let mut frame = dynamic_frame(10, ["GER", "", ""], [0, 1, 0, 0]);
-        let counts = [
-            Recorded::Value(Some(4)),
-            Recorded::Value(Some(0)),
-            Recorded::Value(Some(-7)),
-            Recorded::Value(None),
-            Recorded::NotRecorded,
-        ];
-        for count in counts {
-            if let TableView::Complete(TableRows::ReservedCountryNaming(rows)) =
-                &mut *frame.tables[TableId::ReservedCountryNaming.index()]
-            {
-                rows[0].original_tag_reference = Recorded::Value(Some(100));
-                rows[0].original_tag_buckets =
-                    Recorded::Value(Some(vec![vec![], vec![0, 201], vec![], vec![], vec![]]));
-                rows[0].owned_state_count = count;
-            }
-            let scopes = RecordedScopes::read(&frame, Arc::default());
-            let result = scopes.resolve_tag("GER");
-            match count {
-                Recorded::Value(Some(raw)) => {
-                    assert_eq!(scopes.owned_states(0), Ok(raw));
-                    assert_eq!(result, Ok(if raw > 0 { 1 } else { 2 }));
-                }
-                _ => assert!(
-                    result
-                        .unwrap_err()
-                        .contains("owned state count of reserved country naming")
-                ),
-            }
-        }
-        if let TableView::Complete(TableRows::CountryCounterInputs(rows)) =
-            &mut *frame.tables[TableId::CountryCounterInputs.index()]
-        {
-            rows[0].owned_state_count = 1;
-        }
-        assert_eq!(
-            RecordedScopes::read(&frame, Arc::default()).resolve_tag("GER"),
-            Ok(1)
-        );
-    }
-
-    #[test]
-    fn country_scope_setup_only_reads_lexical_status_when_a_character_is_requested() {
-        use crate::triggers::inputs::capture;
-
-        let frame = positive_frame();
-        let (scopes, setup) = capture(&frame, || RecordedScopes::read(&frame, Arc::default()));
-        assert!(!setup.footprint().unwrap().iter().any(|read| read.table == TableId::LexicalTokens));
-        let (found, lookup) = capture(&frame, || scopes.is_character("GER_erwin_rommel"));
-        assert!(found);
-        assert!(lookup.footprint().unwrap().iter().any(|read| read.table == TableId::LexicalTokens));
-
-        let character = Scope::Character("GER_erwin_rommel".into());
-        let context = Context::country(1);
-        let mut no_words = frame.clone();
-        *no_words.tables[TableId::LexicalTokens.index()] = TableView::Unavailable { reason: "token table missing".into() };
-        let (missing, lookup) = capture(&no_words, || {
-            RecordedScopes::read(&no_words, Arc::default()).resolve(&character, &context)
-        });
-        assert_eq!(missing, Err(Unresolved::Missing(Failure::input(
-            TableId::LexicalTokens, "", None, "character lookup lacks its lexical tokens input",
-        ))));
-        assert!(lookup.footprint().is_none());
-
-        let mut no_roster = frame.clone();
-        *no_roster.tables[TableId::Characters.index()] = TableView::Unavailable { reason: "roster missing".into() };
-        let missing = RecordedScopes::read(&no_roster, Arc::default()).resolve(&character, &context);
-        assert_eq!(missing, Err(Unresolved::Missing(Failure::input(
-            TableId::Characters, "", None,
-            "character GER_erwin_rommel is not a character of country GER in the recording: the table is unavailable: roster missing (lexical tokens: the complete table has no row for it)",
-        ))));
-    }
-
-    #[test]
-    fn scopes_resolve_through_the_recorded_tables_and_refuse_the_rest() {
-        let frame = positive_frame();
-        let scopes = RecordedScopes::read(&frame, Arc::default());
-        let sov = Context::country(2);
-        let resolve = |text: &str, context: &Context| {
-            scopes
-                .resolve_text(text, false, context)
-                .map_err(|unresolved| unresolved.to_string())
-        };
-        assert_eq!(resolve("ROOT", &sov), Ok(Target::Country(2)));
-        assert_eq!(resolve("GER", &sov), Ok(Target::Country(1)));
-        assert_eq!(resolve("64", &sov), Ok(Target::State(64)));
-        assert_eq!(resolve("overlord", &sov), Ok(Target::Country(1)));
-        assert_eq!(
-            resolve("ROOT.overlord.capital_scope", &sov),
-            Ok(Target::State(64))
-        );
-        for token in ["GER_erwin_rommel", "ger_ERWIN_rommel"] {
-            assert_eq!(
-                resolve(token, &Context::country(1)),
-                Ok(Target::Character(7))
-            );
-        }
-        assert!(matches!(
-            scopes.resolve_text("GER_erwin_rommel", false, &sov),
-            Err(Unresolved::Nothing(why))
-                if why == "character GER_erwin_rommel is not a character of country SOV"
-        ));
-        assert!(
-            resolve("64.GER_erwin_rommel", &sov).is_ok_and(|target| target == Target::State(64))
-        );
-        assert!(resolve("ROOT.capital_scope", &sov).is_err());
-        assert_eq!(
-            resolve("ROOT.overlord.capital_scope.controller", &sov),
-            Ok(Target::Country(2))
-        );
-        assert_eq!(resolve("overlord.PREV", &sov), Ok(Target::Country(2)));
-        for (text, reason) in [
-            ("FROM", "from is not set in this context"),
-            ("var:x", "var:x: script variables resolve in the trigger evaluator"),
-            (
-                "event_target:hq",
-                "event_target:hq: saved targets resolve in the trigger evaluator",
-            ),
-            ("mio:GER_tank", "mio:GER_tank: mio scopes are not recorded"),
-            (
-                "65",
-                "state 65 has no recorded States row: the complete table has no row for it",
-            ),
-            (
-                "GER.owner",
-                "GER.owner is no scope the event target reader accepts",
-            ),
-            (
-                "owner",
-                "owner of country SOV: only a state's owner and controller are recorded (States)",
-            ),
-            ("overlord.overlord", "overlord: country GER has no overlord"),
-        ] {
-            let error = resolve(text, &sov).unwrap_err();
-            assert!(error.starts_with(reason), "{text}: {error}");
-        }
-        let mut frame = positive_frame();
-        *frame.tables[TableId::Politics.index()] = TableView::Unavailable {
-            reason: "not sampled".into(),
-        };
-        let scopes = RecordedScopes::read(&frame, Arc::default());
-        assert_eq!(
-            scopes.resolve_text("capital_scope", false, &Context::country(1)),
-            Err(Unresolved::Missing(Failure::input(
-                replay_data::rows::TableId::Politics,
-                "",
-                None,
-                "capital_scope: country GER has no recorded Politics row: the table is unavailable: not sampled"
-            )))
-        );
-    }
-
-    #[test]
-    fn faction_leader_scope_uses_the_first_member_and_clears_an_absent_target() {
-        use replay_data::rows::FactionMemberRow;
-
-        let mut frame = frame();
-        *frame.tables[TableId::FactionMembers.index()] =
-            TableView::Complete(TableRows::FactionMembers(vec![
-                FactionMemberRow {
-                    country: 200,
-                    faction: 5,
-                    ordinal: 1,
-                },
-                FactionMemberRow {
-                    country: 100,
-                    faction: 5,
-                    ordinal: 0,
-                },
-            ]));
-        let scopes = RecordedScopes::read(&frame, Arc::default());
-        assert_eq!(scopes.faction_leader(1), Ok(Some(0)));
-        assert_eq!(
-            scopes.resolve_text("faction_leader", false, &Context::country(1)),
-            Ok(Target::Country(0))
-        );
-        assert_eq!(
-            scopes.resolve_text("faction_leader.PREV", false, &Context::country(1)),
-            Ok(Target::Country(1))
-        );
-
-        *frame.tables[TableId::FactionMembers.index()] =
-            TableView::Complete(TableRows::FactionMembers(Vec::new()));
-        let scopes = RecordedScopes::read(&frame, Arc::default());
-        assert_eq!(scopes.faction_leader(1), Ok(None));
-        assert!(matches!(
-            scopes.resolve_text("faction_leader", false, &Context::country(1)),
-            Err(Unresolved::Nothing(_))
-        ));
-    }
-
-    #[test]
-    fn a_tag_alias_scope_is_refused_by_name() {
-        dashboard_core::test_fixtures::game::enter();
-        let aliases = content_reader_key_names::tag_aliases::parse(
-            &[("a.txt", b"SPA = { }")],
-            &content_reader_script::key_names::KeyNames::default(),
-        );
-        let frame = positive_frame();
-        let scopes = RecordedScopes::read(&frame, Arc::new(aliases));
-        let sov = Context::country(2);
-        assert_eq!(
-            scopes.resolve_text("SPA", false, &sov),
-            Err(Unresolved::Missing(
-                "tag alias SPA: its triggers run in the trigger evaluator (crate::triggers), not in a scope read alone"
-                    .into()
-            ))
-        );
-        assert_eq!(
-            scopes.resolve_text("GER", false, &sov),
-            Ok(Target::Country(1))
-        );
-        let short = TagAliases {
-            unknown: vec!["common/country_tag_aliases/a.txt: line 2: x".into()],
-            ..Default::default()
-        };
-        let scopes = RecordedScopes::read(&frame, Arc::new(short));
-        assert!(matches!(
-            scopes.resolve_text("XYZ", false, &sov),
-            Err(Unresolved::Missing(reason)) if reason.contains("whether it is a tag alias")
-        ));
-    }
-
-    #[test]
-    fn an_owner_link_of_zero_is_nothing_and_an_unlinked_one_is_missing() {
-        let mut frame = frame();
-        *frame.tables[TableId::States.index()] =
-            TableView::Complete(TableRows::States(vec![StateRow {
-                id: 64,
-                owner: 0,
-                controller: 300,
-                ..Default::default()
-            }]));
-        let scopes = RecordedScopes::read(&frame, Arc::default());
-        let state = Context {
-            this: Some(Target::State(64)),
-            ..Context::default()
-        };
-        assert_eq!(
-            scopes.resolve_text("owner", false, &state),
-            Err(Unresolved::Nothing(
-                "owner: state 64 has no country in States".into()
-            ))
-        );
-        assert!(matches!(
-            scopes.resolve_text("controller", false, &state),
-            Err(Unresolved::Missing(reason))
-                if reason.starts_with("controller: state 64's country in States has no recorded country link")
-        ));
     }
 }

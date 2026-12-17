@@ -1,5 +1,5 @@
 use replay_data::rows::{CountryLinkRow, TableId};
-use std::{collections::HashMap, io};
+use std::{io};
 
 pub fn identity_build_warnings(identity: &replay_data::identity::Identity) -> Vec<String> {
     use engine_executable::{build, executable_tables};
@@ -46,26 +46,7 @@ pub fn link_slot_in(
     slot
 }
 
-pub fn link_slots(links: &[CountryLinkRow]) -> HashMap<u32, u32> {
-    link_slots_of(links.iter().map(|link| (link.id, link.canonical_slot)))
-}
 
-pub fn link_slots_of(links: impl IntoIterator<Item = (u32, u32)>) -> HashMap<u32, u32> {
-    let mut slots = HashMap::new();
-    let mut ambiguous = std::collections::HashSet::new();
-    for (id, canonical_slot) in links {
-        if slots
-            .insert(id, canonical_slot)
-            .is_some_and(|slot| slot != canonical_slot)
-        {
-            ambiguous.insert(id);
-        }
-    }
-    for raw in ambiguous {
-        slots.remove(&raw);
-    }
-    slots
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordedRows<'a, R> {
@@ -132,6 +113,3 @@ pub fn recorded_rows_in<'a, T: replay_data::rows::TableSchema>(
         OperandStatus::NotRecorded(mode) => Ok(RecordedRows::NotRecorded { mode }),
     }
 }
-
-#[cfg(test)]
-mod tests;

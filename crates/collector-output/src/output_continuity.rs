@@ -79,18 +79,6 @@ impl<O: Observation, const N: usize> Captured<O, N> {
             _ => &[],
         }
     }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_drained_for_test(
-        &mut self,
-        drained: Result<Drained, &'static str>,
-        entries: &[O::Entry],
-    ) {
-        if self.entries.len() < entries.len() {
-            engine_allocation::resize_default(&mut self.entries, entries.len()).unwrap();
-        }
-        self.entries[..entries.len()].copy_from_slice(entries);
-        self.drained = Some(drained);
-    }
 }
 
 #[derive(Debug)]

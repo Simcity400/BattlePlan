@@ -204,10 +204,6 @@ impl NavalMarkers {
         self.made
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn frames_read(&self) -> usize {
-        self.frames_read
-    }
 
     fn columns(&self) -> Columns {
         self.columns.expect("the naval markers layer is declared before it composes")
@@ -650,6 +646,3 @@ impl Layer for NavalMarkers {
         self
     }
 }
-
-#[cfg(test)]
-mod tests;

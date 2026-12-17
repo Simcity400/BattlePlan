@@ -370,13 +370,6 @@ impl SegmentBackend for FileBackend {
 
 pub type SpoolWriteStartHook = fn(Option<(u32, u64)>);
 
-#[cfg(test)]
-#[derive(Default)]
-struct SyncClock {
-    fixed: Option<Arc<dyn Fn() -> Instant + Send + Sync>>,
-}
-
-#[cfg(not(test))]
 #[derive(Default)]
 struct SyncClock;
 
@@ -386,12 +379,6 @@ impl SyncClock {
         self.fixed().unwrap_or_else(Instant::now)
     }
 
-    #[cfg(test)]
-    fn fixed(&self) -> Option<Instant> {
-        self.fixed.as_ref().map(|clock| clock())
-    }
-
-    #[cfg(not(test))]
     #[inline]
     fn fixed(&self) -> Option<Instant> {
         None
@@ -445,10 +432,6 @@ impl<B: SegmentBackend> SegmentedSpool<B> {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn next_segment_index(&self) -> u32 {
-        self.next_segment
-    }
     pub fn is_open(&self) -> bool {
         self.sink.is_some()
     }
@@ -568,16 +551,6 @@ impl<B: SegmentBackend> SegmentedSpool<B> {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn start_segment(&mut self, context: &[Record], keyframe: &Frame) -> io::Result<()> {
-        self.start_segment_with(
-            context,
-            keyframe.branch,
-            keyframe.hour,
-            keyframe.keyframe,
-            || encode_frame_record(keyframe.encoded()?),
-        )
-    }
 
     pub fn start_encoded_segment(
         &mut self,
@@ -780,7 +753,3 @@ impl<B: SegmentBackend> SegmentedSpool<B> {
 }
 
 
-#[cfg(test)]
-mod tests;
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support;

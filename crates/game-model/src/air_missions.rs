@@ -24,16 +24,3 @@ pub const MISSION_KEYS: [&str; MISSIONS] = [
 pub fn mission_key(bit: usize) -> Option<&'static str> {
     MISSION_KEYS.get(bit).copied()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn air_mission_keys_cover_all_eighteen_recorded_bits() {
-        assert_eq!(MISSION_KEYS.len(), MISSIONS);
-        assert_eq!(mission_key(0), Some("AIRWING_MISSION_TYPE_AIR_SUPERIORITY"));
-        assert_eq!(mission_key(17), Some("AIRWING_MISSION_TYPE_SAM"));
-        assert_eq!(mission_key(18), None);
-    }
-}

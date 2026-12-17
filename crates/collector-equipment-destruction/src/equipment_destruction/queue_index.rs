@@ -82,10 +82,6 @@ impl<K: Key, V: Copy> FixedIndex<K, V> {
         }
         Ok(index)
     }
-    #[cfg(test)]
-    pub(super) fn with_capacity(capacity: usize) -> Self {
-        Self::try_new(capacity).unwrap()
-    }
     pub(super) fn capacity(&self) -> usize {
         self.nodes.len()
     }
@@ -215,16 +211,5 @@ impl<K: Key, V: Copy> FixedIndex<K, V> {
                 .flatten()
                 .map(|(key, value)| (key, value))
         })
-    }
-    #[cfg(test)]
-    pub(super) fn values(&self) -> impl Iterator<Item = &V> {
-        self.iter().map(|(_, value)| value)
-    }
-}
-#[cfg(test)]
-impl<K: Key, V: Copy> std::ops::Index<&K> for FixedIndex<K, V> {
-    type Output = V;
-    fn index(&self, key: &K) -> &V {
-        self.get(key).unwrap()
     }
 }

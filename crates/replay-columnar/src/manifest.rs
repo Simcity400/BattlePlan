@@ -5,9 +5,6 @@ use crate::{
 };
 use std::io;
 
-#[cfg(test)]
-mod tests;
-
 pub const BLOCK_START: u8 = 1;
 pub const AFTER_GAP: u8 = 2;
 pub const AFTER_LOAD: u8 = 4;

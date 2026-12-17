@@ -15,8 +15,6 @@ use collector_primitives::table_capture;
 use collector_projection::table_conversion;
 use collector_raw::raw;
 use collector_status::status;
-#[cfg(test)]
-use collector_test_support as test_support;
 use collector_timing::hook_timing;
 
 pub mod daily_intel;
@@ -33,16 +31,6 @@ mod retained_snapshot;
 pub mod source_changes;
 mod source_state;
 pub mod variable_changes;
-
-#[cfg(test)]
-#[global_allocator]
-static TEST_ALLOCATOR: collector_test_support::FailingAllocator =
-    collector_test_support::FailingAllocator;
-
-#[cfg(test)]
-#[used]
-#[unsafe(link_section = ".CRT$XCU")]
-static TEST_THREAD_STACK: unsafe extern "C" fn() = collector_test_support::reserve_test_stack;
 
 fn located(base: usize, key: engine_sites::Rva) -> Result<(), &'static str> {
     engine_sites::hook(base, key)

@@ -64,16 +64,6 @@ impl Database {
             .map(Vec::as_slice)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn from_parsed(entries: impl IntoIterator<Item = (Definition, Vec<Range>)>) -> Self {
-        let mut database = Self::default();
-        for (definition, ranges) in entries {
-            let key = definition.id.to_ascii_lowercase();
-            database.balances.insert(key.clone(), ranges);
-            database.definitions.insert(key, definition);
-        }
-        database
-    }
     pub fn range(&self, balance: &[u8], range: &[u8]) -> Result<Option<&Range>, String> {
         let balance = parser::c_string(balance);
         let range = parser::c_string(range);
@@ -347,6 +337,3 @@ pub fn read_descriptions(layers: &ResolvedLayers) -> io::Result<Database> {
     let names = layers.key_names()?;
     read(layers, &|key| modifiers::registered(key, Some(&names)))
 }
-
-#[cfg(test)]
-mod tests;

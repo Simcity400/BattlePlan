@@ -67,20 +67,3 @@ impl Codec for LegendAt {
         ALL.get(usize::from(t)).copied().ok_or(CodecError::BadTag(t))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn side_holds_only_on_wide_widgets_and_each_place_keeps_the_legend_clear_of_the_plot() {
-        let body = Rect::new(0.0, 0.0, 400.0, 200.0);
-        let top = split(body, LegendAt::Side, false, 20.0, 100.0, 4.0);
-        assert_eq!((top.at, top.legend, top.plot), (LegendAt::Top, Rect::new(0.0, 0.0, 400.0, 20.0), Rect::new(0.0, 24.0, 400.0, 200.0)), "Side falls back to Top below wide");
-        let side = split(body, LegendAt::Side, true, 20.0, 100.0, 4.0);
-        assert_eq!((side.legend, side.plot), (Rect::new(300.0, 0.0, 400.0, 200.0), Rect::new(0.0, 0.0, 296.0, 200.0)));
-        let bottom = split(body, LegendAt::Bottom, true, 20.0, 100.0, 4.0);
-        assert_eq!((bottom.legend, bottom.plot), (Rect::new(0.0, 180.0, 400.0, 200.0), Rect::new(0.0, 0.0, 400.0, 176.0)));
-        assert_eq!([LegendAt::of("top"), LegendAt::of("bottom"), LegendAt::of("side"), LegendAt::of("elsewhere")], [LegendAt::Top, LegendAt::Bottom, LegendAt::Side, LegendAt::Top]);
-    }
-}

@@ -105,10 +105,6 @@ impl SampledJob {
         self.0.load(Ordering::Acquire)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn fixture(slot: Arc<AtomicU16>) -> Self {
-        Self(slot)
-    }
 }
 
 pub(crate) fn registered_job(id: u32) -> Option<(u64, SampledJob)> {

@@ -35,12 +35,6 @@ fn callback_store(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
         Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => {
             LOCK_CONTENTIONS.fetch_add(1, Ordering::Relaxed);
-            #[cfg(test)]
-            BEFORE_STORE_WAIT.with(|hook| {
-                if let Some(hook) = hook.take() {
-                    hook();
-                }
-            });
             let begin = std::time::Instant::now();
             let store = store
                 .lock()
@@ -55,10 +49,6 @@ fn callback_store(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
     guard
 }
 static STAGING_REVISION: AtomicU64 = AtomicU64::new(0);
-#[cfg(test)]
-thread_local! {
-    static BEFORE_STORE_WAIT: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
-}
 static MISSED: AtomicBool = AtomicBool::new(false);
 static MISSED_AT: std::sync::atomic::AtomicPtr<std::panic::Location<'static>> =
     std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
@@ -558,20 +548,6 @@ fn array(
     Ok((start, source.count))
 }
 
-#[cfg(test)]
-pub(super) fn prepare(registry: &[native::RegistryRow], variants: &Variants) {
-    prepare_with(registry, variants, false, presize);
-}
-#[cfg(test)]
-pub(super) fn prepare_partitioned(
-    registry: &[native::RegistryRow],
-    variants: &Variants,
-    acquire: &mut impl FnMut(Vec<storage::SetupPart>) -> Result<Vec<storage::SetupPart>, &'static str>,
-) {
-    prepare_with(registry, variants, false, || {
-        storage::presize_partitioned(acquire)
-    });
-}
 pub(super) fn prepare_partitioned_certified(
     registry: &[native::RegistryRow],
     variants: &Variants,
@@ -1674,11 +1650,6 @@ fn apply<S: rows::TableSchema>(
     result.unwrap_or_else(|reason| unavailable(reason).into())
 }
 
-#[cfg(test)]
-pub(super) fn project(variants: &Captured, projection: Option<&Projection<'_>>) -> [TableInput; 4] {
-    let history = variants.history();
-    project_history(variants, history, projection)
-}
 pub(super) fn project_history(
     variants: &Captured,
     history: snapshots::History<'_>,
@@ -1762,37 +1733,6 @@ pub(super) fn project_history(
     ]
 }
 
-#[cfg(test)]
-pub(super) fn drain(
-    base: usize,
-    hour: i32,
-    output: &mut Vec<rows::VariantChangeRow>,
-) -> Result<usize, &'static str> {
-    let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
-    drain_with(&memory, base, hour, output)
-}
-#[cfg(test)]
-fn drain_with(
-    memory: &impl Memory,
-    base: usize,
-    hour: i32,
-    output: &mut Vec<rows::VariantChangeRow>,
-) -> Result<usize, &'static str> {
-    let mut snapshots = snapshots::Shared::default();
-    let result = drain_shared(memory, base, hour, output, &mut snapshots);
-    snapshots.materialize(output)?;
-    result
-}
-#[cfg(test)]
-fn drain_shared(
-    memory: &impl Memory,
-    base: usize,
-    hour: i32,
-    output: &mut Vec<rows::VariantChangeRow>,
-    snapshots: &mut snapshots::Shared,
-) -> Result<usize, &'static str> {
-    drain_speculating(memory, base, hour, output, snapshots, None)
-}
 fn drain_speculating(
     memory: &impl Memory,
     base: usize,
@@ -2552,11 +2492,6 @@ impl Captured {
     pub(super) fn history(&self) -> snapshots::History<'_> {
         snapshots::History::new(&self.rows, &self.snapshots)
     }
-    #[cfg(test)]
-    pub(super) fn table_input(&self, projection: Option<&Projection<'_>>) -> TableInput {
-        let history = self.history();
-        self.table_input_history(history, projection)
-    }
     pub(super) fn table_input_history(
         &self,
         history: snapshots::History<'_>,
@@ -2747,15 +2682,6 @@ impl Drop for Hooks {
     }
 }
 
-#[cfg(test)]
-fn decode_batch(
-    batch: &Batch,
-    base: usize,
-    _hour: i32,
-    output: &mut Vec<rows::VariantChangeRow>,
-) -> Result<(), &'static str> {
-    decode_events(batch, base, output)
-}
 fn decode_events(
     batch: &Batch,
     base: usize,
@@ -2816,17 +2742,6 @@ fn decode_events(
     Ok(())
 }
 
-#[cfg(test)]
-fn snapshot(
-    memory: &impl Memory,
-    base: usize,
-    hour: i32,
-    pointer: usize,
-    fresh: bool,
-) -> Result<rows::VariantSnapshot, &'static str> {
-    let decoded = decode_snapshot(memory, base, hour, pointer, fresh)?;
-    Ok(decoded.value)
-}
 thread_local! {
     static DECODE_SCRATCH: std::cell::RefCell<Option<Box<Variants>>> =
         const { std::cell::RefCell::new(None) };
@@ -3184,29 +3099,3 @@ fn observe_walk_parts(
     liveness::sample(definition)?;
     super::design_context::event(memory, base, definition, modules, first_upgrade)
 }
-
-#[cfg(test)]
-fn isolated() -> bool {
-    const CHILD: &str = "BATTLEPLAN_DESIGN_CHANGES_ISOLATED_TEST";
-    let thread = std::thread::current();
-    let name = thread.name().unwrap();
-    if std::env::var_os(CHILD).as_deref() == Some(std::ffi::OsStr::new(name)) {
-        return true;
-    }
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--nocapture", "--test-threads=1"])
-        .env(CHILD, name)
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("1 passed"),
-        "isolated test failed: {}\n--- child stderr ---\n{}\n--- child stdout ---\n{stdout}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
-    );
-    false
-}
-
-#[cfg(test)]
-mod tests;

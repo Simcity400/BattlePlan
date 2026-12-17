@@ -2,7 +2,7 @@
 
 BattlePlan records campaigns and replays them in a Windows app. The recording is the product: if it is wrong or silently incomplete, everything built on it is wrong.
 
-If a rule here fights the task in front of you, say so and get a human sign-off before breaking it. CI, lints and `tools/agent_guard.py` hold every rule a machine can check; this file holds only what they cannot.
+This file holds the owner's rules. `docs/adr/` is background on why things are as they are, not a rulebook. CI, lints and `tools/agent_guard.py` hold every rule a machine can check.
 
 ## Asking the user
 
@@ -37,45 +37,30 @@ Use these words for these things.
 - Mods are first-class: read content through the recorded mod stack, hard-code nothing from vanilla, and refuse anything unsupported by name.
 - Game sites are `engine_sites::Rva` keys resolved only through the located image (`engine_sites::at`, `hook`, `which`), never as base + offset.
 
-## Hit every surface
+## Changing things
 
-The commonest defect here is a change that works on the tested path and is missing elsewhere. Before calling work done, walk this list and say which entries applied:
+- Prefer deleting to adding. Say in the PR what the change removed.
+- Design every part, new or changed, as the best solution from scratch, not a patch on what is there. No caps we made up.
+- A recording-format change moves every end in one PR: collector, recorder, reader and writer, query layer, viewer and dashboard. Released recordings always open.
+- When a change makes doc text wrong, fix or delete that text. Plans, notes and scratch files stay outside the worktree.
 
-- **Format ends.** A recording-format change touches the collector, the recorder (the `recorder` crate the tray app and the CLI share), the replay reader and writer, the query layer, the viewer, the dashboard and the UI together, in one PR. Released recordings always open; their facts are never rewritten.
-- **Entry points.** A stat reachable from one dashboard widget is usually also wanted in the map viewer, other widgets, the tray app and `battleplan-cli`. Fixing one is not fixing the feature.
-- **Mods and versions.** Check vanilla against a mod stack and different DLC sets. Each new read refuses unsupported content by name.
+## Proving it works
 
-## Building and verifying
-
-- Build `--release` only for perf runs or non-UI binaries; ship via Actions. Before review run `python tools/cargo.py clippy --changed`.
-- Use Boat only on request or with overflow enabled.
-- CI runs suites. Merge on green `check` only. Just before pushing run `python tools/ci.py check` once. Checks go in `tools/ci.toml`.
-- Test behaviour that can break: format readers and writers, recovery, parsing of game and mod files, and the logic a bug fix changed. Leave out what the types already guarantee and tests that mirror the implementation.
-- Extend before you add: put the case in an existing test where one fits. Test at the lowest layer that fails on `main`, not again in a wrapper.
-- A logic, data or format bug gets a failing test before the fix; a recording bug, a failing `recorder-oracle-*` case; a purely visual bug, before/after captures and no test. Flaky tests are fixed, not retried.
-- Check visual changes with `python tools/dev.py shot` (`--help`): fast `dev-app` rebuilds in seconds, headless PNGs. Not `--release`.
+- Check by running the real thing. Write no unit tests. End-to-end tests live in `crates/app-shell/tests` and drive the app and its command line; add a case there when a fixed bug could come back.
+- Show evidence, not claims: the command and what it printed, a picture from `python tools/dev.py shot`, or the same `battleplan-cli` read before and after.
+- Before review run `python tools/cargo.py clippy --changed`. Just before pushing run `python tools/ci.py check` once. CI runs the suite; merge on green `check` only.
+- Build `--release` only for perf runs or non-UI binaries; ship via Actions. Use Boat only on request or with overflow enabled.
 - One agent runs the game at a time. Load straight into a save (`-ContinueLastSave`), never through the main menu unless you need a new save.
-
-## Code
-
-- Design every part, new or changed, as the best solution from scratch, not a patch on what is there, as fast and efficient as it can be.
-- Design for 1,500 countries. No caps we made up.
-- A decision code cannot carry goes in the ADR for its subject in `docs/adr/`, not in a comment.
 
 ## Pull requests
 
 - Never make a PR unless the developer asks for one. A task that says to land work counts as asking.
 - One request is one complete PR. Never leave residuals unless blocked; then state what and why.
 - Titles are plain language led by the area, as in the log: `Columnar writer: PATCH keeps list runs behind a changed count`. The body gives the problem in a sentence or two, then the fix, then the model and harness that did the work.
-- UI changes need before/after images, and motion or timing a short video. Upload them to the PR; never commit PR-only assets.
+- UI changes need pictures, and motion or timing a short video. Upload them to the PR; never commit PR-only assets.
 - Review every PR with the Astra Loop (GPT-6.3 Astra, xhigh, never on a priority tier) before merging. Verify findings against the source: fix real ones, explain dismissals, push back on scope creep.
 - For each finding, say how a user could meet it and how likely that is, with evidence; a low-likelihood finding is a non-blocking nit whatever its impact.
 - To babysit, call `watch_pull_request` and end your turn; never poll or sleep. Stop once checks and reviews pass on the latest commit.
-
-## Documentation
-
-- When a change makes existing doc text wrong, fix or delete that text. Plans, research notes and scratch files stay outside the worktree.
-- Turn a recurring review finding into a check, a type or a test, not into text here.
 
 ## Reverse engineering
 

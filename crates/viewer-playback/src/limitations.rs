@@ -1,6 +1,3 @@
-#[cfg(test)]
-mod tests;
-
 use crate::map_open::MapSide;
 use viewer_layer_core::playhead_host::{details, mirror::{Mirror, Mirrors}};
 use viewer_layer_core::{layers::Layer, vision::Vision};
@@ -429,35 +426,3 @@ pub fn differ(side: &MapSide, every: &replay_frame::frame::DecodedFrame, today: 
     Compared { entries: matched + differing, differing, missing, extra, matched, reordered, apart, not_given, raids_apart, refused_layers: side.refusals().count(), not_registered, first }
 }
 
-pub fn differ_composed(side: &MapSide) -> io::Result<(u64, u64, Option<String>)> {
-    let Some((mirrors, layers)) = side.parts() else { return Ok((0, 0, None)) };
-    let (mut entries, mut differing, mut first) = (0, 0, None);
-    for (at, layer) in layers.iter().enumerate() {
-        if !side.draws(layer.name()) {
-            continue;
-        }
-        let upstream = viewer_layer_core::layers::Upstream::new(&layers[..at]);
-        let (ours, fresh) = if let Some(vision) = layer.any().downcast_ref::<Vision>() {
-            let mut fresh = vision.fresh();
-            fresh.compose_with(mirrors, &upstream)?;
-            (format!("{:?}", vision.notes()), format!("{:?}", fresh.notes()))
-        } else if let Some(strikes) = layer.any().downcast_ref::<Strikes>() {
-            let mut fresh = strikes.fresh();
-            fresh.compose_with(mirrors, &upstream)?;
-            fresh.settle_with(mirrors, &upstream, viewer_layer_core::layers::Settling::Whole)?;
-            (format!("{:?}", strikes.notes()), format!("{:?}", fresh.notes()))
-        } else if let Some(labels) = layer.any().downcast_ref::<Labels>() {
-            let mut fresh = labels.fresh();
-            fresh.compose_with(mirrors, &upstream)?;
-            (format!("{:?}", labels.notes()), format!("{:?}", fresh.notes()))
-        } else {
-            continue;
-        };
-        entries += 1;
-        if ours != fresh {
-            differing += 1;
-            first.get_or_insert_with(|| format!("{}: stepped {ours}, composed anew {fresh}", layer.name()));
-        }
-    }
-    Ok((entries, differing, first))
-}

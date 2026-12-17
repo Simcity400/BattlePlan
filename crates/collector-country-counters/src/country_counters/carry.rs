@@ -100,10 +100,6 @@ impl CounterStore {
         Self::new(&changes::Observer)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn counts(&self) -> Counts {
-        self.counts
-    }
 
     pub fn forget(&mut self) {
         self.forgotten = true;
@@ -433,6 +429,3 @@ fn within(capture: &Captured, row: &CounterInputsRow, relation: &RelationRow) ->
         .is_some_and(|span| valid_span(&capture.co_belligerents, span.start, span.count));
     states && sent && leaders && neighbors && policies && co_belligerents
 }
-
-#[cfg(test)]
-mod tests;

@@ -1,16 +1,10 @@
-use scene_marks::{ArtId, Fades, Patch, Point, RampId, Rect};
-use scene_render::{Layer, Placement};
-use scene_style::{FamilyStyles, RampKind, Scale, Theme, Tokens};
-use scene_text::TextSystem;
 use widget_core::body::Subject;
 use widget_core::model::{Paint, Refusal, Valid};
 use widget_core::value::Reason;
-use widget_core::{Art, Body, Clock, Ctx, FrameContent, Panel, Text, TextValue, TimeChip};
-use widget_timeline::{Since, Timeline, TimelineBuilder, TimelineModel, Until};
+use widget_core::{Art, FrameContent, Text, TextValue, TimeChip};
+use widget_timeline::{Since, TimelineBuilder, TimelineModel, Until};
 
-use crate::Look;
-use crate::family_page::{Flags, JAN_1936, NAMES, TAGS, look};
-use crate::page::{PageConfig, StepStats};
+use crate::family_page::{JAN_1936, NAMES, TAGS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TimelineKind {
@@ -22,11 +16,9 @@ pub enum TimelineKind {
     Zoomed,
 }
 
-pub const TIMELINES: [TimelineKind; 6] = [TimelineKind::Dense, TimelineKind::Compact, TimelineKind::Ongoing, TimelineKind::Gap, TimelineKind::LongLabels, TimelineKind::Zoomed];
 
 pub const DAY: i32 = 24;
 pub const YEAR: i32 = 24 * 365;
-pub const SHOWN_AT: i32 = JAN_1936 + 3 * YEAR + 100 * DAY;
 
 fn text(s: &str) -> TextValue {
     TextValue::Known(Text::new(s).expect("text"))
@@ -251,112 +243,7 @@ pub fn subject() -> Subject {
     Subject { subject: "this timeline".into(), things: "lanes".into(), loading_label: None, pinned: true }
 }
 
-pub struct TimelineLive {
-    pub kind: TimelineKind,
-    pub panel: Panel<Timeline>,
-    reading: i32,
-    zoomed: bool,
-}
 
-impl TimelineLive {
-    pub fn new(kind: TimelineKind, size: (f32, f32)) -> Self {
-        widget_frame::install();
-        let mut panel = Panel::new(frame(kind, true), subject(), size);
-        panel.set_body(Body::Picture);
-        Self { kind, panel, reading: i32::MIN, zoomed: false }
-    }
 
-    pub fn step(&mut self, cx: &Ctx<'_>, hour: f64, clock: &Clock, fades: Fades, playing: bool) -> (Patch, bool) {
-        let k = hour.floor() as i32;
-        if k != self.reading {
-            self.reading = k;
-            let next = (clock.interval.is_finite() && clock.interval * 60.0 >= 1.0).then(|| model(self.kind, k + 1));
-            self.panel.set_model(model(self.kind, k), next);
-            self.panel.set_frame(frame(self.kind, playing));
-        }
-        if self.kind == TimelineKind::Zoomed && !self.zoomed {
-            self.panel.rebuild(cx, fades);
-            if let Some(l) = self.panel.layout() {
-                let at = Point::new(l.geo.plot.1 - 1.0, l.geo.axis.centre().y);
-                for _ in 0..3 {
-                    let _ = self.panel.wheel(cx, at, Point::new(0.0, -1.0), widget_core::Step::Free);
-                }
-                self.zoomed = true;
-            }
-        }
-        let rebuilt = self.panel.rebuild(cx, fades);
-        self.panel.pose(cx, clock);
-        (self.panel.patch(), rebuilt)
-    }
-}
 
-pub struct TimelinePage {
-    pub cfg: PageConfig,
-    pub tokens: Tokens,
-    pub styles: FamilyStyles,
-    pub widgets: Vec<(Placement, TimelineLive)>,
-    pub hour: f64,
-}
 
-impl TimelinePage {
-    pub fn new(cfg: PageConfig) -> Self {
-        let scale = Scale::new(cfg.scale).expect("positive scale");
-        let tokens = Tokens::resolve(Theme::built_in(cfg.mode), scale);
-        let styles = FamilyStyles::at(scale);
-        let cols = 3usize;
-        let rows = TIMELINES.len().div_ceil(cols);
-        let (pw, ph) = (cfg.size.0 as f32, cfg.size.1 as f32);
-        let gap = (styles.frame.body_pad_x * cfg.scale).round();
-        let cw = ((pw - gap * (cols as f32 + 1.0)) / cols as f32).floor();
-        let rh = ((ph - gap * (rows as f32 + 1.0)) / rows as f32).floor();
-        let widgets = TIMELINES
-            .iter()
-            .enumerate()
-            .map(|(i, &kind)| {
-                let (c, r) = ((i % cols) as f32, (i / cols) as f32);
-                let (x, y) = ((gap + c * (cw + gap)).round(), (gap + r * (rh + gap)).round());
-                (Placement { rect: Rect::new(x, y, x + cw, y + rh), layer: Layer::Page }, TimelineLive::new(kind, (cw, rh)))
-            })
-            .collect();
-        TimelinePage { cfg, tokens, styles, widgets, hour: f64::from(SHOWN_AT) }
-    }
-
-    pub fn step(&mut self, dt: f64, text: &TextSystem, mut out: impl FnMut(usize, &Placement, Patch)) -> StepStats {
-        self.hour += dt * self.cfg.hours_per_second;
-        let cx = Ctx::new(&self.tokens, &self.styles, text, crate::ctx_revision(self.cfg.mode, self.cfg.scale)).with_art(&Flags);
-        let interval = (1.0 / self.cfg.hours_per_second) as f32;
-        let clock = Clock { dt: dt as f32, fraction: self.hour.fract() as f32, interval, playing: true, reduced: false, reset: false };
-        let fades = crate::family_page::fades(&self.tokens, interval);
-        let mut stats = StepStats::default();
-        for (i, (placement, live)) in self.widgets.iter_mut().enumerate() {
-            let (p, rebuilt) = live.step(&cx, self.hour, &clock, fades, true);
-            stats.rebuilt += usize::from(rebuilt);
-            stats.marks += live.panel.scene().mark_count();
-            stats.records += live.panel.scene().record_count();
-            out(i, placement, p);
-        }
-        stats
-    }
-}
-
-impl crate::Page for TimelinePage {
-    fn look(&self) -> Look {
-        look(&self.tokens)
-    }
-
-    fn ramps(&self) -> Vec<(RampId, &scene_style::Ramp)> {
-        vec![(crate::page::SEQUENTIAL, self.tokens.ramp(RampKind::Sequential)), (crate::page::DIVERGING, self.tokens.ramp(RampKind::Diverging))]
-    }
-
-    fn flags(&self) -> Vec<(ArtId, u32, u32, Vec<u8>)> {
-        crate::family_page::flags(&self.styles, &self.tokens)
-    }
-
-    fn placements(&self) -> Vec<Placement> {
-        self.widgets.iter().map(|(p, _)| *p).collect()
-    }
-
-    fn step(&mut self, dt: f64, text: &TextSystem, out: &mut dyn FnMut(usize, &Placement, Patch)) -> StepStats {
-        TimelinePage::step(self, dt, text, out)
-    }
-}

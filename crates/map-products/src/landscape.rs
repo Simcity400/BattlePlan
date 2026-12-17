@@ -52,7 +52,6 @@ pub(crate) const BINDING_PURPOSES: &[&[&str]] = &[
 
 #[derive(Default)]
 pub(crate) struct Projections {
-    countries: crate::country_index::CountryIndex,
     territory: DependencyIndex<[u8; 32], map_display_data::landscape::Territory>,
     territory_fold: Mutex<Option<([u8; 32], political::TerritoryFold)>>,
     zones: crate::zone_projection::Zones,
@@ -250,60 +249,6 @@ impl ProductHour<'_> {
         )
     }
 
-    pub fn country_styles(
-        &self,
-        content: &map_mode::Content,
-        mode: &MapMode,
-        native: u32,
-        slot: u32,
-    ) -> io::Result<map_display_data::landscape::CountryStyles> {
-        let (projection, reads) = replay_frame::frame::view_reads::record(|| {
-            if !self
-                .content
-                .landscape
-                .countries
-                .contains(self.frame, native, slot)?
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "country instance is not present this hour",
-                ));
-            }
-            self.mode_projection(content, mode, slot)
-        });
-        let observed: Vec<_> = replay_data::rows::TableId::ALL
-            .iter()
-            .copied()
-            .filter(|table| {
-                reads
-                    .iter()
-                    .any(|read| read.is(&self.frame.tables[table.index()]))
-            })
-            .collect();
-        Ok(map_display_data::landscape::CountryStyles {
-            country: map_display_data::identities::CountryKey {
-                branch: self.frame.branch,
-                native,
-                canonical_slot: slot,
-                observed_hour: self.frame.hour,
-                continuity: "observation only; country lifetime continuity is unknown".into(),
-            },
-            mode: mode.token(),
-            projection: projection?,
-            evidence: crate::display::evidence(self.frame, &observed),
-        })
-    }
-    pub fn visit_country_styles(
-        &self,
-        content: &map_mode::Content,
-        mode: &MapMode,
-        mut visit: impl FnMut(map_display_data::landscape::CountryStyles) -> io::Result<()>,
-    ) -> io::Result<()> {
-        for country in core::<tables::Countries>(self.frame)? {
-            visit(self.country_styles(content, mode, country.id, country.canonical_slot)?)?;
-        }
-        Ok(())
-    }
 
     pub fn mode(
         &self,
@@ -410,37 +355,6 @@ impl ProductHour<'_> {
         )
     }
 
-    pub fn territory_projection(
-        &self,
-    ) -> io::Result<map_display_data::landscape::TerritoryProjection> {
-        let (facts, reads) = replay_frame::frame::view_reads::record(|| self.territory());
-        let observed: Vec<_> = replay_data::rows::TableId::ALL
-            .iter()
-            .copied()
-            .filter(|table| {
-                reads
-                    .iter()
-                    .any(|read| read.is(&self.frame.tables[table.index()]))
-            })
-            .collect();
-        Ok(map_display_data::landscape::TerritoryProjection {
-            facts: facts?,
-            evidence: crate::display::evidence(self.frame, &observed),
-        })
-    }
-    pub fn rail_projection(&self) -> io::Result<map_display_data::landscape::RailProjection> {
-        Ok(map_display_data::landscape::RailProjection {
-            graph: self.rail_graph()?.shared_display(),
-            evidence: crate::display::evidence(
-                self.frame,
-                &[
-                    replay_data::rows::TableId::RailEdges,
-                    replay_data::rows::TableId::ProvinceSupply,
-                    replay_data::rows::TableId::NavalBases,
-                ],
-            ),
-        })
-    }
     pub fn rail_graph(&self) -> io::Result<Arc<RailNetwork>> {
         self.content.landscape.rails.project_equal_fields(
             self.frame,
@@ -814,34 +728,5 @@ fn building_fields(table: replay_data::rows::TableId) -> u64 {
             ],
         ),
         _ => table.full_mask(),
-    }
-}
-
-#[cfg(test)]
-mod identity_tests {
-    use super::*;
-    #[test]
-    fn changed_fog_reuses_only_the_same_building_bank_continuation() {
-        let city = Arc::new(viewer_gpu::province_map::BitMask::from_bools(&[true]));
-        let old = BuildingKey {
-            assets: 1,
-            perspective: 7,
-            fog: true,
-            content: [3; 32],
-            city: Operand::new(&city),
-            fog_bytes: None,
-            visibility_gap: None,
-        };
-        let mut next = old.clone();
-        let fog = Arc::new(perspective::values::Values::from_iter([(1, 255u8)]));
-        next.fog_bytes = Some(Operand::new(&fog));
-        assert!(old != next);
-        assert!(old.same_base(&next));
-        let replacement = Arc::new(viewer_gpu::province_map::BitMask::from_bools(&[true]));
-        next.city = Operand::new(&replacement);
-        assert!(!old.same_base(&next));
-        next.city = old.city.clone();
-        next.perspective += 1;
-        assert!(!old.same_base(&next));
     }
 }

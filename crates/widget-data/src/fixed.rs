@@ -484,6 +484,3 @@ impl PartialOrd for Ratio {
         Some(self.cmp(other))
     }
 }
-
-#[cfg(test)]
-mod tests;

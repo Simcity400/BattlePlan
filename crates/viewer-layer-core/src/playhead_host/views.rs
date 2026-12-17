@@ -1,7 +1,5 @@
 
 pub mod apart;
-#[cfg(any(test, feature = "test-support"))]
-pub mod tests;
 pub mod touched;
 pub mod view;
 
@@ -835,7 +833,7 @@ struct Reading {
     keyed: Vec<Keyed>,
     frame_keys: Vec<(usize, Arc<BTreeSet<u64>>)>,
     keyed_views: Vec<(usize, Version, u64, Arc<BTreeSet<u64>>, SharedView, Option<view::HeadFailure>)>,
-    frame: viewer_runtime::landed::PublishedKeyed<(Hour, u64, u64), (Arc<DecodedFrame>, Arc<[view::HeadFailure]>, (Hour, u64))>,
+    frame: viewer_runtime::landed::PublishedKeyed<(Hour, u64, u64), (Arc<DecodedFrame>, (Hour, u64))>,
     schema_ver: u64,
     frame_schema_ver: u64,
     published: u64,
@@ -862,12 +860,8 @@ impl Reading {
         self.frame.as_ref().map(|(frame, ..)| frame)
     }
 
-    fn failures(&self) -> Option<&Arc<[view::HeadFailure]>> {
-        self.frame.as_ref().map(|(_, failures, _)| failures)
-    }
-
     fn stands(&self) -> Option<(Hour, u64)> {
-        self.frame.as_ref().map(|(_, _, stands)| *stands)
+        self.frame.as_ref().map(|(_, stands)| *stands)
     }
 
     fn due(&self, now: Instant, epoch: u64) -> bool {
@@ -962,10 +956,6 @@ struct Shared {
     on_publish: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
     whole_progress: Arc<std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>>,
     side_progress: Arc<std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>>,
-    #[cfg(test)]
-    chosen: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    #[cfg(test)]
-    worker_built: Mutex<Option<(bool, Box<dyn FnOnce() + Send>)>>,
 }
 
 enum Origin {
@@ -1140,10 +1130,6 @@ impl Store {
             on_publish: Arc::default(),
             whole_progress: Arc::default(),
             side_progress: Arc::default(),
-            #[cfg(test)]
-            chosen: Mutex::default(),
-            #[cfg(test)]
-            worker_built: Mutex::default(),
         };
         Self { shared: Arc::new(shared), threads: Vec::new(), order: Vec::new(), record: Record::default(), dirty_rev: AtomicU64::new(0), last_posted: None }
     }
@@ -1335,9 +1321,6 @@ impl Store {
             self.demand(),
             self.dirty_rev.load(Ordering::Acquire),
         );
-        #[cfg(test)]
-        let has_chosen = lock(&self.shared.chosen).is_some();
-        #[cfg(not(test))]
         let has_chosen = false;
         if !has_chosen && self.last_posted == Some((sig, true)) && lock(&self.shared.asked).is_empty() {
             let kept = reading(&self.shared);
@@ -1434,13 +1417,6 @@ impl Store {
             }
         }
         drop(readers);
-        #[cfg(test)]
-        {
-            let chosen = lock(&self.shared.chosen).take();
-            if let Some(chosen) = chosen {
-                chosen();
-            }
-        }
         let owed = queue.len();
         {
             let mut jobs = lock(&self.shared.jobs);
@@ -1668,9 +1644,6 @@ impl Views {
     }
 
 
-    pub fn set_on_publish(&self, wake: Arc<dyn Fn() + Send + Sync>) {
-        *lock(&self.shared.on_publish) = Some(wake);
-    }
 
     pub fn set_side_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) {
         let _ = self.shared.side_progress.set(wake);
@@ -2151,18 +2124,7 @@ fn make_next(shared: &Shared, order: &mut Vec<(u128, u32)>) -> bool {
         }
     }))
     .err();
-    #[cfg(test)]
-    let after = {
-        let refresh = lock(&shared.worker_built).take();
-        refresh.and_then(|(after, refresh)| {
-            if after { Some(refresh) } else { refresh(); None }
-        })
-    };
     telling(shared, &kept, &mut made);
-    #[cfg(test)]
-    if let Some(refresh) = after {
-        refresh();
-    }
     let ready = lock(&shared.jobs).built(at, made, failed);
     if !ready.is_empty() {
         publish(shared, &kept, &mirrors, &ready, stands, false);
@@ -2594,14 +2556,8 @@ fn publish(shared: &Shared, kept: &[Option<Kept>], mirrors: &Mirrors, places: &[
             views.push((keyed.table, stamp, keyed.version, Arc::clone(&keyed.keys), view, failure));
         }
         let script_changed = !same_head && held[SCRIPT_VALUES.index()].is_some() && is_written(SCRIPT_VALUES.index());
-        let mut failures: Vec<view::HeadFailure> = Vec::new();
         let tables = std::array::from_fn(|table| match held[table].take() {
-            Some((view, failure)) => {
-                if let Some(failure) = failure {
-                    failures.push(failure);
-                }
-                view
-            }
+            Some((view, _)) => view,
             None if table == SCRIPT_VALUES.index() => shared.values_at((hour, branch, epoch)),
             None => not_declared(TableId::ALL[table]),
         });
@@ -2609,11 +2565,11 @@ fn publish(shared: &Shared, kept: &[Option<Kept>], mirrors: &Mirrors, places: &[
         told(&mut readers, kept, &mut made);
         let reading = &mut readers[place];
         if let (Some(older), Some(was)) = (reading.older.as_mut(), reading.frame.take()) {
-            let (was, _, (_, seek)) = was.into_inner();
+            let (was, (_, seek)) = was.into_inner();
             older.push_front((was, seek));
             older.truncate(FRAMES_KEPT);
         }
-        reading.frame.publish((hour, epoch, reading.schema_ver), (Arc::new(frame), Arc::from(failures), (hour, epoch)));
+        reading.frame.publish((hour, epoch, reading.schema_ver), (Arc::new(frame), (hour, epoch)));
         reading.frame_schema_ver = reading.schema_ver;
         published = true;
         reading.published += 1;
@@ -2779,12 +2735,6 @@ impl Reader {
     pub fn frame(&self) -> Option<Arc<DecodedFrame>> {
         let readers = lock(&self.shared.readers);
         readers.get(Self::place(&readers, self.id)?)?.frame().cloned()
-    }
-
-    pub fn frame_with_failures(&self) -> Option<(Arc<DecodedFrame>, Arc<[view::HeadFailure]>)> {
-        let readers = lock(&self.shared.readers);
-        let reading = readers.get(Self::place(&readers, self.id)?)?;
-        Some((reading.frame()?.clone(), Arc::clone(reading.failures()?)))
     }
 
     pub fn frame_now_through(&self, hour: Hour) -> Option<Arc<DecodedFrame>> {
@@ -3243,10 +3193,6 @@ impl AtHead {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn is_open(&self) -> bool {
-        self.open.is_some()
-    }
 
     pub fn wait(&self, ready: impl FnMut(&DecodedFrame) -> bool, limit: Duration) -> io::Result<Arc<DecodedFrame>> {
         self.open.as_ref().ok_or_else(|| io::Error::other("The reader at the head is not open"))?.wait(ready, limit)

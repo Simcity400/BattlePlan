@@ -1,6 +1,4 @@
 use content_reader_gui::gui::native::{self, Element, resources};
-#[cfg(test)]
-use content_reader_image::dds;
 use content_reader_image::native::Decode;
 use content_reader_layers::ResolvedLayers;
 use content_reader_localisation::localisation::{self, Localisation, Piece, pieces};
@@ -12,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
-    fmt, io,
+    fmt, 
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -34,9 +32,6 @@ use viewer_native_gui::{
     native_resources::GuiResources,
     sprites::{Batch, IconTextures, Quad, SpritePass, SpriteSheet},
 };
-
-#[cfg(test)]
-mod tests;
 
 mod compose;
 pub mod division_designer;
@@ -349,23 +344,6 @@ impl<V> WindowCache<V> {
         Some(value)
     }
 
-    pub fn evict_source(&mut self, source_id: &str) -> Vec<V> {
-        let keys: Vec<WindowCacheKey> = self
-            .entries
-            .keys()
-            .filter(|key| key.source_id == source_id)
-            .cloned()
-            .collect();
-        self.order.retain(|key| key.source_id != source_id);
-        let mut out = Vec::with_capacity(keys.len());
-        for key in keys {
-            if let Some((value, weight)) = self.entries.remove(&key) {
-                self.held -= weight;
-                out.push(value);
-            }
-        }
-        out
-    }
 
     pub fn clear(&mut self) -> Vec<V> {
         self.order.clear();
@@ -949,9 +927,6 @@ pub fn missing_window_refusal(window_name: &str) -> String {
     )
 }
 
-pub fn unsupported_window_kind_refusal(kind: &str) -> String {
-    format!("Game window '{kind}' is not supported yet.")
-}
 
 pub fn read_through(frames: &Frames, branch: u64, hour: i32, tables: &[TableId]) -> Result<Box<DecodedFrame>, GameWindowError> {
     frames.declare(branch, tables);
@@ -1596,17 +1571,6 @@ fn empty_art_refusal(layout: &Layout) -> GameWindowError {
     }
 }
 
-pub fn render_composed_layout_offscreen(
-    gpu: &GpuContext,
-    pass: &mut SpritePass,
-    main_layout: &Layout,
-    sub_windows: &[ComposedSubWindow],
-    sheets: &dyn Sheets,
-    scale: f32,
-) -> Result<OffscreenOutput, GameWindowError> {
-    let merged = merge_composed_layout(main_layout, sub_windows);
-    render_layout_offscreen(gpu, pass, &merged, sheets, scale)
-}
 
 pub fn compose_batch(layout: &Layout, sheets: &dyn Sheets) -> Result<(Batch, [i32; 4]), GameWindowError> {
     if layout.parts.is_empty() {
@@ -1646,23 +1610,6 @@ pub fn surface_pixels(logical_size: [u32; 2], scale: f32) -> Result<[u32; 2], Ga
     Ok([pixel_w as u32, pixel_h as u32])
 }
 
-pub fn render_layout_offscreen(
-    gpu: &GpuContext,
-    pass: &mut SpritePass,
-    layout: &Layout,
-    sheets: &dyn Sheets,
-    scale: f32,
-) -> Result<OffscreenOutput, GameWindowError> {
-    let (batch, [min_x, min_y, width, height]) = compose_batch(layout, sheets)?;
-    render_batch_offscreen(
-        gpu,
-        pass,
-        &batch,
-        [width as u32, height as u32],
-        [min_x, min_y],
-        scale,
-    )
-}
 
 pub fn render_batch_pixels(
     gpu: &GpuContext,
@@ -2181,20 +2128,11 @@ impl RenderFrameCache {
         self.forget(key);
     }
 
-    fn len(&self) -> usize {
-        self.entries.len()
-    }
 
     fn bytes(&self) -> u64 {
         self.held
     }
 
-    fn evict_source(&mut self, source_id: &str) {
-        let gone: Vec<RenderFrameKey> = self.order.iter().filter(|key| key.window.source_id == source_id).cloned().collect();
-        for key in gone {
-            self.remove(&key);
-        }
-    }
 
     fn clear(&mut self) {
         self.order.clear();
@@ -2241,9 +2179,6 @@ impl<T> DecodedFrames<T> {
         }
     }
 
-    fn evict_source(&mut self, source_id: &str) {
-        self.entries.retain(|(held, _)| held.source_id != source_id);
-    }
 
     fn clear(&mut self) {
         self.entries.clear();
@@ -2258,8 +2193,6 @@ struct CacheState {
     frames: DecodedFrames<DecodedFrame>,
     source_generations: HashMap<String, u64>,
     global_generation: u64,
-    cancels: HashMap<String, Arc<AtomicBool>>,
-    early_cancels: VecDeque<String>,
 }
 
 impl Default for CacheState {
@@ -2272,36 +2205,12 @@ impl Default for CacheState {
             frames: DecodedFrames::new(MAX_DECODED_FRAMES),
             source_generations: HashMap::new(),
             global_generation: 0,
-            cancels: HashMap::new(),
-            early_cancels: VecDeque::new(),
         }
     }
 }
 
-pub struct CancelRegistration {
-    service: Arc<Service>,
-    request_id: String,
-    token: Arc<AtomicBool>,
-}
 
-impl CancelRegistration {
-    pub fn token(&self) -> &AtomicBool {
-        &self.token
-    }
-}
 
-impl Drop for CancelRegistration {
-    fn drop(&mut self) {
-        let mut cache = self
-            .service
-            .cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if cache.cancels.get(&self.request_id).is_some_and(|token| Arc::ptr_eq(token, &self.token)) {
-            cache.cancels.remove(&self.request_id);
-        }
-    }
-}
 
 pub struct RenderParams<'a> {
     pub window_name: &'a str,
@@ -2431,62 +2340,9 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn register_cancel(self: &Arc<Self>, request_id: String) -> CancelRegistration {
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        let cancelled = cache.early_cancels.iter().position(|id| id == &request_id)
-            .and_then(|at| cache.early_cancels.remove(at)).is_some();
-        let token = Arc::new(AtomicBool::new(cancelled));
-        cache.cancels.insert(request_id.clone(), Arc::clone(&token));
-        CancelRegistration {
-            service: Arc::clone(self),
-            request_id,
-            token,
-        }
-    }
 
-    pub fn cancel_request(&self, request_id: &str) {
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(token) = cache.cancels.get(request_id) {
-            token.store(true, Ordering::SeqCst);
-        } else if !cache.early_cancels.iter().any(|id| id == request_id) {
-            cache.early_cancels.push_back(request_id.to_owned());
-            if cache.early_cancels.len() > dashboard_core::transport::MAX_PENDING_REQUESTS * 4 {
-                cache.early_cancels.pop_front();
-            }
-        }
-    }
 
-    pub fn forget_cancel(&self, request_id: &str) {
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        cache.early_cancels.retain(|id| id != request_id);
-    }
 
-    pub fn evict_source(&self, source_id: &str) {
-        let (dropped_interfaces, dropped_windows) = {
-            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            *cache
-                .source_generations
-                .entry(source_id.to_owned())
-                .or_default() += 1;
-            let keys: Vec<InterfaceCacheKey> = cache
-                .interfaces
-                .keys()
-                .filter(|key| key.source_id == source_id)
-                .cloned()
-                .collect();
-            let interfaces: Vec<Arc<SharedInterface>> = keys
-                .into_iter()
-                .filter_map(|key| cache.interfaces.remove(&key))
-                .collect();
-            let windows = cache.windows.evict_source(source_id);
-            cache.art.retain(|key, _| key.source_id != source_id);
-            cache.renders.evict_source(source_id);
-            cache.frames.evict_source(source_id);
-            (interfaces, windows)
-        };
-        drop(dropped_windows);
-        drop(dropped_interfaces);
-    }
 
     pub fn clear_cache(&self) {
         let (dropped_interfaces, dropped_windows) = {
@@ -2504,13 +2360,6 @@ impl Service {
         drop(dropped_interfaces);
     }
 
-    pub fn cache_len(&self) -> usize {
-        self.cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .windows
-            .len()
-    }
 
     pub fn capture_generation(&self, source_id: &str) -> (u64, u64) {
         self.generations(source_id)
@@ -2528,13 +2377,6 @@ impl Service {
             .then_some((value, generation)))
     }
 
-    pub fn cached_render_count(&self) -> usize {
-        self.cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .renders
-            .len()
-    }
 
     fn cached_render(
         &self,
@@ -3305,9 +3147,3 @@ fn withheld(regions: &[GameWindowRegion], text: &[GameWindowText], art: &BTreeSe
     out
 }
 
-pub fn load_native_guis_from_bytes(name: &str, bytes: &[u8]) -> io::Result<native::Guis> {
-    Ok(native::Guis::new(vec![(
-        name.to_owned(),
-        native::read_at(bytes, DEFAULT_VIEWPORT.map(|value| value as i32)),
-    )]))
-}

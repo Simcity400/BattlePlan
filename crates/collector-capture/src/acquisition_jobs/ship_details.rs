@@ -162,6 +162,3 @@ pub(crate) fn take_parts(
     });
     requests
 }
-
-#[cfg(test)]
-mod tests;

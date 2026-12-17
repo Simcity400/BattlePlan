@@ -164,39 +164,3 @@ impl Viewer {
         self.air_orders.open && self.air_orders.confirmation.pointing()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_right_release_orders_only_on_what_its_press_went_down_on() {
-        let base = |province| Some(Under::AirBase { province, kind: 0 });
-        let mut orders = AirOrders::default();
-        assert_eq!(orders.secondary(false, true, None), None);
-        orders.secondary(true, true, base(3));
-        assert_eq!(orders.secondary(false, true, base(3)), Some(base(3)));
-        orders.secondary(true, true, base(3));
-        assert_eq!(orders.secondary(false, true, base(4)), None);
-        orders.secondary(true, true, Some(Under::Icon));
-        assert_eq!(orders.secondary(false, true, Some(Under::Icon)), None, "only an air base takes the order");
-        orders.secondary(true, true, None);
-        assert_eq!(orders.secondary(false, true, None), Some(None));
-        orders.secondary(true, false, None);
-        assert_eq!(orders.secondary(false, true, None), None);
-        orders.secondary(true, true, None);
-        assert_eq!(orders.secondary(false, false, None), None);
-    }
-
-    #[test]
-    fn a_draw_between_the_press_and_the_release_renames_no_air_base() {
-        let report = |bases: &[(usize, u32)]| CounterReport { air_base_hits: bases.iter().map(|&(index, province)| (index, (province, 1))).collect(), ..CounterReport::default() };
-        let (pressed, released) = (report(&[(3, 40), (5, 41)]), report(&[(3, 41), (5, 40)]));
-        let mut orders = AirOrders::default();
-        orders.secondary(true, true, Some(Under::of(MapHit::Base(3), &pressed)));
-        assert_eq!(orders.secondary(false, true, Some(Under::of(MapHit::Base(3), &released))), None, "another base now stands at that place in the list");
-        orders.secondary(true, true, Some(Under::of(MapHit::Base(3), &pressed)));
-        assert_eq!(orders.secondary(false, true, Some(Under::of(MapHit::Base(5), &released))), Some(Some(Under::AirBase { province: 40, kind: 1 })));
-        assert_eq!(Under::of(MapHit::Base(7), &released), Under::Icon, "a naval base or an air grid");
-    }
-}

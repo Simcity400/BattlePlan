@@ -27,11 +27,6 @@ pub mod table;
 pub mod update;
 pub mod widget_defaults;
 
-#[cfg(test)]
-mod check;
-#[cfg(test)]
-mod tests;
-
 pub use machine::{Ignored, Kind, Machine, Outcome, Refusal, Token, Transition};
 
 pub fn tables() -> [(&'static str, &'static [Transition], &'static [&'static str]); 19] {

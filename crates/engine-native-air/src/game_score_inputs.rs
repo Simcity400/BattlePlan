@@ -1042,6 +1042,3 @@ pub fn read_multipliers(memory: &impl Memory, base: usize) -> Multipliers {
         ),
     }
 }
-
-#[cfg(test)]
-mod tests;

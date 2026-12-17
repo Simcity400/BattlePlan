@@ -684,6 +684,3 @@ fn walk_inner(
         required_bytes: required_bytes.max(bytes_len),
     })
 }
-
-#[cfg(test)]
-mod tests;

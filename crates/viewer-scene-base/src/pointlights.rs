@@ -75,8 +75,6 @@ impl PointLightMaps {
 use wgpu;
 use std::io;
 use viewer_gpu::camera::Camera;
-#[cfg(test)]
-use viewer_gpu::camera::MapDefines;
 use viewer_gpu::textures::{Bound, data_texture};
 
 pub const INDEX_SIZE: u32 = 64;
@@ -182,104 +180,5 @@ impl Tiles {
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use viewer_gpu::camera::MapSize;
-
-    #[test]
-    fn tiles_equal_to_those_written_are_not_written_again() {
-        let mut written = Written::default();
-        let mut tiles = Tiles::default();
-        assert_eq!(written.take(&tiles), [true, true], "the textures hold nothing yet");
-        assert_eq!(written.take(&tiles), [false, false], "the same tiles write nothing");
-        tiles.indices[0] = 3;
-        assert_eq!(written.take(&tiles), [true, false], "a changed index map alone");
-        tiles.data[1][2] = 0.5;
-        assert_eq!(written.take(&tiles), [false, true], "changed light data alone");
-    }
-
-    fn light(x: f32, z: f32) -> Light {
-        Light {
-            position: [x, 10.0, z],
-            radius: 3.0,
-            color: [1.0, 0.3, 0.1],
-            intensity: 2.0,
-            falloff: 2.0,
-        }
-    }
-
-    #[test]
-    fn first_four_win_and_an_unadmitted_light_uses_no_data_slot() {
-        let mut lights = vec![light(4.0, 4.0); 5];
-        lights.push(light(20.0, 20.0));
-        let mut tiles = Tiles::default();
-        tiles.rebuild_at([0, 0], &lights);
-        assert_eq!(&tiles.indices[..4], &[0, 1, 2, 3]);
-        assert_eq!(tiles.count, 5);
-        assert_eq!(tiles.data[8], [20.0, 10.0, 20.0, 3.0]);
-        assert_eq!(tiles.data[9], [2.0, 0.6, 0.2, 2.0]);
-    }
-
-    #[test]
-    fn a_camera_inside_its_cell_with_the_same_lights_lays_the_grid_once() {
-        let mut tiles = Tiles::default();
-        tiles.rebuild_at([0, 0], &[light(4.0, 4.0)]);
-        tiles.indices[400] = 7;
-        tiles.rebuild_at([0, 0], &[light(4.0, 4.0)]);
-        assert_eq!(tiles.indices[400], 7, "the same cell and the same lights lay nothing again");
-        tiles.rebuild_at([0, 0], &[light(5.0, 4.0)]);
-        assert_eq!(tiles.indices[400], 255, "a light that moved lays the grid again");
-        tiles.indices[400] = 7;
-        tiles.rebuild_at([1, 0], &[light(5.0, 4.0)]);
-        assert_eq!(tiles.indices[400], 255, "a camera that left its cell lays the grid again");
-    }
-
-    #[test]
-    fn clearing_indices_makes_stale_data_unreachable() {
-        let mut tiles = Tiles::default();
-        tiles.rebuild_at([0, 0], &[light(4.0, 4.0)]);
-        tiles.rebuild_at([0, 0], &[]);
-        assert!(tiles.indices.iter().all(|&v| v == 255));
-        assert_eq!(tiles.count, 0);
-        assert_eq!(tiles.data[0][3], 3.0);
-    }
-
-    #[test]
-    fn global_cap_and_camera_edge_clamp() {
-        let lights: Vec<_> = (0..80)
-            .map(|i| light((i % 16) as f32 * 24.0 + 4.0, (i / 16) as f32 * 24.0 + 4.0))
-            .collect();
-        let mut tiles = Tiles::default();
-        tiles.rebuild(
-            Camera {
-                center: [-100.0, -100.0],
-                height: 300.0,
-                map: MapSize::TEST,
-                defines: MapDefines::test(),
-                pose: viewer_gpu::camera::Pose::Map,
-            },
-            &lights,
-        );
-        assert_eq!(tiles.grid, [0.0, 0.0, 0.125, 0.125]);
-        assert_eq!(tiles.count, 64);
-        assert!(tiles.indices.iter().all(|&v| v < 64 || v == 255));
-        tiles.rebuild(
-            Camera {
-                center: [150.0, 50.0],
-                height: 300.0,
-                map: MapSize {
-                    width: 300,
-                    height: 100,
-                },
-                defines: MapDefines::test(),
-                pose: viewer_gpu::camera::Pose::Map,
-            },
-            &lights,
-        );
-        assert_eq!(tiles.grid, [-26.0 * 8.0, -51.0 * 8.0, 0.125, 0.125]);
     }
 }

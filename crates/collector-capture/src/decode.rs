@@ -180,8 +180,6 @@ static SEQ: AtomicU64 = AtomicU64::new(0);
 static STOP: AtomicBool = AtomicBool::new(false);
 static WORKER: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 
-#[cfg(test)]
-use collector_workers::panic_failure::HookGuard as PanicHook;
 use collector_workers::panic_failure::{self as failure, first as panic_failure};
 
 pub fn worker_finished() -> bool {
@@ -286,21 +284,6 @@ impl Retirement {
                 engine_allocation::advisory(|| engine_allocation::reserve_exact(&mut spare, room));
         }
         std::mem::replace(&mut *self.lock(), spare)
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.lock().len()
-    }
-
-    #[cfg(test)]
-    fn pop(&self) -> Option<RetiredPayload> {
-        self.lock().pop()
-    }
-
-    #[cfg(test)]
-    fn is_empty(&self) -> bool {
-        self.len() == 0
     }
 }
 
@@ -519,23 +502,6 @@ fn reclaim_payloads() {
 
 static SPARE_RETIREMENT: Mutex<Vec<RetiredPayload>> = Mutex::new(Vec::new());
 
-#[cfg(test)]
-/// # Safety
-/// The caller must own the named frame's unpublished decode job and transfer it to the active
-/// session's sole decode worker exactly once, before recycling the frame or releasing the payload
-/// pools.
-pub(crate) unsafe fn enqueue(shared: &Shared, mut job: DecodeJob) -> Option<DecodeJob> {
-    if collector_memory::terminal::failed() {
-        return Some(job);
-    }
-    job.queued_qpc = collector_primitives::clock::qpc();
-    // SAFETY: The decode consumer is returning a job for its original slot before releasing the
-    // slot.
-    unsafe { push(shared, job) };
-    enqueued(shared);
-    None
-}
-
 /// # Safety
 /// The caller must own the named frame's unpublished decode job and transfer it to the active
 /// session's sole decode worker exactly once, before recycling the frame or releasing the payload
@@ -676,15 +642,6 @@ fn decode_loop() {
     reclaim_payloads();
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn drain_for_test(shared: &Shared, memo: &mut AirBasesMemo) {
-    while let Some(job) =
-        // SAFETY: This consumer owns the queue removal for the named pool.
-        unsafe { pop(shared) }
-    {
-        process_owned_job(shared, job, memo);
-    }
-}
 
 fn process_owned_job(shared: &Shared, job: DecodeJob, air_bases_memo: &mut AirBasesMemo) {
     process_owned_job_with_stage(shared, job, air_bases_memo, failure::stage);
@@ -841,107 +798,9 @@ pub(crate) fn hand_ready(shared: &Shared, index: usize, elapsed: i64) {
     shared.wake_spool();
 }
 
-#[cfg(any(test, feature = "test-support"))]
-fn exercise_projects() -> Option<ProjectsJob> {
-    use engine_native_memory::memory::SliceMemory;
-    let bytes = [7_u8; 64];
-    let memory = SliceMemory {
-        base: 0x1000,
-        bytes: &bytes,
-    };
-    let mut payload = ProjectsJob::default();
-    payload.log = collector_raw::raw::RawLog::new(4, 64);
-    payload.active = true;
-    if collector_memory::terminal::failed() {
-        return None;
-    }
-    payload.log.take(&memory, 0x1000, 8, 1)?;
-    Some(payload)
-}
 
-#[cfg(any(test, feature = "test-support"))]
-/// # Safety
-/// Only an isolated collector test may run this fixture. The test must own the global capture,
-/// decode and allocation-failure state and supply the frame claimed by that fixture.
-pub unsafe fn allocation_exercise(shared: &Shared, index: usize, hour: i32) -> bool {
-    let Some(payload) = exercise_projects() else {
-        return false;
-    };
-    let job = DecodeJob {
-        index,
-        hour,
-        game_elapsed: 1,
-        projects_refresh: true,
-        projects_payload: Some(payload),
-        ..Default::default()
-    };
-    process_owned_job(shared, job, &mut AirBasesMemo::default());
-    let frame = unsafe { &*shared.frames[index].load(Ordering::Acquire) };
-    let outcomes = frame.extended.outcomes();
-    !collector_memory::terminal::failed()
-        && shared.frames.slot(index).completed.load(Ordering::Acquire) != 0
-        && PROJECTS.iter().all(|table| {
-            outcomes[table.index()]
-                == engine_native_memory::walk::Outcome::Unavailable {
-                    reason: ALLOCATION_REASON,
-                }
-        })
-}
 
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Debug)]
-pub struct RefusalHour {
-    pub terminal: bool,
-    pub published: bool,
-    pub projects: [engine_native_memory::walk::Outcome; PROJECTS.len()],
-    pub capitulation: engine_native_memory::walk::Outcome,
-}
 
-#[cfg(any(test, feature = "test-support"))]
-/// # Safety
-/// Only an isolated collector test may run this fixture. The test must own the global capture,
-/// decode and allocation-failure state and supply the frame claimed by that fixture.
-pub unsafe fn refusal_exercise(
-    shared: &Shared,
-    index: usize,
-    hour: i32,
-    arm: impl FnOnce(),
-) -> RefusalHour {
-    let payload = {
-        let _setup =
-            collector_memory::terminal::enter(collector_memory::terminal::Phase::Bootstrap);
-        exercise_projects().expect("the projects payload records its span")
-    };
-    arm();
-    let job = DecodeJob {
-        index,
-        hour,
-        game_elapsed: 1,
-        projects_refresh: true,
-        projects_payload: Some(payload),
-        capitulation_refresh: true,
-        capitulation_payload: Some(CapitulationJob::new()),
-        ..Default::default()
-    };
-    process_owned_job(shared, job, &mut AirBasesMemo::default());
-    let frame = unsafe { &*shared.frames[index].load(Ordering::Acquire) };
-    let outcomes = frame.extended.outcomes();
-    let hour = RefusalHour {
-        terminal: collector_memory::terminal::failed(),
-        published:
-        // SAFETY: The sole spool consumer takes responsibility for the decoded slot until recycle.
-        unsafe { shared.frames.pop_ready() } == Some(index),
-        projects: PROJECTS.map(|table| outcomes[table.index()]),
-        capitulation: outcomes[CAPITULATION[0].index()],
-    };
-    if !hour.terminal {
-        let _setup =
-            collector_memory::terminal::enter(collector_memory::terminal::Phase::Bootstrap);
-        // SAFETY: This owner has finished using the frame and no other stage or helper borrows it.
-        unsafe { shared.prepare_frame_for_reuse(index) };
-    }
-    hour
-}
 
 /// # Safety
 /// Only the runtime may start decode, once after preparing its payload pools and before the hourly
@@ -1688,19 +1547,6 @@ pub(crate) unsafe fn pop(shared: &Shared) -> Option<DecodeJob> {
     Some(std::mem::take(unsafe { shared.frames.job(index) }))
 }
 
-#[cfg(test)]
-/// # Safety
-/// Only the sole decode consumer may requeue its own job, while the frame remains installed and
-/// exclusively owned by decode.
-pub(crate) unsafe fn push(shared: &Shared, job: DecodeJob) {
-    let mut reserved =
-    // SAFETY: The capture path holds this installed slot exclusively before publishing its decode
-    // job.
-    unsafe { reserve(shared, job.index) };
-    *reserved.job() = job;
-    reserved.publish();
-}
-
 pub struct Reserved<'a> {
     shared: &'a Shared,
     index: usize,
@@ -1744,24 +1590,3 @@ impl Drop for Reserved<'_> {
         job.capitulation_payload = None;
     }
 }
-
-#[cfg(test)]
-pub(crate) fn reset_for_test() {
-    prepare_retirement().unwrap();
-    reclaim_payloads();
-    std::mem::forget(
-        // SAFETY: Attach owns payload storage through worker join. Fixture processes own their test
-        // pools.
-        unsafe { prepare_payload_pools(false) }.unwrap(),
-    );
-    SEQ.store(0, Ordering::Relaxed);
-}
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-pub(crate) use tests::retire_and_reacquire_two_carrier_jobs_for_test;
-
-#[cfg(test)]
-mod order_group_loan_tests;

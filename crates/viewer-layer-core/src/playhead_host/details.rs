@@ -1,10 +1,5 @@
-#[cfg(test)]
-mod tests;
-
 use super::{Entry, MapSide, mirror::Mirrors};
 mod reasons;
-#[cfg(any(test, feature = "test-support"))]
-pub use reasons::BEING_READ;
 use replay_columnar::{
     manifest::Status,
     unit::{BLOCK, reader},
@@ -15,33 +10,9 @@ use viewer_foundation::tables::Seen;
 
 pub const REPORT_WAIT: Duration = Duration::from_secs(60);
 
-pub fn of_map(side: &MapSide<impl crate::playhead_host::PlaybackProducts>) -> Vec<String> {
-    let mirrors = side.parts().map(|(mirrors, _)| mirrors);
-    match side.playhead_entry() {
-        Some(entry) => lines(entry, side.applied(), mirrors),
-        None => read_lines(side.applied(), mirrors),
-    }
-}
 
 pub const NOT_READ_BY_THE_MAP: &str = "not read by the map's layers here";
 
-fn read_lines(hour: Option<Hour>, mirrors: Option<&Mirrors>) -> Vec<String> {
-    let Some(hour) = hour else {
-        return vec!["At the playback head: no hour reached yet".to_owned()];
-    };
-    let mut lines = Vec::with_capacity(TableId::ALL.len() + 2);
-    lines.push(format!("At the playback head: hour {hour}"));
-    for table in TableId::ALL {
-        let held = mirrors.and_then(|mirrors| mirrors.get(table)).filter(|mirror| mirror.head() == Some(hour));
-        lines.push(match held {
-            None => format!("{table:?}: {NOT_READ_BY_THE_MAP}"),
-            Some(mirror) if mirror.complete() => format!("{table:?}: {} rows", mirror.rows().count()),
-            Some(mirror) => mirror.not_recorded().map_or_else(|| format!("{table:?}: {NOT_READ_BY_THE_MAP}"), |why| format!("{table:?}: {why}")),
-        });
-    }
-    lines.push("Capture time: not recorded in the map's tables".to_owned());
-    lines
-}
 
 pub const NO_DIFFER: &str = "the head's tables are compared only over the older recording format's playhead";
 

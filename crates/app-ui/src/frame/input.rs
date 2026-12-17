@@ -1860,22 +1860,3 @@ pub fn reveal_page(frame: &mut Frame, laid: &Laid, c: &scene_style::ChromeStyle,
     frame.scroll.pages_started = false;
     moved
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{Region, next_region};
-
-    #[test]
-    fn f6_cycles_the_sidebar_the_title_bar_and_the_page_and_shift_f6_goes_back() {
-        let all = [Region::Sidebar, Region::TitleBar, Region::Page];
-        assert_eq!(next_region(&all, None, false), Some(Region::Sidebar), "from nowhere F6 starts at the sidebar");
-        assert_eq!(next_region(&all, None, true), Some(Region::Page), "and Shift+F6 at the page");
-        assert_eq!(next_region(&all, Some(Region::Sidebar), false), Some(Region::TitleBar));
-        assert_eq!(next_region(&all, Some(Region::TitleBar), false), Some(Region::Page), "one key from the title bar reaches the first widget or the map");
-        assert_eq!(next_region(&all, Some(Region::Page), false), Some(Region::Sidebar), "and wraps");
-        assert_eq!(next_region(&all, Some(Region::Page), true), Some(Region::TitleBar));
-        let hidden = [Region::TitleBar, Region::Page];
-        assert_eq!(next_region(&hidden, Some(Region::Page), false), Some(Region::TitleBar), "a hidden sidebar is skipped");
-        assert_eq!(next_region(&[], None, false), None);
-    }
-}

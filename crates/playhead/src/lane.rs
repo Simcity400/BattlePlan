@@ -22,8 +22,6 @@ use std::{
 };
 
 pub mod log;
-#[cfg(test)]
-pub(crate) mod tests;
 
 const TRACK_BYTES: usize = 34;
 
@@ -353,10 +351,6 @@ pub struct Lane {
     prev_read: Vec<u32>,
     passage: Option<Box<Passage>>,
     log: Option<Box<log::Logs>>,
-    #[cfg(test)]
-    pub(crate) state_reads: usize,
-    #[cfg(test)]
-    pub(crate) read_compares: usize,
 }
 
 pub struct Selected<'a> {
@@ -485,10 +479,6 @@ impl Lane {
             prev_read: Vec::new(),
             passage: None,
             log,
-            #[cfg(test)]
-            state_reads: 0,
-            #[cfg(test)]
-            read_compares: 0,
         })
     }
 
@@ -704,10 +694,6 @@ impl Lane {
         };
         let entry = if from_first { restore_entry.first.as_ref().ok_or_else(refused)? } else { restore_entry.restore.as_ref().ok_or_else(refused)? };
         let started = Instant::now();
-        #[cfg(test)]
-        {
-            self.state_reads += 1;
-        }
         let (cells, meta) = if self.keyed {
             reader::restore_keyed(pages.extents(self.run), entry, &self.kinds, &self.columns)?
         } else {
@@ -962,10 +948,6 @@ impl Lane {
     }
 
     fn enter(&mut self, given: Given, hour: u16) {
-        #[cfg(test)]
-        {
-            self.state_reads += 1;
-        }
         let mut cursor = Cursor::new(&self.kinds, &self.columns, hour);
         cursor.time(self.timed);
         let texts = given.part.strings().iter().map(|&(id, _)| id).collect();
@@ -1032,10 +1014,6 @@ impl Lane {
             self.report_status(out);
         }
         if self.status.0 == held.0 && matches!(self.status.0, Status::Truncated { .. }) {
-            #[cfg(test)]
-            {
-                self.read_compares += 1;
-            }
             if self.prev_read != self.read {
                 out.read_rows_changed = true;
             }

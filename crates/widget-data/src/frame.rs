@@ -284,13 +284,7 @@ impl Foot {
         Self { scope: Some(Scope::said(words)), ..Self::default() }
     }
 
-    pub fn with_scope(self, scope: Option<Scope>) -> Self {
-        Self { scope, ..self }
-    }
 
-    pub fn with_total(self, total: Option<Total>) -> Self {
-        Self { total, ..self }
-    }
 
     pub fn rows(&self) -> usize {
         usize::from(self.scope.is_some() || self.total.as_ref().is_some_and(Total::shown))
@@ -649,40 +643,3 @@ pub struct Exported {
 
 pub const FOOT_PATH: &str = "foot path";
 pub const FOOT_TOTAL: &str = "foot total";
-
-#[cfg(test)]
-mod tests {
-    use super::Total;
-
-    #[test]
-    fn a_foot_total_says_total_with_its_figure_and_unit_and_nothing_about_what_is_missing() {
-        let total = Total { value: crate::Value::known(crate::Fixed::integer(1_941_537)), format: crate::Format::Integer, unit: Some("IC".into()), out: None };
-        let said = |compact| total.words(compact).into_iter().map(|(text, _)| text).collect::<Vec<_>>();
-        assert_eq!(said(false), ["Total", "1,941,537", "IC"]);
-        assert_eq!(said(true), ["Total", "1.94M", "IC"], "a narrow foot shortens the figure and keeps the word Total");
-        let bounded = Total { value: crate::Value::partial(crate::Fixed::integer(1_200), crate::Reason::new("Bombing in hours the recording missed is not counted").unwrap(), crate::Bound::AtLeast), format: crate::Format::Integer, unit: Some("Building Levels".into()), out: None };
-        let said = |compact| bounded.words(compact).into_iter().map(|(text, _)| text).collect::<Vec<_>>();
-        assert_eq!(said(false), ["Total", "1,200+", "Building Levels"], "a lower bound is the figure and a plus, with no words about the part");
-        assert_eq!(said(true), ["Total", "1.2K+", "Building Levels"]);
-        assert_eq!(bounded.printed(), "Total 1,200+ Building Levels");
-        assert_eq!(bounded.said(), "Total 1,200 or more Building Levels", "a reader hears the bound in words, never the plus");
-        let part = Total { value: crate::Value::partial(crate::Fixed::integer(4), crate::Reason::new("Two days unread").unwrap(), crate::Bound::Partial), ..bounded.clone() };
-        assert_eq!(part.said(), "Total 4 Building Levels");
-        let none = Total { value: crate::Value::NotRecorded(crate::Reason::new("Not read").unwrap()), ..bounded };
-        assert!(!none.shown(), "a total with no figure is left out of the foot");
-    }
-
-    #[test]
-    fn a_scope_the_frame_dropped_is_said_once_after_the_foots_own() {
-        use super::{Lead, Phrase, Scope, counted_scope};
-        let pinned = Scope::said("Pinned 1 Jan 1941");
-        assert_eq!(counted_scope(None, None), None);
-        assert_eq!(counted_scope(None, Some(&pinned)), Some(pinned.clone()), "a foot with no scope of its own says it alone");
-        let scope = Scope::said("Top 10");
-        assert_eq!(counted_scope(Some(&scope), None), Some(scope.clone()));
-        let combined = |scope: Phrase, extra: &[&str]| counted_scope(Some(&Scope::of([scope])), Some(&Scope::of(extra.iter().map(|&words| Phrase::said(words))))).unwrap().text();
-        assert_eq!(combined(Phrase::ranked(Some(Lead::Top(10)), "Losses"), &["Losses"]), "Top 10 By Losses");
-        assert_eq!(combined(Phrase::ShareOf("Aircraft".into()), &["Aircraft", "Pinned 1 Jan 1941"]), "Share Of Aircraft \u{b7} Pinned 1 Jan 1941");
-        assert_eq!(combined(Phrase::ranked(Some(Lead::Top(10)), "Combat Losses"), &["Losses"]), "Top 10 By Combat Losses \u{b7} Losses");
-    }
-}

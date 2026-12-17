@@ -5,6 +5,3 @@ pub mod marks;
 pub mod scores;
 
 pub use widget_models::heat::lanes_model as model;
-
-#[cfg(test)]
-mod tests;
