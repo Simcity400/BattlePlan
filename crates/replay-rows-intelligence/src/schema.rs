@@ -1,6 +1,6 @@
 use super::*;
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CharacterRow {
     pub id: u32,
     pub country: u32,
@@ -20,7 +20,7 @@ typed_codec!(CharacterRow, 32, |row| row.id as u128, |key| Self { id: key as u32
  { 0 => (country): U32, 1 => (name_token_id): I32, 2 => (roster): U8, 3 => (ordinal): U32, 4 => (name): Bytes, 5 => (token): Bytes, 6 => (template_present): U8, 7 => (template_tag): U32, 8 => (template_file): Bytes, 9 => (template_line): I32, 10 => (template_generated): U8, 11 => (gender): U32 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CountryLeaderRoleRow {
     pub character: u32,
     pub country: u32,
@@ -31,7 +31,7 @@ typed_codec!(CountryLeaderRoleRow, 64, |row| (row.character as u128) << 32 | row
  { 0 => (country): U32, 1 => (current_ideology): Opaque }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct AdvisorRoleRow {
     pub character: u32,
     pub country: u32,
@@ -46,7 +46,7 @@ typed_codec!(AdvisorRoleRow, 64, |row| (row.character as u128) << 32 | row.ordin
  { 0 => (country): U32, 1 => (key): Bytes, 2 => (idea): Bytes, 3 => (slot): Bytes, 4 => (modifier_cache): Opaque, 5 => (tooltip_keys): Opaque }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct UnitLeaderRow {
     pub reference_type: u32,
     pub id: u32,
@@ -88,7 +88,7 @@ typed_codec!(UnitLeaderRow, 64, |row| (row.id as u128) << 32 | row.reference_typ
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct UnitLeaderTraitRow {
     pub leader_reference: u64,
     pub ordinal: u32,
@@ -100,7 +100,7 @@ typed_codec!(UnitLeaderTraitRow, 96, |row| (row.leader_reference as u128) << 32 
  { 0 => (token_id): I32, 1 => (definition_ordinal): I32, 2 => (token): Bytes }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct UnitLeaderTraitExperienceRow {
     pub leader_reference: u64,
     pub list: u8,
@@ -113,7 +113,7 @@ typed_codec!(UnitLeaderTraitExperienceRow, 97, |row| (row.leader_reference as u1
  { 0 => (token_id): I32, 1 => (definition_ordinal): I32, 2 => (experience): I64 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ActiveAbilityRow {
     pub country: u32,
     pub ordinal: u32,
@@ -134,7 +134,7 @@ typed_codec!(ActiveAbilityRow, 64, |row| (row.country as u128) << 32 | row.ordin
  { 0 => (scope_country): U32, 1 => (token): Bytes, 2 => (caster): OptionalU64, 3 => (strategic_region): OptionalU32, 4 => (division_count): I32, 5 => (activation_hour): I32, 6 => (phase): U8, 7 => (allocate_cost): U8, 8 => (allocated_command_power): I64, 9 => (duration_hours): I32, 10 => (cooldown_hours): I32, 11 => (target_kind): I32 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct IntelligenceAgencyRow {
     pub country: u32,
     pub upgrade_progress_raw: i64,
@@ -157,7 +157,7 @@ typed_codec!(IntelligenceAgencyRow, 32, |row| row.country as u128, |key| Self { 
  { 0 => (upgrade_progress_raw): I64, 1 => (defense_raw): I64, 2 => (active_count): I32, 3 => (admission_ceiling): I32, 4 => (unknown_f0): U32, 5 => (name): Bytes, 6 => (created): U8, 7 => (upgrade_token): OptionalU32, 8 => (upgrade_branch_token): OptionalU32, 9 => (upgrade_level): OptionalI32, 10 => (upgrade_identity_status): U8, 11 => (upgrade_time_modifier_raw): OptionalI64, 12 => (upgrade_factory_use_raw): OptionalI64, 13 => (upgrade_factories_available): OptionalI32, 14 => (upgrade_shared_slots): OptionalI32 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct AgencyUpgradeLevelRow {
     pub country: u32,
     pub ordinal: u32,
@@ -172,7 +172,7 @@ typed_codec!(AgencyUpgradeLevelRow, 64, |row| (row.country as u128) << 32 | row.
  { 0 => (definition_pointer): U64, 1 => (branch_pointer): U64, 2 => (upgrade_token): OptionalU32, 3 => (branch_token): OptionalU32, 4 => (level): I32, 5 => (identity_status): U8 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct OperativeMembershipRow {
     pub id: u64,
     pub owner_country: u32,
@@ -197,7 +197,7 @@ typed_codec!(OperativeMembershipRow, 104, |row| (row.id as u128) << 40 | (row.ro
  { 0 => (owner_country): U32, 1 => (legacy_description_length): U8, 2 => (assignment): U32, 3 => (experience_raw): I64, 4 => (skill): OptionalI32, 5 => (capturer_country): U32, 6 => (captured_hour): I32, 7 => (action_variant): OptionalU32, 8 => (ordinal): U32, 9 => (target_country): OptionalU32, 10 => (operation): OptionalU64, 11 => (name): Bytes, 12 => (cooldown_kind): OptionalU32, 13 => (cooldown_start_hour): OptionalI32, 14 => (cooldown_end_hour): OptionalI32 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct OperativeMissionRow {
     pub active_effect: Recorded<Option<std::sync::Arc<OperativeEffect>>>,
     pub pending_effect: Recorded<Option<std::sync::Arc<OperativeEffect>>>,
@@ -228,7 +228,7 @@ typed_codec!(OperativeMissionRow, 96, |row| (row.roster_country as u128) << 64 |
  { 0 => (ordinal): U32, 1 => (owner_country): U32, 2 => (assignment): U32, 3 => (cooldown_kind): OptionalU32, 4 => (cooldown_start_hour): OptionalI32, 5 => (cooldown_end_hour): OptionalI32, 6 => (variant): OptionalU32, 7 => (target_country): OptionalU32, 8 => (target_state): OptionalI32, 9 => (ideology): Bytes, 10 => (pending_variant): OptionalU32, 11 => (pending_country): OptionalU32, 12 => (pending_state): OptionalI32, 13 => (pending_ideology): Bytes, 14 => (portrait): Bytes, 15 => (root_out_country_factor): OptionalI64, 16 => (root_out_operative_factor): OptionalI64, 17 => (root_out_nationality): Opaque, 18 => (map_selected): Opaque, 19 => (map_warning): Opaque, 20 => (active_effect): Opaque, 21 => (pending_effect): Opaque }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct StrategicOperativeRow {
     pub mission_rosters: Recorded<Option<std::sync::Arc<[Vec<u64>; 5]>>>,
     pub country: u32,
@@ -242,7 +242,7 @@ typed_codec!(StrategicOperativeRow, 32, |row| row.country as u128, |key| Self { 
  { 0 => (slot): U32, 1 => (mission_activity): I64, 2 => (operation_activity): I64, 3 => (trade_influence): Opaque, 4 => (diplomatic_pressure): Opaque, 5 => (mission_rosters): Opaque }, |_row| Ok(()));
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct PropagandaEffortRow {
     pub slot: u32,
     pub country: u32,
@@ -283,7 +283,7 @@ impl PropagandaEffortRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CryptologyRow {
     pub owner_country: u32,
     pub target_country: u32,
@@ -297,7 +297,7 @@ typed_codec!(CryptologyRow, 64, |row| (row.owner_country as u128) << 32 | row.ta
  { 0 => (amount_raw): I64, 1 => (bonus_days): I32, 2 => (bonus_active): U8, 3 => (decrypting): U8, 4 => (ordinal): U32 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct IntelNetworkRow {
     pub owner_country: u32,
     pub target_country: u32,
@@ -319,7 +319,7 @@ typed_codec!(IntelNetworkRow, 96, |row| (row.owner_country as u128) << 64 | (row
  { 0 => (strength_raw): OptionalI64, 1 => (subnetwork_selector): I32, 2 => (local_strength_raw): I64, 3 => (gain_raw): I64, 4 => (gain_from_operatives_raw): I64, 5 => (gain_from_adjacency_raw): I64, 6 => (local_quiet): U8, 7 => (gain_factor_raw): OptionalI64, 8 => (strength_target_raw): OptionalI64, 9 => (target_from_operatives_raw): OptionalI64, 10 => (target_from_counterintelligence_raw): OptionalI64, 11 => (subnetwork_quiet): U8 }, |_row| Ok(()));
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct IntelNetworkSummaryRow {
     pub owner_country: u32,
     pub target_country: u32,
@@ -337,7 +337,7 @@ typed_codec!(IntelNetworkSummaryRow, 64, |row| (row.owner_country as u128) << 32
    3 => (controlled_strength_sum): I64, 4 => (core_strength_sum): I64, 5 => (max_state_strength): I64, 6 => (ordinal): U32 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct OperationRow {
     pub id: u64,
     pub owner: u32,
@@ -366,7 +366,7 @@ typed_codec!(OperationRow, 64, |row| row.id as u128, |key| Self { id: key as u64
  { 0 => (owner): U32, 1 => (target): U32, 2 => (target_province): OptionalU32, 3 => (definition_token): U32, 4 => (preparation_current): I64, 5 => (preparation_required): I64, 6 => (flag_40): U8, 7 => (auto_repeat): U8, 8 => (terminal): U8, 9 => (start_hour): I32, 10 => (duration_days): I32, 11 => (phase_count): U32, 12 => (assigned_slots): U32, 13 => (bonus): U8, 14 => (detected): U8, 15 => (effect_description): Bytes, 16 => (phases): U32List, 17 => (requirements): Opaque, 18 => (equipment): Opaque, 19 => (equipment_totals): Opaque, 20 => (equipment_allow_zero): U8 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct OperationCompletionRow {
     pub owner: u32,
     pub sequence: u64,
@@ -406,7 +406,7 @@ typed_codec!(OperationCompletionRow, 96, |row| (row.owner as u128) << 64 | row.s
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct OperationAssignmentRow {
     pub operation: u64,
     pub ordinal: u32,
@@ -417,7 +417,7 @@ typed_codec!(OperationAssignmentRow, 96, |row| (row.operation as u128) << 32 | r
  { 0 => (operative): U64, 1 => (selection): U32 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CharacterRoleTraitRow {
     pub character: u32,
     pub kind: u8,
@@ -450,7 +450,7 @@ typed_codec!(CharacterRoleTraitRow, 72, |row| (row.character as u128) << 40 | (r
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CharacterOperativeRow {
     pub character: u32,
     pub reference: u64,
@@ -482,7 +482,7 @@ typed_codec!(CharacterOperativeRow, 32, |row| row.character as u128,
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CountryCharacterRow {
     pub country: u32,
     pub ordinal: u32,
@@ -492,7 +492,7 @@ typed_codec!(CountryCharacterRow, 64, |row| (row.country as u128) << 32 | row.or
  { 0 => (character): OptionalU32 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct AdvisorTokenRow {
     pub ordinal: u32,
     pub token: Vec<u8>,
@@ -501,7 +501,7 @@ typed_codec!(AdvisorTokenRow, 32, |row| row.ordinal as u128, |key| Self { ordina
  { 0 => (token): Bytes }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct FactionAdvisorRow {
     pub faction: u64,
     pub ordinal: u32,
@@ -511,7 +511,7 @@ typed_codec!(FactionAdvisorRow, 96, |row| (row.faction as u128) << 32 | row.ordi
  { 0 => (token): Bytes }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct OperationTokensRow {
     pub owner: u32,
     pub target: u32,
@@ -521,7 +521,7 @@ typed_codec!(OperationTokensRow, 64, |row| (row.owner as u128) << 32 | row.targe
  { 0 => (tokens): U32List }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct HiredAdvisorRow {
     pub country: u32,
     pub ordinal: u32,
@@ -533,7 +533,7 @@ typed_codec!(HiredAdvisorRow, 64, |row| (row.country as u128) << 32 | row.ordina
  { 0 => (character): U32, 1 => (idea): Bytes, 2 => (slot): Bytes }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct UnitIntelRow {
     pub unit: u64,
     pub ordinal: u32,
@@ -544,7 +544,7 @@ typed_codec!(UnitIntelRow, 96, |row| (row.unit as u128) << 32 | row.ordinal as u
  { 0 => (viewer): U32, 1 => (level): I8 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ScientistRow {
     pub character: u32,
     pub country: u32,
@@ -558,7 +558,7 @@ typed_codec!(ScientistRow, 32, |row| row.character as u128, |key| Self { charact
  { 0 => (country): U32, 1 => (ordinal): U32, 2 => (trait_count): I32, 3 => (skill_count): I32, 4 => (active): Opaque }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ScientistDailyRow {
     pub character: u32,
     pub country: u32,
@@ -570,7 +570,7 @@ typed_codec!(ScientistDailyRow, 32, |row| row.character as u128, |key| Self { ch
  { 0 => (country): U32, 1 => (injury_days): OptionalI32, 2 => (template_visibility): Opaque, 3 => (template_origin): Opaque }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CapturedOperativeReferenceRow {
     pub country: u32,
     pub ordinal: u32,
@@ -582,7 +582,7 @@ typed_codec!(CapturedOperativeReferenceRow, 64, |row| (row.country as u128) << 3
  { 0 => (operative): U64, 1 => (owner): OptionalU32 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ScientistSkillRow {
     pub character: u32,
     pub ordinal: u32,
@@ -593,7 +593,7 @@ pub struct ScientistSkillRow {
 typed_codec!(ScientistSkillRow, 64, |row| (row.character as u128) << 32 | row.ordinal as u128, |key| Self { character: (key >> 32) as u32, ordinal: key as u32, token: Default::default(), level: Default::default(), experience_raw: Default::default() },
  { 0 => (token): U32, 1 => (level): I32, 2 => (experience_raw): I64 }, |_row| Ok(()));
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CountryIntelRow {
     pub owner_country: u32,
     pub target_index: u32,
@@ -622,7 +622,7 @@ impl CountryIntelRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct AvailableAdvisorRow {
     pub country: u32,
     pub ordinal: u32,
@@ -634,7 +634,7 @@ typed_codec!(AvailableAdvisorRow, 64, |row| (row.country as u128) << 32 | row.or
  { 0 => (character): U32, 1 => (idea): Bytes }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct AgencyOperationBuffersRow {
     pub snapshot: u8,
     pub completed: Vec<AgencyBufferedOperation>,
@@ -647,7 +647,7 @@ typed_codec!(AgencyOperationBuffersRow, 8, |row| row.snapshot as u128, |key| Sel
  { 0 => (completed): Opaque, 1 => (running): Opaque, 2 => (ready): Opaque, 3 => (unready): Opaque, 4 => (offers): Opaque }, |_row| Ok(()));
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct IntelContributionRow {
     pub owner: u32,
     pub kind: u8,
@@ -664,7 +664,7 @@ typed_codec!(IntelContributionRow,104,|row| (row.owner as u128)<<72 | (row.kind 
  {0=>(target):I32,1=>(civilian):I64,2=>(army):I64,3=>(navy):I64,4=>(air):I64},|_row|Ok(()));
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct IntelSourceRow {
     pub owner: u32,
     pub pool: u32,
@@ -689,7 +689,7 @@ typed_codec!(IntelSourceRow,128,|row| (row.owner as u128)<<96 | (row.pool as u12
  {0=>(target):I32,1=>(civilian):I64,2=>(army):I64,3=>(navy):I64,4=>(air):I64,5=>(id):I32,6=>(removed):U8,7=>(next_id):I32,8=>(discriminant):U32,9=>(count):U32,10=>(other_count):U32,11=>(reference_country):U32,12=>(reference_pool):I32},|_row|Ok(()));
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct IntelNetworkAuxiliaryRow {
     pub owner: u32,
     pub target: u32,

@@ -2,7 +2,7 @@ use super::*;
 use replay_rows::value::value_struct;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ProductionModifierTree {
     pub key: u32,
     pub nodes: Vec<ModifierBreakdownNode>,
@@ -16,7 +16,7 @@ pub const CONSTRUCTION_RAILWAY: u8 = 1;
 pub const CONSTRUCTION_RAILWAY_GUN_REPAIR: u8 = 2;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ConstructionFactoryUse {
     pub kind: u8,
     pub building_type: u32,
@@ -26,7 +26,7 @@ pub struct ConstructionFactoryUse {
 value_struct!(ConstructionFactoryUse { kind: u8, building_type: u32, repairing: bool, factories: i32 });
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CivilianFactorySinks {
     pub projects: Vec<ModifierBreakdownNode>,
     pub projects_failure: Vec<u8>,

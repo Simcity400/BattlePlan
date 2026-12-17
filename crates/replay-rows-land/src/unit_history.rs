@@ -8,7 +8,7 @@ impl SharedRow for DivisionHistoryRow {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct DivisionHistoryRow {
     pub division: u64,
     pub list: u8,
@@ -49,8 +49,57 @@ typed_codec!(DivisionHistoryRow, 98, |row| ((row.division as u128) << 34) | ((ro
         14 => (provinces): U32List, 15 => (sunk_ship): Opaque, 16 => (medal_enabled): U8
     }, |_row| Ok(()));
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn experience_history_shared_rows_round_trip_and_delta_without_changing_held_entries() {
+        let first = Arc::new(DivisionHistoryRow {
+            division: u64::MAX,
+            list: DivisionHistoryRow::AWARDS,
+            ordinal: u32::MAX,
+            available: 1,
+            name: b"stored subject".to_vec(),
+            medal_token: Some(17),
+            medal_enabled: 1,
+            multiplier: -123_456,
+            provinces: vec![7, 3, 7],
+            ..Default::default()
+        });
+        let held = RowCodec::try_clone(&first).unwrap();
+        assert!(Arc::ptr_eq(&first, &held));
+        let mut bytes = Vec::new();
+        first.encode_fields_reserved(&mut bytes).unwrap();
+        let decoded =
+            SharedDivisionHistoryRow::decode_fields(first.key(), &mut Decoder::new(&bytes))
+                .unwrap();
+        assert_eq!(decoded, first);
+        let changed = Arc::new(DivisionHistoryRow {
+            medal_count: 2,
+            ..first.as_ref().clone()
+        });
+        let delta = changed.delta(Some(&first)).unwrap().unwrap();
+        assert_eq!(
+            SharedDivisionHistoryRow::apply_delta(&delta, Some(first)).unwrap(),
+            changed
+        );
+        assert_eq!(held.medal_count, 0);
+        assert_eq!(held.provinces, [7, 3, 7]);
+        bytes.clear();
+        replay_rows::checkpoint::rows::Row::encode_checkpoint_fields(&held, &mut bytes).unwrap();
+        let decoded =
+            <SharedDivisionHistoryRow as replay_rows::checkpoint::rows::Row>::decode_checkpoint_fields(
+                held.key(),
+                &mut Decoder::new(&bytes),
+            )
+            .unwrap();
+        assert_eq!(decoded, held);
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct DivisionPanelSourceRow {
     pub kind: u8,
     pub owner: u64,

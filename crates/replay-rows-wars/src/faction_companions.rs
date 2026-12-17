@@ -1,6 +1,6 @@
 use super::*;
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct FactionVariableRow {
     pub faction: u64,
     pub ordinal: u32,
@@ -17,7 +17,7 @@ typed_codec!(FactionVariableRow, 96, |row| (row.faction as u128) << 32 | row.ord
     Ok(())
 });
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct FactionRuleRow {
     pub faction: u64,
     pub ordinal: u32,
@@ -27,7 +27,7 @@ typed_codec!(FactionRuleRow, 96, |row| (row.faction as u128) << 32 | row.ordinal
 |key| Self { faction: (key >> 32) as u64, ordinal: key as u32, ..Default::default() },
 { 0 => (token): U32 }, |_row| Ok(()));
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct FactionProgramRow {
     pub faction: u64,
     pub ordinal: u32,
@@ -37,7 +37,7 @@ typed_codec!(FactionProgramRow, 96, |row| (row.faction as u128) << 32 | row.ordi
 |key| Self { faction: (key >> 32) as u64, ordinal: key as u32, ..Default::default() },
 { 0 => (reference): U64 }, |_row| Ok(()));
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct FactionManpowerRow {
     pub faction: u64,
     pub ordinal: u32,
@@ -47,9 +47,44 @@ pub struct FactionManpowerRow {
 typed_codec!(FactionManpowerRow, 96, |row| (row.faction as u128) << 32 | row.ordinal as u128,
 |key| Self { faction: (key >> 32) as u64, ordinal: key as u32, ..Default::default() },
 { 0 => (country): U32, 1 => (value): I32 }, |_row| Ok(()));
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn faction_companion_rows_preserve_full_handles_signed_values_repeated_countries_and_null_programmes()
+     {
+        replay_rows::rows::round_trip(&FactionUnlockRow {
+            faction: u64::MAX,
+            research: 255,
+            manpower: 0,
+        });
+        for ordinal in [0, u32::MAX] {
+            replay_rows::rows::round_trip(&FactionRuleRow {
+                faction: u64::MAX,
+                ordinal,
+                token: u32::MAX,
+            });
+            for reference in [0, u64::MAX] {
+                replay_rows::rows::round_trip(&FactionProgramRow {
+                    faction: u64::MAX,
+                    ordinal,
+                    reference,
+                });
+            }
+            for value in [i32::MIN, 0, i32::MAX] {
+                replay_rows::rows::round_trip(&FactionManpowerRow {
+                    faction: u64::MAX,
+                    ordinal,
+                    country: u32::MAX,
+                    value,
+                });
+            }
+        }
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct FactionUnlockRow {
     pub faction: u64,
     pub research: u8,
@@ -60,7 +95,7 @@ typed_codec!(FactionUnlockRow, 64, |row| row.faction as u128,
 { 0 => (research): U8, 1 => (manpower): U8 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct FactionAccountRow {
     pub contribution_subject_gain: Option<i64>,
     pub population_growth: Option<i64>,
@@ -214,7 +249,7 @@ impl FactionAccountRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct FactionResearchRow {
     pub faction: u64,
     pub ordinal: u32,
@@ -227,7 +262,7 @@ typed_codec!(FactionResearchRow,96,|row|(row.faction as u128)<<32|row.ordinal as
 {0=>(scientist_base_raw):I64,1=>(countries):U32List,2=>(bonus_raw):I64},|_row|Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct FactionMinimumUpgradeRow {
     pub faction: u64,
     pub ordinal: u32,
@@ -238,7 +273,7 @@ typed_codec!(FactionMinimumUpgradeRow,96,|row|(row.faction as u128)<<32|row.ordi
 |key|Self{faction:(key>>32) as u64,ordinal:key as u32,..Default::default()},
 {0=>(group):U32,1=>(token):U32},|_row|Ok(()));
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct FactionDoctrineRow {
     pub faction: u64,
     pub ordinal: u32,
@@ -249,7 +284,7 @@ typed_codec!(FactionDoctrineRow,96,|row|(row.faction as u128)<<32|row.ordinal as
 {0=>(token):U32},|_row|Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct FactionProjectionRow {
     pub faction: u64,
     pub projection_raw: i64,
@@ -292,7 +327,7 @@ impl FactionProjectionRow {
     }
 }
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct FactionResourceRow {
     pub faction: u64,
     pub ordinal: u32,
@@ -303,8 +338,187 @@ typed_codec!(FactionResourceRow,96,|row|(row.faction as u128)<<32|row.ordinal as
 |key|Self{faction:(key>>32) as u64,ordinal:key as u32,..Default::default()},
 {0=>(token):U32,1=>(raw):I64},|_row|Ok(()));
 
+#[cfg(test)]
+mod statistic_tests {
+    use super::*;
+    #[test]
+    fn population_growth_changes_independently_of_subject_gain_and_other_account_terms() {
+        let old = FactionAccountRow {
+            account: 3,
+            country: 5,
+            contribution_subject_gain: Some(-17),
+            population_growth: Some(25),
+            ..Default::default()
+        };
+        let mut next = old.clone();
+        next.population_growth = Some(-50);
+        let delta = next.delta(Some(&old)).unwrap().unwrap();
+        assert_eq!(delta.mask, 1 << 31);
+        assert!(delta.values.len() <= 9);
+        assert_eq!(delta.apply(Some(old)).unwrap(), next);
+        replay_rows::rows::round_trip(&next);
+        let mut absent = next.clone();
+        absent.population_growth = None;
+        assert_eq!(absent.delta(Some(&next)).unwrap().unwrap().mask, 1 << 31);
+        replay_rows::rows::round_trip(&absent);
+    }
+    #[test]
+    fn one_statistic_change_encodes_only_its_scalar_and_carries_other_terms() {
+        let old = FactionAccountRow {
+            account: 5000,
+            kind: 1,
+            ordinal: 4,
+            statistic_raw: 17,
+            ..Default::default()
+        };
+        let mut next = old.clone();
+        next.statistic_raw = 19;
+        let delta = next.delta(Some(&old)).unwrap().unwrap();
+        assert_eq!(delta.mask, 1 << 1);
+        assert!(delta.values.len() <= 8);
+        assert_eq!(delta.apply(Some(old)).unwrap(), next);
+        let sibling = FactionAccountRow {
+            account: 5000,
+            kind: 1,
+            ordinal: 3,
+            statistic_raw: -7,
+            ..Default::default()
+        };
+        assert!(sibling.delta(Some(&sibling)).unwrap().is_none());
+    }
+    #[test]
+    fn unchanged_member_operands_carry_when_only_owner_refresh_boundaries_advance() {
+        let member = FactionAccountRow {
+            account: 17,
+            rank_derived: 1,
+            influence_supplied: 1,
+            influence_refresh: 1,
+            projection_refresh: 1,
+            ..Default::default()
+        };
+        assert!(member.delta(Some(&member)).unwrap().is_none());
+        let old = FactionProjectionRow {
+            faction: 7,
+            influence_phase: 1,
+            rank_phase: 2,
+            projection_phase: 3,
+            influence_share_phase: 4,
+            influence_accounts: vec![17],
+            ..Default::default()
+        };
+        let mut next = old.clone();
+        next.influence_phase = 5;
+        next.rank_phase = 6;
+        next.projection_phase = 7;
+        next.influence_share_phase = 8;
+        assert_eq!(
+            next.delta(Some(&old)).unwrap().unwrap().mask,
+            (1 << 3) | (1 << 6) | (1 << 8) | (1 << 9)
+        );
+    }
+    #[test]
+    fn shares_keep_supplying_versions_when_current_influence_changes_again() {
+        let row = FactionAccountRow {
+            influence_refresh: 7,
+            influence_numerator_raw: 20,
+            influence_denominator_raw: 80,
+            projection_refresh: 8,
+            projection_numerator_raw: -1,
+            projection_denominator_raw: 4,
+            ..Default::default()
+        };
+        assert_eq!(row.influence_share(), 25_000);
+        assert_eq!(row.projection_share(), -25_000);
+        assert_eq!(FactionAccountRow::normalized(4, 0), 0);
+        assert_eq!(FactionAccountRow::normalized(i64::MAX, 1), 100_000);
+        assert_eq!(FactionAccountRow::normalized(-20, 1), -100_000);
+    }
+    #[test]
+    fn projection_uses_phase_operands_independent_of_current_sources_and_preserves_extra_terms() {
+        let mut rows = vec![FactionAccountRow {
+            projection_derived: 15,
+            ..Default::default()
+        }];
+        for (kind, values) in [
+            (2, vec![0, 0, 0, 0, 19]),
+            (3, vec![15_000_050_000, 300_000, 1_000_000, 2, 5, 7, 11]),
+            (
+                4,
+                vec![50_000, 100_000, 2, 100_000, 100_000, 100_000, 100_000],
+            ),
+        ] {
+            for (ordinal, statistic_raw) in values.into_iter().enumerate() {
+                rows.push(FactionAccountRow {
+                    kind,
+                    ordinal: ordinal as u32,
+                    statistic_raw,
+                    ..Default::default()
+                });
+            }
+        }
+        assert_eq!(
+            rows[0].projection(&rows).unwrap(),
+            [450_000, 10, 700_000, 1_800_000, 19]
+        );
+        rows.pop();
+        assert!(rows[0].projection(&rows).is_err());
+    }
+    #[test]
+    fn ranks_use_refresh_cohort_inputs_and_native_member_order_for_ties() {
+        let mut rows = (0..3)
+            .map(|account| FactionAccountRow {
+                account,
+                rank_faction: 7,
+                rank_derived: 1,
+                rank_members: 3,
+                rank_input_raw: if account == 2 { 30 } else { 20 },
+                rank_input_order: account,
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(rows[0].rank(&rows).unwrap(), 2);
+        assert_eq!(rows[1].rank(&rows).unwrap(), 3);
+        assert_eq!(rows[2].rank(&rows).unwrap(), 1);
+        rows[2].rank_derived = 0;
+        assert!(rows[0].rank(&rows).is_err());
+        rows[0].rank_derived = 0;
+        rows[0].projection_rank = 17;
+        assert_eq!(rows[0].rank(&rows).unwrap(), 17);
+    }
+    #[test]
+    fn influence_total_uses_refresh_sum_plus_awards_without_summing_later_share_inputs() {
+        let accounts = vec![
+            FactionAccountRow {
+                influence_faction: 7,
+                influence_supplied: 1,
+                influence_total_raw: 20,
+                influence_numerator_raw: 99,
+                ..Default::default()
+            },
+            FactionAccountRow {
+                account: 1,
+                influence_faction: 7,
+                influence_supplied: 1,
+                influence_total_raw: 30,
+                ..Default::default()
+            },
+        ];
+        let mut row = FactionProjectionRow {
+            faction: 7,
+            influence_phase: 9,
+            influence_members: 2,
+            influence_accounts: vec![0, 1],
+            influence_awards_raw: 8,
+            ..Default::default()
+        };
+        assert_eq!(row.influence_total(&accounts).unwrap(), 58);
+        row.influence_accounts[1] = 9;
+        assert!(row.influence_total(&accounts).is_err());
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct FactionAdvisorModifierRow {
     pub faction: u64,
     pub slot: u32,

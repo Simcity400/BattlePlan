@@ -55,10 +55,13 @@ class Tree(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertTrue(found[0].startswith("crates/widget-x/src/lib.rs:2:"))
 
-    def test_the_collector_and_engine_crates_keep_their_tests(self):
+    def test_the_collector_engine_and_recording_format_crates_keep_their_tests(self):
         loud = '[package]\nname = "x"\n[dev-dependencies]\nserde = "1"\n'
         files = {"src/lib.rs": "#[cfg(test)]\nmod tests { #[test] fn a() {} }\n", "tests/it.rs": "#[test] fn b() {}\n"}
-        self.assertEqual(self.found(lambda root: (crate(root, "collector-air", loud, files), crate(root, "engine-native", loud, files))), [])
+        kept = ("collector-air", "engine-native", "recording-format", "replay-rows-land", "replay-journal")
+        self.assertEqual(self.found(lambda root: [crate(root, name, loud, files) for name in kept]), [])
+        self.assertEqual(len(self.found(lambda root: crate(root, "replay-data", loud, files))), 5)
+        self.assertEqual(len(self.found(lambda root: crate(root, "recording-writer-ui", loud, files))), 5)
 
     def test_the_end_to_end_folder_is_the_one_tests_folder_allowed(self):
         loud = '[package]\nname = "app-shell"\n[dev-dependencies]\nserde = "1"\n'

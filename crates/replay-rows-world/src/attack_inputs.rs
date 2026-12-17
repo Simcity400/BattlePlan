@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct DivisionAttackStats {
     pub terrain: Vec<i64>,
     pub river: [i64; 2],
@@ -13,7 +13,7 @@ value_struct!(DivisionAttackStats { terrain: Vec<i64>, river: [i64; 2], fort: [i
 impl OpaqueValue for DivisionAttackStats {}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct DivisionMovementStats {
     pub terrain: Vec<i64>,
     pub scalars: Option<[i64; 3]>,
@@ -36,7 +36,7 @@ impl DivisionMovementStats {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CommanderMovementStats {
     pub terrain: Vec<i64>,
 }
@@ -44,7 +44,7 @@ value_struct!(CommanderMovementStats { terrain: Vec<i64> });
 impl OpaqueValue for CommanderMovementStats {}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CommanderAttackStats {
     pub leader: u64,
     pub terrain: Vec<i64>,
@@ -57,7 +57,7 @@ value_struct!(CommanderAttackStats { leader: u64, terrain: Vec<i64>, fort: i64, 
 impl OpaqueValue for CommanderAttackStats {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CountryAttackModifiers {
     pub land_night_attack: Option<i64>,
     pub land_bunker_effectiveness_factor: Option<i64>,
@@ -66,7 +66,7 @@ value_struct!(CountryAttackModifiers { land_night_attack: Option<i64>, land_bunk
 impl OpaqueValue for CountryAttackModifiers {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CountryMovementModifiers {
     pub army_speed_factor: Option<i64>,
     pub army_armor_speed_factor: Option<i64>,
@@ -86,7 +86,7 @@ value_struct!(CountryMovementModifiers { army_speed_factor: Option<i64>,
 impl OpaqueValue for CountryMovementModifiers {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct RegionCombatWeather {
     pub army_attack_factor: Option<i64>,
     pub breakthrough_factor: Option<i64>,
@@ -99,7 +99,7 @@ impl OpaqueValue for RegionCombatWeather {}
 
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct DivisionAttackInputs {
     pub sample_hour: PacketHour,
     pub template: Option<u64>,
@@ -109,7 +109,7 @@ pub struct DivisionAttackInputs {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct AttackStats {
     pub river: [Option<i64>; 2],
     pub fort: [Option<i64>; 2],
@@ -118,21 +118,21 @@ pub struct AttackStats {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct AttackTerrain {
     pub terrain: i32,
     pub attack: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct OrdersGroupAttackInputs {
     pub sample_hour: PacketHour,
     pub commander: Option<Option<CommanderAttackInputs>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CommanderAttackInputs {
     pub leader: u64,
     pub fort: Option<i64>,
@@ -143,7 +143,7 @@ pub struct CommanderAttackInputs {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct WeatherRegionAttackInputs {
     pub sample_hour: PacketHour,
     pub attack: Option<i64>,
@@ -151,7 +151,7 @@ pub struct WeatherRegionAttackInputs {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CountryAttackInputs {
     pub sample_hour: PacketHour,
     pub land_night_attack: Option<i64>,
@@ -159,7 +159,7 @@ pub struct CountryAttackInputs {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ProvinceAttackInputs {
     pub sample_hour: PacketHour,
     pub fort_sum: Option<i32>,
@@ -191,4 +191,100 @@ pub fn attack_terrain(domain: &[AttackTerrain], terrain: i32) -> Result<Option<i
         .binary_search_by_key(&terrain, |entry| entry.terrain)
         .map(|at| domain[at].attack)
         .map_err(|_| format!("terrain {terrain} is outside the recorded terrain domain"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use replay_rows::codec::Decoder;
+
+    fn round_trip<T: Value + PartialEq + std::fmt::Debug>(value: &T) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        Value::encode(value, &mut bytes).unwrap();
+        assert_eq!(Value::encoded_bytes(value).unwrap(), bytes.len());
+        let mut input = Decoder::new(&bytes);
+        assert_eq!(&T::decode(&mut input).unwrap(), value);
+        input.finish().unwrap();
+        bytes
+    }
+
+    #[test]
+    fn inputs_round_trip_exact_signed_words() {
+        round_trip(&Some(DivisionAttackStats {
+            terrain: vec![i64::MIN, -15_000, 0, i64::MAX],
+            river: [-30_000, i64::MIN + 1],
+            fort: [0, -1],
+            snow: 7,
+            night: -50_000,
+        }));
+        round_trip(&Some(Some(CommanderAttackStats {
+            leader: (9_u64 << 32) | 45,
+            terrain: vec![10_000],
+            fort: 1,
+            river: -1,
+            snow: i64::MAX,
+            night: 0,
+        })));
+        round_trip(&Some(None::<CommanderAttackStats>));
+        round_trip(&Some(CountryAttackModifiers {
+            land_night_attack: None,
+            land_bunker_effectiveness_factor: Some(-25_000),
+        }));
+        round_trip(&Some(RegionCombatWeather {
+            army_attack_factor: Some(-10_000),
+            breakthrough_factor: None,
+            army_speed_factor: Some(i64::MIN),
+            army_attack_speed_factor: Some(0),
+        }));
+        round_trip(&Some(CountryMovementModifiers {
+            army_speed_factor: Some(-5_000),
+            army_retreat_speed_factor: Some(i64::MAX),
+            ..Default::default()
+        }));
+        round_trip(&Some(Some(CommanderMovementStats {
+            terrain: vec![-1, 2],
+        })));
+        round_trip(&Some(DivisionMovementStats {
+            terrain: vec![7],
+            scalars: None,
+            fuel_rate: -1,
+            air_defense: 2,
+        }));
+    }
+
+    #[test]
+    fn witnessed_packets_are_empty_unless_a_payload_holds_one() {
+        let empty = Witnessed::<CountryAttackInputs>(None);
+        assert!(round_trip(&empty).is_empty());
+        assert_eq!(
+            Witnessed::<CountryAttackInputs>::decode(&mut Decoder::new(&[])).unwrap(),
+            empty
+        );
+        let packet = CountryAttackInputs {
+            sample_hour: PacketHour::Host,
+            land_night_attack: Some(-20_000),
+            land_bunker_effectiveness_factor: None,
+        };
+        let witnessed = Witnessed(Some(packet));
+        assert!(!round_trip(&witnessed).is_empty());
+    }
+
+    #[test]
+    fn recorded_terrain_domains_are_searched_by_index() {
+        let domain = [
+            AttackTerrain {
+                terrain: 1,
+                attack: Some(-5_000),
+            },
+            AttackTerrain {
+                terrain: 4,
+                attack: None,
+            },
+        ];
+        assert_eq!(attack_terrain(&domain, 1), Ok(Some(-5_000)));
+        assert_eq!(attack_terrain(&domain, 4), Ok(None));
+        assert!(attack_terrain(&domain, 2).is_err());
+        let unsorted = [domain[1], domain[0]];
+        assert!(attack_terrain(&unsorted, 1).is_err());
+    }
 }

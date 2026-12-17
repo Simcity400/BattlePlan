@@ -7,9 +7,9 @@ use replay_rows_presentation::*;
 use replay_rows_world::*;
 use std::io;
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 mod base;
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub use base::*;
 mod politics_research;
 pub use politics_research::*;

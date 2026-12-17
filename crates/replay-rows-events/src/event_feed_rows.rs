@@ -18,7 +18,7 @@ pub use state::{DelayedEvent, PendingEvent, ScriptEventState, ScriptIdentity};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub enum EventFeedSource {
     Declaration = 0,
     Join = 1,
@@ -93,7 +93,7 @@ impl Value for EventFeedSource {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub enum EventFeedCoverage {
     #[default]
     Unavailable = 0,
@@ -126,7 +126,7 @@ impl Value for EventFeedCoverage {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct EventFeedCountry {
     pub reference: u32,
     pub id: u32,
@@ -165,7 +165,7 @@ macro_rules! routes {
     ($($(#[$doc:meta])* $name:ident = $value:literal,)*) => {
         #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         #[repr(u8)]
-        #[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+        #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
         pub enum EventFeedRoute {
             #[default]
             None = 0,
@@ -290,7 +290,7 @@ routes! {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct EventFeedCause {
     pub route: EventFeedRoute,
     pub within: EventFeedRoute,
@@ -311,7 +311,7 @@ value_struct!(EventFeedCause {
 });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct EventFeedEvent {
     pub sequence: u64,
     pub generation: u64,
@@ -434,7 +434,7 @@ impl Value for EventFeedEvent {
     serde::Serialize,
     serde::Deserialize,
 )]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct EventFeedEventIdentity {
     pub kind: u32,
     pub id: u32,
@@ -445,7 +445,7 @@ impl std::fmt::Display for EventFeedEventIdentity {
     }
 }
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct EventFeedScript {
     pub token_start: u32,
     pub token_len: u32,
@@ -464,7 +464,7 @@ pub struct EventFeedScript {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub enum EventFeedScriptChange {
     Decision(decisions::DecisionChange),
     PendingBaseline,
@@ -773,7 +773,7 @@ fn wide_read(input: &mut Decoder<'_>) -> io::Result<u64> {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct EventFeedCounts {
     pub acquired: u64,
     pub settled: u64,
@@ -827,7 +827,7 @@ fn refused_script_families(refusals: u8) -> impl Iterator<Item = &'static str> {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct EventFeedHistoryRow {
     pub generation: u64,
     pub read_hour: i32,
@@ -1158,11 +1158,33 @@ impl Value for EventFeedHistoryRow {
     }
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod tests {
     use super::*;
 
+    #[test]
+    fn family_refusals_roundtrip_without_inventing_transport_or_registry_loss() {
+        let mut row = row();
+        row.script_refusals = DECISION_FAMILY_REFUSALS;
+        assert_eq!(row.refused_script_families().count(), 5);
+        for (family, _) in SCRIPT_FAMILY_NAMES {
+            assert_eq!(
+                row.script_family_coverage(family),
+                EventFeedCoverage::Unavailable
+            );
+        }
+        assert_eq!(row.coverage, EventFeedCoverage::Complete);
+        let mut bytes = Vec::new();
+        row.encode(&mut bytes).unwrap();
+        assert_eq!(row.encoded_bytes().unwrap(), bytes.len());
+        assert_eq!(
+            EventFeedHistoryRow::decode(&mut Decoder::new(&bytes)).unwrap(),
+            row
+        );
+        row.script_refusals = 0x80;
+        assert!(row.validate().is_err());
+    }
     pub fn row() -> EventFeedHistoryRow {
         EventFeedHistoryRow {
             script_tokens: Vec::new(),
@@ -1205,6 +1227,502 @@ pub mod tests {
             }],
             windows: Default::default(),
         }
+    }
+
+    #[test]
+    fn interned_tokens_keep_every_occurrence_and_the_retained_state_it_reduces_to() {
+        use EventFeedScriptChange::*;
+        use decisions::{DecisionChange, Operation};
+        let owner = EventFeedCountry {
+            reference: 3,
+            id: 3,
+            instance: 0,
+        };
+        let mut row = row();
+        row.events.clear();
+        row.counts = None;
+        row.coverage = EventFeedCoverage::Partial;
+        let mut push = |source, target, token: &[u8], scopes: u32, script: EventFeedScript| {
+            let sequence = row.events.last().map_or(1, |event| event.sequence + 1);
+            let script = EventFeedScript {
+                token_start: row.script_tokens.len() as u32,
+                token_len: token.len() as u32,
+                scope_start: row.script_scopes.len() as u32,
+                scope_len: scopes,
+                ..script
+            };
+            row.script_tokens.extend_from_slice(token);
+            for _ in 0..scopes {
+                row.script_scopes.push(EventFeedScope {
+                    country: 3,
+                    ..Default::default()
+                });
+            }
+            row.events.push(EventFeedEvent {
+                sequence,
+                generation: row.generation,
+                hour: row.read_hour,
+                source,
+                actor: owner,
+                target,
+                cause: Recorded::Value(Default::default()),
+                script: Some(script),
+            });
+        };
+        let event = |id| Some(EventFeedEventIdentity { kind: 50, id });
+        let change = |change| EventFeedScript {
+            change: Some(change),
+            ..Default::default()
+        };
+        let decision = |operation, container, ordinal| {
+            change(Decision(DecisionChange {
+                operation,
+                container,
+                flags: 0,
+                ordinal,
+                political_power: None,
+            }))
+        };
+        let none = EventFeedCountry::default();
+        let (state, fired) = (EventFeedSource::ScriptState, b"synthetic.2".as_slice());
+        push(
+            EventFeedSource::ScriptEvent,
+            owner,
+            b"synthetic.1",
+            1,
+            EventFeedScript {
+                native_event: event(1),
+                instance: Some(5),
+                ..Default::default()
+            },
+        );
+        push(
+            EventFeedSource::EventOption,
+            owner,
+            b"synthetic.1",
+            1,
+            EventFeedScript {
+                native_event: event(1),
+                option: Some(-1),
+                ..Default::default()
+            },
+        );
+        push(state, none, b"", 0, change(PendingBaseline));
+        push(
+            state,
+            none,
+            b"synthetic.1",
+            1,
+            EventFeedScript {
+                native_event: event(1),
+                instance: Some(5),
+                ..change(PendingStored { due_hour: 40 })
+            },
+        );
+        push(state, none, b"", 0, change(PendingReady));
+        push(state, none, b"", 0, change(FiredBaseline));
+        for token in [b"synthetic.1".as_slice(), fired, b"synthetic.1"] {
+            push(
+                state,
+                none,
+                token,
+                0,
+                EventFeedScript {
+                    native_event: event(token[10].into()),
+                    ..change(FiredMember)
+                },
+            );
+        }
+        push(state, none, b"", 0, change(FiredReady));
+        push(state, owner, b"", 0, change(DelayedBaseline));
+        push(
+            state,
+            owner,
+            fired,
+            1,
+            EventFeedScript {
+                native_event: event(2),
+                instance: Some(7),
+                ..change(DelayedStored { remaining: 30 })
+            },
+        );
+        push(state, owner, b"", 0, change(DelayedReady));
+        push(state, none, b"", 0, decision(Operation::Baseline, 0, 0));
+        push(
+            state,
+            none,
+            b"decision.a",
+            0,
+            EventFeedScript {
+                instance: Some(9),
+                days: Some(4),
+                ..decision(Operation::Store, 0, 0)
+            },
+        );
+        push(state, none, b"", 0, decision(Operation::Ready, 0, 0));
+        push(
+            state,
+            none,
+            b"decision.a",
+            0,
+            EventFeedScript {
+                days: Some(2),
+                ..decision(Operation::RandomSet, 0, 6)
+            },
+        );
+        push(
+            state,
+            none,
+            b"decision.b",
+            0,
+            change(Decision(DecisionChange {
+                flags: decisions::IGNORED,
+                ..DecisionChange::new(Operation::Ignore, 0)
+            })),
+        );
+        for target in 1..=3 {
+            let target = EventFeedCountry {
+                reference: target,
+                id: target,
+                instance: 0,
+            };
+            push(
+                state,
+                target,
+                b"decision.a",
+                0,
+                EventFeedScript {
+                    country_target: Some(3),
+                    ..decision(Operation::Candidate, 0, target.reference)
+                },
+            );
+        }
+        push(state, none, b"", 0, decision(Operation::Rebuild, 3, 0));
+        row.validate().unwrap();
+
+        let mut interned = row.clone();
+        interned.intern_tokens().unwrap();
+        assert_eq!(
+            interned.script_tokens,
+            b"synthetic.1synthetic.2decision.adecision.b"
+        );
+        let resolve = |row: &EventFeedHistoryRow| {
+            row.events
+                .iter()
+                .map(|event| {
+                    let script = event.script.unwrap();
+                    row.script_tokens[script.token_start as usize..][..script.token_len as usize]
+                        .to_vec()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(resolve(&interned), resolve(&row));
+        let mut offsets = interned.clone();
+        for (event, original) in offsets.events.iter_mut().zip(&row.events) {
+            event.script.as_mut().unwrap().token_start = original.script.unwrap().token_start;
+        }
+        offsets.script_tokens = row.script_tokens.clone();
+        assert_eq!(offsets, row, "only token offsets and the arena change");
+        let reduce = |row: &EventFeedHistoryRow| {
+            let mut state = ScriptEventState::default();
+            let mut visits = Vec::new();
+            state
+                .observe_decisions(row, |owner, event| {
+                    visits.push(format!("{} {owner:?}", event.sequence));
+                    Ok(())
+                })
+                .unwrap();
+            (format!("{state:?}"), visits)
+        };
+        assert_eq!(reduce(&interned), reduce(&row));
+        assert_eq!(reduce(&row).1.len(), 9);
+        let mut bytes = Vec::new();
+        interned.encode(&mut bytes).unwrap();
+        assert_eq!(
+            EventFeedHistoryRow::decode(&mut Decoder::new(&bytes)).unwrap(),
+            interned
+        );
+        let mut again = interned.clone();
+        again.intern_tokens().unwrap();
+        assert_eq!(again, interned);
+    }
+
+    #[test]
+    fn delayed_owner_refusal_carries_its_reason_and_nothing_else() {
+        let mut row = row();
+        row.script_tokens = b"synthetic delayed owner refusal".to_vec();
+        row.events[0].source = EventFeedSource::ScriptState;
+        row.events[0].target = row.events[0].actor;
+        let reason = EventFeedScript {
+            token_len: row.script_tokens.len() as u32,
+            change: Some(EventFeedScriptChange::DelayedRefused),
+            ..Default::default()
+        };
+        row.events[0].script = Some(reason);
+        let mut bytes = Vec::new();
+        row.encode(&mut bytes).unwrap();
+        assert_eq!(
+            EventFeedHistoryRow::decode(&mut Decoder::new(&bytes)).unwrap(),
+            row
+        );
+        row.script_scopes = vec![EventFeedScope::default()];
+        for script in [
+            EventFeedScript {
+                token_len: 0,
+                ..reason
+            },
+            EventFeedScript {
+                token_len: 0,
+                token_unrecorded: true,
+                ..reason
+            },
+            EventFeedScript {
+                instance: Some(1),
+                ..reason
+            },
+            EventFeedScript {
+                native_event: Some(EventFeedEventIdentity { kind: 1, id: 1 }),
+                ..reason
+            },
+            EventFeedScript {
+                scope_len: 1,
+                ..reason
+            },
+            EventFeedScript {
+                scope_unrecorded: true,
+                ..reason
+            },
+        ] {
+            row.events[0].script = Some(script);
+            assert!(row.validate().is_err(), "{script:?}");
+        }
+    }
+
+    #[test]
+    fn event_hour_raw_alias_and_zero_holder_survive_later_visibility() {
+        let row = row();
+        let mut bytes = Vec::new();
+        row.encode(&mut bytes).unwrap();
+        assert_eq!(bytes.len(), row.encoded_bytes().unwrap());
+        let mut input = Decoder::new(&bytes);
+        assert_eq!(EventFeedHistoryRow::decode(&mut input).unwrap(), row);
+        input.finish().unwrap();
+        for end in 0..bytes.len() {
+            assert!(EventFeedHistoryRow::decode(&mut Decoder::new(&bytes[..end])).is_err());
+        }
+    }
+
+    #[test]
+    fn complete_empty_partial_empty_and_unavailable_are_distinct() {
+        let mut row = row();
+        row.events.clear();
+        row.validate().unwrap();
+        row.coverage = EventFeedCoverage::Partial;
+        row.validate().unwrap();
+        row.coverage = EventFeedCoverage::Unavailable;
+        assert!(row.validate().is_err());
+        row.failure = Some(b"missed producer".to_vec());
+        row.validate().unwrap();
+        row.coverage = EventFeedCoverage::Complete;
+        assert!(row.validate().is_err());
+    }
+
+    #[test]
+    fn script_occurrences_preserve_repeat_instances_signed_options_and_scope_ids() {
+        let mut row = row();
+        row.script_tokens = b"synthetic.1".to_vec();
+        row.script_scopes = vec![
+            EventFeedScope {
+                country: 0,
+                random: [u32::MAX, 7],
+                bindings: [0, 1, 1],
+                state: i32::MIN,
+                references: [u64::MAX, 0, 4, 0, 0, 0, 0, 0, 0],
+                ..Default::default()
+            },
+            EventFeedScope {
+                bindings: [1, 1, 0],
+                country: 5_000,
+                country_attempted: true,
+                country_id: Some(u32::MAX),
+                country_names: Some(
+                    [b"Reich".as_slice(), b"the Reich", b""]
+                        .map(|text| EventFeedText::new(text).unwrap()),
+                ),
+                ..Default::default()
+            },
+        ];
+        row.events[0].source = EventFeedSource::EventOption;
+        row.events[0].script = Some(EventFeedScript {
+            token_len: row.script_tokens.len() as u32,
+            scope_len: 2,
+            native_event: Some(EventFeedEventIdentity {
+                kind: u32::MAX,
+                id: u32::MAX,
+            }),
+            instance: Some(0),
+            option: Some(i32::MIN),
+            numeric_target: Some(i32::MIN),
+            lifecycle: Some(i32::MAX),
+            days: Some(-123),
+            ..Default::default()
+        });
+        let mut second = row.events[0];
+        second.sequence += 1;
+        row.events.push(second);
+        let mut bytes = Vec::new();
+        row.encode(&mut bytes).unwrap();
+        assert_eq!(row.encoded_bytes().unwrap(), bytes.len());
+        assert_eq!(
+            EventFeedHistoryRow::decode(&mut Decoder::new(&bytes)).unwrap(),
+            row
+        );
+        for end in 0..bytes.len() {
+            assert!(EventFeedHistoryRow::decode(&mut Decoder::new(&bytes[..end])).is_err());
+        }
+        row.script_scopes[0].bindings[1] = 2;
+        assert!(row.validate().is_err());
+        row.script_scopes[0].bindings[1] = 1;
+        row.script_scopes[0].country_id = Some(1);
+        assert!(row.validate().is_err());
+        row.script_scopes[0].country_id = None;
+        row.script_scopes[1].country_id = None;
+        assert!(row.validate().is_err());
+        row.script_scopes[1].country_id = Some(u32::MAX);
+        row.script_scopes[1].country_attempted = false;
+        assert!(row.validate().is_err());
+        row.script_scopes[1].country_attempted = true;
+        row.events[0].script.as_mut().unwrap().token_len += 1;
+        assert!(row.validate().is_err());
+    }
+
+    #[test]
+    fn scope_codec_omits_zero_references_and_rejects_unbounded_ids_and_masks() {
+        let scope = EventFeedScope::default();
+        let mut bytes = Vec::new();
+        scope.encode(&mut bytes).unwrap();
+        assert_eq!(bytes.len(), 16);
+        assert_eq!(scope.encoded_bytes().unwrap(), bytes.len());
+        assert_eq!(
+            EventFeedScope::decode(&mut Decoder::new(&bytes)).unwrap(),
+            scope
+        );
+        bytes[14] = 2;
+        assert!(EventFeedScope::decode(&mut Decoder::new(&bytes)).is_err());
+        bytes[14] = 0;
+        bytes[15] = 0x80;
+        assert!(EventFeedScope::decode(&mut Decoder::new(&bytes)).is_err());
+        let attempted = EventFeedScope {
+            country: 7,
+            country_attempted: true,
+            ..Default::default()
+        };
+        let mut bytes = Vec::new();
+        attempted.encode(&mut bytes).unwrap();
+        assert_eq!(
+            EventFeedScope::decode(&mut Decoder::new(&bytes)).unwrap(),
+            attempted
+        );
+        let long = [b'x'; EventFeedText::CAPACITY + 1];
+        assert!(EventFeedText::new(&long).is_none());
+        assert!(EventFeedText::new(&long[1..]).is_some());
+        let identified = EventFeedScope {
+            country: 7,
+            country_attempted: true,
+            country_id: Some(9_000),
+            country_names: Some(
+                [b"Name".as_slice(), b"the Name", b"Named"]
+                    .map(|text| EventFeedText::new(text).unwrap()),
+            ),
+            ..Default::default()
+        };
+        let mut bytes = Vec::new();
+        identified.encode(&mut bytes).unwrap();
+        assert_eq!(identified.encoded_bytes().unwrap(), bytes.len());
+        assert_eq!(
+            EventFeedScope::decode(&mut Decoder::new(&bytes)).unwrap(),
+            identified
+        );
+        let mut bytes = Vec::new();
+        replay_rows::codec::put_varint(&mut bytes, u32::MAX as u128 + 1);
+        assert!(EventFeedScope::decode(&mut Decoder::new(&bytes)).is_err());
+    }
+
+    #[test]
+    fn annex_before_dispatch_remains_known_with_an_unsettled_native_call() {
+        let mut row = row();
+        row.coverage = EventFeedCoverage::Unavailable;
+        row.failure = Some(b"native dispatcher escaped".to_vec());
+        row.counts = Some(EventFeedCounts {
+            acquired: 1,
+            ..Default::default()
+        });
+        row.outstanding = 1;
+        row.validate().unwrap();
+        let mut bytes = Vec::new();
+        row.encode(&mut bytes).unwrap();
+        assert_eq!(
+            EventFeedHistoryRow::decode(&mut Decoder::new(&bytes)).unwrap(),
+            row
+        );
+        row.events[0].source = EventFeedSource::Declaration;
+        assert!(row.validate().is_err());
+    }
+
+    #[test]
+    fn causes_and_routes_round_trip() {
+        let mut current = row();
+        current.events[0].source = EventFeedSource::StateTransfer;
+        current.events[0].cause = Recorded::Value(EventFeedCause {
+            route: EventFeedRoute::StateAnnex,
+            within: EventFeedRoute::AnnexEffect,
+            conference: None,
+            state: Some(64),
+            ally: Some(EventFeedCountry {
+                reference: 9,
+                id: 9,
+                instance: 1,
+            }),
+            reason: Some(3),
+            flags: 1,
+        });
+        let mut bytes = Vec::new();
+        current.encode(&mut bytes).unwrap();
+        assert_eq!(
+            EventFeedHistoryRow::decode(&mut Decoder::new(&bytes)).unwrap(),
+            current
+        );
+        for route in EventFeedRoute::ALL {
+            assert_eq!(
+                EventFeedRoute::named(route.name()),
+                (route != EventFeedRoute::None).then_some(route)
+            );
+            let mut bytes = Vec::new();
+            route.encode(&mut bytes).unwrap();
+            assert_eq!(
+                EventFeedRoute::decode(&mut Decoder::new(&bytes)).unwrap(),
+                route
+            );
+        }
+        assert!(EventFeedRoute::decode(&mut Decoder::new(&[95])).is_err());
+    }
+
+    #[test]
+    fn malformed_kinds_counts_generation_and_duplicate_sequences_refuse() {
+        assert!(EventFeedSource::decode(&mut Decoder::new(&[24])).is_err());
+        assert!(EventFeedCoverage::decode(&mut Decoder::new(&[3])).is_err());
+        let mut row = row();
+        row.counts.as_mut().unwrap().settled = 3;
+        assert!(row.validate().is_err());
+        row.counts.as_mut().unwrap().settled = 2;
+        row.events[0].generation = 8;
+        assert!(row.validate().is_err());
+        row.events[0].generation = 9;
+        row.events[0].hour = row.read_hour + 1;
+        assert!(row.validate().is_err());
+        row.events[0].hour = row.read_hour;
+        row.events.push(row.events[0]);
+        assert!(row.validate().is_err());
     }
 }
 

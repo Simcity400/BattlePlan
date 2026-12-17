@@ -63,6 +63,7 @@ scene-text = { path = "crates/scene-text" }
 scene-render = { path = "crates/scene-render" }
 timeline = { path = "crates/timeline" }
 dataset = { path = "crates/dataset" }
+fold-shapes = { path = "crates/fold-shapes" }
 recording-format = { path = "crates/recording-format" }
 recording-writer = { path = "crates/recording-writer" }
 recorder = { path = "crates/recorder" }
@@ -373,6 +374,7 @@ gif = { version = "0.14", default-features = false, features = ["std"] }
 color_quant = "2.0"
 webp-animation = { version = "0.10", default-features = false }
 pollster = "1"
+proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 taffy = "0.16.1"
 job-priority = { path = "crates/job-priority" }
 platform = { path = "crates/platform" }

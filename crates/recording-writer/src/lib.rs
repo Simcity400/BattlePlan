@@ -8,6 +8,9 @@ pub mod texts;
 pub mod transpose;
 pub mod writer;
 
+#[cfg(test)]
+mod tests;
+
 pub use forms::{BatchTarget, FormTables, Forms, HourIn, KeptForms, NoForms, RunBegin};
 pub use marks::HourTimings;
 pub use spec::{Recorded, recorded_tables, table_spec};

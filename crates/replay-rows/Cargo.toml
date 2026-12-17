@@ -8,8 +8,6 @@ license.workspace = true
 
 [lib]
 doctest = false
-test = false
-bench = false
 
 [features]
 capture = []
@@ -20,6 +18,9 @@ game-base.workspace = true
 replay-spool.workspace = true
 serde = { workspace = true, features = ["derive"] }
 engine-allocation.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
 
 [lints]
 workspace = true

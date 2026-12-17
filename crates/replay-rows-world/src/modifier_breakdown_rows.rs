@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct NavalModifierUse {
     pub combat: u64,
     pub side: u8,
@@ -21,7 +21,7 @@ value_struct!(NavalModifierUse {
 impl OpaqueValue for NavalModifierUse {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct NavalModifierKeyTree {
     pub key: u32,
     pub nodes: Vec<ModifierBreakdownNode>,
@@ -33,7 +33,7 @@ value_struct!(NavalModifierKeyTree {
 impl OpaqueValue for NavalModifierKeyTree {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ReserveModifierBreakdownRow {
     pub kind: u8,
     pub owner: u64,
@@ -49,7 +49,7 @@ typed_codec!(ReserveModifierBreakdownRow, 72, |row| (row.kind as u128) << 64 | r
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ReserveModifierTreeRow {
     pub kind: u8,
     pub owner: u64,
@@ -72,7 +72,7 @@ typed_codec!(ReserveModifierTreeRow, 72, |row| (row.kind as u128) << 64 | row.ow
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct PowerBalanceModifierBreakdownRow {
     pub record: u32,
     pub sources: Vec<Vec<u8>>,
@@ -93,7 +93,7 @@ typed_codec!(PowerBalanceModifierBreakdownRow, 32, |row| row.record as u128,
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct NavalModifierBreakdownRow {
     pub accumulator: u64,
     pub key: u32,
@@ -112,7 +112,7 @@ typed_codec!(NavalModifierBreakdownRow, 96,
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct NavalModifierTreeRow {
     pub kind: u8,
     pub owner: u64,
@@ -126,7 +126,7 @@ typed_codec!(NavalModifierTreeRow, 104,
 |row| check_naval_trees(row.kind, &row.trees));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct NavalModifierTreeSampleRow {
     pub combat: u64,
     pub side: u8,
@@ -166,7 +166,7 @@ fn check_naval_trees(kind: u8, trees: &[NavalModifierKeyTree]) -> io::Result<()>
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct AttritionModifierBreakdownRow {
     pub accumulator: u64,
     pub key: u32,
@@ -179,3 +179,140 @@ typed_codec!(AttritionModifierBreakdownRow, 96,
     if let Some(nodes) = &row.nodes { check_tree(nodes)?; }
     Ok(())
 });
+
+#[cfg(test)]
+mod balance_tests {
+    use super::*;
+
+    #[test]
+    fn witness_trees_are_both_complete_or_both_absent() {
+        let row = |daily: Vec<ModifierBreakdownNode>, weekly: Vec<ModifierBreakdownNode>| {
+            PowerBalanceModifierBreakdownRow {
+                record: 1,
+                sources: vec![b"source".to_vec()],
+                daily,
+                weekly,
+            }
+        };
+        let root = vec![ModifierBreakdownNode::default()];
+        let incomplete = vec![ModifierBreakdownNode {
+            children: 1,
+            ..Default::default()
+        }];
+        assert!(row(Vec::new(), Vec::new()).check_key_fields().is_ok());
+        assert!(row(root.clone(), root.clone()).check_key_fields().is_ok());
+        assert!(row(root.clone(), Vec::new()).check_key_fields().is_err());
+        assert!(row(Vec::new(), root.clone()).check_key_fields().is_err());
+        assert!(row(incomplete, root).check_key_fields().is_err());
+    }
+}
+
+#[cfg(test)]
+mod naval_tests {
+    use super::*;
+
+    #[test]
+    fn stable_accumulator_key_carries_unchanged_tree_when_uses_change() {
+        let first = NavalModifierBreakdownRow {
+            accumulator: 0x1234,
+            key: 0x1b2,
+            uses: vec![NavalModifierUse {
+                combat: 1,
+                side: 0,
+                battle_slot: u32::MAX,
+                source_scope: 0,
+                order: 0,
+                ..Default::default()
+            }],
+            nodes: vec![ModifierBreakdownNode {
+                children: 0,
+                value: 1000,
+                name: b"doctrine".to_vec(),
+            }],
+        };
+        let mut next = first.clone();
+        next.uses[0].combat = 2;
+        assert_eq!(next.key(), first.key());
+        let delta = next.delta(Some(&first)).unwrap().unwrap();
+        assert_eq!(delta.mask, 1);
+        assert_eq!(
+            delta
+                .apply::<NavalModifierBreakdownRow>(Some(first))
+                .unwrap(),
+            next
+        );
+    }
+}
+
+#[cfg(test)]
+mod printed_tests {
+    use super::*;
+
+    fn node(children: u32, value: i64, name: &[u8]) -> ModifierBreakdownNode {
+        ModifierBreakdownNode {
+            children,
+            value,
+            name: name.to_vec(),
+        }
+    }
+
+    #[test]
+    fn printed_trees_keep_what_a_depth_minus_one_breakdown_prints() {
+        let full = [
+            node(4, 99_000, b"aggregate"),
+            node(0, 5_000, b"First"),
+            node(0, 0, b"Zero"),
+            node(2, 25_000, b"Nested aggregate"),
+            node(0, 0, b"Nested zero"),
+            node(0, -1_000, b"Nested"),
+            node(1, 7, b"Empty aggregate"),
+            node(0, 0, b"Inner zero"),
+        ];
+        assert_eq!(
+            printed_tree(&full).unwrap(),
+            [
+                node(2, 99_000, b""),
+                node(0, 5_000, b"First"),
+                node(1, 25_000, b""),
+                node(0, -1_000, b"Nested"),
+            ]
+        );
+        assert_eq!(
+            printed_tree(&[node(1, 3, b"root"), node(0, 0, b"zero")]).unwrap(),
+            [node(1, 3, b""), node(0, 0, b"")]
+        );
+        assert_eq!(
+            printed_tree(&[node(0, 3, b"root")]).unwrap(),
+            [node(0, 3, b"root")]
+        );
+        assert!(printed_tree(&[node(1, 3, b"root")]).is_err());
+    }
+
+    #[test]
+    fn reserve_sources_name_only_commanders() {
+        let row = |kind: u8, owner: u64, name: &[u8]| ReserveModifierTreeRow {
+            kind,
+            owner,
+            name: name.to_vec(),
+            nodes: Some(vec![node(0, 1, b"x")]),
+        };
+        assert!(row(0, 7, b"").check_key_fields().is_ok());
+        let refused = ReserveModifierTreeRow {
+            nodes: None,
+            ..row(1, 7, b"")
+        };
+        assert!(refused.check_key_fields().is_ok());
+        assert!(
+            ReserveModifierTreeRow {
+                name: b"Leader".to_vec(),
+                ..refused
+            }
+            .check_key_fields()
+            .is_err()
+        );
+        assert!(row(1, u64::MAX, b"Leader").check_key_fields().is_ok());
+        assert!(row(0, 7, b"Leader").check_key_fields().is_err());
+        assert!(row(0, u64::MAX, b"").check_key_fields().is_err());
+        assert!(row(3, 7, b"").check_key_fields().is_err());
+    }
+}

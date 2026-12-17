@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CountryWargoalRow {
     pub country: u32,
     pub ordinal: u32,
@@ -17,7 +17,7 @@ typed_codec!(CountryWargoalRow, 64, |r| (r.country as u128) << 32 | r.ordinal as
  { 0 => (handle): U64, 1 => (actor): U32, 2 => (recipient): U32, 3 => (goal_type): U32, 4 => (expires): I32, 5 => (name_token): U32 }, |_r| Ok(()));
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct WargoalJustificationRow {
     pub country: u32,
     pub ordinal: u32,
@@ -37,7 +37,7 @@ typed_codec!(WargoalJustificationRow, 64, |r| (r.country as u128) << 32 | r.ordi
  { 0 => (actor): U32, 1 => (recipient): U32, 2 => (goal_type): U32, 3 => (total_cost_raw): I64, 4 => (daily_cost_raw): I64, 5 => (progress_raw): I64, 6 => (start): I32, 7 => (end): I32, 8 => (pay_upfront): U8, 9 => (threat_raw): I64 }, |_r| Ok(()));
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct WargoalTargetRow {
     pub country: u32,
     pub kind: u8,
@@ -86,5 +86,55 @@ impl CountryWargoalRow {
         const CALENDAR_ORIGIN: i32 = 43_800_000;
         const LAST_OMITTED_DAY_HOUR: i32 = 17_519;
         (self.expires.wrapping_sub(CALENDAR_ORIGIN) > LAST_OMITTED_DAY_HOUR).then_some(self.expires)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn wargoal_rows_round_trip_full_handles_target_kinds_and_completion_rounding() {
+        let goal = CountryWargoalRow {
+            country: 5000,
+            ordinal: 99,
+            handle: u64::MAX,
+            actor: 5000,
+            recipient: 4999,
+            goal_type: u32::MAX,
+            name_token: 13,
+            expires: 43820000,
+        };
+        replay_rows::rows::round_trip(&goal);
+        for (kind, value) in [
+            (0, u32::MAX as u64),
+            (1, 5000),
+            (2, 4999),
+            (3, u64::MAX),
+            (4, 42),
+        ] {
+            replay_rows::rows::round_trip(&WargoalTargetRow {
+                country: 5000,
+                kind,
+                goal: if kind == 3 { 0 } else { 99 },
+                ordinal: 88,
+                value,
+            });
+        }
+        let mut progress = WargoalJustificationRow {
+            country: 5000,
+            total_cost_raw: 9000000,
+            daily_cost_raw: 100000,
+            progress_raw: 1750000,
+            end: 43791240,
+            ..Default::default()
+        };
+        replay_rows::rows::round_trip(&progress);
+        assert_eq!(progress.completion_hour(100), Some(100 + 73 * 24));
+        progress.end = WargoalJustificationRow::END_OF_TIME;
+        assert_eq!(progress.completion_hour(100), Some(100 + 73 * 24), "the game's end of time is no end date");
+        progress.daily_cost_raw = 0;
+        assert_eq!(progress.completion_hour(100), None, "no end date and no daily cost: the game cannot tell when it completes");
+        progress.end = 80;
+        assert_eq!(progress.completion_hour(100), Some(80));
     }
 }

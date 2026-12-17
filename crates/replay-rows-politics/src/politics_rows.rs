@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct PowerIdentity {
     pub action: PowerAction,
     pub item_token: Option<u32>,
@@ -40,7 +40,7 @@ impl PowerIdentity {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CountryPowerDailyRow {
     pub country: u32,
     pub instance: u32,
@@ -57,7 +57,7 @@ pub struct CountryPowerDailyRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CountryPowerChangeRow {
     pub country: u32,
     pub instance: u32,
@@ -107,7 +107,7 @@ impl CountryPowerChangeRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CountryPowerDailyCostRow {
     pub country: u32,
     pub instance: u32,
@@ -123,7 +123,7 @@ pub struct CountryPowerDailyCostRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct GovernmentChangeRow {
     pub country: u32,
     pub instance: u32,
@@ -143,7 +143,7 @@ pub struct GovernmentChangeRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct PoliticsCaptureCoverageRow {
     pub country: u32,
     pub instance: u32,

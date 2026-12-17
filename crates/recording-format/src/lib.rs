@@ -23,6 +23,9 @@ pub mod standing;
 pub mod tables;
 pub mod writer;
 
+#[cfg(test)]
+mod tests;
+
 pub use cell::{Birth, Cell, ColumnKind, OwnedCell, State, Value};
 pub use close::{Class, CloseRule, CloseRules};
 pub use codec::Codec;

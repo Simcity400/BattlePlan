@@ -19,7 +19,7 @@ crate::checkpoint::values::structure!(DivisionPanelSourceNode {
 });
 
 impl Value for DivisionPanelSourceNode {
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     const STRUCT_FIELDS: usize = 3;
     const MINIMUM_ENCODED_BYTES: usize = 3;
 
@@ -94,3 +94,33 @@ impl Value for DivisionPanelSourceNode {
     }
 }
 opaque_value!(Option<DivisionPanelSourceNode>);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn division_panel_source_node_compact_round_trip_and_rejects_hostile_count() {
+        let node = DivisionPanelSourceNode {
+            children: 3,
+            name: b"army_leader".to_vec(),
+            values: vec![
+                DivisionPanelSourceValue { key: 5, raw: 10_000 },
+                DivisionPanelSourceValue { key: 20, raw: -5_000 },
+                DivisionPanelSourceValue { key: u32::MAX, raw: i64::MIN },
+            ],
+        };
+        let mut out = Vec::new();
+        node.encode(&mut out).unwrap();
+        assert_eq!(out.len(), node.encoded_bytes().unwrap());
+        let mut dec = Decoder::new(&out);
+        assert_eq!(DivisionPanelSourceNode::decode(&mut dec).unwrap(), node);
+        dec.finish().unwrap();
+
+        let mut hostile = Vec::new();
+        put_varint_u32(&mut hostile, 0);
+        put_varint_u32(&mut hostile, 0);
+        put_varint_u32(&mut hostile, 10_000);
+        assert!(DivisionPanelSourceNode::decode(&mut Decoder::new(&hostile)).is_err());
+    }
+}

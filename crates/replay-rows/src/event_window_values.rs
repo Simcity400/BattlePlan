@@ -4,7 +4,7 @@ use crate::value::Value;
 use std::io;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub enum WindowVerdict {
     Requested,
     AiControlled,
@@ -39,14 +39,14 @@ impl WindowVerdict {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct OfferedOption {
     pub ordinal: Option<u32>,
     pub label: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub enum WindowKind {
     #[default]
     Normal,
@@ -60,7 +60,7 @@ impl WindowKind {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct EventPresentation {
     pub native_hour: Option<i32>,
     pub instance: u32,
@@ -79,14 +79,14 @@ pub struct EventPresentation {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct VerdictEntry {
     pub sequence: u64,
     pub verdict: WindowVerdict,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct EventWindows {
     pub verdicts: Result<Vec<VerdictEntry>, Vec<u8>>,
     pub presentations: Vec<EventPresentation>,
@@ -364,3 +364,69 @@ impl Value for EventWindows {
 crate::wire_value!(EventWindows, EventPresentation);
 crate::opaque_value!(EventWindows);
 crate::opaque_value!(Option<EventPresentation>);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn round_trip<T: Value + PartialEq + std::fmt::Debug>(value: &T) {
+        let mut bytes = Vec::new();
+        value.encode(&mut bytes).unwrap();
+        assert_eq!(bytes.len(), value.encoded_bytes().unwrap());
+        let mut input = Decoder::new(&bytes);
+        assert_eq!(&T::decode(&mut input).unwrap(), value);
+        input.finish().unwrap();
+    }
+
+    #[test]
+    fn windows_keep_withheld_fields_beside_recorded_ones() {
+        let presentation = EventPresentation {
+            native_hour: Some(1200),
+            instance: 7,
+            event_kind: 3,
+            event_id: 41,
+            actor: 9,
+            rebuild: true,
+            kind: WindowKind::News,
+            shown: Some(false),
+            option_count: 3,
+            token: Recorded::Value(b"news.7".to_vec()),
+            title: Recorded::Value(b"A title".to_vec()),
+            description: Recorded::NotRecorded,
+            picture: Recorded::Value(None),
+            options: Recorded::Value(vec![
+                OfferedOption {
+                    ordinal: Some(2),
+                    label: Some(b"Third".to_vec()),
+                },
+                OfferedOption {
+                    ordinal: Some(3),
+                    label: None,
+                },
+                OfferedOption {
+                    ordinal: None,
+                    label: Some(b"OK".to_vec()),
+                },
+            ]),
+        };
+        round_trip(&presentation);
+        round_trip(&EventWindows {
+            verdicts: Ok(vec![VerdictEntry {
+                sequence: 11,
+                verdict: WindowVerdict::HiddenOrAiControlled,
+            }]),
+            presentations: Vec::new(),
+            presentations_unrecorded: Some(b"lost".to_vec()),
+        });
+        round_trip(&EventWindows {
+            verdicts: Err(EventWindows::NOT_ARMED.to_vec()),
+            presentations: vec![presentation],
+            presentations_unrecorded: Some(b"an earlier batch was discarded".to_vec()),
+        });
+        for verdict in WindowVerdict::ALL {
+            assert_eq!(WindowVerdict::from_code(u32::from(verdict.code())), Some(verdict));
+        }
+        assert_eq!(WindowVerdict::from_code(0), None);
+        assert_eq!(WindowVerdict::from_code(10), None);
+    }
+}

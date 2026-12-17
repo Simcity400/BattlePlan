@@ -3,7 +3,7 @@ use super::*;
 macro_rules! politics_kind {
     ($name:ident, $ty:ident, $kind:ident, $($variant:ident = $value:literal),+ $(,)?) => {
         #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
         #[repr($ty)]
         pub enum $name { #[default] $($variant = $value),+ }
         impl NativeValue for $name {
