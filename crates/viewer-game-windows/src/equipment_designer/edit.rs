@@ -1,7 +1,7 @@
 use content_reader_key_names::equipment::{CountKey, Database, DesignParts, Equipment, MissionGroup, MissionTerm, ModularPlane, ModuleDesign, ModuleProblem, ModuleSlot, ModuleXpRules, ResourcePool, StatComponents, StatGroup, UpgradeCurrency, UpgradeXpRules, module_save_xp};
 use content_reader_localisation::localisation::{Argument, Localisation};
 use content_reader_parser::parser::{Item, Operator};
-use content_reader_script::equipment_stats::{category_mask, category_names, stat_metadata};
+use super::{category_mask, category_names, stat_metadata};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -323,8 +323,8 @@ pub struct RoleIcons {
 impl RoleIcons {
     fn icon(&self, mask: u64) -> Option<String> {
         let name = if mask & self.weapons != 0 {
-            let names = content_reader_script::equipment_stats::category_names(mask).ok()?;
-            names.iter().copied().find(|name| content_reader_script::equipment_stats::category_mask(name) == Some(mask)).or_else(|| names.first().copied())?
+            let names = category_names(mask).ok()?;
+            names.iter().copied().find(|name| category_mask(name) == Some(mask)).or_else(|| names.first().copied())?
         } else {
             self.base.as_deref()?
         };

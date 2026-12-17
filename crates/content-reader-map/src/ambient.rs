@@ -44,7 +44,7 @@ impl Default for AmbientObjectType {
     }
 }
 
-pub fn parse(input: &[u8], names: &KeyNames) -> io::Result<Vec<AmbientObjectType>> {
+pub fn parse(input: &[u8], names: &KeyNames) -> io::Result<(Vec<AmbientObjectType>, Vec<String>)> {
     #[derive(Clone, Copy)]
     enum Node {
         File,
@@ -75,12 +75,19 @@ pub fn parse(input: &[u8], names: &KeyNames) -> io::Result<Vec<AmbientObjectType
     if let Some(cause) = document.unsettled {
         return Err(invalid(format!("ambient objects: {cause}")));
     }
-    document
+    let refused = document
+        .misreads
+        .iter()
+        .filter(|note| note.kind == content_reader_parser::DiagnosticKind::Refused)
+        .map(ToString::to_string)
+        .collect();
+    let types = document
         .items
         .iter()
         .filter(|item| item.keyword_is("type"))
         .map(|item| parse_type(block(&item.value, "ambient object type")?))
-        .collect()
+        .collect::<io::Result<Vec<_>>>()?;
+    Ok((types, refused))
 }
 
 fn parse_type(items: &[Item]) -> io::Result<AmbientObjectType> {
@@ -159,8 +166,9 @@ fn triple(value: &Value) -> io::Result<[f32; 3]> {
     Ok(out)
 }
 
-pub fn read(layers: &ResolvedLayers) -> io::Result<Vec<AmbientObjectType>> {
+pub fn read(layers: &ResolvedLayers) -> io::Result<(Vec<AmbientObjectType>, Vec<String>)> {
     let path = content_reader_key_names::terrain::read_default_map(layers)?.file("ambient_object")?;
     parse(&layers.read(&path)?, &*layers.key_names()?)
+        .map(|(types, refused)| (types, refused.into_iter().map(|note| format!("{path} {note}")).collect()))
         .map_err(|error| invalid(format!("{path}: {error}")))
 }

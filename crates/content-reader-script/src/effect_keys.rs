@@ -40,8 +40,8 @@ struct EffectNameIndex {
     map: std::sync::Arc<std::collections::HashMap<Box<[u8]>, u32>>,
 }
 
-pub fn registered(keyword: &[u8]) -> Option<u32> {
-    let table = *REGISTERED_EFFECTS;
+pub fn registered(keyword: &[u8]) -> Result<Option<u32>, String> {
+    let table = *crate::registry_view(&REGISTERED_EFFECTS)?;
     let (ptr, len) = (table.as_ptr() as usize, table.len());
     let map = LOCAL_EFFECT_NAME_INDEX.with(|cell| {
         let mut slot = cell.borrow_mut();
@@ -77,7 +77,7 @@ pub fn registered(keyword: &[u8]) -> Option<u32> {
         });
         found
     });
-    if keyword.len() <= 64 {
+    Ok(if keyword.len() <= 64 {
         let mut buf = [0u8; 64];
         for (dst, &src) in buf[..keyword.len()].iter_mut().zip(keyword) {
             *dst = src.to_ascii_lowercase();
@@ -85,40 +85,43 @@ pub fn registered(keyword: &[u8]) -> Option<u32> {
         map.get(&buf[..keyword.len()]).copied()
     } else {
         map.get(keyword.to_ascii_lowercase().as_slice()).copied()
-    }
+    })
 }
-pub fn class(token: u32) -> Option<(u64, u64)> {
-    EFFECT_CLASSES
+pub fn class(token: u32) -> Result<Option<(u64, u64)>, String> {
+    let classes = *crate::registry_view(&EFFECT_CLASSES)?;
+    Ok(classes
         .binary_search_by_key(&token, |(id, _, _)| *id)
         .ok()
-        .map(|index| (EFFECT_CLASSES[index].1, EFFECT_CLASSES[index].2))
+        .map(|index| (classes[index].1, classes[index].2)))
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NativeClass {
     pub name: &'static str,
     pub vtable: u64,
 }
-pub(crate) fn class_vtable(token: u32) -> Option<u64> {
-    classes::CLASS_IDENTITIES
+fn class_identity(token: u32) -> Result<Option<(&'static str, u64)>, String> {
+    let identities = *crate::registry_view(&classes::CLASS_IDENTITIES)?;
+    Ok(identities
         .binary_search_by_key(&token, |&(id, _, _)| id)
         .ok()
-        .map(|index| classes::CLASS_IDENTITIES[index].2)
+        .map(|index| (identities[index].1, identities[index].2)))
 }
 
-pub fn native_class(keyword: &[u8]) -> Option<NativeClass> {
+pub(crate) fn class_vtable(token: u32) -> Result<Option<u64>, String> {
+    class_identity(token).map(|found| found.map(|(_, vtable)| vtable))
+}
+
+pub fn native_class(keyword: &[u8]) -> Result<Option<NativeClass>, String> {
     let token = if keyword.eq_ignore_ascii_case(b"else") || keyword.eq_ignore_ascii_case(b"else_if")
     {
-        fixed(FixedToken::ConditionalEffect).ok()?
+        fixed(FixedToken::ConditionalEffect).map_err(str::to_owned)?
     } else {
-        registered(keyword)?
+        match registered(keyword)? {
+            Some(token) => token,
+            None => return Ok(None),
+        }
     };
-    classes::CLASS_IDENTITIES
-        .binary_search_by_key(&token, |(id, _, _)| *id)
-        .ok()
-        .map(|index| {
-            let (_, name, vtable) = classes::CLASS_IDENTITIES[index];
-            NativeClass { name, vtable }
-        })
+    class_identity(token).map(|found| found.map(|(name, vtable)| NativeClass { name, vtable }))
 }
 pub fn read_body(bytes: &[u8], names: &KeyNames) -> Result<Vec<Item>, String> {
     let read = crate::native::read(
@@ -146,7 +149,9 @@ pub fn adds_child(item: &Item, names: &KeyNames) -> Result<bool, String> {
     if matches!(keyword.as_deref(), Some(b"else" | b"else_if")) {
         return Ok(false);
     }
-    if keyword.as_deref().and_then(registered).is_some() {
+    if let Some(keyword) = keyword.as_deref()
+        && registered(keyword)?.is_some()
+    {
         return Ok(true);
     }
     let key = c_string(item.key.as_deref().unwrap_or_default());
@@ -166,7 +171,10 @@ pub fn description_fields(item: &Item) -> Result<Vec<Item>, String> {
     } else if item.keyword_is("else_if") {
         Some(fixed(FixedToken::ElseIfEffect)?)
     } else {
-        item.keyword().and_then(|key| registered(&key.folded()))
+        match item.keyword() {
+            Some(key) => registered(&key.folded())?,
+            None => None,
+        }
     };
     let Some(token) = token else {
         return Ok(items.to_vec());
@@ -176,7 +184,9 @@ pub fn description_fields(item: &Item) -> Result<Vec<Item>, String> {
     } else {
         token
     };
-    let (value, key) = class(class_token).expect("registered effect class");
+    let (value, key) = class(class_token)?.ok_or_else(|| {
+        format!("effect token {class_token} has no class reader in the recorded effect registry")
+    })?;
     if value == READ_SCRIPT || value == 0x14056F280 {
         if key == READ_EFFECT && value == READ_SCRIPT {
             return Ok(items.to_vec());
@@ -189,10 +199,11 @@ pub fn description_fields(item: &Item) -> Result<Vec<Item>, String> {
     value_readers::description_fields(value, key, token, item)
 }
 pub fn random_list_members(item: &Item) -> Result<Vec<Item>, String> {
-    let token = item
-        .keyword()
-        .and_then(|key| registered(&key.folded()))
-        .ok_or_else(|| "random-list own-key projection needs a registered class".to_string())?;
+    let token = match item.keyword() {
+        Some(key) => registered(&key.folded())?,
+        None => None,
+    }
+    .ok_or_else(|| "random-list own-key projection needs a registered class".to_string())?;
     key_readers::random_list_members(token, item.value.items().unwrap_or_default())
 }
 pub fn random_member_fields(item: &Item) -> Vec<Item> {
@@ -237,35 +248,52 @@ fn class_shape(readers: (u64, u64), field: &Field<'_>) -> Shape<()> {
     }
 }
 pub fn shape(names: Option<&KeyNames>, field: &Field<'_>) -> Shape<()> {
+    shaped(names, field).unwrap_or_else(|withheld| Shape::Reported {
+        kind: content_reader_parser::DiagnosticKind::Refused,
+        report: format!("an effect is read without its effect readers, so what it does is not known: {withheld}"),
+        read: Box::new(crate::native::untraced(field)),
+    })
+}
+
+pub fn shaped(names: Option<&KeyNames>, field: &Field<'_>) -> Result<Shape<()>, String> {
     let keyword = field.keyword();
     if matches!(keyword.as_deref(), Some(b"else" | b"else_if")) {
-        return match fixed(FixedToken::ConditionalEffect) {
-            Ok(token) => class_shape(class(token).expect("registered conditional effect"), field),
-            Err(why) => Shape::Unsettled(why.to_owned()),
+        let token = match fixed(FixedToken::ConditionalEffect) {
+            Ok(token) => token,
+            Err(why) => return Ok(Shape::Unsettled(why.to_owned())),
         };
+        return Ok(match class(token)? {
+            Some(readers) => class_shape(readers, field),
+            None => Shape::Unsettled(format!(
+                "the conditional effect {token} has no class reader in the recorded effect registry"
+            )),
+        });
     }
-    if let Some(readers) = keyword.as_deref().and_then(registered).and_then(class) {
-        return class_shape(readers, field);
+    if let Some(keyword) = keyword.as_deref()
+        && let Some(token) = registered(keyword)?
+        && let Some(readers) = class(token)?
+    {
+        return Ok(class_shape(readers, field));
     }
     let Some(names) = names else {
-        return Shape::Unsettled(
+        return Ok(Shape::Unsettled(
             "Effect parsing has no content names for its scope and scripted-effect lookups".into(),
-        );
+        ));
     };
     if field.opens() {
         match names.scope(c_string(&field.key.text), field.key.kind == Kind::Quoted) {
-            ScopeStep::Scope(_) => return Shape::Effect,
+            ScopeStep::Scope(_) => return Ok(Shape::Effect),
             ScopeStep::NotScope => {}
-            ScopeStep::Unknown(why) => return Shape::Unsettled(why),
+            ScopeStep::Unknown(why) => return Ok(Shape::Unsettled(why)),
         }
     }
     if names
         .scripted_effects
         .contains(&c_string(&field.key.text).to_ascii_lowercase())
     {
-        return Shape::One;
+        return Ok(Shape::One);
     }
-    Shape::Skip
+    Ok(Shape::Skip)
 }
 
 

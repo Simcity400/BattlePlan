@@ -41,7 +41,7 @@ pub(super) fn read(layers: &ResolvedLayers, names: &KeyNames) -> io::Result<(Eff
                 .iter()
                 .map(|category| category.name.as_slice()),
         );
-        let database = layers.product("equipment database", 1, &[], |layers| {
+        let database = layers.product("equipment database", 1, &content_reader_script::availability(), |layers| {
             equipment::Database::load_with_names(layers, &names.at(content_reader_script::key_names::Point::BeforeBuildings))
         })?;
         result.equipment = crate::equipment::equipment_pool_roster(&database);

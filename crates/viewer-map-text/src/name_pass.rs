@@ -1529,7 +1529,6 @@ impl NamePass {
         retained: Option<&RefCell<viewer_scene_base::shader_scene::State>>,
     ) -> io::Result<()> {
         self.validate_draw(frames, view)?;
-        let compiled = viewer_gpu::gpu_contract::compiled(&self.compiled)?;
         let draws: Vec<_> = self
             .draws
             .iter()
@@ -1538,6 +1537,7 @@ impl NamePass {
         if draws.is_empty() {
             return Ok(());
         }
+        let compiled = viewer_gpu::gpu_contract::compiled(&self.compiled)?;
         let mut binding_keys: Vec<(usize, usize, u32, u32)> = Vec::new();
         let mut unique_bindings = Vec::new();
         let mut draw_binding: Vec<usize> = Vec::with_capacity(draws.len());

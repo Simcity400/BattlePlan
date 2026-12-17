@@ -935,13 +935,14 @@ pub(crate) fn read_trigger_info(
 }
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Buildings> {
-    let direct = layers.product("building types direct", 1, &[], |layers| {
+    let direct = layers.product("building types direct", 1, &content_reader_script::availability(), |layers| {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("key-names");
         hasher.update_str("buildings_direct");
         hasher.update_u32(1);
         hasher.update_fixed(&layers.recorded_cache_digest());
         hasher.update_u8(u8::from(content_reader_layers::content::is_strict()));
+        hasher.update_bytes(&content_reader_script::availability());
         layers.cached_serde_lazy("key-names", "buildings_direct", 1, hasher.finish(), |layers| {
             if !layers.paths()?.any(is_building_file) {
                 return Err(invalid("no common/buildings file declares any building"));

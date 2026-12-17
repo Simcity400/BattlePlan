@@ -4,11 +4,15 @@ use crate::native::{Field, Shape};
 
 impl Shaper<'_> {
     pub(super) fn own_value(&self, token: u32, address: u64, field: &Field<'_>) -> Shape<Node> {
+        let class = |shape: fn(Node) -> Shape<Node>| match crate::trigger_keys::key_reader(token) {
+            Ok(reader) => shape(Node::Class(token, reader)),
+            Err(why) => Shape::Unsettled(why),
+        };
         match address {
             0x1404540c0 | 0x141446060 | 0x14049F250 | 0x14049F6A0 | 0x14049FAF0 | 0x14049FF40
-            | 0x1404A0390 => Shape::Body(Node::Class(token, crate::trigger_keys::key_reader(token))),
+            | 0x1404A0390 => class(Shape::Body),
             0x140454140 | 0x140454290 | 0x140454870 | 0x1414461e0 | 0x14046ACF0 | 0x14046ADF0 => {
-                Shape::ObjectIfOpen(Node::Class(token, crate::trigger_keys::key_reader(token)))
+                class(Shape::ObjectIfOpen)
             }
             0x140490D60 => Shape::RawList,
             0x14056E240 => Shape::Expression,
@@ -24,8 +28,8 @@ impl Shaper<'_> {
             {
                 Shape::One
             }
-            0x140477CA0 => Shape::Body(Node::Class(token, crate::trigger_keys::key_reader(token))),
-            0x140477CC0 if field.opens() => Shape::Body(Node::Class(token, crate::trigger_keys::key_reader(token))),
+            0x140477CA0 => class(Shape::Body),
+            0x140477CC0 if field.opens() => class(Shape::Body),
             0x140477CC0 => Shape::One,
             0x140497D20 if !field.opens() => Shape::One,
             _ => Self::refuse_reader(address, field.key.c_str()),

@@ -93,7 +93,7 @@ impl RequiredRules {
 
 pub struct PreloadedCombat {
     content: CombatContent,
-    direct_portraits: BTreeSet<String>,
+    direct_portraits: (BTreeSet<String>, Vec<String>),
     named_sprites: (BTreeSet<String>, Vec<String>),
     extras: PreloadedCombatExtras,
 }
@@ -126,9 +126,12 @@ impl PreloadedCombatExtras {
         std::thread::scope(|scope| -> io::Result<_> {
             let h_naval_eq = content_reader_layers::parallel::spawn(scope, || -> io::Result<_> {
                 let mut warnings = Vec::new();
-                let equipment = content_reader_key_names::equipment::Database::shared(layers)?;
-                let (convoy_weapon_bound, misreads) =
-                    super::naval_environment::convoy_weapon_bound_from_database(&equipment);
+                let equipment = content_reader_key_names::equipment::Database::shared(layers)
+                    .map_err(|error| format!("the equipment database is unreadable: {error}"));
+                let (convoy_weapon_bound, misreads) = match &equipment {
+                    Ok(equipment) => super::naval_environment::convoy_weapon_bound_from_database(equipment),
+                    Err(why) => (Err(why.clone()), Vec::new()),
+                };
                 warnings.extend(misreads.into_iter().map(|misread| {
                     format!(
                         "Convoy equipment content: {misread}; the weapon bound follows the game's reading."
@@ -381,36 +384,52 @@ impl PreloadedCombat {
     ) -> io::Result<Self> {
         std::thread::scope(|scope| -> io::Result<_> {
             let h_portraits = content_reader_layers::parallel::spawn(scope, || {
-                layers.cached_content(
+                let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+                hasher.update_str("combat");
+                hasher.update_str("direct_portraits");
+                hasher.update_u32(4);
+                hasher.update_fixed(&layers.context_digest());
+                hasher.update_u8(u8::from(content_reader_layers::content::is_strict()));
+                hasher.update_bytes(&content_reader_script::availability());
+                layers.cached_serde(
                     "combat",
                     "direct_portraits",
-                    1,
+                    4,
+                    hasher.finish(),
                     |layers| {
+                        let mut warnings = Vec::new();
                         let names = layers.key_names()?;
                         let paths: Vec<_> = layers
                             .paths()?
                             .filter(|p| p.starts_with(b"common/characters/") && p.ends_with(b".txt"))
                             .map(|p| p.to_vec())
                             .collect();
-                        let per_file: Vec<io::Result<BTreeSet<String>>> =
+                        let per_file: Vec<io::Result<(BTreeSet<String>, Option<String>)>> =
                             content_reader_layers::parallel::map(&paths, |file| {
                                 let mut set = BTreeSet::new();
-                                portrait_paths(
-                                    &content_reader_key_names::characters::read_file(
-                                        &layers.read_path(file)?,
-                                        &names,
-                                    )
-                                    .0
-                                    .items,
-                                    &mut set,
-                                );
-                                Ok(set)
+                                let (read, stop) = content_reader_key_names::characters::read_file(&layers.read_path(file)?, &names);
+                                portrait_paths(&read.items, &mut set);
+                                Ok((set, stop.map(|(_, why)| why)))
                             });
                         let mut out = BTreeSet::new();
-                        for item in per_file {
-                            out.extend(item?);
+                        for (file, item) in paths.iter().zip(per_file) {
+                            match item {
+                                Ok((set, stop)) => {
+                                    out.extend(set);
+                                    if let Some(why) = stop {
+                                        warnings.push(format!(
+                                            "Combat portraits: {} stops early, so the leader portraits after that point are not preloaded: {why}.",
+                                            String::from_utf8_lossy(file)
+                                        ));
+                                    }
+                                }
+                                Err(why) => warnings.push(format!(
+                                    "Combat portraits: {} is unreadable, so its leader portraits are not preloaded: {why}.",
+                                    String::from_utf8_lossy(file)
+                                )),
+                            }
                         }
-                        Ok(out)
+                        Ok((out, warnings))
                     },
                 )
             });
@@ -432,7 +451,14 @@ impl PreloadedCombat {
             let content = CombatContent::read_with_products(products, layers, defines)?;
             Ok(Self {
                 content,
-                direct_portraits: content_reader_layers::parallel::join(h_portraits)?,
+                direct_portraits: content_reader_layers::parallel::join(h_portraits).unwrap_or_else(|why| {
+                    (
+                        BTreeSet::new(),
+                        vec![format!(
+                            "Combat portraits: the character files cannot be listed, so no leader portrait is preloaded: {why}."
+                        )],
+                    )
+                }),
                 named_sprites: content_reader_layers::parallel::join(h_named)?,
                 extras: content_reader_layers::parallel::join(h_extras)?,
             })
@@ -1129,7 +1155,7 @@ impl Assets {
         };
         let PreloadedCombat {
             content,
-            direct_portraits,
+            direct_portraits: (direct_portraits, portrait_warnings),
             named_sprites: (named_sprites, named_warnings),
             extras,
         } = preloaded()?;
@@ -1169,6 +1195,7 @@ impl Assets {
             wanted.insert(format!("GFX_trait_{name}"));
         }
         let mut warnings = content_warnings;
+        warnings.extend(portrait_warnings);
         for (file, refusal) in native_windows.reader_failures() {
             warnings.push(format!("Combat UI: {file}: {refusal} (1 gui_reader)."));
         }

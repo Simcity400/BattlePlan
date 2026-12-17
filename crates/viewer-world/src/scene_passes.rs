@@ -18,6 +18,7 @@ pub enum Pass {
     Demilitarized,
     Straits,
     UnknownSnowMud,
+    Orders,
     CountryNames,
     Sky,
 }
@@ -36,6 +37,7 @@ impl Pass {
             Self::Demilitarized => "demilitarized",
             Self::Straits => "straits",
             Self::UnknownSnowMud => "unknown snow and mud",
+            Self::Orders => "map arrows",
             Self::CountryNames => "country names",
             Self::Sky => "sky",
         }

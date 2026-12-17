@@ -469,6 +469,22 @@ pub struct CombatInputs {
 }
 impl CombatInputs {
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
+        if let Err(why) = content_reader_script::registries() {
+            return Ok(Self {
+                traits: content_reader_key_names::unit_leader::Traits::registered(layers)?,
+                sub_units: content_reader_key_names::unit_leader::sub_units(layers)
+                    .map_err(|error| error.to_string()),
+                country_traits: Err(format!("country leader traits are not read: {why}")),
+                database: content_reader_military::combat_tactics::Database {
+                    unsupported: vec![format!("combat tactics are not read: {why}")],
+                    ..Default::default()
+                },
+                scripted: content_reader_script::scripted_trigger_grammar::ScriptedTriggers {
+                    logged: vec![format!("scripted triggers are not read: {why}")],
+                    ..Default::default()
+                },
+            });
+        }
         std::thread::scope(|scope| {
             let h_traits = content_reader_layers::parallel::spawn(scope, move || {
                 content_reader_key_names::unit_leader::Traits::registered(layers)

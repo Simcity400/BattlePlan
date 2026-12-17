@@ -6,12 +6,11 @@ use viewer_combat as combat;
 use viewer_counters::counters::CounterAssets;
 use viewer_gpu::textures::GuiSource;
 use viewer_native_gui::{
-    lazy_icons::{DYNAMIC_BASE, LazyTextures},
+    lazy_icons::LazyTextures,
     native_windows::WindowCache,
     sprites::Interface,
     text,
 };
-use viewer_runtime::errors::invalid;
 
 pub struct MapIcons {
     pub combat: Arc<combat::Assets>,
@@ -216,9 +215,6 @@ impl MapIcons {
             let mut extra_assets = animated_text.gui_assets();
             extra_assets.extend(viewer_map_icons::resource_icons::gui_assets());
             counters.gui.load(layers, &extra_assets, &mut images)?;
-            if images.len() >= DYNAMIC_BASE {
-                return Err(invalid("more static icon pages than texture ids"));
-            }
             Ok(LoadedCoreIcons {
                 combat,
                 images,

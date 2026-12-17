@@ -791,18 +791,18 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         scopes: Scopes,
     ) -> Result<String, String> {
         let mut text = String::new();
+        let (added, removed) = (
+            add.rules.values.as_ref().map_err(Clone::clone)?,
+            remove.rules.values.as_ref().map_err(Clone::clone)?,
+        );
         for (index, &(_, key, default, fulfilled)) in
-            content_reader_politics::power_balance::rules().iter().enumerate()
+            content_reader_politics::power_balance::rules()?.iter().enumerate()
         {
-            let value = add
-                .rules
-                .values
+            let value = added
                 .get(index)
                 .copied()
                 .ok_or("idea rule values are incomplete")?;
-            let old = remove
-                .rules
-                .values
+            let old = removed
                 .get(index)
                 .copied()
                 .ok_or("idea rule values are incomplete")?;
@@ -869,7 +869,7 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
                         groups.len() - 1
                     });
                 for value in &bonus.values {
-                    let Some(stat) = content_reader_script::equipment_stats::stat_index(value.name.as_bytes())
+                    let Some(stat) = content_reader_script::equipment_stats::stat_index(value.name.as_bytes())?
                     else {
                         continue;
                     };
@@ -879,7 +879,7 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
                         value.value
                     };
                     if let Some(stored) = groups[index].values.iter_mut().find(|stored| {
-                        content_reader_script::equipment_stats::stat_index(stored.name.as_bytes()) == Some(stat)
+                        content_reader_script::equipment_stats::stat_index(stored.name.as_bytes()) == Ok(Some(stat))
                     }) {
                         stored.value = stored.value.wrapping_add(contribution);
                     } else {
@@ -910,8 +910,8 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
                 if values.len() > 1 {
                     text.push_str("    ");
                 }
-                let index = content_reader_script::equipment_stats::stat_index(value.name.as_bytes())
-                    .expect("filtered equipment stat");
+                let index = content_reader_script::equipment_stats::stat_index(value.name.as_bytes())?
+                    .ok_or_else(|| format!("{} is no equipment stat", value.name))?;
                 text.push_str(&self.char_equipment_stat_difference(index, value.value, scopes)?);
                 text.push('\n');
             }

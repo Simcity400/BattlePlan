@@ -80,7 +80,7 @@ pub struct Idea {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IdeaRules {
-    pub values: Vec<bool>,
+    pub values: Result<Vec<bool>, String>,
     pub description: String,
     pub overrides: BTreeMap<usize, String>,
 }
@@ -88,10 +88,7 @@ pub struct IdeaRules {
 impl Default for IdeaRules {
     fn default() -> Self {
         Self {
-            values: crate::power_balance::rules()
-                .iter()
-                .map(|rule| rule.2)
-                .collect(),
+            values: crate::power_balance::rules().map(|rules| rules.iter().map(|rule| rule.2).collect()),
             description: String::new(),
             overrides: BTreeMap::new(),
         }
@@ -110,9 +107,10 @@ impl IdeaRules {
             } else if field.keyword_is("override") {
                 for entry in field.value.items().unwrap_or_default() {
                     let raw = content_reader_parser::fixed5::decimal_i32(entry.key.as_deref().unwrap_or_default());
+                    let stored = self.values.as_ref().map_err(Clone::clone)?.len();
                     let index = usize::try_from(raw)
                         .ok()
-                        .filter(|&index| index < self.values.len())
+                        .filter(|&index| index < stored)
                         .ok_or_else(|| {
                             format!("rule override index {raw} writes outside rule storage")
                         })?;
@@ -125,11 +123,12 @@ impl IdeaRules {
                             .to_owned(),
                     );
                 }
-            } else if let Some(index) = crate::power_balance::rules()
+            } else if let Some(index) = crate::power_balance::rules()?
                 .iter()
                 .position(|rule| field.keyword_is(rule.0))
             {
-                self.values[index] = field
+                let values = self.values.as_mut().map_err(|why| why.clone())?;
+                values[index] = field
                     .value
                     .scalar()
                     .and_then(content_reader_parser::parser::read_bool)

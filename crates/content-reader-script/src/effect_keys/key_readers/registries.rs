@@ -9,12 +9,16 @@ pub(super) fn shape(
     field: &Field<'_>,
 ) -> Shape<modifiers::Node> {
     if node == modifiers::Node::EquipmentBonus {
-        return if field.keyword().is_some_and(|keyword| {
-            keyword.as_slice() == b"instant" || equipment_stats::stat_index(&keyword).is_some()
-        }) {
-            Shape::One
-        } else {
-            Shape::Skip
+        let Some(keyword) = field.keyword() else {
+            return Shape::Skip;
+        };
+        if keyword.as_slice() == b"instant" {
+            return Shape::One;
+        }
+        return match equipment_stats::stat_index(&keyword) {
+            Ok(Some(_)) => Shape::One,
+            Ok(None) => Shape::Skip,
+            Err(why) => Shape::Unsettled(why),
         };
     }
 

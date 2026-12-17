@@ -10,8 +10,9 @@ impl Renderer<'_, '_, '_> {
         party: bool,
     ) -> Result<String, String> {
         let fields = children(item);
+        let rules = rules()?;
         for item in fields {
-            if !(rules().iter().any(|(name, _, _, _)| item.keyword_is(name))
+            if !(rules.iter().any(|(name, _, _, _)| item.keyword_is(name))
                 || ["icon", "desc", "override"]
                     .iter()
                     .any(|name| item.keyword_is(name))
@@ -35,7 +36,7 @@ impl Renderer<'_, '_, '_> {
         } else {
             self.localised(b"EFFECT_SET_RULE", &[], scopes, true)?
         };
-        for &(name, loc, _, fulfilled) in rules() {
+        for &(name, loc, _, fulfilled) in rules {
             if let Some(item) = field(fields, name) {
                 let value = item
                     .value
@@ -59,10 +60,11 @@ impl Renderer<'_, '_, '_> {
         template: Option<&Template>,
     ) -> Result<String, String> {
         let fields = children(item);
-        let mut rule = &rules()[0];
+        let rules = rules()?;
+        let mut rule = rules.first().ok_or("the recorded rule table is empty")?;
         let mut value = false;
         for item in fields {
-            if let Some(known) = rules().iter().find(|(name, _, _, _)| item.keyword_is(name)) {
+            if let Some(known) = rules.iter().find(|(name, _, _, _)| item.keyword_is(name)) {
                 rule = known;
                 value = item
                     .value

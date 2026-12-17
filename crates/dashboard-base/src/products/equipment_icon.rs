@@ -1763,7 +1763,7 @@ impl RecordedIcons {
         self.units
             .get_or_init(|| {
                 engine_executable::executable_tables::scope(self.stack.tables, || {
-                    recording_facts::definitions::registries()?;
+                    content_reader_script::registries()?;
                     let layers = &self.stack.content.layers;
                     let _loading = layers.loading();
                     let units = Database::shared_complete(layers)
@@ -1790,7 +1790,7 @@ impl RecordedIcons {
         let res = self.full
             .get_or_init(|| {
                 engine_executable::executable_tables::scope(self.stack.tables, || {
-                    recording_facts::definitions::registries()?;
+                    content_reader_script::registries()?;
                     let layers = &self.stack.content.layers;
                     loading_guard = Some(layers.loading());
                     let (units_res, built_res) = std::thread::scope(|scope| {

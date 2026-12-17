@@ -250,22 +250,12 @@ impl SubUnits {
         }
         let mut keys = Vec::new();
         let mut scalar_categories = Vec::new();
-        let support_bit = match engine_executable::executable_tables::current() {
-            Some(tables) => match tables
-                .auxiliary
-                .as_ref()
-                .and_then(|auxiliary| auxiliary.category_names.as_ref())
-            {
-                Ok(_) => Ok(equipment_stats::category_mask("support")
-                    .expect("equipment categories define the support category")),
-                Err(withheld) => Err(withheld.to_string()),
-            },
-            None => Ok(equipment_stats::category_mask("support")
-                .expect("equipment categories define the support category")),
-        };
+        let support_bit = equipment_stats::category_mask("support").and_then(|mask| {
+            mask.ok_or_else(|| "the recorded equipment categories define no support category".to_owned())
+        });
         let category = |text: &[u8], kind: Kind| {
             if kind == Kind::Bare && support_bit.is_ok() {
-                equipment_stats::category_mask(c_string(text)).unwrap_or(0)
+                equipment_stats::category_mask(c_string(text)).ok().flatten().unwrap_or(0)
             } else {
                 0
             }

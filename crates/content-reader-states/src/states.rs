@@ -219,13 +219,26 @@ fn parse_states_attributed(input: &[u8], context: &Context<'_>) -> io::Result<Pa
         Province,
         Building,
     }
+    fn withheld(field: &native::Field<'_>, why: String) -> Shape<Node> {
+        Shape::Reported {
+            kind: crate::DiagnosticKind::Refused,
+            report: format!(
+                "state script `{}` is skipped and what it does is not read: {why}",
+                String::from_utf8_lossy(field.key.c_str())
+            ),
+            read: Box::new(Shape::Skip),
+        }
+    }
     fn command(field: &native::Field<'_>, names: &KeyNames) -> Shape<Node> {
         match field.keyword().as_deref() {
             Some(b"owner" | b"controller") => Shape::One,
             Some(b"victory_points") => Shape::List,
             Some(b"buildings") if field.opens() => Shape::Object(Node::Buildings),
             Some(b"buildings") => Shape::Skip,
-            _ => crate::effect_keys::shape(Some(names), field).map(|()| Node::History),
+            _ => match crate::effect_keys::shaped(Some(names), field) {
+                Ok(shape) => shape.map(|()| Node::History),
+                Err(why) => withheld(field, why),
+            },
         }
     }
     fn building() -> Shape<Node> {
@@ -261,7 +274,10 @@ fn parse_states_attributed(input: &[u8], context: &Context<'_>) -> io::Result<Pa
                 Some(b"color") => Shape::SkipIfOpen,
                 Some(b"resources") => Shape::Object(Node::Resources),
                 Some(b"history") => Shape::Object(Node::History),
-                Some(b"state_startup_effect") => Shape::EffectIn(ScopeKind::State.bit()),
+                Some(b"state_startup_effect") => match content_reader_script::registries() {
+                    Ok(_) => Shape::EffectIn(ScopeKind::State.bit()),
+                    Err(why) => withheld(field, why),
+                },
                 _ => Shape::Skip,
             },
             Node::Resources => match (context.resource)(&field.key.text) {
@@ -284,7 +300,10 @@ fn parse_states_attributed(input: &[u8], context: &Context<'_>) -> io::Result<Pa
             Node::History | Node::Entry => command(field, context.names),
             Node::Buildings if decimal_i32(&field.key.text) > 0 => Shape::Object(Node::Province),
             Node::Buildings | Node::Province => building(),
-            Node::Building if field.keyword_is("allowed") => Shape::Trigger,
+            Node::Building if field.keyword_is("allowed") => match content_reader_script::registries() {
+                Ok(_) => Shape::Trigger,
+                Err(why) => withheld(field, why),
+            },
             Node::Building if field.keyword_is("level") => Shape::One,
             Node::Building => Shape::Skip,
         },
@@ -627,7 +646,7 @@ pub fn read_with_diagnostics(
 ) -> io::Result<(States, Vec<Diagnostic>)> {
     let maximum = defines.int32("NBuildings", "MAX_BUILDING_LEVELS")?;
     let counted = province_count(provinces);
-    let parameters = [maximum.to_le_bytes(), counted.to_le_bytes()].concat();
+    let parameters = [&maximum.to_le_bytes()[..], &counted.to_le_bytes()[..], &content_reader_script::availability()[..]].concat();
     layers.recorded_product("state templates", 1, &parameters, |layers| {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("states/v1");

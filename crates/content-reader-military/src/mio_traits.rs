@@ -91,7 +91,7 @@ pub fn is_production_stat(name: &str) -> bool {
 }
 
 fn equipment_bonus(bonus: &Bonus) -> bool {
-    content_reader_script::equipment_stats::stat_index(bonus.name.as_bytes()).is_some()
+    matches!(content_reader_script::equipment_stats::stat_index(bonus.name.as_bytes()), Ok(Some(_)))
 }
 
 fn combine(destination: &mut Vec<Bonus>, source: impl IntoIterator<Item = Bonus>) {
@@ -601,7 +601,7 @@ fn trait_name(items: &[Item]) -> io::Result<TraitName> {
                     continue;
                 };
                 let name = String::from_utf8(name).map_err(|why| invalid(why.to_string()))?;
-                if content_reader_script::equipment_stats::stat_index(name.as_bytes()).is_none()
+                if content_reader_script::equipment_stats::stat_index(name.as_bytes()).map_err(invalid)?.is_none()
                     && !is_production_stat(&name)
                 {
                     continue;
@@ -733,18 +733,14 @@ fn parse(
             },
             Node::Flavor => Shape::One,
             Node::Mtth => native::mean_time_to_happen(field),
-            Node::Bonus => {
-                if field.keyword().is_some_and(|name| {
-                    content_reader_script::equipment_stats::stat_index(&name).is_some()
-                        || std::str::from_utf8(&name)
-                            .ok()
-                            .is_some_and(is_production_stat)
-                }) {
-                    Shape::One
-                } else {
-                    Shape::Skip
-                }
-            }
+            Node::Bonus => match field.keyword() {
+                None => Shape::Skip,
+                Some(name) => match content_reader_script::equipment_stats::stat_index(&name) {
+                    Err(why) => Shape::Unsettled(why),
+                    Ok(stat) if stat.is_some() || std::str::from_utf8(&name).ok().is_some_and(is_production_stat) => Shape::One,
+                    Ok(_) => Shape::Skip,
+                },
+            },
             Node::Modifier(node) => {
                 modifiers::shape(node, field, &registry, &mut undecided).map(Node::Modifier)
             }

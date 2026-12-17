@@ -26,4 +26,3 @@ content-reader-image.workspace = true
 content-reader-layers.workspace = true
 content-reader-parser.workspace = true
 content-reader-script.workspace = true
-engine-executable.workspace = true

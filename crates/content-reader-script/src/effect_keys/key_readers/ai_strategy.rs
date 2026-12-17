@@ -121,6 +121,16 @@ fn token_is_one_of(token: &Token, words: &[(&str, u32)]) -> bool {
     words.iter().any(|(word, _)| token.is_keyword(word))
 }
 
+fn part(
+    select: impl FnOnce(
+        &'static engine_executable::executable_tables::auxiliary::AuxiliaryTables,
+    ) -> &'static engine_executable::availability::Verified<Vec<(&'static str, u32)>>,
+) -> Result<&'static [(&'static str, u32)], String> {
+    engine_executable::executable_tables::auxiliary_part(select)
+        .map(Vec::as_slice)
+        .map_err(ToString::to_string)
+}
+
 fn accepted(yes: bool) -> Shape<Node> {
     if yes { Shape::One } else { Shape::Skip }
 }
@@ -148,10 +158,11 @@ impl<'n> Shaper<'n> {
         }
         match field.keyword().as_deref() {
             Some(b"type") => {
-                if let Some((_, kind)) = engine_executable::executable_tables::required(engine_executable::executable_tables::auxiliary_part(|tables| &tables.ai_strategy_types))
-                    .iter()
-                    .find(|(word, _)| field.value.is_keyword(word))
-                {
+                let types = match part(|tables| &tables.ai_strategy_types) {
+                    Ok(types) => types,
+                    Err(why) => return Shape::Unsettled(why),
+                };
+                if let Some((_, kind)) = types.iter().find(|(word, _)| field.value.is_keyword(word)) {
                     self.kind = *kind as i32;
                     if let Some(helper) = helper(*kind as i32) {
                         self.context = Context::Allocated(helper);
@@ -163,18 +174,20 @@ impl<'n> Shaper<'n> {
             }
             Some(b"value") => Shape::One,
             Some(b"id") => {
-                if token_is_one_of(
-                    field.value,
-                    &engine_executable::executable_tables::required(engine_executable::executable_tables::auxiliary_part(|tables| &tables.selectors)),
-                ) || field.value.c_str().starts_with(b"event_target:")
+                let selectors = match part(|tables| &tables.selectors) {
+                    Ok(selectors) => selectors,
+                    Err(why) => return Shape::Unsettled(why),
+                };
+                if token_is_one_of(field.value, selectors)
+                    || field.value.c_str().starts_with(b"event_target:")
                 {
                     return Shape::One;
                 }
                 if self.kind == MISSION_STRATEGY {
-                    return accepted(token_is_one_of(
-                        field.value,
-                        &engine_executable::executable_tables::required(engine_executable::executable_tables::auxiliary_part(|tables| &tables.missions)),
-                    ));
+                    return match part(|tables| &tables.missions) {
+                        Ok(missions) => accepted(token_is_one_of(field.value, missions)),
+                        Err(why) => Shape::Unsettled(why),
+                    };
                 }
                 if self.kind == NAVAL_DOMINANCE_STRATEGY && field.value.is_number() {
                     self.set_index(fixed5::decimal_i32(field.value.c_str()));
@@ -241,14 +254,14 @@ impl<'n> Shaper<'n> {
             ValueReader::Values => Shape::ValueList,
 
             ValueReader::Trigger => Shape::Body(Node::Trigger(crate::trigger_grammar::Node::Trigger)),
-            ValueReader::OrderType => accepted(token_is_one_of(
-                field.value,
-                &engine_executable::executable_tables::required(engine_executable::executable_tables::auxiliary_part(|tables| &tables.order_types)),
-            )),
-            ValueReader::ExecutionType => accepted(token_is_one_of(
-                field.value,
-                &engine_executable::executable_tables::required(engine_executable::executable_tables::auxiliary_part(|tables| &tables.execution_types)),
-            )),
+            ValueReader::OrderType => match part(|tables| &tables.order_types) {
+                Ok(types) => accepted(token_is_one_of(field.value, types)),
+                Err(why) => Shape::Unsettled(why),
+            },
+            ValueReader::ExecutionType => match part(|tables| &tables.execution_types) {
+                Ok(types) => accepted(token_is_one_of(field.value, types)),
+                Err(why) => Shape::Unsettled(why),
+            },
             ValueReader::Tag => self.tag(field),
             ValueReader::State => self.index(field, false),
             ValueReader::Region => self.index(field, true),

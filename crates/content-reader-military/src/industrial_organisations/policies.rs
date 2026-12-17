@@ -78,18 +78,14 @@ impl Catalog {
                     _ => Shape::Skip,
                 },
                 Reader::Groups => Shape::Object(Reader::Bonus),
-                Reader::Bonus => {
-                    if field.keyword().is_some_and(|name| {
-                        content_reader_script::equipment_stats::stat_index(&name).is_some()
-                            || std::str::from_utf8(&name)
-                                .ok()
-                                .is_some_and(is_production_stat)
-                    }) {
-                        Shape::One
-                    } else {
-                        Shape::Skip
-                    }
-                }
+                Reader::Bonus => match field.keyword() {
+                    None => Shape::Skip,
+                    Some(name) => match content_reader_script::equipment_stats::stat_index(&name) {
+                        Err(why) => Shape::Unsettled(why),
+                        Ok(stat) if stat.is_some() || std::str::from_utf8(&name).ok().is_some_and(is_production_stat) => Shape::One,
+                        Ok(_) => Shape::Skip,
+                    },
+                },
                 Reader::Modifier(node) => {
                     modifiers::shape(node, field, &registry, &mut undecided).map(Reader::Modifier)
                 }
@@ -158,7 +154,7 @@ impl Catalog {
                                     continue;
                                 };
                                 let name = String::from_utf8_lossy(&name).into_owned();
-                                if content_reader_script::equipment_stats::stat_index(name.as_bytes()).is_none()
+                                if !matches!(content_reader_script::equipment_stats::stat_index(name.as_bytes()), Ok(Some(_)))
                                     && !is_production_stat(&name)
                                 {
                                     continue;

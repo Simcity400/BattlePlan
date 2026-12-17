@@ -80,7 +80,7 @@ pub enum Store {
 }
 
 impl Store {
-    fn builtins(self) -> &'static [&'static str] {
+    fn builtins(self) -> &'static engine_executable::executable_tables::RuntimeTable<&'static [&'static str]> {
         match self {
             Self::Global => &variable_builtins::GLOBAL,
             Self::Country(_) => &variable_builtins::COUNTRY,
@@ -665,7 +665,14 @@ impl<'e, 'a> Evaluator<'e, 'a> {
             if operand.random {
                 return self.next_variable_random(scopes).map(Value::Raw);
             }
-            if variable_builtins::contains(store.builtins(), &operand.name) {
+            let builtin = variable_builtins::contains(store.builtins(), &operand.name).map_err(|why| {
+                Failure::from(format!(
+                    "whether {} is a built-in game variable of {} is unknown: {why}",
+                    String::from_utf8_lossy(&operand.name),
+                    self.describe_store(store)
+                ))
+            })?;
+            if builtin {
                 if let Some(value) = self.builtin_variable(store, operand, scopes, index)? {
                     return Ok(Value::Raw(value));
                 }

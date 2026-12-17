@@ -292,6 +292,11 @@ impl RaidAssets {
                     graph_geo,
                 ))
             })?;
+        if let Some(why) = &catalog.withheld {
+            warnings.push((content_reader_parser::DiagnosticKind::Refused, format!(
+                "Raids: no raid category, raid type or raid offer is shown, because {why}."
+            )));
+        }
         if !catalog.refused.is_empty() {
             warnings.push((content_reader_parser::DiagnosticKind::Refused, format!(
                 "Raid types declared more than once cannot be used; targets they may be offered against are withheld: {}.",
@@ -549,6 +554,9 @@ impl RaidAssets {
     }
 
     pub fn raid_type(&self, world: &World<'_>, token: u32) -> Result<TypeToken, String> {
+        if let Some(why) = &self.catalog.withheld {
+            return Err(refused(why.clone()));
+        }
         let spelling = spelling(world, token, "raid type")?;
         let keys = made_once(&self.type_keys, || {
             TokenKeys::new(

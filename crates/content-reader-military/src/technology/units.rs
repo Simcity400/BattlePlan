@@ -104,6 +104,7 @@ impl Registry {
                 StatKey::Battalion => Shape::Object(Battalion),
                 StatKey::Unknown if matches!(node, Stats) => Shape::Skip,
                 StatKey::Unknown => scalar(field, refused),
+                StatKey::Withheld(why) => Shape::Unsettled(why),
             },
             (Adjuster, Some(b"attack" | b"defence" | b"movement")) => Shape::One,
             (Adjuster, _) => Shape::Skip,

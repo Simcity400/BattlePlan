@@ -110,6 +110,8 @@ pub type VisualFallback<'a> = (
     &'a BTreeMap<crate::visual_fallback::FallbackKey, crate::visual_fallback::Decision>,
 );
 
+const UNDRAWN: &str = "The map is not drawn: its settings, counters and map icons are read from the game's files through ";
+
 fn decided(
     fallback: Option<VisualFallback<'_>>,
     options: &ResolveOptions,
@@ -1794,8 +1796,8 @@ impl Document {
         visual_fallback: Option<VisualFallback<'_>>,
         prebuild_gpu: Option<ScenePrebuild>,
     ) -> io::Result<Self> {
-        let tables = opening.facts().ok().and_then(|pack| pack.tables().ok());
-        engine_executable::executable_tables::scope(tables, || {
+        let tables = opening.facts().and_then(|pack| pack.tables());
+        engine_executable::executable_tables::scope(tables.as_ref().ok().copied(), || {
             Self::load_shared_scoped(
                 path,
                 options,
@@ -1819,7 +1821,7 @@ impl Document {
         allow_unverified: bool,
         initial: &InitialHour,
         opening: &Arc<crate::on_reader::OnReader>,
-        tables: Option<engine_executable::executable_tables::Tables>,
+        tables: Result<engine_executable::executable_tables::Tables, String>,
         resolved: Arc<content_reader_layers::content::ResolvedContent>,
         visual_mods: Option<&[content_reader_layers::content::visual::Choice]>,
         texture_quality: u8,
@@ -1828,6 +1830,9 @@ impl Document {
     ) -> io::Result<Self> {
         let _generation = content_reader_layers::content::Generation::inherit();
         let mut warnings = opening.warnings();
+        let tables = Some(tables.map_err(|why| {
+            invalid(format!("{UNDRAWN}the keyword table in the recording's game executable tables, which are unavailable: {why}"))
+        })?);
         check_verification(
             "replay header",
             &opening.recorded().identity.verification,
@@ -1976,6 +1981,7 @@ impl Document {
         let content = Arc::new(content);
         {
             content_reader_layers::stop::check()?;
+            content_reader_script::keywords().map_err(|why| invalid(format!("{UNDRAWN}the game's keyword table, which is unavailable: {why}")))?;
             let settings = content_reader_settings::settings::read_keys(&options.user_dir)?;
             let decode = settings.texture_decode();
             let map_cache = crate::derived_cache::MapCache::new(
@@ -2274,9 +2280,6 @@ impl Document {
                 })?
             };
             let assets = Arc::new(assets);
-            if icons.images.len() >= viewer_native_gui::lazy_icons::DYNAMIC_BASE {
-                return Err(invalid("more static icon pages than texture ids"));
-            }
             scene_sources.icon_images = std::mem::take(&mut icons.images);
             let scene_textures = viewer_world::scene::TextureCache::new(scene_sources);
             let viewer_world::scene_content::LoadMasks { rivers, perm_snow, .. } = masks;

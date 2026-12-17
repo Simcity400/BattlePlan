@@ -190,18 +190,15 @@ fn read_mode(
                 }
             }
             Node::EquipmentBonus => Shape::Object(Node::EquipmentStats),
-            Node::EquipmentStats => {
-                if field.keyword_is("instant")
-                    || field
-                        .keyword()
-                        .as_deref()
-                        .is_some_and(|key| content_reader_script::equipment_stats::stat_index(key).is_some())
-                {
-                    Shape::One
-                } else {
-                    Shape::Skip
-                }
-            }
+            Node::EquipmentStats if field.keyword_is("instant") => Shape::One,
+            Node::EquipmentStats => match field.keyword() {
+                None => Shape::Skip,
+                Some(key) => match content_reader_script::equipment_stats::stat_index(&key) {
+                    Ok(Some(_)) => Shape::One,
+                    Ok(None) => Shape::Skip,
+                    Err(why) => Shape::Unsettled(why),
+                },
+            },
             Node::Body => Shape::ByKey,
         },
     );

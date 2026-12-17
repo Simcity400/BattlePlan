@@ -5,14 +5,8 @@ use super::reader::Reader;
 use content_reader_layers::ResolvedLayers;
 use content_reader_script::native::Token;
 
-pub(super) fn static_keyword(word: &[u8]) -> Option<&'static str> {
-    engine_executable::executable_tables::required(
-        engine_executable::executable_tables::get()
-            .keywords
-            .as_ref(),
-    )
-    .static_keyword(word)
-    .map(|(_, name)| name)
+pub(super) fn static_keyword(word: &[u8]) -> Result<Option<&'static str>, String> {
+    Ok(content_reader_script::keywords()?.static_keyword(word).map(|(_, name)| name))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -69,6 +63,7 @@ pub(super) enum Class {
     Dynamic,
     Number,
     String,
+    Unknown,
 }
 
 pub(super) fn class(token: &Token, dynamic: &DynamicTokens) -> Class {
@@ -82,7 +77,10 @@ pub(super) fn class(token: &Token, dynamic: &DynamicTokens) -> Class {
             Class::String
         };
     };
-    if let Some(name) = static_keyword(word) {
+    let Ok(found) = static_keyword(word) else {
+        return Class::Unknown;
+    };
+    if let Some(name) = found {
         Class::Static(name)
     } else if dynamic.contains(word) {
         Class::Dynamic
