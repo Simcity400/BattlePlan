@@ -2499,7 +2499,7 @@ fn the_header_country_is_picked_from_the_recordings_countries_with_its_name() {
     use app_shell::header::*;
     let run = Run::new("header");
     let recording = run.recording("campaign");
-    let first = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(30), json!("settle"), json!({ "snapshot": run.path("settled.json") }), frames(30)]]), &[]);
+    let first = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(30), json!({ "snapshot": run.path("settled.json") }), json!("settle"), frames(30)]]), &[]);
     assert!(find(&first, &format!("{HEADER}: {CHOOSE_COUNTRY}")).is_some(), "with no recorded player, the header invites a country choice");
     let settled = run.snapshot("settled.json")["countriesAsked"].as_u64().unwrap_or(0);
     assert!(settled >= 1, "the header asks for the recording's countries");
