@@ -1557,21 +1557,22 @@ impl<'n> Reader<'n> {
                     &mut |node, field| shaper.shape(node, field),
                 ))
             }
-            Shape::EffectKeys(token)
-                if opens || !crate::effect_keys::key_readers::requires_block(token) =>
-            {
-                let mut shaper = crate::effect_keys::key_readers::Shaper::new(self.names, token);
-                let saved = self.effect_scope;
-                self.effect_scope =
-                    crate::effect_keys::value_readers::read_script_scope(token, saved);
-                let body = Value::Block(self.object(
-                    crate::effect_keys::key_readers::Node::Keys,
-                    &mut |node, field| shaper.shape(node, field),
-                ));
-                self.effect_scope = saved;
-                body
-            }
-            Shape::EffectKeys(_) => self.effect_body(key, value),
+            Shape::EffectKeys(token) => match (opens, crate::effect_keys::key_readers::requires_block(token)) {
+                (true, _) | (false, Ok(false)) => {
+                    let mut shaper = crate::effect_keys::key_readers::Shaper::new(self.names, token);
+                    let saved = self.effect_scope;
+                    self.effect_scope =
+                        crate::effect_keys::value_readers::read_script_scope(token, saved);
+                    let body = Value::Block(self.object(
+                        crate::effect_keys::key_readers::Node::Keys,
+                        &mut |node, field| shaper.shape(node, field),
+                    ));
+                    self.effect_scope = saved;
+                    body
+                }
+                (false, Ok(true)) => self.effect_body(key, value),
+                (false, Err(why)) => self.apply(Shape::Unsettled(why), key, value, dispatch),
+            },
             Shape::EffectByKey { trigger_limits } => {
                 if !opens {
                     self.effect_body(key, value)

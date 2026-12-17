@@ -537,9 +537,12 @@ fn unit_model(items: &[Item], what: &str) -> io::Result<RaidUnitModel> {
         for field in fields(&block.value) {
             match keyword(field).as_deref() {
                 Some(b"equipment") => {
-                    let mask = value_keyword(field)
-                        .and_then(content_reader_script::equipment_stats::category_mask)
-                        .unwrap_or(0);
+                    let mask = match value_keyword(field) {
+                        Some(name) => content_reader_script::equipment_stats::category_mask(name)
+                            .map_err(|why| invalid(format!("{what}: unit_model equipment: {why}")))?
+                            .unwrap_or(0),
+                        None => 0,
+                    };
                     out.equipment = if mask & 0x1F_0037_FC00 == mask {
                         mask
                     } else {

@@ -4645,7 +4645,7 @@ impl Scene {
                 Ok(())
             })
         };
-        draw_orders(&mut encoder, ArrowMode::Main, 0)?;
+        passes.world(passes::Pass::Orders, retained_scene, || draw_orders(&mut encoder, ArrowMode::Main, 0));
         mark(&mut encoder, "orders_main");
         let air = self.visibility.priorities
             == viewer_foundation::mode_visibility::PriorityTable::StrategicAir;
@@ -4954,13 +4954,10 @@ impl Scene {
             );
             self.models_lane.start(move || models.finish());
         }
-        draw_orders(&mut encoder, ArrowMode::Seethrough, 1)?;
+        passes.world(passes::Pass::Orders, retained_scene, || draw_orders(&mut encoder, ArrowMode::Seethrough, 1));
         mark(&mut encoder, "orders_seethrough");
-        draw_orders(&mut encoder, ArrowMode::Late, 2)?;
+        passes.world(passes::Pass::Orders, retained_scene, || draw_orders(&mut encoder, ArrowMode::Late, 2));
         mark(&mut encoder, "orders_late");
-        self.name_pass.validate_draw(&native_frame_bytes, None)?;
-        self.near_name_pass
-            .validate_draw(&native_frame_bytes, None)?;
         let names = overlay.country_names && self.graphics.country_names;
         if self.graphics.sky && self.sky.is_none() {
             self.sky = Some(sky_pipeline(

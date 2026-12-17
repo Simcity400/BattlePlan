@@ -1,6 +1,6 @@
 use content_reader_key_names::equipment::{Database, Groups};
 use content_reader_military::mio_traits::{Bonus, TraitName};
-use content_reader_script::equipment_stats::{category_mask, stat_index};
+use super::{category_mask, stat_index};
 use std::collections::BTreeMap;
 
 pub type Bonuses = BTreeMap<String, i64>;

@@ -1871,10 +1871,10 @@ impl Renderer<'_, '_, '_> {
                     if stat.keyword_is("instant") {
                         continue;
                     }
-                    let Some(index) = stat
-                        .keyword()
-                        .and_then(|key| content_reader_script::equipment_stats::stat_index(&key.folded()))
-                    else {
+                    let Some(key) = stat.keyword() else {
+                        continue;
+                    };
+                    let Some(index) = content_reader_script::equipment_stats::stat_index(&key.folded())? else {
                         continue;
                     };
                     let value = stat
@@ -1888,9 +1888,9 @@ impl Renderer<'_, '_, '_> {
                     }
                 }
                 let mut lines = Vec::new();
+                let metadata = content_reader_script::equipment_stats::stat_metadata()?;
                 for (index, value) in stats {
-                    let (_, label_key, positive_good) =
-                        content_reader_script::equipment_stats::stat_metadata()[index];
+                    let (_, label_key, positive_good) = metadata[index];
                     let key = label_key.as_bytes();
                     let label = self.localised(key, &[], scopes, false)?;
                     let difference = format!(

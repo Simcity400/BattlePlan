@@ -131,7 +131,8 @@ fn pool(
     };
     let mask = sub_units.category(name.as_bytes()).map_err(invalid)?;
     let transport = content_reader_script::equipment_stats::category_mask("air_transport")
-        .expect("the transport category exists");
+        .map_err(invalid)?
+        .ok_or_else(|| invalid("the recorded equipment categories define no air_transport category"))?;
     Ok(Some(mask & transport != 0))
 }
 

@@ -23,9 +23,10 @@ pub static ORGANISATION: RuntimeTable<&'static [&'static str]> = RuntimeTable::n
 pub static PROJECT: RuntimeTable<&'static [&'static str]> =
     RuntimeTable::new(|| view(|tables| &tables.variables, |table| &table.project[..]));
 
-pub fn contains(table: &[&str], name: &[u8]) -> bool {
-    table
+pub fn contains(table: &'static RuntimeTable<&'static [&'static str]>, name: &[u8]) -> Result<bool, String> {
+    let table = *table.get().map_err(ToString::to_string)?;
+    Ok(table
         .binary_search_by(|entry| entry.as_bytes().cmp(name))
-        .is_ok()
+        .is_ok())
 }
 

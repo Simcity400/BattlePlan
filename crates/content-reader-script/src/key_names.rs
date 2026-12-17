@@ -197,13 +197,20 @@ pub(crate) fn load_key_with(names: Option<&KeyNames>, field: &Field<'_>, keyword
     if matches!(keyword, Some(b"else" | b"else_if")) {
         return Load::Conditional;
     }
-    if let Some(token) = keyword.and_then(trigger_keys::registered_trigger) {
-        return Load::Coded(
-            token,
-            trigger_keys::trigger_class(token)
-                .expect("every registered trigger has a class reader")
-                .1,
-        );
+    if let Some(keyword) = keyword {
+        match trigger_keys::registered_trigger(keyword).and_then(|token| match token {
+            Some(token) => trigger_keys::trigger_class(token).map(|class| Some((token, class))),
+            None => Ok(None),
+        }) {
+            Ok(Some((token, Some((_, reader))))) => return Load::Coded(token, reader),
+            Ok(Some((token, None))) => {
+                return Load::Unknown(format!(
+                    "trigger {token} has no class reader in the recorded trigger registry"
+                ));
+            }
+            Ok(None) => {}
+            Err(why) => return Load::Unknown(why),
+        }
     }
     let text = c_string(&field.key.text);
     let mut unless_scope = None;

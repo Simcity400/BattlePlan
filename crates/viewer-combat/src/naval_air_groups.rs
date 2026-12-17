@@ -26,7 +26,7 @@ impl Content {
     pub(super) fn load(
         layers: &ResolvedLayers,
         warnings: &mut Vec<String>,
-        equipment: std::sync::Arc<content_reader_key_names::equipment::Database>,
+        equipment: Result<std::sync::Arc<content_reader_key_names::equipment::Database>, String>,
     ) -> Self {
         let requests: Vec<_> = SCREENING_MODIFIERS
             .iter()
@@ -36,13 +36,23 @@ impl Content {
                     .map(move |&key| Request { modifier, key })
             })
             .collect();
-        let equipment = if let Some(reason) = &equipment.lost {
-            warnings.push(format!(
-                "Naval air entries: stacked equipment definitions are unavailable: {reason}."
-            ));
-            None
-        } else {
-            Some(equipment)
+        let equipment = match equipment {
+            Ok(equipment) => {
+                if let Some(reason) = &equipment.lost {
+                    warnings.push(format!(
+                        "Naval air entries: stacked equipment definitions are unavailable: {reason}."
+                    ));
+                    None
+                } else {
+                    Some(equipment)
+                }
+            }
+            Err(reason) => {
+                warnings.push(format!(
+                    "Naval air entries: equipment definitions are unavailable: {reason}."
+                ));
+                None
+            }
         };
         let mut content = match static_modifiers::read(layers, &requests) {
             Ok(read) => {

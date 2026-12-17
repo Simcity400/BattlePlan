@@ -91,18 +91,6 @@ impl<T: Send + Sync + 'static> RuntimeTable<T> {
     }
 }
 
-impl<T: Send + Sync + 'static> std::ops::Deref for RuntimeTable<T> {
-    type Target = T;
-
-    fn deref(&self) -> &Self::Target {
-        required(self.get())
-    }
-}
-
-pub fn required<'a, T>(table: Result<&'a T, &Withheld>) -> &'a T {
-    table.unwrap_or_else(|withheld| panic!("{withheld}"))
-}
-
 pub fn auxiliary_part<T>(
     select: impl FnOnce(&'static auxiliary::AuxiliaryTables) -> &'static Verified<T>,
 ) -> Result<&'static T, &'static Withheld> {
@@ -343,10 +331,7 @@ fn stopped(name: &'static str) -> Withheld {
 }
 
 pub fn get() -> Tables {
-    current().unwrap_or_else(|| {
-        debug_assert!(false, "no recording's tables are in scope for this work");
-        unscoped()
-    })
+    current().unwrap_or_else(unscoped)
 }
 
 fn unscoped() -> Tables {
@@ -566,9 +551,9 @@ mod runtime_table_tests {
                 assert_ne!(attempt, 0, "first metadata view initialization fails");
                 Ok(7usize)
             });
-            assert!(std::panic::catch_unwind(|| *table).is_err());
-            assert_eq!(*table, 7);
-            assert_eq!(*table, 7);
+            assert!(std::panic::catch_unwind(|| table.get().map(|value| *value)).is_err());
+            assert_eq!(table.get(), Ok(&7));
+            assert_eq!(table.get(), Ok(&7));
             assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 2);
         });
     }
@@ -592,7 +577,7 @@ mod runtime_table_tests {
                 .map(|_| {
                     threads.spawn(|| {
                         let mut kept = 0;
-                        in_scope(|| kept = std::ptr::from_ref(&*TABLE) as usize);
+                        in_scope(|| kept = TABLE.get().map_or(0, |table| std::ptr::from_ref(table) as usize));
                         kept
                     })
                 })
@@ -601,21 +586,21 @@ mod runtime_table_tests {
         });
         assert_eq!(views[0], views[1]);
         assert_eq!(DROPPED.load(Ordering::SeqCst), 1);
-        in_scope(|| assert_eq!(TABLE.0, 7));
+        in_scope(|| assert_eq!(TABLE.get().map(|table| table.0), Ok(7)));
         assert_eq!(DROPPED.load(Ordering::SeqCst), 1);
     }
 
     #[test]
-    fn a_withheld_view_is_kept_and_stops_its_caller_with_the_reason() {
+    fn a_withheld_view_is_kept_and_returns_its_reason() {
+        static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
         in_scope(|| {
-            let table: RuntimeTable<usize> =
-                RuntimeTable::new(|| Err(super::Withheld::new("synthetic table", "absent")));
+            let table: RuntimeTable<usize> = RuntimeTable::new(|| {
+                ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+                Err(super::Withheld::new("synthetic table", "absent"))
+            });
+            assert_eq!(table.get().unwrap_err().to_string(), "synthetic table withheld: absent");
             assert_eq!(table.get().unwrap_err().reason, "absent");
-            let stopped = std::panic::catch_unwind(|| *table).unwrap_err();
-            assert_eq!(
-                stopped.downcast_ref::<String>().unwrap(),
-                "synthetic table withheld: absent"
-            );
+            assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 1);
         });
     }
 }

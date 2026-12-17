@@ -167,7 +167,7 @@ impl Renderer<'_, '_, '_> {
         bonus: &content_reader_military::mio_traits::Bonus,
         scopes: Scopes,
     ) -> Result<String, String> {
-        if let Some(index) = content_reader_script::equipment_stats::stat_index(bonus.name.as_bytes()) {
+        if let Some(index) = content_reader_script::equipment_stats::stat_index(bonus.name.as_bytes())? {
             self.char_equipment_stat_difference(index, bonus.value, scopes)
         } else if content_reader_military::mio_traits::is_production_stat(&bonus.name) {
             let key = format!("BONUS_{}", bonus.name.to_ascii_uppercase());

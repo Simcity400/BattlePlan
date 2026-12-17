@@ -157,15 +157,11 @@ impl<'n> Shaper<'n> {
                 match reader {
                     KeyReader::Only(_) => Shape::Skip,
                     KeyReader::Native(address) => self.shape_with(Node::KeyReader(address), field, keyword),
-                    KeyReader::Refused(address) => Self::refuse_reader(
-                        address,
-                        trigger_keys::REGISTERED_TRIGGERS
-                            .iter()
-                            .find(|(id, _)| *id == token)
-                            .expect("a class token names a registered trigger")
-                            .1
-                            .as_bytes(),
-                    ),
+                    KeyReader::Refused(address) => match trigger_keys::registered_trigger_name(token) {
+                        Ok(Some(name)) => Self::refuse_reader(address, name.as_bytes()),
+                        Ok(None) => Self::refuse_reader(address, token.to_string().as_bytes()),
+                        Err(why) => Shape::Unsettled(why),
+                    },
                     KeyReader::ThenLoadKey(_) => self.shape_with(Node::Trigger, field, keyword),
                 }
             }
@@ -207,7 +203,10 @@ impl<'n> Shaper<'n> {
             Load::Coded(_, _) if keyword == Some(b"if") => self.conditional(),
             Load::Coded(token, reader) => match reader {
                 Reader::Assign | Reader::Comparison => Shape::One,
-                Reader::Body => Shape::Body(Node::Class(token, trigger_keys::key_reader(token))),
+                Reader::Body => match trigger_keys::key_reader(token) {
+                    Ok(reader) => Shape::Body(Node::Class(token, reader)),
+                    Err(why) => Shape::Unsettled(why),
+                },
                 Reader::Own(address) => self.own_value(token, address, field),
             },
             Load::Scope => Shape::Body(Node::Trigger),

@@ -29,8 +29,8 @@ impl AirTransportContent<'_> {
         let name = units.name(index).ok_or_else(|| {
             format!("pool sub-unit index {index} is not in the recorded content")
         })??;
-        let bit = content_reader_script::equipment_stats::category_mask("air_transport")
-            .expect("air_transport category is defined");
+        let bit = content_reader_script::equipment_stats::category_mask("air_transport")?
+            .ok_or("the recorded equipment categories define no air_transport category")?;
         Ok(units.category(name.as_bytes())? & bit != 0)
     }
 }

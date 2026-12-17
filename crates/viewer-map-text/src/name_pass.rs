@@ -1485,14 +1485,18 @@ impl NamePass {
     }
 
     pub fn validate_draw(&self, frames: &[&[u8]], view: Option<usize>) -> io::Result<()> {
-        if let Some(reason) = &self.unprepared {
-            return Err(io::Error::other(reason.clone()));
-        }
-        for draw in self
+        let mut draws = self
             .draws
             .iter()
             .filter(|draw| view.is_none_or(|view| draw.view == view))
-        {
+            .peekable();
+        if draws.peek().is_none() {
+            return Ok(());
+        }
+        if let Some(reason) = &self.unprepared {
+            return Err(io::Error::other(reason.clone()));
+        }
+        for draw in draws {
             if draw.page >= self.pages.page_count() {
                 return Err(invalid(format!("map name font page {} unavailable", draw.page)));
             }
@@ -1528,8 +1532,6 @@ impl NamePass {
         view: Option<usize>,
         retained: Option<&RefCell<viewer_scene_base::shader_scene::State>>,
     ) -> io::Result<()> {
-        self.validate_draw(frames, view)?;
-        let compiled = viewer_gpu::gpu_contract::compiled(&self.compiled)?;
         let draws: Vec<_> = self
             .draws
             .iter()
@@ -1538,6 +1540,8 @@ impl NamePass {
         if draws.is_empty() {
             return Ok(());
         }
+        self.validate_draw(frames, view)?;
+        let compiled = viewer_gpu::gpu_contract::compiled(&self.compiled)?;
         let mut binding_keys: Vec<(usize, usize, u32, u32)> = Vec::new();
         let mut unique_bindings = Vec::new();
         let mut draw_binding: Vec<usize> = Vec::with_capacity(draws.len());

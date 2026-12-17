@@ -17,7 +17,6 @@ use content_reader_key_names::{
 use content_reader_layers::{ResolveOptions, ResolvedLayers, content::ResolvedContent};
 use content_reader_localisation::localisation::{Argument, Localisation};
 use content_reader_parser::parser::c_string;
-use content_reader_script::equipment_stats::{category_mask, category_names, stat_index, stat_metadata};
 use dashboard_base::{
     products::{
         artwork::resolver::{ArtProvenance, NativeIconResolution, resolve_native_equipment_icon},
@@ -446,7 +445,7 @@ fn technology_bonus_stats(blocks: &[&content_reader_parser::parser::Item]) -> BT
     let rotated = stat_metadata().len() == MAX_STAT_COUNT;
     let mut added = BTreeMap::new();
     for item in blocks.iter().flat_map(|block| block.value.items().unwrap_or_default()) {
-        let Some(native) = item.keyword().and_then(|key| content_reader_script::equipment_stats::unit_bonus_stat_index(&key.folded())) else { continue };
+        let Some(native) = item.keyword().and_then(|key| unit_bonus_stat_index(&key.folded())) else { continue };
         let Some(value) = content_reader_script::modifiers::read_fixed5(item) else { continue };
         let index = match native {
             MAX_STRENGTH_FACTOR_NATIVE if rotated => STAT_COUNT,
@@ -898,11 +897,29 @@ pub struct RenderContext<'a> {
     pub extra_warnings: Vec<String>,
 }
 
-pub(super) fn script_tables() -> Result<(), String> {
-    use engine_executable::executable_tables::auxiliary_part;
-    auxiliary_part(|tables| &tables.category_names).map_err(ToString::to_string)?;
-    auxiliary_part(|tables| &tables.stat_metadata).map_err(ToString::to_string)?;
-    Ok(())
+pub(super) use content_reader_script::equipment_stats::verified as script_tables;
+
+fn category_mask(name: impl AsRef<[u8]>) -> Option<u64> {
+    content_reader_script::equipment_stats::category_mask(name).ok().flatten()
+}
+
+fn category_names(mask: u64) -> Result<Vec<&'static str>, u64> {
+    content_reader_script::equipment_stats::category_names(mask).map_err(|unnamed| match unnamed {
+        content_reader_script::equipment_stats::Unnamed::Bits(bits) => bits,
+        content_reader_script::equipment_stats::Unnamed::Withheld(_) => mask,
+    })
+}
+
+fn stat_index(keyword: &[u8]) -> Option<usize> {
+    content_reader_script::equipment_stats::stat_index(keyword).ok().flatten()
+}
+
+fn unit_bonus_stat_index(keyword: &[u8]) -> Option<usize> {
+    content_reader_script::equipment_stats::unit_bonus_stat_index(keyword).ok().flatten()
+}
+
+fn stat_metadata() -> &'static [(&'static str, &'static str, bool)] {
+    content_reader_script::equipment_stats::stat_metadata().unwrap_or_default()
 }
 
 pub(super) fn designer_database(
@@ -4939,7 +4956,7 @@ impl ShipScale {
     }
 
     fn shown(&self, index: usize, value: i64) -> i64 {
-        if index == content_reader_script::equipment_stats::stat_index(b"supply_consumption").unwrap_or(usize::MAX) {
+        if index == stat_index(b"supply_consumption").unwrap_or(usize::MAX) {
             value.wrapping_mul(self.supply) / 100_000
         } else if index == content_reader_script::equipment_stats::CARRIER_SIZE_STAT {
             value.wrapping_mul(self.carrier)

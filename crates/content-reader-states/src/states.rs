@@ -219,13 +219,26 @@ fn parse_states_attributed(input: &[u8], context: &Context<'_>) -> io::Result<Pa
         Province,
         Building,
     }
+    fn withheld(field: &native::Field<'_>, why: String) -> Shape<Node> {
+        Shape::Reported {
+            kind: crate::DiagnosticKind::Refused,
+            report: format!(
+                "state script `{}` is skipped and what it does is not read: {why}",
+                String::from_utf8_lossy(field.key.c_str())
+            ),
+            read: Box::new(Shape::Skip),
+        }
+    }
     fn command(field: &native::Field<'_>, names: &KeyNames) -> Shape<Node> {
         match field.keyword().as_deref() {
             Some(b"owner" | b"controller") => Shape::One,
             Some(b"victory_points") => Shape::List,
             Some(b"buildings") if field.opens() => Shape::Object(Node::Buildings),
             Some(b"buildings") => Shape::Skip,
-            _ => crate::effect_keys::shape(Some(names), field).map(|()| Node::History),
+            _ => match crate::effect_keys::shaped(Some(names), field) {
+                Ok(shape) => shape.map(|()| Node::History),
+                Err(why) => withheld(field, why),
+            },
         }
     }
     fn building() -> Shape<Node> {
@@ -261,7 +274,10 @@ fn parse_states_attributed(input: &[u8], context: &Context<'_>) -> io::Result<Pa
                 Some(b"color") => Shape::SkipIfOpen,
                 Some(b"resources") => Shape::Object(Node::Resources),
                 Some(b"history") => Shape::Object(Node::History),
-                Some(b"state_startup_effect") => Shape::EffectIn(ScopeKind::State.bit()),
+                Some(b"state_startup_effect") => match content_reader_script::registries() {
+                    Ok(_) => Shape::EffectIn(ScopeKind::State.bit()),
+                    Err(why) => withheld(field, why),
+                },
                 _ => Shape::Skip,
             },
             Node::Resources => match (context.resource)(&field.key.text) {

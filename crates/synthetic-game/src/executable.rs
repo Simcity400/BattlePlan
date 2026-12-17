@@ -386,10 +386,17 @@ impl Executable {
     }
 
     pub fn build(self) -> Tables {
-        let withheld = |part: Part| -> Option<Withheld> {
+        let own = |part: Part| -> Option<Withheld> {
             self.withheld
                 .get(&part)
                 .map(|reason| Withheld::new(part.name(), reason))
+        };
+        let keyword_table = own(Part::Keywords);
+        let withheld = |part: Part| -> Option<Withheld> {
+            match (part, &keyword_table) {
+                (Part::Registries | Part::Auxiliary, Some(keyword_table)) => Some(keyword_table.requires(part.name())),
+                _ => own(part),
+            }
         };
         fn present<T>(withheld: Option<Withheld>, value: impl FnOnce() -> T) -> Verified<T> {
             match withheld {
