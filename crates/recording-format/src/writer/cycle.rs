@@ -26,7 +26,7 @@ pub const PENDING: &str = "format.pending";
 
 pub const STOPPED: &str = "a cycle stopped before it was installed";
 
-pub const WINDOW_A_THREAD: usize = 1;
+pub const WINDOW_A_THREAD: usize = 4;
 
 pub const FREEZE_BLOCK: usize = 16 << 10;
 
@@ -36,7 +36,7 @@ const COPY_BYTES: usize = 1 << 20;
 
 const STAGE_RAM_LIMIT: u64 = 4 << 20;
 
-const BUNDLE_MAX_RAW: u64 = 2 << 20;
+const BUNDLE_MAX_RAW: u64 = 4 << 20;
 
 static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -324,6 +324,7 @@ impl Image {
         order.extend(of(&[Role::Final], &|item| matches!(item, Item::Directory(_))));
         order.extend(of(&[Role::Piece, Role::Block, Role::Log], &data));
         order.extend(of(&[Role::Tail], &data));
+        order.extend(of(&[Role::Tail], &|item| matches!(item, Item::Page(_))));
         order
     }
 }
@@ -493,7 +494,7 @@ fn prepared(input: &RecordingFile, codec: Codec, settled: bool, work: Work, spen
                     }
                 }
                 let joined = joined.ok_or_else(|| io::Error::other("a bundle of no parts"))?;
-                if joined.kind != ColumnKind::Number || joined.after != first || joined.through != through {
+                if joined.kind != ColumnKind::Number || joined.after != first || joined.through > through {
                     return Err(Refused::damaged("a table bundle", "combines mismatched epochs").into());
                 }
                 cols.push((snap, joined.run));
@@ -653,14 +654,23 @@ impl Laying<'_, '_> {
     }
 
     fn block(&mut self, role: Role, raw: Vec<u8>) -> Result<Extent, Refused> {
-        let role = if raw.len() >= FREEZE_BLOCK { Role::Final } else { role };
+        let role = if role != Role::Tail && raw.len() >= FREEZE_BLOCK { Role::Final } else { role };
         self.raw(role, raw)
+    }
+
+    fn copy_or_recompress(&self, role: Role, extent: Extent) -> Work {
+        let recompress = self.settled
+            && role == Role::Final
+            && self.how.codec == Codec::Zstd
+            && extent.codec == Codec::Zstd
+            && extent.raw >= 512;
+        if recompress { Work::Recompress(extent) } else { Work::Copy(extent) }
     }
 
     fn raw(&mut self, role: Role, raw: Vec<u8>) -> Result<Extent, Refused> {
         let raw_bytes = raw.len() as u64;
-        if raw_bytes >= 256 << 10 || self.queued_raw_bytes + raw_bytes > STAGE_RAM_LIMIT {
-            let item = raw_item(self.how.codec, false, raw, self.how.spent).map_err(Refused::from)?;
+        if raw_bytes >= (4 << 20) || self.queued_raw_bytes + raw_bytes > (16 << 20) {
+            let item = raw_item(self.how.codec, self.settled, raw, self.how.spent).map_err(Refused::from)?;
             let extent = self.image.slot(role, None);
             let at = tagged(&extent).expect("a slot just made");
             self.image.store_item(at, item).map_err(Refused::from)?;
@@ -679,13 +689,12 @@ impl Laying<'_, '_> {
         let (Some(first), Some(last)) = (tail.first(), tail.last()) else { return Ok(()) };
         let changes = tail.iter().map(|part| part.changes).sum();
         let (work, slot) = if tail.len() == 1 {
-            let recompress = self.settled
-                && role == Role::Final
-                && first.slot.is_none()
-                && self.how.codec == Codec::Zstd
-                && first.extent.codec == Codec::Zstd
-                && first.extent.raw >= 4096;
-            (if recompress { Work::Recompress(first.extent) } else { Work::Copy(first.extent) }, first.slot)
+            let work = if first.slot.is_none() {
+                self.copy_or_recompress(role, first.extent)
+            } else {
+                Work::Copy(first.extent)
+            };
+            (work, first.slot)
         } else {
             (
                 Work::Merge {
@@ -705,8 +714,66 @@ impl Laying<'_, '_> {
 
     fn run(&mut self, mut dir: RunDir, finished: bool) -> Result<RunDir, Refused> {
         let from = self.from;
-        let (closed, open, short, rest) = if finished { (Role::Final, Role::Final, Role::Final, Role::Final) } else { (Role::Final, Role::Piece, Role::Log, Role::Block) };
+        let forms = &self.input.root().forms;
+        let run_rest = if finished { Role::Final } else { Role::Block };
         for table in &mut dir.tables {
+            let recovery = !finished
+                && matches!(
+                    table.spec.table,
+                    crate::ids::TableId::Carry(id)
+                        if forms
+                            .get(usize::from(id.0))
+                            .is_some_and(|decl| matches!(decl.name.as_str(), "recorder.strings" | "recorder.texts"))
+                );
+            let (closed, open, short, rest) = if recovery {
+                (Role::Tail, Role::Tail, Role::Tail, Role::Tail)
+            } else if finished {
+                (Role::Final, Role::Final, Role::Final, Role::Final)
+            } else {
+                (Role::Final, Role::Piece, Role::Log, Role::Block)
+            };
+            let table_truncated = table.spec.shape == Shape::State
+                && table
+                    .standings
+                    .runs()
+                    .iter()
+                    .any(|(_, s)| matches!(s, crate::standing::Standing::Truncated { .. }));
+            if finished && table.spec.shape == Shape::State {
+                for c in (0..table.spec.columns.len()).rev() {
+                    let field = table.spec.columns[c].field;
+                    let drop_col = field == crate::ids::Field::Slot
+                        || (field == crate::ids::Field::Read && !table_truncated);
+                    if !drop_col {
+                        continue;
+                    }
+                    let held = &table.columns[c];
+                    let mut all_above = !held.recent.iter().any(|entry| {
+                        entry.parts.iter().any(|part| part.extent.offset < from)
+                    });
+                    if all_above {
+                        for extent in held.years.iter().flatten() {
+                            if extent.offset < from {
+                                all_above = false;
+                                break;
+                            }
+                            let page = self.input.year_page(extent)?;
+                            if page.epochs.iter().any(|entry| {
+                                entry.parts.iter().any(|part| part.extent.offset < from)
+                            }) {
+                                all_above = false;
+                                break;
+                            }
+                        }
+                    }
+                    if all_above {
+                        table.spec.columns.remove(c);
+                        table.columns.remove(c);
+                        if field == crate::ids::Field::Read {
+                            table.spec.truncatable = false;
+                        }
+                    }
+                }
+            }
             let kinds: Vec<ColumnKind> = table.spec.columns.iter().map(|column| column.kind).collect();
             match table.spec.shape {
                 Shape::State => {
@@ -721,14 +788,26 @@ impl Laying<'_, '_> {
                         }
                     }
 
+                    let col_tail: Vec<bool> = table
+                        .spec
+                        .columns
+                        .iter()
+                        .map(|spec| {
+                            recovery
+                                || (!finished
+                                    && (spec.field == crate::ids::Field::Slot
+                                        || (spec.field == crate::ids::Field::Read && !table_truncated)))
+                        })
+                        .collect();
+
                     #[derive(Clone, Copy)]
                     enum Loc {
                         Page(usize, usize),
                         Recent(usize, usize),
                     }
-                    let mut groups: BTreeMap<(Hour, Hour, u32), Vec<(usize, Loc, u64)>> = BTreeMap::new();
+                    let mut groups: BTreeMap<(Hour, Hour, u32), Vec<(u32, usize, Loc, u64, Hour)>> = BTreeMap::new();
                     for (pidx, (col, _, page)) in pages.iter().enumerate() {
-                        if kinds[*col] != ColumnKind::Number {
+                        if col_tail[*col] || kinds[*col] != ColumnKind::Number {
                             continue;
                         }
                         for (eidx, entry) in page.epochs.iter().enumerate() {
@@ -739,13 +818,17 @@ impl Laying<'_, '_> {
                                 let raw_sum: u64 = entry.parts.iter().map(|p| u64::from(p.extent.raw)).sum();
                                 if raw_sum <= BUNDLE_MAX_RAW {
                                     let through = entry.parts.last().expect("non-empty").through;
-                                    groups.entry((entry.first, through, entry.keys)).or_default().push((*col, Loc::Page(pidx, eidx), raw_sum));
+                                    let changes: u32 = entry.parts.iter().map(|p| p.changes).sum();
+                                    groups
+                                        .entry((entry.first, entry.last, entry.keys))
+                                        .or_default()
+                                        .push((changes, *col, Loc::Page(pidx, eidx), raw_sum, through));
                                 }
                             }
                         }
                     }
                     for (col, held) in table.columns.iter().enumerate() {
-                        if kinds[col] != ColumnKind::Number {
+                        if col_tail[col] || kinds[col] != ColumnKind::Number {
                             continue;
                         }
                         for (eidx, entry) in held.recent.iter().enumerate() {
@@ -758,7 +841,11 @@ impl Laying<'_, '_> {
                                 let raw_sum: u64 = entry.parts.iter().map(|p| u64::from(p.extent.raw)).sum();
                                 if raw_sum <= BUNDLE_MAX_RAW {
                                     let through = entry.parts.last().expect("non-empty").through;
-                                    groups.entry((entry.first, through, entry.keys)).or_default().push((col, Loc::Recent(col, eidx), raw_sum));
+                                    let changes: u32 = entry.parts.iter().map(|p| p.changes).sum();
+                                    groups
+                                        .entry((entry.first, entry.last, entry.keys))
+                                        .or_default()
+                                        .push((changes, col, Loc::Recent(col, eidx), raw_sum, through));
                                 }
                             }
                         }
@@ -770,25 +857,29 @@ impl Laying<'_, '_> {
                     }
                     let mut bundled_recent: Vec<Vec<bool>> = table.columns.iter().map(|c| vec![false; c.recent.len()]).collect();
 
-                    for ((first, through, keys), items) in groups {
+                    for ((first, _last, keys), mut items) in groups {
                         if items.len() < 2 {
                             continue;
                         }
-                        let mut batches: Vec<Vec<Loc>> = Vec::new();
+                        items.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+                        let mut batches: Vec<(Hour, Vec<Loc>)> = Vec::new();
                         let mut cur_batch: Vec<Loc> = Vec::new();
                         let mut cur_raw = 0u64;
-                        for (_, loc, raw_sum) in items {
+                        let mut cur_through = first;
+                        for (_, _, loc, raw_sum, through) in items {
                             if !cur_batch.is_empty() && (cur_batch.len() >= crate::bundle::MAX_BUNDLE_COLS || cur_raw + raw_sum > BUNDLE_MAX_RAW) {
-                                batches.push(std::mem::take(&mut cur_batch));
+                                batches.push((cur_through, std::mem::take(&mut cur_batch)));
                                 cur_raw = 0;
+                                cur_through = first;
                             }
                             cur_batch.push(loc);
                             cur_raw += raw_sum;
+                            cur_through = cur_through.max(through);
                         }
                         if !cur_batch.is_empty() {
-                            batches.push(cur_batch);
+                            batches.push((cur_through, cur_batch));
                         }
-                        for batch in batches {
+                        for (through, batch) in batches {
                             if batch.len() < 2 {
                                 continue;
                             }
@@ -826,18 +917,19 @@ impl Laying<'_, '_> {
 
                     for (pidx, (col, yidx, mut page)) in pages.into_iter().enumerate() {
                         let kind = kinds[col];
+                        let col_role = if col_tail[col] { Role::Tail } else { closed };
                         for (eidx, entry) in page.epochs.iter_mut().enumerate() {
                             if !bundled_pages[pidx][eidx] {
-                                self.entry(kind, entry, closed)?;
+                                self.entry(kind, entry, col_role)?;
                             }
                         }
-                        table.columns[col].years[yidx] = Some(self.image.slot(Role::Final, Some(Item::Page(page))));
+                        table.columns[col].years[yidx] = Some(self.image.slot(if col_tail[col] { Role::Tail } else { Role::Final }, Some(Item::Page(page))));
                     }
                     for (column, held) in table.columns.iter_mut().enumerate() {
                         let kind = kinds[column];
                         for (eidx, entry) in held.recent.iter_mut().enumerate() {
                             if !bundled_recent[column][eidx] {
-                                let role = if entry.closed { closed } else { open };
+                                let role = if col_tail[column] { Role::Tail } else if entry.closed { closed } else { open };
                                 self.entry(kind, entry, role)?;
                             }
                         }
@@ -857,13 +949,14 @@ impl Laying<'_, '_> {
                             idx += 1;
                         }
                         let has_after = idx < tail.len();
-                        let tail_role = if has_after { Role::Final } else { rest };
+                        let tail_role = if recovery { Role::Tail } else if has_after { Role::Final } else { rest };
                         let mut rest_tail = &tail[run_start..idx];
                         while let Some((first, after)) = rest_tail.split_first() {
                             let aligned_full = first.count == chunk_len && first.first % chunk_len == 0;
                             let sealed_prefix = (!after.is_empty() || has_after) && first.first.saturating_add(first.count) % chunk_len == 0;
                             if aligned_full || sealed_prefix {
-                                let extent = self.work(Role::Final, Work::Copy(first.extent));
+                                let role = if recovery { Role::Tail } else { Role::Final };
+                                let extent = self.work(role, self.copy_or_recompress(role, first.extent));
                                 table.key_blocks.push(KeyBlockEntry { first: first.first, count: first.count, extent });
                                 rest_tail = after;
                             } else {
@@ -872,8 +965,14 @@ impl Laying<'_, '_> {
                         }
                         if rest_tail.len() == 1 && rest_tail[0].count <= chunk_len {
                             let first = rest_tail[0];
-                            let role = if has_after || usize::try_from(first.extent.raw).is_ok_and(|raw| raw >= FREEZE_BLOCK) { Role::Final } else { tail_role };
-                            let extent = self.work(role, Work::Copy(first.extent));
+                            let role = if recovery {
+                                Role::Tail
+                            } else if has_after || usize::try_from(first.extent.raw).is_ok_and(|raw| raw >= FREEZE_BLOCK) {
+                                Role::Final
+                            } else {
+                                tail_role
+                            };
+                            let extent = self.work(role, self.copy_or_recompress(role, first.extent));
                             table.key_blocks.push(KeyBlockEntry { first: first.first, count: first.count, extent });
                         } else if let Some(first) = rest_tail.first() {
                             let mut base = first.first;
@@ -896,7 +995,7 @@ impl Laying<'_, '_> {
                                         break;
                                     }
                                     let raw = encode_keys(base, &keys[..take]);
-                                    let extent = self.block(Role::Final, raw)?;
+                                    let extent = self.block(if recovery { Role::Tail } else { Role::Final }, raw)?;
                                     table.key_blocks.push(KeyBlockEntry { first: base, count: take as u32, extent });
                                     keys.drain(..take);
                                     base = base.saturating_add(take as u32);
@@ -917,7 +1016,7 @@ impl Laying<'_, '_> {
                     let mut rest_tail = tail.as_slice();
                     while let Some((first, after)) = rest_tail.split_first() {
                         if first.rows == LOG_BLOCK_ROWS as u32 {
-                            let extent = self.work(closed, Work::Copy(first.extent));
+                            let extent = self.work(closed, self.copy_or_recompress(closed, first.extent));
                             table.log_blocks.push(LogBlockEntry { extent, ..*first });
                             rest_tail = after;
                         } else {
@@ -927,7 +1026,7 @@ impl Laying<'_, '_> {
                     if rest_tail.len() == 1 && rest_tail[0].rows <= LOG_BLOCK_ROWS as u32 {
                         let first = rest_tail[0];
                         let role = if first.rows >= LOG_BLOCK_ROWS as u32 { closed } else { short };
-                        let extent = self.work(role, Work::Copy(first.extent));
+                        let extent = self.work(role, self.copy_or_recompress(role, first.extent));
                         table.log_blocks.push(LogBlockEntry { extent, ..first });
                     } else if let Some(first) = rest_tail.first() {
                         let mut block = LogBlockWriter::new(first.first_row, kinds.clone());
@@ -951,8 +1050,14 @@ impl Laying<'_, '_> {
                     let tail = table.amendments.split_off(at);
                     if tail.len() == 1 {
                         let entry = tail[0];
-                        let role = if usize::try_from(entry.extent.raw).is_ok_and(|raw| raw >= FREEZE_BLOCK) { Role::Final } else { rest };
-                        let extent = self.work(role, Work::Copy(entry.extent));
+                        let role = if recovery {
+                            Role::Tail
+                        } else if usize::try_from(entry.extent.raw).is_ok_and(|raw| raw >= FREEZE_BLOCK) {
+                            Role::Final
+                        } else {
+                            rest
+                        };
+                        let extent = self.work(role, self.copy_or_recompress(role, entry.extent));
                         table.amendments.push(AmendEntry { extent, ..entry });
                     } else if !tail.is_empty() {
                         let mut amend = AmendWriter::default();
@@ -977,8 +1082,8 @@ impl Laying<'_, '_> {
         let tail = dir.lexicon.split_off(at);
         if tail.len() == 1 {
             let entry = tail[0];
-            let role = if usize::try_from(entry.raw).is_ok_and(|raw| raw >= FREEZE_BLOCK) { Role::Final } else { rest };
-            let extent = self.work(role, Work::Copy(entry));
+            let role = if usize::try_from(entry.raw).is_ok_and(|raw| raw >= FREEZE_BLOCK) { Role::Final } else { run_rest };
+            let extent = self.work(role, self.copy_or_recompress(role, entry));
             dir.lexicon.push(extent);
         } else if !tail.is_empty() {
             let mut first = None;
@@ -1002,7 +1107,7 @@ impl Laying<'_, '_> {
             for text in &texts {
                 out.blob(text);
             }
-            let extent = self.block(rest, section(SectionKind::Lexicon, &out.bytes))?;
+            let extent = self.block(run_rest, section(SectionKind::Lexicon, &out.bytes))?;
             dir.lexicon.push(extent);
         }
         Ok(dir)
@@ -1242,8 +1347,16 @@ fn relink(entry: &mut EpochEntry, laid: &[EpochEntry], from: u64, dead: u64, pos
 }
 
 fn splice<S: Sink>(sink: &mut S, codec: Codec, own: &mut RunDir, image: &RunDir, from: u64, dead: u64, positions: &[Option<Extent>]) -> io::Result<()> {
-    for (table, held) in own.tables.iter_mut().zip(&image.tables) {
-        for (column, laid) in table.columns.iter_mut().zip(&held.columns) {
+    for table in &mut own.tables {
+        let Some(held) = image.tables.iter().find(|held| held.spec.table == table.spec.table) else {
+            continue;
+        };
+        for (cidx, column) in table.columns.iter_mut().enumerate() {
+            let field = table.spec.columns[cidx].field;
+            let Some(hidx) = held.spec.column(field) else {
+                continue;
+            };
+            let laid = &held.columns[hidx];
             for (year, slot) in column.years.iter_mut().enumerate() {
                 let Some(extent) = *slot else { continue };
                 if extent.offset >= dead {

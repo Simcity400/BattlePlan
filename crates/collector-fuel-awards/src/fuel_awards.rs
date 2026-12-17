@@ -1514,7 +1514,7 @@ fn append_batch(
             && max_start.is_some_and(|m| u32::try_from(m).is_ok() && m < NO_NAME as usize);
         if fast {
             let root_count = buf.roots.len();
-            let start_pos = (pending.root as usize) % root_count;
+            let start_pos = (root_index as usize) % root_count;
             let owner = root_index + 1;
             let mut claimed = None;
             for step in 0..root_count {

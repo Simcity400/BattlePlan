@@ -223,6 +223,7 @@ pub struct Plane {
     pub states: Vec<u8>,
     pub reasons: Vec<(u32, u32)>,
     pub heap: Vec<u8>,
+    shared_heap_end: u64,
     garbage: usize,
     touched: Touched,
     events: Option<Box<Events>>,
@@ -238,13 +239,13 @@ impl Eq for Plane {}
 
 impl Clone for Plane {
     fn clone(&self) -> Self {
-        Self { kind: self.kind, words: self.words.clone(), states: self.states.clone(), reasons: self.reasons.clone(), heap: self.heap.clone(), garbage: self.garbage, touched: self.touched.clone(), events: self.events.clone() }
+        Self { kind: self.kind, words: self.words.clone(), states: self.states.clone(), reasons: self.reasons.clone(), heap: self.heap.clone(), shared_heap_end: self.shared_heap_end, garbage: self.garbage, touched: self.touched.clone(), events: self.events.clone() }
     }
 }
 
 impl Plane {
     pub fn new(kind: Kind) -> Self {
-        Self { kind, words: Words::new(width(kind)), states: Vec::new(), reasons: Vec::new(), heap: Vec::new(), garbage: 0, touched: Touched::default(), events: None }
+        Self { kind, words: Words::new(width(kind)), states: Vec::new(), reasons: Vec::new(), heap: Vec::new(), shared_heap_end: 0, garbage: 0, touched: Touched::default(), events: None }
     }
 
     pub(crate) fn track(&mut self, since: Option<(Hour, Hour)>) {
@@ -359,6 +360,7 @@ impl Plane {
         self.states.clear();
         self.reasons.clear();
         self.heap.clear();
+        self.shared_heap_end = 0;
         self.garbage = 0;
     }
 
@@ -429,6 +431,7 @@ impl Plane {
         self.states.clone_from(&from.states);
         self.reasons.clone_from(&from.reasons);
         self.heap.clone_from(&from.heap);
+        self.shared_heap_end = from.shared_heap_end;
         self.garbage = from.garbage;
     }
 
@@ -506,6 +509,7 @@ impl Plane {
         let start = self.states.len();
         let heap_base = self.heap.len() as u64;
         self.heap.extend_from_slice(heap);
+        self.shared_heap_end = self.heap.len() as u64;
         self.states.extend_from_slice(states);
         if let Words::Var(dst) = &mut self.words {
             dst.reserve(states.len());
@@ -533,6 +537,7 @@ impl Plane {
             return;
         }
         self.heap = heap;
+        self.shared_heap_end = self.heap.len() as u64;
         self.states = states;
         if let Words::Var(dst) = &mut self.words {
             let n = self.states.len();
@@ -575,14 +580,21 @@ impl Plane {
         let Words::Var(spans) = &mut self.words else { return };
         let held = spans[ordinal];
         let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
-        if len <= held.len {
+        let owned = held.len > 0 && held.at >= self.shared_heap_end;
+        if owned && len <= held.len {
             let at = held.range().start;
             self.heap[at..at + bytes.len()].copy_from_slice(bytes);
             spans[ordinal] = Span { at: held.at, len };
             self.garbage += (held.len - len) as usize;
             return;
         }
-        self.garbage += held.len as usize;
+        if owned {
+            self.garbage += held.len as usize;
+        }
+        if len == 0 {
+            spans[ordinal] = Span { at: 0, len: 0 };
+            return;
+        }
         spans[ordinal] = Span { at: self.heap.len() as u64, len };
         self.heap.extend_from_slice(bytes);
         if self.heap.len() > (COMPACT_FLOOR << 2) && self.garbage * 3 > self.heap.len() * 2 {
@@ -598,14 +610,25 @@ impl Plane {
 
     fn compact(&mut self) {
         let Words::Var(spans) = &mut self.words else { return };
-        let mut heap = Vec::with_capacity(self.heap.len() - self.garbage);
-        for span in spans.iter_mut() {
-            let bytes = &self.heap[span.range()];
-            let at = heap.len() as u64;
-            heap.extend_from_slice(bytes);
-            *span = Span { at, len: span.len };
+        let live: usize = spans
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| self.states.get(i).copied() == Some(VALUE))
+            .map(|(_, span)| span.len as usize)
+            .sum();
+        let mut heap = Vec::with_capacity(live);
+        for (i, span) in spans.iter_mut().enumerate() {
+            if self.states.get(i).copied() == Some(VALUE) && span.len > 0 {
+                let bytes = &self.heap[span.range()];
+                let at = heap.len() as u64;
+                heap.extend_from_slice(bytes);
+                *span = Span { at, len: span.len };
+            } else {
+                *span = Span { at: 0, len: 0 };
+            }
         }
         self.heap = heap;
+        self.shared_heap_end = 0;
         self.garbage = 0;
     }
 

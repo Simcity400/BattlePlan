@@ -1800,12 +1800,13 @@ impl Shared {
             if stop.load(Ordering::Acquire) || self.acquisition_failed() {
                 return Ok(());
             }
-            let build_paused = || {
-                self.frames.spool_stalled()
-                    || self.at_frame_limit()
-                    || (self.large_frame_pool() && self.frames.live() >= self.steady_frame_target())
+            let build_paused = || self.frames.spool_stalled() || self.at_frame_limit();
+            let needs_ahead = || {
+                !self.frames.spool_stalled()
+                    && self.frames.free_unparked() < crate::frame_pool::AHEAD
+                    && (self.frames.len() > self.frames.free_unparked() || !self.at_frame_limit())
             };
-            if crate::frame_pool::builds_ahead(self.frames.len(), build_paused()) {
+            if needs_ahead() {
                 if !grace.is_zero() && self.frames.live() >= crate::frame_pool::STEADY {
                     let deadline = std::time::Instant::now() + grace;
                     loop {
@@ -1821,7 +1822,7 @@ impl Shared {
                         if stop.load(Ordering::Acquire) || self.acquisition_failed() {
                             return Ok(());
                         }
-                        if !crate::frame_pool::builds_ahead(self.frames.len(), build_paused()) {
+                        if !needs_ahead() {
                             break;
                         }
                     }
@@ -1829,16 +1830,29 @@ impl Shared {
                     if stop.load(Ordering::Acquire) || self.acquisition_failed() {
                         return Ok(());
                     }
-                    if !crate::frame_pool::builds_ahead(self.frames.len(), build_paused()) {
+                    if !needs_ahead() {
                         continue;
                     }
                 }
-                observe(BuildAhead::Starting);
-                // SAFETY: The dedicated builder or owning fixture prepares a spare while observers
-                // remain live.
-                unsafe { self.build_frame_ahead() }?;
-                observe(BuildAhead::Free);
-                continue;
+                if let Some(parked_index) = self.frames.take_parked_free() {
+                    observe(BuildAhead::Starting);
+                    let ok = self.ensure_parked_packs(parked_index);
+                    let restored = self.frames.restore(parked_index);
+                    debug_assert!(restored.is_ok());
+                    if !ok {
+                        return Err(engine_allocation::oom());
+                    }
+                    observe(BuildAhead::Free);
+                    continue;
+                }
+                if crate::frame_pool::builds_ahead(self.frames.free_unparked(), build_paused()) {
+                    observe(BuildAhead::Starting);
+                    // SAFETY: The dedicated builder or owning fixture prepares a spare while observers
+                    // remain live.
+                    unsafe { self.build_frame_ahead() }?;
+                    observe(BuildAhead::Free);
+                    continue;
+                }
             }
             observe(BuildAhead::Parking);
             std::thread::park();
@@ -1859,7 +1873,10 @@ impl Shared {
             self.frame_priority.claim();
             // SAFETY: This stage owns the installed frame slot.
             unsafe { self.frame_stage(index, FrameStage::Callback) };
-            if self.frames.len() < crate::frame_pool::AHEAD && !self.at_frame_limit() {
+            let free_unparked = self.frames.free_unparked();
+            if free_unparked < crate::frame_pool::AHEAD
+                && (self.frames.len() > free_unparked || !self.at_frame_limit())
+            {
                 self.wake_builder();
             }
             if !self.hold_clock(index) {
@@ -1959,6 +1976,9 @@ impl Shared {
         }
     }
 
+    pub(crate) const MAX_PARKED_PACKS: usize = 4;
+    const LARGE_PARKED_DIRECT_RETIRE_BYTES: u64 = 256 * 1024 * 1024;
+
     fn park_pack_from_frame(
         &self,
         index: usize,
@@ -1966,12 +1986,11 @@ impl Shared {
         parked: Box<extended::ParkedPacks>,
     ) {
         const MAX_RETIRED_PARKED: usize = 1;
-        const LARGE_PARKED_DIRECT_RETIRE_BYTES: u64 = 16 * 1024 * 1024;
         let parked_bytes = parked.allocated_bytes() as u64;
-        let retired = if parked_bytes >= LARGE_PARKED_DIRECT_RETIRE_BYTES {
+        let retired = if parked_bytes >= Self::LARGE_PARKED_DIRECT_RETIRE_BYTES {
             Some(parked)
         } else if let Ok(mut slots) = self.parked_packs.lock() {
-            if slots.is_empty() && engine_allocation::reserve(&mut slots, 1).is_ok() {
+            if slots.len() < Self::MAX_PARKED_PACKS && engine_allocation::reserve(&mut slots, 1).is_ok() {
                 slots.push(parked);
                 self.parked_total_bytes
                     .fetch_add(parked_bytes, Ordering::Relaxed);
@@ -2010,12 +2029,11 @@ impl Shared {
     }
 
     fn park_pack_with_prior(&self, parked: Box<extended::ParkedPacks>, prior_bytes: u64) {
-        const LARGE_PARKED_DIRECT_RETIRE_BYTES: u64 = 16 * 1024 * 1024;
         let after = parked.allocated_bytes() as u64;
-        let retired = if after >= LARGE_PARKED_DIRECT_RETIRE_BYTES {
+        let retired = if after >= Self::LARGE_PARKED_DIRECT_RETIRE_BYTES {
             Some(parked)
         } else if let Ok(mut slots) = self.parked_packs.lock() {
-            if slots.is_empty() && engine_allocation::reserve(&mut slots, 1).is_ok() {
+            if slots.len() < Self::MAX_PARKED_PACKS && engine_allocation::reserve(&mut slots, 1).is_ok() {
                 slots.push(parked);
                 self.adjust_parked_bytes(prior_bytes, after);
                 None
@@ -2060,7 +2078,7 @@ impl Shared {
         self.retired_parked_pending.load(Ordering::Acquire)
     }
 
-    const LARGE_FRAME_PARK_BYTES: u64 = 88 * 1024 * 1024;
+    const LARGE_FRAME_PARK_BYTES: u64 = 160 * 1024 * 1024;
 
     pub fn large_frame_pool(&self) -> bool {
         if self.large_frame_pool_latched.load(Ordering::Relaxed) {
@@ -2074,11 +2092,7 @@ impl Shared {
     }
 
     pub(crate) fn steady_frame_target(&self) -> usize {
-        if self.large_frame_pool() {
-            2
-        } else {
-            crate::frame_pool::STEADY
-        }
+        crate::frame_pool::STEADY
     }
 
     pub fn needs_steady_park(&self) -> bool {
@@ -2393,7 +2407,7 @@ impl Shared {
         frame.extended.release_transient();
         let keep_unparked = crate::frame_pool::STEADY;
         let parked = if !frame.extended.is_parked()
-            && self.frames.len() >= crate::frame_pool::AHEAD
+            && self.frames.free_unparked() >= crate::frame_pool::AHEAD
             && self
                 .unparked_frames
                 .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {

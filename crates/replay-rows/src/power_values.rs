@@ -21,8 +21,8 @@ macro_rules! politics_kind {
         }
         impl Value for $name {
             fn heap_bytes(&self) -> usize { 0 }
-            const MINIMUM_ENCODED_BYTES: usize = size_of::<$ty>();
-            fn encoded_bytes(&self) -> io::Result<usize> { Ok(size_of::<$ty>()) }
+            const MINIMUM_ENCODED_BYTES: usize = <$ty as Value>::MINIMUM_ENCODED_BYTES;
+            fn encoded_bytes(&self) -> io::Result<usize> { <$ty as Value>::encoded_bytes(&(*self as $ty)) }
             fn try_clone(&self) -> io::Result<Self> { Ok(*self) }
             fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> { <$ty as Value>::encode_reserved(&(*self as $ty), output) }
             fn decode(input: &mut Decoder<'_>) -> io::Result<Self> { Self::from_field(Field::$kind(<$ty as Value>::decode(input)?)) }

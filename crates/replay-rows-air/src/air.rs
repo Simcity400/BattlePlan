@@ -1,4 +1,5 @@
 use super::*;
+use replay_rows::value::Value;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -613,10 +614,41 @@ pub struct AirCombatDamage {
     pub cause: u32,
     pub amount: i64,
 }
-value_struct!(AirCombatDamage {
+replay_rows::structure!(AirCombatDamage {
     cause: u32,
     amount: i64
 });
+impl Value for AirCombatDamage {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 2;
+    const MINIMUM_ENCODED_BYTES: usize = 2;
+
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        Ok(replay_rows::codec::varint_u32_len(self.cause)
+            + replay_rows::codec::zigzag_i64_len(self.amount))
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(self.clone())
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        replay_rows::codec::put_varint_u32(output, self.cause);
+        replay_rows::codec::put_zigzag_i64(output, self.amount);
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        Ok(Self {
+            cause: input.varint_u32()?,
+            amount: input.zigzag_i64()?,
+        })
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -633,7 +665,7 @@ pub struct AirCombatRecord {
     pub second_damage: Vec<AirCombatDamage>,
     pub equipment: Recorded<Option<Vec<AirCombatEquipment>>>,
 }
-value_struct!(AirCombatRecord {
+replay_rows::structure!(AirCombatRecord {
     wing_id: u32,
     date: i32,
     planes: i32,
@@ -643,10 +675,233 @@ value_struct!(AirCombatRecord {
     copied: u8,
     attributed_country: u32,
     first_damage: Vec<AirCombatDamage>,
-    second_damage: Vec<AirCombatDamage>
-} appended AirCombatRecord {
-    equipment: Recorded<Option<Vec<AirCombatEquipment>>>
+    second_damage: Vec<AirCombatDamage>,
+    equipment: Recorded<Option<Vec<AirCombatEquipment>>>,
 });
+impl AirCombatRecord {
+    fn body_encoded_bytes(&self, equipment: Option<&[AirCombatEquipment]>) -> io::Result<usize> {
+        let mut size = 1
+            + replay_rows::codec::varint_u32_len(self.wing_id)
+            + replay_rows::codec::zigzag_i32_len(self.date)
+            + replay_rows::codec::zigzag_i32_len(self.planes);
+        if self.mission_mask != 0 {
+            size += replay_rows::codec::varint_u32_len(self.mission_mask);
+        }
+        if self.selection != 0 || self.classification != 0 {
+            size += 2;
+        }
+        if self.copied != 0 {
+            size += 1;
+        }
+        if self.attributed_country != 0 {
+            size += replay_rows::codec::varint_u32_len(self.attributed_country);
+        }
+        if !self.first_damage.is_empty() {
+            let count = u32::try_from(self.first_damage.len())
+                .map_err(|_| invalid("nested collection count exceeds u32"))?;
+            size = allocation::add(size, replay_rows::codec::varint_u32_len(count))?;
+            size = allocation::add(size, Value::encoded_many_bytes(&self.first_damage)?)?;
+        }
+        if !self.second_damage.is_empty() {
+            let count = u32::try_from(self.second_damage.len())
+                .map_err(|_| invalid("nested collection count exceeds u32"))?;
+            size = allocation::add(size, replay_rows::codec::varint_u32_len(count))?;
+            size = allocation::add(size, Value::encoded_many_bytes(&self.second_damage)?)?;
+        }
+        if let Some(items) = equipment
+            && !items.is_empty()
+        {
+            let count = u32::try_from(items.len())
+                .map_err(|_| invalid("nested collection count exceeds u32"))?;
+            size = allocation::add(size, replay_rows::codec::varint_u32_len(count))?;
+            size = allocation::add(size, Value::encoded_many_bytes(items)?)?;
+        }
+        Ok(size)
+    }
+}
+impl Value for AirCombatRecord {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 11;
+    const MINIMUM_ENCODED_BYTES: usize = 4;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.first_damage)
+            + Value::heap_bytes(&self.second_damage)
+            + Value::heap_bytes(&self.equipment)
+    }
+
+    fn recorded_bytes(&self) -> io::Result<usize> {
+        let equipment = match &self.equipment {
+            Recorded::Value(Some(items)) => Some(items.as_slice()),
+            Recorded::Value(None) | Recorded::NotRecorded => None,
+        };
+        self.body_encoded_bytes(equipment)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let equipment = match &self.equipment {
+            Recorded::Value(value) => value.as_deref(),
+            Recorded::NotRecorded => return Err(invalid("nested field not recorded")),
+        };
+        self.body_encoded_bytes(equipment)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            first_damage: Value::try_clone(&self.first_damage)?,
+            second_damage: Value::try_clone(&self.second_damage)?,
+            equipment: Value::try_clone(&self.equipment)?,
+            ..*self
+        })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        let equipment = match &self.equipment {
+            Recorded::Value(value) => value.as_deref(),
+            Recorded::NotRecorded => return Err(invalid("nested field not recorded")),
+        };
+        let eq_some = equipment.is_some();
+        let eq_non_empty = equipment.is_some_and(|items| !items.is_empty());
+        let flags = u8::from(self.mission_mask != 0)
+            | (u8::from(self.selection != 0 || self.classification != 0) << 1)
+            | (u8::from(self.copied != 0) << 2)
+            | (u8::from(self.attributed_country != 0) << 3)
+            | (u8::from(!self.first_damage.is_empty()) << 4)
+            | (u8::from(!self.second_damage.is_empty()) << 5)
+            | (u8::from(eq_some) << 6)
+            | (u8::from(eq_non_empty) << 7);
+        output.push(flags);
+        replay_rows::codec::put_varint_u32(output, self.wing_id);
+        replay_rows::codec::put_zigzag_i32(output, self.date);
+        replay_rows::codec::put_zigzag_i32(output, self.planes);
+        if self.mission_mask != 0 {
+            replay_rows::codec::put_varint_u32(output, self.mission_mask);
+        }
+        if self.selection != 0 || self.classification != 0 {
+            output.push(self.selection);
+            output.push(self.classification);
+        }
+        if self.copied != 0 {
+            output.push(self.copied);
+        }
+        if self.attributed_country != 0 {
+            replay_rows::codec::put_varint_u32(output, self.attributed_country);
+        }
+        if !self.first_damage.is_empty() {
+            replay_rows::codec::put_varint_usize(output, self.first_damage.len())?;
+            Value::encode_many(&self.first_damage, output)?;
+        }
+        if !self.second_damage.is_empty() {
+            replay_rows::codec::put_varint_usize(output, self.second_damage.len())?;
+            Value::encode_many(&self.second_damage, output)?;
+        }
+        if let Some(items) = equipment
+            && !items.is_empty()
+        {
+            replay_rows::codec::put_varint_usize(output, items.len())?;
+            Value::encode_many(items, output)?;
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let flags = input.u8()?;
+        if flags & 128 != 0 && flags & 64 == 0 {
+            return Err(invalid("invalid air combat equipment flags"));
+        }
+        let wing_id = input.varint_u32()?;
+        let date = input.zigzag_i32()?;
+        let planes = input.zigzag_i32()?;
+        let mission_mask = if flags & 1 != 0 {
+            let value = input.varint_u32()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero air combat mission mask"));
+            }
+            value
+        } else {
+            0
+        };
+        let (selection, classification) = if flags & 2 != 0 {
+            let selection = input.u8()?;
+            let classification = input.u8()?;
+            if selection == 0 && classification == 0 {
+                return Err(invalid("noncanonical zero air combat selection"));
+            }
+            (selection, classification)
+        } else {
+            (0, 0)
+        };
+        let copied = if flags & 4 != 0 {
+            let value = input.u8()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero air combat copied flag"));
+            }
+            value
+        } else {
+            0
+        };
+        let attributed_country = if flags & 8 != 0 {
+            let value = input.varint_u32()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero air combat attributed country"));
+            }
+            value
+        } else {
+            0
+        };
+        let first_damage = if flags & 16 != 0 {
+            let count = input.varint_count(AirCombatDamage::MINIMUM_ENCODED_BYTES)?;
+            if count == 0 {
+                return Err(invalid("noncanonical empty air combat damage"));
+            }
+            AirCombatDamage::decode_many(count, input)?
+        } else {
+            Vec::new()
+        };
+        let second_damage = if flags & 32 != 0 {
+            let count = input.varint_count(AirCombatDamage::MINIMUM_ENCODED_BYTES)?;
+            if count == 0 {
+                return Err(invalid("noncanonical empty air combat damage"));
+            }
+            AirCombatDamage::decode_many(count, input)?
+        } else {
+            Vec::new()
+        };
+        let equipment = if flags & 64 != 0 {
+            let items = if flags & 128 != 0 {
+                let count = input.varint_count(AirCombatEquipment::MINIMUM_ENCODED_BYTES)?;
+                if count == 0 {
+                    return Err(invalid("noncanonical empty air combat equipment"));
+                }
+                AirCombatEquipment::decode_many(count, input)?
+            } else {
+                Vec::new()
+            };
+            Recorded::Value(Some(items))
+        } else {
+            Recorded::Value(None)
+        };
+        Ok(Self {
+            wing_id,
+            date,
+            planes,
+            mission_mask,
+            selection,
+            classification,
+            copied,
+            attributed_country,
+            first_damage,
+            second_damage,
+            equipment,
+        })
+    }
+
+    fn visit_field_gaps(&self, visit: &mut dyn FnMut(&'static str)) {
+        if matches!(self.equipment, Recorded::NotRecorded) {
+            visit("AirCombatRecord.equipment");
+        }
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -654,10 +909,41 @@ pub struct AirCombatEquipment {
     pub variant: u64,
     pub amount_raw: i64,
 }
-value_struct!(AirCombatEquipment {
+replay_rows::structure!(AirCombatEquipment {
     variant: u64,
     amount_raw: i64
 });
+impl Value for AirCombatEquipment {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 2;
+    const MINIMUM_ENCODED_BYTES: usize = 3;
+
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        Ok(replay_rows::codec::handle_u64_len(self.variant)
+            + replay_rows::codec::zigzag_i64_len(self.amount_raw))
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(self.clone())
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        replay_rows::codec::put_handle_u64(output, self.variant);
+        replay_rows::codec::put_zigzag_i64(output, self.amount_raw);
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        Ok(Self {
+            variant: input.handle_u64()?,
+            amount_raw: input.zigzag_i64()?,
+        })
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]

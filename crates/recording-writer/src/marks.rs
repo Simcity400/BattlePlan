@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
-use recording_format::marks::{READS, TIMINGS, hidden_log, reads_key, reads_spec, scheduled, timings_spec};
+use recording_format::marks::{READS, hidden_log, reads_key, reads_spec, scheduled};
 use recording_format::{Cell, FormRegistry, Hour, Key, Refresh, RunWriter, TableId};
 use replay_columnar::store::Store;
 
@@ -32,10 +32,8 @@ struct Slices {
 #[derive(Debug)]
 pub struct Marks {
     reads: u32,
-    timings: u32,
     tables: Vec<Marked>,
     slices: Option<Slices>,
-    pending: Option<HourTimings>,
 }
 
 fn invalid(what: impl Into<String>) -> io::Error {
@@ -100,13 +98,12 @@ impl Slices {
 }
 
 impl Marks {
-    pub(super) fn inline_tables(&self) -> [u32; 2] {
-        [self.reads, self.timings]
+    pub(super) fn inline_tables(&self) -> [u32; 1] {
+        [self.reads]
     }
 
     pub fn declare(forms: &mut FormRegistry<'_>, run: &mut RunWriter, tables: &[Recorded]) -> Marks {
         let reads = run.declare(reads_spec(forms.form(hidden_log(READS))));
-        let timings = run.declare(timings_spec(forms.form(hidden_log(TIMINGS))));
         let slices_id = TableId::from(replay_data::rows::TableId::SliceReads);
         let slices = tables.iter().find(|table| table.spec.table == slices_id).and_then(|table| {
             let names = replay_data::rows::TableId::SliceReads;
@@ -117,7 +114,7 @@ impl Marks {
             .iter()
             .filter_map(|table| Some(Marked { store: table.store, key: reads_key(table.spec.table)?, refresh: table.spec.refresh }))
             .collect();
-        Marks { reads, timings, tables, slices, pending: None }
+        Marks { reads, tables, slices }
     }
 
     pub fn recount(&mut self, store: &Store) {
@@ -126,9 +123,7 @@ impl Marks {
         }
     }
 
-    pub fn timed(&mut self, timings: HourTimings) {
-        self.pending = Some(timings);
-    }
+    pub fn timed(&mut self, _timings: HourTimings) {}
 
     pub fn hour(&mut self, store: &Store, run: &mut RunWriter, hour: Hour) -> io::Result<()> {
         let whole = match &mut self.slices {
@@ -145,18 +140,6 @@ impl Marks {
             if read != scheduled(table.refresh, hour) {
                 reads.born(table.key, &[Cell::number(i64::from(read)), Cell::number(0)]);
             }
-        }
-        if let Some(timings) = self.pending.take() {
-            let log = run.log(self.timings).ok_or_else(|| invalid("the recorder's timings are held as state"))?;
-            log.born(
-                0,
-                &[
-                    Cell::number(i64::from(timings.flags)),
-                    Cell::number(timings.callback_ns as i64),
-                    Cell::number(timings.pool_bytes as i64),
-                    Cell::number(timings.dropped_frames as i64),
-                ],
-            );
         }
         Ok(())
     }

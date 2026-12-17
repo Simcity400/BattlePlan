@@ -92,7 +92,7 @@ pub fn signed_value(value: u32) -> i32 {
 }
 
 impl Value for EventFeedScope {
-    const MINIMUM_ENCODED_BYTES: usize = 16;
+    const MINIMUM_ENCODED_BYTES: usize = 9;
     fn heap_bytes(&self) -> usize {
         0
     }
@@ -100,7 +100,21 @@ impl Value for EventFeedScope {
         Ok(*self)
     }
     fn encoded_bytes(&self) -> io::Result<usize> {
-        Ok(11
+        let mask = self
+            .references
+            .iter()
+            .enumerate()
+            .fold(0_u16, |mask, (n, reference)| {
+                mask | (u16::from(*reference != 0) << n)
+            });
+        let mut refs_bytes = 0usize;
+        for reference in self.references {
+            if reference != 0 {
+                refs_bytes += Value::encoded_bytes(&reference)?;
+            }
+        }
+        Ok(1 + Value::encoded_bytes(&self.random)?
+            + Value::encoded_bytes(&mask)?
             + compact_len(self.country)
             + self
                 .bindings
@@ -108,12 +122,7 @@ impl Value for EventFeedScope {
                 .map(|id| compact_len(*id))
                 .sum::<usize>()
             + compact_len(signed_word(self.state))
-            + self
-                .references
-                .iter()
-                .filter(|reference| **reference != 0)
-                .count()
-                * 8
+            + refs_bytes
             + self.strategic_region.map(compact_len).unwrap_or(0)
             + self.country_id.map(compact_len).unwrap_or(0)
             + self
