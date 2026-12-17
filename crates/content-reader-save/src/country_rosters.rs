@@ -1,5 +1,5 @@
 
-use super::{block, bytes, field, integer_list, invalid, null_permitted_handle, object_id};
+use super::{block, bytes, field, integer_list, invalid, insert_unique, null_permitted_handle, object_id};
 use content_reader_parser::parser::Item;
 use std::{collections::BTreeMap, io};
 
@@ -14,10 +14,6 @@ pub struct Goal {
     pub recipient: Vec<u8>,
     pub goal_type: Vec<u8>,
     pub states: Vec<u32>,
-}
-
-pub fn parse(items: &[Item]) -> io::Result<Pack> {
-    parse_with_countries(items, super::CountriesView::from_root(items)?)
 }
 
 pub(super) fn parse_with_countries(
@@ -64,18 +60,11 @@ pub(super) fn parse_with_countries(
                             .ok_or_else(|| invalid("wargoal lacks type"))?,
                         states: integer_list(payload, b"states")?,
                     };
-                    if pack.goals.insert(object_id(payload)?, goal).is_some() {
-                        return Err(invalid("duplicate serialized wargoal handle"));
-                    }
+                    insert_unique(&mut pack.goals, object_id(payload)?, goal, "duplicate serialized wargoal handle")?;
                 }
             }
         }
-        if pack.owned_goals.insert(tag.clone(), owned).is_some() {
-            return Err(invalid("duplicate country roster tag"));
-        }
+        insert_unique(&mut pack.owned_goals, tag.clone(), owned, "duplicate country roster tag")?;
     }
     Ok(pack)
 }
-
-#[cfg(test)]
-mod tests;

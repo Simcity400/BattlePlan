@@ -3,22 +3,21 @@ use std::sync::{Arc, OnceLock};
 
 use dataset::definitions::{self, Definitions, Lexicon};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
-use dataset::handover;
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, handover};
 use dataset::keyed::{Keyed, NameKey, Named, Spelled};
 use dataset::Facts;
 use dataset::rows::{Population, reason};
 use dataset::uncounted::Uncounted;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use game_model::leader_career::{
     GAIN_FIRST_OBSERVED, GAIN_GAINED, GAIN_HELD_BEFORE, KIND_ARMY, KIND_NAVY, PriorLeaders, ServiceStart, TraitExperienceKind, classify_service_start,
     fold_trait_date, maximum_skill, required_experience_raw, step_service_start, trait_experience_kind,
 };
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
-use widget_data::{Fixed, Format, TextValue, Value};
+use widget_data::{Format, TextValue, Value};
 
 use crate::leader_choices::{NO_PORTRAIT, commander_art, commander_name, token_key, unread_name};
-use crate::leaders::{BattleBank, COMBAT_SIDES, battle_columns, battle_counts, battles_joined, hold_battles, person, portrait_key, rank, side_columns};
+use crate::leaders::{BattleBank, COMBAT_SIDES, battle_columns, battle_counts, battles_joined, hold_battles, integer, person, portrait_key, rank, side_columns};
 
 pub const ROW_LEADER: &str = "leader";
 pub const ROW_TRAIT: &str = "trait";
@@ -169,10 +168,6 @@ struct CareerLeader {
 struct TrainingEntry {
     token_id: i32,
     experience: i64,
-}
-
-fn integer(n: i64) -> Value {
-    Value::known(Fixed::integer(i128::from(n)))
 }
 
 fn known_text(text: &str) -> Cell {
@@ -1321,28 +1316,12 @@ impl Fold for LeaderCareerFold {
         self.from_import = false;
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {

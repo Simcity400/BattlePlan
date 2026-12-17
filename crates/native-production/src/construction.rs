@@ -5,9 +5,8 @@ use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept};
 use dataset::keyed::{Keyed, NameKey, Named, SharedKey};
-use dataset::parts;
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, parts};
 use dataset::rows::{Population, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{TableId, TagHolderRow, field_of_key};
 use widget_data::model::{Cell, CodecError, Reader, Writer};
 use widget_data::{Bound, Fixed, Text, TextValue, Value};
@@ -88,7 +87,7 @@ fn held_of(r: &mut Reader<'_>) -> Result<Spent, CodecError> {
 
 fn put_missed(_: &(), _: &mut Writer) {}
 
-fn missed_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
+pub(crate) fn missed_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
     Ok(())
 }
 
@@ -562,28 +561,12 @@ impl Fold for Construction {
         Some(&mut self.keyed)
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn next_wake(&self) -> Option<i32> {

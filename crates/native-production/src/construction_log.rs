@@ -606,10 +606,7 @@ impl Stream for ConstructionLog {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::LOG, OPEN])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the construction log's loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the construction log's loose fields are not one record")?;
         self.stale = handover::read("construction log's fields", bytes, |r| r.bool())?;
         self.told.import();
         self.out.import(handover::LOG, records)?;

@@ -18,7 +18,7 @@ use viewer_foundation::tooltip_text::ensure_newlines;
 use viewer_foundation::tooltip_text::tooltip_keys;
 use viewer_foundation::tooltip_text::viewing_tag as tooltip_text_viewing_tag;
 use super::content::Content as StaticContent;
-use viewer_foundation::tables::rows;
+use viewer_foundation::tables::{rows, whole_rows};
 use {
     super::{
         Values, Widget,
@@ -344,13 +344,6 @@ fn weapon(row: &NavalCombatShipRow, case: usize, pride_in_battle: bool) -> Optio
 pub(super) type ConvoyBound = (Result<[i64; 2], String>, Vec<String>);
 
 const CONVOY_WEAPON_STATS: [&str; 4] = ["lg_attack", "hg_attack", "torpedo_attack", "sub_attack"];
-
-#[cfg(test)]
-fn convoy_weapon_bound(layers: &content_reader_layers::ResolvedLayers) -> io::Result<ConvoyBound> {
-    Ok(convoy_weapon_bound_from_database(
-        &content_reader_key_names::equipment::Database::load(layers)?,
-    ))
-}
 
 pub(super) fn convoy_weapon_bound_from_database(
     database: &content_reader_key_names::equipment::Database,
@@ -2595,7 +2588,7 @@ pub(super) fn region_custom_sea(
     weather: &WeatherRegionRow,
     region: u32,
 ) -> Result<Vec<i16>, String> {
-    let details = frame.complete::<tables::NavalCombatDetails>().map_err(|e| e.to_string())?;
+    let details = whole_rows::<tables::NavalCombatDetails>(frame)?;
     if let Some(bytes) = details
         .iter()
         .filter(|row| region_of.get(&row.province) == Some(&region))
@@ -2774,6 +2767,3 @@ fn weather_icon(
     }
     Ok(Some((sprite.to_owned(), frame)))
 }
-
-#[cfg(test)]
-mod tests;

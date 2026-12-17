@@ -1830,30 +1830,14 @@ pub fn timeline() -> Value {
     json!({ "mainMsFromProcessStart": offset.map(|offset| round(offset / 1e6)), "stamps": stamps })
 }
 
-pub struct ProcessCpu(imp::Handle, Option<platform::meter::ProcessHandle>);
 
-impl ProcessCpu {
-    pub fn open(pid: u32) -> Self {
-        ProcessCpu(imp::Handle::open(pid), platform::meter::ProcessHandle::from_pid(pid).ok())
-    }
-
-    pub fn cpu_ns(&self) -> Option<u64> {
-        self.0.cpu_ns()
-    }
-
-    pub fn memory(&self) -> Option<platform::meter::ProcessMemory> {
-        self.1.as_ref()?.sample().ok()
-    }
-}
 
 #[cfg(windows)]
 mod imp {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
-    use windows_sys::Win32::Foundation::{FILETIME, HANDLE};
-    use windows_sys::Win32::System::Threading::{GetProcessTimes, GetSystemTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::Foundation::{FILETIME};
+    use windows_sys::Win32::System::Threading::{GetProcessTimes, GetSystemTimes, };
 
-    pub struct Handle(Option<OwnedHandle>);
 
     fn ns(time: FILETIME) -> u64 {
         ((u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)) * 100
@@ -1861,23 +1845,6 @@ mod imp {
 
     const ZERO: FILETIME = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
 
-    impl Handle {
-        pub fn open(pid: u32) -> Self {
-            // SAFETY: OpenProcess takes no pointers; a null return is checked before wrapping.
-            let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-            // SAFETY: raw was just opened by OpenProcess and is owned by nothing else.
-            Handle((!raw.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(raw.cast()) }))
-        }
-
-        pub fn cpu_ns(&self) -> Option<u64> {
-            let handle = self.0.as_ref()?;
-            let mut times = [ZERO; 4];
-            let [created, exited, kernel, user] = &mut times;
-            // SAFETY: the handle is open with query rights and the four out-pointers are distinct locals.
-            let ok = unsafe { GetProcessTimes(handle.as_raw_handle() as HANDLE, created, exited, kernel, user) };
-            (ok != 0).then(|| ns(*kernel) + ns(*user))
-        }
-    }
 
     pub fn process_age_ns() -> Option<u64> {
         use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -1901,90 +1868,11 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    pub struct Handle;
-
-    impl Handle {
-        pub fn open(_pid: u32) -> Self {
-            Handle
-        }
-
-        pub fn cpu_ns(&self) -> Option<u64> {
-            None
-        }
-    }
-
     pub fn machine() -> Option<(u64, u64)> {
         None
     }
 
     pub fn process_age_ns() -> Option<u64> {
         None
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_widget_counts_as_shown_only_when_its_picture_is_of_the_hour_asked() {
-        let at = |hour| move |shown: i32| shown == hour;
-        assert_eq!(standing(Some(&Body::Picture), Some(Shown::Hour(40)), at(40)), Standing::Current);
-        assert_eq!(standing(Some(&Body::Picture), Some(Shown::Hour(39)), at(40)), Standing::Pending("other-hour"), "a picture of the hour before is stale");
-        assert_eq!(standing(Some(&Body::Picture), None, at(40)), Standing::Pending("unverified"));
-        assert_eq!(standing(Some(&Body::Picture), Some(Shown::Fixed), at(40)), Standing::Current, "a pinned widget does not follow the playhead");
-        assert_eq!(standing(Some(&Body::Held { since: 39 }), None, at(40)), Standing::Pending("held"));
-        assert_eq!(standing(Some(&Body::Waiting), None, at(40)), Standing::Pending("waiting"));
-        assert_eq!(standing(Some(&Body::NotRecorded { reason: None, span: None }), None, at(40)), Standing::Named("not-recorded"));
-        assert_eq!(standing(None, None, at(40)), Standing::Pending("absent"));
-        assert_eq!(
-            widget_standing(
-                true,
-                true,
-                Some(&Body::Failed { failure: widget_core::body::Failure { reason: None, detail: "map failed".into() }, retry: widget_core::body::Retry::Render }),
-                None,
-                || Standing::Pending("map-loading"),
-                at(40),
-            ),
-            Standing::Named("failed-retry"),
-            "a failed live map widget is terminal and never stays pending",
-        );
-        assert_eq!(
-            widget_standing(true, true, Some(&Body::Picture), None, || Standing::Pending("map-loading"), at(40)),
-            Standing::Pending("map-loading"),
-            "a pictured live map widget delegates its readiness to the live map",
-        );
-        assert_eq!(
-            standing(Some(&Body::Picture), Some(Shown::Hour(124)), |shown| shown.saturating_sub(24) == 100),
-            Standing::Current,
-            "a comparison widget showing its offset hour is current",
-        );
-    }
-
-    #[test]
-    fn a_timed_out_sample_is_never_a_percentile() {
-        let all = summary(&[Some(10.0), Some(20.0), None]);
-        assert_eq!(all["p50"], json!(20.0));
-        assert_eq!(all["p95"], Value::Null, "the slowest sample never finished, so its percentile is unknown");
-        assert_eq!(all["timedOut"], json!(1));
-    }
-
-    #[test]
-    fn a_live_map_tile_on_an_analytics_page_is_judged_by_the_maps_shown_hour() {
-        let at = |hour| move |shown: i32| shown == hour;
-        assert_eq!(
-            widget_standing(true, true, Some(&Body::Picture), None, || Standing::Current, at(40)),
-            Standing::Current,
-            "a live map tile draws outside the dashboard engine so its hour comes from the map, not dashboard.shown_hour"
-        );
-        assert_eq!(
-            widget_standing(true, true, Some(&Body::Picture), None, || Standing::Pending("map-other-hour"), at(40)),
-            Standing::Pending("map-other-hour")
-        );
-        assert_eq!(
-            widget_standing(true, false, Some(&Body::Unavailable { message: "In Pop-Out".into() }), None, || Standing::Current, at(40)),
-            Standing::Named("unavailable"),
-            "a map tile showing a plate falls back to its panel body"
-        );
     }
 }

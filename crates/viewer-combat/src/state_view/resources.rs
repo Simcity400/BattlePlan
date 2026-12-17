@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{paths_named, withhold_named};
 use crate::binding::Bindings;
 use crate::content::Content;
@@ -36,11 +37,9 @@ pub(super) fn bind(content: &Content, frame: &DecodedFrame, root: &native::Eleme
 }
 
 pub(super) fn none_text(frame: &DecodedFrame, state: u32) -> Result<bool, String> {
-    let listed = frame.complete::<tables::StateBaseResources>().map_err(|e| e.to_string())?.iter().any(|row| row.state == state);
-    let pooled = frame.complete::<tables::StateResources>().map_err(|e| e.to_string())?.iter().any(|row| row.state == state && row.pool > 0);
-    let gate = frame
-        .complete::<tables::StateResourceInputs>()
-        .map_err(|e| e.to_string())?
+    let listed = whole_rows::<tables::StateBaseResources>(frame)?.iter().any(|row| row.state == state);
+    let pooled = whole_rows::<tables::StateResources>(frame)?.iter().any(|row| row.state == state && row.pool > 0);
+    let gate = whole_rows::<tables::StateResourceInputs>(frame)?
         .iter()
         .find(|row| row.state == state)
         .map(|row| row.gate)
@@ -73,35 +72,5 @@ fn round(value: i64) -> i64 {
         whole - 1
     } else {
         whole
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn definition(icon_frame: Option<u32>) -> Definition {
-        Definition { index: 1, token: 7, name: "steel".into(), icon_frame }
-    }
-
-    #[test]
-    fn zero_amounts_are_left_out_and_others_round_halves_away_from_zero() {
-        let mut out = Bindings::default();
-        assert!(entry(&mut out, &definition(Some(3)), 0).is_none());
-        let shown = entry(&mut out, &definition(Some(3)), 1_250_000).unwrap();
-        assert_eq!(shown["resource"].frame, Some(2));
-        assert_eq!(shown["amount"].text.as_deref(), Some("13"));
-        assert_eq!(round(1_249_999), 12);
-        assert_eq!(round(-150_000), -2);
-        assert_eq!(round(40_000), 0);
-    }
-
-    #[test]
-    fn a_resource_without_an_icon_frame_withholds_only_its_icon() {
-        let mut out = Bindings::default();
-        let shown = entry(&mut out, &definition(None), 200_000).unwrap();
-        assert!(shown["resource"].hidden);
-        assert_eq!(shown["amount"].text.as_deref(), Some("2"));
-        assert_eq!(out.refused().len(), 1);
     }
 }

@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct Retired;
 
 impl Value for Retired {
@@ -24,7 +24,7 @@ impl Value for Retired {
 }
 opaque_value!(Retired);
 
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct RetiredNested<T>(pub std::marker::PhantomData<fn() -> T>);
 
 impl<T> Default for RetiredNested<T> {
@@ -70,7 +70,7 @@ impl<T: Value + Default> Value for RetiredNested<T> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct RetiredKept<T>(pub Option<T>);
 
 impl<T> Default for RetiredKept<T> {
@@ -99,10 +99,10 @@ impl<T: Value + Default> Value for RetiredKept<T> {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct RetiredI64(pub i64);
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 impl RetiredI64 {
     pub const fn holding(value: i64) -> Self {
         Self(value)
@@ -131,10 +131,10 @@ macro_rules! retired_fixed {
     ($(#[$doc:meta])* $name:ident($ty:ty), $kind:ident) => {
         $(#[$doc])*
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
         pub struct $name(pub $ty);
 
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(feature = "test-support")]
         impl $name {
             pub const fn holding(value: $ty) -> Self {
                 Self(value)
@@ -186,7 +186,7 @@ retired_fixed!(
 );
 
 #[derive(Clone, Default)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct RetiredAccount(Option<Vec<u8>>);
 
 impl RetiredAccount {
@@ -233,10 +233,10 @@ impl NativeValue for RetiredAccount {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct RetiredU32List(pub Vec<u32>);
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 impl RetiredU32List {
     pub fn holding(value: Vec<u32>) -> Self {
         Self(value)

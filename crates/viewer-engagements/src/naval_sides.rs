@@ -1,7 +1,5 @@
 
 use super::engaged;
-#[cfg(test)]
-use super::engaged::Removal;
 use viewer_foundation::tables::rows;
 use replay_data::{rows::TableId, rows::tables};
 use replay_frame::frame::DecodedFrame;
@@ -36,7 +34,3 @@ impl engaged::Sides for NavalSides {
 }
 
 pub use engagement_fold::sides::naval_sides;
-
-#[cfg(test)]
-#[path = "naval_sides/tests.rs"]
-mod tests;

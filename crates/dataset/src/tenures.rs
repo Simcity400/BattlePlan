@@ -69,36 +69,6 @@ impl Tenures {
         Some(self.list.iter().any(|tenure| tenure.slot == slot && &*tenure.tag == tag && tenure.covers(hour)))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn read(recording: &crate::testing::Recording, stretches: &[(u32, i32, i32)]) -> Self {
-        use crate::fold::{HOLDER_TABLES, Holder, Holding};
-        let mut pieces = Pieces::new();
-        for &(run, first, last) in stretches {
-            let mut cursor = recording.cursor(run, &HOLDER_TABLES);
-            let mut holding = Holding::default();
-            for hour in first..=last {
-                let at = cursor.at(hour, hour == first);
-                holding.update(&at.input(0), &at.input(1));
-                if holding.refused().is_some() { continue; }
-                for slot in holding.slots() {
-                    let mut add = |tag: &str| {
-                        let spans = pieces.entry((slot, Arc::from(tag))).or_default();
-                        if let Some((_, end)) = spans.last_mut().filter(|(_, end)| end.checked_add(1) == Some(hour)) {
-                            *end = hour;
-                        } else {
-                            spans.push((hour, hour));
-                        }
-                    };
-                    match holding.holder(slot) {
-                        Some(Holder::One { tag, .. }) => add(tag),
-                        Some(Holder::Many(tags)) => tags.into_iter().for_each(add),
-                        None => {}
-                    }
-                }
-            }
-        }
-        Self::new(merged(pieces))
-    }
 
     pub fn list(&self) -> &[Tenure] {
         &self.list

@@ -179,10 +179,7 @@ impl Stream for GovernmentChanges {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::LOG, SEEN])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the government changes log's loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the government changes log's loose fields are not one record")?;
         self.next_id = handover::read("government changes log's fields", bytes, |r| r.u64())?;
         self.told.import();
         self.out.import(handover::LOG, records)?;
@@ -210,73 +207,4 @@ pub fn token(cell: &Cell) -> Option<&str> {
 
 fn known(text: &str, missing: &str) -> TextValue {
     Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason(missing)), TextValue::Known)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use dataset::Registration;
-    use dataset::log::Filter;
-    use dataset::log_read::Ask;
-    use dataset::testing::{Campaign, recording, snapshot};
-    use replay_data::rows::{CountryLinkRow, GovernmentChangeRow, LexicalTokenRow};
-    use timeline::Span;
-
-    use super::*;
-
-    fn change(country: u32, sequence: u64, hour: i32, after: Option<u32>) -> GovernmentChangeRow {
-        GovernmentChangeRow { country, sequence, epoch: 1, hour, after_ideology: after, ..GovernmentChangeRow::default() }
-    }
-
-    fn campaign() -> Campaign {
-        let recording = recording(1, |s, h| {
-            if h > 9 {
-                return;
-            }
-            snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 1 }, CountryLinkRow { id: 200, canonical_slot: 2 }]);
-            snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 7, literal: b"zz_fascism".to_vec() }, LexicalTokenRow { token: 8, literal: b"zz_democratic".to_vec() }]);
-            match h {
-                0 | 1 => snapshot(s, TableId::GovernmentChanges, &[change(100, 1, -40, Some(8))]),
-                2..=4 => snapshot(s, TableId::GovernmentChanges, &[change(100, 1, -40, Some(8)), change(100, 2, 2, Some(7))]),
-                5 => {}
-                _ => snapshot(s, TableId::GovernmentChanges, &[change(100, 1, -40, Some(8)), change(100, 2, 2, Some(7)), change(200, 1, 7, None), change(300, 1, 8, Some(8))]),
-            }
-        });
-        Campaign { facts: Facts::default(), recording, stretches: vec![(0, 0, 9)], span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() }
-    }
-
-    fn text(value: &str) -> Cell {
-        Cell::Text(TextValue::Known(Text::new(value).unwrap()))
-    }
-
-    #[test]
-    fn government_changes_log_each_change_once_with_its_hour_holder_slot_and_new_ideology() {
-        let campaign = campaign();
-        let reg = Registration::Stream(&DATASET);
-        let instance = GOVERNMENT_CHANGES.instance(GOVERNMENT_CHANGES.defaults());
-        let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
-
-        let at4 = baked.page(4, Ask { offset: 0, limit: 10, filter: None, sift: Default::default() });
-        assert_eq!(at4.total, 2, "a change listed again on later hours is one occurrence");
-        let cells = |page: &dataset::log_read::Page, at: usize| page.rows[at].occurrence.cells.clone();
-        assert_eq!(cells(&at4, 0)[COL_DATE], Cell::Int(2));
-        assert_eq!(cells(&at4, 0)[COL_COUNTRY], Cell::Int(1));
-        assert_eq!(cells(&at4, 0)[COL_IDEOLOGY], text("zz_fascism"));
-        assert_eq!(cells(&at4, 1)[COL_DATE], Cell::Int(-40), "a change from before the recording keeps its own date");
-        assert_eq!(cells(&at4, 1)[COL_IDEOLOGY], text("zz_democratic"));
-
-        let at9 = baked.page(9, Ask { offset: 0, limit: 10, filter: None, sift: Default::default() });
-        assert_eq!(at9.total, 4);
-        assert_eq!((at9.gaps.len(), at9.gaps.first().map(|g| (g.first, g.last))), (1, Some((5, 5))), "an hour without the table is dark");
-        let unnamed = at9.rows.iter().map(|row| &row.occurrence.cells).find(|cells| cells[COL_DATE] == Cell::Int(7)).unwrap();
-        assert!(matches!(&unnamed[COL_IDEOLOGY], Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == NO_IDEOLOGY));
-        let unlinked = at9.rows.iter().map(|row| &row.occurrence.cells).find(|cells| cells[COL_DATE] == Cell::Int(8)).unwrap();
-        assert!(matches!(&unlinked[COL_COUNTRY], Cell::Text(TextValue::NotRecorded(_))));
-
-        let first = baked.page(9, Ask { offset: 0, limit: 10, filter: Some(Filter::one(COL_COUNTRY as u8, 1)), sift: Default::default() });
-        assert_eq!(first.total, 2);
-        let second = baked.page(9, Ask { offset: 0, limit: 10, filter: Some(Filter::one(COL_COUNTRY as u8, 2)), sift: Default::default() });
-        assert_eq!(second.total, 1);
-    }
 }

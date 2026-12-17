@@ -233,10 +233,7 @@ impl Stream for Raids {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::SERIES, EPISODES, COUNTS])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the raids' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the raids' loose fields are not one record")?;
         self.broken = handover::read("raids' fields", bytes, |r| r.opt(|r| r.str()))?;
         self.told.import();
         self.out.import(handover::SERIES, records)?;

@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use app_harness::capture::{
+use app_capture::capture::{
     BudgetLedger, EXPORT_MEMORY_BUDGET_BYTES, ExportPhase, FrameKey, GpuResourceKind, MEDIA_FOUNDATION_4K_BYTES, NV12_4K_TIGHT_BYTES, PollMode, ReadbackPoll,
     ReadbackSlot, RenderTarget, UHD_4K_SIZE,
 };

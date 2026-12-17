@@ -2,9 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holding, Hour, In, Input, Seed, Stored};
-use dataset::handover;
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, handover};
 use dataset::rows::{Population, count, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
@@ -653,16 +652,12 @@ impl Fold for DecryptionFold {
         self.refused = Some(why.to_owned());
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
-        self.shown.take_changed(out)
-    }
-
-    fn settle(&mut self) -> bool {
-        self.shown.settle()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
@@ -717,29 +712,5 @@ impl Fold for DecryptionFold {
         };
         let read = self.told_read.changed(handover::key(READ_BEFORE, 0), handover::bytes(|w| w.bool(self.read_before)), out);
         shown && attempts && read
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
     }
 }

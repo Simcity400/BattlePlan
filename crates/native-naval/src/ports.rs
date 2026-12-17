@@ -2,9 +2,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use dataset::definitions::{Definitions, ProvinceNameQuery};
-use dataset::designs::Designs;
+use dataset::designs::{Designs, not_recorded};
 use dataset::fold::{self, Holder, Holders, Hour, In, Input};
-use dataset::rows::reason;
 use dataset::Names;
 use replay_data::rows::TableId;
 use widget_data::TextValue;
@@ -28,12 +27,8 @@ pub struct Places {
     by_state: HashMap<u32, Vec<u32>>,
 }
 
-fn found(input: &In<'_>, key: u128) -> Option<u32> {
+pub(crate) fn found(input: &In<'_>, key: u128) -> Option<u32> {
     input.find(key).filter(|&row| input.witnessed(row))
-}
-
-fn not_recorded(why: &str) -> TextValue {
-    TextValue::NotRecorded(reason(why))
 }
 
 impl Places {

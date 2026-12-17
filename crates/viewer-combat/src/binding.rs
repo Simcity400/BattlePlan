@@ -755,27 +755,3 @@ fn naval_column(state: u32, category: Option<u32>, convoy: bool) -> Option<&'sta
         _ => None,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn missing_maximum_is_not_an_empty_health_bar() {
-        assert_eq!(ratio(50, 0), None);
-        assert_eq!(ratio(50, -1), None);
-        assert_eq!(ratio(25, 100), Some(0.25));
-        assert_eq!(ratio(i64::MAX, i64::MAX), Some(1.0));
-    }
-
-    #[test]
-    fn naval_states_choose_sections_without_discarding_high_bits() {
-        assert_eq!(naval_column(2, Some(3), false), Some("screen"));
-        assert_eq!(naval_column(8, Some(9), false), Some("battle"));
-        assert_eq!(naval_column(8, None, true), Some("carrier"));
-        assert_eq!(naval_column(32, None, false), Some("sunk"));
-        assert_eq!(naval_column(4, Some(9), false), Some("reserve"));
-        assert_eq!(naval_column(0x102, Some(3), false), None);
-        assert_eq!(naval_column(2, None, false), None);
-    }
-}

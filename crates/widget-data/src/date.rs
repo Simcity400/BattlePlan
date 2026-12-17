@@ -30,9 +30,6 @@ pub fn format_date(date: GameDate) -> String {
     format!("{} {} {}", date.day, short_month(date.month), date.year)
 }
 
-pub fn format_long_date(date: GameDate) -> String {
-    format!("{} {} {}", date.day, month_name(date.month), date.year)
-}
 
 pub fn format_date_time(hour: i32) -> String {
     match clock(hour) {
@@ -126,12 +123,6 @@ pub fn format_game_day(hour: i32) -> String {
     game_date(hour).map_or_else(|| unknown_hour(hour), format_date)
 }
 
-pub fn format_transport_date(hour: i32) -> String {
-    match clock(hour) {
-        Some(date) => format_long_date(date),
-        None => unknown_hour(hour),
-    }
-}
 
 pub fn format_date_range(first: i32, last: i32) -> String {
     let (Some(start), Some(end)) = (clock(first), clock(last)) else {
@@ -293,6 +284,3 @@ pub fn day_tick(date: GameDate, with_year: bool) -> String {
         format!("{} {}", date.day, short_month(date.month))
     }
 }
-
-#[cfg(test)]
-mod tests;

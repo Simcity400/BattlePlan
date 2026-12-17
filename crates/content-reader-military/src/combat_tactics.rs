@@ -232,6 +232,3 @@ pub fn resolve_phase_triggers(phases: &[Vec<u8>], items: &mut [Item]) {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

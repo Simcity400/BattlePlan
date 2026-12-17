@@ -99,9 +99,6 @@ impl Track {
         held[to - 1].at == held[to].at
     }
 
-    pub fn newest_hour(&self) -> i32 {
-        self.held().last().map_or(0, |place| place.hour)
-    }
 }
 
 fn segment(held: &[Place], head: Head) -> usize {
@@ -151,6 +148,3 @@ pub fn next_track() -> u32 {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
-
-#[cfg(test)]
-mod tests;

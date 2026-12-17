@@ -2,13 +2,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, Hour, Input, Seed, Stored};
-use dataset::handover::{self, Kept};
+use dataset::handover::{self, Kept, unit_of};
 use dataset::keyed::{Keyed, NameKey, Named};
-use dataset::Facts;
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Facts, NAME, Names, Shape, Shown};
 use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::stream_out::HistoryOut;
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use game_model::leader_career::{COMMAND_ARMY, COMMAND_ARMY_GROUP, COMMAND_NAVY, GAIN_GAINED};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
@@ -143,10 +142,6 @@ fn command_of(r: &mut Reader<'_>) -> Result<(u64, i64, i32), CodecError> {
 }
 
 fn put_unit(_: &(), _: &mut Writer) {}
-
-fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
-    Ok(())
-}
 
 impl Default for LeaderCommandsFold {
     fn default() -> Self {
@@ -492,7 +487,6 @@ impl Fold for LeaderCommandNamesFold {
         self.shown.take_changed(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.remembered.settle();
@@ -501,28 +495,12 @@ impl Fold for LeaderCommandNamesFold {
 
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
@@ -532,10 +510,7 @@ impl Fold for LeaderCommandNamesFold {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[NAMES_SCALARS, handover::SHOWN, NAMES_REMEMBERED, handover::KEYS])?;
-        let mut scalars = handover::of(records, NAMES_SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the commander formation names' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, NAMES_SCALARS, "the commander formation names' loose fields are not one record")?;
         self.refused = handover::read("commander formation names' fields", bytes, |r| r.bool())?;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;

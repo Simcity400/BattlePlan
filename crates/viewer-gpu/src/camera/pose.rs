@@ -1,6 +1,4 @@
 
-#[cfg(any(test, feature = "test-support"))]
-use super::WATER_HEIGHT;
 use super::{FAR, FOV_Y, NEAR};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -60,10 +58,6 @@ impl Free {
         Self::new(dx.atan2(dz), dy.atan2(dx.hypot(dz)), lens)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn of_map(yaw: f32, height: f32, tilt_lead: f32) -> Self {
-        Self::new(yaw, -(height - WATER_HEIGHT).atan2(tilt_lead), Lens::MAP)
-    }
 
     pub fn forward(&self) -> [f32; 3] {
         let (sin_yaw, cos_yaw) = self.yaw.sin_cos();

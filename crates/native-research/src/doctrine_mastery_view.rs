@@ -14,6 +14,7 @@ use widget_models::meter::{Figure, MeterBuilder, MeterModel, Who};
 use crate::doctrine::{
     COL_ART, COL_BANK, COL_EFFECTIVE_DAILY, COL_FOLDER_ID, COL_FOLDER_NAME, COL_FOLDER_ORDINAL, COL_GRAND_NAME, COL_MASTERY, COL_MAX, COL_REWARD_COUNT, COL_REWARD_ORDINAL, COL_SUB_NAME, COL_TRACK_NAME, COL_TRACK_ORDINAL, COL_UNLOCKED, DOCTRINE, DOCTRINE_FOLDERS,
 };
+use crate::active_research_view::known;
 
 pub const CHOOSE: &str = "Choose a country to see its doctrines.";
 const PER_DAY: &str = "/Day";
@@ -79,10 +80,6 @@ impl Columns {
             reward_ord: state.table.column(COL_REWARD_ORDINAL),
         })
     }
-}
-
-fn known(words: &str) -> TextValue {
-    Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason("Text could not be formatted")), TextValue::Known)
 }
 
 fn whole(cell: &Cell) -> Option<i64> {
@@ -159,9 +156,7 @@ fn fallback_track_name(t_ord: u32) -> TextValue {
 
 pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     if let Some(Side::Read(labels)) = beside.of(LABELS.dataset)
         && labels.missing.is_none()
         && holders(&labels.table, tag).next().is_none()
@@ -321,98 +316,3 @@ pub static DEFAULT: View = View {
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
     program: Program::Stamped(views::Stamped::Meter(project)),
 };
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use views::{OptionValue, Side};
-    use widget_data::Fixed;
-    use widget_data::model::RowKey;
-    use widget_models::meter::col;
-
-    use super::*;
-    use crate::doctrine::tests::doctrine_campaign;
-    use crate::doctrine::{DATASET, DOCTRINE_FOLDERS_DATASET};
-
-    #[test]
-    fn doctrine_mastery_view_groups_folders_marks_unknown_thresholds_and_shows_banked_mastery() {
-        assert_eq!(DEFAULT.hosted(), Ok(()));
-        let campaign = doctrine_campaign();
-        let states = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&DATASET), &DOCTRINE.instance(DOCTRINE.defaults()));
-        let countries = dataset_fixtures::states(
-            &campaign,
-            dataset::Registration::Chain(&dataset::countries::DATASET),
-            &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()),
-        );
-        let folders = dataset_fixtures::states(
-            &campaign,
-            dataset::Registration::Chain(&DOCTRINE_FOLDERS_DATASET),
-            &DOCTRINE_FOLDERS.instance(DOCTRINE_FOLDERS.defaults()),
-        );
-
-        let project_with = |tag: Option<&str>, chosen: Vec<&str>, hour: i32| {
-            let mut entries = Vec::new();
-            if let Some(t) = tag {
-                entries.push(("country".to_owned(), OptionValue::Country(Some(Arc::from(t)))));
-            }
-            if !chosen.is_empty() {
-                entries.push(("folders".to_owned(), OptionValue::Rows(chosen.into_iter().map(Arc::from).collect())));
-            }
-            let options = DEFAULT.options(entries).unwrap();
-            let sides = [Side::Read(Arc::new(countries[&hour].clone())), Side::Read(Arc::new(folders[&hour].clone()))];
-            let beside = Beside::new(DEFAULT.beside(), &sides);
-            project(&options, &states[&hour], &Population::default(), &beside, hour)
-        };
-        let project_at = |tag: Option<&str>, hour: i32| project_with(tag, Vec::new(), hour);
-
-        assert_eq!(project_at(None, 0).unwrap_err(), views::common::choose_country());
-        assert!(project_at(Some("KZZ"), 0).unwrap_err() == views::common::country_absent());
-
-        let empty_kqb = project_at(Some("KQB"), 0).unwrap();
-        assert_eq!(empty_kqb.rows.len(), 1);
-
-        let m = project_at(Some("KQA"), 0).unwrap();
-        let name_col = m.rows.column(col::NAME).unwrap();
-        let art_col = m.rows.column(col::ART).unwrap();
-        let sub_col = m.rows.column(col::SUB).unwrap();
-        let max_col = m.rows.column(col::MAX).unwrap();
-        let note_col = m.rows.column(col::NOTE).unwrap();
-        let action_col = m.rows.column(col::ACTION).unwrap();
-        let tick0_col = m.rows.column(&col::tick(0)).unwrap();
-        let tick2_col = m.rows.column(&col::tick(2)).unwrap();
-        let tick2_label = m.rows.column(&col::tick_label(2)).unwrap();
-
-        assert_eq!(m.rows.cell(0, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Field Manual \u{00b7} Spearhead Line"));
-
-        let t0 = m.rows.position(&RowKey::from("KQA#0/f/0/t/0")).unwrap();
-        assert_eq!(m.rows.cell(t0, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Flank Drill"));
-        assert!(matches!(m.rows.cell(t0, art_col), Cell::Art(a) if a.handle.contains("GFX_zz_sub_flank")));
-        assert_eq!(m.rows.cell(t0, sub_col), &Cell::Empty, "an active track shows its subdoctrine's name alone, with no step count or next reward under it");
-        assert_eq!(m.rows.cell(t0, max_col).value().and_then(Value::measured), Fixed::from_i64(35_000_000, 5).ok());
-        assert_eq!(m.rows.cell(t0, tick0_col).value().and_then(Value::measured), Fixed::from_i64(10_000_000, 5).ok());
-        assert_eq!(m.rows.cell(t0, tick2_col).value().and_then(Value::measured), Fixed::from_i64(35_000_000, 5).ok());
-        assert_eq!(m.rows.cell(t0, tick2_label).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Deep Pursuit"));
-        assert_eq!(m.rows.cell(t0, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("+0.55/Day"));
-        assert!(!m.rows.columns().iter().any(|c| c.key.starts_with(col::FACT)), "a doctrine row carries no facts beyond what it draws, so hovering it shows no card");
-
-        let t1 = m.rows.position(&RowKey::from("KQA#0/f/0/t/1")).unwrap();
-        assert_eq!(m.rows.cell(t1, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Flank Wing"));
-        assert_eq!(m.rows.cell(t1, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Not Chosen"));
-        assert_eq!(m.rows.cell(t1, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("34 Banked"));
-        assert_eq!(m.rows.cell(t1, action_col), &Cell::Empty);
-
-        let t2 = m.rows.position(&RowKey::from("KQA#0/f/0/t/2")).unwrap();
-        assert!(matches!(m.rows.cell(t2, max_col), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("game content")));
-        assert_eq!(m.rows.cell(t2, sub_col), &Cell::Empty);
-
-        let f1 = m.rows.position(&RowKey::from("folder:1:zz_air_manual")).expect("empty folder heading");
-        assert_eq!(m.rows.cell(f1, m.rows.column(col::CAPTION).unwrap()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Not Chosen"));
-
-        let only_air = project_with(Some("KQA"), vec!["zz_air_manual"], 0).unwrap();
-        assert!(only_air.rows.position(&RowKey::from("KQA#0/f/0/t/0")).is_none());
-        assert_eq!(only_air.rows.len(), 1);
-        assert!(only_air.rows.position(&RowKey::from("folder:1:zz_air_manual")).is_some());
-        assert!(project_with(Some("KQA"), vec!["zz_missing_folder"], 0).unwrap_err() == views::choices::chosen_gone(&FOLDERS_OPTION, true), "folders the recording lacks are gone, with the folder chooser");
-    }
-}

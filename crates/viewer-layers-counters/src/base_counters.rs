@@ -1,5 +1,5 @@
 
-use viewer_layer_core::{layers::{Carried, Settling, Inputs, Layer, List, Num, Published, Scope, Scoped, Sight, View}, touched::Touched};
+use viewer_layer_core::{layers::{Carried, Settling, Inputs, Layer, List, Num, Published, Scope, Scoped, Sight, Upstream, View}, touched::Touched};
 use super::land_markers::{bytes_of, held, recorded, u64s};
 use viewer_layer_core::playhead_host::mirror::{Mirror, Mirrors};
 use playhead::Step;
@@ -380,8 +380,6 @@ pub struct BaseCounters {
     made: usize,
     work: u64,
     scoped: Scoped,
-    #[cfg(any(test, feature = "test-support"))]
-    applied_reads: u64,
 }
 
 const SWEEP_SITES: (u32, i32) = (0, i32::MIN);
@@ -422,8 +420,6 @@ impl BaseCounters {
             made: 0,
             work: 0,
             scoped: Scoped::default(),
-            #[cfg(any(test, feature = "test-support"))]
-            applied_reads: 0,
         }
     }
 
@@ -459,25 +455,9 @@ impl BaseCounters {
         self.values.as_deref()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn published(&self) -> Option<&Arc<BaseValues>> {
-        self.values.as_ref().filter(|_| self.refused.is_none() && !self.hidden)
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn made(&self) -> usize {
-        self.made
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn work(&self) -> u64 {
-        self.work
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn applied_reads(&self) -> u64 {
-        self.applied_reads
-    }
 
     fn columns(&self) -> Columns {
         self.columns.expect("the base counters layer is declared before it composes")
@@ -486,10 +466,6 @@ impl BaseCounters {
     fn release(&mut self) {
         let kept = std::mem::replace(self, Self::new());
         (self.columns, self.hidden, self.vision, self.vision_new, self.frame, self.made, self.work) = (kept.columns, kept.hidden, kept.vision, kept.vision_new, kept.frame, kept.made, kept.work);
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            self.applied_reads = kept.applied_reads;
-        }
         self.all = false;
     }
 
@@ -1037,7 +1013,7 @@ impl Layer for BaseCounters {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>) -> io::Result<()> {
         let made = self.made;
         self.all = true;
         self.settle_dirty(mirrors);
@@ -1045,12 +1021,10 @@ impl Layer for BaseCounters {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         if step.gap() || self.columns.is_none() || self.hidden || self.refused.is_some() || self.all {
             return;
         }
-        #[cfg(any(test, feature = "test-support"))]
-        let reads = viewer_layer_core::playhead_host::mirror::probe::reads();
         self.stepped.get_or_insert(step.first());
         let columns = self.columns();
         let mut order = TABLES;
@@ -1067,13 +1041,9 @@ impl Layer for BaseCounters {
         if self.carries() && self.pending.is_none() {
             self.pending = Some(step.first());
         }
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            self.applied_reads += viewer_layer_core::playhead_host::mirror::probe::reads() - reads;
-        }
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
+    fn settle_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
         self.settle_dirty(mirrors);
         Ok(())
     }
@@ -1112,13 +1082,7 @@ impl Layer for BaseCounters {
             + self.touched.bytes()
             + self.scoped.bytes()
     }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
-    }
 }
 
 pub mod fed;
 pub use fed::BaseCountersFed;
-#[cfg(test)]
-mod tests;

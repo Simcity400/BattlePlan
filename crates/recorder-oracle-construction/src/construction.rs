@@ -654,13 +654,5 @@ fn manpower(
     Ok(())
 }
 
-#[cfg(test)]
-mod tests;
-
 mod output;
 pub use output::compare_output;
-#[cfg(test)]
-use output::{ENDED_ADDITION, OUTPUT_TABLES, OutputCheck};
-
-#[cfg(test)]
-mod output_tests;

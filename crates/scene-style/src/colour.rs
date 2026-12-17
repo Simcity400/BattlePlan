@@ -126,10 +126,6 @@ impl Colour {
         Self::new(Srgb8::new(r, g, bl), alpha as f32)
     }
 
-    pub fn premultiplied_linear(&self) -> [f32; 4] {
-        let [r, g, b] = self.linear();
-        [r * self.alpha, g * self.alpha, b * self.alpha, self.alpha]
-    }
 
     pub fn oklab(&self) -> [f32; 3] {
         let lab = Oklab::from_linear(self.linear().map(f64::from));

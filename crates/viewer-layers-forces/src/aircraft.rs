@@ -111,10 +111,6 @@ impl Flights {
 impl Build for Flights {
     type Product = Flown;
 
-    fn exact_columns(&self) -> &[TableId] {
-        &[TableId::VariantDefinitions]
-    }
-
     fn lagging(&self) -> bool {
         true
     }

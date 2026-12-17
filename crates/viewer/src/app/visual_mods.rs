@@ -213,20 +213,3 @@ impl DeferredCheck {
         due
     }
 }
-
-#[cfg(test)]
-mod deferred_check_tests {
-    use super::DeferredCheck;
-
-    #[test]
-    fn a_refresh_during_a_load_checks_the_installed_map_again() {
-        let mut deferred = DeferredCheck::default();
-        deferred.asked(true);
-        assert!(!deferred.due(true, false));
-        assert!(!deferred.due(false, true));
-        assert!(deferred.due(false, false));
-        assert!(!deferred.due(false, false));
-        deferred.asked(false);
-        assert!(!deferred.due(false, false));
-    }
-}

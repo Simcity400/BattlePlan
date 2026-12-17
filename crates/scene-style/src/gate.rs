@@ -189,11 +189,6 @@ impl PanelSurfaces {
         Against::new(&self.every)
     }
 
-    #[cfg(test)]
-    pub fn spans(&self) -> &[Span; 3] {
-        &self.every
-    }
-
     pub(crate) fn under(&self, bands: &[Colour]) -> Layered {
         let lay = |c: Rgb| bands.iter().fold(c, |acc, &band| layer(band, acc));
         let span = |[low, high]: Span| [lay(low), lay(high)];
@@ -308,14 +303,6 @@ pub(crate) fn fill_inks(inks: [Colour; 2], floor: f64) -> Result<f64, ThemeError
     Ok(worst)
 }
 
-pub(crate) fn fill_contrast(panel: &Panel, floor: f64, fill: Colour) -> Result<f32, ThemeError> {
-    in_range(|| "the fill".to_owned(), fill)?;
-    let ratio = PanelSurfaces::over(panel)?.all().worst(fill);
-    if ratio < floor {
-        return Err(ThemeError::FillBelowGate { ratio: ratio as f32, min: floor as f32 });
-    }
-    Ok(ratio as f32)
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct SurfaceColours {
@@ -420,11 +407,6 @@ pub(crate) struct Gate<'a> {
 }
 
 impl<'a> Gate<'a> {
-    #[cfg(test)]
-    pub fn panel(&self) -> &Panel {
-        &self.grounds[Ground::PANEL.index()]
-    }
-
     pub fn of(design: &GateDesign, colours: &ColourRoles, series: &'a [Colour], mode: Mode) -> Self {
         let faded = |role: ColourRole, opacity: f32| {
             let c = colours.get(role);

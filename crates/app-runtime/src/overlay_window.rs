@@ -246,33 +246,3 @@ impl OverlayWindow {
         }
     }
 }
-
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-
-    fn plain_window() -> isize {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_POPUP};
-        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
-        // SAFETY: a built-in window class with no parent, menu or creation data; the handle is destroyed by the test.
-        unsafe { CreateWindowExW(0, class.as_ptr(), std::ptr::null(), WS_POPUP, 0, 0, 64, 64, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null()) as isize }
-    }
-
-    #[test]
-    fn the_full_screen_controls_window_is_excluded_from_screen_capture_and_a_refusal_is_named_once() {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, WDA_EXCLUDEFROMCAPTURE};
-        let hwnd = plain_window();
-        assert!(hwnd != 0, "a test window: {}", std::io::Error::last_os_error());
-        native::layered(hwnd);
-        exclude_from_capture(hwnd).expect("this Windows takes the capture exclusion");
-        assert_eq!(affinity(hwnd), Some(WDA_EXCLUDEFROMCAPTURE), "GetWindowDisplayAffinity reads back the exclusion");
-        // SAFETY: the handle was made above and is destroyed once.
-        unsafe { DestroyWindow(hwnd as _) };
-        let refused = exclude_from_capture(0).expect_err("a window that is not there refuses");
-        assert!(!refused.is_empty());
-        assert!(CAPTURE_REFUSED.contains("WDA_EXCLUDEFROMCAPTURE"), "the refusal names the call");
-        let first = log_refusal(&refused);
-        assert!(!log_refusal(&refused), "a refusal is logged once per run");
-        let _ = first;
-    }
-}

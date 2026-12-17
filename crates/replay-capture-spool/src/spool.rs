@@ -2,7 +2,7 @@
 use replay_recording::control::ControlRecord;
 use replay_data::identity::IdentityCodec;
 use std::io::{self, Read, Seek, SeekFrom};
-#[cfg(any(test, feature = "journal"))]
+#[cfg(feature = "journal")]
 use std::{
     fs::{self, File, OpenOptions},
     io::Write,
@@ -13,12 +13,12 @@ use std::{
 
 use replay_data::{BranchId, Hour, codec::{Decoder, invalid, invalid_static}, format::FormatVersion, identity::SessionStart, rows::{TABLE_COUNT, TableId}};
 use replay_frame::{branches::{BranchStart, Gap}, frame::{Frame, Metrics, TableUpdate}};
-#[cfg(any(test, feature = "journal"))]
+#[cfg(feature = "journal")]
 use engine_allocation::allocation_error;
 
 use replay_frame::envelope::seal_record;
 pub use replay_frame::envelope::{MAX_RECORD_BYTES, RECORD_HEADER_BYTES, RECORD_MAGIC};
-#[cfg(any(test, feature = "journal"))]
+#[cfg(feature = "journal")]
 const SYNC_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,7 +123,7 @@ pub struct SegmentState {
 }
 
 impl SegmentState {
-    #[cfg(any(test, feature = "journal"))]
+    #[cfg(feature = "journal")]
     pub(crate) fn accept(&mut self, record: &Record) -> io::Result<()> {
         self.accept_view(&record.view())
     }
@@ -417,7 +417,7 @@ impl SpoolRecord for Recovered {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub fn recover_prefix(bytes: &[u8]) -> Recovery {
     recover_records(
         io::Cursor::new(bytes),
@@ -876,7 +876,7 @@ impl<R: Read> RecordReader<R> {
     }
 }
 
-#[cfg(any(test, feature = "journal"))]
+#[cfg(feature = "journal")]
 mod writer;
-#[cfg(any(test, feature = "journal"))]
+#[cfg(feature = "journal")]
 pub use writer::*;

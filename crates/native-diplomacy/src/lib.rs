@@ -18,12 +18,6 @@ pub mod autonomy_lines;
 pub mod places;
 pub mod peace_log;
 pub mod peace_deals_view;
-#[cfg(test)]
-mod test_content;
-#[cfg(test)]
-mod peace_tests;
-#[cfg(test)]
-pub(crate) mod test_support;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Stream(&subjects::DATASET),

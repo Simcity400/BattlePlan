@@ -562,7 +562,7 @@ pub struct Listings {
     logs: Vec<HeldLog>,
 }
 
-fn u32_of(r: &mut Reader<'_>) -> Result<u32, CodecError> {
+pub fn u32_of(r: &mut Reader<'_>) -> Result<u32, CodecError> {
     u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)
 }
 

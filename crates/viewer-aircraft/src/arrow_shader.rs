@@ -257,29 +257,3 @@ impl Arrow {
         pass.set_blend_constant(wgpu::Color::WHITE);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn shadow_mode_fills_lighting_without_a_camera_block() {
-        let scene: Vec<f32> = (0..104).map(|i| 100. + i as f32).collect();
-        let matrix = [[7.; 4]; 4];
-        let bytes = shadow_constants(bytemuck::cast_slice(&scene), matrix);
-        let floats: &[f32] = bytemuck::cast_slice(&bytes);
-        assert_eq!(&floats[..16], &[7.; 16]);
-        assert_eq!(&floats[16..32], &[0.; 16]);
-        assert_eq!(&floats[52..55], &[0.; 3]);
-        assert_eq!(&floats[56..59], &[0.; 3]);
-        assert_eq!((floats[55], floats[59], floats[91]), (155., 159., 191.));
-        assert_eq!(
-            (floats[71], floats[75], floats[79], floats[83]),
-            (0., 0., 0., 1.)
-        );
-        assert_eq!((floats[87], floats[102], floats[103]), (0., 0., 0.));
-        assert_eq!(&floats[92..102], &scene[92..102]);
-        assert_eq!(Mode::Shadow.lighting(), 0.);
-        assert!(!Mode::Shadow.admits(false));
-        assert!(Mode::Shadow.admits(true));
-    }
-}

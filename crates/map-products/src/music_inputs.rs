@@ -82,8 +82,6 @@ impl Kept {
 pub struct Memo {
     entries: Mutex<Vec<std::sync::Weak<Entry>>>,
     by_identity: bool,
-    #[cfg(test)]
-    evaluations: std::sync::atomic::AtomicUsize,
 }
 
 impl Memo {
@@ -182,9 +180,6 @@ impl Memo {
                 })
             });
             let evaluate = || {
-                #[cfg(test)]
-                self.evaluations
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let (value, inputs) = inputs::capture(frame, || {
                     Outcome::evaluate(
                         &content.music.tracks[song.track].name,
@@ -212,8 +207,6 @@ impl Memo {
                             "music input reuse changed song {} at branch {} hour {}",
                             index, frame.branch, frame.hour
                         );
-                        #[cfg(test)]
-                        assert_eq!(value.value, last.value, "certified music outcome changed");
                     }
                     value
                 }

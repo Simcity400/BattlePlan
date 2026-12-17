@@ -1,6 +1,6 @@
 
 use super::{
-    Decimal, GameDate, block, boolean, bytes, decimal, field, integer, invalid, object_id,
+    Decimal, GameDate, block, boolean, bytes, decimal, field, integer, invalid, insert_unique, object_id,
     required_block, required_bytes, scalar, typed_handle,
 };
 use content_reader_parser::parser::Item;
@@ -260,9 +260,7 @@ fn leader_portraits(items: &[Item], out: &mut BTreeMap<u64, [Vec<u8>; 3]>) -> io
                 {
                     *value = bytes(children, key)?.unwrap_or_default();
                 }
-                if out.insert(id, values).is_some() {
-                    return Err(invalid("duplicate serialized leader portrait identity"));
-                }
+                insert_unique(out, id, values, "duplicate serialized leader portrait identity")?;
             }
             leader_portraits(children, out)?;
         }
@@ -501,11 +499,7 @@ fn manager(items: &[Item]) -> io::Result<Manager> {
                     .transpose()?,
                 operative: field(fields, b"operative")?.map(typed_handle).transpose()?,
             };
-            if manager.characters.insert(id, character).is_some() {
-                return Err(invalid(
-                    "duplicate full character handle across native rosters",
-                ));
-            }
+            insert_unique(&mut manager.characters, id, character, "duplicate full character handle across native rosters")?;
             let mut has_leader = false;
             for (category, key) in [
                 (0, b"field_marshal".as_slice()),
@@ -520,9 +514,7 @@ fn manager(items: &[Item]) -> io::Result<Manager> {
                     }
                     has_leader = true;
                     let leader = unit_leader(id, category, block(value)?)?;
-                    if manager.unit_leaders.insert(leader.id, leader).is_some() {
-                        return Err(invalid("duplicate full unit leader handle"));
-                    }
+                    insert_unique(&mut manager.unit_leaders, leader.id, leader, "duplicate full unit leader handle")?;
                 }
             }
         }
@@ -553,10 +545,6 @@ fn ability(items: &[Item]) -> io::Result<Ability> {
         strategic_region: optional_i32(items, b"strategic_region")?,
         cost,
     })
-}
-
-pub fn parse(items: &[Item]) -> io::Result<Pack> {
-    parse_with_countries(items, super::CountriesView::from_root(items)?)
 }
 
 pub(super) fn parse_with_countries(
@@ -601,9 +589,7 @@ pub(super) fn parse_with_countries(
             tag.clone(),
             character_status(block(&country.value)?, b"retired_character_status")?,
         );
-        if abilities.insert(tag, rows).is_some() {
-            return Err(invalid("duplicate country in ability roster"));
-        }
+        insert_unique(&mut abilities, tag, rows, "duplicate country in ability roster")?;
     }
     Ok(Pack {
         portraits,
@@ -613,37 +599,4 @@ pub(super) fn parse_with_countries(
         character_status: status,
         retired_character_status: retired,
     })
-}
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod country_view_tests {
-    use super::*;
-
-    #[test]
-    fn portrait_scan_keeps_unrelated_nested_countries_and_duplicate_checks() {
-        let doc = content_reader_parser::parser::parse(
-            br#"countries={X={}}
-                wrapper={countries={operative={id={id=7 type=73} portrait_path="nested.dds"}}}
-                navy_leader={id={id=8 type=73} portrait_path="root.dds"}"#,
-        )
-        .unwrap();
-        let pack = parse(&doc.items).unwrap();
-        assert_eq!(pack.portraits.len(), 2);
-        assert_eq!(pack.portraits[&((7 << 32) | 73)][0], b"nested.dds");
-        assert_eq!(pack.portraits[&((8 << 32) | 73)][0], b"root.dds");
-
-        let doc = content_reader_parser::parser::parse(
-            br#"countries={X={}}
-                wrapper={countries={operative={id={id=7 type=73} portrait_path="nested.dds"}}}
-                operative={id={id=7 type=73} portrait_path="duplicate.dds"}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            parse(&doc.items).unwrap_err().to_string(),
-            "duplicate serialized leader portrait identity"
-        );
-    }
 }

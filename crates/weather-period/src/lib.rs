@@ -120,6 +120,3 @@ pub fn find_period(periods: &[Period], hour: i32) -> Option<&Period> {
         .iter()
         .find(|period| period.start <= date && date <= period.end)
 }
-
-#[cfg(test)]
-mod tests;

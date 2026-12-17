@@ -103,9 +103,7 @@ fn quiet(state: &State, row: usize, channels: &[usize]) -> bool {
 }
 
 pub fn project(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let viewer = resolve_viewer(options, beside)?;
     let picked_channel = views::choices::one(options, beside, &CHANNEL)?;
     let pair: usize = picked_channel.key.parse::<usize>().ok().filter(|&p| p < PAIRS).ok_or_else(|| format!("Unknown air statistics channel {:?}", picked_channel.key)).map_err(views::not_recorded)?;

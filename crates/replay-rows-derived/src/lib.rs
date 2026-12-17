@@ -5,7 +5,7 @@ use replay_rows::row_codec;
 use std::io;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct TagHolderRow {
     pub number: u32,
     pub epoch: u32,
@@ -25,7 +25,7 @@ impl TagHolderRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct GroupSpanRow {
     pub kind: u8,
     pub group: u32,
@@ -48,14 +48,14 @@ impl GroupSpanRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct GroupRow {
     pub number: u32,
     pub faction: u64,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct GroupNameRow {
     pub number: u32,
     pub literal: Vec<u8>,
@@ -64,7 +64,7 @@ pub struct GroupNameRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct WarEventRow {
     pub kind: u8,
     pub hour: i32,
@@ -79,7 +79,7 @@ impl WarEventRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct LookSpanRow {
     pub number: u32,
     pub fact: u32,
@@ -88,14 +88,14 @@ pub struct LookSpanRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct LookFactRow {
     pub number: u32,
     pub look: Vec<u8>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct BalanceDropRow {
     pub kind: u8,
     pub country: u32,
@@ -105,14 +105,14 @@ pub struct BalanceDropRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct TagNameRow {
     pub number: u32,
     pub tag: Vec<u8>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct ArmyTotalRow {
     pub slot: u32,
     pub owner_divisions: Recorded<i64>,
@@ -126,7 +126,7 @@ pub struct ArmyTotalRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct TerritoryTotalRow {
     pub slot: u32,
     pub owned_states: Recorded<i64>,
@@ -148,7 +148,7 @@ impl TerritoryTotalRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct CountryStabilityRow {
     pub country: u32,
     pub stability: Recorded<i64>,
@@ -157,7 +157,7 @@ pub struct CountryStabilityRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct ArmyMixRow {
     pub slot: u32,
     pub attribution: u8,
@@ -166,7 +166,7 @@ pub struct ArmyMixRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct ArmyGroupTotalRow {
     pub slot: u32,
     pub attribution: u8,
@@ -177,7 +177,7 @@ pub struct ArmyGroupTotalRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct AirForceTotalRow {
     pub slot: u32,
     pub roster_planes: Recorded<i64>,
@@ -187,7 +187,7 @@ pub struct AirForceTotalRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct AirForcePartRow {
     pub slot: u32,
     pub ownership: u8,
@@ -196,7 +196,7 @@ pub struct AirForcePartRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct AirForceWingKindRow {
     pub slot: u32,
     pub ownership: u8,
@@ -205,7 +205,7 @@ pub struct AirForceWingKindRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct AirForceWingSignatureRow {
     pub number: u32,
     pub variants: Vec<u8>,
@@ -225,7 +225,7 @@ impl AirForceWingSignatureRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct NavyTotalRow {
     pub slot: u32,
     pub roster_ships: Recorded<i64>,
@@ -237,7 +237,7 @@ pub struct NavyTotalRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct NavyClassRow {
     pub slot: u32,
     pub ownership: u8,
@@ -247,7 +247,7 @@ pub struct NavyClassRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct CountryDeployedManpowerRow {
     pub slot: u32,
     pub army: Recorded<i32>,
@@ -258,7 +258,7 @@ pub struct CountryDeployedManpowerRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct MilitaryAidRow {
     pub sender: u32,
     pub host: u32,
@@ -273,7 +273,7 @@ impl MilitaryAidRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct SupplyHealthRow {
     pub slot: u32,
     pub no_supply: Recorded<i64>,
@@ -282,7 +282,7 @@ pub struct SupplyHealthRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct EquipmentLossTotalRow {
     pub slot: u32,
     pub country: u32,
@@ -305,7 +305,7 @@ impl EquipmentLossTotalRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct CombatLogDroppedRow {
     pub country: u32,
     pub group: u32,
@@ -317,7 +317,7 @@ pub struct CombatLogDroppedRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct ShipLossRow {
     pub slot: u32,
     pub country: u32,
@@ -335,7 +335,7 @@ impl ShipLossRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct EquipmentLossCoverageRow {
     pub slot: u32,
     pub country: u32,
@@ -391,7 +391,7 @@ impl EquipmentLossCoverageRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct StockByVariantRow {
     pub slot: u32,
     pub variant: u64,
@@ -400,7 +400,7 @@ pub struct StockByVariantRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct DivisionEquipmentCountRow {
     pub slot: u32,
     pub side: u8,
@@ -420,7 +420,7 @@ impl DivisionEquipmentCountRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct DivisionEquipmentTypeRow {
     pub slot: u32,
     pub side: u8,
@@ -434,7 +434,7 @@ pub struct DivisionEquipmentTypeRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct DivisionEquipmentDesignRow {
     pub slot: u32,
     pub side: u8,
@@ -444,7 +444,7 @@ pub struct DivisionEquipmentDesignRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct DivisionEquipmentTemplateRow {
     pub slot: u32,
     pub side: u8,
@@ -464,7 +464,7 @@ pub struct DivisionEquipmentTemplateRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct ProductionTotalRow {
     pub country: u32,
     pub variant: u64,
@@ -489,7 +489,7 @@ impl ProductionTotalRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct ProductionCountryTotalRow {
     pub country: u32,
     pub units: i64,
@@ -501,7 +501,7 @@ pub struct ProductionCountryTotalRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct ProductionTypeTotalRow {
     pub country: u32,
     pub archetype: u32,
@@ -520,7 +520,7 @@ impl ProductionTypeTotalRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct ProductionCoverageRow {
     pub country: u32,
     pub source: u8,
@@ -537,7 +537,7 @@ impl ProductionCoverageRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct DockyardRepairRateRow {
     pub country: u32,
     pub part: u8,
@@ -555,7 +555,7 @@ impl DockyardRepairRateRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct LandBattleRow {
     pub combat: u64,
     pub start_hour: i32,
@@ -570,7 +570,7 @@ pub struct LandBattleRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct LandBattleEndRow {
     pub combat: u64,
     pub start_hour: i32,
@@ -617,7 +617,7 @@ impl LandBattleEndRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct NavalBattleRow {
     pub combat: u64,
     pub first_hour: i32,
@@ -630,7 +630,7 @@ pub struct NavalBattleRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct NavalResultObservationRow {
     pub result: u64,
     pub refusal: u8,
@@ -659,7 +659,7 @@ impl NavalResultObservationRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct NavalLossTotalRow {
     pub slot: u32,
     pub country: u32,
@@ -690,7 +690,7 @@ impl NavalLossTotalRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct PowerSpendTotalRow {
     pub holder: u32,
     pub currency: u8,
@@ -734,7 +734,7 @@ impl PowerSpendTotalRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct PowerSpendDayRow {
     pub holder: u32,
     pub hour: i32,
@@ -754,7 +754,7 @@ pub struct PowerSpendDayRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct PowerSpendPaymentRow {
     pub holder: u32,
     pub hour: i32,
@@ -771,7 +771,7 @@ pub struct PowerSpendPaymentRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct PowerSpendGainRow {
     pub holder: u32,
     pub hour: i32,
@@ -786,7 +786,7 @@ pub struct PowerSpendGainRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct PowerItemRow {
     pub holder: u32,
     pub ordinal: u32,
@@ -823,7 +823,7 @@ impl PowerItemRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct PowerDayPartRow {
     pub holder: u32,
     pub currency: u8,
@@ -838,7 +838,7 @@ pub struct PowerDayPartRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct PowerHoldRow {
     pub holder: u32,
     pub hold: u64,
@@ -860,7 +860,7 @@ pub struct PowerHoldRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct PowerSpendCoverageRow {
     pub holder: u32,
     pub political: bool,
@@ -904,7 +904,7 @@ impl PowerSpendCoverageRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct FeedEventRow {
     pub generation: u64,
     pub sequence: u64,
@@ -972,7 +972,7 @@ impl FeedEventRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct FeedOpenEventRow {
     pub kind: u32,
     pub id: u32,
@@ -984,7 +984,7 @@ pub struct FeedOpenEventRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct FeedOpenDecisionRow {
     pub generation: u64,
     pub sequence: u64,
@@ -996,7 +996,7 @@ pub struct FeedOpenDecisionRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct FeedGuaranteeRow {
     pub first: u32,
     pub second: u32,
@@ -1006,7 +1006,7 @@ pub struct FeedGuaranteeRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct NavalRegionControlRow {
     pub viewer: u32,
     pub region: u32,
@@ -1024,7 +1024,7 @@ impl NavalRegionControlRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct CountryNukeTotalRow {
     pub country: u32,
     pub total: Recorded<i64>,
@@ -1032,13 +1032,13 @@ pub struct CountryNukeTotalRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct ThreatTotalRow {
     pub sum: Recorded<i64>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct FactionTotalRow {
     pub faction: u64,
     pub owned_states: Recorded<i64>,
@@ -1077,7 +1077,7 @@ pub struct FactionTotalRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct RaidEndRow {
     pub hour: i32,
     pub id: u32,
@@ -1125,7 +1125,7 @@ impl RaidEndRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct AirMissionWingRow {
     pub slot: u32,
     pub region: u32,
@@ -1134,7 +1134,7 @@ pub struct AirMissionWingRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct LeaderBattleTotalRow {
     pub leader: u64,
     pub fought: u32,
@@ -1143,7 +1143,7 @@ pub struct LeaderBattleTotalRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct LeaderTraitDateRow {
     pub leader: u64,
     pub token: u32,
@@ -1154,7 +1154,7 @@ pub struct LeaderTraitDateRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct LeaderCommandSpanRow {
     pub source: u8,
     pub formation: u64,
@@ -1165,7 +1165,7 @@ pub struct LeaderCommandSpanRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct LeaderCommandRow {
     pub leader: u64,
     pub hour: i32,
@@ -1187,7 +1187,7 @@ impl LeaderCommandRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct CountryExperienceDailyRow {
     pub country: u32,
     pub army_change: Recorded<i64>,
@@ -1199,7 +1199,7 @@ pub struct CountryExperienceDailyRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct CountryGameScoreRow {
     pub country: u32,
     pub army: Recorded<i64>,
@@ -1256,7 +1256,7 @@ impl CountryGameScoreRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct StabilityPartRow {
     pub country: u32,
     pub measure: u8,
@@ -1270,7 +1270,7 @@ impl StabilityPartRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct StabilityPartKeyRow {
     pub handle: u32,
     pub kind: u8,
@@ -1295,7 +1295,7 @@ impl StabilityPartKeyRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct ThreatEventRow {
     pub kind: u8,
     pub slot: u32,
@@ -1331,7 +1331,7 @@ pub const fn fits_key_field(value: u32) -> bool {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct FuelDayRow {
     pub country: u32,
     pub read_hour: i32,
@@ -1408,7 +1408,7 @@ impl FuelDayRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct FuelDemandTotalRow {
     pub country: u32,
     pub native_army: Recorded<i64>,
@@ -1426,7 +1426,7 @@ pub struct FuelDemandTotalRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct TradeFlowRow {
     pub seller_slot: u32,
     pub seller: u32,
@@ -1441,7 +1441,7 @@ pub struct TradeFlowRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct ConstructionProjectRow {
     pub line: u64,
     pub kind: u8,
@@ -1487,7 +1487,7 @@ pub struct ConstructionProjectRow {
 
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct ConstructionLineEndRow {
     pub hour: i32,
     pub line: u64,
@@ -1556,7 +1556,7 @@ impl ConstructionProjectRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct ConstructionSpendRow {
     pub slot: u32,
     pub country: u32,
@@ -1586,7 +1586,7 @@ impl Default for ConstructionSpendRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct DivisionEventRow {
     pub kind: u8,
     pub hour: i32,
@@ -1627,7 +1627,7 @@ impl DivisionEventRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct LeaderBattleRow {
     pub leader: u64,
     pub hour: i32,
@@ -1672,7 +1672,7 @@ impl LeaderBattleRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct LeaderTraitGainRow {
     pub leader: u64,
     pub hour: i32,
@@ -1688,7 +1688,7 @@ impl LeaderTraitGainRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct ResearchAssignmentRow {
     pub holder_slot: u32,
     pub holder_id: u32,
@@ -1716,7 +1716,7 @@ impl ResearchAssignmentRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct ResearchCoverageRow {
     pub holder_slot: u32,
     pub holder_id: u32,
@@ -1729,7 +1729,7 @@ impl ResearchCoverageRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct FactionAccountOwnerRow {
     pub account: u32,
     pub faction: u64,
@@ -1739,7 +1739,7 @@ pub struct FactionAccountOwnerRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct PeaceOutcomeRow {
     pub after_hour: i32,
     pub ordinal: u32,
@@ -1768,7 +1768,7 @@ impl PeaceOutcomeRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct PeaceConferenceSpanRow {
     pub conference: u64,
     pub hour: i32,
@@ -1791,7 +1791,7 @@ impl PeaceConferenceSpanRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct CasualtyLifetimeRow {
     pub slot_a: u32,
     pub id_a: u32,
@@ -1809,7 +1809,7 @@ impl CasualtyLifetimeRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct CasualtyTotalRow {
     pub slot: u32,
     pub id: u32,
@@ -1820,7 +1820,7 @@ pub struct CasualtyTotalRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct OccupierTotalRow {
     pub slot: u32,
     pub id: u32,
@@ -1832,7 +1832,7 @@ pub struct OccupierTotalRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct AirMissionCountRow {
     pub slot: u32,
     pub region: u32,
@@ -1873,14 +1873,14 @@ impl AirMissionCountRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct AirRegionWingRow {
     pub region: u32,
     pub wings: i64,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct AirRegionDayRow {
     pub region: u32,
     pub day: i32,
@@ -1889,7 +1889,7 @@ pub struct AirRegionDayRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct TerritoryRegionTotalRow {
     pub holder: u32,
     pub region: u32,
@@ -1915,7 +1915,7 @@ impl TerritoryRegionTotalRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct ProducedValueRow {
     pub country: u32,
     pub archetype: u32,
@@ -1958,7 +1958,7 @@ impl ProducedValueRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct AirLossTotalRow {
     pub slot: u32,
     pub id: u32,
@@ -1980,7 +1980,7 @@ impl AirLossTotalRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct BombingTotalRow {
     pub slot: u32,
     pub id: u32,
@@ -1999,7 +1999,7 @@ impl BombingTotalRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct DivisionKillsRow {
     pub division: u64,
     pub killed_raw: i64,
@@ -2007,7 +2007,7 @@ pub struct DivisionKillsRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct GarrisonStrengthRow {
     pub controller: u32,
     pub state: u32,
@@ -2028,7 +2028,7 @@ impl GarrisonStrengthRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct AirOwnerDayRow {
     pub country: u32,
     pub region: u32,
@@ -2040,7 +2040,7 @@ pub struct AirOwnerDayRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct AirTheatreRegionRow {
     pub theatre: u64,
     pub region: u32,
@@ -2048,7 +2048,7 @@ pub struct AirTheatreRegionRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct AirRegionActivityRow {
     pub region: u32,
     pub day: i32,

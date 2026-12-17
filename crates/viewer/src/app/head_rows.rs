@@ -8,9 +8,6 @@ use replay_frame::frame::DecodedFrame;
 use viewer_counters::counters::Shown;
 
 
-#[cfg(test)]
-mod tests;
-
 pub(crate) type Head<'a> = Option<&'a Views>;
 
 const PACE: Pace = Pace::Step;

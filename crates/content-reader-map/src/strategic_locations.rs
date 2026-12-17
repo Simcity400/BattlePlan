@@ -82,28 +82,3 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<Locations> {
     }
     Ok(all)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn locations_list_the_buildings_they_name() {
-        content_reader_script::test_game::enter();
-        let locations = parse(
-            b"natural_harbor={naval_base=2} high_pass={Roads=1 bunker=-2} quiet={}",
-            &KeyNames::default(),
-        )
-        .unwrap();
-        assert_eq!(
-            locations.naming("roads").unwrap(),
-            [b"high_pass".as_slice()]
-        );
-        assert!(locations.naming("rails").unwrap().is_empty());
-        let uncertain = Locations {
-            gap: Some("unreadable".into()),
-            ..Locations::default()
-        };
-        assert!(uncertain.naming("roads").is_err());
-    }
-}

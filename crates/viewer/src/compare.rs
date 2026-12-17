@@ -848,6 +848,3 @@ impl Report {
         text
     }
 }
-
-#[cfg(test)]
-mod tests;

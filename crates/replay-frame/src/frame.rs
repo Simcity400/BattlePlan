@@ -18,7 +18,7 @@ pub use tables::{HourFrame, Reading, Rowset, RowsetIter, Tables};
 mod decoder;
 mod hour_input;
 pub use hour_input::{ChangeDiscontinuity, HourChanges, HourInput, TableChanges};
-#[cfg(any(test, feature = "capture", feature = "test-support"))]
+#[cfg(any(feature = "capture", feature = "test-support"))]
 mod encoder;
 pub mod endpoint_step;
 pub mod kept;
@@ -26,7 +26,7 @@ mod log;
 pub use log::{FrameLog, LoggedFrames};
 mod provenance;
 mod source;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 mod spooled;
 pub use source::{
     CommandAllocation, CommandAllocations, DecodedSource, Division, DivisionName, DivisionNames,
@@ -40,7 +40,7 @@ mod undeclared;
 pub use undeclared::{Discovery, NOT_DECLARED, discovering, discovering_fields, discovering_projections, discovering_within, not_declared, outside_reads, reading, undeclared_reads};
 mod wire;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub use self::decoder::count_unselected;
 #[doc(hidden)]
@@ -53,26 +53,18 @@ pub use self::wire::{decode_recorded_update, decode_update};
 pub use self::{
     decoder::{FrameAdvance, FrameDecoder, Spare, Spares},
 };
-#[cfg(any(test, feature = "capture", feature = "test-support"))]
+#[cfg(any(feature = "capture", feature = "test-support"))]
 pub use encoder::{
     BaselineRetention, FrameContext, FrameEncoder, PreparedFrame, Retired, TableSegment,
 };
 use engine_allocation as allocation;
-
-#[cfg(test)]
-use self::{
-    encoder::BaselineRows,
-    wire::{decode_row_count, decode_rows},
-};
-#[cfg(test)]
-use crate::rows;
 
 pub use replay_data::rows::TABLE_COUNT;
 
 pub const TRUNCATED_KEYFRAME_REASON: &str = "truncated at keyframe: ";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct Metrics {
     pub total_ns: u64,
     pub table_ns: [u64; TABLE_COUNT],
@@ -142,7 +134,7 @@ impl TableView {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Keys {
     All,
     These(Vec<u128>),
@@ -189,7 +181,7 @@ pub trait KeyedNumbers: Send + Sync {
 }
 
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 enum Projection {
     Status,
     Fields(u64),
@@ -359,7 +351,7 @@ impl PartialEq for SharedView {
 impl Eq for SharedView {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct RowChange {
     pub key: u128,
     pub fields: u64,
@@ -407,12 +399,12 @@ impl ViewIdentity {
         self.2
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     pub fn is_alive(&self) -> bool {
         self.0.strong_count() != 0
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     pub fn owner_count(&self) -> usize {
         self.0.strong_count()
     }
@@ -760,116 +752,6 @@ pub mod view_reads {
         let (value, reads) = record_views(compute);
         (value, reads.views)
     }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use crate::frame::TableView;
-
-        fn view() -> SharedView {
-            TableView::Unavailable {
-                reason: "test view".into(),
-            }
-            .into()
-        }
-
-        fn held() -> usize {
-            READS.with(|reads| reads.borrow().len())
-        }
-
-        #[test]
-        fn independent_recordings_hold_nothing_after_they_return() {
-            let views: Vec<_> = (0..100).map(|_| view()).collect();
-            for view in &views {
-                let ((), read) = record(|| {
-                    let _ = &**view;
-                });
-                assert_eq!(read.len(), 1);
-                assert_eq!(held(), 0);
-            }
-        }
-
-        #[test]
-        fn a_nested_recording_also_holds_its_reads_in_the_enclosing_one() {
-            let (first, second) = (view(), view());
-            let (((), inner), outer) = record(|| {
-                let _ = &*first;
-                record(|| {
-                    let _ = &*second;
-                })
-            });
-            assert_eq!(inner.len(), 1);
-            assert_eq!(outer.len(), 2);
-            assert_eq!(held(), 0);
-        }
-
-        #[test]
-        fn views_a_helper_thread_read_are_credited_to_the_recording_caller() {
-            let (first, second) = (view(), view());
-            let ((), read) = record(|| {
-                let helper = std::thread::scope(|scope| {
-                    scope
-                        .spawn(|| {
-                            record(|| {
-                                let _ = &*second;
-                            })
-                            .1
-                        })
-                        .join()
-                        .unwrap()
-                });
-                assert!(recording());
-                credit(&helper);
-                credit(&helper);
-                let _ = &*first;
-            });
-            assert_eq!(read.len(), 2);
-            assert!(!recording());
-            assert_eq!(held(), 0);
-        }
-
-        #[test]
-        fn a_typed_rowset_records_the_rows_and_fields_its_consumer_reads() {
-            use crate::frame::{DecodedFrame, HourFrame, Metrics, Tables};
-            use crate::rows::{CountryRow, TableRows, column, mask, tables};
-            let slot = mask::<CountryRow>(&["canonical_slot"]);
-            let tag = column::<CountryRow>("tag");
-            let mut frame = DecodedFrame {
-                branch: 1,
-                hour: 5,
-                tables: std::array::from_fn(|at| SharedView::from(TableView::Complete(TableRows::empty(TableId::ALL[at])))),
-                metrics: Metrics::default(),
-            };
-            frame.tables[TableId::Countries.index()] = SharedView::from(TableView::Complete(TableRows::Countries(
-                [3, 7, 9].map(|id| CountryRow { id, canonical_slot: id, ..Default::default() }).to_vec(),
-            )));
-            let status = RowRead::status(TableId::Countries);
-            let read = |fields, rows| RowRead { table: TableId::Countries, fields, rows, named: None };
-            let ((), reads) = record_reads(|| {
-                let rows = HourFrame::from(&frame).complete::<tables::Countries>(slot).unwrap();
-                let _ = rows.get(7);
-                let _ = rows.get(8);
-                let _ = rows.text(9, |row| &row.tag, tag);
-                let _ = rows.span(4, 8).iter().count();
-            });
-            assert!(reads.whole.is_empty(), "a typed read is not a read of the whole view");
-            assert_eq!(reads.rows, [status, read(slot, Some((4, 8))), read(slot, Some((7, 7))), read(slot, Some((8, 8))), read(1 << tag, Some((9, 9)))]);
-            let ((), unread) = record_reads(|| {
-                let rows = frame.complete_rows::<tables::Countries>(slot).unwrap();
-                unrecorded(|| rows.iter().count());
-            });
-            assert_eq!(unread.rows, [status], "a rowset read where nothing is recorded names nothing");
-            let ((), whole) = record_reads(|| {
-                let _ = frame.complete::<tables::Countries>().unwrap().len();
-            });
-            assert_eq!(whole.whole.len(), 1, "a raw slice is a read of the whole view");
-            let ((), plain) = record(|| {
-                let _ = frame.complete_rows::<tables::Countries>(slot).unwrap().get(7);
-            });
-            assert_eq!(plain.len(), 1);
-            assert_eq!(ROWS.with(|rows| rows.borrow().len()), 0, "a recording that wants no rows collects none");
-        }
-    }
 }
 
 impl std::ops::DerefMut for SharedView {
@@ -903,7 +785,7 @@ impl PartialEq<SharedView> for TableView {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct DecodedFrame {
     pub branch: BranchId,
     pub hour: Hour,
@@ -1031,7 +913,7 @@ impl From<DecodedFrame> for FrameInput {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum TableUpdate {
     Snapshot(TableRows),
     Delta {
@@ -1060,7 +942,7 @@ pub enum TableUpdate {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct Frame {
     pub branch: BranchId,
     pub hour: Hour,
@@ -1093,7 +975,7 @@ impl EncodedFrame {
         crate::envelope::seal_record(self.bytes)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn record_storage(&self) -> (*const u8, usize) {
         (self.bytes.as_ptr(), self.bytes.capacity())
@@ -1322,7 +1204,7 @@ fn validate_delta_keys(
     Ok(())
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn current_absence(table: TableId) -> Option<TableView> {
     if let Some(reason) = table.retired_refusal() {
@@ -1333,7 +1215,7 @@ pub fn current_absence(table: TableId) -> Option<TableView> {
     })
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn retire_absent(mut frame: DecodedFrame) -> DecodedFrame {
     for table in TableId::ALL {
@@ -1344,6 +1226,3 @@ pub fn retire_absent(mut frame: DecodedFrame) -> DecodedFrame {
     }
     frame
 }
-
-#[cfg(test)]
-mod tests;

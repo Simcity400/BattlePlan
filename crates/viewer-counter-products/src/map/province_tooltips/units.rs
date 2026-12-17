@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use std::{cmp::Reverse, collections::BTreeMap, io};
 use viewer_runtime::count_math::{count_range_seeded, ratio};
 
@@ -101,16 +102,12 @@ pub fn summary(
     loc: &Localisation,
     nato: bool,
 ) -> Result<String, String> {
-    let orders = frame
-        .complete::<tables::ProvinceUnitOrder>()
-        .map_err(|e| e.to_string())?;
+    let orders = whole_rows::<tables::ProvinceUnitOrder>(frame)?;
     let order = orders
         .binary_search_by_key(&province, |r| r.province)
         .map(|i| &orders[i])
         .map_err(|_| format!("ProvinceUnitOrder province {province} is absent"))?;
-    let divisions = frame
-        .complete::<tables::Divisions>()
-        .map_err(|e| e.to_string())?;
+    let divisions = whole_rows::<tables::Divisions>(frame)?;
     let land: Vec<_> = order
         .mixed
         .iter()
@@ -134,12 +131,8 @@ pub(crate) fn summary_prepared(
     if prepared.groups.is_empty() {
         return Ok(String::new());
     }
-    let templates = frame
-        .complete::<tables::DivisionTemplateIcons>()
-        .map_err(|e| e.to_string())?;
-    let clock = frame
-        .complete::<tables::Clock>()
-        .map_err(|e| e.to_string())?
+    let templates = whole_rows::<tables::DivisionTemplateIcons>(frame)?;
+    let clock = whole_rows::<tables::Clock>(frame)?
         .first()
         .ok_or("unit composition Clock row is absent")?;
     let tokens = TokenNames::new(frame).map_err(|e| e.to_string())?;
@@ -169,9 +162,7 @@ pub(crate) fn summary_prepared(
         {
             100_000
         } else {
-            let rows = frame
-                .complete::<tables::CountryIntel>()
-                .map_err(|e| e.to_string())?;
+            let rows = whole_rows::<tables::CountryIntel>(frame)?;
             let raw = rows
                 .iter()
                 .find(|r| {
@@ -205,9 +196,7 @@ pub(crate) fn prepare_members(
     let Some(first) = members.first() else {
         return Ok(PreparedMembers::default());
     };
-    let divisions = frame
-        .complete::<tables::Divisions>()
-        .map_err(|e| e.to_string())?;
+    let divisions = whole_rows::<tables::Divisions>(frame)?;
     let division = |handle| {
         divisions
             .binary_search_by_key(handle, |r| r.id)
@@ -246,9 +235,7 @@ pub(crate) fn prepare_members(
     let fallback = if disclosed {
         first.template
     } else {
-        let icons = frame
-            .complete::<tables::ArmyIconInputs>()
-            .map_err(|e| e.to_string())?;
+        let icons = whole_rows::<tables::ArmyIconInputs>(frame)?;
         let icon = icons
             .binary_search_by_key(&first.id, |r| r.division)
             .map(|i| &icons[i])
@@ -395,6 +382,3 @@ fn count_range(
         [d.minimum, d.maximum, d.range],
     )
 }
-
-#[cfg(test)]
-mod tests;

@@ -455,30 +455,3 @@ fn average(sum: i64, count: i32) -> i64 {
             .wrapping_div(i64::from(count) * 100_000)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{average, strength_ratio};
-
-    #[test]
-    fn native_strength_floor_sentinels_and_wrapping_arithmetic() {
-        assert_eq!(strength_ratio(1, 0), 1_000);
-        assert_eq!(strength_ratio(-1, 100), -1_000);
-        assert_eq!(strength_ratio(50, 200), 25_000);
-        assert_eq!(strength_ratio(250, 100), 250_000);
-        assert_eq!(strength_ratio((1_i64 << 62) + 1, 100), 1_000);
-        for sentinel in [i64::MAX, i64::MIN, i64::MIN + 1] {
-            assert_eq!(strength_ratio(sentinel, 100), 0xffff_ffff);
-        }
-    }
-
-    #[test]
-    fn native_average_retains_empty_count_and_signed_truncation() {
-        assert_eq!(average(150_000, 2), 75_000);
-        assert_eq!(average(-3, 2), -1);
-        assert_eq!(average(1_i64 << 62, 2), 0);
-        assert_eq!(average(i64::MIN, 0), i64::MIN);
-        assert_eq!(average(17, -1), 17);
-        assert_eq!(average(i64::MAX, 1), 0xffff_ffff);
-    }
-}

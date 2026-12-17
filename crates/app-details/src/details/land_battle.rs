@@ -7,9 +7,6 @@ use scene_marks::Rect;
 pub const DETAILS_TAB: &str = "Details";
 pub const COURSE_UNREAD: &str = "The battle’s course couldn’t be read.";
 pub const TRY_AGAIN: &str = "Try Again";
-pub const ATTACKER_ROLE: &str = "Attacker";
-pub const DEFENDER_ROLE: &str = "Defender";
-pub const RESULT_LABEL: &str = "Result";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CourseState {

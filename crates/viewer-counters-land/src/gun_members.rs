@@ -2,7 +2,6 @@
 use content_reader_map::map::{MapData, ProvinceKind};
 use crate::land::{CounterTables, GunUnit, LandUnit};
 use dashboard_text::table_access::TokenKeys;
-use std::collections::BTreeSet;
 use viewer_counter_kit::{CounterMap, type_tint, unit_flag_owner};
 use viewer_foundation::movement_timing::MovementContent;
 use viewer_foundation::perspective::{SharingUnknown, Sight, Vision};
@@ -303,11 +302,4 @@ impl GunJoins for TodayGunJoins<'_, '_> {
     fn destination_enemy(&self, gun: &GunFields<'_>) -> Result<bool, &'static str> {
         self.land.guns.destination_enemy.get(&gun.id).copied().unwrap_or(Err("last ordinary-route province hostility"))
     }
-}
-
-pub struct TodayGuns {
-    pub guns: Vec<(u64, Gun)>,
-    pub complete: bool,
-    pub recorded: usize,
-    pub refused: BTreeSet<String>,
 }

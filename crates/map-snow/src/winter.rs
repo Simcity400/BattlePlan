@@ -15,69 +15,10 @@ pub struct SnowDefines {
     pub total: [f32; 2],
 }
 
-pub trait Factors {
-    fn snow_factors(&self, snow: &[Option<i64>]) -> io::Result<SnowFactors>;
-    fn snow_records(&self) -> Option<&[Vec<SnowRecord>]> {
-        None
-    }
-    fn snow_factor_at(
-        &self,
-        index: usize,
-        snow: &map_display_data::Paged<Option<i64>>,
-    ) -> io::Result<Option<f32>> {
-        Ok(self.snow_factors_paged(snow)?[index])
-    }
-    fn snow_factors_paged(
-        &self,
-        snow: &map_display_data::Paged<Option<i64>>,
-    ) -> io::Result<SnowFactors> {
-        self.snow_factors(snow.try_as_slice()?)
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct Winter {
     pub defines: SnowDefines,
     pub records: Vec<Vec<SnowRecord>>,
-}
-impl Factors for Winter {
-    fn snow_records(&self) -> Option<&[Vec<SnowRecord>]> {
-        Some(&self.records)
-    }
-    fn snow_factor_at(
-        &self,
-        index: usize,
-        snow: &map_display_data::Paged<Option<i64>>,
-    ) -> io::Result<Option<f32>> {
-        Ok(snow_factor_with(
-            &self.records[index],
-            |province| snow.get(province as usize).copied().flatten(),
-            self.defines,
-        ))
-    }
-    fn snow_factors_paged(
-        &self,
-        snow: &map_display_data::Paged<Option<i64>>,
-    ) -> io::Result<SnowFactors> {
-        SnowFactors::try_from_iter(
-            self.records.len(),
-            self.records.iter().map(|records| {
-                snow_factor_with(
-                    records,
-                    |province| snow.get(province as usize).copied().flatten(),
-                    self.defines,
-                )
-            }),
-        )
-    }
-    fn snow_factors(&self, snow: &[Option<i64>]) -> io::Result<SnowFactors> {
-        SnowFactors::try_from_iter(
-            self.records.len(),
-            self.records
-                .iter()
-                .map(|records| snow_factor(records, snow, self.defines)),
-        )
-    }
 }
 pub fn read_post_effects(layers: &ResolvedLayers) -> io::Result<parser::Document> {
     let file = "gfx/posteffect_volumes.txt";

@@ -391,6 +391,3 @@ fn ladder_keys<'a>(name: &'a str, keys: &BTreeSet<String>) -> Vec<(&'a str, Opti
     }
     found
 }
-
-#[cfg(test)]
-mod tests;

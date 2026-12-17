@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{Content, DecodedFrame, State, loc};
 use dashboard_base::products::equipment_icon::{self, Icon, IconHour};
 use content_reader_localisation::localisation::Argument;
@@ -224,10 +225,7 @@ impl<'a> Sources<'a> {
         if pool.variants.is_empty() {
             return Ok(0);
         }
-        let stats = self
-            .frame
-            .complete::<tables::VariantStats>()
-            .map_err(|e| e.to_string())?;
+        let stats = whole_rows::<tables::VariantStats>(self.frame)?;
         let mut total = 0_i64;
         let mut amount = 0_i64;
         for &(id, count) in &pool.variants {
@@ -377,24 +375,5 @@ fn newlines(text: &mut String, count: usize) {
     let present = text.bytes().rev().take_while(|&byte| byte == b'\n').count();
     for _ in present..count {
         text.push('\n');
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn variant_stat_lane_withholding_is_named_and_never_coerced_to_zero() {
-        let mut row = VariantStatsRow {
-            variant: 42,
-            values: [Some(250_000); 10],
-            ..Default::default()
-        };
-        assert_eq!(row.stat(VariantStatsRow::AIR_DEFENCE), Ok(250_000));
-        row.values[VariantStatsRow::AIR_DEFENCE] = None;
-        let error = row.stat(VariantStatsRow::AIR_DEFENCE).unwrap_err();
-        assert!(error.contains("air_defence"), "{error}");
-        assert!(error.contains("42"), "{error}");
     }
 }

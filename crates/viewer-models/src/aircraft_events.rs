@@ -35,16 +35,6 @@ pub fn callback(id: &str, side: u8, track: usize, count: usize) -> Option<u32> {
     )
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn scenario_requests(
-    events: &[mesh::EntityEvent],
-    speed: f32,
-    actor: &super::entity_animation::Rig,
-    count: usize,
-    track: usize,
-) -> Vec<Request> {
-    scenario_side_requests(events, speed, actor, 0, count, track)
-}
 
 pub fn scenario_side_requests(
     events: &[mesh::EntityEvent],

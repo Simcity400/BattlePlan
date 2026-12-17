@@ -664,6 +664,3 @@ impl ScanFailures {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

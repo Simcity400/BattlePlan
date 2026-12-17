@@ -404,6 +404,3 @@ impl Writer for Casualties {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

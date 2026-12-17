@@ -13,33 +13,7 @@ use crate::breakdown::level::{self, Colour, Level, Memory, Piece, Room, Rules, S
 use crate::breakdown::model::{BreakdownModel, BreakdownSpec, Detail, Form, Kind, col};
 use widget_core::model::Spec;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Size {
-    Tiny,
-    Compressed,
-    Medium,
-    Wide,
-}
-
-impl Size {
-    pub fn of(body: Rect, cx: &Ctx<'_>) -> Self {
-        let st = &cx.styles.breakdown;
-        let width = body.width() + cx.styles.frame.body_pad_x + cx.styles.frame.body_pad_x;
-        if width >= st.wide_min {
-            Size::Wide
-        } else if width >= st.medium_min {
-            Size::Medium
-        } else if width >= st.compressed_min {
-            Size::Compressed
-        } else {
-            Size::Tiny
-        }
-    }
-
-    pub fn compact(self) -> bool {
-        self < Size::Wide
-    }
-}
+pub use widget_core::Size;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Seen2 {
@@ -334,21 +308,12 @@ pub fn room_rows(body: Rect, cx: &Ctx<'_>) -> usize {
     (h / st.row_height).floor().max(0.0) as usize
 }
 
-pub fn layout(model: &BreakdownModel, _next: Option<&BreakdownModel>, state: &BreakdownState, body: Rect, cx: &Ctx<'_>) -> BreakdownLayout {
-    layout_from(model, state, body, cx, None)
-}
-
-pub fn relayout(model: &BreakdownModel, _next: Option<&BreakdownModel>, state: &BreakdownState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, Breakdown>) -> BreakdownLayout {
-    if previous.body == body && previous.state == state && previous.model == model {
-        return previous.layout;
-    }
-    let prior = previous.layout;
-    layout_from(model, state, body, cx, Some(prior))
-}
-
-#[cfg(test)]
-thread_local! {
-    pub(crate) static CHECKED: std::cell::RefCell<Vec<Form>> = const { std::cell::RefCell::new(Vec::new()) };
+pub fn layout(model: &BreakdownModel, _next: Option<&BreakdownModel>, state: &BreakdownState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Breakdown>>) -> BreakdownLayout {
+    let prior = match previous {
+        Some(p) if p.body == body && p.state == state && p.model == model => return p.layout,
+        other => other.map(|p| p.layout),
+    };
+    layout_from(model, state, body, cx, prior)
 }
 
 struct Fitting<'a, 'b> {
@@ -396,8 +361,6 @@ impl Fitting<'_, '_> {
     }
 
     fn listed(&self, state: &BreakdownState, form: Form, named: Option<usize>) -> bool {
-        #[cfg(test)]
-        CHECKED.with(|checked| checked.borrow_mut().push(form));
         let shut = match named.filter(|_| !state.legend_open) {
             Some(named) => named,
             None => self.fit(&BreakdownState { legend_open: false, ..state.clone() }, form).0,
@@ -407,7 +370,7 @@ impl Fitting<'_, '_> {
 }
 
 fn fitting<R>(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &Ctx<'_>, tree: &Tree, then: impl FnOnce(&Fitting<'_, '_>) -> R) -> R {
-    let size = Size::of(body, cx);
+    let size = Size::breakdown(body, cx);
     let fresh = fresh_memory(model, state, cx.tokens.followers.rank_cue.jump_hour_count);
     let memory = if fresh { Memory { colours: &[], opened: &state.opened } } else { Memory { colours: &state.colours, opened: &state.opened } };
     let unhidden = (!model.spec.0.hidden.is_empty()).then(|| BreakdownModel { spec: Spec(BreakdownSpec { hidden: Vec::new(), ..model.spec.0.clone() }), ..model.clone() });
@@ -435,7 +398,7 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
     let tree = Tree::of(&model.rows);
     if missing_root(model, state, &tree) {
         let level = level::level(model, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 0, small: false, rules: Rules::of(&cx.styles.breakdown, cx.tokens), tokens: cx.tokens });
-        let c = Cx { model, state, cx, size: Size::of(body, cx), level, form: model.spec.0.form };
+        let c = Cx { model, state, cx, size: Size::breakdown(body, cx), level, form: model.spec.0.form };
         let mut l = empty_layout(&c, body);
         l.missing_root = Some(format!("{} {NOT_IN_RECORDING}", state.root_label.as_deref().unwrap_or("This Part")));
         return l;

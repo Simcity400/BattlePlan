@@ -1,6 +1,4 @@
 use super::{Inputs, pack};
-#[cfg(test)]
-use map_display_data::landscape::ColourState;
 use map_display_data::landscape::Style;
 use dashboard_text::scripted_text::{EventObject, EventScope, EventScopes, Link};
 use dashboard_text::triggers::{Eval, Evaluator, Temps};
@@ -12,19 +10,9 @@ use viewer_foundation::tables::core;
 
 const FIXED5: i64 = 100_000;
 
-#[cfg(test)]
-const HOURS_PER_DAY: i32 = 24;
-
 pub(super) const FLAT_GRADIENT: u8 = 244;
 
 pub(super) use map_display_data::landscape::TargetId;
-#[cfg(test)]
-pub(super) use map_display_data::landscape::{Border, LayerState};
-
-#[cfg(test)]
-pub(super) fn refreshes(previous: Option<&ColourState>, update_daily: bool, hour: i32) -> bool {
-    previous.is_none() || (update_daily && hour.rem_euclid(HOURS_PER_DAY) == 0)
-}
 
 pub(super) fn forced_refresh(mode: &str, inputs: &Inputs) -> Result<bool, String> {
     use replay_data::rows::{MapEventFamily, MapEventPayload};
@@ -226,35 +214,4 @@ fn choose(
             .map_err(|why| why.to_string())
     })
     .transpose()
-}
-
-#[cfg(test)]
-pub(super) fn borders(
-    mode: &str,
-    side: &str,
-    layer: &Layer,
-    inputs: &Inputs,
-    previous: Option<&LayerState>,
-    refresh: bool,
-    warnings: &mut Vec<String>,
-) -> LayerState {
-    let state = if refresh {
-        map_display_data::landscape::apply_layer(&close(mode, side, layer, inputs).unwrap(), previous)
-    } else {
-        previous.cloned().unwrap_or_default()
-    };
-    let mut expected_warnings = Vec::new();
-    let expected = super::colour_oracle::borders(
-        mode,
-        side,
-        layer,
-        inputs,
-        previous,
-        refresh,
-        &mut expected_warnings,
-    );
-    assert_eq!(state, expected);
-    assert_eq!(state.refusals, expected_warnings);
-    warnings.extend(state.refusals.iter().cloned());
-    state
 }

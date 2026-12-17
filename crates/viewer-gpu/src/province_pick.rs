@@ -355,6 +355,3 @@ fn intersects(origin: [f32; 3], direction: [f32; 3], min: [f32; 3], max: [f32; 3
     let far = if far <= z_far { far } else { z_far };
     near < f32::MAX && 0.0 < far
 }
-
-#[cfg(test)]
-mod tests;

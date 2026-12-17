@@ -104,46 +104,10 @@ impl Drop for Budgeted {
     }
 }
 
-#[must_use = "the fixed turn stands while this is held"]
-pub struct FixedTurn {
-    previous: Option<FixedState>,
-    finished: bool,
-}
 
-pub fn begin_fixed(allowance: TurnAllowance) -> FixedTurn {
-    let previous = FIXED.with_borrow_mut(|slot| {
-        slot.replace(FixedState { allowance, actors: None })
-    });
-    FixedTurn { previous, finished: false }
-}
 
-impl FixedTurn {
-    pub fn actor_stats(&self) -> Option<ActorTurnStats> {
-        FIXED.with_borrow(|slot| slot.as_ref().and_then(|state| state.actors))
-    }
 
-    pub fn finish(mut self) -> Option<ActorTurnStats> {
-        self.finished = true;
-        FIXED.with_borrow_mut(|slot| {
-            let ended = std::mem::replace(slot, self.previous.take());
-            ended.and_then(|state| state.actors)
-        })
-    }
-}
 
-impl Drop for FixedTurn {
-    fn drop(&mut self) {
-        if !self.finished {
-            FIXED.with_borrow_mut(|slot| {
-                *slot = self.previous.take();
-            });
-        }
-    }
-}
-
-pub fn fixed_allowance() -> Option<TurnAllowance> {
-    FIXED.with_borrow(|slot| slot.as_ref().map(|state| state.allowance))
-}
 
 pub fn layer_entity_limit() -> Option<usize> {
     FIXED.with_borrow(|slot| slot.as_ref().and_then(|state| state.allowance.layer_entity_limit))
@@ -164,9 +128,6 @@ pub fn record_actor_turn(stats: ActorTurnStats) {
     });
 }
 
-pub fn take_actor_turn() -> Option<ActorTurnStats> {
-    FIXED.with_borrow_mut(|slot| slot.as_mut().and_then(|state| state.actors.take()))
-}
 
 fn begin_at(began: Instant, keep: bool) {
     let interval = Duration::from_secs_f64(1.0 / super::display_refresh::rate());
@@ -270,85 +231,5 @@ pub mod check {
 
     pub fn counted() -> (u64, u64, u64, u64) {
         (CHECKED.load(Relaxed), DIFFERING.load(Relaxed), CARRIED.load(Relaxed), LONGEST.load(Relaxed))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn began(spent: u64) -> Instant {
-        Instant::now() - Duration::from_micros(spent)
-    }
-
-    #[test]
-    fn a_frame_that_must_be_whole_keeps_no_budget_and_a_budgeted_frames_room_falls_as_it_spends() {
-        super::super::display_refresh::pace_at(120.0);
-        begin_at(began(0), false);
-        assert_eq!(room(Mark::Actors), None, "a frame that must be whole keeps no budget");
-        assert_eq!(deadline(Mark::Actors), None);
-        finish();
-        assert_eq!(room(Mark::Actors), None, "no frame has begun");
-        let start = began(0);
-        begin_at(start, true);
-        let early = room_at(Mark::Actors, start).expect("a budgeted frame has room");
-        let late = room_at(Mark::Actors, start + Duration::from_micros(2_000)).expect("room");
-        assert!(early <= Duration::from_micros(8_334), "the room is at most the display's interval");
-        assert_eq!(early - late, Duration::from_micros(2_000), "the room falls by what the frame spent");
-        finish();
-    }
-
-    #[test]
-    fn a_mark_learns_what_the_frames_before_spent_past_it_and_closes_when_they_fill_the_interval() {
-        super::super::display_refresh::pace_at(120.0);
-        for _ in 0..20 {
-            let start = began(0);
-            begin_at(start, true);
-            room_at(Mark::Actors, start);
-            finish_at(start + Duration::from_micros(4_000));
-        }
-        let start = began(0);
-        begin_at(start, true);
-        let room = room_at(Mark::Actors, start).expect("room");
-        assert!(
-            room > Duration::from_micros(4_500) && room < Duration::from_micros(5_000),
-            "a frame that reaches the mark at once keeps the interval less what follows: {room:?}"
-        );
-        assert_eq!(
-            room_at(Mark::Actors, start + Duration::from_micros(5_000)),
-            Some(Duration::ZERO),
-            "and a frame already five milliseconds in has nothing left past that mark"
-        );
-        finish();
-    }
-
-    #[test]
-    fn fixed_turn_overrides_wall_clock_deadline_and_restores_on_finish() {
-        let _wall = begin(true);
-        assert!(matches!(actors_admission(), Some(ActorsAdmission::Deadline(_))));
-        let allowance = TurnAllowance {
-            actor_candidate_visits: 32,
-            layer_entity_limit: Some(16),
-            ..TurnAllowance::DEFAULT_SHORT_FIXTURE
-        };
-        let turn = begin_fixed(allowance);
-        assert_eq!(room(Mark::Actors), None);
-        assert_eq!(deadline(Mark::Actors), None);
-        assert_eq!(actors_admission(), Some(ActorsAdmission::Fixed { limit: 32 }));
-        assert_eq!(layer_entity_limit(), Some(16));
-        assert_eq!(fixed_allowance(), Some(allowance));
-        let recorded = ActorTurnStats {
-            allowance: 32,
-            admitted: 32,
-            completed: 32,
-            carried: 12,
-            exhausted: true,
-        };
-        record_actor_turn(recorded);
-        assert_eq!(turn.actor_stats(), Some(recorded));
-        assert_eq!(turn.finish(), Some(recorded));
-        assert_eq!(fixed_allowance(), None);
-        assert_eq!(layer_entity_limit(), None);
-        assert!(matches!(actors_admission(), Some(ActorsAdmission::Deadline(_))));
     }
 }

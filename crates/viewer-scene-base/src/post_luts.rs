@@ -39,16 +39,15 @@ impl LutRenderer {
             height: LUT_SIZE[1],
             depth_or_array_layers: layers,
         };
-        let source = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("post source colour cubes"),
-            size: extent(assets.luts.len() as u32),
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        let source = shader_pipeline::gpu::texture_2d(
+            device,
+            "post source colour cubes",
+            extent(assets.luts.len() as u32),
+            1,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            &[],
+        );
         let sources = (0..assets.luts.len() as u32)
             .zip(&assets.luts)
             .map(|(layer, lut)| {
@@ -82,19 +81,16 @@ impl LutRenderer {
             })
             .collect();
         let target = || {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some("post blended colour cube"),
-                    size: extent(1),
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Bgra8Unorm,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING
-                        | wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
+            shader_pipeline::gpu::texture_2d(
+                device,
+                "post blended colour cube",
+                extent(1),
+                1,
+                wgpu::TextureFormat::Bgra8Unorm,
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                &[],
+            )
+            .create_view(&Default::default())
         };
         Ok(Self {
             compiled: super::compiled_luts::Blends::new(device, &assets.lut_shader)?,

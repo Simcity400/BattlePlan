@@ -1,7 +1,5 @@
 use replay_data::rows::{ModifierBreakdownNode, NavalMissionLedgerRow};
-use super::{BTreeMap, BTreeSet, Fact, HashMap, Hour, ModifierDefinitionRow, TokenError, data, derive, io, keys, naval_missions, tables};
-#[cfg(test)]
-use super::{CountryIntelRow, NativeInputs};
+use super::{BTreeMap, BTreeSet, Fact, HashMap, Hour, ModifierDefinitionRow, TokenError, whole_rows, derive, io, keys, naval_missions, tables};
 use content_reader_localisation::{localisation::Argument, localisation::Localisation};
 use viewer_foundation::tooltip_text::{self, Tooltip};
 
@@ -277,14 +275,14 @@ fn pride_hover(hour: &Hour<'_>, out: &mut Prepared) -> Fact<()> {
         .ids
         .get(&hour.ours)
         .ok_or("viewing navy country is unavailable")?;
-    let country = data::<tables::CountryCounterInputs>(hour.frame)?
+    let country = whole_rows::<tables::CountryCounterInputs>(hour.frame)?
         .iter()
         .find(|row| row.country == *owner)
         .ok_or("viewing navy pride reference is unavailable")?;
     if country.pride_of_the_fleet == 0 {
         return Ok(());
     }
-    let Some(ship) = data::<tables::Ships>(hour.frame)?
+    let Some(ship) = whole_rows::<tables::Ships>(hour.frame)?
         .iter()
         .find(|row| row.id == country.pride_of_the_fleet)
     else {
@@ -645,28 +643,4 @@ fn escort_force(hour: &mut Hour<'_>, handle: u64, efficiency: i64, out: &mut Pre
     );
     out.gap(false, 1);
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Localisation, Prepared, percent};
-    #[test]
-    fn efficiency_colour_uses_unclamped_value() {
-        assert_eq!(percent(-1), "\u{11}R0%\u{11}!");
-        assert_eq!(percent(74_999), "\u{11}R74%\u{11}!");
-        assert_eq!(percent(75_000), "\u{11}Y75%\u{11}!");
-        assert_eq!(percent(100_001), "100%");
-    }
-    #[test]
-    fn append_and_ensure_newlines_are_distinct() {
-        let mut text = Prepared::default();
-        text.line(false, 0, "A", vec![]);
-        text.newline(false);
-        text.gap(false, 2);
-        text.line(false, 0, "B", vec![]);
-        assert_eq!(
-            text.render(&Localisation::default(), "english", None).title,
-            "A\n\nB"
-        );
-    }
 }

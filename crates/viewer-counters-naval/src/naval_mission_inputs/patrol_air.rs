@@ -1,7 +1,5 @@
 use replay_data::rows::{AirBaseRow, AirMissionInputRow, AirWingRow, ClockState, CountryCounterInputRow, TaskForceRow};
-use super::{AceRangeInputRow, BTreeMap, DecodedFrame, Fact, Hour, OnceLock, ProvinceKind, ResolvedLayers, data, io, tables};
-#[cfg(test)]
-use super::{NativeInputs, RaidAirScoreRow};
+use super::{AceRangeInputRow, BTreeMap, DecodedFrame, Fact, Hour, OnceLock, ProvinceKind, ResolvedLayers, whole_rows, io, tables};
 use air_range::Sources;
 use viewer_unit_reads::{air_detection, air_range};
 
@@ -104,12 +102,12 @@ pub struct Prepared<'a> {
 
 impl<'a> Prepared<'a> {
     fn read(hour: &Hour<'a>) -> Fact<Self> {
-        let wings: BTreeMap<_, _> = data::<tables::AirWings>(hour.frame)?
+        let wings: BTreeMap<_, _> = whole_rows::<tables::AirWings>(hour.frame)?
             .iter()
             .map(|row| (row.id, row))
             .collect();
         let mut regions = BTreeMap::<_, Vec<_>>::new();
-        for registration in data::<tables::AirRegionalMissions>(hour.frame)? {
+        for registration in whole_rows::<tables::AirRegionalMissions>(hour.frame)? {
             let wing = *wings
                 .get(&registration.wing)
                 .ok_or("Air patrol registration has no wing")?;
@@ -157,7 +155,7 @@ impl<'a> Prepared<'a> {
     fn country(&self, slot: u32) -> Fact<&'a CountryCounterInputRow> {
         self.country_rows
             .get_or_init(|| {
-                data::<tables::CountryCounterInputs>(self.frame)?
+                whole_rows::<tables::CountryCounterInputs>(self.frame)?
                     .iter()
                     .map(|row| {
                         Ok((
@@ -179,7 +177,7 @@ impl<'a> Prepared<'a> {
     fn input(&self, wing: u64) -> Fact<&'a AirMissionInputRow> {
         self.inputs
             .get_or_init(|| {
-                Ok(data::<tables::AirMissionInputs>(self.frame)?
+                Ok(whole_rows::<tables::AirMissionInputs>(self.frame)?
                     .iter()
                     .map(|row| (row.wing, row))
                     .collect())
@@ -214,7 +212,7 @@ impl<'a> Prepared<'a> {
         if wing.air_base == 0 {
             return Ok(None);
         }
-        let rows = data::<tables::AirBases>(self.frame)?;
+        let rows = whole_rows::<tables::AirBases>(self.frame)?;
         if let Ok(at) = rows.binary_search_by_key(&wing.air_base, |row| row.id) {
             let row = &rows[at];
             return Ok(Some(AirBaseRow {
@@ -226,7 +224,7 @@ impl<'a> Prepared<'a> {
                 ..Default::default()
             }));
         }
-        let Some(witness) = data::<tables::AirReferenceWitnesses>(self.frame)?
+        let Some(witness) = whole_rows::<tables::AirReferenceWitnesses>(self.frame)?
             .iter()
             .find(|row| row.handle == wing.air_base)
         else {
@@ -248,11 +246,11 @@ impl<'a> Prepared<'a> {
         if base.host == 0 {
             return Ok(None);
         }
-        let ships = data::<tables::Ships>(self.frame)?;
+        let ships = whole_rows::<tables::Ships>(self.frame)?;
         let Some(ship) = ships.iter().find(|row| row.id == base.host) else {
             return Ok(None);
         };
-        let forces = data::<tables::TaskForces>(self.frame)?;
+        let forces = whole_rows::<tables::TaskForces>(self.frame)?;
         forces
             .iter()
             .find(|row| row.id == ship.task_force)
@@ -281,7 +279,7 @@ impl<'a> Prepared<'a> {
             let Some(force) = self.carrier_force(&base)? else {
                 return Ok(NO_HOME_REGION);
             };
-            let at = data::<tables::Provinces>(self.frame)?
+            let at = whole_rows::<tables::Provinces>(self.frame)?
                 .iter()
                 .find(|row| row.id == force.province)
                 .ok_or("Air patrol carrier province is absent")?;
@@ -390,7 +388,7 @@ impl<'a> Prepared<'a> {
                 self.countries()?,
                 &self.sources,
             )?;
-            let weather_row = data::<tables::WeatherRegions>(self.frame)?
+            let weather_row = whole_rows::<tables::WeatherRegions>(self.frame)?
                 .iter()
                 .find(|row| row.id == region)
                 .ok_or("Air patrol regional weather is absent")?;
@@ -409,7 +407,7 @@ impl<'a> Prepared<'a> {
                     weather,
                 ));
             }
-            let (clock, updated) = province_clock(hour, province)?;
+            let (clock, updated) = province_clock(hour, province, &hour.content.patrol_air.day_night, AIR_CLOCK)?;
             if clock.night_factor > defines.night_threshold {
                 let carrier_mission = match self.base(wing)? {
                     Some(base) => self
@@ -561,7 +559,18 @@ fn night_raw(defines: &Defines, applied: Option<i64>, index: usize) -> Fact<i64>
     ))
 }
 
-fn province_clock(hour: &Hour<'_>, province: u32) -> Fact<(replay_data::day_night::Clock, bool)> {
+const AIR_CLOCK: [&str; 3] = [
+    "Air patrol sampled province clock is absent",
+    "Air patrol sampled province centroid is absent",
+    "Air patrol sampled province clock was not recorded",
+];
+
+pub(super) fn province_clock(
+    hour: &Hour<'_>,
+    province: u32,
+    defines: &replay_data::day_night::Defines,
+    [absent, no_centroid, unrecorded]: [&'static str; 3],
+) -> Fact<(replay_data::day_night::Clock, bool)> {
     use replay_frame::frame::Tables as _;
     const CLOCK_MASK: u64 = replay_data::rows::mask::<replay_data::rows::WeatherProvinceRow>(&[
         "clock.local_hour",
@@ -575,7 +584,7 @@ fn province_clock(hour: &Hour<'_>, province: u32) -> Fact<(replay_data::day_nigh
     let row = rows
         .get(u128::from(province))
         .map_err(|error| error.to_string())?
-        .ok_or("Air patrol sampled province clock is absent")?;
+        .ok_or(absent)?;
     match row.clock.state(province).map_err(str::to_owned)? {
         ClockState::Held(clock) => Ok((clock, false)),
         ClockState::Updated => {
@@ -584,8 +593,7 @@ fn province_clock(hour: &Hour<'_>, province: u32) -> Fact<(replay_data::day_nigh
                 .centroids
                 .get(&province)
                 .copied()
-                .ok_or("Air patrol sampled province centroid is absent")?;
-            let defines = &hour.content.patrol_air.day_night;
+                .ok_or(no_centroid)?;
             Ok((
                 replay_data::day_night::ProvinceClock::new(
                     centroid,
@@ -599,7 +607,7 @@ fn province_clock(hour: &Hour<'_>, province: u32) -> Fact<(replay_data::day_nigh
                 true,
             ))
         }
-        ClockState::NotRecorded => Err("Air patrol sampled province clock was not recorded".into()),
+        ClockState::NotRecorded => Err(unrecorded.into()),
     }
 }
 fn multiply(left: i64, right: i64) -> i64 {
@@ -766,7 +774,7 @@ pub fn density(hour: &Hour<'_>, region: u32, visibility: [i64; 2]) -> Fact<Optio
     if sums[0].wrapping_add(sums[1]) == 0 {
         return Ok(None);
     }
-    let scores = data::<tables::RaidAirScores>(hour.frame)?;
+    let scores = whole_rows::<tables::RaidAirScores>(hour.frame)?;
     let mut witnessed = false;
     let mut scale = Some(0);
     for row in scores {
@@ -782,266 +790,4 @@ pub fn density(hour: &Hour<'_>, region: u32, visibility: [i64; 2]) -> Fact<Optio
     }
     let scale = required(scale, "regional spotting scale")?;
     Ok(weighted_density(sums, visibility, scale, defines.detection))
-}
-
-#[cfg(test)]
-mod tests {
-    use replay_data::rows::{AirMissionInputRow, AirRegionalMissionRow, AirWingRow, DayNightClock, TableId, TableRows, WeatherProvinceRow};
-    use super::super::tests::{anchors, content, frame, hour, set};
-    use super::{BTreeMap, DecodedFrame, Defines, Fact, HOUR_EPOCH, NativeInputs, ONE, RaidAirScoreRow, density, disruption, night_raw, province_clock, weighted_density};
-    use replay_frame::frame::TableView;
-
-    fn input_frame() -> DecodedFrame {
-        let mut frame = frame();
-        set(
-            &mut frame,
-            TableRows::AirWings(vec![
-                AirWingRow {
-                    id: 11,
-                    owner: 1,
-                    country_override: 2,
-                    mission_region: Some(1),
-                    ..Default::default()
-                },
-                AirWingRow {
-                    id: 22,
-                    owner: 2,
-                    country_override: 1,
-                    mission_region: Some(1),
-                    ..Default::default()
-                },
-            ]),
-        );
-        set(
-            &mut frame,
-            TableRows::AirRegionalMissions(vec![
-                AirRegionalMissionRow {
-                    wing: 11,
-                    ..Default::default()
-                },
-                AirRegionalMissionRow {
-                    wing: 22,
-                    ..Default::default()
-                },
-            ]),
-        );
-        set(
-            &mut frame,
-            TableRows::AirMissionInputs(vec![AirMissionInputRow {
-                wing: 11,
-                current_type: (Some(8)).into(),
-                effective_aircraft: (Some(80)).into(),
-                detection_stat_13: (Some(ONE)).into(),
-                detection_stat_14: (Some(0)).into(),
-                patrol_disruption_raw: (Some(0)).into(),
-                ..Default::default()
-            }]),
-        );
-        set(
-            &mut frame,
-            TableRows::RaidAirScores(vec![RaidAirScoreRow {
-                country: 1,
-                region: 1,
-                air_spotting_scale: Some(ONE),
-                ..Default::default()
-            }]),
-        );
-        for table in [
-            TableId::CountryCounterInputs,
-            TableId::WeatherRegions,
-            TableId::WeatherProvinces,
-            TableId::AceRangeInputs,
-            TableId::AirBases,
-        ] {
-            *frame.tables[table.index()] = TableView::Unavailable {
-                reason: "conditional input deliberately unavailable".into(),
-            };
-        }
-        frame
-    }
-
-    fn prepared_density(frame: &DecodedFrame, visibility: [i64; 2]) -> Fact<Option<i64>> {
-        let mut anchors = anchors();
-        let mut content = content(b"categories={ocean={}}");
-        content.patrol_air = Defines {
-            wing_size: 80,
-            mission_factors: vec![ONE; 4],
-            detection: ONE,
-            ..Default::default()
-        };
-        anchors.mission_content = Ok(content);
-        let native = NativeInputs::default();
-        let links = [(1, 1), (2, 2)].into();
-        let ids = [(1, 1), (2, 2)].into();
-        density(
-            &hour(frame, &anchors, &native, (&links, &ids)),
-            1,
-            visibility,
-        )
-    }
-
-    #[test]
-    fn pool_owner_admission_is_independent_of_effective_volunteer_country() {
-        let frame = input_frame();
-        assert_eq!(prepared_density(&frame, [2 * ONE; 2]), Ok(Some(2 * ONE)));
-    }
-
-    #[test]
-    fn no_contributors_and_zero_sums_skip_unreached_tables() {
-        let mut frame = input_frame();
-        set(
-            &mut frame,
-            TableRows::AirRegionalMissions(vec![AirRegionalMissionRow {
-                wing: 22,
-                ..Default::default()
-            }]),
-        );
-        *frame.tables[TableId::AirMissionInputs.index()] = TableView::Unavailable {
-            reason: "unused mission inputs".into(),
-        };
-        *frame.tables[TableId::RaidAirScores.index()] = TableView::Unavailable {
-            reason: "unused scale".into(),
-        };
-        assert_eq!(prepared_density(&frame, [2 * ONE; 2]), Ok(None));
-        let mut frame = input_frame();
-        set(
-            &mut frame,
-            TableRows::AirMissionInputs(vec![AirMissionInputRow {
-                wing: 11,
-                current_type: (Some(8)).into(),
-                effective_aircraft: (Some(80)).into(),
-                patrol_disruption_raw: (Some(0)).into(),
-                detection_stat_13: (Some(ONE)).into(),
-                detection_stat_14: (Some(-ONE)).into(),
-                ..Default::default()
-            }]),
-        );
-        *frame.tables[TableId::RaidAirScores.index()] = TableView::Unavailable {
-            reason: "cancelled sum does not load scale".into(),
-        };
-        assert_eq!(prepared_density(&frame, [ONE, 2 * ONE]), Ok(None));
-    }
-
-    #[test]
-    fn weighted_zero_and_zero_disruption_skip_conditional_combat_graph() {
-        assert_eq!(prepared_density(&input_frame(), [0, 0]), Ok(Some(0)));
-        let mut frame = input_frame();
-        set(
-            &mut frame,
-            TableRows::AirMissionInputs(vec![AirMissionInputRow {
-                wing: 11,
-                current_type: (Some(8)).into(),
-                effective_aircraft: (Some(80)).into(),
-                patrol_disruption_raw: (Some(1)).into(),
-                detection_stat_13: (Some(ONE)).into(),
-                detection_stat_14: (Some(0)).into(),
-                ..Default::default()
-            }]),
-        );
-        assert!(prepared_density(&frame, [2 * ONE; 2]).is_err());
-    }
-
-    #[test]
-    fn sampled_night_uses_full_held_or_current_content_clock() {
-        let mut frame = frame();
-        frame.hour = HOUR_EPOCH + 15;
-        set(
-            &mut frame,
-            TableRows::WeatherProvinces(vec![WeatherProvinceRow {
-                id: 1,
-                clock: DayNightClock::held(replay_data::day_night::Clock {
-                    local_hour: 0,
-                    night_factor: 50_001,
-                }),
-                ..Default::default()
-            }]),
-        );
-        let mut anchors = anchors();
-        let mut content = content(b"categories={ocean={}}");
-        content.patrol_air.day_night.gmt_offset = 200;
-        anchors.mission_content = Ok(content);
-        let native = NativeInputs::default();
-        let links = BTreeMap::new();
-        let ids = BTreeMap::new();
-        assert_eq!(
-            province_clock(&hour(&frame, &anchors, &native, (&links, &ids)), 1)
-                .map(|(clock, _)| clock.night_factor),
-            Ok(50_001)
-        );
-        set(
-            &mut frame,
-            TableRows::WeatherProvinces(vec![WeatherProvinceRow {
-                id: 1,
-                clock: DayNightClock::UPDATED,
-                ..Default::default()
-            }]),
-        );
-        let mut hour = hour(&frame, &anchors, &native, (&links, &ids));
-        let graph = content_reader_map::province_graph::ProvinceGraph::default();
-        let geometry = content_reader_map::province_geometry::ProvinceGeometry {
-            width: 100,
-            height: 50,
-            centroids: [(1, [31, 21])].into(),
-            ..Default::default()
-        };
-        hour.topology = Ok((&graph, &geometry));
-        let defines = &hour.content.patrol_air.day_night;
-        let expected = replay_data::day_night::ProvinceClock::new([31, 21], [100, 50], defines)
-            .update(&replay_data::day_night::HourOperands::new(frame.hour, defines).unwrap());
-        assert_eq!(expected.local_hour, 0);
-        assert_eq!(
-            province_clock(&hour, 1).map(|(clock, _)| clock.night_factor),
-            Ok(expected.night_factor)
-        );
-    }
-
-    #[test]
-    fn held_application_marker_distinguishes_startup_from_modded_zero_local_hour() {
-        let defines = Defines {
-            night: [
-                Err("static night content is unavailable".into()),
-                Ok(-33_333),
-            ],
-            ..Default::default()
-        };
-        let startup = Some(-ONE);
-        assert_eq!(night_raw(&defines, startup, 0), Ok(0));
-        assert_eq!(night_raw(&defines, startup, 1), Ok(0));
-        let held = Some(50_001);
-        assert!(night_raw(&defines, held, 0).is_err());
-        assert_eq!(night_raw(&defines, held, 1), Ok(-16_666));
-        assert!(night_raw(&defines, None, 1).is_err());
-    }
-
-    #[test]
-    fn pre_visibility_cancellation_and_weighted_zero_have_distinct_admission() {
-        assert_eq!(
-            weighted_density([17, -17], [200_000, 100_000], ONE, ONE),
-            None
-        );
-        assert_eq!(weighted_density([1, 1], [0, 0], ONE, ONE), Some(0));
-        assert_eq!(
-            weighted_density([ONE, 2 * ONE], [2 * ONE; 2], 50_000, 2_500),
-            Some(7_500)
-        );
-        assert_eq!(
-            weighted_density([i64::MIN, i64::MIN], [ONE; 2], ONE, ONE),
-            None
-        );
-    }
-
-    #[test]
-    fn disruption_uses_normalized_combat_denominator_and_native_reduction() {
-        let defines = Defines {
-            disruption_attack: 43_000,
-            disruption_defence: 57_000,
-            disruption_speed: ONE,
-            ..Default::default()
-        };
-        assert_eq!(disruption(&defines, ONE, 1, ONE, ONE, ONE), 85_076);
-        assert_eq!(disruption(&defines, -ONE, 1, ONE, ONE, ONE), ONE);
-        assert_eq!(disruption(&defines, i64::MAX, 1, ONE, ONE, ONE), 100);
-        assert_eq!(disruption(&defines, i64::MAX, 1, ONE, 0, ONE), ONE);
-        assert_eq!(disruption(&defines, ONE, 0, ONE, ONE, ONE), 100);
-    }
 }

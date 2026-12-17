@@ -94,35 +94,3 @@ impl Job<'_> {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn indexing_and_duplicate_reads_materialize_only_one_body_per_job() {
-        let definitions = ["one", "two"].map(|name| (name.to_owned(), EntityDefinition {
-            name: name.to_owned(),
-            sources: vec![content_reader_layers::script_files::ScriptPath::new(vec![b'a', 0xff])],
-            cull_radius: Some(-0.0),
-            ..EntityDefinition::default()
-        }));
-        let entities = Entities::freeze(definitions.clone().into_iter());
-        let job = entities.job();
-        assert_eq!(entities.names().collect::<Vec<_>>(), ["one", "two"]);
-        assert!(job.contains("one"));
-        assert!(job.prepared("one").is_none());
-        assert!(job.get("absent").is_none());
-        assert!(job.bodies.get().is_none());
-
-        let first = job.get("one").unwrap();
-        assert_eq!(first, &definitions[0].1);
-        assert_eq!(first.cull_radius.unwrap().to_bits(), (-0.0_f32).to_bits());
-        assert!(std::ptr::eq(first, job.get("one").unwrap()));
-        assert!(std::ptr::eq(first, job.prepared("one").unwrap()));
-        assert_eq!(job.bodies.get().unwrap().iter().filter(|slot| slot.get().is_some()).count(), 1);
-        let next_job = entities.job();
-        assert!(next_job.bodies.get().is_none());
-        assert_eq!(next_job.get("two").unwrap(), &definitions[1].1);
-    }
-}

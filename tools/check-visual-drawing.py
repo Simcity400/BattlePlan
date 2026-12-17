@@ -17,8 +17,8 @@ PRIMITIVES = {
     "scene-marks": "the marks and the scene builder every leaf emits",
     "scene-text": "the text shaping and measuring every text mark uses",
     "scene-render": "the renderer that rasterises a scene's marks",
-    "scene-controls": "the controls kit's faces, metrics, timings and steps, without egui (ADR 1423)",
-    "chrome-controls": "the controls kit's egui painters, egui style, focus ring and accessible roles (ADR 1423)",
+    "scene-controls": "the controls kit's faces, metrics, timings and steps, without egui",
+    "chrome-controls": "the controls kit's egui painters, egui style, focus ring and accessible roles",
     "widget-core": "the widget frame, panel, states, flags, icons, drawing context and paints every family draws with",
 }
 FOUNDATIONS = {

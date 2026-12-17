@@ -154,6 +154,3 @@ pub(super) fn name(
     }
     Ok(name)
 }
-
-#[cfg(test)]
-mod tests;

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::layout::{Change, LayoutId, PageId, Placement, PlacementId, TimeMode};
-use crate::machine::{table, Event, Ignored, Kind, Machine, Outcome, Token, Transition};
+use crate::machine::{Event, Ignored, Machine, Outcome, Token};
 
 pub const UNDO_SECONDS: f64 = 6.0;
 
@@ -57,29 +57,7 @@ pub enum FramesEffect {
     Change(PlacementId, Change),
 }
 
-impl Kind for FramesEvent {
-    fn kind(&self) -> &'static str {
-        match self {
-            FramesEvent::Open(..) => "open",
-            FramesEvent::Close => "close",
-            FramesEvent::Set(..) => "set",
-            FramesEvent::Chosen(..) => "chosen",
-            FramesEvent::Reset { .. } => "reset",
-            FramesEvent::Undo => "undo",
-            FramesEvent::Tick(_) => "tick",
-            FramesEvent::Gone(_) => "gone",
-            FramesEvent::Shown(_) => "shown",
-        }
-    }
-}
-
 impl Event for FramesEvent {}
-
-impl Kind for FramesEffect {
-    fn kind(&self) -> &'static str {
-        "change"
-    }
-}
 
 fn settings_of(placement: &Placement) -> Placement {
     Placement { id: PlacementId(0), cell: crate::layout::Cell { x: crate::layout::Share::ZERO, y: 0, w: crate::layout::Share::WHOLE, h: 1 }, ..placement.clone() }
@@ -120,33 +98,6 @@ impl Frames {
 impl Machine for Frames {
     type Event = FramesEvent;
     type Effect = FramesEffect;
-
-    const TABLE: &'static [Transition] = table! {
-        "resting", "open" => "open";
-        "open", "open" => "open";
-        "undoable", "open" => "open";
-        "open", "close" => "resting";
-        "resting", "set" => "resting" ["change"];
-        "open", "set" => "open" ["change"];
-        "open", "set" => "resting" ["change"];
-        "undoable", "set" => "resting" ["change"];
-        "resting", "chosen" => "resting" ["change"];
-        "open", "chosen" => "open" ["change"];
-        "open", "chosen" => "resting" ["change"];
-        "undoable", "chosen" => "resting" ["change"];
-        "resting", "reset" => "undoable" ["change"];
-        "open", "reset" => "undoable" ["change"];
-        "undoable", "reset" => "undoable" ["change"];
-        "undoable", "undo" => "resting" ["change"];
-        "undoable", "tick" => "undoable";
-        "undoable", "tick" => "resting";
-        "open", "gone" => "resting";
-        "undoable", "gone" => "resting";
-        "resting", "shown" => "resting";
-        "open", "shown" => "resting";
-        "undoable", "shown" => "resting";
-    };
-    const RESTING: &'static [&'static str] = &["resting", "open", "undoable"];
 
     fn step(&mut self, event: FramesEvent) -> Outcome<FramesEffect> {
         match (&*self, event) {

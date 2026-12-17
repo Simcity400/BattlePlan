@@ -15,13 +15,7 @@ impl ResolvedLayers {
         version: u32,
         build: impl FnOnce(&Self) -> io::Result<T>,
     ) -> io::Result<T> {
-        let mut hasher = KeyHasher::new();
-        hasher.update_str(namespace);
-        hasher.update_str(name);
-        hasher.update_u32(version);
-        hasher.update_fixed(&self.context);
-        hasher.update_u8(u8::from(super::is_strict()));
-        self.cached_serde(namespace, name, version, hasher.finish(), build)
+        self.cached_content_in(&self.context, namespace, name, version, build)
     }
 
     pub fn cached_recorded_content<T: Serialize + DeserializeOwned>(
@@ -31,11 +25,22 @@ impl ResolvedLayers {
         version: u32,
         build: impl FnOnce(&Self) -> io::Result<T>,
     ) -> io::Result<T> {
+        self.cached_content_in(&self.recorded_cache_digest(), namespace, name, version, build)
+    }
+
+    fn cached_content_in<T: Serialize + DeserializeOwned>(
+        &self,
+        context: &[u8; 32],
+        namespace: &str,
+        name: &str,
+        version: u32,
+        build: impl FnOnce(&Self) -> io::Result<T>,
+    ) -> io::Result<T> {
         let mut hasher = KeyHasher::new();
         hasher.update_str(namespace);
         hasher.update_str(name);
         hasher.update_u32(version);
-        hasher.update_fixed(&self.recorded_cache_digest());
+        hasher.update_fixed(context);
         hasher.update_u8(u8::from(super::is_strict()));
         self.cached_serde(namespace, name, version, hasher.finish(), build)
     }
@@ -81,27 +86,6 @@ impl ResolvedLayers {
         )
     }
 
-    pub fn cached_serde_arc_lazy<T: Serialize + DeserializeOwned + Send + Sync + 'static>(
-        &self,
-        namespace: &str,
-        name: &str,
-        version: u32,
-        key: Digest,
-        build: impl FnOnce(&Self) -> io::Result<T>,
-    ) -> io::Result<Arc<T>> {
-        self.cached_bytes_lazy(
-            namespace,
-            name,
-            version,
-            key,
-            |layers| build(layers).map(Arc::new),
-            |value| {
-                let shared = Arc::clone(value);
-                Some(move || disk_cache::encode_serde(&*shared).ok())
-            },
-            |payload| disk_cache::decode_serde::<T>(payload).map(Arc::new),
-        )
-    }
 
     pub fn cached_bytes<T>(
         &self,

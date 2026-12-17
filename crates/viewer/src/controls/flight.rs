@@ -303,29 +303,6 @@ impl Flight {
         .map(|axis| std::array::from_fn(|i| self.position[i] + axis[i] * reach))
     }
 
-    #[cfg(test)]
-    pub fn step(&mut self, frame: &Frame, map: &Camera, floor: Floor<'_>, airframe: &Airframe) {
-        let played = match self.phase {
-            Phase::Crashed { seconds, .. } => Some(Some((seconds, f32::INFINITY))),
-            _ => None,
-        };
-        self.update(
-            frame,
-            map,
-            floor,
-            airframe,
-            played,
-            &mut Footprints::default(),
-        );
-    }
-
-    #[cfg(test)]
-    pub fn strikes(&self, floor: Floor<'_>, width: f32, airframe: &Airframe) -> bool {
-        self.probes(airframe.size).iter().any(|point| {
-            point[1] <= ground(floor, width, point[0], point[2]) + airframe.ground.offset
-        })
-    }
-
     fn respawn(
         &mut self,
         map: &Camera,
@@ -631,6 +608,3 @@ fn direction(yaw: f32, pitch: f32) -> [f32; 3] {
 fn wrap(angle: f32) -> f32 {
     (angle + PI).rem_euclid(TAU) - PI
 }
-
-#[cfg(test)]
-mod tests;

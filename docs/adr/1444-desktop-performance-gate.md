@@ -6,7 +6,7 @@ Desktop performance regresses quietly when work creeps onto a hot path: an extra
 
 The bar for the desktop app on a release build is explicit:
 
-- **Every user interaction except the map's cold load targets under 50 ms on release.** That covers loading, page switching, seeking, playback start, scrolling, zooming, panning, dragging, hovering, and clicking (expand, drill-down, map selection, export preview scrubbing) on both the dashboard and the map. Steady-state playback frames target a **16.67 ms** 60 Hz frame budget; the map's cold load carries ADR 1436's **500 ms** reference target and is still ratcheted so it cannot regress.
+- **Every user interaction except the map's cold load targets under 50 ms on release.** That covers loading, page switching, seeking, playback start, scrolling, zooming, panning, dragging, hovering, and clicking (expand, drill-down, map selection, export preview scrubbing) on both the dashboard and the map. Steady-state playback frames target a **16.67 ms** 60 Hz frame budget; the map's cold load carries a **500 ms** reference target and is still ratcheted so it cannot regress.
 - **Memory never regresses.** Every ADR 1431 scenario and peak Private Working Set (`< 1,000,000,000` B hard ceiling) is ratcheted alongside timing.
 - **Caching never hides slow work.** Every timed interaction is measured **cold** (after releasing all in-memory page, prewarm, renderer, window, form, followed, walk, standing, definition, and reader caches via `release-caches` / `Shell::release_all_caches()`) as well as **warm** (cached).
 
@@ -19,16 +19,16 @@ Desktop performance is guarded by two complementary layers that run automaticall
 Work-count tests run inside standard Rust test suites on every PR and `main` run, independent of machine speed or GPU availability. Each test counts exact operations and fails immediately on any regression:
 
 1. **Tables read per playback hour and per scrub**
-   - Dashboard live reader ([on_reader_tests.rs](../../crates/dashboard-live/src/on_reader_tests.rs)): `FormCache` and `Reader` work counters verify that advancing playback reads only the declared tables touched by the widget's dataset, that quiet hours read zero form tables, and that scrubbing reads only the tables needed for the target hour.
-   - Map playhead host ([at_hour/tests.rs](../../crates/viewer-layer-core/src/playhead_host/at_hour/tests.rs)): `HourTables::read_work()` verifies that stepping forward reads only tables that changed at that hour (zero tables on a quiet hour) and that scrubbing reads at most the active layers' declared table set.
+   - Dashboard live reader (on_reader_tests.rs): `FormCache` and `Reader` work counters verify that advancing playback reads only the declared tables touched by the widget's dataset, that quiet hours read zero form tables, and that scrubbing reads only the tables needed for the target hour.
+   - Map playhead host (at_hour/tests.rs): `HourTables::read_work()` verifies that stepping forward reads only tables that changed at that hour (zero tables on a quiet hour) and that scrubbing reads at most the active layers' declared table set.
 2. **Rebuilds on a quiet hour**
-   - Dashboard live reader ([on_reader_tests.rs](../../crates/dashboard-live/src/on_reader_tests.rs)) and dashboard host ([tests.rs](../../crates/dashboard-host/src/tests.rs)): stepping through quiet playback hours triggers zero dataset projections, zero widget model rebuilds, and zero serialized patch bytes.
+   - Dashboard live reader (on_reader_tests.rs) and dashboard host (tests.rs): stepping through quiet playback hours triggers zero dataset projections, zero widget model rebuilds, and zero serialized patch bytes.
 3. **Records rebuilt on an unchanged frame**
-   - Scene builder ([tests.rs](../../crates/scene-marks/src/tests.rs)): redrawing an unchanged frame or panning via a riding slot rebuilds zero scene records (`records_built == 0`), reusing every kept group untouched.
+   - Scene builder (tests.rs): redrawing an unchanged frame or panning via a riding slot rebuilds zero scene records (`records_built == 0`), reusing every kept group untouched.
 4. **Layers recomposed per export-preview scrub**
-   - Map composer and feed ([at_hour/tests.rs](../../crates/viewer-layer-core/src/playhead_host/at_hour/tests.rs), [feed/tests.rs](../../crates/viewer-layer-core/src/playhead_host/feed/tests.rs)): `Composer::layers_recomposed()` verifies that forward export-preview steps recompose zero unaffected layers and that jumps recompose only the reset layers and their transitive dependents.
+   - Map composer and feed (at_hour/tests.rs, feed/tests.rs): `Composer::layers_recomposed()` verifies that forward export-preview steps recompose zero unaffected layers and that jumps recompose only the reset layers and their transitive dependents.
 5. **Forms reassembled per seek**
-   - Stored form cache ([back.rs](../../crates/recorder-forms/src/back.rs), [on_reader_tests.rs](../../crates/dashboard-live/src/on_reader_tests.rs)): forward quiet seeks and repeat-hour seeks reassemble zero forms from scratch (`forms_full == 0`, `forms_incremental == 0`), and sparse forward seeks resolve only changed rows (`O(changed)`, verified invariant between 32-row and 256-row campaigns).
+   - Stored form cache ([back.rs](../../crates/recorder-forms/src/back.rs), on_reader_tests.rs): forward quiet seeks and repeat-hour seeks reassemble zero forms from scratch (`forms_full == 0`, `forms_incremental == 0`), and sparse forward seeks resolve only changed rows (`O(changed)`, verified invariant between 32-row and 256-row campaigns).
 
 ### 2. Timed release gate with cold/warm ratcheting baselines
 
@@ -45,7 +45,7 @@ Work-count tests run inside standard Rust test suites on every PR and `main` run
     - Dragging: timeline scrub drag cold p50 (caches released) and warm p50.
     - Hovering & clicking: hover tooltip cold/warm p50, click expand cold/warm, click drill-down cold/warm.
   - **Map (all `< 50 ms` target except cold load):**
-    - Cold load: `Go: Map` until pictured (**exempt from 50 ms bar**, ADR 1436 `500 ms` reference target, still ratcheted).
+    - Cold load: `Go: Map` until pictured (**exempt from 50 ms bar**, `500 ms` reference target, still ratcheted).
     - Seeking: cold p50 (caches released before every seek hour) and warm p50.
     - Zooming: map wheel zoom cold p50 (caches released) and warm p50.
     - Panning: map middle-drag pan cold p50 (caches released) and warm p50.
@@ -74,4 +74,4 @@ $env:BATTLEPLAN_DEV_SCRATCH = "<scratch-dir>"
 python tools/ci.py check
 ```
 
-[Baseline](../../perf/desktop-baseline.toml) · [Perf gate](../../tools/check-desktop-perf.py) · [CI manifest](../../tools/ci.toml) · [Memory bench](../../tools/local/memory_bench.py) · [Headless measurements](../../crates/app-runtime/src/measure.rs) · [Form cache](../../crates/recorder-forms/src/back.rs) · [Live reader tests](../../crates/dashboard-live/src/on_reader_tests.rs) · [Scene tests](../../crates/scene-marks/src/tests.rs) · [Viewer layer tests](../../crates/viewer-layer-core/src/playhead_host/at_hour/tests.rs)
+[Baseline](../../perf/desktop-baseline.toml) · [Perf gate](../../tools/check-desktop-perf.py) · [CI manifest](../../tools/ci.toml) · [Memory bench](../../tools/local/memory_bench.py) · [Headless measurements](../../crates/app-runtime/src/measure.rs) · [Form cache](../../crates/recorder-forms/src/back.rs) · Live reader tests · Scene tests · Viewer layer tests

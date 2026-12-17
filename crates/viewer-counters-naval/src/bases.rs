@@ -419,15 +419,6 @@ impl BuildingIconContent {
             .map(String::as_str)
     }
 
-    #[cfg(test)]
-    fn headquarter<'r>(
-        &self,
-        rows: &[&'r BuildingRow],
-        tokens: &BTreeMap<String, u32>,
-    ) -> Result<Option<(&IconTemplate, &'r BuildingRow)>, Refusal> {
-        self.headquarter_rows(rows.iter().copied(), tokens)
-    }
-
     fn headquarter_rows<'r>(
         &self,
         rows: impl Iterator<Item = &'r BuildingRow> + Clone,
@@ -1691,16 +1682,6 @@ impl BaseLayout {
     }
 }
 
-#[cfg(test)]
-pub fn strategic_location_icons(
-    inputs: &CounterInputs<'_>,
-    frame: &DecodedFrame,
-    out: &mut CounterFrame<impl Sized, base_windows::PreparedBases, impl Sized, naval_windows::Plan>,
-) -> io::Result<()> {
-    let (locations, notes) = location_icons(frame)?;
-    strategic_location_icons_cached(inputs, &locations, &notes, out)
-}
-
 fn strategic_location_icons_cached(
     inputs: &CounterInputs<'_>,
     locations: &BTreeMap<u32, Option<String>>,
@@ -1748,25 +1729,6 @@ fn strategic_location_icons_cached(
                 },
             );
         }
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-pub fn radars(
-    inputs: &CounterInputs<'_>,
-    frame: &DecodedFrame,
-    vision: &Vision,
-    out: &mut CounterFrame<impl Sized, base_windows::PreparedBases, impl Sized, naval_windows::Plan>,
-) -> io::Result<()> {
-    if !kind_shown(inputs, RADAR_KIND) {
-        return Ok(());
-    }
-    let radar = radar_states(frame, vision.ours())?;
-    let sites = BaseValues { radar: radar.shown.iter().map(|&state| (state, ())).collect(), radar_notes: Arc::new(radar.notes), ..BaseValues::default() };
-    add_notes(&mut out.report.icon_gui_notes, &radar_notes(&sites), 1);
-    for (province, state, anchor) in inputs.content.site_icons(RADAR_KIND) {
-        radar_entry(&sites, state, anchor).add(inputs, RADAR_KIND, province, &mut out.native_bases, &mut out.report);
     }
     Ok(())
 }
@@ -2083,9 +2045,6 @@ pub fn merge(a: Option<bool>, b: Option<bool>) -> Option<bool> {
         _ => None,
     }
 }
-
-#[cfg(test)]
-mod tests;
 
 pub struct BaseHour<'a> {
     pub vision: &'a Vision,

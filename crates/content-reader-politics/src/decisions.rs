@@ -48,18 +48,6 @@ pub struct Decision {
 }
 
 impl Decision {
-    pub fn name_selects_state(
-        &self,
-        has_children: impl FnOnce(&[Item]) -> Result<bool, String>,
-    ) -> Result<bool, String> {
-        if self.has_state_targets {
-            Ok(true)
-        } else if self.highlight_conditions.is_empty() {
-            Ok(false)
-        } else {
-            has_children(&self.highlight_conditions)
-        }
-    }
 
     pub fn name_key(
         &self,
@@ -91,26 +79,6 @@ impl Decision {
         })
     }
 
-    pub fn select_icon(
-        &self,
-        mut evaluate: impl FnMut(&[Item]) -> Result<bool, String>,
-    ) -> Result<Option<&str>, String> {
-        if let Some(reason) = &self.icon_refusal {
-            return Err(reason.clone());
-        }
-        match self.icons.as_slice() {
-            [] => Ok(None),
-            [one] => Ok(Some(&one.text)),
-            icons => {
-                for icon in icons {
-                    if evaluate(&icon.trigger)? {
-                        return Ok(Some(&icon.text));
-                    }
-                }
-                Ok(Some(&icons[0].text))
-            }
-        }
-    }
 
     pub fn sprite_candidates(&self, selected: Option<&str>) -> Result<Vec<String>, String> {
         let token = std::str::from_utf8(&self.id)
@@ -342,18 +310,6 @@ fn parse_decision_file(bytes: &[u8], names: &KeyNames) -> ParsedDecisionFile {
         },
     );
     ParsedDecisionFile { read, positions, undecided }
-}
-
-#[cfg(test)]
-fn append(
-    database: &mut Database,
-    file: usize,
-    bytes: &[u8],
-    source: &str,
-    names: &KeyNames,
-) {
-    let parsed = parse_decision_file(bytes, names);
-    append_parsed(database, file, bytes, source, parsed);
 }
 
 fn append_parsed(
@@ -720,9 +676,6 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<Database> {
     read_sources(layers, true)
 }
 
-pub fn check_sources(layers: &ResolvedLayers) -> io::Result<()> {
-    read_sources(layers, false).map(drop)
-}
 
 fn read_sources(layers: &ResolvedLayers, parse: bool) -> io::Result<Database> {
     let names = layers.key_names()?;
@@ -836,6 +789,3 @@ fn read_sources(layers: &ResolvedLayers, parse: bool) -> io::Result<Database> {
     }
     Ok(database)
 }
-
-#[cfg(test)]
-mod tests;

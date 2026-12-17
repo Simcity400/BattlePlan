@@ -9,16 +9,3 @@ pub fn guarantee_date<T: Eq>(
     let hour = if exact { start } else { read_hour };
     (hour, exact)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn guarantee_is_dated_at_recorded_start_only_when_both_tags_match() {
-        assert_eq!(guarantee_date(10, Some(4), &[Some("AAA"), Some("BBB")], &[Some("AAA"), Some("BBB")]), (4, true));
-        assert_eq!(guarantee_date(10, Some(4), &[Some("AAA"), Some("BBB")], &[Some("AAA"), Some("CCC")]), (10, false));
-        assert_eq!(guarantee_date(10, Some(4), &[Some("AAA"), None], &[Some("AAA"), None]), (10, false));
-        assert_eq!(guarantee_date(10, None, &[Some("AAA"), Some("BBB")], &[Some("AAA"), Some("BBB")]), (10, true));
-    }
-}

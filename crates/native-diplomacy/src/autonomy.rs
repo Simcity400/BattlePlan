@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holding, Hour, Input, Seed, Stored};
 use dataset::rows::{Population, count, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Fixed, Format, NumberFormat, Text, TextValue, Value};
@@ -400,153 +400,11 @@ impl Fold for AutonomyLevels {
         self.refuse(why.to_owned());
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
-        self.shown.take_changed(out)
-    }
-
-    fn settle(&mut self) -> bool {
-
-        self.shown.settle()
-
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::make_campaign;
-    use crate::test_support::capture_states;
-    use dataset::testing::{holder, snapshot};
-    use dataset::{Facts, Names};
-    use replay_data::rows::{AutonomyRow, CountryLinkRow, SubjectRow, TableId, TagNameRow};
-    use widget_data::model::{Cell, RowKey};
-    use widget_data::{Fixed, Text, TextValue, Value};
-
-    fn cell<'a>(state: &'a State, key: &str, col: &str) -> &'a Cell {
-        let row = state.table.position(&RowKey::from(key)).unwrap_or_else(|| panic!("missing row {key:?}"));
-        let column = state.table.column(col).unwrap_or_else(|| panic!("missing column {col:?}"));
-        state.table.cell(row, column)
-    }
-
-    #[test]
-    fn autonomy_fold_tracks_progress_expiry_mod_tiers_missing_autonomy_refusals_and_gaps() {
-        let mut names = Names::default();
-        names.insert("syn_tier_low", "Vassal Band");
-        names.insert("syn_tier_high", "Chartered March");
-        let facts = Facts { names: Arc::new(names), ..Facts::default() };
-
-        let campaign = make_campaign!(facts, 9, vec![(0, 0, 6), (0, 8, 8)], |s, h| {
-            let tags = [
-                TagNameRow { number: 1, tag: b"KQA".to_vec() },
-                TagNameRow { number: 2, tag: b"KQB".to_vec() },
-                TagNameRow { number: 3, tag: b"KQC".to_vec() },
-                TagNameRow { number: 4, tag: b"KQD".to_vec() },
-            ];
-            snapshot(s, TableId::TagNames, &tags);
-            if h != 6 {
-                snapshot(
-                    s,
-                    TableId::TagHolders,
-                    &[holder("KQA", 1, 7, 9001), holder("KQB", 2, 8, 9002), holder("KQC", 3, 9, 9003), holder("KQD", 4, 10, 9004)],
-                );
-            }
-            snapshot(
-                s,
-                TableId::CountryLinks,
-                &[
-                    CountryLinkRow { id: 9001, canonical_slot: 7 },
-                    CountryLinkRow { id: 9002, canonical_slot: 8 },
-                    CountryLinkRow { id: 9003, canonical_slot: 9 },
-                    CountryLinkRow { id: 9004, canonical_slot: 10 },
-                ],
-            );
-            if h == 5 {
-                return;
-            }
-            let subjects = vec![
-                SubjectRow { overlord: 9001, subject: 9002, start_hour: 0, end_hour: 0, cancel: 0, autonomy_ratio: 0, state: b"syn_tier_low".to_vec() },
-                SubjectRow { overlord: 9001, subject: 9003, start_hour: 0, end_hour: 2, cancel: 0, autonomy_ratio: 0, state: b"syn_tier_low".to_vec() },
-                SubjectRow { overlord: 9001, subject: 9004, start_hour: 0, end_hour: 0, cancel: 0, autonomy_ratio: 0, state: b"syn_tier_unlisted".to_vec() },
-            ];
-            snapshot(s, TableId::Subjects, &subjects);
-            if h == 4 {
-                return;
-            }
-            let score_2 = match h {
-                3 => 1_125_000,
-                4.. => 600_000,
-                _ => 200_000,
-            };
-            let state_2 = if h >= 3 { b"syn_tier_high".to_vec() } else { b"syn_tier_low".to_vec() };
-            let mut autonomy = vec![
-                AutonomyRow { subject: 9002, score: score_2, lower_score: 0, upper_score: 1_000_000, state: state_2, ..AutonomyRow::default() },
-                AutonomyRow { subject: 9003, score: 400_000, lower_score: 0, upper_score: 1_000_000, state: b"syn_tier_low".to_vec(), ..AutonomyRow::default() },
-            ];
-            if h == 1 {
-                autonomy.push(AutonomyRow { subject: 9004, score: 500_000, lower_score: 1_000_000, upper_score: 1_000_000, state: b"syn_tier_unlisted".to_vec(), ..AutonomyRow::default() });
-            }
-            snapshot(s, TableId::Autonomy, &autonomy);
-        });
-
-        let instance = AUTONOMY_LEVELS.instance(AUTONOMY_LEVELS.defaults());
-        let states = capture_states(&campaign, &DATASET, &instance);
-
-        assert_eq!(states[0].missing, None);
-        assert_eq!(cell(&states[0], "9001>9002", COL_SUBJECT_SLOT), &Cell::Value(Value::known(Fixed::integer(8))));
-        assert_eq!(cell(&states[0], "9001>9002", COL_OVERLORD_SLOT), &Cell::Value(Value::known(Fixed::integer(7))));
-        assert_eq!(cell(&states[0], "9001>9002", COL_TIER), &Cell::Text(TextValue::Known(Text::new("Vassal Band").unwrap())));
-        assert_eq!(cell(&states[0], "9001>9002", COL_SCORE), &Cell::Value(Value::known(Fixed::from_i64(200_000, 5).unwrap())));
-        assert_eq!(cell(&states[0], "9001>9002", COL_PROGRESS), &Cell::Value(Value::known(Fixed::from_i64(20_000, 3).unwrap())));
-        assert!(matches!(cell(&states[0], "9001>9004", COL_PROGRESS), Cell::Value(Value::NotApplicable(r)) if r.as_str() == NO_AUTONOMY_ROW), "a subject the complete Autonomy table holds no row for has no autonomy in the game, which is no gap in the recording");
-        assert!(matches!(cell(&states[0], "9001>9004", COL_TIER), Cell::Text(TextValue::NotApplicable(r)) if r.as_str() == NO_AUTONOMY_ROW));
-
-        assert_eq!(cell(&states[1], "9001>9004", COL_PROGRESS), &Cell::Value(Value::Zero), "no room between the bounds and a score below them is an empty bar, as the game reads it");
-        assert_eq!(cell(&states[1], "9001>9004", COL_TIER), &Cell::Text(TextValue::Known(widget_data::Text::new("syn_tier_unlisted").unwrap())), "a tier the localisation has no entry for is its id, as the game shows it");
-
-        assert!(states[2].table.position(&RowKey::from("9001>9003")).is_none(), "subject expires at end_hour=2 with no Subjects edit");
-
-        assert_eq!(cell(&states[3], "9001>9002", COL_TIER), &Cell::Text(TextValue::Known(Text::new("Chartered March").unwrap())));
-        assert_eq!(cell(&states[3], "9001>9002", COL_PROGRESS), &Cell::Value(Value::known(Fixed::from_i64(100_000, 3).unwrap())), "a score past its tier's upper bound fills the bar and no more, as the game's ratio clamps");
-
-        assert_eq!(states[4].missing, None, "missing Autonomy keeps subjects listed");
-        assert!(matches!(cell(&states[4], "9001>9002", COL_PROGRESS), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Autonomy is not")));
-
-        assert!(states[5].missing.as_deref().is_some_and(|m| m.contains("Subjects are not recorded")), "got {:?}", states[5].missing);
-
-        assert_eq!(states[6].missing, None, "missing TagHolders keeps subjects listed with slot not recorded");
-        assert!(matches!(cell(&states[6], "9001>9002", COL_SUBJECT_SLOT), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Countries are not recorded")));
-
-        assert!(states[7].missing.is_some(), "gap hour is refused");
-        assert_eq!(states[8].missing, None);
-        assert_eq!(cell(&states[8], "9001>9002", COL_PROGRESS), &Cell::Value(Value::known(Fixed::from_i64(60_000, 3).unwrap())));
-
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 }

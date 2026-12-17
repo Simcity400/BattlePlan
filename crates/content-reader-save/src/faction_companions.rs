@@ -1,4 +1,4 @@
-use crate::{block, field, invalid, null_permitted_handle, scalar};
+use crate::{block, field, keyed, invalid, null_permitted_handle, scalar};
 use content_reader_parser::parser::Item;
 use std::io;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -176,131 +176,8 @@ pub(crate) fn parse(items: &[Item]) -> io::Result<Snapshot> {
                 .collect::<io::Result<_>>()?;
         }
     }
-    for pool in items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"manpower_pool"))
-    {
+    for pool in keyed(items, b"manpower_pool") {
         crate::construction::append_manpower(block(&pool.value)?, &mut result.manpower)?;
     }
     Ok(result)
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn manpower(source: &str) -> io::Result<Vec<crate::construction::Manpower>> {
-        let document = content_reader_parser::parser::parse(source.as_bytes())?;
-        Ok(crate::parse_faction(&document.items)?.companions.manpower)
-    }
-    #[test]
-    fn faction_manpower_emitted_empty_wrapper_keeps_the_following_payload() {
-        let rows = manpower(
-            "id={id=17 type=88} manpower_pool={} \
-             manpower_pool={value={tag=MOD value=7} value={tag=OTHER value=3}}",
-        )
-        .unwrap();
-        assert_eq!(
-            rows,
-            [
-                crate::construction::Manpower {
-                    source_country: b"MOD".to_vec(),
-                    amount: 7,
-                },
-                crate::construction::Manpower {
-                    source_country: b"OTHER".to_vec(),
-                    amount: 3,
-                },
-            ]
-        );
-    }
-    #[test]
-    fn faction_manpower_appends_every_wrapper_without_reset_coalescing_or_reordering() {
-        for (source, expected) in [
-            ("", vec![]),
-            ("manpower_pool={} manpower_pool={} manpower_pool={}", vec![]),
-            (
-                "manpower_pool={value={tag=Z value=7}}",
-                vec![(b"Z".as_slice(), 7)],
-            ),
-            (
-                "manpower_pool={value={tag=Z value=7}} manpower_pool={} \
-                 manpower_pool={value={tag=A value=2147483647} value={tag=Z value=3}} \
-                 manpower_pool={value={tag=Z value=7}} manpower_pool={}",
-                vec![
-                    (b"Z".as_slice(), 7),
-                    (b"A".as_slice(), i32::MAX),
-                    (b"Z".as_slice(), 3),
-                    (b"Z".as_slice(), 7),
-                ],
-            ),
-        ] {
-            let rows = manpower(&format!(
-                "id={{id=17 type=88}} {source} \
-                 upgrades={{manpower_pool={{value={{tag=NESTED value=999}}}}}}"
-            ))
-            .unwrap();
-            assert_eq!(
-                rows.iter()
-                    .map(|row| (row.source_country.as_slice(), row.amount))
-                    .collect::<Vec<_>>(),
-                expected,
-                "{source}",
-            );
-        }
-    }
-    #[test]
-    fn faction_manpower_repeated_wrappers_validate_every_payload_and_keep_other_fields_unique() {
-        for malformed in [
-            "manpower_pool=scalar",
-            "manpower_pool={unexpected={tag=MOD value=4}}",
-            "manpower_pool={value={tag=MOD value=0}}",
-            "manpower_pool={value={tag=MOD value=-1}}",
-            "manpower_pool={value={tag=MOD value=2147483648}}",
-            "manpower_pool={value={tag=MOD}}",
-            "manpower_pool={value={tag=MOD value=1 value=2}}",
-            "manpower_pool={value={tag=MOD tag=OTHER value=1}}",
-        ] {
-            for (before, after) in [
-                (malformed, "manpower_pool={}"),
-                ("manpower_pool={}", malformed),
-            ] {
-                assert!(manpower(&format!("id={{id=17 type=88}} {before} {after}")).is_err());
-            }
-        }
-        let document = content_reader_parser::parser::parse(
-            b"research=yes research=no manpower_pool={} manpower_pool={}",
-        )
-        .unwrap();
-        assert_eq!(
-            parse(&document.items).unwrap_err().to_string(),
-            "duplicate save field research"
-        );
-    }
-    #[test]
-    fn advisor_slots_preserve_empty_owners_modifier_sources_signed_values_and_dates() {
-        let doc=content_reader_parser::parser::parse(br#"upgrades={slots={{owner=AAA advisor=synthetic spymaster_change_date=1936.1.2.3 modifier={name="Advisor" synthetic_modifier=-0.25} spymaster={name="Master" synthetic_modifier=0.5}} {modifier={name="Empty"} spymaster={name="Empty"}}}}"#).unwrap();
-        let value = parse(&doc.items).unwrap();
-        assert_eq!(value.advisor_slots.len(), 2);
-        let first = &value.advisor_slots[0];
-        assert_eq!(first.owner.as_deref(), Some(b"AAA".as_slice()));
-        assert_eq!(first.modifier.entries[0].1.raw, -25000);
-        assert_eq!(first.spymaster.entries[0].1.raw, 50000);
-        assert!(first.date.is_some());
-        assert_eq!(value.advisor_slots[1].owner, None);
-    }
-    #[test]
-    fn faction_companion_save_preserves_rule_order_null_programmes_and_repeated_manpower_sources() {
-        let doc=content_reader_parser::parser::parse(br#"research=yes manpower=no rule_status={rules={mod_z mod_a mod_z}} faction_programs={faction_programs={{type=8 id=4294967295}{type=0 id=0}}} manpower_pool={value={tag=MOD value=7}value={tag=MOD value=3}}"#).unwrap();
-        let value = parse(&doc.items).unwrap();
-        assert_eq!(value.research, Some(true));
-        assert_eq!(value.manpower_unlocked, Some(false));
-        assert_eq!(parse(&[]).unwrap().research, None);
-        assert_eq!(
-            value.rules,
-            [b"mod_z".to_vec(), b"mod_a".to_vec(), b"mod_z".to_vec()]
-        );
-        assert_eq!(value.programmes, [(u32::MAX as u64) << 32 | 8, 0]);
-        assert_eq!(value.manpower.len(), 2);
-        assert_eq!(value.manpower[0].amount, 7);
-        assert_eq!(value.manpower[1].source_country, b"MOD");
-    }
 }

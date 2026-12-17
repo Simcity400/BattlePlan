@@ -123,11 +123,8 @@ fn with_classes(table: &Table, beside: &Beside<'_>) -> Table {
 }
 
 fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
-    let population = widget_models::bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
-    widget_models::bars::project_population(&views::common::followed(race_bind(options), options, beside), &with_classes(&state.table, beside), &population, hour).map_err(views::not_built)
+    views::recorded(state)?;
+    widget_models::bars::project_population(&views::common::followed(race_bind(options), options, beside), &with_classes(&state.table, beside), population, hour).map_err(views::not_built)
 }
 
 const RACE_PARAMS: &[(&str, Param)] = &[PARAMS[0], PARAMS[1], (crate::navy_classes::GROUPING_PARAM.name, Param::Option(crate::navy_classes::GROUPING.name))];

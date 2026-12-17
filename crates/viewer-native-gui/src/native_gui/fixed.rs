@@ -313,70 +313,7 @@ fn build<'a>(window: &'a Element, own: &native::Window) -> (Vec<Built<'a>>, Refu
     (built, refused)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FixedFind {
-    Button,
-    InstantTextBox,
-    Icon,
-    TextBox,
-    CheckBox,
-    EditBox,
-    Browser,
-    CurveGraph,
-    DropDownBox,
-    Scrollbar,
-    OverlappingElementsBox,
-    StandardListBox,
-    SmoothListBox,
-    Subwindow,
-}
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn fixed_window_find(
-    window: &Element,
-    find: FixedFind,
-    name: impl AsRef<[u8]>,
-) -> Option<&Element> {
-    let name = name.as_ref();
-    let own = window.window()?;
-    let (built, _) = build(window, own);
-    let same = |object: &&Built| object.name.eq_ignore_ascii_case(name);
-    let first = |list: Listed| {
-        built
-            .iter()
-            .filter(|object| object.list == list)
-            .find(same)
-            .map(|object| object.data)
-    };
-    let last = |list: Listed| {
-        built
-            .iter()
-            .filter(|object| object.list == list)
-            .rev()
-            .find(same)
-            .map(|object| object.data)
-    };
-    match find {
-        FixedFind::Button => first(Listed::GuiButton).or_else(|| first(Listed::MultiSprite)),
-        FixedFind::InstantTextBox => first(Listed::InstantText),
-        FixedFind::Icon => first(Listed::Icon),
-        FixedFind::TextBox => last(Listed::TextBox),
-        FixedFind::CheckBox => last(Listed::Checkbox),
-        FixedFind::EditBox => last(Listed::EditBox),
-        FixedFind::Browser => first(Listed::Browser),
-        FixedFind::CurveGraph => first(Listed::CurveGraph),
-        FixedFind::DropDownBox => first(Listed::DropDown),
-        FixedFind::Scrollbar => last(Listed::Scrollbar),
-        FixedFind::OverlappingElementsBox => first(Listed::Overlapping),
-        FixedFind::StandardListBox => last(Listed::ListBox),
-        FixedFind::SmoothListBox => last(Listed::SmoothListBox),
-        FixedFind::Subwindow => built
-            .iter()
-            .find(|object| object.list == Listed::Window && object.name == name)
-            .map(|object| object.data),
-    }
-}
 
 fn construction_failure(refusal: &Refusal) -> bool {
     matches!(

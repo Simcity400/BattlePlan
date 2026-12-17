@@ -406,17 +406,7 @@ fn wait_for_game(budget: &Budget) {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    pub(crate) static WORKERS: std::cell::Cell<Option<usize>> =
-        const { std::cell::Cell::new(None) };
-}
-
 pub fn workers() -> usize {
-    #[cfg(test)]
-    if let Some(workers) = WORKERS.get() {
-        return workers;
-    }
     if let Some(workers) = BUDGET.with_borrow(|budget| {
         budget.as_ref().map(|budget| {
             if budget.background.load(Ordering::Acquire) {
@@ -705,25 +695,4 @@ pub fn ordered<T: Send, U: Send>(
             .count();
         drive(started);
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
-
-    impl Moment for Duration {
-        fn earlier(self, by: Duration) -> Option<Self> {
-            self.checked_sub(by)
-        }
-    }
-
-    #[test]
-    fn background_io_near_the_clock_origin_keeps_the_credit_it_accrued() {
-        let ms = Duration::from_millis;
-        let mebibyte = Duration::from_secs_f64(1.0 / 32.0);
-        assert_eq!(io_due(ms(50), ms(200), 1 << 20), ms(50) + mebibyte);
-        assert_eq!(io_due(ms(50), ms(1_000), 1 << 20), ms(750) + mebibyte);
-        assert_eq!(io_due(ms(900), ms(1_000), 1 << 20), ms(900) + mebibyte);
-    }
 }

@@ -3,12 +3,12 @@ use std::sync::Arc;
 
 use dataset::banked::Banked;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
-use dataset::handover::{self, Kept};
+use dataset::handover::{self, Kept, i32_of, put_i32};
 use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
 use dataset::uncounted::Uncounted;
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, ParamSpec, Shape, Shown, State, TAG};
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, ParamSpec, Shape, Shown, TAG};
 use game_model::naval_losses::{
     CONVOYS, SHIPS, counting_from, month_delta, month_opening, month_partial_note, month_start, partial_note,
 };
@@ -163,14 +163,6 @@ struct MonthBase {
     opening_hour: Option<i32>,
     continuous_known: bool,
     opening: Kept<Holder, [Option<Entry>; 2]>,
-}
-
-fn put_i32(w: &mut Writer, value: &i32) {
-    w.i64(i64::from(*value));
-}
-
-fn i32_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
-    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
 }
 
 fn put_entry(w: &mut Writer, entry: &Option<Entry>) {
@@ -826,7 +818,6 @@ impl Fold for NavalLosses {
         self.shown.take_changed(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.tracker.settle();
@@ -834,28 +825,12 @@ impl Fold for NavalLosses {
 
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
@@ -866,10 +841,7 @@ impl Fold for NavalLosses {
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         let tracker = LossTracker::parts(TRACKER);
         handover::claimed(records, &[&[SCALARS, handover::SHOWN, handover::SERIES, UNCOUNTED, UNCOUNTED + 1][..], &tracker[..]].concat())?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the naval losses' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the naval losses' loose fields are not one record")?;
         let tracker = &mut self.tracker;
         self.refused = handover::read("naval losses' fields", bytes, |r| {
             let refused = r.bool()?;

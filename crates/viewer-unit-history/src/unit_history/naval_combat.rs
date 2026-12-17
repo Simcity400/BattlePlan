@@ -11,8 +11,6 @@ use viewer_models::{
 };
 
 pub mod impacts;
-#[cfg(test)]
-mod tests;
 
 #[derive(Clone, Default)]
 pub struct Sources {

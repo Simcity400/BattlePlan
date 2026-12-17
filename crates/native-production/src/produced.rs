@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::banked::Banked;
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
-use dataset::handover::{self, Kept};
+use dataset::handover::{self, Kept, unit_of};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
 use dataset::uncounted::Uncounted;
@@ -14,6 +14,7 @@ use replay_data::rows::{ProducedValueRow, TableId};
 
 use crate::produced_designs::{self as designs, Designs, is_design};
 use widget_data::model::{CodecError, Reader, Writer};
+use dataset::log::hour_of;
 
 pub const ABSENT: &str = "Production of this equipment was not recorded for this country at this hour";
 pub const INCOMPLETE: &str = "The recording does not hold this whole period for this country";
@@ -283,14 +284,6 @@ fn counts(reading: &Reading) -> [i64; 2] {
 }
 
 fn put_unit(_: &(), _: &mut Writer) {}
-
-fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
-    Ok(())
-}
-
-fn hour_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
-    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
-}
 
 fn put_points(points: &Points, w: &mut Writer) {
     w.usize(points.len());

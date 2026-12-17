@@ -25,7 +25,6 @@ impl Family for TableFamily {
     type State = TableState;
     type Layout = TableLayout;
     type Target = TableTarget;
-    type Hover = Option<TableTarget>;
 
     fn expanded(state: &mut TableState, on: bool) -> bool {
         if state.choices.opened == on {
@@ -41,12 +40,8 @@ impl Family for TableFamily {
         (still && !layout.order.revealing && layout.next_shown.is_none()).then(|| crate::model::TableModelDelta { hour: Some(hour), ..crate::model::TableModelDelta::default() })
     }
 
-    fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>) -> TableLayout {
-        layout::layout(model, next, state, body, &tables(cx))
-    }
-
-    fn relayout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, TableFamily>) -> TableLayout {
-        layout::relayout(model, next, state, body, &tables(cx), previous)
+    fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, TableFamily>>) -> TableLayout {
+        layout::layout(model, next, state, body, &tables(cx), previous)
     }
 
     fn marks(model: &TableModel, layout: &TableLayout, state: &TableState, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
@@ -55,10 +50,6 @@ impl Family for TableFamily {
 
     fn reduce(model: &TableModel, layout: &TableLayout, state: &TableState, input: &Input<TableTarget>, cx: &Ctx<'_>) -> (TableState, Vec<Intent>) {
         reduce(model, layout, state, input, &tables(cx))
-    }
-
-    fn hover(state: &TableState) -> Option<TableTarget> {
-        state.list.hover.clone()
     }
 
     fn foot(model: &TableModel, state: &TableState, _: &Ctx<'_>) -> widget_core::frame::Foot {
@@ -85,18 +76,8 @@ impl Family for TableFamily {
         model.spec().drill.as_ref()
     }
 
-    fn hovered(state: &TableState, hover: Option<TableTarget>) -> TableState {
-        let mut state = state.clone();
-        state.list.hover = hover;
-        state
-    }
-
-    fn rest(_: &TableModel, _: &TableLayout, _: &Option<TableTarget>, rest: &widget_core::Rest<TableTarget>) -> Option<TableTarget> {
-        rest.over.as_ref().map(|h| h.target.clone())
-    }
-
-    fn scroll(state: &mut TableState) -> Option<&mut widget_core::Scroll> {
-        Some(&mut state.list.scroll)
+    fn list(state: &mut TableState) -> Option<&mut widget_core::ListState<TableTarget>> {
+        Some(&mut state.list)
     }
 
     fn scroll_x(state: &mut TableState) -> Option<&mut f32> {

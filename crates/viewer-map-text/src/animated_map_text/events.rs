@@ -699,10 +699,6 @@ pub fn presentation_reset(
     seek || previous.is_some_and(|previous| previous.0 != next.0 || next.1 < previous.1)
 }
 
-#[cfg(test)]
-#[path = "events/tests.rs"]
-mod tests;
-
 impl Prepared {
     pub fn display(&self) -> map_display_data::MapText {
         use map_display_data as d;

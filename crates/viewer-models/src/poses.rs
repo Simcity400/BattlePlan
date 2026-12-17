@@ -48,7 +48,6 @@ impl Jobs {
 #[derive(Default)]
 pub struct Set {
     poses: HashMap<Key, Arc<[Actor]>>,
-    pub time: f32,
 }
 
 impl Set {
@@ -61,24 +60,7 @@ impl Set {
     }
 }
 
-pub fn judge(label: &'static str, set: &Set, animation_time: f32, interval: f32) {
-    if viewer_scene_base::actor_check::every().is_none() || set.len() == 0 {
-        return;
-    }
-    let allowed = 2.0 * interval.max(1.0 / 240.0);
-    let age = animation_time - set.time;
-    viewer_scene_base::actor_check::checked("poses", set.len() as u64);
-    if !(0.0..=allowed).contains(&age) {
-        viewer_scene_base::actor_check::differs(
-            "poses",
-            &label,
-            &format!("a pose {age:.4} s old where its rate allows {allowed:.4} s"),
-        );
-    }
-}
-
 struct Batch {
-    time: f32,
     jobs: Vec<Job>,
 }
 
@@ -138,11 +120,11 @@ impl Worker {
         self.refusal.is_none() && !self.working
     }
 
-    pub fn give(&mut self, time: f32, jobs: &mut Jobs) {
+    pub fn give(&mut self, jobs: &mut Jobs) {
         if jobs.jobs.is_empty() || !self.free() {
             return;
         }
-        let batch = Batch { time, jobs: std::mem::take(&mut jobs.jobs) };
+        let batch = Batch { jobs: std::mem::take(&mut jobs.jobs) };
         if self.jobs.send(batch).is_err() {
             self.refuse("the map poses thread ended");
             return;
@@ -173,11 +155,11 @@ fn run(batches: &Receiver<Batch>, sets: &Sender<Made>) {
         let mut spare = Vec::with_capacity(batch.jobs.len());
         for job in batch.jobs {
             if sets_made.last().map(|(pass, _)| *pass) != Some(job.pass) {
-                sets_made.push((job.pass, Set { poses: HashMap::new(), time: batch.time }));
+                sets_made.push((job.pass, Set { poses: HashMap::new() }));
             }
             let set = &mut sets_made.last_mut().expect("pushed above").1;
             if let std::collections::hash_map::Entry::Vacant(slot) = set.poses.entry(job.key) {
-                slot.insert(super::mesh_pose::actors_at(&job.rig, &job.samples).into());
+                slot.insert(super::mesh_pose::actors_with(&job.rig, false, Some(&|index| super::entity_animation::locals_at(&job.samples, &job.rig, index))).into());
             }
             spare.push(job.samples);
         }

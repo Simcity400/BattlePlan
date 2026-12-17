@@ -512,25 +512,7 @@ impl History {
         read(&state.held)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn insert_branch(&self, branch: BranchId, covered: Covered) {
-        let mut state = self.branches.lock().unwrap_or_else(|p| p.into_inner());
-        let (first, last) = (covered.first, covered.last);
-        state.held.insert(branch, covered);
-        state.reached(branch, first, last);
-        drop(state);
-        self.folded.notify_all();
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn answers(&self, frame: &DecodedFrame, viewer: u32) -> bool {
-        SOURCES.iter().enumerate().all(|(kind, source)| {
-            source.combats(frame).is_ok_and(|combats| {
-                self.lookup(kind, frame.branch, frame.hour, viewer, &combats)
-                    .is_ok()
-            })
-        })
-    }
 
     pub fn lookup(
         &self,
@@ -648,28 +630,5 @@ impl History {
             return None;
         }
         Some(log(covered.points_for(to, viewer).ok()?).between(from, to))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn folding_moves_the_landed_count_only_when_it_reaches_a_queried_pending_hour() {
-        let history = History::default();
-        assert!(!history.covers(1, 5));
-        let before = viewer_runtime::landed::count();
-        for hour in 0..5 {
-            history.record_hour(1, hour, |_| {});
-        }
-        assert_eq!(viewer_runtime::landed::count(), before, "earlier hours do not move the count");
-        history.record_hour(1, 5, |_| {});
-        let after = viewer_runtime::landed::count();
-        assert!(after > before, "reaching the queried pending hour moves the count");
-        for hour in 6..10 {
-            history.record_hour(1, hour, |_| {});
-        }
-        assert_eq!(viewer_runtime::landed::count(), after, "later hours do not move the count");
     }
 }

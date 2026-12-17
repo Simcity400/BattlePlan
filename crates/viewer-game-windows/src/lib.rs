@@ -1,6 +1,4 @@
 use content_reader_gui::gui::native::{self, Element, resources};
-#[cfg(test)]
-use content_reader_image::dds;
 use content_reader_image::native::Decode;
 use content_reader_layers::ResolvedLayers;
 use content_reader_localisation::localisation::{self, Localisation, Piece, pieces};
@@ -10,9 +8,8 @@ use viewer_playback_support::reader_frames::{Framed, Frames};
 use eframe::wgpu;
 use serde::{Deserialize, Serialize};
 use std::{
-    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
-    fmt, io,
+    fmt, 
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -28,15 +25,13 @@ use viewer_native_gui::{
     counter_hovers::gui_authored::Authored,
     lazy_icons::LazyTextures,
     native_gui::{
-        self, Assets, Hit, Layout, Region, Resources, Sheets, SpriteInfo, Texture,
+        self, Assets, Hit, Layout, Region, Resources, Sheets,
         lifecycle::{Instance, Tick},
     },
+    gui_resources::GuiAssets,
     native_resources::GuiResources,
-    sprites::{Batch, IconTextures, Quad, SpritePass, SpriteSheet},
+    sprites::{Batch, IconTextures, Quad, SpritePass},
 };
-
-#[cfg(test)]
-mod tests;
 
 mod compose;
 pub mod division_designer;
@@ -68,8 +63,6 @@ pub const DYNAMIC_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 pub const RENDER_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_DECODED_FRAMES: usize = 4;
 const MAX_SURFACE_DIM: u32 = 4096;
-const NO_COUNTRIES: &str =
-    "a flag's country is unknown: the hour's countries (CountryAppearance) are not recorded";
 const BITMAP_FORMAT: &str =
     "A game window bitmap is drawn only in the viewer's output format; this renderer draws into the app's frame.";
 
@@ -349,23 +342,6 @@ impl<V> WindowCache<V> {
         Some(value)
     }
 
-    pub fn evict_source(&mut self, source_id: &str) -> Vec<V> {
-        let keys: Vec<WindowCacheKey> = self
-            .entries
-            .keys()
-            .filter(|key| key.source_id == source_id)
-            .cloned()
-            .collect();
-        self.order.retain(|key| key.source_id != source_id);
-        let mut out = Vec::with_capacity(keys.len());
-        for key in keys {
-            if let Some((value, weight)) = self.entries.remove(&key) {
-                self.held -= weight;
-                out.push(value);
-            }
-        }
-        out
-    }
 
     pub fn clear(&mut self) -> Vec<V> {
         self.order.clear();
@@ -544,109 +520,6 @@ impl SharedInterface {
                 .map_err(|error| error.to_string())
             })
             .clone()
-    }
-}
-
-pub struct WindowGuiAssets<'a> {
-    pub gui: &'a GuiResources,
-    pub guis: &'a native::Guis,
-    pub localisation: &'a Localisation,
-    pub physical_viewport: Option<[i32; 2]>,
-}
-
-impl Resources for WindowGuiAssets<'_> {
-    fn physical_viewport(&self) -> Option<[i32; 2]> {
-        self.physical_viewport
-    }
-
-    fn sprite(&self, name: &[u8]) -> Option<SpriteInfo> {
-        self.gui.sprite(name)
-    }
-
-    fn sprite_info(&self, name: &[u8]) -> Option<Cow<'_, SpriteInfo>> {
-        self.gui.sprite_info(name).map(Cow::Borrowed)
-    }
-
-    fn portrait_texture(&self, _name: &[u8]) -> Option<Texture> {
-        None
-    }
-
-    fn sprite_alpha(&self, name: &[u8]) -> Option<native_gui::AlphaMask> {
-        self.gui.sprite_alpha(name)
-    }
-
-    fn unloaded_sprite(&self, name: &[u8]) -> bool {
-        self.gui.registry().sprite(name).is_some()
-    }
-
-    fn font(&self, name: &[u8]) -> Option<&viewer_native_gui::native_text::Font> {
-        self.gui.font(name)
-    }
-
-    fn localisation(&self) -> &Localisation {
-        self.localisation
-    }
-
-    fn text_colors(&self) -> &native::fonts::TextColors {
-        self.gui.text_colors()
-    }
-
-    fn text_effect(&self) -> Result<viewer_native_gui::native_effects::Effect, String> {
-        self.gui.text_effect()
-    }
-
-    fn effect(&self, file: &str) -> Result<viewer_native_gui::native_effects::Effect, String> {
-        self.gui.effect(file)
-    }
-
-    fn shield_flag(&self, _small: bool, _index: i32) -> Result<Option<(Texture, [f32; 4])>, String> {
-        Err(NO_COUNTRIES.to_owned())
-    }
-
-    fn text_flag(&self, _tag: &str) -> Result<Option<Texture>, String> {
-        Err(NO_COUNTRIES.to_owned())
-    }
-
-    fn resolved_text_flag(&self, _key: &[u8]) -> Result<Option<Texture>, String> {
-        Err(NO_COUNTRIES.to_owned())
-    }
-
-    fn resolved_text_flag_key(&self, _text: &[char]) -> Option<usize> {
-        None
-    }
-
-    fn gui_type(&self, name: &[u8]) -> Option<&Element> {
-        self.guis.template(name)
-    }
-
-    fn session_text_sprite(&self, name: &[u8]) -> bool {
-        self.guis.text_box_named(name)
-    }
-
-    fn texture_file(&self, path: &[u8]) -> Option<native_gui::TextureFile> {
-        self.gui.texture_file(path)
-    }
-
-    fn sprite_animations(&self, sprite: &[u8]) -> Option<Vec<native_gui::AnimationRecord>> {
-        self.gui.sprite_animations(sprite)
-    }
-}
-
-impl Sheets for WindowGuiAssets<'_> {
-    fn sheet(&self, sprite: &[u8]) -> Option<&SpriteSheet> {
-        self.gui.sheet(sprite)
-    }
-
-    fn progress(&self, sprite: &[u8]) -> Option<[&SpriteSheet; 2]> {
-        self.gui.progress(sprite)
-    }
-
-    fn masking(&self, sprite: &[u8]) -> Option<&SpriteSheet> {
-        self.gui.masking(sprite)
-    }
-
-    fn mask(&self, sprite: &[u8]) -> Option<&SpriteSheet> {
-        self.gui.mask(sprite)
     }
 }
 
@@ -915,12 +788,14 @@ impl CachedWindow {
         Ok(())
     }
 
-    pub fn gui_assets(&self, physical_viewport: [i32; 2]) -> WindowGuiAssets<'_> {
-        WindowGuiAssets {
+    pub fn gui_assets(&self, physical_viewport: [i32; 2]) -> GuiAssets<'_> {
+        GuiAssets {
             gui: &self.gui,
             guis: &self.guis,
             localisation: &self.localisation,
+            flags: None,
             physical_viewport: Some(physical_viewport),
+            portrait_textures: None,
         }
     }
 }
@@ -949,9 +824,6 @@ pub fn missing_window_refusal(window_name: &str) -> String {
     )
 }
 
-pub fn unsupported_window_kind_refusal(kind: &str) -> String {
-    format!("Game window '{kind}' is not supported yet.")
-}
 
 pub fn read_through(frames: &Frames, branch: u64, hour: i32, tables: &[TableId]) -> Result<Box<DecodedFrame>, GameWindowError> {
     frames.declare(branch, tables);
@@ -1596,17 +1468,6 @@ fn empty_art_refusal(layout: &Layout) -> GameWindowError {
     }
 }
 
-pub fn render_composed_layout_offscreen(
-    gpu: &GpuContext,
-    pass: &mut SpritePass,
-    main_layout: &Layout,
-    sub_windows: &[ComposedSubWindow],
-    sheets: &dyn Sheets,
-    scale: f32,
-) -> Result<OffscreenOutput, GameWindowError> {
-    let merged = merge_composed_layout(main_layout, sub_windows);
-    render_layout_offscreen(gpu, pass, &merged, sheets, scale)
-}
 
 pub fn compose_batch(layout: &Layout, sheets: &dyn Sheets) -> Result<(Batch, [i32; 4]), GameWindowError> {
     if layout.parts.is_empty() {
@@ -1646,23 +1507,6 @@ pub fn surface_pixels(logical_size: [u32; 2], scale: f32) -> Result<[u32; 2], Ga
     Ok([pixel_w as u32, pixel_h as u32])
 }
 
-pub fn render_layout_offscreen(
-    gpu: &GpuContext,
-    pass: &mut SpritePass,
-    layout: &Layout,
-    sheets: &dyn Sheets,
-    scale: f32,
-) -> Result<OffscreenOutput, GameWindowError> {
-    let (batch, [min_x, min_y, width, height]) = compose_batch(layout, sheets)?;
-    render_batch_offscreen(
-        gpu,
-        pass,
-        &batch,
-        [width as u32, height as u32],
-        [min_x, min_y],
-        scale,
-    )
-}
 
 pub fn render_batch_pixels(
     gpu: &GpuContext,
@@ -2181,20 +2025,11 @@ impl RenderFrameCache {
         self.forget(key);
     }
 
-    fn len(&self) -> usize {
-        self.entries.len()
-    }
 
     fn bytes(&self) -> u64 {
         self.held
     }
 
-    fn evict_source(&mut self, source_id: &str) {
-        let gone: Vec<RenderFrameKey> = self.order.iter().filter(|key| key.window.source_id == source_id).cloned().collect();
-        for key in gone {
-            self.remove(&key);
-        }
-    }
 
     fn clear(&mut self) {
         self.order.clear();
@@ -2241,9 +2076,6 @@ impl<T> DecodedFrames<T> {
         }
     }
 
-    fn evict_source(&mut self, source_id: &str) {
-        self.entries.retain(|(held, _)| held.source_id != source_id);
-    }
 
     fn clear(&mut self) {
         self.entries.clear();
@@ -2258,8 +2090,6 @@ struct CacheState {
     frames: DecodedFrames<DecodedFrame>,
     source_generations: HashMap<String, u64>,
     global_generation: u64,
-    cancels: HashMap<String, Arc<AtomicBool>>,
-    early_cancels: VecDeque<String>,
 }
 
 impl Default for CacheState {
@@ -2272,36 +2102,12 @@ impl Default for CacheState {
             frames: DecodedFrames::new(MAX_DECODED_FRAMES),
             source_generations: HashMap::new(),
             global_generation: 0,
-            cancels: HashMap::new(),
-            early_cancels: VecDeque::new(),
         }
     }
 }
 
-pub struct CancelRegistration {
-    service: Arc<Service>,
-    request_id: String,
-    token: Arc<AtomicBool>,
-}
 
-impl CancelRegistration {
-    pub fn token(&self) -> &AtomicBool {
-        &self.token
-    }
-}
 
-impl Drop for CancelRegistration {
-    fn drop(&mut self) {
-        let mut cache = self
-            .service
-            .cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if cache.cancels.get(&self.request_id).is_some_and(|token| Arc::ptr_eq(token, &self.token)) {
-            cache.cancels.remove(&self.request_id);
-        }
-    }
-}
 
 pub struct RenderParams<'a> {
     pub window_name: &'a str,
@@ -2431,62 +2237,9 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn register_cancel(self: &Arc<Self>, request_id: String) -> CancelRegistration {
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        let cancelled = cache.early_cancels.iter().position(|id| id == &request_id)
-            .and_then(|at| cache.early_cancels.remove(at)).is_some();
-        let token = Arc::new(AtomicBool::new(cancelled));
-        cache.cancels.insert(request_id.clone(), Arc::clone(&token));
-        CancelRegistration {
-            service: Arc::clone(self),
-            request_id,
-            token,
-        }
-    }
 
-    pub fn cancel_request(&self, request_id: &str) {
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(token) = cache.cancels.get(request_id) {
-            token.store(true, Ordering::SeqCst);
-        } else if !cache.early_cancels.iter().any(|id| id == request_id) {
-            cache.early_cancels.push_back(request_id.to_owned());
-            if cache.early_cancels.len() > dashboard_core::transport::MAX_PENDING_REQUESTS * 4 {
-                cache.early_cancels.pop_front();
-            }
-        }
-    }
 
-    pub fn forget_cancel(&self, request_id: &str) {
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        cache.early_cancels.retain(|id| id != request_id);
-    }
 
-    pub fn evict_source(&self, source_id: &str) {
-        let (dropped_interfaces, dropped_windows) = {
-            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            *cache
-                .source_generations
-                .entry(source_id.to_owned())
-                .or_default() += 1;
-            let keys: Vec<InterfaceCacheKey> = cache
-                .interfaces
-                .keys()
-                .filter(|key| key.source_id == source_id)
-                .cloned()
-                .collect();
-            let interfaces: Vec<Arc<SharedInterface>> = keys
-                .into_iter()
-                .filter_map(|key| cache.interfaces.remove(&key))
-                .collect();
-            let windows = cache.windows.evict_source(source_id);
-            cache.art.retain(|key, _| key.source_id != source_id);
-            cache.renders.evict_source(source_id);
-            cache.frames.evict_source(source_id);
-            (interfaces, windows)
-        };
-        drop(dropped_windows);
-        drop(dropped_interfaces);
-    }
 
     pub fn clear_cache(&self) {
         let (dropped_interfaces, dropped_windows) = {
@@ -2504,13 +2257,6 @@ impl Service {
         drop(dropped_interfaces);
     }
 
-    pub fn cache_len(&self) -> usize {
-        self.cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .windows
-            .len()
-    }
 
     pub fn capture_generation(&self, source_id: &str) -> (u64, u64) {
         self.generations(source_id)
@@ -2528,13 +2274,6 @@ impl Service {
             .then_some((value, generation)))
     }
 
-    pub fn cached_render_count(&self) -> usize {
-        self.cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .renders
-            .len()
-    }
 
     fn cached_render(
         &self,
@@ -2754,46 +2493,6 @@ impl Service {
         drop(removed);
     }
 
-    pub fn render_composed_from_layers<S>(
-        &self,
-        key: WindowCacheKey,
-        layers: &ResolvedLayers,
-        params: RenderParams<'_>,
-        cancel: &AtomicBool,
-        prepare_assets: impl FnOnce(&SharedInterface) -> Result<Prepared<S>, GameWindowError>,
-        configure_main: impl FnOnce(
-            &Element,
-            &native::Guis,
-            &dyn Resources,
-            &Localisation,
-            &mut Instance,
-            &mut BTreeMap<String, GameWindowTooltip>,
-            &S,
-        ),
-        compose: impl FnOnce(
-            &mut ComposedPlan,
-            &Layout,
-            &Element,
-            &native::Guis,
-            &dyn Resources,
-            &Localisation,
-            &S,
-        ) -> Result<(), GameWindowError>,
-    ) -> Result<GameWindowRender, GameWindowError> {
-        let source_id = key.source_id.clone();
-        let (composed, expected_gen) =
-            self.compose_inner(key, layers, params, cancel, Wanted::Bitmap, prepare_assets, configure_main, compose)?;
-        match composed {
-            Composed::Hit(render, frame_key) => {
-                self.finish_render(&source_id, Some(&frame_key), expected_gen, layers, render, true)
-            }
-            Composed::Drawn(render, frame_key) => {
-                self.finish_render(&source_id, frame_key.as_ref(), expected_gen, layers, render, false)
-            }
-            Composed::Panel(_) => Err(GameWindowError::failed(NOT_A_BITMAP)),
-        }
-    }
-
     #[expect(clippy::too_many_arguments, reason = "the bitmap and the in-frame compose's own inputs, and which of the two is wanted")]
     pub fn made_from_layers<S>(
         &self,
@@ -2822,47 +2521,29 @@ impl Service {
             &S,
         ) -> Result<(), GameWindowError>,
     ) -> Result<Made, GameWindowError> {
-        match wanted {
-            Wanted::Bitmap => self.render_composed_from_layers(key, layers, params, cancel, prepare_assets, configure_main, compose).map(Made::Bitmap),
-            Wanted::Panel => self.compose_from_layers(key, layers, params, cancel, prepare_assets, configure_main, compose).map(|composition| Made::Panel(Box::new(composition))),
-        }
-    }
-
-    pub fn compose_from_layers<S>(
-        &self,
-        key: WindowCacheKey,
-        layers: &ResolvedLayers,
-        params: RenderParams<'_>,
-        cancel: &AtomicBool,
-        prepare_assets: impl FnOnce(&SharedInterface) -> Result<Prepared<S>, GameWindowError>,
-        configure_main: impl FnOnce(
-            &Element,
-            &native::Guis,
-            &dyn Resources,
-            &Localisation,
-            &mut Instance,
-            &mut BTreeMap<String, GameWindowTooltip>,
-            &S,
-        ),
-        compose: impl FnOnce(
-            &mut ComposedPlan,
-            &Layout,
-            &Element,
-            &native::Guis,
-            &dyn Resources,
-            &Localisation,
-            &S,
-        ) -> Result<(), GameWindowError>,
-    ) -> Result<Composition, GameWindowError> {
         let source_id = key.source_id.clone();
         let (composed, expected_gen) =
-            self.compose_inner(key, layers, params, cancel, Wanted::Panel, prepare_assets, configure_main, compose)?;
-        if !self.is_fresh(&source_id, expected_gen) || !layers.generation_is_current() {
-            return Err(GameWindowError::Cancelled);
-        }
-        match composed {
-            Composed::Panel(composition) => Ok(composition),
-            Composed::Hit(..) | Composed::Drawn(..) => Err(GameWindowError::failed(NOT_A_PANEL)),
+            self.compose_inner(key, layers, params, cancel, wanted, prepare_assets, configure_main, compose)?;
+        match wanted {
+            Wanted::Bitmap => match composed {
+                Composed::Hit(render, frame_key) => {
+                    self.finish_render(&source_id, Some(&frame_key), expected_gen, layers, render, true)
+                }
+                Composed::Drawn(render, frame_key) => {
+                    self.finish_render(&source_id, frame_key.as_ref(), expected_gen, layers, render, false)
+                }
+                Composed::Panel(_) => Err(GameWindowError::failed(NOT_A_BITMAP)),
+            }
+            .map(Made::Bitmap),
+            Wanted::Panel => {
+                if !self.is_fresh(&source_id, expected_gen) || !layers.generation_is_current() {
+                    return Err(GameWindowError::Cancelled);
+                }
+                match composed {
+                    Composed::Panel(composition) => Ok(Made::Panel(Box::new(composition))),
+                    Composed::Hit(..) | Composed::Drawn(..) => Err(GameWindowError::failed(NOT_A_PANEL)),
+                }
+            }
         }
     }
 
@@ -3305,9 +2986,3 @@ fn withheld(regions: &[GameWindowRegion], text: &[GameWindowText], art: &BTreeSe
     out
 }
 
-pub fn load_native_guis_from_bytes(name: &str, bytes: &[u8]) -> io::Result<native::Guis> {
-    Ok(native::Guis::new(vec![(
-        name.to_owned(),
-        native::read_at(bytes, DEFAULT_VIEWPORT.map(|value| value as i32)),
-    )]))
-}

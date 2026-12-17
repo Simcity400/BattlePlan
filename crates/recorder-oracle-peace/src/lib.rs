@@ -1,7 +1,3 @@
-#[cfg(test)]
-use content_reader_save as save;
-#[cfg(test)]
-use content_reader_save::Decimal;
 use content_reader_save::Save;
 use recorder_oracle_support::report::Report;
 use recorder_oracle_support::support::*;

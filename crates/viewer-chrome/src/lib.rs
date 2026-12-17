@@ -5,8 +5,6 @@ mod export;
 mod frame;
 mod hud;
 mod notices;
-#[cfg(test)]
-mod tests;
 
 fn half(value: f32) -> f32 {
     f32::midpoint(value, 0.0)

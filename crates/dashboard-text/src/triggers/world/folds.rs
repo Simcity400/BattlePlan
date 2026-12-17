@@ -6,11 +6,6 @@ use std::collections::BTreeMap;
 const EMPTY: u32 = u32::MAX;
 const BUCKETS: usize = 16;
 
-#[cfg(test)]
-thread_local! {
-    pub(super) static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 #[derive(Clone, Copy)]
 struct Slot {
     hash: u32,
@@ -81,8 +76,6 @@ fn mix(h: u64) -> u64 {
 
 impl Folds {
     pub(super) fn read(rows: &[LexicalTokenRow]) -> Self {
-        #[cfg(test)]
-        BUILDS.with(|builds| builds.set(builds.get() + 1));
         if rows.len() < 4096 {
             let mut per_bucket: [Vec<(u32, u32, u64)>; BUCKETS] = std::array::from_fn(|_| Vec::new());
             for (at, row) in rows.iter().enumerate() {

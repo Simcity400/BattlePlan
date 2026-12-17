@@ -41,9 +41,6 @@ impl Scale {
         physical.round()
     }
 
-    pub fn hairline_centre(self, physical: f32) -> f32 {
-        physical.floor() + 0.5
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

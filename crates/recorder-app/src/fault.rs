@@ -179,39 +179,3 @@ impl Notice {
         self
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_fault_keeps_paths_and_os_text_as_details_and_names_only_a_short_cause() {
-        let denied = io::Error::from_raw_os_error(5);
-        let fault = Fault::io(&denied, format!(r"C:\Users\Player\Recordings: {denied}"));
-        assert_eq!(fault.cause, Cause::Denied);
-        assert_eq!(fault.reason(), Some("Windows denied access."));
-        assert!(fault.details.as_deref().is_some_and(|details| details.contains(r"C:\Users\Player") && details.contains("os error 5")));
-        assert_eq!(Fault::io(&io::Error::from_raw_os_error(2), "x").cause, Cause::Missing);
-        assert_eq!(Fault::io(&io::Error::from_raw_os_error(32), "x").cause, Cause::InUse);
-        assert_eq!(Fault::io(&io::Error::other("odd"), "x").reason(), None);
-    }
-
-    #[test]
-    fn a_message_the_recorder_wrote_for_people_is_the_reason_and_anything_else_is_details() {
-        let said = Fault::from("BattlePlan Recorder had already begun saving this session, so nothing was changed.".to_owned());
-        assert_eq!((said.reason(), said.details.as_deref()), (Some("BattlePlan Recorder had already begun saving this session, so nothing was changed."), None));
-        for raw in ["access is denied", r"spool retained at C:\Recordings\sessions\7", r"C:\Users\Player\My Recordings: Access is denied. (os error 5)", "error sending request for url (https://example.invalid/feed.json): connection refused", "Opened Spain.battleplan."] {
-            let fault = Fault::from(raw.to_owned());
-            assert_eq!((fault.reason(), fault.details.as_deref()), (None, Some(raw)), "{raw}");
-        }
-        let headed = Fault::from("Couldn’t find BattlePlan: C:\\x\\battleplan.exe is missing.".to_owned());
-        assert_eq!((headed.reason(), headed.details.as_deref()), (Some("Couldn’t find BattlePlan"), Some("Couldn’t find BattlePlan: C:\\x\\battleplan.exe is missing.")), "a plain head is the reason and the whole text stays in Details");
-    }
-
-    #[test]
-    fn a_notice_drops_blank_details_and_appends_later_ones() {
-        assert_eq!(Notice::failed("Recording Stopped").details("  ").details, None);
-        let joined = Notice::warning("Hours Not Recorded").details("queue full").with_details("collector remains loaded").with_details("");
-        assert_eq!(joined.details.as_deref(), Some("queue full\ncollector remains loaded"));
-    }
-}

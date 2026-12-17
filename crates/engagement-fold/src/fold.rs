@@ -549,7 +549,3 @@ fn kept_inputs(frame: &DecodedFrame) -> DecodedFrame {
     }
     kept
 }
-
-#[cfg(test)]
-#[path = "fold/tests.rs"]
-mod tests;

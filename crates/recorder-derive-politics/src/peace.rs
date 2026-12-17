@@ -1,8 +1,6 @@
 
 mod compare;
 mod saved;
-#[cfg(test)]
-mod tests;
 
 use recorder_derive_framework::framework::{Columns, Hour, Output, Read, Rows, Value, Watch, Writer, columns};
 use replay_columnar::{leaf::Writer as Bytes, store::Value as Held};

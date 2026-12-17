@@ -1293,6 +1293,3 @@ fn mix_voice(voice: &mut Voice, buffer: &mut [i32], old: [i32; 2], new: [i32; 2]
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

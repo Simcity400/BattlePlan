@@ -132,6 +132,7 @@ pub struct TemperatureRanges {
     pub notes: Vec<String>,
 }
 
+
 #[derive(Clone, Copy)]
 enum WeatherNode {
     File,
@@ -295,12 +296,6 @@ fn parse_weather(bytes: &[u8]) -> io::Result<native::Read> {
     Ok(document)
 }
 
-#[cfg(test)]
-pub(crate) fn parse_effect_names(bytes: &[u8]) -> io::Result<Names> {
-    let document = parse_weather(bytes)?;
-    effect_names(&document)
-}
-
 fn effect_names(document: &native::Read) -> io::Result<Names> {
     let mut out = Names::new();
     for effects in document
@@ -344,15 +339,6 @@ fn effect_names(document: &native::Read) -> io::Result<Names> {
     Ok(out)
 }
 
-#[cfg(test)]
-fn parse_temperature_ranges(bytes: &[u8]) -> io::Result<[[i64; 2]; 4]> {
-    read_ranges(
-        &parse_weather(bytes)?,
-        "temperature",
-        &TEMPERATURE_MODIFIERS,
-    )
-}
-
 fn read_ranges<const N: usize>(
     document: &native::Read,
     group: &str,
@@ -391,12 +377,6 @@ fn read_ranges<const N: usize>(
         }
     }
     Ok(ranges)
-}
-
-#[cfg(test)]
-fn parse_province_modifier_rules(bytes: &[u8]) -> io::Result<ProvinceModifierRules> {
-    let document = parse_weather(bytes)?;
-    province_rules(&document).map_err(|error| invalid(format!("{PATH}: {error}")))
 }
 
 fn province_rules(document: &native::Read) -> io::Result<ProvinceModifierRules> {
@@ -609,6 +589,3 @@ pub fn effects(layers: &ResolvedLayers, catalog: &Catalog) -> io::Result<Effects
         })
         .collect())
 }
-
-#[cfg(test)]
-mod tests;

@@ -7,7 +7,6 @@ pub enum CodecError {
     BadTag(u8),
     BadText,
     BadNumber,
-    MissingBlock(u64),
     Refused(super::Refusal),
 }
 
@@ -18,7 +17,6 @@ impl fmt::Display for CodecError {
             CodecError::BadTag(t) => write!(f, "unknown tag {t} in the encoded model"),
             CodecError::BadText => f.write_str("text in the encoded model is not UTF-8 or is blank"),
             CodecError::BadNumber => f.write_str("a number in the encoded model is out of range"),
-            CodecError::MissingBlock(id) => write!(f, "the encoded model names history block {id:016x}, which the store does not hold"),
             CodecError::Refused(r) => write!(f, "the encoded model is refused: {r}"),
         }
     }
@@ -29,21 +27,6 @@ impl std::error::Error for CodecError {}
 pub trait Codec: Sized {
     fn encode(&self, w: &mut Writer);
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError>;
-
-    fn to_bytes(&self) -> Vec<u8> {
-        let mut w = Writer::default();
-        self.encode(&mut w);
-        w.bytes
-    }
-
-    fn from_bytes(bytes: &[u8]) -> Result<Self, CodecError> {
-        let mut r = Reader::new(bytes);
-        let v = Self::decode(&mut r)?;
-        if r.at != bytes.len() {
-            return Err(CodecError::BadNumber);
-        }
-        Ok(v)
-    }
 }
 
 #[derive(Clone, Debug, Default)]

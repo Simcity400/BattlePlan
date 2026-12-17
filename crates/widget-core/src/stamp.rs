@@ -1,8 +1,15 @@
 use scene_marks::Stamp;
 
-use crate::model::{Log, Table};
+use crate::model::{Cell, Log, RowKey, Table};
 
 pub type At<'a, C> = (&'a Table<C>, usize);
+
+pub fn at<'a>(t: &'a Table, hint: usize, key: &RowKey) -> Option<At<'a, Cell>> {
+    match t.rows().get(hint) {
+        Some(r) if r.key == *key => Some((t, hint)),
+        _ => t.position(key).map(|i| (t, i)),
+    }
+}
 
 pub type InLog<'a, C> = (&'a Log<C>, usize);
 

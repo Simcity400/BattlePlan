@@ -17,26 +17,17 @@ impl Family for Flow {
     type State = FlowState;
     type Layout = FlowLayout;
     type Target = FlowTarget;
-    type Hover = Option<FlowTarget>;
 
     fn retime(_: &FlowModel, _: &FlowLayout, hour: i32) -> Option<crate::model::FlowDelta> {
         Some(crate::model::FlowDelta { hour: Some(hour), ..crate::model::FlowDelta::default() })
     }
 
-    fn layout(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, body: Rect, cx: &Ctx<'_>) -> FlowLayout {
-        layout::layout(model, next, state, body, cx)
-    }
-
-    fn relayout(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, Flow>) -> FlowLayout {
-        layout::relayout(model, next, state, body, cx, previous)
+    fn layout(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Flow>>) -> FlowLayout {
+        layout::layout(model, next, state, body, cx, previous)
     }
 
     fn marks(model: &FlowModel, layout: &FlowLayout, state: &FlowState, cx: &Ctx<'_>, out: &mut Out<FlowTarget>) {
         marks::marks(model, layout, state, cx, out);
-    }
-
-    fn says_nothing(_: &FlowModel, layout: &FlowLayout) -> bool {
-        layout.fixed.none.is_some()
     }
 
     fn natural(_: &FlowModel, layout: &FlowLayout, _: &FlowState) -> Option<widget_core::natural::Natural> {
@@ -77,18 +68,12 @@ impl Family for Flow {
         (FlowState { list, legend_open, others, ..state.clone() }, intents)
     }
 
-    fn hover(state: &FlowState) -> Option<FlowTarget> {
-        state.list.hover.clone()
+    fn list(state: &mut FlowState) -> Option<&mut widget_core::ListState<FlowTarget>> {
+        Some(&mut state.list)
     }
 
-    fn hovered(state: &FlowState, hover: Option<FlowTarget>) -> FlowState {
-        let mut state = state.clone();
-        state.list.hover = hover;
-        state
-    }
-
-    fn rest(_: &FlowModel, _: &FlowLayout, _: &Option<FlowTarget>, rest: &widget_core::Rest<FlowTarget>) -> Option<FlowTarget> {
-        rest.over.as_ref().map(|h| h.target.clone())
+    fn scroll(_: &mut FlowState) -> Option<&mut widget_core::Scroll> {
+        None
     }
 
     fn pointed(model: &FlowModel, state: &FlowState, layout: &FlowLayout) -> Option<FlowTarget> {

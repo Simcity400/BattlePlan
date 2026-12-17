@@ -7,9 +7,6 @@ use replay_columnar::{leaf::Writer as Bytes, store::Kept};
 use replay_data::rows::{CountryLinkRow, StockpileRow, TableId};
 use std::{collections::HashMap, io};
 
-#[cfg(test)]
-mod tests;
-
 const LINK: [usize; 1] = columns::<CountryLinkRow, 1>(["canonical_slot"]);
 const STOCK: [usize; 2] = columns::<StockpileRow, 2>(["variant_handle", "amount_raw"]);
 

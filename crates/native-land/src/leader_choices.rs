@@ -12,9 +12,11 @@ use game_model::leader_career::{KIND_ARMY, KIND_NAVY, LeaderRank, components_sum
 use replay_data::rows::TableId;
 use views::{Choices, Followed, OptionKind, OptionSpec, Unset};
 use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
-use widget_data::{Fixed, Format, TextValue, Value};
+use widget_data::{Format, TextValue, Value};
 
-use crate::leaders::{BattleBank, COMBAT_SIDES, LEADER_FIELDS, Leader, Person, Standing, read_leader, battle_columns, battle_counts, battles_joined, hold_battles, person, person_of, portrait_key, portrait_of, side_columns};
+use crate::leaders::{BattleBank, COMBAT_SIDES, LEADER_FIELDS, Leader, Person, Standing, battle_columns, battle_counts, battles_joined, hold_battles, integer, person, person_of, portrait_key, portrait_of, read_leader, side_columns};
+use crate::career_views::whole_i64;
+use crate::division_choices::{name_key_of, put_name_key};
 
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country the commander last served").label("Country");
 pub const KIND: ColumnSpec = ColumnSpec::new("kind", CellKind::Value, "1 for an army commander, 2 for a navy commander").label("Force");
@@ -77,12 +79,8 @@ pub const COMMANDER_OPTION: OptionSpec = OptionSpec {
     kind: OptionKind::Row(&COMMANDER_CHOICES),
 };
 
-fn base_tag(text: &str) -> &str {
+pub(crate) fn base_tag(text: &str) -> &str {
     text.split_once('#').map_or(text, |(tag, _)| tag)
-}
-
-fn whole_i64(cell: &Cell) -> Option<i64> {
-    cell.value().and_then(Value::measured).and_then(|f| i64::try_from(f.trunc()).ok())
 }
 
 pub const NO_COMMANDER: &str = "No Serving Army Commander";
@@ -135,10 +133,6 @@ pub fn top_commander_of(country: &str, state: &State) -> Result<Followed<String>
     Ok(best.map_or_else(|| Followed::Absent(widget_data::body::Why::phrase(NO_COMMANDER)), |(_, key)| Followed::Row(key.to_owned())))
 }
 
-fn integer(n: i64) -> Value {
-    Value::known(Fixed::integer(i128::from(n)))
-}
-
 const NOT_SERVING: &str = "This commander is not serving at this hour";
 const SKILL_MISSING: &str = "The commander's skill was not recorded at this hour";
 const NO_OWNER: &str = "This commander's country is not known at this hour";
@@ -180,14 +174,6 @@ const BANK: u8 = handover::OWN + 2;
 const DEAD_KEYED: u8 = handover::OWN + 5;
 const REFUSED_ALIVE: u8 = handover::OWN + 6;
 const UNCOUNTED: u8 = handover::OWN + 7;
-
-fn put_name_key(key: &NameKey, w: &mut Writer) {
-    key.put(w);
-}
-
-fn name_key_of(r: &mut Reader<'_>) -> Result<NameKey, CodecError> {
-    NameKey::take(r)
-}
 
 fn put_remembered(row: &Remembered, w: &mut Writer) {
     row.name.encode(w);
@@ -367,7 +353,7 @@ impl LeaderChoices {
     }
 
     fn update_row(&mut self, handle: u64, held: &Holders, at: &Hour<'_>, force_write: bool) {
-        let Some(leader) = self.active.get(&handle).copied() else {
+        let Some(leader) = self.active.get(&handle).copied().filter(|leader| leader.kind == KIND_ARMY || leader.kind == KIND_NAVY) else {
             let Some(prev) = self.remembered.get(&handle) else {
                 return;
             };
@@ -390,9 +376,6 @@ impl LeaderChoices {
             }
             return;
         };
-        if leader.kind != KIND_ARMY && leader.kind != KIND_NAVY {
-            return;
-        }
         if leader.owner == fold::ZERO_COUNTRY {
             if self.remembered.remove(&handle).is_some() {
                 self.shown.remove(handle);
@@ -566,28 +549,12 @@ impl Fold for LeaderChoices {
         battles_joined(&mut self.bank, &mut self.uncounted, seam);
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
@@ -597,10 +564,7 @@ impl Fold for LeaderChoices {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::SHOWN, REMEMBERED, BANK, BANK + 1, BANK + 2, UNCOUNTED, UNCOUNTED + 1, handover::KEYS])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the commander choices' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the commander choices' loose fields are not one record")?;
         self.refused = handover::read("commander choices' fields", bytes, |r| r.bool())?;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;

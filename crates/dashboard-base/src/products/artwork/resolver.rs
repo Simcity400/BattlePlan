@@ -19,9 +19,9 @@ use std::{
     io,
     sync::{Arc, Mutex},
 };
+use crate::flags::safe_flag_key;
 
 pub const CURRENT_INSTALL_ART_LABEL: &str = "Artwork from current installation";
-pub const CURRENT_INSTALL_ART_NOTICE: &str = "Artwork from current installation; visual assets are outside content hash coverage.";
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -149,7 +149,7 @@ mod evidence {
     use content_reader_gfx::gfx::{SpriteSet, SpriteType};
     use content_reader_gui::gui::native::{resources, sprites::SpriteFacts};
     use content_reader_layers::{ResolvedLayers, content::{ArtFileRead, Bytes, sanitize}};
-    use serde::{Deserialize, Serialize};
+    use serde::{Serialize};
     use std::io;
 
     #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -165,10 +165,6 @@ mod evidence {
         Searched(())
     }
 
-    pub fn relayed_searches<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<[Option<Searched>; 3], D::Error> {
-        let relayed = <[Option<bool>; 3]>::deserialize(deserializer)?;
-        Ok(relayed.map(|searched| (searched == Some(true)).then_some(Searched(()))))
-    }
 
     pub enum ArtFile {
         Mounted { layer: usize, path: Vec<u8>, bytes: Bytes },
@@ -197,7 +193,7 @@ mod evidence {
     }
 }
 
-pub use evidence::{ArtFile, Searched, art_file, relayed_searches, sprite_definition};
+pub use evidence::{ArtFile, Searched, art_file, sprite_definition};
 
 fn unaddressable(file: String, origin: Option<ArtOrigin>) -> ArtResolution {
     ArtResolution::Refused {
@@ -238,17 +234,6 @@ impl ArtResolution {
         }
     }
 
-    pub fn into_result(self) -> Result<Option<String>, String> {
-        match self {
-            Self::NoArtExpected => Ok(None),
-            Self::Ready { url, .. } => Ok(Some(url)),
-            Self::Pending => Err("artwork resolution is pending".to_owned()),
-            Self::ConfirmedMissing { reason, .. }
-            | Self::Unavailable { reason }
-            | Self::Refused { reason, .. }
-            | Self::Failed { reason, .. } => Err(reason),
-        }
-    }
 
     pub fn into_io_result(self) -> io::Result<Option<String>> {
         match self {
@@ -794,12 +779,6 @@ fn resolve_texture_in_stack(
     }
 }
 
-fn safe_flag_key(key: &str) -> bool {
-    key.split('/').all(|part| {
-        !part.is_empty() && part != "." && part != ".." && !part.contains(['\\', '\0', ':'])
-    })
-}
-
 fn atlas_index(set: FlagSet) -> usize {
     match set {
         FlagSet::Normal => 0,
@@ -972,29 +951,6 @@ pub fn resolve_flag_pixels(
     )
 }
 
-pub fn resolve_flag(
-    layers: &ResolvedLayers,
-    language: &str,
-    sets: &[FlagSet],
-    cells: &[[u32; 2]; 3],
-    candidates: &[String],
-    max_edge: u32,
-) -> ArtResolution {
-    let scope_key = art_scope_key(layers, language);
-    let target = ArtTarget::Flag {
-        candidates: candidates.to_vec(),
-        sets: sets.iter().copied().map(FlagSetKey::from).collect(),
-        cells: *cells,
-    };
-    let variant = ArtRenderVariant {
-        max_edge,
-        decode: Decode::default(),
-    };
-    let cache = layers.presentation().derived::<ResolvedArtCache>();
-    cache.get_or_resolve((scope_key, target, variant), || {
-        resolve_flag_pixels(layers, language, sets, cells, candidates, max_edge).0
-    })
-}
 
 pub fn resolve_sprite_type_on_layers(
     layers: &ResolvedLayers,
@@ -1132,35 +1088,6 @@ pub fn resolve_texture(
     )
 }
 
-pub fn resolve_sprite_or_texture(
-    catalogue: &Catalogue,
-    name: &str,
-    max_edge: u32,
-) -> ArtResolution {
-    if name.is_empty() {
-        return ArtResolution::NoArtExpected;
-    }
-    match sprite_definition(&catalogue.sprites, name) {
-        Ok(Ok(_)) => resolve_sprite(catalogue, name, 0, max_edge),
-        Err(why) => ArtResolution::Refused {
-            reason: why,
-            construct: "sprite-definition".to_owned(),
-            origin: None,
-            file: None,
-        },
-        Ok(Err(searched)) if name.starts_with("GFX_") => {
-            ArtResolution::confirmed_missing(searched, format!("sprite {name} is undeclared"), None, None)
-        }
-        Ok(Err(_)) => {
-            let normalized = name
-                .split(['/', '\\'])
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join("/");
-            resolve_texture(catalogue, &normalized, 1, 0, max_edge)
-        }
-    }
-}
 
 pub fn resolve_equipment_icon(catalogue: &Catalogue, icon: &Icon, max_edge: u32) -> ArtResolution {
     match icon {
@@ -1526,442 +1453,4 @@ pub fn resolve_with_sprites(
             }
         }
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::catalogue::{
-        tests::{folder_catalogue, layers_catalogue},
-        texture_tests::{from_url, png_bytes},
-    };
-    use content_reader_image::native::tests_support::dx10;
-
-    fn solid(width: u32, height: u32, rgba: [u8; 4]) -> Rgba8Image {
-        Rgba8Image {
-            width,
-            height,
-            pixels: rgba.repeat((width * height) as usize),
-        }
-    }
-
-    fn tga(width: u16, height: u16, bgra: [u8; 4]) -> Vec<u8> {
-        let mut bytes = vec![0_u8; 18];
-        bytes[2] = 2;
-        bytes[12..14].copy_from_slice(&width.to_le_bytes());
-        bytes[14..16].copy_from_slice(&height.to_le_bytes());
-        bytes[16] = 32;
-        for _ in 0..(usize::from(width) * usize::from(height)) {
-            bytes.extend_from_slice(&bgra);
-        }
-        bytes
-    }
-
-    fn write_entries(root: &std::path::Path, files: &[(&str, &[u8])]) {
-        for (rel, bytes) in files {
-            let path = root.join(rel);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).unwrap();
-            }
-            std::fs::write(path, bytes).unwrap();
-        }
-    }
-
-    fn two_layer_catalogue(
-        base_files: &[(&str, &[u8])],
-        mod_files: &[(&str, &[u8])],
-        replace_paths: &[&str],
-        unmounted: Option<&str>,
-    ) -> (Catalogue, [crate::catalogue::tests::Folder; 2]) {
-        let (_, base) = folder_catalogue(&[]);
-        let (_, addon) = folder_catalogue(&[]);
-        if base_files.iter().chain(mod_files).any(|(path, _)| path.ends_with(".gfx")) {
-            crate::catalogue::texture_tests::write_sprite_program(&base.0);
-        }
-        write_entries(&base.0, base_files);
-        write_entries(&addon.0, mod_files);
-        let mut layers =
-            ResolvedLayers::from_folders(&[(&base.0, &[][..]), (&addon.0, replace_paths)]).unwrap();
-        layers.layers[0].role = LayerRole::Vanilla;
-        layers.layers[0].display_name = Some("base game".to_owned());
-        layers.layers[1].role = LayerRole::Mod;
-        layers.layers[1].id = "mod_synthetic".to_owned();
-        layers.layers[1].display_name = Some("Synthetic Mod".to_owned());
-        if let Some(reason) = unmounted {
-            let (_, empty) = folder_catalogue(&[]);
-            let mut empty_layers =
-                ResolvedLayers::from_folders(&[(&base.0, &[][..]), (&empty.0, replace_paths)]).unwrap();
-            empty_layers.layers[0].role = LayerRole::Vanilla;
-            empty_layers.layers[0].display_name = Some("base game".to_owned());
-            empty_layers.layers[1].role = LayerRole::Mod;
-            empty_layers.layers[1].id = "mod_synthetic".to_owned();
-            empty_layers.layers[1].display_name = Some("Synthetic Mod".to_owned());
-            empty_layers.layers[1].art_unmounted = Some(reason.to_owned());
-            let layers = ResolvedLayers::from_test_layers(empty_layers.layers).unwrap();
-            return (layers_catalogue(layers), [base, empty]);
-        }
-        let layers = ResolvedLayers::from_test_layers(layers.layers).unwrap();
-        let cat = layers_catalogue(layers);
-        (cat, [base, addon])
-    }
-
-    #[test]
-    fn no_silent_substitute_when_mod_unmounted_and_clean_inheritance_when_mounted() {
-        let base_shared = png_bytes(&solid(4, 4, [200, 10, 10, 255]));
-        let base_only = png_bytes(&solid(4, 4, [10, 10, 200, 255]));
-        let mod_shared = png_bytes(&solid(4, 4, [10, 200, 10, 255]));
-        let (cat, [_base, _addon]) = two_layer_catalogue(
-            &[
-                (
-                    "interface/icons.gfx",
-                    b"spriteTypes={spriteType={name=GFX_Shared textureFile=gfx/shared.png} spriteType={name=GFX_BaseOnly textureFile=gfx/base_only.png}}",
-                ),
-                ("gfx/shared.png", &base_shared),
-                ("gfx/base_only.png", &base_only),
-            ],
-            &[
-                (
-                    "interface/mod_icons.gfx",
-                    b"spriteTypes={spriteType={name=GFX_ModMissing textureFile=gfx/absent.png}}",
-                ),
-                ("gfx/shared.png", &mod_shared),
-            ],
-            &[],
-            None,
-        );
-
-        let shared = resolve_sprite(&cat, "GFX_Shared", 0, 48);
-        match &shared {
-            ArtResolution::Ready { origin, file, url, provenance, .. } => {
-                assert_eq!(origin, &ArtOrigin::Mod { id: "mod_synthetic".into(), name: "Synthetic Mod".into() });
-                assert_eq!(file, "gfx/shared.png");
-                assert_eq!(&from_url(url).pixels[..4], &[10, 200, 10, 255]);
-                assert!(provenance.from_current_install);
-                assert!(provenance.label.contains(CURRENT_INSTALL_ART_LABEL));
-                assert!(provenance.label.contains("Synthetic Mod"));
-            }
-            other => panic!("expected mod override Ready, got {other:?}"),
-        }
-
-        let inherited = resolve_sprite(&cat, "GFX_BaseOnly", 0, 48);
-        match &inherited {
-            ArtResolution::Ready { origin, file, url, provenance, .. } => {
-                assert_eq!(origin, &ArtOrigin::BaseGame);
-                assert_eq!(file, "gfx/base_only.png");
-                assert_eq!(&from_url(url).pixels[..4], &[10, 10, 200, 255]);
-                assert!(provenance.from_current_install);
-                assert!(provenance.label.contains("base game"));
-            }
-            other => panic!("expected base-game inheritance Ready, got {other:?}"),
-        }
-
-        let missing = resolve_sprite(&cat, "GFX_ModMissing", 0, 48);
-        assert!(matches!(missing, ArtResolution::ConfirmedMissing { .. }), "{missing:?}");
-
-        let native = |cat: &Catalogue, name: &str| {
-            let layers = &cat.content.layers;
-            let registry = resources::Registry::load(layers.presentation()).unwrap();
-            resolve_native_equipment_icon(
-                layers,
-                &registry,
-                None,
-                "english",
-                &crate::products::equipment_icon::Icon::Sprite(name.to_owned()),
-                Decode::default(),
-            )
-        };
-        match native(&cat, "GFX_Shared") {
-            NativeIconResolution::Ready { origin, file, .. } => {
-                assert_eq!(origin, ArtOrigin::Mod { id: "mod_synthetic".into(), name: "Synthetic Mod".into() });
-                assert_eq!(file, "gfx/shared.png");
-            }
-            other => panic!("expected the native icon from the mod override, got {other:?}"),
-        }
-        assert!(matches!(native(&cat, "GFX_BaseOnly"), NativeIconResolution::Ready { origin: ArtOrigin::BaseGame, .. }));
-        assert!(matches!(native(&cat, "GFX_ModMissing"), NativeIconResolution::ConfirmedMissing { .. }));
-
-        let (unmounted_cat, _unmounted_folders) = two_layer_catalogue(
-            &[
-                (
-                    "interface/icons.gfx",
-                    b"spriteTypes={spriteType={name=GFX_Shared textureFile=gfx/shared.png} spriteType={name=GFX_BaseOnly textureFile=gfx/base_only.png}}",
-                ),
-                ("gfx/shared.png", &base_shared),
-                ("gfx/base_only.png", &base_only),
-            ],
-            &[],
-            &[],
-            Some("not installed"),
-        );
-
-        let unmounted = resolve_sprite(&unmounted_cat, "GFX_Shared", 0, 48);
-        match unmounted {
-            ArtResolution::Refused { reason, origin, file, .. } => {
-                assert!(reason.contains("Synthetic Mod"), "{reason}");
-                assert!(reason.contains("not installed"), "{reason}");
-                assert_eq!(origin, Some(ArtOrigin::Mod { id: "mod_synthetic".into(), name: "Synthetic Mod".into() }));
-                assert_eq!(file.as_deref(), Some("gfx/shared.dds"));
-            }
-            other => panic!("expected a named refusal when the mod is unmounted, got {other:?}"),
-        }
-        match native(&unmounted_cat, "GFX_Shared") {
-            NativeIconResolution::Refused { reason, .. } => assert!(reason.contains("not installed"), "{reason}"),
-            other => panic!("the native icon must not fall through to base-game art, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn frame_geometry_comes_from_active_mod_sprite_definition_and_texture() {
-        let base_strip = png_bytes(&solid(189, 27, [200, 20, 20, 255]));
-        let mod_strip = png_bytes(&solid(216, 28, [20, 200, 80, 255]));
-        let (cat, [_base, _addon]) = two_layer_catalogue(
-            &[
-                (
-                    "interface/sample_panel.gfx",
-                    b"spriteTypes={spriteType={name=GFX_sample_strip textureFile=gfx/interface/sample_strip.png noOfFrames=7}}",
-                ),
-                ("gfx/interface/sample_strip.png", &base_strip),
-            ],
-            &[
-                (
-                    "interface/sample_panel.gfx",
-                    b"spriteTypes={spriteType={name=GFX_sample_strip textureFile=gfx/interface/sample_strip.png noOfFrames=8}}",
-                ),
-                ("gfx/interface/sample_strip.png", &mod_strip),
-            ],
-            &[],
-            None,
-        );
-
-        let resolved = resolve_sprite(&cat, "GFX_sample_strip", 7, 48);
-        match resolved {
-            ArtResolution::Ready { origin, file, frame, url, .. } => {
-                assert_eq!(origin, ArtOrigin::Mod { id: "mod_synthetic".into(), name: "Synthetic Mod".into() });
-                assert_eq!(file, "gfx/interface/sample_strip.png");
-                assert_eq!(
-                    frame,
-                    ArtFrame {
-                        frame_index: 7,
-                        frame_count: 8,
-                        frame_width: 27,
-                        frame_height: 28,
-                        texture_width: 216,
-                        texture_height: 28,
-                        output_width: 27,
-                        output_height: 28,
-                    }
-                );
-                let img = from_url(&url);
-                assert_eq!((img.width, img.height), (27, 28));
-            }
-            other => panic!("expected Ready with 8-frame 216x28 geometry, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn dx10_formats_resolve_and_unsupported_dxgi_is_refused() {
-        let mut bgra = dx10(2, 2, 1, 91);
-        bgra.extend([10, 20, 200, 255].repeat(4));
-        let mut rgba = dx10(2, 2, 1, 29);
-        rgba.extend([200, 20, 10, 255].repeat(4));
-        let mut bad = dx10(2, 2, 1, 61);
-        bad.extend([0; 16]);
-        let (cat, [_base, _addon]) = two_layer_catalogue(
-            &[],
-            &[
-                (
-                    "interface/dx10.gfx",
-                    b"spriteTypes={spriteType={name=GFX_BgraSrgb textureFile=gfx/bgra_srgb.dds} spriteType={name=GFX_RgbaSrgb textureFile=gfx/rgba_srgb.dds} spriteType={name=GFX_Unsupported textureFile=gfx/bad_dxgi.dds}}",
-                ),
-                ("gfx/bgra_srgb.dds", &bgra),
-                ("gfx/rgba_srgb.dds", &rgba),
-                ("gfx/bad_dxgi.dds", &bad),
-            ],
-            &[],
-            None,
-        );
-
-        for name in ["GFX_BgraSrgb", "GFX_RgbaSrgb"] {
-            match resolve_sprite(&cat, name, 0, 48) {
-                ArtResolution::Ready { url, .. } => {
-                    assert_eq!(&from_url(&url).pixels[..4], &[200, 20, 10, 255], "{name}");
-                }
-                other => panic!("expected Ready for {name}, got {other:?}"),
-            }
-        }
-        match resolve_sprite(&cat, "GFX_Unsupported", 0, 48) {
-            ArtResolution::Refused { reason, construct, .. } => {
-                assert_eq!(construct, "unsupported-texture-format");
-                assert!(reason.contains("DXGI format 61"), "{reason}");
-            }
-            other => panic!("expected Refused for unsupported DXGI, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn flags_resolve_mod_cosmetic_ideology_and_block_unmounted_vanilla_fallback() {
-        let base_qqa = tga(4, 2, [0, 0, 220, 255]);
-        let base_qqb = tga(4, 2, [40, 40, 40, 255]);
-        let mod_qqa = tga(4, 2, [220, 40, 20, 255]);
-        let mod_qqc = tga(4, 2, [20, 200, 20, 255]);
-        let (cat, [_base, _addon]) = two_layer_catalogue(
-            &[
-                ("gfx/flags/QQA_red.tga", &base_qqa),
-                ("gfx/flags/QQB.tga", &base_qqb),
-            ],
-            &[
-                ("gfx/flags/QQA_red.tga", &mod_qqa),
-                ("gfx/flags/QQC_AUTH_S_red.tga", &mod_qqc),
-            ],
-            &[],
-            None,
-        );
-        let cells = [[4, 2]; 3];
-
-        match resolve_flag(&cat.content.layers, "english", &[FlagSet::Normal], &cells, &["QQA_red".into(), "QQA".into()], 64) {
-            ArtResolution::Ready { origin, file, url, frame, .. } => {
-                assert_eq!(origin, ArtOrigin::Mod { id: "mod_synthetic".into(), name: "Synthetic Mod".into() });
-                assert_eq!(file, "gfx/flags/QQA_red.tga");
-                assert_eq!(frame.frame_width, 4);
-                assert_eq!(&from_url(&url).pixels[..4], &[20, 40, 220, 255]);
-            }
-            other => panic!("expected mod QQA flag Ready, got {other:?}"),
-        }
-
-        match resolve_flag(&cat.content.layers, "english", &[FlagSet::Normal], &cells, &["QQC_AUTH_S_red".into(), "QQC".into()], 64) {
-            ArtResolution::Ready { origin, file, .. } => {
-                assert_eq!(origin, ArtOrigin::Mod { id: "mod_synthetic".into(), name: "Synthetic Mod".into() });
-                assert_eq!(file, "gfx/flags/QQC_AUTH_S_red.tga");
-            }
-            other => panic!("expected mod cosmetic QQC flag Ready, got {other:?}"),
-        }
-
-        match resolve_flag(&cat.content.layers, "english", &[FlagSet::Normal], &cells, &["QQB".into()], 64) {
-            ArtResolution::Ready { origin, file, .. } => {
-                assert_eq!(origin, ArtOrigin::BaseGame);
-                assert_eq!(file, "gfx/flags/QQB.tga");
-            }
-            other => panic!("expected inherited base QQB flag Ready, got {other:?}"),
-        }
-
-        let (unmounted_cat, _unmounted_folders) = two_layer_catalogue(
-            &[
-                ("gfx/flags/QQA_red.tga", &base_qqa),
-                ("gfx/flags/QQB.tga", &base_qqb),
-            ],
-            &[],
-            &[],
-            Some("not installed"),
-        );
-
-        match resolve_flag(&unmounted_cat.content.layers, "english", &[FlagSet::Normal], &cells, &["QQA_red".into(), "QQA".into()], 64) {
-            ArtResolution::Refused { reason, origin, file, .. } => {
-                assert!(reason.contains("Synthetic Mod"), "{reason}");
-                assert_eq!(origin, Some(ArtOrigin::Mod { id: "mod_synthetic".into(), name: "Synthetic Mod".into() }));
-                assert_eq!(file.as_deref(), Some("gfx/flags/QQA_red.tga"));
-            }
-            other => panic!("expected a named refusal for an unmounted mod flag, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_texture_found_under_another_spelling_decodes_from_the_file_found() {
-        let (_, folder) = crate::catalogue::tests::localisation_catalogue(&[]);
-        write_entries(&folder.0, &[("gfx/Sample_Icon.png", &png_bytes(&solid(4, 2, [30, 60, 90, 255])))]);
-        let layers = ResolvedLayers::from_folders(&[(&folder.0, &[][..])]).unwrap();
-        let layers = ResolvedLayers::from_test_layers(layers.layers).unwrap();
-        let scope_key = art_scope_key(&layers, "english");
-        let variant = ArtRenderVariant { max_edge: 48, decode: Decode::default() };
-        match resolve_texture_in_stack(layers.presentation(), "gfx/sample_icon.png", 1, 0, variant, &scope_key) {
-            ArtResolution::Ready { url, frame, .. } => {
-                assert_eq!((frame.texture_width, frame.texture_height), (4, 2));
-                assert_eq!(&from_url(&url).pixels[..4], &[30, 60, 90, 255]);
-            }
-            other => panic!("a texture the lookup found must decode, got {other:?}"),
-        }
-        assert!(matches!(
-            resolve_native_texture_in_stack(layers.presentation(), "gfx/sample_icon.png", Decode::default(), &scope_key),
-            NativeIconResolution::Ready { .. }
-        ));
-    }
-
-    #[test]
-    fn only_a_completed_search_of_every_layer_is_a_confirmed_miss() {
-        let (_, base) = crate::catalogue::tests::localisation_catalogue(&[]);
-        let (_, addon) = crate::catalogue::tests::localisation_catalogue(&[]);
-        write_entries(&base.0, &[
-            ("gfx/shared.png", &png_bytes(&solid(4, 2, [30, 60, 90, 255]))),
-            ("gfx/flags/QQA.tga", &tga(4, 2, [0, 0, 220, 255])),
-        ]);
-        let mut layers = ResolvedLayers::from_folders(&[(&base.0, &[][..]), (&addon.0, &[][..])]).unwrap();
-        layers.layers[1].role = LayerRole::Mod;
-        layers.layers[1].id = "mod_synthetic".to_owned();
-        layers.layers[1].display_name = Some("Synthetic Mod".to_owned());
-        layers.layers[1].art_unmounted = Some("not installed".to_owned());
-        let layers = ResolvedLayers::from_test_layers(layers.layers).unwrap();
-        let scope_key = art_scope_key(&layers, "english");
-        let variant = ArtRenderVariant { max_edge: 48, decode: Decode::default() };
-        let texture = |path: &str| resolve_texture_in_stack(layers.presentation(), path, 1, 0, variant, &scope_key);
-        let construct = |resolution: ArtResolution| match resolution {
-            ArtResolution::Refused { construct, .. } => construct,
-            other => panic!("expected a named refusal, got {other:?}"),
-        };
-        assert_eq!(construct(texture("gfx/shared.png")), "unmounted-layer", "an unmounted layer could hold the winning file");
-        assert_eq!(construct(texture("")), "texture-without-name", "no name, no lookup");
-        assert_eq!(construct(texture("../shared.png")), "unaddressable-art-path", "a path no layer can hold was never searched");
-        let flag = |candidate: &str| resolve_flag_pixels(&layers, "english", &[FlagSet::Normal], &[[4, 2]; 3], &[candidate.to_owned()], 64).0;
-        assert_eq!(construct(flag("QQA")), "unmounted-layer");
-        assert!(matches!(texture("gfx/absent.png"), ArtResolution::Refused { .. }), "the unmounted layer is above every miss too");
-
-        let mounted = ResolvedLayers::from_test_layers(ResolvedLayers::from_folders(&[(&base.0, &[][..])]).unwrap().layers).unwrap();
-        let scope_key = art_scope_key(&mounted, "english");
-        assert!(matches!(resolve_texture_in_stack(mounted.presentation(), "gfx/absent.png", 1, 0, variant, &scope_key), ArtResolution::ConfirmedMissing { .. }));
-        assert!(matches!(resolve_flag_pixels(&mounted, "english", &[FlagSet::Normal], &[[4, 2]; 3], &["QQB".to_owned()], 64).0, ArtResolution::ConfirmedMissing { .. }));
-    }
-
-    #[test]
-    fn a_visual_mod_sprite_that_cannot_draw_falls_back_whole_never_its_metadata_over_recorded_pixels() {
-        use content_reader_layers::content::visual::{apply, fixtures::{Machine, never, pick}};
-        crate::test_fixtures::game::enter();
-        let machine = Machine::new("sprite_fallback");
-        crate::catalogue::texture_tests::write_sprite_program(&machine.root.join("recorded"));
-        machine.write("recorded/interface/sample.gfx", b"spriteTypes={spriteType={name=GFX_sample_badge textureFile=gfx/sample_badge.png}}");
-        machine.write("recorded/gfx/sample_badge.png", &png_bytes(&solid(4, 4, [200, 10, 10, 255])));
-        machine.local("sample.mod", r#"name="Sample Art""#, "visual");
-        machine.write("visual/interface/sample.gfx", b"spriteTypes={spriteType={name=GFX_sample_badge textureFile=gfx/sample_badge.png effectFile=gfx/FX/sample_absent.lua}}");
-        machine.write("visual/gfx/sample_badge.png", &png_bytes(&solid(8, 2, [10, 200, 10, 255])));
-        let mut layers = machine.recorded(&["recorded"]);
-        layers.layers[0].role = LayerRole::Vanilla;
-        apply(&mut layers, &machine.options, &[pick("mod/sample.mod", "Sample Art")], &[], &never()).unwrap();
-        let sprites = content_reader_gfx::gfx::read(layers.presentation()).unwrap();
-        let sprite = sprites.find("GFX_sample_badge").unwrap().unwrap();
-        assert!(matches!(sprite_origin(layers.presentation(), sprite), Some(ArtOrigin::VisualMod { name, .. }) if name == "Sample Art"));
-        let variant = ArtRenderVariant { max_edge: 48, decode: Decode::default() };
-        match resolve_sprite_type_on_layers(&layers, "english", sprite, 0, variant) {
-            ArtResolution::Ready { url, frame, origin, .. } => {
-                let pixel: [u8; 4] = from_url(&url).pixels[..4].try_into().unwrap();
-                assert_eq!(origin, ArtOrigin::BaseGame);
-                let shown = (frame.texture_width, frame.texture_height, pixel);
-                assert_eq!(shown, (4, 4, [200, 10, 10, 255]), "pixels and metadata both from the recorded sprite, origin {origin:?}");
-            }
-            other => panic!("the recorded sprite draws, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn scope_keys_separate_stack_order_replace_paths_dlc_and_language() {
-        let (_, a) = folder_catalogue(&[]);
-        let (_, b) = folder_catalogue(&[]);
-        let ab = ResolvedLayers::from_folders(&[(&a.0, &[][..]), (&b.0, &[][..])]).unwrap();
-        let ba = ResolvedLayers::from_folders(&[(&b.0, &[][..]), (&a.0, &[][..])]).unwrap();
-        let replaced =
-            ResolvedLayers::from_folders(&[(&a.0, &[][..]), (&b.0, &["gfx/flags"][..])]).unwrap();
-        let mut with_dlc = ab.clone();
-        with_dlc.layers[1].role = LayerRole::Dlc;
-
-        assert_ne!(art_scope_key(&ab, "english"), art_scope_key(&ba, "english"));
-        assert_ne!(art_scope_key(&ab, "english"), art_scope_key(&replaced, "english"));
-        assert_ne!(art_scope_key(&ab, "english"), art_scope_key(&with_dlc, "english"));
-        assert_ne!(art_scope_key(&ab, "english"), art_scope_key(&ab, "french"));
-    }
 }

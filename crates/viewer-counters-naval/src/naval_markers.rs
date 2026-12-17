@@ -13,7 +13,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use viewer_counter_kit::{
-    CounterColorMode, CounterDefines, CounterFrame, CounterInputs, CounterReport, Countries, coarse,
+    CounterColorMode, CounterFrame, CounterInputs, CounterReport, Countries, coarse,
     gui_windows, visible,
 };
 use viewer_counter_kit::flotilla::Flotilla;
@@ -33,8 +33,6 @@ const NAVAL_COMBAT_SHIP_MARKER_FIELDS: u64 =
 
 use viewer_foundation::tables::{Available, rows, rows_fields};
 use viewer_foundation::unit_rules::{SHIP_IN_PORT, STANDSTILL};
-#[cfg(test)]
-use viewer_counter_kit::UiColors;
 use replay_data::{
     rows::NavalCombatDetailsRow, rows::NavalProvinceCombatRow,
     rows::NavalResultRow,
@@ -192,29 +190,6 @@ fn held<'a, T: replay_data::rows::TableSchema>(table: &Available<'a, T>) -> Held
         Available::Unavailable { reason } => Held::Unavailable(reason),
         Available::NotRecorded { mode } => Held::NotRecorded(*mode),
     }
-}
-
-#[cfg(test)]
-type ForceInput<'a> = Result<(&'a replay_data::rows::TaskForceRow, i32), String>;
-
-#[cfg(test)]
-fn hq_frame<'a>(
-    viewer: Viewer<'_>,
-    detail: &NavalCombatDetailsRow,
-    members: impl IntoIterator<Item = &'a replay_data::rows::NavalCombatShipRow>,
-    ship_forces: &BTreeMap<u64, u64>,
-    forces: &BTreeMap<u64, ForceInput<'_>>,
-) -> Result<bool, String> {
-    let members: Vec<CensusMember> = members.into_iter().map(CensusMember::of).collect();
-    let ship_force = |ship: u64| ship_forces.get(&ship).copied();
-    let force = |force: u64| {
-        forces
-            .get(&force)
-            .cloned()
-            .unwrap_or_else(|| Err(format!("the TaskForces table has no row for task force {force}")))
-            .map(|(row, headquarters)| (row.roster_owner, headquarters))
-    };
-    hq_frame_of(viewer, &DetailFacts::of(detail).countries, members.iter(), &HqForces { ship_force: &ship_force, force: &force })
 }
 
 fn hq_frame_of<'a>(
@@ -959,10 +934,6 @@ pub fn naval_markers(
     Ok(())
 }
 
-fn combat_pass(height: f32, defines: &CounterDefines) -> bool {
-    visible(height, defines.naval_combat_cutoff)
-}
-
 fn gap<K: Ord + From<&'static str>>(gaps: &mut BTreeMap<K, usize>, reason: &'static str) {
     *gaps.entry(reason.into()).or_default() += 1;
 }
@@ -982,7 +953,7 @@ fn combat_icons(
     let window = windows.naval_combat();
     let resources = viewer_counter_kit::gui_windows::gui_assets(inputs, None);
     let defines = &inputs.content.defines;
-    if !inputs.visibility.province_icons || !inputs.passes(|height| combat_pass(height, defines)) {
+    if !inputs.visibility.province_icons || !inputs.passes(|height| visible(height, defines.naval_combat_cutoff)) {
         return Ok(());
     }
     let window_frame = match windows.naval_combat_frame(viewport(inputs.viewport, inputs.ui_scale))
@@ -1434,18 +1405,6 @@ pub fn result_presentation(
     Ok((sprite, frame))
 }
 
-#[cfg(test)]
-pub fn convoy_result_for_test() -> ResultFacts {
-    ResultFacts {
-        lists: [Some(true), Some(false), Some(true)],
-        subtype: true,
-        winning_side: 1,
-        losing_side: 2,
-        present: true,
-        ..Default::default()
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResultTables {
     pub provinces: BTreeMap<u32, Vec<u64>>,
@@ -1614,6 +1573,3 @@ fn result_pass(inputs: &CounterInputs<'_>, tables: &NavalMarkerTables, out: &mut
         size,
     });
 }
-
-#[cfg(test)]
-mod tests;

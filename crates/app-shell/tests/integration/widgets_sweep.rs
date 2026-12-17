@@ -1,0 +1,371 @@
+use crate::common;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use app_state::layout::{Catalogue, Cell, PageId, PagesDocument, PlacementId, Share, ViewRef};
+use serde_json::{Value, json};
+
+const SESSION: &str = "widgets-sweep";
+const FRAME: &str = "1920x4000";
+const ROOM: f32 = 3200.0;
+const LEAST_ACROSS: usize = 4;
+const SIZES: [&str; 3] = ["least", "normal", "expanded"];
+const HOURS: [&str; 2] = ["middle", "last"];
+const PENDING: [&str; 5] = ["absent", "loading", "loading-labelled", "waiting", "held"];
+const SHOWN: usize = 40;
+
+type Seen = BTreeMap<(String, usize, usize), (String, Vec<String>)>;
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn command(&self) -> Command {
+        let mut command = Command::new(common::battleplan());
+        command.env("BATTLEPLAN_CLI_SHIM", "1");
+        command.env("BATTLEPLAN_BUNDLED_FONTS", "1");
+        command.env("BATTLEPLAN_TEST_SHADER_CACHE", std::env::temp_dir().join("battleplan-test-shaders"));
+        command.env("BATTLEPLAN_HEADLESS_NO_DRAW", "1");
+        command.env("BATTLEPLAN_AGENT_DIR", self.0.join("agent"));
+        command
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = self.command().args(["session", "stop", "--all"]).output();
+        if !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+struct Sheet {
+    id: String,
+    size: usize,
+    views: Vec<(u32, String)>,
+}
+
+fn cli(root: &Dir, args: &[&str]) -> (Output, Value) {
+    let mut all = args.to_vec();
+    if args[0] == "app" {
+        all.extend(["--session", SESSION]);
+    }
+    let output = root.command().args(&all).output().expect("the program starts");
+    let reply = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{all:?} did not reply with one JSON envelope: {e}\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)));
+    (output, reply)
+}
+
+fn ok(root: &Dir, args: &[&str]) -> Value {
+    let (output, reply) = cli(root, args);
+    assert!(output.status.success() && reply["ok"] == true, "{args:?} did not succeed: {reply}");
+    let defs = app_agent::registry::defs();
+    app_agent::validate::check(&reply, &json!({ "$ref": "#/$defs/Envelope" }), &defs).unwrap_or_else(|why| panic!("{args:?}: the reply breaks the envelope schema: {why}"));
+    let command = app_agent::registry::find(reply["command"].as_str().unwrap()).unwrap();
+    app_agent::validate::check(&reply["result"], &(command.result)(), &defs).unwrap_or_else(|why| panic!("{args:?}: the result breaks the schema of {}: {why}\n{reply}", command.name));
+    reply["result"].clone()
+}
+
+fn name(view: &ViewRef) -> String {
+    format!("{}/{}", view.kind, view.view)
+}
+
+fn placement(at: usize) -> PlacementId {
+    PlacementId(u32::try_from(at + 1).expect("the catalogue lists fewer views than a u32 holds"))
+}
+
+fn laid_out(catalogue: &Catalogue, views: &[ViewRef]) -> (PagesDocument, Vec<Sheet>) {
+    let grid = app_base::export_meta::grid();
+    let fits = |rows: u16| f32::from(rows) * (grid.row + grid.gap) <= ROOM;
+    let mut least: Vec<Vec<(usize, Cell)>> = vec![Vec::new()];
+    let mut used = 0_u16;
+    let order: Vec<usize> = (0..views.len()).collect();
+    for row in order.chunks(LEAST_ACROSS) {
+        let tallest = row.iter().map(|&at| catalogue.least_rows(&views[at])).max().unwrap_or(1);
+        if !fits(used + tallest) {
+            least.push(Vec::new());
+            used = 0;
+        }
+        used += tallest;
+        let page = least.last_mut().expect("a page to fill");
+        for &at in row {
+            let y = u16::try_from(page.len()).expect("a page holds few widgets");
+            page.push((at, Cell { x: Share::ZERO, y, w: Share::new(1, 12), h: catalogue.least_rows(&views[at]) }));
+        }
+    }
+    let mut normal: Vec<Vec<(usize, Cell)>> = vec![Vec::new()];
+    let mut heights = [0_u16; 3];
+    for (at, view) in views.iter().enumerate() {
+        let size = catalogue.view(view).expect("every listed view has a catalogue entry").size;
+        let mut column = (0..3).min_by_key(|&column| heights[column]).unwrap_or(0);
+        if !fits(heights[column] + size.h) {
+            normal.push(Vec::new());
+            heights = [0; 3];
+            column = 0;
+        }
+        let x = Share::new(u32::try_from(column).expect("three columns"), 3);
+        normal.last_mut().expect("a page to fill").push((at, Cell { x, y: heights[column], w: size.w, h: size.h }));
+        heights[column] += size.h;
+    }
+    let mut document = Catalogue::default().document();
+    let blank = document.pages.remove(0);
+    let mut out = Vec::new();
+    for (size, groups) in [least, normal].into_iter().enumerate() {
+        for (at, group) in groups.into_iter().enumerate() {
+            let id = format!("sweep-{}-{}", SIZES[size], at + 1);
+            let mut page = blank.clone();
+            page.id = PageId(id.clone());
+            page.label = Some(format!("Sweep {} {}", SIZES[size], at + 1));
+            page.layouts[0].placements = group.iter().map(|(view, cell)| catalogue.placement(&views[*view], placement(*view), Some(*cell)).expect("every listed view can be placed")).collect();
+            out.push(Sheet { id, size, views: group.iter().map(|(view, _)| (placement(*view).0, name(&views[*view]))).collect() });
+            document.pages.push(page);
+        }
+    }
+    document.shown = document.pages[0].id.clone();
+    (document, out)
+}
+
+fn kebab(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (at, c) in text.chars().enumerate() {
+        if c.is_uppercase() && at > 0 {
+            out.push('-');
+        }
+        out.extend(c.to_lowercase());
+    }
+    out
+}
+
+fn flat(text: &str) -> String {
+    text.replace('\r', "").replace('\n', "\\n")
+}
+
+fn shown(sources: &[&Value], nodes: &Value) -> (String, Vec<String>) {
+    let mut lines = Vec::new();
+    for key in ["title", "body", "reason", "says", "control", "faults"] {
+        if let Some(text) = sources.iter().find_map(|source| source.get(key).and_then(Value::as_str)) {
+            lines.push(format!("{key}: {}", flat(text)));
+        }
+    }
+    for node in nodes.as_array().into_iter().flatten() {
+        let mut line = format!("  {}: {}", kebab(node["role"].as_str().unwrap_or_default()), flat(node["name"].as_str().unwrap_or_default()));
+        if let Some(value) = node["value"].as_str() {
+            line.push_str(" = ");
+            line.push_str(&flat(value));
+        }
+        if let Some(hour) = node["hour"].as_i64() {
+            line.push_str(&format!(" @{hour}"));
+        }
+        lines.push(line);
+    }
+    let body = sources.iter().find_map(|source| source.get("body").and_then(Value::as_str)).unwrap_or("absent").to_owned();
+    (body, lines)
+}
+
+fn scrub(text: &str, root: &Path) -> String {
+    let native = root.display().to_string();
+    text.replace(&native, "<dir>").replace(&native.replace('\\', "/"), "<dir>")
+}
+
+fn listed(items: &[String]) -> String {
+    let mut text = items.iter().take(SHOWN).cloned().collect::<Vec<_>>().join("\n  ");
+    if items.len() > SHOWN {
+        text.push_str(&format!("\n  and {} more", items.len() - SHOWN));
+    }
+    text
+}
+
+fn blocks(text: &str) -> BTreeMap<&str, Vec<&str>> {
+    let mut out: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut head = "";
+    for line in text.lines() {
+        match line.strip_prefix("## ") {
+            Some(next) => {
+                head = next;
+                out.entry(head).or_default();
+            }
+            None => out.entry(head).or_default().push(line),
+        }
+    }
+    out
+}
+
+fn compared(golden: &str, now: &str) -> (BTreeSet<String>, Vec<String>) {
+    let (was, is) = (blocks(golden), blocks(now));
+    let heads: BTreeSet<&str> = was.keys().chain(is.keys()).copied().collect();
+    let mut views = BTreeSet::new();
+    let mut lines = Vec::new();
+    for head in heads {
+        let before = was.get(head).map_or(&[][..], Vec::as_slice);
+        let after = is.get(head).map_or(&[][..], Vec::as_slice);
+        if before == after && was.contains_key(head) == is.contains_key(head) {
+            continue;
+        }
+        views.insert(head.split(" | ").next().unwrap_or(head).to_owned());
+        if lines.len() < 5 {
+            let at = (0..before.len().max(after.len())).find(|&at| before.get(at) != after.get(at)).unwrap_or(0);
+            let line = |side: &[&str]| side.get(at).map_or_else(|| "(nothing)".to_owned(), |line| (*line).to_owned());
+            lines.push(format!("{head}, line {}:\n    golden: {}\n    now:    {}", at + 1, line(before), line(after)));
+        }
+    }
+    (views, lines)
+}
+
+#[test]
+fn every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_last_time() {
+    let root = Dir(std::env::temp_dir().join(format!("battleplan-widgets-sweep-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let recording = root.0.join("rich.battleplan");
+    let (first, hours) = common::rich::recording(&recording, b"widgets-sweep");
+    let at = [first + hours / 2, first + hours - 1];
+    let catalogue = app_shell::catalogue::build();
+    let views: Vec<ViewRef> = catalogue.views.iter().filter(|entry| !entry.map).map(|entry| entry.view.clone()).collect();
+    let (document, sheets) = laid_out(&catalogue, &views);
+    let profile = root.0.join("profile");
+    let config = platform::Folders::under(&profile, &profile).config().expect("a profile config folder");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("settings.json"), serde_json::to_vec(&app_state::document::Stored(app_state::settings::Settings::default())).unwrap()).unwrap();
+    std::fs::write(config.join("pages.json"), serde_json::to_vec(&app_state::document::Stored(document)).unwrap()).unwrap();
+    ok(&root, &["session", "start", SESSION, "--size", FRAME, "--scale", "1", "--idle", "60", "--from-profile", "--data", profile.to_str().unwrap()]);
+    ok(&root, &["app", "open", recording.to_str().unwrap(), "--hour", &at[0].to_string(), "--timeout", "180"]);
+
+    let none = Value::Null;
+    let mut seen: Seen = BTreeMap::new();
+    let mut waits = Vec::new();
+    for (h, hour) in at.iter().enumerate() {
+        ok(&root, &["app", "playback", "--seek", &hour.to_string(), "--timeout", "120"]);
+        for sheet in &sheets {
+            ok(&root, &["app", "show", &format!("page:{}", sheet.id), "--timeout", "60"]);
+            let (_, waited) = cli(&root, &["app", "wait", "--pictured", "--timeout", "60"]);
+            if waited["ok"] != true {
+                let waiting = waited["error"]["details"]["waiting"].as_array().into_iter().flatten();
+                let names: Vec<String> = waiting.map(|w| sheet.views.iter().find(|(n, _)| w["widget"] == *n).map_or_else(|| w["title"].to_string(), |(_, name)| name.clone())).collect();
+                let what = if names.is_empty() { waited.to_string() } else { names.join(", ") };
+                waits.push(format!("page {} ({} size) at the {} hour never settled, still waiting on {what}", sheet.id, SIZES[sheet.size], HOURS[h]));
+            }
+            let read = || {
+                let state = ok(&root, &["app", "state", "--fields", "page"]);
+                let written = ok(&root, &["app", "state", "--debug"]);
+                let path = written["path"].as_str().expect("app state --debug names the file it wrote");
+                let debug: Value = serde_json::from_slice(&std::fs::read(path).unwrap_or_else(|e| panic!("the debug snapshot {path} could not be read: {e}"))).unwrap();
+                let mut read = Vec::new();
+                for (n, view) in &sheet.views {
+                    let drawn = debug["dashboard"]["widgets"].as_array().into_iter().flatten().find(|w| w["placement"] == *n && w["hidden"] == false && w["excluded"] == false);
+                    let Some(drawn) = drawn else { continue };
+                    let told = state["page"]["widgets"].as_array().into_iter().flatten().find(|w| w["n"] == *n).unwrap_or(&none);
+                    read.push((view.clone(), shown(&[told, drawn], &drawn["semantics"])));
+                }
+                read
+            };
+            ok(&root, &["app", "wait", "--seconds", "0.25"]);
+            let mut steady = read();
+            let mut settled = false;
+            for _ in 0..10 {
+                ok(&root, &["app", "wait", "--seconds", "0.25"]);
+                let again = read();
+                settled = again == steady;
+                if settled {
+                    break;
+                }
+                steady = again;
+            }
+            if !settled {
+                waits.push(format!("page {} ({} size) at the {} hour kept changing after it was pictured", sheet.id, SIZES[sheet.size], HOURS[h]));
+            }
+            for (view, said) in steady {
+                seen.insert((view, sheet.size, h), said);
+            }
+            if sheet.size != 1 {
+                continue;
+            }
+            for (n, view) in &sheet.views {
+                let widget = format!("{}/{n}", sheet.id);
+                let reply = ok(&root, &["app", "widget", &widget, "--expand", "--values", "--timeout", "60"]);
+                if reply["pictured"] != true {
+                    waits.push(format!("{view} (expanded at the {} hour) never settled, still waiting on {}", HOURS[h], reply["waiting"]));
+                }
+                if reply["expanded"] == true {
+                    seen.insert((view.clone(), 2, h), shown(&[&reply], &reply["values"]));
+                }
+                ok(&root, &["app", "widget", &widget, "--restore", "--no-settle"]);
+            }
+        }
+    }
+
+    let mut text = String::new();
+    for ((view, size, hour), (_, lines)) in &seen {
+        text.push_str(&format!("## {view} | {} | {}\n", SIZES[*size], HOURS[*hour]));
+        for line in lines {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    let text = scrub(&text, &root.0);
+    let fresh = std::env::temp_dir().join(format!("battleplan-widgets-{}.txt", std::process::id()));
+    std::fs::write(&fresh, &text).unwrap_or_else(|e| panic!("the new widget document could not be written to {}: {e}", fresh.display()));
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("integration").join("golden").join("widgets.txt");
+    let bless = std::env::var_os("BATTLEPLAN_BLESS").is_some();
+    if bless {
+        std::fs::create_dir_all(golden.parent().unwrap()).unwrap();
+        std::fs::write(&golden, &text).unwrap_or_else(|e| panic!("the golden file {} could not be written: {e}", golden.display()));
+    }
+
+    let mut tally: BTreeMap<(usize, &str), usize> = BTreeMap::new();
+    for ((_, size, _), (body, _)) in &seen {
+        *tally.entry((*size, body.as_str())).or_default() += 1;
+    }
+    let says = |lines: &[String]| lines.iter().any(|line| line.starts_with("  "));
+    println!("What {} widget views show at the middle and last hours of the synthetic recording:", views.len());
+    for (size, label) in SIZES.iter().enumerate() {
+        let counts: Vec<String> = tally.iter().filter(|((at, _), _)| *at == size).map(|((_, body), count)| format!("{body} {count}")).collect();
+        println!("  {label}: {}", counts.join(", "));
+    }
+    let wordless = seen.values().filter(|(body, lines)| body == "picture" && !says(lines)).count();
+    let real = views
+        .iter()
+        .filter(|view| (0..SIZES.len()).all(|size| (0..HOURS.len()).all(|hour| seen.get(&(name(view), size, hour)).is_some_and(|(body, lines)| body == "picture" && says(lines)))))
+        .count();
+    println!("  {real} of {} views show a picture with words in every size at both hours; {wordless} pictures say nothing in words", views.len());
+
+    let missing: Vec<String> = views
+        .iter()
+        .flat_map(|view| (0..SIZES.len()).flat_map(move |size| (0..HOURS.len()).map(move |hour| (name(view), size, hour))))
+        .filter(|key| !seen.contains_key(key))
+        .map(|(view, size, hour)| format!("{view} ({} at the {} hour)", SIZES[size], HOURS[hour]))
+        .collect();
+    assert!(missing.is_empty(), "{} of {} widget view sizes were never on screen, so nothing was read from them:\n  {}\nThe document of what was read is at {}", missing.len(), views.len() * SIZES.len() * HOURS.len(), listed(&missing), fresh.display());
+    let mut pending: Vec<String> = seen
+        .iter()
+        .filter(|(_, (body, _))| PENDING.contains(&body.as_str()))
+        .map(|((view, size, hour), (body, _))| format!("{view} ({} at the {} hour) still shows {body}", SIZES[*size], HOURS[*hour]))
+        .collect();
+    pending.extend(waits);
+    assert!(pending.is_empty(), "{} widget views were still loading or waiting after the program said the page had settled:\n  {}\nThe document is at {}", pending.len(), listed(&pending), fresh.display());
+    let failed: Vec<String> = seen
+        .iter()
+        .filter(|(_, (body, _))| body == "failed-retry")
+        .map(|((view, size, hour), (_, lines))| format!("{view} ({} at the {} hour): {}", SIZES[*size], HOURS[*hour], lines.iter().skip(2).take(3).cloned().collect::<Vec<_>>().join(" / ")))
+        .collect();
+    assert!(failed.is_empty(), "{} widget views show a failed body:\n  {}\nThe document is at {}", failed.len(), listed(&failed), fresh.display());
+
+    if bless {
+        return;
+    }
+    let Ok(was) = std::fs::read_to_string(&golden).map(|was| was.replace("\r\n", "\n")) else {
+        panic!("The golden file {} is missing. Run this test once with BATTLEPLAN_BLESS=1 to write it from what the widgets show now, read it, and commit it. What they show now is at {}", golden.display(), fresh.display());
+    };
+    if was != text {
+        let (differ, first) = compared(&was, &text);
+        let differ: Vec<String> = differ.into_iter().collect();
+        panic!(
+            "The widgets no longer say what the golden file says. {} widget views differ:\n  {}\nFirst differences:\n  {}\nThe new document is at {}. If the change is intended, run with BATTLEPLAN_BLESS=1 to replace {}.",
+            differ.len(),
+            listed(&differ),
+            first.join("\n  "),
+            fresh.display(),
+            golden.display()
+        );
+    }
+}

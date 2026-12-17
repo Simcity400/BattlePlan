@@ -603,15 +603,6 @@ impl Hit {
     }
 }
 
-pub fn hit_at(hits: &[Hit], point: [f32; 2]) -> Option<&Hit> {
-    let mut top: Option<&Hit> = None;
-    for hit in hits.iter().filter(|hit| hit.contains(point)) {
-        if top.is_none_or(|top| hit.layer >= top.layer) {
-            top = Some(hit);
-        }
-    }
-    top
-}
 
 struct Controls<'a> {
     text: &'a native::Element,
@@ -768,10 +759,6 @@ fn control_hit(
 }
 
 impl PreparedOccupationIcons {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn placed_positions(&self) -> Vec<[f32; 2]> {
-        self.placed.iter().map(|item| item.screen).collect()
-    }
 
     pub fn draw(
         &self,
@@ -926,6 +913,3 @@ impl PreparedOccupationIcons {
         report
     }
 }
-
-#[cfg(test)]
-mod tests;

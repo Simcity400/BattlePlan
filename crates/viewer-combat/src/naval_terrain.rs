@@ -104,31 +104,6 @@ impl Content {
         })
     }
 
-    #[cfg(test)]
-    pub(super) fn test_empty(name: &[u8]) -> Self {
-        Self {
-            terrain: Arc::new(TerrainDefinitions {
-                categories: vec![content_reader_key_names::terrain::TerrainCategory {
-                    name: name.to_vec(),
-                    control_weight: Some(0),
-                    movement_cost: 0,
-                    combat_width: 0,
-                    combat_support_width: 0,
-                    supply_flow_penalty_factor: 0,
-                    modifiers: Default::default(),
-                    classes: Vec::new(),
-                    minimum_seazone_dominance: 0,
-                    common_adjuster: TerrainAdjuster::default(),
-                    class_adjusters: Vec::new(),
-                    color: Ok([1.0_f32.to_bits(); 4]),
-                }],
-                ..Default::default()
-            }),
-            ship_classes: Vec::new(),
-            dominance_ratio: Ok(0),
-        }
-    }
-
     pub(super) fn has_category(&self, name: &[u8]) -> bool {
         self.terrain.categories.iter().any(|entry| entry.name == name)
     }
@@ -239,6 +214,3 @@ impl Content {
         Ok(out)
     }
 }
-
-#[cfg(test)]
-mod tests;

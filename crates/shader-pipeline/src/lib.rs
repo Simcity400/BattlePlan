@@ -1,8 +1,4 @@
 
-#[cfg(test)]
-#[global_allocator]
-static TEST_ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
-
 use std::{collections::BTreeMap, path::Path};
 
 use content_reader_gui::pdxshader::program::{Program, Stage, Technique};
@@ -300,23 +296,6 @@ fn interface(bytes: &[u8], storage: u32) -> Result<BTreeMap<u32, String>, String
     Ok(out)
 }
 
-#[cfg(test)]
-struct Scratch(std::path::PathBuf);
-#[cfg(test)]
-impl Scratch {
-    fn new() -> Result<Self, String> {
-        let path = std::env::temp_dir().join(format!("hoi4-shader-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&path).map_err(|e| format!("shader scratch: {e}"))?;
-        Ok(Self(path))
-    }
-}
-#[cfg(test)]
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn translate(
     bytes: &[u8],
     stage: Stage,
@@ -487,6 +466,3 @@ fn reflect_input(
     }
     Ok(())
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

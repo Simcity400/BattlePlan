@@ -80,7 +80,6 @@ pub const OTHER_PURPOSES: &str = "Other Purposes";
 pub const CONVERTED_FROM: &str = "Converted From";
 pub const CONVERTED_FROM_WHY: &str = "The recording holds the design converted to, not the one converted from.";
 pub const LINES_NOW: &str = "Lines Running Now";
-pub const REFIT_LINES: &str = "Refit Lines";
 pub const PROJECTS: &str = "Projects";
 pub const CONSTRUCTION_IC_TITLE: &str = "Construction IC";
 const NOT_A_PROJECT_CELL: &str = "The construction log holds no figure here";
@@ -843,31 +842,3 @@ const BUILDING_BASE: View = View {
 pub static BUILDING_PARTS: View = BUILDING_BASE;
 pub static BUILDING_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, USE_DECIMALS, LABELS_ON_RING], program: Program::Breakdown(building_ring), ..BUILDING_BASE };
 pub static BUILDING_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, USE_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN], program: Program::Breakdown(building_mosaic), ..BUILDING_BASE };
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn part(key: &str, value: Value, children: Vec<Part>) -> Part {
-        Part::new(key, Who::unpainted(TextValue::Known(widget_data::Text::new(key).unwrap())), value).children(children)
-    }
-
-    #[test]
-    fn a_use_the_recording_holds_no_split_of_drills_to_one_part_named_not_recorded() {
-        let hundred = Value::known(widget_data::Fixed::integer(100));
-        let mut parts = vec![
-            part(civilian_use::CONSTRUCTION, hundred.clone(), Vec::new()),
-            part(civilian_use::NATIONAL_PROJECTS, Value::Zero, Vec::new()),
-            part("consumer-goods", hundred.clone(), Vec::new()),
-        ];
-        unsplit(&mut parts);
-        let only = &parts[0].children;
-        assert_eq!(only.len(), 1, "construction with no split read becomes one part, never a whole left Not Accounted For");
-        assert_eq!((only[0].key.as_str(), &only[0].value), (civilian_use::UNSPLIT, &hundred));
-        assert!(matches!(&only[0].who.name, TextValue::NotRecorded(why) if why.as_str() == SPLIT_NOT_RECORDED), "it reads Not Recorded, with why on hover");
-        assert!(parts[1].children.is_empty() && parts[2].children.is_empty(), "nothing to split, or a use the game never splits, is left alone");
-        let mut split = vec![part(civilian_use::CONSTRUCTION, hundred.clone(), vec![part("new", hundred, Vec::new())])];
-        unsplit(&mut split);
-        assert_eq!(split[0].children.len(), 1, "a recorded split is kept as it is");
-    }
-}

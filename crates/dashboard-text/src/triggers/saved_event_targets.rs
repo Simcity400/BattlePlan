@@ -4,7 +4,7 @@ use crate::triggers::Failure;
 use replay_data::rows::GlobalSavedEventTargetRow as Row;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Reader {
     CountrySelector,
     Context,

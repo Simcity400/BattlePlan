@@ -97,9 +97,7 @@ const PERCENT: Format = Format::Number(NumberFormat { decimals: 2, fixed: false,
 const NO_FACTORS: &str = "No stability factors recorded";
 
 fn factors(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let (slot, country) = chosen_slot(options, beside)?;
     let slot = u32::try_from(slot).unwrap_or(u32::MAX);
     let table = &state.table;

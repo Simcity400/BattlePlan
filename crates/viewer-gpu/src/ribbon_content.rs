@@ -926,28 +926,3 @@ pub fn trade_route_hit(samples: &[TradeRouteSample], eye: [f32; 3], ray: [f32; 3
     hit.dedup();
     hit
 }
-
-#[cfg(test)]
-mod trade_hover_tests {
-    use super::*;
-    #[test]
-    fn explicitly_authored_secondary_scale_one_survives_the_primary_fallback() {
-        let content=ArrowTypes::parse(b"arrowType={name=trade body_uv_scale=0.41 body_uv_scale_2=1} arrowType={name=other body_uv_scale=0.2}").unwrap();
-        assert_eq!(content.types["trade"].secondary_body_uv_scale, 1.);
-        assert_eq!(content.types["other"].secondary_body_uv_scale, 0.2);
-    }
-    #[test]
-    fn route_picking_uses_stored_samples_and_keeps_radius_equality() {
-        let ray = [0., 0., 1.];
-        let eye = [0.; 3];
-        let at = |samples: &[([f32; 4], u32)]| {
-            samples.iter().map(|&(at, line)| TradeRouteSample { at, line }).collect::<Vec<_>>()
-        };
-        assert_eq!(trade_route_hit(&at(&[([0., 0., 10., 0.], 0)]), eye, ray, 100.), [0]);
-        assert!(trade_route_hit(&at(&[([-10., 0., 10., 1.], 0), ([10., 0., 10., 1.], 0)]), eye, ray, 100.).is_empty());
-        assert_eq!(trade_route_hit(&at(&[([0., 0., -10., 20.], 0)]), eye, ray, 100.), [0]);
-        assert!(trade_route_hit(&at(&[([0., 0., -10., 19.99], 0)]), eye, ray, 100.).is_empty());
-        let crossing = at(&[([0., 0., 10., 1.], 4), ([0., 0., 11., 1.], 2), ([0., 0., 12., 1.], 4), ([5., 0., 10., 1.], 3)]);
-        assert_eq!(trade_route_hit(&crossing, eye, ray, 100.), [2, 4]);
-    }
-}

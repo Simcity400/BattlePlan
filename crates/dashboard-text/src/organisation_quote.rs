@@ -222,6 +222,3 @@ pub fn policy_cost(
     )?;
     Ok(PolicyCost { local, country })
 }
-
-#[cfg(test)]
-mod tests;

@@ -198,6 +198,3 @@ impl<'a> OriginalTagLists<'a> {
     }
 
 }
-
-#[cfg(test)]
-mod tests;

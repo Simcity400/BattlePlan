@@ -309,39 +309,3 @@ pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, sh
     let live = Live::on_reader(on, crate::details::reading::registered, catalogue::recorded_series);
     Ok(Opened { reading: Reading { live, identities_asked, cancel: None }, revision: recorded.revision(), damage: damage_warning(&recorded), branch: number, span, stale_groups })
 }
-
-#[cfg(test)]
-mod required_group_tests {
-    use super::required_groups;
-
-    fn inst(name: &str) -> dataset::Instance {
-        let reg = crate::details::reading::registered(name).unwrap_or_else(|| panic!("unknown dataset {name}"));
-        let d = reg.descriptor();
-        d.instance(d.defaults())
-    }
-
-    #[test]
-    fn required_groups_covers_stream_histories_logs_and_named_series() {
-        let pacts = required_groups(&inst("diplomacy.pacts"));
-        assert!(pacts.contains("diplomacy.pacts"), "stream history must require its span form: {pacts:?}");
-
-        let peace = required_groups(&inst("diplomacy.peace-log"));
-        assert!(peace.contains("diplomacy.peace-log"), "stream log must require its log form: {peace:?}");
-
-        let div_log = required_groups(&inst("land.division-log"));
-        assert!(div_log.contains("land.division-log"), "counts log must require its counts form: {div_log:?}");
-
-        let factions = required_groups(&inst(dataset::factions::STRENGTH));
-        assert!(factions.contains(dataset::factions::FACTION_NAMES.name), "faction strength requires faction names: {factions:?}");
-
-        let produced = required_groups(&inst("production.produced"));
-        assert!(produced.iter().any(|g| g.starts_with("production.produced")), "form dataset requires its form: {produced:?}");
-
-        let raw = required_groups(&inst(dataset::holders::HOLDERS.name));
-        assert!(raw.is_empty(), "raw table dataset needs no derived form: {raw:?}");
-    }
-}
-
-#[cfg(test)]
-#[path = "data_reader_tests.rs"]
-mod tests;

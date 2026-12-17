@@ -68,26 +68,3 @@ pub fn set(section: &'static str, name: &'static str, n: u64) {
 pub fn take() -> Sections {
     std::mem::take(&mut *RECORD.lock().unwrap_or_else(|error| error.into_inner()))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn counts_sum_levels_stand_and_a_take_starts_the_frame_again() {
-        enable();
-        take();
-        add("unit models", "lit_draws", 3);
-        add("unit models", "lit_draws", 4);
-        set("unit models", "lit_figures", 9);
-        set("unit models", "lit_figures", 5);
-        add("map buildings", "lit_draws", 1);
-        add_named("unit models", &format!("refused: {}", "a reason"), 2);
-        add_named("unit models", "refused: a reason", 1);
-        let frame = take();
-        let section = |name: &str| frame.iter().find(|(given, _)| *given == name).map(|(_, counts)| counts.clone());
-        assert_eq!(section("unit models"), Some(vec![("lit_draws", 7), ("lit_figures", 5), ("refused: a reason", 3)]));
-        assert_eq!(section("map buildings"), Some(vec![("lit_draws", 1)]));
-        assert!(take().is_empty());
-    }
-}

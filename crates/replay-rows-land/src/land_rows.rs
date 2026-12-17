@@ -2,7 +2,7 @@ use super::*;
 use replay_rows::value::value_struct;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct LandSideLosses {
     pub manpower: i32,
     pub equipment: Vec<LandEquipmentLoss>,
@@ -11,7 +11,7 @@ value_struct!(LandSideLosses { manpower: i32, equipment: Vec<LandEquipmentLoss> 
 impl OpaqueValue for LandSideLosses {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct LandTerminalObserver {
     pub attacker: bool,
     pub kind: u8,
@@ -27,7 +27,7 @@ value_struct!(LandTerminalObserver {
 impl OpaqueValue for LandTerminalObserver {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct DivisionManpowerContributor {
     pub country: u32,
     pub amount: i32,
@@ -38,7 +38,7 @@ value_struct!(DivisionManpowerContributor {
 });
 impl OpaqueValue for DivisionManpowerContributor {}
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct DivisionLandInputsRow {
     pub division: u64,
     pub manpower: Vec<DivisionManpowerContributor>,
@@ -63,7 +63,7 @@ typed_codec!(
 );
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct LandResultSide {
     pub countries: Vec<u32>,
     pub secondary_countries: Vec<u32>,
@@ -74,7 +74,7 @@ pub struct LandResultSide {
 value_struct!(LandResultSide {countries:Vec<u32>,secondary_countries:Vec<u32>,commander:u64,outcome_flags:u8,progress:i64});
 impl OpaqueValue for LandResultSide {}
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct LandCombatResultsRow {
     pub id: u64,
     pub combat: u64,
@@ -121,7 +121,7 @@ typed_codec!(
 );
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct DestroyedDivisionsRow {
     pub id: u64,
     pub division: u64,
@@ -156,7 +156,7 @@ typed_codec!(
 );
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct LandCombatEdgesRow {
     pub id: u64,
     pub kind: u8,
@@ -226,7 +226,7 @@ typed_codec!(
 );
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct LandDivisionDamageRow {
     pub id: u64,
     pub hour: i32,
@@ -260,7 +260,7 @@ typed_codec!(
 );
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct LandEventCoverageRow {
     pub id: u32,
     pub epoch: u64,

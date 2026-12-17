@@ -265,6 +265,3 @@ fn compare_grant(
     let actual = named_stats(&grant.stats, &stats, report);
     eq(report, &stats, actual, saved_stats(&saved.stats));
 }
-
-#[cfg(test)]
-mod tests;

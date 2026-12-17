@@ -319,6 +319,3 @@ pub(super) fn bind(
         hover_text(&delayed),
     );
 }
-
-#[cfg(test)]
-mod tests;

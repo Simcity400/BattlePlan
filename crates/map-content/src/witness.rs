@@ -105,10 +105,6 @@ impl ContentReads {
     pub fn seal(&self, purposes: &[&[&str]]) -> io::Result<()> {
         self.recorder.seal(purposes)
     }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn retained_entry_count(&self) -> usize {
-        self.recorder.retained_entry_count()
-    }
     pub fn dependent_binding(&self, dependent: &str, purposes: &[&str]) -> io::Result<[u8; 32]> {
         let content = self.binding(purposes)?;
         let mut digest = Sha256::new();
@@ -120,18 +116,6 @@ impl ContentReads {
     }
     pub fn witness(&self) -> io::Result<Witness> {
         self.recorder.snapshot()
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn entries(&self) -> Vec<content_witness::Entry> {
-        let mut entries = Vec::new();
-        self.witness()
-            .unwrap()
-            .visit(|_, bytes| {
-                entries.push(product_codec::decode(bytes)?);
-                Ok(())
-            })
-            .unwrap();
-        entries
     }
 }
 

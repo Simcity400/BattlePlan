@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::super::rules::Lines;
 use super::*;
 use content_reader_parser::parser::Item;
@@ -89,11 +90,7 @@ impl Context<'_, '_> {
     }
 
     fn leader_name(&self, reference: u64) -> Result<String> {
-        let leaders = self
-            .world
-            .frame()
-            .complete::<tables::UnitLeaders>()
-            .map_err(|e| e.to_string())?;
+        let leaders = whole_rows::<tables::UnitLeaders>(self.world.frame())?;
         let leader = leaders
             .iter()
             .find(|r| (u64::from(r.id) << 32 | u64::from(r.reference_type)) == reference)
@@ -113,11 +110,7 @@ impl Context<'_, '_> {
             .world
             .token_of(name.as_bytes())
             .map_err(|why| why.to_string())?;
-        let rows = self
-            .world
-            .frame()
-            .complete::<tables::Projects>()
-            .map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::Projects>(self.world.frame())?;
         if token.is_none()
             || !rows.iter().any(|row| {
                 Some(row.definition_id) == token && self.world.slot(row.owner) == Some(country)

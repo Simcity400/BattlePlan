@@ -2,11 +2,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use widget_data::legend_at::LegendAt;
-use widget_data::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Reader, Refusal, Row, RowKey, Spec, Table, TableDelta, Valid, Writer};
+use widget_data::model::{Cell, Column, DeltaError, Model, Refusal, Row, RowKey, Spec, Table, TableDelta, Valid};
 use widget_data::value::Reason;
 use widget_data::{Art, Format, TextValue, Value};
 
-use super::scale::{Category, Scale, check_categories, pick, tag};
+use super::scale::{Category, Scale, check_categories};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Entry {
@@ -14,15 +14,6 @@ pub enum Entry {
     Word(Arc<str>),
     Category(Arc<str>),
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EntryTag {
-    Value,
-    Word,
-    Category,
-}
-
-const ENTRIES: &[EntryTag] = &[EntryTag::Value, EntryTag::Word, EntryTag::Category];
 
 impl Entry {
     pub fn value(v: Value) -> Self {
@@ -45,15 +36,6 @@ pub enum TipFact {
     Said(Arc<str>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TipFactTag {
-    Text,
-    Figure,
-    Said,
-}
-
-const TIP_FACTS: &[TipFactTag] = &[TipFactTag::Text, TipFactTag::Figure, TipFactTag::Said];
-
 pub type CellFacts = Arc<[(Arc<str>, Arc<[TipFact]>)]>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -73,17 +55,6 @@ pub enum MCell {
     Facts(CellFacts),
     Parts(CellParts),
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MCellTag {
-    Base,
-    Entry,
-    Entries,
-    Facts,
-    Parts,
-}
-
-const MCELLS: &[MCellTag] = &[MCellTag::Base, MCellTag::Entry, MCellTag::Entries, MCellTag::Facts, MCellTag::Parts];
 
 impl MCell {
     pub fn base(&self) -> &Cell {
@@ -627,195 +598,5 @@ impl MatrixBuilder {
             }
         }
         Valid::new(MatrixModel { hour: self.hour, spec: Spec(self.spec), columns: self.columns, rows: self.rows })
-    }
-}
-
-impl Codec for Entry {
-    fn encode(&self, w: &mut Writer) {
-        match self {
-            Entry::Value(v) => {
-                w.u8(tag(ENTRIES, &EntryTag::Value));
-                v.encode(w);
-            }
-            Entry::Word(s) => {
-                w.u8(tag(ENTRIES, &EntryTag::Word));
-                w.str(s);
-            }
-            Entry::Category(k) => {
-                w.u8(tag(ENTRIES, &EntryTag::Category));
-                w.str(k);
-            }
-        }
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(match pick(ENTRIES, r.u8()?)? {
-            EntryTag::Value => Entry::Value(Value::decode(r)?),
-            EntryTag::Word => Entry::Word(r.str()?),
-            EntryTag::Category => Entry::Category(r.str()?),
-        })
-    }
-}
-
-impl Codec for TipFact {
-    fn encode(&self, w: &mut Writer) {
-        match self {
-            TipFact::Text { label, text } => {
-                w.u8(tag(TIP_FACTS, &TipFactTag::Text));
-                w.str(label);
-                text.encode(w);
-            }
-            TipFact::Figure { label, value, format } => {
-                w.u8(tag(TIP_FACTS, &TipFactTag::Figure));
-                w.str(label);
-                value.encode(w);
-                format.encode(w);
-            }
-            TipFact::Said(text) => {
-                w.u8(tag(TIP_FACTS, &TipFactTag::Said));
-                w.str(text);
-            }
-        }
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(match pick(TIP_FACTS, r.u8()?)? {
-            TipFactTag::Text => TipFact::Text { label: r.str()?, text: TextValue::decode(r)? },
-            TipFactTag::Figure => TipFact::Figure { label: r.str()?, value: Value::decode(r)?, format: Format::decode(r)? },
-            TipFactTag::Said => TipFact::Said(r.str()?),
-        })
-    }
-}
-
-impl Codec for Part {
-    fn encode(&self, w: &mut Writer) {
-        w.str(&self.key);
-        self.name.encode(w);
-        self.value.encode(w);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Part { key: r.str()?, name: TextValue::decode(r)?, value: Value::decode(r)? })
-    }
-}
-
-impl Codec for MCell {
-    fn encode(&self, w: &mut Writer) {
-        match self {
-            MCell::Base(c) => {
-                w.u8(tag(MCELLS, &MCellTag::Base));
-                c.encode(w);
-            }
-            MCell::Entry(e) => {
-                w.u8(tag(MCELLS, &MCellTag::Entry));
-                e.encode(w);
-            }
-            MCell::Entries(list) => {
-                w.u8(tag(MCELLS, &MCellTag::Entries));
-                w.list(list, |w, (k, e)| {
-                    w.str(k);
-                    e.encode(w);
-                });
-            }
-            MCell::Facts(list) => {
-                w.u8(tag(MCELLS, &MCellTag::Facts));
-                w.list(list, |w, (k, facts)| {
-                    w.str(k);
-                    w.list(facts, |w, f| f.encode(w));
-                });
-            }
-            MCell::Parts(list) => {
-                w.u8(tag(MCELLS, &MCellTag::Parts));
-                w.list(list, |w, (k, parts)| {
-                    w.str(k);
-                    w.list(parts, |w, p| p.encode(w));
-                });
-            }
-        }
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(match pick(MCELLS, r.u8()?)? {
-            MCellTag::Base => MCell::Base(Cell::decode(r)?),
-            MCellTag::Entry => MCell::Entry(Entry::decode(r)?),
-            MCellTag::Entries => MCell::Entries(r.list(|r| Ok((r.str()?, Entry::decode(r)?)))?.into()),
-            MCellTag::Facts => MCell::Facts(r.list(|r| Ok((r.str()?, r.list(TipFact::decode)?.into())))?.into()),
-            MCellTag::Parts => MCell::Parts(r.list(|r| Ok((r.str()?, r.list(Part::decode)?.into())))?.into()),
-        })
-    }
-}
-
-impl Codec for MatrixSpec {
-    fn encode(&self, w: &mut Writer) {
-        self.scale.encode(w);
-        w.opt(&self.margin, |w, m| {
-            w.str(&m.header);
-            m.format.encode(w);
-            w.opt(&m.rest, |w, r| w.str(r));
-        });
-        w.list(&self.categories, |w, c| c.encode(w));
-        w.opt(&self.empty, |w, e| e.encode(w));
-        self.legend.encode(w);
-        w.opt(&self.drill, |w, d| {
-            w.str(&d.title);
-            w.str(&d.noun);
-            w.str(&d.unit);
-        });
-        w.opt(&self.figure, |w, s| w.str(s));
-        w.list(&self.hidden, |w, id| w.str(id));
-        w.opt(&self.followed, |w, k| k.encode(w));
-        w.opt(&self.axes, |w, a| {
-            w.str(&a.rows);
-            w.str(&a.columns);
-        });
-        w.opt(&self.chosen, |w, top| w.u64(u64::from(*top)));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(MatrixSpec {
-            scale: Scale::decode(r)?,
-            margin: r.opt(|r| Ok(Margin { header: r.str()?, format: Format::decode(r)?, rest: r.opt(Reader::str)? }))?,
-            categories: r.list(Category::decode)?,
-            empty: r.opt(widget_data::body::Empty::decode)?,
-            legend: LegendAt::decode(r)?,
-            drill: r.opt(|r| Ok(Drill { title: r.str()?, noun: r.str()?, unit: r.str()? }))?,
-            figure: r.opt(Reader::str)?,
-            hidden: r.list(Reader::str)?,
-            followed: r.opt(RowKey::decode)?,
-            axes: r.opt(|r| Ok(Axes { rows: r.str()?, columns: r.str()? }))?,
-            chosen: r.opt(|r| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber))?,
-        })
-    }
-}
-
-impl Codec for MatrixModel {
-    fn encode(&self, w: &mut Writer) {
-        w.i64(i64::from(self.hour));
-        self.spec.encode(w);
-        self.columns.encode(w);
-        self.rows.encode(w);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let hour = super::scale::i32_of(r.i64()?)?;
-        let spec: Spec<MatrixSpec> = Spec::decode(r)?;
-        let columns = Table::decode(r)?;
-        let rows = Table::decode(r)?;
-        Ok(MatrixModel { hour, spec, columns, rows })
-    }
-}
-
-impl Codec for MatrixDelta {
-    fn encode(&self, w: &mut Writer) {
-        w.opt(&self.hour, |w, h| w.i64(i64::from(*h)));
-        w.opt(&self.spec, |w, s| s.encode(w));
-        self.columns.encode(w);
-        self.rows.encode(w);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let hour = r.opt(|r| super::scale::i32_of(r.i64()?))?;
-        let spec = r.opt(MatrixSpec::decode)?;
-        Ok(MatrixDelta { hour, spec, columns: TableDelta::decode(r)?, rows: TableDelta::decode(r)? })
     }
 }

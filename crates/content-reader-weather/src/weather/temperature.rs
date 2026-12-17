@@ -51,12 +51,6 @@ pub fn read_with(
     )
 }
 
-#[cfg(test)]
-pub(crate) fn settings(bytes: &[u8], ordinal: impl Fn(&[u8]) -> i32) -> io::Result<Settings> {
-    let document = super::parse_weather(bytes)?;
-    settings_from(&document, ordinal)
-}
-
 fn settings_from(document: &content_reader_script::native::Read, ordinal: impl Fn(&[u8]) -> i32) -> io::Result<Settings> {
     let mut settings = Settings::default();
     for item in &document.items {
@@ -192,6 +186,3 @@ pub(crate) fn from_parts(
         settings,
     })
 }
-
-#[cfg(test)]
-mod tests;

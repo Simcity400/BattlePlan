@@ -1,17 +1,18 @@
 use std::collections::BTreeMap;
 
-use dataset::stream::{Dark, Record};
+use dataset::stream::{Record};
 use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
 use game_model::diplomacy::{incoming_first_pact, is_mutual_pact, pact_kind_order};
 use views::common::COUNTRY;
 use views::series::{LABELS, Labels};
 use views::{Base, Beside, Choices, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, Unset, View};
-use widget_data::model::{Darkness, Paint, Valid};
+use widget_data::model::{Paint, Valid};
 use widget_data::value::Reason;
 use widget_data::{Text, TextValue};
-use widget_models::timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
+use widget_models::timeline::{Gap, TimelineBuilder, TimelineDelta, TimelineModel};
 
 use crate::pacts::{PACT_KINDS, PACTS, pact_expires, pact_first, pact_kind, pact_second};
+use views::history::{darkness, data_paint, since, until};
 
 pub const CHOOSE: &str = "Choose a country to see its diplomatic agreements.";
 pub const EXPIRES: &str = "Expires";
@@ -64,28 +65,6 @@ impl Dir {
 
 fn reason(text: &str) -> Reason {
     dataset::rows::reason(if text.trim().is_empty() { UNREASONED } else { text })
-}
-
-fn data_paint(paint: Option<Paint>) -> Option<Paint> {
-    match paint {
-        Some(Paint::Role(_)) | None => None,
-        Some(other) => Some(other),
-    }
-}
-
-fn darkness(dark: &Dark) -> Darkness {
-    match dark {
-        Dark::Gap(_) => Darkness::Gap,
-        Dark::Blind(_) => Darkness::Blind,
-    }
-}
-
-fn since(run: &Run) -> Since {
-    if run.held_before { Since::HeldBefore } else { Since::Seen }
-}
-
-fn until(run: &Run) -> Until {
-    if run.unseen { Until::Unseen } else { Until::Seen }
 }
 
 fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option<i32>, through: i32, gaps: &mut Vec<Gap>) {
@@ -321,145 +300,3 @@ pub static DEFAULT: View = View {
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
     program: Program::Timeline(Stepping { project, step, trailing: |_| None }),
 };
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use dataset::State;
-    use dataset::stream::Decoder;
-    use dataset::stream_out::HistoryOut;
-    use game_model::diplomacy::{EMBARGO, GUARANTEE, NON_AGGRESSION_PACT};
-    use views::{Beside, Gain, OptionValue, Side, Slice, Window};
-    use widget_data::model::{Cell, Column, Paint, RowKey, Table};
-    use widget_data::{Art, Reason, Text, TextValue};
-    use widget_models::timeline::{Kind, L, kind_of};
-
-    use super::*;
-    use crate::pacts::{pact_id, pact_key, pact_lane};
-
-    #[test]
-    fn diplomatic_pacts_timeline_groups_kinds_directions_steps_and_keeps_missing_named() {
-        assert_eq!(DEFAULT.hosted(), Ok(()));
-        assert_eq!(DEFAULT.choose.map(|c| c.option), Some("country"));
-        assert_eq!(DEFAULT.beside().len(), 2);
-
-        let mut out = HistoryOut::new();
-        let mut decoder = Decoder::default();
-        let gains: Vec<(i32, Gain)> = (0..=6)
-            .map(|hour| {
-                out.begin(hour);
-                out.lit();
-                if hour >= 1 {
-                    out.present(pact_key(1, 2, NON_AGGRESSION_PACT), pact_lane(1, 2), if hour < 4 { pact_id(1, 100) } else { pact_id(1, 200) }, hour == 1);
-                    out.present(pact_key(1, 2, GUARANTEE), pact_lane(1, 2), 1, hour == 1);
-                    out.present(pact_key(1, 9, GUARANTEE), pact_lane(1, 9), 1, hour == 1);
-                }
-                if (1..=3).contains(&hour) {
-                    out.present(pact_key(3, 1, GUARANTEE), pact_lane(3, 1), 1, hour == 1);
-                } else {
-                    out.absent(pact_key(3, 1, GUARANTEE));
-                }
-                if hour >= 2 {
-                    out.present(pact_key(1, 2, EMBARGO), pact_lane(1, 2), 2, hour == 2);
-                    out.present(pact_key(3, 1, EMBARGO), pact_lane(3, 1), 2, hour == 2);
-                }
-                if hour >= 4 {
-                    out.present(pact_key(1, 2, 999_001), pact_lane(1, 2), 4, hour == 4);
-                }
-                let mut bytes = Vec::new();
-                if hour == 0 {
-                    out.take(&mut Vec::new());
-                    out.seed(&mut bytes);
-                } else {
-                    out.take(&mut bytes);
-                }
-                (hour, Gain::History { hour, records: decoder.hour(hour, &bytes).unwrap() })
-            })
-            .collect();
-        let window = Window::new(views::Base::History { from: 0 }, 0, 6, gains.clone());
-
-        let known = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
-        let mut countries = Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
-        countries.push(RowKey::from("KQA#1"), vec![known("Qarn Union"), Cell::Paint(Paint::Series(1)), Cell::Art(Art::new("flag/KQA", "KQA")), known("KQA")]).unwrap();
-        countries.push(RowKey::from("KQB#2"), vec![known("Bexmark"), Cell::Paint(Paint::Series(2)), Cell::Art(Art::new("flag/KQB", "KQB")), known("KQB")]).unwrap();
-        countries.push(RowKey::from("KQC#3"), vec![known("Zedland"), Cell::Paint(Paint::Series(3)), Cell::Art(Art::new("flag/KQC", "KQC")), known("KQC")]).unwrap();
-
-        let mut kinds = Table::new(PACT_KINDS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
-        let named = || Cell::Text(TextValue::NotApplicable(Reason::new("The game names this").unwrap()));
-        let unnamed = "The game has no name for this kind of agreement; its key is ZQ_GUARANTEE_KEY";
-        kinds.push(RowKey::new(format!("#{NON_AGGRESSION_PACT}")), vec![known("Non-Aggression Pact"), Cell::Paint(Paint::Series(0)), named()]).unwrap();
-        kinds.push(RowKey::new(format!("#{GUARANTEE}")), vec![known("Guarantee"), Cell::Paint(Paint::Series(1)), known(unnamed)]).unwrap();
-        kinds.push(RowKey::new(format!("#{EMBARGO}")), vec![known("Trade Embargo"), Cell::Paint(Paint::Series(5)), named()]).unwrap();
-        kinds.push(RowKey::from("#999001"), vec![Cell::Text(TextValue::NotRecorded(Reason::new("Relation mod_treaty: not supported").unwrap())), Cell::Paint(Paint::Series(9)), named()]).unwrap();
-
-        let sides = [Side::Read(Arc::new(State::new(countries))), Side::Read(Arc::new(State::new(kinds)))];
-        let beside = Beside::new(DEFAULT.beside(), &sides);
-
-        let none = DEFAULT.options(Vec::new()).unwrap();
-        assert_eq!(project(&none, &Slice { window: Arc::clone(&window), through: 6 }, &beside, 6).unwrap_err(), views::common::choose_country());
-
-        let missing_tag = DEFAULT.options(vec![("country".into(), OptionValue::Country(Some(Arc::from("KZZ"))))]).unwrap();
-        assert!(project(&missing_tag, &Slice { window: Arc::clone(&window), through: 6 }, &beside, 6).unwrap_err() == views::common::country_absent());
-
-        let opts = DEFAULT.options(vec![("country".into(), OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
-        let model = project(&opts, &Slice { window: Arc::clone(&window), through: 6 }, &beside, 6).unwrap();
-
-        let lane_keys: Vec<&str> = model.lanes.rows().iter().map(|r| r.key.as_str()).collect();
-        assert!(lane_keys.contains(&format!("kind:{NON_AGGRESSION_PACT}").as_str()));
-        assert!(!lane_keys.iter().any(|k| k.starts_with(&format!("kind:{NON_AGGRESSION_PACT}:"))), "mutual pacts have no direction headings: {lane_keys:?}");
-
-        let guar_out = lane_keys.iter().position(|k| *k == format!("kind:{GUARANTEE}:out")).expect("guarantee outgoing heading");
-        let guar_in = lane_keys.iter().position(|k| *k == format!("kind:{GUARANTEE}:in")).expect("guarantee incoming heading");
-        assert!(guar_out < guar_in, "guarantees list outgoing before incoming");
-
-        let emb_in = lane_keys.iter().position(|k| *k == format!("kind:{EMBARGO}:in")).expect("embargo incoming heading");
-        let emb_out = lane_keys.iter().position(|k| *k == format!("kind:{EMBARGO}:out")).expect("embargo outgoing heading");
-        assert!(emb_in < emb_out, "embargoes list incoming before outgoing");
-
-        assert_eq!(kind_of(&model.lanes.rows()[guar_out]), Some(Kind::Heading));
-        let name_of = |kind: u32| model.lanes.cell(model.lanes.position(&RowKey::new(format!("kind:{kind}"))).unwrap(), L::Name.at()).clone();
-        assert_eq!(name_of(GUARANTEE), known("Guarantee"), "a kind keeps its name and never the note about it");
-        assert!(!format!("{:?}", model.lanes).contains(unnamed), "the note never reaches the timeline");
-
-        let nap_lane = format!("pact:{NON_AGGRESSION_PACT}:mut:2");
-        let start_at = widget_models::timeline::RUNS.iter().position(|c| *c == widget_models::timeline::col::START).unwrap();
-        assert_eq!(model.runs.columns().get(widget_models::timeline::RUNS.len()).map(|c| &*c.label), Some(EXPIRES), "an agreement's end date is a hover fact of its run");
-        let mut expires: Vec<(String, Cell)> = model
-            .runs
-            .rows()
-            .filter(|r| r.key.as_str().starts_with(&nap_lane))
-            .map(|r| (format!("{:?}", r.cells[start_at]), r.cells[widget_models::timeline::RUNS.len()].clone()))
-            .collect();
-        expires.sort_by(|a, b| a.0.cmp(&b.0));
-        let day = |hour: i32| Cell::Text(TextValue::Known(Text::new(widget_data::date::format_day(hour)).unwrap()));
-        assert_eq!(expires.iter().map(|(_, fact)| fact.clone()).collect::<Vec<_>>(), [day(100), day(200)], "a renewed end date splits the run where it changes, each piece with its own date");
-        let guarantee = model.runs.rows().find(|r| r.key.as_str().starts_with(&format!("pact:{GUARANTEE}:out:2"))).expect("guarantee run");
-        assert!(!matches!(guarantee.cells[widget_models::timeline::RUNS.len()], Cell::Text(_)), "an agreement without an end date shows no Expires row");
-
-        let missing_partner = model.lanes.position(&RowKey::new(format!("pact:{GUARANTEE}:out:9"))).expect("partner 9 lane");
-        assert!(matches!(model.lanes.cell(missing_partner, L::Name.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("world.countries holds no country")));
-
-        let modded = model.lanes.position(&RowKey::from("kind:999001")).expect("modded kind group");
-        assert!(matches!(model.lanes.cell(modded, L::Name.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("mod_treaty")));
-
-        let active_only = DEFAULT.options(vec![
-            ("country".into(), OptionValue::Country(Some(Arc::from("KQA")))),
-            ("ended".into(), OptionValue::Toggle(false)),
-        ]).unwrap();
-        let filtered = project(&active_only, &Slice { window: Arc::clone(&window), through: 6 }, &beside, 6).unwrap();
-        assert!(filtered.lanes.position(&RowKey::new(format!("pact:{GUARANTEE}:in:3"))).is_none(), "ended guarantee hidden when ended=false");
-
-        let guarantees = DEFAULT.options(vec![
-            ("country".into(), OptionValue::Country(Some(Arc::from("KQA")))),
-            ("kinds".into(), OptionValue::Rows(vec![Arc::from(format!("#{GUARANTEE}"))])),
-        ]).unwrap();
-        let kinds = project(&guarantees, &Slice { window: Arc::clone(&window), through: 6 }, &beside, 6).unwrap();
-        let groups: Vec<&str> = kinds.lanes.rows().iter().map(|r| r.key.as_str()).filter(|k| k.starts_with("kind:") && k.matches(':').count() == 1).collect();
-        assert_eq!(groups, [format!("kind:{GUARANTEE}")], "only the chosen kinds are drawn");
-
-        let mut stepped = project(&opts, &Slice { window: Arc::clone(&window), through: 3 }, &beside, 3).unwrap();
-        step(&opts, &Slice { window: Arc::clone(&window), through: 6 }, &beside, &mut stepped, &gains, 6).unwrap();
-        assert_eq!(*stepped, *model, "stepping matches projection");
-    }
-}

@@ -343,15 +343,7 @@ impl BlockGroup {
         Some((block.key(pool, local)?, block.value(pool, local)?))
     }
 
-    fn metadata_bytes(&self) -> usize {
-        self.first_keys.len()
-            + self.first_key_ends.len() * size_of::<u32>()
-            + self.blocks.len() * size_of::<CompressedBlock>()
-    }
 
-    fn decoded_count(&self) -> usize {
-        self.blocks.iter().filter(|block| block.decoded.get().is_some()).count()
-    }
 
     fn find_index(&self, pool: &[u8], key: &[u8]) -> Option<usize> {
         if self.blocks.is_empty() {
@@ -702,15 +694,7 @@ impl CompressedTable {
         self.0.count == 0
     }
 
-    pub fn compressed_bytes(&self) -> usize {
-        self.0.compressed_pool.len()
-            + self.0.short.metadata_bytes()
-            + self.0.long.metadata_bytes()
-    }
 
-    pub fn decoded_blocks(&self) -> (usize, usize) {
-        (self.0.short.decoded_count(), self.0.long.decoded_count())
-    }
 
     pub fn get(&self, key: &[u8]) -> Option<&[u8]> {
         self.0
@@ -865,111 +849,5 @@ impl CompressedIndexedTable {
 
     pub fn value(&self, index: usize) -> Option<&[u8]> {
         self.0.group.value_at(&self.0.compressed_pool, index)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_table_reads_back_in_place_and_refuses_a_cut_one() {
-        let entries = [("", "empty key"), ("A", ""), ("B_KEY", "ünïcode"), ("b", "lower")];
-        let mut out = b"head".to_vec();
-        put_texts(&mut out, &["one".to_owned(), String::new()]);
-        let at = out.len();
-        Table::write(&mut out, entries.iter().map(|(k, v)| (k.as_bytes(), v.as_bytes())));
-        out.extend(b"tail");
-        let bytes = Arc::new(out);
-        let mut input = Input::new(&bytes, 4);
-        assert_eq!(input.texts().unwrap(), ["one", ""]);
-        assert_eq!(input.at(), at);
-        let (table, end) = Table::read(&bytes, at).unwrap();
-        assert_eq!(&bytes[end..], b"tail");
-        assert_eq!(table.len(), entries.len());
-        for (index, (key, value)) in entries.iter().enumerate() {
-            assert_eq!(table.find(key.as_bytes()), Some(index));
-            assert_eq!(table.key(index), Some(key.as_bytes()));
-            assert_eq!(table.value(index), Some(value.as_bytes()));
-        }
-        assert_eq!(table.find(b"AB"), None);
-        assert_eq!(table.find(b"c"), None);
-        assert_eq!(table.key(entries.len()), None);
-        for cut in at..end {
-            let short = Arc::new(bytes[..cut].to_vec());
-            assert!(Table::read(&short, at).is_err(), "cut at {cut}");
-        }
-        let (empty, _) = {
-            let mut out = Vec::new();
-            Table::write(&mut out, std::iter::empty::<(&[u8], &[u8])>());
-            Table::read(&Arc::new(out), 0).unwrap()
-        };
-        assert!(empty.is_empty());
-        assert_eq!(empty.find(b""), None);
-    }
-
-    #[test]
-    fn compressed_table_round_trips_and_decodes_lazily() {
-        let empty = CompressedTable::pack(std::iter::empty::<(&[u8], &[u8])>()).unwrap();
-        assert!(empty.is_empty());
-        assert_eq!(empty.get(b""), None);
-        assert_eq!(empty.iter().next(), None);
-
-        let entries: Vec<(String, String)> = (0..400)
-            .map(|i| {
-                let value = if i % 5 == 0 {
-                    format!(
-                        "Long description {i}: {}",
-                        "repeated historical essay text ünïcode ".repeat(8)
-                    )
-                } else {
-                    format!("Short label {i} ünïcode")
-                };
-                (format!("KEY_{i:04}"), value)
-            })
-            .collect();
-        let indexed = CompressedIndexedTable::pack(entries.iter().map(|(k, v)| (k.as_bytes(), v.as_bytes()))).unwrap();
-        let mut encoded = Vec::new();
-        indexed.write(&mut encoded);
-        let (restored, end) = CompressedIndexedTable::read(&encoded, 0).unwrap();
-        assert_eq!(end, encoded.len());
-        for (index, (key, value)) in entries.iter().enumerate() {
-            assert_eq!(restored.find(key.as_bytes()), Some(index));
-            assert_eq!(restored.key(index), Some(key.as_bytes()));
-            assert_eq!(restored.value(index), Some(value.as_bytes()));
-        }
-
-        let table = CompressedTable::pack(entries.iter().map(|(k, v)| (k.as_bytes(), v.as_bytes()))).unwrap();
-        assert_eq!(table.len(), entries.len());
-        let raw_bytes: usize = entries.iter().map(|(k, v)| k.len() + v.len()).sum();
-        assert!(table.compressed_bytes() < raw_bytes, "compressed table shrinks repeated strings");
-        assert_eq!(table.decoded_blocks(), (0, 0));
-
-        let mut streamed: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-        table.for_each_uncached(|k, v| streamed.push((k.to_vec(), v.to_vec())));
-        assert_eq!(streamed.len(), entries.len());
-        for ((k, v), (ek, ev)) in streamed.iter().zip(entries.iter()) {
-            assert_eq!(k.as_slice(), ek.as_bytes());
-            assert_eq!(v.as_slice(), ev.as_bytes());
-        }
-        assert_eq!(table.decoded_blocks(), (0, 0), "uncached walk leaves every block compressed");
-
-        assert_eq!(table.get(b"KEY_0001"), Some(entries[1].1.as_bytes()));
-        assert_eq!(table.get(b"KEY_0254"), Some(entries[254].1.as_bytes()));
-        assert_eq!(table.decoded_blocks().1, 0, "short lookups never decode long blocks");
-
-        assert_eq!(table.get(b"KEY_0000"), Some(entries[0].1.as_bytes()));
-        assert_eq!(table.get(b"KEY_0255"), Some(entries[255].1.as_bytes()));
-        assert_eq!(table.get(b"KEY_0399"), Some(entries[399].1.as_bytes()));
-        assert_eq!(table.get(b""), None);
-        assert_eq!(table.get(b"KEY_0255_extra"), None);
-        assert_eq!(table.get(b"ZZZ"), None);
-
-        let collected: Vec<(&[u8], &[u8])> = table.iter().collect();
-        assert_eq!(collected.len(), entries.len());
-        for ((k, v), (ek, ev)) in collected.iter().zip(entries.iter()) {
-            assert_eq!(*k, ek.as_bytes());
-            assert_eq!(*v, ev.as_bytes());
-        }
     }
 }

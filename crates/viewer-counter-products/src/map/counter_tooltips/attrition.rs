@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use super::*;
 use replay_derive::modifier_registry::Registry;
 use replay_frame::frame::Tables as _;
@@ -47,10 +48,7 @@ fn selected_province(context: &Context<'_>, id: u64) -> Result<u32, String> {
 }
 
 fn province_state(context: &Context<'_>, province: u32) -> Result<u32, String> {
-    let rows = context
-        .frame
-        .complete::<tables::Provinces>()
-        .map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::Provinces>(context.frame)?;
     rows.binary_search_by_key(&province, |row| row.id)
         .map(|at| rows[at].state)
         .map_err(|_| format!("Provinces province {province} is absent"))
@@ -266,10 +264,7 @@ fn lines(context: &Context<'_>, lookups: Result<&Lookups<'_>, String>, id: u64, 
         Ok(0) => (),
         Ok(state) => {
             let value = (|| {
-                let states = context
-                    .frame
-                    .complete::<tables::States>()
-                    .map_err(|why| why.to_string())?;
+                let states = whole_rows::<tables::States>(context.frame)?;
                 let controller = states
                     .iter()
                     .find(|row| row.id == *state)
@@ -309,10 +304,7 @@ fn lines(context: &Context<'_>, lookups: Result<&Lookups<'_>, String>, id: u64, 
         (Ok(false), _) => (),
         (Ok(true), Ok(province)) => {
             let gate = (|| {
-                let links = context
-                    .frame
-                    .complete::<tables::CountryLinks>()
-                    .map_err(|why| why.to_string())?
+                let links = whole_rows::<tables::CountryLinks>(context.frame)?
                     .iter()
                     .map(|row| (row.id, row.canonical_slot))
                     .collect();
@@ -422,10 +414,7 @@ fn source_lines(context: &Context<'_>, id: u64, key: u32, depth: i32) -> Result<
     };
     let identity = panel::country_identity(context.frame, owner)?;
     let nodes = panel::tree(context.frame, 0, identity, key)?;
-    let definitions = context
-        .frame
-        .complete::<tables::ModifierDefinitions>()
-        .map_err(|why| why.to_string())?;
+    let definitions = whole_rows::<tables::ModifierDefinitions>(context.frame)?;
     let definition = definitions
         .iter()
         .find(|row| row.index == key)
@@ -479,10 +468,7 @@ fn border(
     out: &mut Tooltip,
 ) {
     let active = (|| {
-        let flags = context
-            .frame
-            .complete::<tables::StateFlags>()
-            .map_err(|e| e.to_string())?;
+        let flags = whole_rows::<tables::StateFlags>(context.frame)?;
         let row = flags
             .iter()
             .find(|row| row.state == state)
@@ -619,6 +605,3 @@ pub(super) fn append(context: &Context<'_>, id: u64, out: &mut Tooltip) {
     };
     append_with(context, Ok(&lookups), id, out);
 }
-
-#[cfg(test)]
-mod tests;

@@ -433,7 +433,3 @@ fn volunteer_hosts(
     }
     Ok(out)
 }
-
-#[cfg(test)]
-#[path = "allied/tests.rs"]
-mod tests;

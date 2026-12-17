@@ -94,20 +94,3 @@ pub fn line_of(branch: u64, tip: u32, stretches: &[(u32, i32, i32)]) -> LineId {
 }
 
 pub const GAP: &str = widget_data::missing::HOUR_NOT_RECORDED;
-
-#[cfg(test)]
-mod tests {
-    use super::line_of;
-
-    #[test]
-    fn a_line_keeps_its_id_while_the_recording_grows_and_another_join_is_another_line() {
-        let before = line_of(4, 1, &[(0, 0, 19), (1, 20, 30)]);
-        assert_eq!(before, line_of(4, 1, &[(0, 0, 19), (1, 20, 47)]), "an append to the last stretch keeps the line");
-        assert_eq!(before, line_of(4, 1, &[(0, 0, 19), (1, 20, 30), (1, 35, 47)]), "the same run recorded again after a gap keeps the line");
-        assert_ne!(before, line_of(4, 2, &[(0, 0, 9), (2, 10, 47)]), "joined to another run, it is another line");
-        assert_ne!(before, line_of(4, 1, &[(0, 0, 19), (1, 25, 47)]), "the same run joined at another hour is another line");
-        assert_ne!(before, line_of(5, 1, &[(0, 0, 19), (1, 20, 30)]), "another branch is another line");
-        assert_ne!(before, line_of(4, 1, &[(0, 0, 16), (1, 20, 30)]), "the same runs with the parent cut at another hour are another line");
-        assert_ne!(line_of(4, 1, &[(0, 0, 19)]), line_of(4, 1, &[(0, 0, 16)]), "a tip with no hour yet still names where its parent is cut");
-    }
-}

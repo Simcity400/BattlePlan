@@ -225,7 +225,7 @@ fn apply_rows(
     table.finish()
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[inline(never)]
 pub fn field_round_trip<T: Row + Fields>(source: &T, mask: u64) -> io::Result<bool> {
     let mut expected = Vec::new();
@@ -241,5 +241,5 @@ pub fn field_round_trip<T: Row + Fields>(source: &T, mask: u64) -> io::Result<bo
     Ok(actual == expected)
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub mod sparse;

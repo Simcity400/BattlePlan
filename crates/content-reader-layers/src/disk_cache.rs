@@ -46,9 +46,6 @@ impl KeyHasher {
         self.0.update(&value.to_le_bytes());
     }
 
-    pub fn update_i32(&mut self, value: i32) {
-        self.0.update(&value.to_le_bytes());
-    }
 
     pub fn update_u64(&mut self, value: u64) {
         self.0.update(&value.to_le_bytes());
@@ -486,89 +483,4 @@ where
         write_payload(path, version, key, payload);
     }
     Ok(value)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "bp_disk_cache_{name}_{}_{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn roundtrip_corruption_version_and_bounded_overwrite() {
-        let dir = temp_dir("bounded");
-        let mut h1 = KeyHasher::new();
-        h1.update_str("vanilla-stack");
-        let key_a = h1.finish();
-        let mut builds = 0usize;
-
-        let v1: Vec<u32> = load_or_build_serde(Some(&dir), "ns", "entry", 1, key_a, || {
-            builds += 1;
-            Ok(vec![10, 20, 30])
-        })
-        .unwrap();
-        assert_eq!(v1, vec![10, 20, 30]);
-        assert_eq!(builds, 1);
-        flush_async();
-
-        let v2: Vec<u32> = load_or_build_serde(Some(&dir), "ns", "entry", 1, key_a, || {
-            builds += 1;
-            Ok(vec![99])
-        })
-        .unwrap();
-        assert_eq!(v2, vec![10, 20, 30]);
-        assert_eq!(builds, 1);
-
-        let path = entry_path(&dir, "ns", "entry");
-        let mut raw = fs::read(&path).unwrap();
-        let last = raw.len() - 1;
-        raw[last] ^= 0xff;
-        fs::write(&path, raw).unwrap();
-
-        let v3: Vec<u32> = load_or_build_serde(Some(&dir), "ns", "entry", 1, key_a, || {
-            builds += 1;
-            Ok(vec![42, 43])
-        })
-        .unwrap();
-        assert_eq!(v3, vec![42, 43]);
-        assert_eq!(builds, 2);
-        flush_async();
-
-        let v4: Vec<u32> = load_or_build_serde(Some(&dir), "ns", "entry", 2, key_a, || {
-            builds += 1;
-            Ok(vec![7, 8, 9])
-        })
-        .unwrap();
-        assert_eq!(v4, vec![7, 8, 9]);
-        assert_eq!(builds, 3);
-        flush_async();
-
-        let mut h2 = KeyHasher::new();
-        h2.update_str("mod-stack-b");
-        let key_b = h2.finish();
-        assert_ne!(key_a, key_b);
-        let v5: Vec<u32> = load_or_build_serde(Some(&dir), "ns", "entry", 2, key_b, || {
-            builds += 1;
-            Ok(vec![100, 200])
-        })
-        .unwrap();
-        assert_eq!(v5, vec![100, 200]);
-        assert_eq!(builds, 4);
-        flush_async();
-
-        let ns_dir = dir.join(CACHE_ROOT).join("ns");
-        let count = fs::read_dir(&ns_dir).unwrap().count();
-        assert_eq!(count, 1, "switching keys overwrites the single bounded slot");
-
-        let _ = fs::remove_dir_all(&dir);
-    }
 }

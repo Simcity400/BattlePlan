@@ -414,9 +414,6 @@ impl Theme {
         theme
     }
 
-    pub fn mark_contrast(&self, fill: Colour) -> Result<f32, ThemeError> {
-        gate::fill_contrast(&self.panel, self.mark_floor, fill)
-    }
 }
 
 pub(crate) struct Derivation<'a> {

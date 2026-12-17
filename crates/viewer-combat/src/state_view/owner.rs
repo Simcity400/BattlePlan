@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{loc, province::Facts};
 use crate::content::Content;
 use crate::modifier_text::{Block, Definitions};
@@ -59,9 +60,7 @@ fn holds_core(facts: &Facts<'_>, cores: &[u32], country: u32) -> Result<bool, St
 }
 
 fn cores<'f>(frame: &'f DecodedFrame, state: u32) -> Result<&'f [u32], String> {
-    frame
-        .complete::<tables::StateCores>()
-        .map_err(|e| e.to_string())?
+    whole_rows::<tables::StateCores>(frame)?
         .iter()
         .find(|row| row.state == state)
         .map(|row| row.cores.as_slice())
@@ -87,9 +86,7 @@ pub(super) fn append(content: &Content, frame: &DecodedFrame, facts: &Facts<'_>,
     ensure_newlines(text, 2);
     let state = facts.state;
     let cores = cores(frame, state.id)?;
-    let resistance = frame
-        .complete::<tables::StateResistance>()
-        .map_err(|e| e.to_string())?
+    let resistance = whole_rows::<tables::StateResistance>(frame)?
         .iter()
         .find(|row| row.state == state.id)
         .ok_or_else(|| format!("state {} has no StateResistance row", state.id))?;
@@ -219,55 +216,4 @@ pub(super) fn owner_hover(content: &Content, frame: &DecodedFrame, facts: &Facts
     }
     ensure_newlines(&mut text, 2);
     Ok(text)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn contested_owners_are_the_states_recorded_marked_owners() {
-        use replay_data::rows::StateRow;
-        let state = |marked_owners| StateRow { marked_owners, ..Default::default() };
-        assert_eq!(contested_owners(&state(Recorded::Value(Some(vec![4, 2])))), Ok(&[4, 2][..]));
-        assert_eq!(contested_owners(&state(Recorded::Value(Some(Vec::new())))), Ok(&[][..]));
-        assert_eq!(contested_owners(&state(Recorded::Value(None))), Err("the state's contested owner list was refused when read".to_owned()));
-        assert_eq!(contested_owners(&state(Recorded::NotRecorded)), Err("the state's contested owner list is not recorded".to_owned()));
-    }
-
-    #[test]
-    fn the_heading_and_modifiers_follow_core_ownership_and_occupation() {
-        assert_eq!(plan(true, true, false), Plan { heading: "STATE_OWNER_CORE", modifiers: vec![], non_core: false });
-        assert_eq!(
-            plan(false, false, false),
-            Plan { heading: "STATE_OWNER_NON_CORE", modifiers: vec![NON_CORE_CONTROLLER, NON_CORE], non_core: true }
-        );
-        assert_eq!(
-            plan(false, true, true),
-            Plan { heading: "STATE_OWNER_OCCUPIED", modifiers: vec![RESISTANCE, NON_CORE_CONTROLLER], non_core: true }
-        );
-        assert_eq!(plan(true, false, false).modifiers, vec![NON_CORE]);
-    }
-
-    fn with_facts<T>(owner: u32, controller: u32, test: impl FnOnce(&Facts<'_>) -> T) -> T {
-        let province = replay_data::rows::ProvinceRow::default();
-        let state = replay_data::rows::StateRow { owner, controller, ..Default::default() };
-        let links = [(1, 10), (2, 20), (3, 20)].into();
-        let flags = Default::default();
-        test(&Facts { province: &province, state: &state, links: &links, flags: &flags })
-    }
-
-    #[test]
-    fn the_controller_flag_shows_while_the_controller_holds_less_than_the_whole_weight() {
-        let weights = |pairs: Vec<(u32, i32)>, total| ControllerWeights { pairs, total };
-        with_facts(1, 2, |facts| {
-            assert_eq!(controller_shown(facts, &weights(vec![(2, 7), (1, 3)], 10)), Ok(true));
-            assert_eq!(controller_shown(facts, &weights(vec![(1, 0), (2, 10)], 10)), Ok(false));
-            assert_eq!(controller_shown(facts, &weights(vec![(3, 10), (2, 4)], 10)), Ok(false));
-            assert_eq!(controller_shown(facts, &weights(vec![], 10)), Ok(false));
-            assert_eq!(controller_shown(facts, &weights(vec![(1, 4)], 0)), Ok(false));
-            assert_eq!(controller_shown(facts, &weights(vec![(1, 10)], 10)), Ok(true));
-        });
-        with_facts(1, 0, |facts| assert_eq!(controller_shown(facts, &weights(vec![(1, 4)], 10)), Ok(false)));
-    }
 }

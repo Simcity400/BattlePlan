@@ -5,12 +5,9 @@ use replay_rows::{
 use engine_allocation as allocation;
 use std::io;
 
-#[cfg(test)]
-mod scripted_tests;
-
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum MapEventFamily {
     #[default]
     FakeDivisionRevealed = 0,
@@ -101,7 +98,7 @@ impl MapEventFault {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct MapEventFaults(u16);
 
 impl MapEventFaults {
@@ -157,7 +154,7 @@ impl Value for MapEventFaults {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct MapEventFamilyHealth {
     pub installed: bool,
     pub enabled: bool,
@@ -211,7 +208,7 @@ impl Value for MapEventFamilyHealth {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct MapEventIntelEntry {
     pub country: u32,
     pub level: i8,
@@ -222,7 +219,7 @@ value_struct!(MapEventIntelEntry {
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct MapEventUnitIntel {
     pub owner: u32,
     pub anchor_province: u32,
@@ -239,14 +236,14 @@ value_struct!(MapEventUnitIntel {
 });
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct MapEventCriticalBombardment {
     pub province: u32,
 }
 value_struct!(MapEventCriticalBombardment { province: u32 });
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct MapEventGeneralCapture {
     pub owner: u32,
     pub captor: u32,
@@ -259,7 +256,7 @@ value_struct!(MapEventGeneralCapture {
 });
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct MapEventParadrop {
     pub province: u32,
     pub country: u32,
@@ -274,7 +271,7 @@ value_struct!(MapEventParadrop {
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct MapEventResistance {
     pub province: u32,
     pub controller: u32,
@@ -290,7 +287,7 @@ value_struct!(MapEventResistance {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u32)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum MapEventBuildingReason {
     #[default]
     Bombed = 1,
@@ -335,7 +332,7 @@ impl Value for MapEventBuildingReason {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct MapEventBuildingDamage {
     pub building_type: u32,
     pub province: u32,
@@ -350,7 +347,7 @@ value_struct!(MapEventBuildingDamage {
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum MapEventPayload {
     FakeDivisionRevealed(MapEventUnitIntel),
     RailwayGunOverrun(MapEventUnitIntel),
@@ -467,7 +464,7 @@ impl Value for MapEventPayload {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct MapEvent {
     pub sequence: u64,
     pub hour: i32,
@@ -480,7 +477,7 @@ value_struct!(MapEvent {
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct MapEventsRow {
     pub epoch: u64,
     pub from_hour: i32,

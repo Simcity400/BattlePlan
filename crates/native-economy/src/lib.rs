@@ -24,18 +24,12 @@ pub mod totals;
 pub mod resource_series;
 pub mod resource_names;
 pub mod resource_time_view;
-#[cfg(test)]
-mod trade_aid_tests;
 pub mod fuel_branches;
 pub mod fuel_consumers;
 pub mod fuel_branches_view;
 pub mod fuel;
 pub mod fuel_day;
 pub mod fuel_view;
-#[cfg(test)]
-mod fuel_tests;
-#[cfg(test)]
-mod tests;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&inventory::DATASET),

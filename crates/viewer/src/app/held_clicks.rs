@@ -378,23 +378,3 @@ impl Viewer {
         self.hold(click);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::super::{Config, MapHit, Options, Viewer};
-    use std::sync::{Arc, Mutex};
-    use viewer_native_gui::{counter_hovers::unit_hits, sprites::layer};
-    use viewer_raids::map::raids::tooltips::{Hit, Key};
-
-    #[test]
-    fn a_click_before_the_installed_layout_is_drawn_hits_the_icons_on_screen() {
-        let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::new(Mutex::new(None)), None);
-        viewer.overlay_hits.raids.push(Hit { origin: [100.0, 100.0], size: [40.0, 40.0], key: Key::Offer(Arc::from([])), province: 9, layer: layer(15, 0, 0), supported: true });
-        Arc::make_mut(&mut viewer.counter_report).base_hits.push(unit_hits::Blocker { rect: [300.0, 100.0, 40.0, 40.0], layer: layer(3, 0, 0) });
-        viewer.hits_stamp += 1;
-        assert_eq!(viewer.map_hit([110.0, 110.0]), Some(MapHit::Raid));
-        assert_eq!(viewer.raid_hit([110.0, 110.0]).map(|hit| hit.province), Some(9), "the bubble the index found is the one its click reads");
-        assert_eq!(viewer.map_hit([310.0, 110.0]), Some(MapHit::Base(0)));
-        assert_eq!(viewer.map_hit([200.0, 110.0]), None);
-    }
-}

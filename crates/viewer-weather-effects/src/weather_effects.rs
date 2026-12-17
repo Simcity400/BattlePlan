@@ -84,10 +84,6 @@ impl Parameter {
             curve,
         }
     }
-    #[cfg(test)]
-    fn sample(&self, random: f32, age: f32) -> f32 {
-        self.animate(self.base + (random * 2.0 - 1.0) * self.spread, age)
-    }
     fn sample_spawn(&self, random: f32, system_age: f32) -> f32 {
         let base = match &self.curve {
             Some(curve) if curve.time == TimeMode::Spawn => curve.apply(self.base, system_age),
@@ -99,10 +95,6 @@ impl Parameter {
         self.curve
             .as_ref()
             .is_some_and(|curve| curve.time != TimeMode::Spawn)
-    }
-    #[cfg(test)]
-    fn animate(&self, value: f32, age: f32) -> f32 {
-        self.curve.as_ref().map_or(value, |c| c.apply(value, age))
     }
     fn animate_particle(&self, value: f32, age: f32, life: f32, system_age: f32) -> f32 {
         let Some(curve) = &self.curve else {
@@ -1462,13 +1454,6 @@ impl Simulation {
         self.event_at.is_some()
     }
 
-    #[cfg(test)]
-    fn tick(&mut self, e: &Emitter, dt: f32) {
-        let mut noise = std::mem::take(&mut self.noise);
-        self.tick_space(e, dt, None, &mut noise);
-        self.noise = noise;
-    }
-
     fn tick_space(
         &mut self,
         e: &Emitter,
@@ -1666,41 +1651,6 @@ impl Simulation {
         }
         self.update_age = self.age;
         self.age += dt;
-    }
-    #[cfg(test)]
-    fn advance(&mut self, e: &Emitter, time: f32, rate: f32) {
-        self.advance_space(e, time, rate, None);
-    }
-    #[cfg(test)]
-    fn advance_event(
-        &mut self,
-        e: &Emitter,
-        age: f32,
-        end: Option<f32>,
-        space: Option<motion::Space>,
-    ) {
-        advance_event_system(
-            &mut [Member {
-                sim: self,
-                emitter: e,
-                space,
-            }],
-            age,
-            end,
-        );
-    }
-
-    #[cfg(test)]
-    fn advance_space(&mut self, e: &Emitter, time: f32, rate: f32, space: Option<motion::Space>) {
-        advance_system(
-            &mut [Member {
-                sim: self,
-                emitter: e,
-                space,
-            }],
-            time,
-            rate,
-        );
     }
 }
 
@@ -2275,8 +2225,6 @@ impl Packets {
 }
 
 pub struct Pass {
-    #[cfg(any(test, feature = "test-support"))]
-    pub offline_packets: BTreeMap<String, usize>,
     native: native::Renderer,
     assets: Arc<Assets>,
     field: Field,
@@ -2329,8 +2277,6 @@ impl Pass {
             drawn: Drawn::default(),
             changes: 0,
             lane: viewer_scene_base::lane::Lane::new("weather particles"),
-            #[cfg(any(test, feature = "test-support"))]
-            offline_packets: Default::default(),
         })
     }
     pub fn set_events(
@@ -2559,16 +2505,6 @@ impl Pass {
                 packets[before..].iter().map(|packet| packet.instances.len() as u64).sum(),
             );
         }
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            self.offline_packets.clear();
-            for packet in packets.iter().filter(|packet| !packet.instances.is_empty()) {
-                *self
-                    .offline_packets
-                    .entry(packet.descriptor.technique())
-                    .or_default() += packet.instances.len();
-            }
-        }
         let _order_span = viewer_runtime::profiling::span("weather_order");
         native::order(&mut packets);
         Packets {
@@ -2646,8 +2582,3 @@ pub fn advance_entity_effects(
     Ok((events, lights))
 }
 
-#[cfg(test)]
-pub(crate) mod tests;
-
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support;

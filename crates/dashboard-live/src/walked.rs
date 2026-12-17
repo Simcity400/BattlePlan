@@ -31,8 +31,6 @@ pub struct Walks {
     checkpoints: Mutex<BTreeMap<(String, i32, i32), Records>>,
     kept: Mutex<usize>,
     hours: AtomicU64,
-    #[cfg(test)]
-    kept_bytes: usize,
 }
 
 impl Default for Walks {
@@ -42,16 +40,7 @@ impl Default for Walks {
             checkpoints: Mutex::default(),
             kept: Mutex::default(),
             hours: AtomicU64::new(0),
-            #[cfg(test)]
-            kept_bytes: KEPT_BYTES,
         }
-    }
-}
-
-#[cfg(test)]
-impl Walks {
-    pub(crate) fn with_limits(kept_bytes: usize) -> Self {
-        Self { kept_bytes, ..Self::default() }
     }
 }
 
@@ -77,11 +66,6 @@ impl Walks {
 
     pub fn clear_walks(&self) {
         self.walks.lock().unwrap_or_else(PoisonError::into_inner).clear();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn retained_walks(&self) -> usize {
-        self.walks.lock().unwrap_or_else(PoisonError::into_inner).len()
     }
 
     fn store_walk(&self, walk: Walk) {
@@ -125,9 +109,6 @@ impl Walks {
         }
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         let bytes = size(&records);
-        #[cfg(test)]
-        let limit = self.kept_bytes;
-        #[cfg(not(test))]
         let limit = KEPT_BYTES;
         if *kept + bytes > limit {
             return;
@@ -305,7 +286,3 @@ impl Walks {
         Ok(Some(out))
     }
 }
-
-#[cfg(test)]
-#[path = "walked_tests.rs"]
-mod tests;

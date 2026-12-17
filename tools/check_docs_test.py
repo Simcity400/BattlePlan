@@ -34,8 +34,8 @@ class Check(unittest.TestCase):
         self.assertEqual(run(files), [])
 
     def test_an_adr_mention_names_an_existing_number(self):
-        files = {"docs/adr/1001-cache.md": "# 1001\n", "tools/a.py": '"""ADR 1001 and ADR 1402 item 5."""\n'}
-        self.assertEqual(run(files), ["tools/a.py: adr-number: ADR 1402 has no file in docs/adr/"])
+        files = {"docs/adr/0001-cache.md": "# 0001\n", "tools/a.py": '"""ADR 0001 and ADR 1413 item 5."""\n'}
+        self.assertEqual(run(files), ["tools/a.py: adr-number: ADR 1413 has no file in docs/adr/"])
 
     def test_two_adrs_may_not_share_a_number_but_a_lettered_one_or_an_old_series_may(self):
         files = {name: "" for name in ("docs/adr/1418-cutover.md", "docs/adr/1418-foot.md", "docs/adr/1418b-cache.md", "docs/adr/1419-map.md",

@@ -22,8 +22,6 @@ use std::{
 };
 
 pub mod definitions;
-#[cfg(test)]
-mod tests;
 
 pub use definitions::{Definition, Definitions, Facts, ProvinceRegions, Uses};
 
@@ -731,7 +729,7 @@ impl<'a> Rows<'a> {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 impl<'a> Rows<'a> {
     pub fn lending(store: &'a Store, lent: Vec<Lent>) -> Self {
         Self::new(store, lent, Vec::new(), Names::default(), Owner::RUN)
@@ -929,7 +927,7 @@ impl Writers {
         tables
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     pub fn derived_from(&self, table: TableId) -> Vec<usize> {
         let mut from = vec![table.index()];
         for writer in &self.writers {

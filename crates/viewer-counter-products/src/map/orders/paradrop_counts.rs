@@ -334,6 +334,3 @@ impl air_range::Sources for Context<'_> {
 fn error(error: std::io::Error) -> String {
     error.to_string()
 }
-
-#[cfg(test)]
-pub(super) mod tests;

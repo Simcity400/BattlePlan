@@ -17,6 +17,6 @@ pub use replay_data::{
 
 pub const KEYFRAME_INTERVAL: u32 = 720;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support;

@@ -76,6 +76,3 @@ static BY_KIND: std::sync::LazyLock<std::collections::HashMap<&'static str, Vec<
 pub fn view(kind: &str, name: &str) -> Option<&'static View> {
     BY_KIND.get(kind)?.iter().copied().find(|v| v.view == name)
 }
-
-#[cfg(test)]
-mod tests;

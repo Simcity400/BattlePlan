@@ -2,13 +2,10 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::sync::Arc;
 
-use crate::body::Cause;
 use crate::fixed::{Fixed, NumberError, Overflow, Ratio};
 
 pub const NOT_READ: &str = "Not read yet";
 pub const NO_VALUE: &str = "No value";
-pub const NOT_RECORDED_AT_HOUR: &str = "Not recorded at this hour";
-pub const NOT_IN_ANSWER: &str = "Not in the answer";
 pub const NOTHING_TO_DIVIDE_BY: &str = "Nothing to divide by.";
 pub const TOTAL_IS_ZERO: &str = "The total is zero.";
 
@@ -47,17 +44,12 @@ pub enum Wording {
 struct ReasonInner {
     text: Arc<str>,
     wording: Wording,
-    cause: Option<Cause>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Reason(Arc<ReasonInner>);
 
 impl Reason {
-    pub fn short(&self) -> Option<&str> {
-        (self.0.wording == Wording::Label).then_some(&*self.0.text)
-    }
-
     pub fn new(text: impl Into<Arc<str>>) -> Result<Reason, ValueError> {
         Reason::worded(text, Wording::Explanation)
     }
@@ -71,15 +63,7 @@ impl Reason {
         if text.trim().is_empty() {
             return Err(ValueError::BlankReason);
         }
-        Ok(Reason(Arc::new(ReasonInner { text, wording, cause: None })))
-    }
-
-    pub fn caused(text: impl Into<Arc<str>>, cause: Cause) -> Result<Reason, ValueError> {
-        let text = text.into();
-        if text.trim().is_empty() {
-            return Err(ValueError::BlankReason);
-        }
-        Ok(Reason(Arc::new(ReasonInner { text, wording: Wording::Explanation, cause: Some(cause) })))
+        Ok(Reason(Arc::new(ReasonInner { text, wording })))
     }
 
     pub fn wording(&self) -> Wording {
@@ -90,12 +74,8 @@ impl Reason {
         &self.0.text
     }
 
-    pub fn cause(&self) -> Option<&Cause> {
-        self.0.cause.as_ref()
-    }
-
     fn same_storage(&self, other: &Reason) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || (Arc::ptr_eq(&self.0.text, &other.0.text) && self.0.wording == other.0.wording && self.0.cause == other.0.cause)
+        Arc::ptr_eq(&self.0, &other.0) || (Arc::ptr_eq(&self.0.text, &other.0.text) && self.0.wording == other.0.wording)
     }
 }
 
@@ -156,11 +136,11 @@ impl fmt::Display for Reason {
 }
 
 pub(crate) fn fixed_reason(text: &'static str) -> Reason {
-    Reason(Arc::new(ReasonInner { text: Arc::from(text), wording: Wording::Explanation, cause: None }))
+    Reason(Arc::new(ReasonInner { text: Arc::from(text), wording: Wording::Explanation }))
 }
 
 pub(crate) fn fixed_label(text: &'static str) -> Reason {
-    Reason(Arc::new(ReasonInner { text: Arc::from(text), wording: Wording::Label, cause: None }))
+    Reason(Arc::new(ReasonInner { text: Arc::from(text), wording: Wording::Label }))
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -292,12 +272,6 @@ impl<T: Scalar> From<Absent> for Value<T> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Missing {
-    NotRecorded(Reason),
-    NotApplicable(Reason),
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Direction {
     Ascending,
@@ -317,18 +291,6 @@ impl<T: Scalar> Value<T> {
             value,
             reason,
             bound,
-        }
-    }
-
-    pub fn from_option(
-        raw: Option<T>,
-        missing: Missing,
-        partial: Option<(Reason, Bound)>,
-    ) -> Value<T> {
-        match (raw, partial) {
-            (None, _) => missing.into(),
-            (Some(value), Some((reason, bound))) => Value::partial(value, reason, bound),
-            (Some(value), None) => Value::known(value),
         }
     }
 
@@ -427,27 +389,12 @@ impl<T: Scalar> Value<T> {
         extreme(values, Ordering::Greater)
     }
 
-    pub fn min_of<'a>(values: impl IntoIterator<Item = &'a Value<T>>) -> Option<Value<T>>
-    where
-        T: 'a,
-    {
-        extreme(values, Ordering::Less)
-    }
 }
 
 fn directed(order: Ordering, direction: Direction) -> Ordering {
     match direction {
         Direction::Ascending => order,
         Direction::Descending => order.reverse(),
-    }
-}
-
-impl<T: Scalar> From<Missing> for Value<T> {
-    fn from(missing: Missing) -> Self {
-        match missing {
-            Missing::NotRecorded(reason) => Value::NotRecorded(reason),
-            Missing::NotApplicable(reason) => Value::NotApplicable(reason),
-        }
     }
 }
 
@@ -535,23 +482,6 @@ fn extreme<'a, T: Scalar + 'a>(
 }
 
 impl Value<Fixed> {
-    pub fn from_integer_text(
-        raw: Option<&str>,
-        missing: Missing,
-        partial: Option<(Reason, Bound)>,
-    ) -> Result<Value, ValueError> {
-        let raw = match raw {
-            Some(text) => {
-                let digits = text.strip_prefix('-').unwrap_or(text);
-                if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-                    return Err(ValueError::Number(NumberError::NotADecimal));
-                }
-                Some(Fixed::parse(text)?)
-            }
-            None => None,
-        };
-        Ok(Value::from_option(raw, missing, partial))
-    }
 
     pub fn sum<'a>(values: impl IntoIterator<Item = &'a Value>) -> Result<Value, Overflow> {
         let mut gaps = Gaps::default();
@@ -597,18 +527,6 @@ impl Value<Fixed> {
         divide(self, whole, TOTAL_IS_ZERO)
     }
 
-    pub fn largest_magnitude<'a>(
-        values: impl IntoIterator<Item = &'a Value>,
-    ) -> Result<Option<Fixed>, Overflow> {
-        let mut largest: Option<Fixed> = None;
-        for value in values {
-            if let Some(measured) = value.measured() {
-                let magnitude = measured.abs()?;
-                largest = Some(largest.map_or(magnitude, |current| current.max(magnitude)));
-            }
-        }
-        Ok(largest)
-    }
 }
 
 fn divide(
@@ -848,6 +766,3 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
         })
         .then_with(|| a.cmp(b))
 }
-
-#[cfg(test)]
-mod tests;

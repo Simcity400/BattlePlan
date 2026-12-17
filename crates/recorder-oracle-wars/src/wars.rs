@@ -1,6 +1,4 @@
 mod participation;
-#[cfg(test)]
-mod tests;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,

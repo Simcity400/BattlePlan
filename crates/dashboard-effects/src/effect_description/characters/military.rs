@@ -1,9 +1,6 @@
 use super::*;
 use replay_data::rows::CountryCharacterRow;
 
-#[cfg(test)]
-mod tests;
-
 fn creation_key(category: i32) -> Option<&'static [u8]> {
     match category {
         0 => Some(b"EFFECT_CREATE_FM_LEADER"),

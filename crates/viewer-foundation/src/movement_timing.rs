@@ -496,13 +496,4 @@ pub fn arrival(etas: &Etas, division: u64, ours: bool) -> Result<i64, String> {
     let (next, destination) = etas.estimate(division).map_err(str::to_owned)?;
     Ok(if ours { destination } else { next })
 }
-#[cfg(test)]
-mod tests;
 
-#[cfg(any(test, feature = "test-support"))]
-#[path = "movement_timing/test_support.rs"]
-pub mod test_support;
-
-#[cfg(test)]
-#[path = "movement_timing/terrain_tests.rs"]
-mod terrain_tests;

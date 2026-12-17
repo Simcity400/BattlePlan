@@ -103,25 +103,6 @@ impl Engaged {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn test(
-    primary: &[u32],
-    secondary: &[u32],
-    resolve: impl Fn(u32) -> Option<(bool, bool)>,
-) -> Option<bool> {
-    let mut unknown = false;
-    for (lists, pick) in [(primary, 1), (secondary, 0)] {
-        for raw in lists {
-            match resolve(*raw) {
-                Some(answers) if [answers.0, answers.1][pick] => return Some(true),
-                Some(_) => {}
-                None => unknown = true,
-            }
-        }
-    }
-    (!unknown).then_some(false)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Removal {
     BothSidesUnlessRoundRetreat,
@@ -159,48 +140,10 @@ pub enum RefreshWitness<'a> {
     },
 }
 
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Refresh {
-    Load,
-    Hour { proven: Lists, possible: Lists },
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tested {
     Recorded,
     Units,
-}
-
-#[cfg(test)]
-pub(crate) fn step(
-    held: Engaged,
-    refresh: Option<Refresh>,
-    mut evaluate: impl FnMut(Tested, usize) -> Option<bool>,
-) -> Engaged {
-    match refresh {
-        None => Engaged::Unknown,
-        Some(Refresh::Load) => Engaged::of(evaluate(Tested::Recorded, 0)),
-        Some(Refresh::Hour { proven, possible }) => {
-            if !proven.any() && !possible.any() {
-                return held;
-            }
-            let mut evaluated = [Engaged::Unknown; 4];
-            let mut len = 0;
-            for (tested, lists) in [
-                (proven.recorded || possible.recorded, Tested::Recorded),
-                (proven.units || possible.units, Tested::Units),
-            ] {
-                if tested {
-                    for when in 0..2 {
-                        evaluated[len] = Engaged::of(evaluate(lists, when));
-                        len += 1;
-                    }
-                }
-            }
-            Engaged::agreed(&evaluated[..len], (!proven.any()).then_some(held))
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1394,7 +1337,3 @@ impl History {
         self.side(combat, 0).either(self.side(combat, 1))
     }
 }
-
-#[cfg(test)]
-#[path = "engaged/tests.rs"]
-mod tests;

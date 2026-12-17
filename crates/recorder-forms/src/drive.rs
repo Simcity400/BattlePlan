@@ -295,13 +295,6 @@ impl Folding {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn changed(&mut self) -> Option<Vec<(u128, Option<Vec<u8>>)>> {
-        let mut changed = Vec::new();
-        let mut put = |key: u128, record: Option<&[u8]>| changed.push((key, record.map(<[u8]>::to_vec)));
-        self.changed_with(&mut put).then_some(changed)
-    }
-
     pub(crate) fn takes_up_load_hour(&self) -> bool {
         match self {
             Folding::Chain(fold) => fold.takes_up_load_hour(),

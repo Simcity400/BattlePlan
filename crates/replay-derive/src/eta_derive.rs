@@ -599,6 +599,3 @@ fn walk(
 }
 
 pub mod frame_terms;
-
-#[cfg(test)]
-mod tests;

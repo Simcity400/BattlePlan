@@ -16,14 +16,9 @@ impl Family for Timeline {
     type State = TimelineState;
     type Layout = TimelineLayout;
     type Target = TimelineTarget;
-    type Hover = Option<TimelineTarget>;
 
-    fn layout(model: &TimelineModel, next: Option<&TimelineModel>, state: &TimelineState, body: Rect, cx: &Ctx<'_>) -> TimelineLayout {
-        layout::layout(model, next, state, body, cx)
-    }
-
-    fn relayout(model: &TimelineModel, next: Option<&TimelineModel>, state: &TimelineState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, Timeline>) -> TimelineLayout {
-        layout::relayout(model, next, state, body, cx, previous)
+    fn layout(model: &TimelineModel, next: Option<&TimelineModel>, state: &TimelineState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Timeline>>) -> TimelineLayout {
+        layout::layout(model, next, state, body, cx, previous)
     }
 
     fn marks(model: &TimelineModel, layout: &TimelineLayout, state: &TimelineState, cx: &Ctx<'_>, out: &mut Out<TimelineTarget>) {
@@ -87,18 +82,8 @@ impl Family for Timeline {
         (next, intents)
     }
 
-    fn hover(state: &TimelineState) -> Option<TimelineTarget> {
-        state.list.hover.clone()
-    }
-
-    fn hovered(state: &TimelineState, hover: Option<TimelineTarget>) -> TimelineState {
-        let mut state = state.clone();
-        state.list.hover = hover;
-        state
-    }
-
-    fn rest(_: &TimelineModel, _: &TimelineLayout, _: &Option<TimelineTarget>, rest: &widget_core::Rest<TimelineTarget>) -> Option<TimelineTarget> {
-        rest.over.as_ref().map(|h| h.target.clone())
+    fn list(state: &mut TimelineState) -> Option<&mut widget_core::ListState<TimelineTarget>> {
+        Some(&mut state.list)
     }
 
     fn wheels(layout: &TimelineLayout, at: Point) -> bool {
@@ -107,10 +92,6 @@ impl Family for Timeline {
 
     fn pointed(model: &TimelineModel, state: &TimelineState, layout: &TimelineLayout) -> Option<TimelineTarget> {
         state.list.pointed(&layout.rows(model))
-    }
-
-    fn scroll(state: &mut TimelineState) -> Option<&mut widget_core::Scroll> {
-        Some(&mut state.list.scroll)
     }
 
     fn expanded(state: &mut TimelineState, on: bool) -> bool {
@@ -124,10 +105,6 @@ impl Family for Timeline {
         let flipped = state.flipped.iter().filter(|k| model.lanes.row(k).is_some_and(|r| opens_of(r).is_some())).cloned().collect();
         let shut = state.shut.iter().filter(|k| model.lanes.row(k).is_some_and(|r| opens_of(r).is_some())).cloned().collect();
         TimelineState { list: state.list.settled(&layout.rows(model)), zoom: window::settled(model, state.zoom.as_ref(), layout.room), flipped, legend_open: state.legend_open, expanded: state.expanded, shut }
-    }
-
-    fn says_nothing(_: &TimelineModel, layout: &TimelineLayout) -> bool {
-        layout.empty.is_some()
     }
 
     fn natural(_: &TimelineModel, layout: &TimelineLayout, _: &TimelineState) -> Option<widget_core::natural::Natural> {

@@ -503,6 +503,3 @@ fn open_mf(config: &VideoConfig, audio: Option<AudioConfig>, staged_path: &Path)
     }
 }
 
-pub fn snap_even(value: u32) -> u32 {
-    (value.max(2) + 1) & !1
-}

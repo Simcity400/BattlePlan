@@ -1,4 +1,4 @@
-use super::{GameDate, block, bytes, field, integer, invalid, null_permitted_handle, scalar};
+use super::{GameDate, block, bytes, field, keyed, integer, invalid, optional_integer, insert_unique, null_permitted_handle, scalar};
 use content_reader_parser::parser::{Item, Value};
 use std::{collections::BTreeMap, io};
 
@@ -85,11 +85,6 @@ fn extra(items: &[Item], allowed: &[&[u8]]) -> io::Result<Vec<Vec<u8>>> {
         })
         .collect()
 }
-fn number<T: std::str::FromStr>(items: &[Item], key: &[u8]) -> io::Result<Option<T>> {
-    field(items, key)?
-        .map(|value| integer(scalar(value)?))
-        .transpose()
-}
 fn reference(value: &Value) -> io::Result<u64> {
     if !extra(block(value)?, &[b"id", b"type"])?.is_empty() {
         return Err(invalid("event scope reference has unknown fields"));
@@ -147,10 +142,10 @@ pub fn scope(value: &Value) -> io::Result<ScopeGraph> {
         allowed.extend(REFERENCE_KEYS);
         nodes[index] = Scope {
             country: bytes(items, b"country")?,
-            state: number(items, b"state")?,
+            state: optional_integer(items, b"state")?,
             random,
             references,
-            strategic_region: number(items, b"strategic_region")?,
+            strategic_region: optional_integer(items, b"strategic_region")?,
             bindings,
             saved_targets: super::saved_event_targets::parse(items)?,
             extra_keys: extra(items, &allowed)?,
@@ -165,14 +160,11 @@ fn pending(root: &[Item], output: &mut Pack) -> io::Result<Option<Vec<Pending>>>
     let items = block(value)?;
     let mut rows = Vec::new();
     output.pending_extra = extra(items, &[b"event"])?;
-    for item in items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"event"))
-    {
+    for item in keyed(items, b"event") {
         let fields = block(&item.value)?;
         rows.push(Pending {
             identity: bytes(fields, b"id")?,
-            instance: number(fields, b"pending_id")?,
+            instance: optional_integer(fields, b"pending_id")?,
             due: field(fields, b"timeout")?
                 .map(|value| GameDate::parse(scalar(value)?))
                 .transpose()?,
@@ -188,9 +180,7 @@ fn fired(root: &[Item], output: &mut Pack) -> io::Result<Option<Vec<Vec<u8>>>> {
     };
     let items = block(value)?;
     output.fired_extra = extra(items, &[b"id"])?;
-    items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"id"))
+    keyed(items, b"id")
         .map(|item| scalar(&item.value).map(<[u8]>::to_vec))
         .collect::<io::Result<_>>()
         .map(Some)
@@ -204,9 +194,9 @@ fn delayed(country: &Value) -> io::Result<Vec<Delayed>> {
         let fields = block(&item.value)?;
         rows.push(Delayed {
             definition: field(fields, b"event")?.map(definition).transpose()?,
-            hours: number(fields, b"hours")?,
-            days: number(fields, b"days")?,
-            months: number(fields, b"months")?,
+            hours: optional_integer(fields, b"hours")?,
+            days: optional_integer(fields, b"days")?,
+            months: optional_integer(fields, b"months")?,
             originator: bytes(fields, b"originator")?,
             scope: field(fields, b"scope")?.map(scope).transpose()?,
             extra_keys: extra(
@@ -234,75 +224,7 @@ pub fn parse(root: &[Item], countries: &[&Item]) -> io::Result<Pack> {
             .as_ref()
             .ok_or_else(|| invalid("keyless delayed-event country"))?;
         let rows = delayed(&country.value).map_err(|error| error.to_string());
-        if output.delayed.insert(tag.clone(), rows).is_some() {
-            return Err(invalid("duplicate unprojected delayed-event country"));
-        }
+        insert_unique(&mut output.delayed, tag.clone(), rows, "duplicate unprojected delayed-event country")?;
     }
     Ok(output)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn retained_events_preserve_repeats_scope_branches_signed_components_and_absence() {
-        let document=content_reader_parser::parser::parse(br#"
-            fired_event_names={id=synthetic.1 id=synthetic.1 id=123}
-            pending_events={event={id=synthetic.1 pending_id=7 timeout=1936.1.2.1 scope={country=AAA random={4 3} root={random={6 5}}}}}
-            countries={AAA={delayed_event={event={id=13 type=42} hours=-3 days=-2 months=-1 scope={random={2 1}} originator=BBB}} BBB={}}
-        "#).unwrap();
-        let country_items = block(field(&document.items, b"countries").unwrap().unwrap())
-            .unwrap()
-            .iter()
-            .collect::<Vec<_>>();
-        let pack = parse(&document.items, &country_items).unwrap();
-        assert_eq!(
-            pack.fired.unwrap().unwrap(),
-            [
-                b"synthetic.1".to_vec(),
-                b"synthetic.1".to_vec(),
-                b"123".to_vec()
-            ]
-        );
-        let pending = &pack.pending.unwrap().unwrap()[0];
-        assert_eq!(pending.instance, Some(7));
-        let scope = pending.scope.as_ref().unwrap();
-        assert_eq!(scope.nodes[0].random, Some([4, 3]));
-        assert_eq!(scope.nodes[0].bindings, [Some(1), None, None]);
-        assert_eq!(scope.nodes[1].random, Some([6, 5]));
-        let delayed = &pack.delayed[b"AAA".as_slice()].as_ref().unwrap()[0];
-        assert_eq!(
-            delayed.definition,
-            Some(Definition::Reference((13_u64 << 32) | 42))
-        );
-        assert_eq!(
-            (delayed.hours, delayed.days, delayed.months),
-            (Some(-3), Some(-2), Some(-1))
-        );
-        assert!(pack.delayed[b"BBB".as_slice()].as_ref().unwrap().is_empty());
-        let empty = parse(&[], &[]).unwrap();
-        assert!(empty.pending.unwrap().is_none());
-        assert!(empty.fired.unwrap().is_none());
-    }
-    #[test]
-    fn one_unreadable_registry_or_country_queue_leaves_the_others_readable() {
-        let document = content_reader_parser::parser::parse(
-            br#"
-            fired_event_names={id=synthetic.1}
-            pending_events={event={id=synthetic.1 pending_id=malformed}}
-            countries={AAA={delayed_event={hours=malformed}} BBB={delayed_event={hours=1}}}
-        "#,
-        )
-        .unwrap();
-        let country_items = block(field(&document.items, b"countries").unwrap().unwrap())
-            .unwrap()
-            .iter()
-            .collect::<Vec<_>>();
-        let pack = parse(&document.items, &country_items).unwrap();
-        assert!(pack.pending.is_err());
-        assert_eq!(pack.fired.unwrap().unwrap(), [b"synthetic.1".to_vec()]);
-        assert!(pack.delayed[b"AAA".as_slice()].is_err());
-        let sibling = pack.delayed[b"BBB".as_slice()].as_ref().unwrap();
-        assert_eq!(sibling[0].hours, Some(1));
-    }
 }

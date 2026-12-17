@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dataset::definitions::Definitions;
 use dataset::fold::{Dataset, Facts, Fold, Hour, Seed, Stored};
 use dataset::rows::Population;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown};
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Fixed, Format, Text, TextValue, Value};
 
@@ -126,35 +126,15 @@ impl Fold for AgencyUpgradeDefinitions {
         self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
-        self.shown.take_changed(out)
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
-    fn settle(&mut self) -> bool {
-        self.shown.settle()
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn state(&self) -> Arc<State> {
-        self.shown.state()
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        dataset::ShownView::full(Fold::shown(self))
     }
 }

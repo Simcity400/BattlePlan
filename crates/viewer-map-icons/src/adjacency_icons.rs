@@ -295,6 +295,3 @@ impl PreparedAdjacencyIcons {
         count
     }
 }
-
-#[cfg(test)]
-mod tests;

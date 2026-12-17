@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::fold::{self, Holding, Hour, In, Input};
 use dataset::handover;
-use dataset::stream::{Dark, Reading};
+use dataset::stream::{Dark, Reading, Stream};
 use dataset::stream_out::SeriesOut;
 use views::series::{part_key, split};
 
@@ -45,8 +45,10 @@ impl SubSeries {
             self.out.set(part_key(u64::from(slot), sub), reading);
         }
     }
+}
 
-    pub fn hour(&mut self, at: &Hour<'_>) {
+impl Stream for SubSeries {
+    fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
         let rekeyed = self.holding.update(&at.input(0), &at.input(1));
         let table = at.input(2);
@@ -115,7 +117,7 @@ impl SubSeries {
         }
     }
 
-    pub fn gap(&mut self, hour: i32, reason: &str) {
+    fn gap(&mut self, hour: i32, reason: &str) {
         self.holding = Holding::default();
         self.rows.clear();
         self.complete = false;
@@ -123,19 +125,19 @@ impl SubSeries {
         self.dark(Dark::Gap(Arc::from(reason)));
     }
 
-    pub fn take(&mut self, out: &mut Vec<u8>) -> bool {
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.out.take(out)
     }
 
-    pub fn seed(&mut self, out: &mut Vec<u8>) {
+    fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out);
     }
 
-    pub fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         self.out.export(handover::SERIES, out)
     }
 
-    pub fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[handover::SERIES])?;
         self.out.import(handover::SERIES, records)?;
         for key in self.out.keys() {
@@ -146,7 +148,7 @@ impl SubSeries {
         Ok(())
     }
 
-    pub fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         self.out.changed(handover::SERIES, out)
     }
 }

@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use widget_data::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Paint, Reader, Refusal, Row, RowKey, Spec, Table, TableDelta, Valid, Writer};
+use widget_data::model::{Cell, Column, DeltaError, Model, Paint, Refusal, Row, RowKey, Spec, Table, TableDelta, Valid};
 use widget_data::value::Reason;
 use widget_data::drill::Drillable;
 use widget_data::frame::Total;
@@ -66,15 +66,11 @@ pub enum Tint {
     Sender,
 }
 
-const TINTS: &[Tint] = &[Tint::Own, Tint::Sender];
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Form {
     Bipartite,
     Centred,
 }
-
-const FORMS: &[Form] = &[Form::Bipartite, Form::Centred];
 
 pub const NOTHING_FLOWS: &str = "Nothing Flows";
 
@@ -715,83 +711,3 @@ fn tag<T: PartialEq>(all: &[T], v: &T) -> u8 {
     all.iter().position(|x| x == v).and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX)
 }
 
-fn pick<T: Copy>(all: &[T], r: &mut Reader<'_>) -> Result<T, CodecError> {
-    let t = r.u8()?;
-    all.get(usize::from(t)).copied().ok_or(CodecError::BadTag(t))
-}
-
-impl Codec for FlowSpec {
-    fn encode(&self, w: &mut Writer) {
-        w.u8(tag(FORMS, &self.form));
-        for s in [&self.left, &self.right] {
-            w.str(s);
-        }
-        w.opt(&self.unit, |w, u| w.str(u));
-        for s in [&self.other, &self.others, &self.joiner, &self.none] {
-            w.str(s);
-        }
-        w.opt(&self.top, |w, t| w.i64(i64::from(*t)));
-        w.str(&self.verbs.0);
-        w.str(&self.verbs.1);
-        w.u8(tag(TINTS, &self.tint));
-        w.list(&self.hidden, |w, h| w.str(h));
-        w.opt(&self.legend, |w, l| l.encode(w));
-        w.opt(&self.drill, |w, d| d.encode(w));
-        w.opt(&self.foot, |w, f| f.encode(w));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let form = pick(FORMS, r)?;
-        let left = r.str()?;
-        let right = r.str()?;
-        let unit = r.opt(Reader::str)?;
-        let other = r.str()?;
-        let others = r.str()?;
-        let joiner = r.str()?;
-        let none = r.str()?;
-        let top = r.opt(|r| u32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?;
-        let verbs = (r.str()?, r.str()?);
-        let tint = pick(TINTS, r)?;
-        let hidden = r.list(Reader::str)?;
-        let legend = r.opt(LegendAt::decode)?;
-        let drill = r.opt(Drillable::decode)?;
-        let foot = r.opt(Total::decode)?;
-        Ok(FlowSpec { form, left, right, unit, other, others, joiner, none, top, verbs, tint, hidden, legend, drill, foot })
-    }
-}
-
-impl Codec for FlowModel {
-    fn encode(&self, w: &mut Writer) {
-        w.i64(i64::from(self.hour));
-        self.spec.encode(w);
-        self.parts.encode(w);
-        self.nodes.encode(w);
-        self.edges.encode(w);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let hour = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
-        let spec = Spec::decode(r)?;
-        let parts = Table::decode(r)?;
-        let nodes = Table::decode(r)?;
-        Ok(FlowModel { hour, spec, parts, nodes, edges: Table::decode(r)? })
-    }
-}
-
-impl Codec for FlowDelta {
-    fn encode(&self, w: &mut Writer) {
-        w.opt(&self.hour, |w, h| w.i64(i64::from(*h)));
-        w.opt(&self.spec, |w, s| s.encode(w));
-        self.parts.encode(w);
-        self.nodes.encode(w);
-        self.edges.encode(w);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let hour = r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?;
-        let spec = r.opt(FlowSpec::decode)?;
-        let parts = TableDelta::decode(r)?;
-        let nodes = TableDelta::decode(r)?;
-        Ok(FlowDelta { hour, spec, parts, nodes, edges: TableDelta::decode(r)? })
-    }
-}

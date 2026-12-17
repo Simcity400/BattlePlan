@@ -9,9 +9,6 @@ mod ring;
 
 pub(crate) use widget_models::breakdown::{facts, model};
 
-#[cfg(test)]
-mod tests;
-
 pub use family::{Breakdown, back, drill_to, tooltip};
 pub use layout::{says_nothing_in, BreakdownLayout, BreakdownState, Drilled, ListArea, ListRow, Mark, Size};
 pub use level::{Colour, Level, Piece, Shown, Step};

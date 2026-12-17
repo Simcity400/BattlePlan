@@ -13,23 +13,6 @@ pub struct Animation {
 }
 
 impl Animation {
-    pub fn sample_storage(&self) -> [(&[f32], usize); 3] {
-        [
-            (&self.translations, self.translations.capacity()),
-            (&self.rotations, self.rotations.capacity()),
-            (&self.scales, self.scales.capacity()),
-        ]
-    }
-
-    #[cfg(test)]
-    pub(super) fn rest(&self, name: &str) -> Option<Transform> {
-        let joint = self.joints.iter().find(|joint| joint.name == name)?;
-        Some(Transform::from_trs(
-            joint.translation,
-            joint.rotation,
-            joint.scale,
-        ))
-    }
 
     pub fn channel_joints(&self) -> [usize; 3] {
         let count = |channel: char| {
@@ -120,12 +103,6 @@ impl Animation {
                 .zip(self.frame_trs_iter(b))
                 .map(|(a, b)| a.blend(b, weight)),
         );
-    }
-
-    #[cfg(test)]
-    pub(super) fn local(&self, name: &str, frame: u32) -> Option<Transform> {
-        let index = self.joints.iter().position(|joint| joint.name == name)?;
-        self.frame(frame).into_iter().nth(index)
     }
 }
 

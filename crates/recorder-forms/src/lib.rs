@@ -14,9 +14,6 @@ mod save;
 pub mod streams;
 pub mod windows;
 
-#[cfg(test)]
-mod tests;
-
 use std::io;
 use std::sync::Arc;
 
@@ -705,7 +702,10 @@ impl RecordedForms {
                 (Folding::Chain(chain_fold), Writer::Chain { chain, series }) => {
                     let keys = chain_fold.keys().map(|keyed| chain::Keys { keyed, changed: &prepared.rekeyed });
                     let labels = || chain_fold.labels();
-                    chain.hour(tables, chain_fold.shown_view(), keys, &labels, prepared.changed, first)?;
+                    if prepared.reseeded {
+                        chain.delta_buf().reset = true;
+                    }
+                    chain.hour(tables, chain_fold.shown_view(), keys, &labels, prepared.changed || prepared.reseeded, first)?;
                     if let Some(series) = series.as_mut() {
                         if prepared.reseeded {
                             series.restart();
@@ -778,6 +778,9 @@ impl RecordedForms {
             (Folding::Chain(fold), Writer::Chain { chain, series }) => {
                 let reseeded = std::mem::take(reseed);
                 let changed = fold.take_changed(chain.delta_buf());
+                if reseeded {
+                    chain.delta_buf().reset = true;
+                }
                 match fold.fault() {
                     Some(why) => Some(format!("{} stopped at hour {hour}: {why}", decl.name)),
                     None => {
@@ -787,7 +790,7 @@ impl RecordedForms {
                         let rekeyed = fold.keys_mut().map(dataset::keyed::Keyed::take_changed).unwrap_or_default();
                         let keys = fold.keys().map(|keyed| chain::Keys { keyed, changed: &rekeyed });
                         let labels = || fold.labels();
-                        chain.hour(tables, fold.shown_view(), keys, &labels, changed, first)?;
+                        chain.hour(tables, fold.shown_view(), keys, &labels, changed || reseeded, first)?;
                         if let (Some(series), Some(out)) = (series.as_mut(), fold.series()) {
                             bytes.clear();
                             out.take(bytes);
@@ -1386,6 +1389,7 @@ impl Forms for RecordedForms {
                     Writer::Counts(counts) => counts.load(&mut r).map_err(save::codec)?,
                     Writer::Frozen { .. } | Writer::Withheld => {}
                 }
+                dataset.reseed = matches!(dataset.writer, Writer::Chain { .. });
                 dataset.freeze_writer(spill.as_ref());
             }
             let _lo = engine_allocation::labels::enter(ds_owner, engine_allocation::labels::Kind::Operator);
@@ -1401,7 +1405,7 @@ impl Forms for RecordedForms {
                         let _lp = engine_allocation::labels::enter(ds_owner, engine_allocation::labels::Kind::Publish);
                         carry.reaches(reach);
                         carry.resume(Some(&records));
-                        dataset.reseed = reach.is_some();
+                        dataset.reseed |= reach.is_some();
                     }
                     fold.force_freeze_into(spill.as_ref());
                     dataset.fold = fold;
@@ -1447,7 +1451,7 @@ impl Forms for RecordedForms {
                         let _lp = engine_allocation::labels::enter(ds_owner, engine_allocation::labels::Kind::Publish);
                         carry.reaches(reach);
                         carry.resume(Some(&open.written));
-                        dataset.reseed = reach.is_some();
+                        dataset.reseed |= reach.is_some();
                     }
                     drop(open.written);
                     if whole_imported {

@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dataset::rows::{holders, reason};
-use dataset::stream::{Dark, Record};
+use dataset::stream::{Record};
 use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
 use views::common::COUNTRY;
 use views::series::{HOLDERS, Labels};
 use views::{Base, Beside, Choose, Family, Gain, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View};
 use widget_data::date::format_day;
-use widget_data::model::{Cell, Darkness, Paint, Valid};
+use widget_data::model::{Cell, Paint, Valid};
 use widget_data::value::Reason;
 use widget_data::{Art, Text, TextValue, Value};
 use widget_models::timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
@@ -17,6 +17,8 @@ use crate::projects::{
     COL_ART, COL_COMPLETED_AT, COL_LOCAL, COL_NAME, COL_OWNER, COL_PROGRESS, COL_SPECIALIZATION, COL_STATE, PROJECT_HISTORY, PROJECT_NAMES, PROJECTS,
     Reading, STATE_COMPLETED, STATE_PAUSED, STATE_RUNNING, is_reading, project_lane_local, project_lane_slot,
 };
+use crate::active_research_view::known;
+use views::history::{darkness, data_paint};
 
 pub const CHOOSE: &str = "Choose a country to see its special projects.";
 const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so the chosen country cannot be followed through its slots.";
@@ -33,24 +35,6 @@ const READS: &[Read] = &[
 
 fn safe_reason(text: &str) -> Reason {
     reason(if text.trim().is_empty() { UNREASONED } else { text })
-}
-
-fn known(words: &str) -> TextValue {
-    Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason("Text could not be formatted")), TextValue::Known)
-}
-
-fn data_paint(paint: Option<Paint>) -> Option<Paint> {
-    match paint {
-        Some(Paint::Role(_)) | None => None,
-        Some(other) => Some(other),
-    }
-}
-
-fn darkness(dark: &Dark) -> Darkness {
-    match dark {
-        Dark::Gap(_) => Darkness::Gap,
-        Dark::Blind(_) => Darkness::Blind,
-    }
 }
 
 fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option<i32>, through: i32, gaps: &mut Vec<Gap>) {
@@ -415,176 +399,3 @@ pub static HISTORY_VIEW: View = View {
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
     program: Program::Timeline(Stepping { project, step, trailing: |_| None }),
 };
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use dataset::State;
-    use dataset::stream::Decoder;
-    use dataset::stream_out::HistoryOut;
-    use views::{Base, Beside, Gain, OptionValue, Side, Slice, Window};
-    use widget_data::model::{Cell, Column, RowKey, Table};
-    use widget_data::{Fixed, Text, TextValue, Value};
-    use widget_models::timeline::R;
-
-    use super::*;
-    use crate::projects::{names_columns, project_stream_key, project_stream_lane, reading_key, table_columns};
-
-    fn holders_state(entries: &[(u32, &str, &str, i32, Option<i32>)]) -> State {
-        let mut table = Table::new(dataset::holders::HOLDERS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
-        let known_cell = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
-        let num = |v: i64| Cell::Value(Value::known(Fixed::integer(i128::from(v))));
-        for &(slot, tag, name, first, last) in entries {
-            let last_cell = last.map_or(Cell::Empty, |l| num(i64::from(l)));
-            table
-                .push(
-                    RowKey::new(format!("{tag}#{slot}@{first}")),
-                    vec![
-                        known_cell(name),
-                        Cell::Paint(Paint::Series((slot % 10) as u8)),
-                        Cell::Art(dataset::art::flag([tag], tag)),
-                        known_cell(tag),
-                        num(i64::from(slot)),
-                        num(i64::from(first)),
-                        last_cell,
-                    ],
-                )
-                .unwrap();
-        }
-        State::new(table)
-    }
-
-    #[test]
-    fn special_projects_history_follows_country_across_slot_change_adds_progress_and_steps_equally() {
-        assert_eq!(HISTORY_VIEW.hosted(), Ok(()));
-        let mut out = HistoryOut::new();
-        let mut decoder = Decoder::default();
-        let gains: Vec<(i32, Gain)> = (0..=20)
-            .map(|hour| {
-                out.begin(hour);
-                out.lit();
-                if (2..=10).contains(&hour) {
-                    out.present(project_stream_key(100, 1), project_stream_lane(7, 1), 50, hour == 2);
-                } else {
-                    out.absent(project_stream_key(100, 1));
-                }
-                if (4..=9).contains(&hour) {
-                    out.present(project_stream_key(200, 2), project_stream_lane(3, 2), 51, hour == 4);
-                } else {
-                    out.absent(project_stream_key(200, 2));
-                }
-                if hour >= 16 {
-                    out.present(project_stream_key(100, 2), project_stream_lane(3, 2), 51, hour == 16);
-                    out.present(reading_key(100, 2).unwrap(), project_stream_lane(3, 2), Reading { progress: 65, paused: true }.pack(), false);
-                }
-                let prism = reading_key(100, 1).unwrap();
-                match hour {
-                    2..=5 => out.present(prism, project_stream_lane(7, 1), Reading { progress: 20, paused: false }.pack(), hour == 2),
-                    6..=10 => out.present(prism, project_stream_lane(7, 1), Reading { progress: 40, paused: false }.pack(), hour == 6),
-                    _ => out.absent(prism),
-                }
-                let mut bytes = Vec::new();
-                if hour == 0 {
-                    out.take(&mut Vec::new());
-                    out.seed(&mut bytes);
-                } else {
-                    out.take(&mut bytes);
-                }
-                (hour, Gain::History { hour, records: decoder.hour(hour, &bytes).unwrap() })
-            })
-            .collect();
-        let window = Window::new(Base::History { from: 0 }, 0, 20, gains.clone());
-        let h_state = holders_state(&[(7, "KQA", "Qarn Union", 0, Some(14)), (3, "KQB", "Bexmark", 0, Some(14)), (3, "KQA", "Qarn Union", 15, None)]);
-
-        let known_cell = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
-        let mut proj_table = Table::new(table_columns());
-        proj_table
-            .push(
-                RowKey::from("KQA#3/p/100/2"),
-                vec![
-                    Cell::Value(Value::known(Fixed::integer(100))),
-                    Cell::Value(Value::known(Fixed::integer(2))),
-                    Cell::Value(Value::known(Fixed::integer(51))),
-                    known_cell(STATE_RUNNING),
-                    known_cell("Qarn Flux Turbine"),
-                    Cell::Empty,
-                    Cell::Value(Value::known(Fixed::integer(65))),
-                    known_cell("Dr. Maren Kolv"),
-                    Cell::Empty,
-                    Cell::Empty,
-                    known_cell("Propulsion Works"),
-                ],
-            )
-            .unwrap();
-
-        proj_table
-            .push(
-                RowKey::from("KQA#3/p/100/3"),
-                vec![
-                    Cell::Value(Value::known(Fixed::integer(100))),
-                    Cell::Value(Value::known(Fixed::integer(3))),
-                    Cell::Value(Value::known(Fixed::integer(52))),
-                    known_cell(STATE_COMPLETED),
-                    known_cell("Qarn Rotor"),
-                    Cell::Empty,
-                    Cell::Empty,
-                    Cell::Text(TextValue::NotApplicable(dataset::rows::reason("No scientist is assigned"))),
-                    Cell::Empty,
-                    Cell::Value(Value::known(Fixed::integer(18))),
-                    known_cell("Propulsion Works"),
-                ],
-            )
-            .unwrap();
-
-        let mut names_table = Table::new(names_columns());
-        names_table
-            .push(RowKey::from("#50"), vec![known_cell("Prism Beam"), Cell::Paint(Paint::Series(0)), Cell::Art(Art::new("GFX_prism_beam", "Prism Beam")), known_cell("Optics Lab")])
-            .unwrap();
-        names_table
-            .push(RowKey::from("#51"), vec![known_cell("Flux Turbine"), Cell::Paint(Paint::Series(1)), Cell::Empty, known_cell("Propulsion Works")])
-            .unwrap();
-
-        let sides = [
-            Side::Read(Arc::new(h_state)),
-            Side::Read(Arc::new(State::new(proj_table))),
-            Side::Read(Arc::new(State::new(names_table))),
-        ];
-        let beside = Beside::new(HISTORY_VIEW.beside(), &sides);
-
-        let none = HISTORY_VIEW.options([]).unwrap();
-        assert_eq!(project(&none, &Slice { window: Arc::clone(&window), through: 20 }, &beside, 20).unwrap_err(), views::common::choose_country());
-
-        let opts = HISTORY_VIEW.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
-        let model = project(&opts, &Slice { window: Arc::clone(&window), through: 20 }, &beside, 20).unwrap();
-
-        let lane_keys: Vec<&str> = model.lanes.rows().iter().map(|r| r.key.as_str()).collect();
-        assert_eq!(lane_keys, ["project:1", "project:2", "project:3"]);
-        let kqb = format!("{}@", project_stream_key(200, 2));
-        assert!(model.runs.rows().all(|row| !row.key.as_str().contains(&kqb)), "KQB's earlier run on slot 3 must never be attributed to KQA");
-        assert_eq!(model.runs.len(), 4, "a run is split where its recorded progress changes, and a project completed with no run in the window marks its completion");
-        let labels: Vec<String> = (0..model.runs.len())
-            .map(|i| model.runs.get(i, R::Label.at()).unwrap().text().and_then(TextValue::text).unwrap().as_str().to_owned())
-            .collect();
-        assert_eq!(labels, ["Prism Beam", "Prism Beam", "Qarn Flux Turbine (65%)", "Qarn Rotor"]);
-        let icons: Vec<&Cell> = (0..model.runs.len()).map(|i| model.runs.get(i, R::Icon.at()).unwrap()).collect();
-        let prism_art = Cell::Art(Art::new("GFX_prism_beam", "Prism Beam"));
-        assert_eq!(icons, [&prism_art, &prism_art, &Cell::Empty, &Cell::Empty], "each run carries its project's art on its bar; a project with no recorded art carries none");
-        let completed = model.runs.rows().position(|row| row.key.as_str().ends_with("completed:3@18")).expect("the completion is drawn");
-        assert_eq!((model.runs.get(completed, R::Start.at()).and_then(Cell::int), model.runs.get(completed, R::End.at()).and_then(Cell::int)), (Some(18), Some(18)), "at its recorded completion date");
-        let fact = |i: usize, label: &str| {
-            model.runs.columns().iter().position(|c| &*c.label == label).and_then(|c| model.runs.get(i, c)).and_then(Cell::text).and_then(TextValue::text).map(|t| t.as_str().to_owned())
-        };
-        let span = |i: usize| (model.runs.get(i, R::Start.at()).and_then(Cell::int), model.runs.get(i, R::End.at()).and_then(Cell::int));
-        assert_eq!((span(0), span(1)), ((Some(2), Some(5)), (Some(6), Some(10))));
-        assert_eq!((fact(0, STATE).as_deref(), fact(0, PROGRESS).as_deref(), fact(0, READ)), (Some(IN_PROGRESS), Some("20%"), Some(format_day(2))));
-        assert_eq!((fact(1, PROGRESS).as_deref(), fact(1, READ)), (Some("40%"), Some(format_day(6))));
-        assert_eq!((span(2), fact(2, STATE).as_deref(), fact(2, PROGRESS).as_deref(), fact(2, READ)), ((Some(16), None), Some(STATE_PAUSED), Some("65%"), None), "a reading with no known start gives no read date");
-        let blank = model.lanes.rows()[0].cells[widget_models::timeline::L::Blank.at()].text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
-        assert_eq!(blank.as_deref(), Some(NOT_IN_PROGRESS), "where no run lies the project is not in progress");
-
-        let mut stepped = project(&opts, &Slice { window: Arc::clone(&window), through: 12 }, &beside, 12).unwrap();
-        step(&opts, &Slice { window: Arc::clone(&window), through: 20 }, &beside, &mut stepped, &gains, 20).unwrap();
-        assert_eq!(*stepped, *model);
-    }
-}

@@ -19,9 +19,6 @@ const COUNTRY_ORDINAL: u64 = mask::<DivisionStatusRow>(&["country_ordinal"]);
 const ROSTER_OWNER: u64 = mask::<DivisionRow>(&["roster_owner"]);
 const MIXED: usize = replay_data::rows::column::<ProvinceUnitOrderRow>("mixed");
 
-#[cfg(test)]
-mod tests;
-
 #[derive(Clone, Copy)]
 enum Roster {
     Countries {

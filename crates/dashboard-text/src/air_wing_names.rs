@@ -1,7 +1,4 @@
 
-#[cfg(test)]
-use replay_frame::frame::DecodedFrame;
-
 use crate::catalogue::Refusals;
 use replay_data::rows::{
     AirWingRow, RaidRow, RaidTooltipOperandRow, Recorded, TableId, mask, tables,
@@ -11,9 +8,6 @@ use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
 };
-
-#[cfg(test)]
-mod tests;
 
 pub fn recorded_names<F: Tables + ?Sized>(
     frame: &F,

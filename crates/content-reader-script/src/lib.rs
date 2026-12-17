@@ -1,7 +1,3 @@
-#[cfg(test)]
-#[global_allocator]
-static TEST_ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
-
 pub mod color_reads;
 pub mod effect_keys;
 pub mod effect_names;
@@ -16,7 +12,7 @@ pub mod scripted_keys;
 pub mod scripted_trigger_grammar;
 pub mod native;
 pub mod sub_units;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub mod test_game;
 pub mod trigger_grammar;
 pub mod trigger_keys;

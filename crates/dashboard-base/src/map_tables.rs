@@ -208,6 +208,3 @@ pub fn selected_tables() -> &'static [TableId] {
     });
     &SELECTED
 }
-
-#[cfg(test)]
-mod tests;

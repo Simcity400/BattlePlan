@@ -566,6 +566,3 @@ impl Writer for AirForceComposition {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

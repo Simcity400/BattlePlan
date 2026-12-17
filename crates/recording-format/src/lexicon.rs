@@ -100,6 +100,26 @@ impl LexiconWriter {
     }
 }
 
+pub(crate) fn merged_block(earlier: &[u8], later: &[u8]) -> Result<Vec<u8>, Refused> {
+    let mut first: Option<usize> = None;
+    let mut strings: Vec<Box<str>> = Vec::new();
+    for raw in [earlier, later] {
+        let mut bytes = open_section(SectionKind::Lexicon, raw)?;
+        let start = bytes.count()?;
+        if first.is_some_and(|first| first + strings.len() != start) {
+            return Err(Refused::damaged("a lexicon block", format!("starts at string {start}, not where the one before it ends")));
+        }
+        first.get_or_insert(start);
+        for _ in 0..bytes.count()? {
+            let text = std::str::from_utf8(bytes.blob()?).map_err(|_| Refused::damaged("a lexicon block", "holds text that is not UTF-8"))?;
+            strings.push(text.into());
+        }
+        bytes.finish("a lexicon block")?;
+    }
+    let first = u32::try_from(first.unwrap_or(0)).map_err(|_| Refused::damaged("a lexicon block", "starts past the last string id"))?;
+    Ok(LexiconWriter::encode_block(first, &strings).unwrap_or_default())
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lexicon {
     strings: Vec<Box<str>>,

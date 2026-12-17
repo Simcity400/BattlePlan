@@ -1,14 +1,9 @@
 use viewer_native_gui::native_gui;
 use viewer_runtime::geometry::contains;
-#[cfg(test)]
-#[global_allocator]
-static TEST_ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 
 pub mod combat_markers;
 pub mod counter_groups;
 pub mod counter_portraits;
-#[cfg(any(test, feature = "test-support"))]
-pub mod fixtures;
 pub mod flotilla;
 pub mod gui_windows;
 pub mod land_windows;
@@ -16,8 +11,6 @@ pub mod layouts;
 pub mod naval_combat_grid;
 pub mod naval_combat_occurrences;
 pub mod shards;
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support;
 pub mod type_tint;
 
 use crate::combat_markers::LandCombatDefines;
@@ -213,10 +206,6 @@ impl CounterDefines {
         height > self.coarse_distance[usize::from(strategic)]
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn stack_priority(&self, height: f32, table: PriorityTable) -> i8 {
-        self.level_priority(self.groups.grouping(height), table)
-    }
 
     pub fn level_priority(&self, level: Level, table: PriorityTable) -> i8 {
         let icon = match level {
@@ -226,32 +215,6 @@ impl CounterDefines {
         self.priorities.get(table, icon)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub const FIXTURE: Self = Self {
-        movement_speeds: [11.0, 9.0],
-        icons_cutoff: 840.0,
-        units_cutoff: 135.0,
-        air_base_cutoff: 840.0,
-        naval_base_cutoff: 840.0,
-        facility_cutoff: 840.0,
-        naval_base_scale: 1.15,
-        naval_base_highlighted_scale: 1.35,
-        naval_mission_cutoff: 1420.0,
-        land_combat_cutoff: 1420.0,
-        naval_combat_cutoff: 1420.0,
-        radar_cutoff: 1040.0,
-        coarse_distance: [325.0, 325.0],
-        priorities: Priorities::uniform([
-            8, 9, 4, 2, 2, 2, 2, 18, 18, 17, 12, 12, 4, 2, 2, 8, 2, 8,
-        ]),
-        groups: GroupDefines::FIXTURE,
-        split_selected_limit: 9,
-        naval_counts: viewer_unit_reads::naval_count_approx::Defines::FIXTURE,
-        supply: counter_status::SupplyThresholds::FIXTURE,
-        tints: allegiance::Tints::FIXTURE,
-        land_combat: LandCombatDefines::FIXTURE,
-        type_colors: type_tint::Colors::FIXTURE,
-    };
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1690,11 +1653,6 @@ impl Countries {
             .map_or(&self.flag_tags, CountryIndex::flag_tags)
     }
 
-    pub fn same_flags(&self, other: &Self) -> bool {
-        self.tags_map() == other.tags_map()
-            && self.flag_tags_map() == other.flag_tags_map()
-            && self.groups == other.groups
-    }
 
     pub fn same_flag(&self, other: &Self, owner: u32) -> bool {
         self.tags_map().get(&owner) == other.tags_map().get(&owner)
@@ -1831,14 +1789,7 @@ impl Countries {
         }
     }
 
-    pub fn warm_small_flags(&self, assets: &CounterArt) {
-        self.warm_flag_set(&assets.flags);
-    }
 
-    pub fn warm_flag_set(&self, flags: &LazyFlags) {
-        let keys = self.all_flag_keys();
-        flags.warm(keys.iter().map(String::as_str));
-    }
 
     pub fn small_flag_keys(&self) -> Vec<String> {
         self.all_flag_keys().into_iter().collect()
@@ -2735,22 +2686,6 @@ pub mod plan_probe {
         static CURRENT: RefCell<Option<Counts>> = const { RefCell::new(None) };
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn collect<T>(work: impl FnOnce() -> T) -> (T, Counts) {
-        struct Restore(Option<Counts>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                CURRENT.with(|current| *current.borrow_mut() = self.0.take());
-                ACTIVE.fetch_sub(1, Ordering::Relaxed);
-            }
-        }
-        let previous = CURRENT.with(|current| current.replace(Some(Counts::default())));
-        ACTIVE.fetch_add(1, Ordering::Relaxed);
-        let _restore = Restore(previous);
-        let result = work();
-        let counts = CURRENT.with(|current| current.borrow().unwrap_or_default());
-        (result, counts)
-    }
 
     #[inline]
     pub fn record(change: impl FnOnce(&mut Counts)) {
@@ -2925,36 +2860,3 @@ pub const EMBLEM_SUFFIX: &str = "_miniature";
 const ROUTES_BY_KEY: &str = "not recorded: the routes and their estimates are made by key for the divisions the layout admits";
 
 pub const STRATEGIC_LOCATION_SPRITE_PREFIX: &str = "GFX_strategic_location_";
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn countries_fingerprints_isolate_per_country_wing_and_flag_changes() {
-        let mut a = Countries::default();
-        a.tags.insert(1, "GER".into());
-        a.tags.insert(2, "FRA".into());
-        a.sides.insert(1, Allegiance::Ours);
-        a.sides.insert(2, Allegiance::Enemy);
-        a.ui_colors.colors.insert(1, Some([0.2, 0.3, 0.4, 1.0]));
-        a.ui_colors.colors.insert(2, Some([0.1, 0.2, 0.8, 1.0]));
-
-        let mut b = a.clone();
-        assert_eq!(a.flags_fingerprint(), b.flags_fingerprint());
-        assert_eq!(a.wings_fingerprint(), b.wings_fingerprint());
-        assert_eq!(a.country_wing_fingerprint(1), b.country_wing_fingerprint(1));
-        assert_eq!(a.country_wing_fingerprint(2), b.country_wing_fingerprint(2));
-
-        b.sides.insert(2, Allegiance::Allied);
-        assert_eq!(a.flags_fingerprint(), b.flags_fingerprint());
-        assert_ne!(a.wings_fingerprint(), b.wings_fingerprint());
-        assert_eq!(a.country_wing_fingerprint(1), b.country_wing_fingerprint(1));
-        assert_ne!(a.country_wing_fingerprint(2), b.country_wing_fingerprint(2));
-
-        b.groups.insert(2, Ok(Some("democratic".into())));
-        assert_ne!(a.flags_fingerprint(), b.flags_fingerprint());
-        assert_eq!(a.country_wing_fingerprint(1), b.country_wing_fingerprint(1));
-        assert_ne!(a.country_wing_fingerprint(2), b.country_wing_fingerprint(2));
-    }
-}

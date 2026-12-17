@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct NavalPatrolMissionInputRow {
     pub task_force: u64,
     pub target: Option<u64>,
@@ -39,33 +39,3 @@ typed_codec!(NavalPatrolMissionInputRow, 64, |row|row.task_force as u128,
   13 => (surface_visibility): OptionalI64, 14 => (submarine_visibility): OptionalI64,
   15 => (formation_class): OptionalI32, 16 => (radar_cache): OptionalI64, 17 => (air_cache): OptionalI64, 18 => (submarine_detection): OptionalI64, 19 => (carrier_submarine_detection): OptionalI64, 20 => (mission_owner): OptionalU32, 21 => (targeted_spotting_known): Bool, 22 => (targeted_spotting): OptionalI64},
  |row| if row.target_live.is_some_and(|value|value>1) {Err(invalid("invalid patrol target liveness"))} else {Ok(())});
-
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn changing_progress_keeps_stable_target_and_statistics() {
-        let before = NavalPatrolMissionInputRow {
-            task_force: 7,
-            target: Some(99),
-            target_live: Some(1),
-            progress: Some(-1),
-            chance: Some(1),
-            surface_detection: Some(2),
-            carrier_detection: Some(3),
-            ..Default::default()
-        };
-        let after = NavalPatrolMissionInputRow {
-            progress: Some(i64::MAX),
-            ..before.clone()
-        };
-        let delta = after.delta(Some(&before)).unwrap().unwrap();
-        assert_eq!(delta.mask, 1 << 2);
-        assert_eq!(
-            NavalPatrolMissionInputRow::apply_delta(&delta, Some(before)).unwrap(),
-            after
-        );
-        assert!(after.delta(Some(&after)).unwrap().is_none());
-    }
-}

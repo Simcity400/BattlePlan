@@ -266,17 +266,3 @@ pub static DEFAULT: View = View {
     choose: Some(Choose { option: DIVISION_OPTION.name, prompt: CHOOSE }),
     program: Program::Stamped(views::Stamped::Log(LogProgram { project: service_record_table, filter, sift: views::log::searched })),
 };
-
-#[cfg(test)]
-mod tests {
-    use widget_data::Fixed;
-
-    use super::*;
-
-    #[test]
-    fn the_summary_groups_thousands_as_every_other_count_does() {
-        let whole = |n: i128| Value::known(Fixed::integer(n));
-        let said = summary_figures_text(&whole(1), &whole(1_204), &whole(163_939));
-        assert_eq!(said.text().map(Text::as_str), Some("1 medal \u{b7} 1,204 kills \u{b7} 163,939 casualties"));
-    }
-}

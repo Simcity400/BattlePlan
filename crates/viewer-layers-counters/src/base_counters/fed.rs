@@ -1,6 +1,6 @@
 
 use super::{BaseCounters, TABLES};
-use viewer_layer_core::{layers::{Carried, Settling, Fed as Products, Inputs, Layer, Published, Upstream, View}, playhead_host::mirror::{Mirror, Mirrors}};
+use viewer_layer_core::{layers::{Settling, Fed as Products, Inputs, Layer, Published, Upstream, View}, playhead_host::mirror::{Mirror, Mirrors}};
 use playhead::Step;
 use replay_data::{Hour, rows::TableId};
 use std::{
@@ -37,7 +37,7 @@ impl Work {
     fn take(&mut self, steps: Vec<Arc<Step>>, given: Option<(Choice, Arc<Vision>)>) {
         for step in steps {
             self.mirrors.apply(&step);
-            self.model.apply(&step, &self.mirrors);
+            self.model.apply_with(&step, &self.mirrors, &Upstream::new(&[]));
         }
         if let Some((choice, vision)) = given {
             self.model.set_vision(choice, vision);
@@ -224,7 +224,7 @@ impl Layer for BaseCountersFed {
         self.spec.inputs(view, inputs)
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>) -> io::Result<()> {
         if self.jobs.is_none() {
             let (jobs, receive) = mpsc::channel();
             let (send, made) = viewer_runtime::landed::channel();
@@ -246,7 +246,7 @@ impl Layer for BaseCountersFed {
         self.owed = 0;
         self.products.compose(mirrors.get(TableId::Provinces).and_then(Mirror::head));
         self.waiting.clear();
-        let _ = model.compose(&copies);
+        let _ = model.compose_with(&copies, &Upstream::new(&[]));
         let work = Work { model, mirrors: copies };
         let made = work.made(self.epoch, None, 0);
         if let Some(jobs) = &self.jobs {
@@ -261,7 +261,7 @@ impl Layer for BaseCountersFed {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         self.products.applied(step);
     }
 
@@ -296,16 +296,11 @@ impl Layer for BaseCountersFed {
         Ok(())
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
-        let upstream = Upstream::new(&[]);
-        self.ask(mirrors, &upstream)?;
-        self.join(mirrors, &upstream, settling)
+    fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
+        self.ask(mirrors, upstream)?;
+        self.join(mirrors, upstream, settling)
     }
 
-
-    fn carried(&self) -> Carried {
-        Carried::default()
-    }
 
     fn published(&self) -> Published {
         if self.stopped {
@@ -316,9 +311,5 @@ impl Layer for BaseCountersFed {
 
     fn held(&self) -> usize {
         self.worker_held + self.waiting.capacity() * 8
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }

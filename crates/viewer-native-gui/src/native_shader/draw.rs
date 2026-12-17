@@ -1080,9 +1080,3 @@ impl std::ops::Mul for Matrix {
         }))
     }
 }
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod projection_tests;

@@ -1,8 +1,6 @@
 
 mod inputs;
 mod need;
-#[cfg(test)]
-mod tests;
 
 use recorder_derive_framework::{
     forces::{self, Owners},

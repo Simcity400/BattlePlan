@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use widget_data::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Reader, Refusal, Row, RowKey, Spec, Table, TableDelta, Valid, Writer};
+use widget_data::model::{Cell, Column, DeltaError, Model, Refusal, Row, RowKey, Spec, Table, TableDelta, Valid};
 use widget_data::value::{Reason, Text};
 use widget_data::{Art, Format, TextValue, Value};
 
@@ -56,10 +56,6 @@ pub enum Height {
     Regular,
     Compact,
 }
-
-const FIGURES: &[Figure] = &[Figure::Value, Figure::OfMax];
-const MEDIA: &[Media] = &[Media::Flag, Media::Picture];
-const HEIGHTS: &[Height] = &[Height::Regular, Height::Compact];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeterSpec {
@@ -580,58 +576,3 @@ impl MeterBuilder {
     }
 }
 
-fn tag<T: PartialEq>(all: &[T], v: &T) -> u8 {
-    all.iter().position(|x| x == v).and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX)
-}
-
-fn pick<T: Copy>(all: &[T], r: &mut Reader<'_>) -> Result<T, CodecError> {
-    let t = r.u8()?;
-    all.get(usize::from(t)).copied().ok_or(CodecError::BadTag(t))
-}
-
-impl Codec for MeterSpec {
-    fn encode(&self, w: &mut Writer) {
-        w.u8(tag(FIGURES, &self.figure));
-        w.u8(tag(MEDIA, &self.media));
-        w.u8(tag(HEIGHTS, &self.height));
-        w.bool(self.ends);
-        w.opt(&self.empty, |w, e| w.str(e.label()));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let (figure, media, height, ends) = (pick(FIGURES, r)?, pick(MEDIA, r)?, pick(HEIGHTS, r)?, r.bool()?);
-        let empty = r.opt(|r| {
-            let label = r.str()?;
-            Ok(widget_data::body::Empty::new(&label))
-        })?;
-        Ok(MeterSpec { figure, media, height, ends, empty })
-    }
-}
-
-impl Codec for MeterModel {
-    fn encode(&self, w: &mut Writer) {
-        w.i64(i64::from(self.hour));
-        self.spec.encode(w);
-        self.rows.encode(w);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let hour = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
-        let spec = Spec::decode(r)?;
-        Ok(MeterModel { hour, spec, rows: Table::decode(r)? })
-    }
-}
-
-impl Codec for MeterDelta {
-    fn encode(&self, w: &mut Writer) {
-        w.opt(&self.hour, |w, h| w.i64(i64::from(*h)));
-        w.opt(&self.spec, |w, s| s.encode(w));
-        self.rows.encode(w);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let hour = r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?;
-        let spec = r.opt(MeterSpec::decode)?;
-        Ok(MeterDelta { hour, spec, rows: TableDelta::decode(r)? })
-    }
-}

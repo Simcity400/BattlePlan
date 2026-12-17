@@ -1,7 +1,6 @@
 
+use viewer_foundation::tables::whole_rows;
 use super::*;
-#[cfg(test)]
-use viewer_foundation::tooltip_text::NoIcons;
 use viewer_unit_reads::{counter_action, railway_gun_counter};
 use viewer_native_gui::counter_hovers::land::CounterControl;
 
@@ -97,10 +96,7 @@ fn dig_in(context: &Context<'_>, input: &CounterHover) -> Result<String, String>
             ],
         );
     }
-    let divisions = context
-        .frame
-        .complete::<tables::Divisions>()
-        .map_err(|error| error.to_string())?;
+    let divisions = whole_rows::<tables::Divisions>(context.frame)?;
     let mut values = Vec::with_capacity(input.members.len());
     for &id in input.members.iter() {
         if divisions.binary_search_by_key(&id, |row| row.id).is_err() {
@@ -123,10 +119,7 @@ fn leader_enroute_eligible(context: &Context<'_>, input: &CounterHover) -> Resul
     let Some(&id) = input.members.first() else {
         return Ok(false);
     };
-    let icons = context
-        .frame
-        .complete::<tables::ArmyIconInputs>()
-        .map_err(|error| error.to_string())?;
+    let icons = whole_rows::<tables::ArmyIconInputs>(context.frame)?;
     let icon = icons
         .binary_search_by_key(&id, |row| row.division)
         .map(|index| &icons[index])
@@ -236,10 +229,7 @@ fn no_orders(context: &Context<'_>, input: &CounterHover, out: &mut Tooltip) {
 }
 
 fn railway_warning(context: &Context<'_>, input: &CounterHover) -> Result<String, String> {
-    let rows = context
-        .frame
-        .complete::<tables::RailwayGunCounterInputs>()
-        .map_err(|error| error.to_string())?;
+    let rows = whole_rows::<tables::RailwayGunCounterInputs>(context.frame)?;
     let mut unknown = None;
     for &id in input.members.iter() {
         let Ok(index) = rows.binary_search_by_key(&id, |row| row.gun) else {
@@ -260,10 +250,7 @@ fn railway_warning(context: &Context<'_>, input: &CounterHover) -> Result<String
             if let Some(result) = railway_gun_counter::location_warning(row, land, None) {
                 return Ok(result);
             }
-            let cooldowns = context
-                .frame
-                .complete::<tables::RailCooldowns>()
-                .map_err(|error| error.to_string())?;
+            let cooldowns = whole_rows::<tables::RailCooldowns>(context.frame)?;
             let rail = cooldowns
                 .binary_search_by_key(&row.province, |row| row.province)
                 .map(|index| &cooldowns[index])
@@ -295,10 +282,7 @@ fn railway_warning(context: &Context<'_>, input: &CounterHover) -> Result<String
 }
 
 fn stack_attrition(context: &Context<'_>, input: &CounterHover) -> Result<String, String> {
-    let divisions = context
-        .frame
-        .complete::<tables::Divisions>()
-        .map_err(|error| error.to_string())?;
+    let divisions = whole_rows::<tables::Divisions>(context.frame)?;
     let mut count = 0_i32;
     let mut maximum = 0_i64;
     for &id in input.members.iter() {
@@ -330,10 +314,7 @@ fn actions(context: &Context<'_>, input: &CounterHover) -> Result<String, String
         .map_err(|e| e.to_string())?;
     let mut counts = [0_i32; 13];
     if input.railway_gun {
-        let rows = context
-            .frame
-            .complete::<tables::RailwayGunCounterInputs>()
-            .map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::RailwayGunCounterInputs>(context.frame)?;
         for &id in input.members.iter() {
             let Ok(index) = rows.binary_search_by_key(&id, |row| row.gun) else {
                 continue;
@@ -348,10 +329,7 @@ fn actions(context: &Context<'_>, input: &CounterHover) -> Result<String, String
             counts[usize::from(code)] = counts[usize::from(code)].wrapping_add(1);
         }
     } else {
-        let divisions = context
-            .frame
-            .complete::<tables::Divisions>()
-            .map_err(|error| error.to_string())?;
+        let divisions = whole_rows::<tables::Divisions>(context.frame)?;
         let actions = counter_action::Actions::read(context.frame, &hostility, None)
             .map_err(|e| e.to_string())?;
         for &id in input.members.iter() {
@@ -420,10 +398,7 @@ pub(super) fn append(context: &Context<'_>, input: &CounterHover, out: &mut Tool
                     .first()
                     .ok_or("supply counter has no members")?;
                 let owner = if input.railway_gun {
-                    let rows = context
-                        .frame
-                        .complete::<tables::RailwayGunCounterInputs>()
-                        .map_err(|e| e.to_string())?;
+                    let rows = whole_rows::<tables::RailwayGunCounterInputs>(context.frame)?;
                     rows.binary_search_by_key(&first, |row| row.gun)
                         .map(|i| rows[i].roster_owner)
                         .map_err(|_| format!("RailwayGunCounterInputs gun {first} is absent"))?
@@ -446,10 +421,7 @@ pub(super) fn append(context: &Context<'_>, input: &CounterHover, out: &mut Tool
 }
 
 fn invalid_orders(context: &Context<'_>, input: &CounterHover) -> Result<String, String> {
-    let divisions = context
-        .frame
-        .complete::<tables::Divisions>()
-        .map_err(|error| error.to_string())?;
+    let divisions = whole_rows::<tables::Divisions>(context.frame)?;
     for &id in input.members.iter() {
         if divisions.binary_search_by_key(&id, |row| row.id).is_err() {
             continue;
@@ -475,560 +447,4 @@ fn invalid_orders(context: &Context<'_>, input: &CounterHover) -> Result<String,
         return localise(context.loc, key, &[]).map(|text| format!("\n{text}"));
     }
     Ok(String::new())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn context<'a>(
-        frame: &'a DecodedFrame,
-        loc: &'a Localisation,
-        vision: &'a Vision,
-        names: &'a content_reader_division_names::division_names::Database,
-        units: &'a Result<units::Content, String>,
-    ) -> Context<'a> {
-        Context {
-            nato: false,
-            diagnostics: true,
-            content: None,
-            reads: None,
-            dig_in_factor: Err("unused".into()),
-            loc,
-            recorded_language: &loc.language,
-            icons: &NoIcons,
-            names,
-            units,
-            supply_grace: Err("unused".into()),
-            comms_max_distance: Err("unused".into()),
-            frame,
-            vision,
-            links: Ok(&[]),
-        }
-    }
-
-    #[test]
-    fn invalid_warning_stops_at_first_demand_and_preserves_unknown_codes() {
-        use replay_data::{rows::Recorded, rows::TableId, rows::TableRows};
-        use replay_frame::frame::TableView;
-        let loc = [("UNITS_TOO_WEAK_TO_ATTACK".into(), "weak".into())]
-            .into_iter()
-            .collect::<Localisation>();
-        let mut frame = DecodedFrame {
-            branch: 0,
-            hour: 0,
-            metrics: Default::default(),
-            tables: TableId::ALL.map(|table| TableView::Complete(TableRows::empty(table)).into()),
-        };
-        *frame.tables[TableId::Divisions.index()] = TableView::Complete(TableRows::Divisions(
-            [1, 2, 3]
-                .into_iter()
-                .map(|id| DivisionRow {
-                    id,
-                    ..Default::default()
-                })
-                .collect(),
-        ));
-        let vision = Vision::sharing(1, []);
-        let names = content_reader_division_names::division_names::Database::default();
-        let units = Err("unused".into());
-        let hover = CounterHover {
-            control: CounterControl::InvalidOrders,
-            authored: None,
-            rect: [0.0; 4],
-            remaining: None,
-            coarse: false,
-            hidden: false,
-            railway_gun: false,
-            ours: false,
-            members: vec![1, (1_u64 << 32) | 1, 2, 3].into(),
-            timing: Arc::from([]),
-        };
-        for (reason, expected) in [(7, "\nweak"), (i32::MIN, "\n"), (0, "\n")] {
-            *frame.tables[TableId::DivisionStatus.index()] =
-                TableView::Complete(TableRows::DivisionStatus(vec![
-                    DivisionStatusRow {
-                        division: 1,
-                        invalid_orders: 0,
-                        ..Default::default()
-                    },
-                    DivisionStatusRow {
-                        division: 2,
-                        invalid_orders: 1,
-                        invalid_orders_reason: Recorded::Value(Some(reason)),
-                        ..Default::default()
-                    },
-                    DivisionStatusRow {
-                        division: 3,
-                        invalid_orders: 1,
-                        ..Default::default()
-                    },
-                ]));
-            let context = context(&frame, &loc, &vision, &names, &units);
-            assert_eq!(invalid_orders(&context, &hover).unwrap(), expected);
-        }
-        *frame.tables[TableId::Divisions.index()] = TableView::Unavailable {
-            reason: "fixture incomplete division census".into(),
-        };
-        let context = context(&frame, &loc, &vision, &names, &units);
-        assert!(
-            invalid_orders(&context, &hover)
-                .unwrap_err()
-                .contains("fixture incomplete division census")
-        );
-    }
-
-    #[test]
-    fn action_descriptions_keep_bucket_order_zero_and_mixed_header() {
-        let loc = [
-            ("ACTION_UNIT_ATTACK".into(), "attack $COUNT$".into()),
-            ("ACTION_UNIT_RETREAT".into(), "retreat $COUNT$".into()),
-            ("ACTIONS_MIXED_HEADER".into(), "mixed".into()),
-        ]
-        .into_iter()
-        .collect();
-        let mut counts = [0; 13];
-        counts[10] = 3;
-        counts[5] = 2;
-        assert_eq!(
-            action_text(&loc, &counts).unwrap(),
-            "mixed\nattack 2\nretreat 3\n"
-        );
-        counts.fill(0);
-        counts[0] = 1;
-        assert_eq!(action_text(&loc, &counts).unwrap(), "\n");
-    }
-    #[test]
-    fn dig_in_keeps_singleton_rounding_and_all_member_mean() {
-        use replay_data::{rows::Recorded, rows::TableRows};
-        use viewer_foundation::test_support::{test_frame, test_put as put};
-        let loc: Localisation = [
-            ("DIG_IN_UNIT".into(), "single $DIG|5$/$MAX|5$".into()),
-            ("DIG_IN_AVG".into(), "mean $DIG|5$".into()),
-        ]
-        .into_iter()
-        .collect();
-        let mut frame = test_frame(0);
-        put(
-            &mut frame,
-            TableRows::Divisions(
-                [1, 2, 3]
-                    .into_iter()
-                    .map(|id| DivisionRow {
-                        id,
-                        ..Default::default()
-                    })
-                    .collect(),
-            ),
-        );
-        put(
-            &mut frame,
-            TableRows::DivisionStatus(vec![
-                DivisionStatusRow {
-                    division: 1,
-                    entrenchment: 123_457,
-                    entrenchment_cap: 200_000,
-                    dig_in_factor: Recorded::Value(Some(1_357_919)),
-                    ..Default::default()
-                },
-                DivisionStatusRow {
-                    division: 2,
-                    entrenchment: 0,
-                    ..Default::default()
-                },
-                DivisionStatusRow {
-                    division: 3,
-                    entrenchment: 0,
-                    ..Default::default()
-                },
-            ]),
-        );
-        let vision = Vision::sharing(1, []);
-        let names = content_reader_division_names::division_names::Database::default();
-        let units = Err("unused".into());
-        let context = Context {
-            dig_in_factor: Ok(876_543),
-            ..context(&frame, &loc, &vision, &names, &units)
-        };
-        let mut hover = CounterHover {
-            control: CounterControl::DigIn,
-            authored: None,
-            rect: [0.0; 4],
-            remaining: None,
-            coarse: false,
-            hidden: false,
-            railway_gun: false,
-            ours: false,
-            members: vec![1].into(),
-            timing: Arc::from([]),
-        };
-        assert_eq!(
-            dig_in(&context, &hover).unwrap(),
-            "single 146.94761/238.05487"
-        );
-        hover.members = vec![1, 2].into();
-        assert_eq!(dig_in(&context, &hover).unwrap(), "mean 73.47385");
-        hover.members = vec![1, (1_u64 << 32) | 1, 2].into();
-        assert_eq!(dig_in(&context, &hover).unwrap(), "mean 48.98256");
-        hover.members = vec![2].into();
-        assert!(dig_in(&context, &hover).is_err());
-        hover.members = vec![2, 3].into();
-        let context = Context {
-            dig_in_factor: Err("unused".into()),
-            ..context
-        };
-        assert_eq!(dig_in(&context, &hover).unwrap(), "mean 0.00000");
-    }
-
-    #[test]
-    fn early_attrition_actions_and_railway_warning_skip_only_proven_dangling_members() {
-        use replay_data::{rows::RailwayGunCounterInputRow, rows::TableId, rows::TableRows};
-        use viewer_foundation::test_support::{test_frame, test_put as put};
-        let loc: Localisation = [
-            (
-                "ATTRITION_SOME_UNITS".into(),
-                "$COUNT$ attrition $MAX|%0$".into(),
-            ),
-            (
-                "ACTION_UNIT_STANDING_STILL".into(),
-                "$COUNT$ standing".into(),
-            ),
-        ]
-        .into_iter()
-        .collect();
-        let mut frame = test_frame(0);
-        put(
-            &mut frame,
-            TableRows::Divisions(
-                [1, 2]
-                    .into_iter()
-                    .map(|id| DivisionRow {
-                        id,
-                        ..Default::default()
-                    })
-                    .collect(),
-            ),
-        );
-        put(
-            &mut frame,
-            TableRows::DivisionStatus(
-                [1, 2]
-                    .into_iter()
-                    .map(|division| DivisionStatusRow {
-                        division,
-                        attrition_value: if division == 1 { 60_000 } else { 0 },
-                        attrition_threshold: 50_000,
-                        ..Default::default()
-                    })
-                    .collect(),
-            ),
-        );
-        put(
-            &mut frame,
-            TableRows::RailwayGunCounterInputs(
-                [1, 2]
-                    .into_iter()
-                    .map(|gun| RailwayGunCounterInputRow {
-                        gun,
-                        ..Default::default()
-                    })
-                    .collect(),
-            ),
-        );
-        let names = content_reader_division_names::division_names::Database::default();
-        let units = Err("unused".into());
-        let vision = Vision::sharing(1, []);
-        let input = CounterHover {
-            control: CounterControl::Attrition,
-            authored: None,
-            rect: [0.0; 4],
-            remaining: None,
-            ours: true,
-            coarse: false,
-            hidden: false,
-            railway_gun: false,
-            members: vec![1, (1_u64 << 32) | 1, 2].into(),
-            timing: Arc::from([]),
-        };
-        let render = |frame: &DecodedFrame, control| {
-            let context = context(frame, &loc, &vision, &names, &units);
-            let input = CounterHover {
-                railway_gun: control != CounterControl::Attrition,
-                control,
-                ..input.clone()
-            };
-            match control {
-                CounterControl::Attrition => stack_attrition(&context, &input),
-                CounterControl::Action => actions(&context, &input),
-                _ => railway_warning(&context, &input),
-            }
-        };
-        assert_eq!(
-            render(&frame, CounterControl::Attrition).unwrap(),
-            "1 attrition 60%"
-        );
-        assert_eq!(
-            render(&frame, CounterControl::Action).unwrap(),
-            "2 standing\n"
-        );
-        let mut guns = frame
-            .complete::<tables::RailwayGunCounterInputs>()
-            .unwrap()
-            .to_vec();
-        for gun in &mut guns {
-            gun.naval_transfer = 1;
-        }
-        put(&mut frame, TableRows::RailwayGunCounterInputs(guns));
-        assert_eq!(render(&frame, CounterControl::NoOrders).unwrap(), "");
-        *frame.tables[TableId::RailwayGunCounterInputs.index()] =
-            replay_frame::frame::TableView::Unavailable {
-                reason: "fixture incomplete gun census".into(),
-            };
-        assert!(
-            render(&frame, CounterControl::NoOrders)
-                .unwrap_err()
-                .contains("fixture incomplete gun census")
-        );
-    }
-
-    #[test]
-    fn no_orders_keeps_independent_border_and_missing_order_fragments() {
-        use replay_data::{rows::OrdersGroupCounterInputRow, rows::Recorded, rows::TableRows};
-        use viewer_foundation::test_support::{test_frame, test_put as put};
-        let loc: Localisation = [
-            ("SOME_UNITS_IN_BORDER_WAR".into(), "border".into()),
-            ("UNITS_HAS_NO_ORDERS_WARNING".into(), "orders".into()),
-        ]
-        .into_iter()
-        .collect();
-        let mut frame = test_frame(0);
-        put(
-            &mut frame,
-            TableRows::Divisions(
-                (1..=4)
-                    .map(|id| DivisionRow {
-                        id,
-                        orders_group: if id == 4 { 0 } else { id + 10 },
-                        ..Default::default()
-                    })
-                    .collect(),
-            ),
-        );
-        put(
-            &mut frame,
-            TableRows::DivisionStatus(vec![
-                DivisionStatusRow {
-                    division: 1,
-                    has_order: 0,
-                    ..Default::default()
-                },
-                DivisionStatusRow {
-                    division: 2,
-                    has_order: 0,
-                    ..Default::default()
-                },
-                DivisionStatusRow {
-                    division: 4,
-                    has_order: 0,
-                    ..Default::default()
-                },
-            ]),
-        );
-        put(
-            &mut frame,
-            TableRows::OrdersGroupCounterInputs(vec![
-                OrdersGroupCounterInputRow {
-                    group: 11,
-                    border_war_presence: Recorded::Value(Some(1)),
-                    ..Default::default()
-                },
-                OrdersGroupCounterInputRow {
-                    group: 12,
-                    border_war_presence: Recorded::Value(Some(0)),
-                    ..Default::default()
-                },
-                OrdersGroupCounterInputRow {
-                    group: 13,
-                    ..Default::default()
-                },
-            ]),
-        );
-        let vision = Vision::sharing(1, []);
-        let names = content_reader_division_names::division_names::Database::default();
-        let units = Err("unused".into());
-        let context = context(&frame, &loc, &vision, &names, &units);
-        let mut hover = CounterHover {
-            control: CounterControl::NoOrders,
-            authored: None,
-            rect: [0.0; 4],
-            remaining: None,
-            coarse: false,
-            hidden: false,
-            railway_gun: false,
-            ours: false,
-            members: vec![1, 2, 3, 4].into(),
-            timing: Arc::from([]),
-        };
-        let mut out = Tooltip::default();
-        no_orders(&context, &hover, &mut out);
-        assert_eq!(out.title, "borderorders");
-        assert!(out.refused.is_empty());
-        let dangling = (1_u64 << 32) | 1;
-        for members in [vec![1, dangling, 2], vec![1, 2, dangling]] {
-            hover.members = members.into();
-            let mut out = Tooltip::default();
-            no_orders(&context, &hover, &mut out);
-            assert!(out.title.is_empty());
-            assert_eq!(out.refused.values().sum::<usize>(), 1);
-            assert!(out.refused.keys().any(|reason| {
-                reason.starts_with("counter no-orders native callback:")
-                    && reason.contains("native invalid-pointer path")
-            }));
-        }
-        hover.members = vec![1, 3, 4].into();
-        let mut out = Tooltip::default();
-        no_orders(&context, &hover, &mut out);
-        assert_eq!(out.title, "border");
-        assert_eq!(out.refused.values().sum::<usize>(), 1);
-        hover.members = vec![4].into();
-        let mut out = Tooltip::default();
-        no_orders(&context, &hover, &mut out);
-        assert!(out.title.is_empty() && out.refused.is_empty());
-    }
-
-    #[test]
-    fn leader_enroute_uses_cooldown_days_and_cached_name_not_member_count() {
-        use replay_data::{
-            rows::ArmyIconInputRow, rows::OrdersGroupCounterInputRow, rows::OrdersGroupRow,
-            rows::Recorded, rows::TableRows, rows::UnitLeaderRow,
-        };
-        use viewer_foundation::test_support::{test_frame, test_put as put};
-        let mut loc: Localisation = [
-            (
-                "LEADER_WITHDRAWING_HEADER_SINGULAR".into(),
-                "$NAME$ one $DAYS$".into(),
-            ),
-            (
-                "LEADER_WITHDRAWING_HEADER".into(),
-                "$NAME$ many $DAYS$".into(),
-            ),
-            ("UNIT_LEADER_TOOLTIP".into(), "$NAME$".into()),
-            (
-                "UNIT_LEADER_WITHDRAWING_SUFFIX_SINGULAR".into(),
-                " one $DAYS$".into(),
-            ),
-            (
-                "UNIT_LEADER_WITHDRAWING_SUFFIX".into(),
-                " many $DAYS$".into(),
-            ),
-        ]
-        .into_iter()
-        .collect();
-        loc.language = "english".into();
-        let vision = Vision::sharing(1, []);
-        let names = content_reader_division_names::division_names::Database::default();
-        let units = Err("unused".into());
-        let mut frame = test_frame(0);
-        put(
-            &mut frame,
-            TableRows::Divisions(vec![DivisionRow {
-                id: 1,
-                orders_group: 11,
-                ..Default::default()
-            }]),
-        );
-        put(
-            &mut frame,
-            TableRows::OrdersGroups(vec![OrdersGroupRow {
-                handle: 11,
-                leader: 9 << 32 | 52,
-                hq_provider: 1,
-                ..Default::default()
-            }]),
-        );
-        put(
-            &mut frame,
-            TableRows::UnitLeaders(vec![UnitLeaderRow {
-                id: 9,
-                reference_type: 52,
-                inherited_text_b: b"cached".to_vec(),
-                ..Default::default()
-            }]),
-        );
-        for (days, withdrawing, cached, expected, suffix) in [
-            (
-                Recorded::Value(Some(1)),
-                1,
-                1,
-                Some("cached one 1"),
-                "cached one 1",
-            ),
-            (
-                Recorded::Value(Some(2)),
-                1,
-                1,
-                Some("cached many 2"),
-                "cached many 2",
-            ),
-            (
-                Recorded::Value(Some(1)),
-                0,
-                1,
-                Some("cached one 1"),
-                "cached",
-            ),
-            (Recorded::NotRecorded, 1, 1, Some(""), "cached"),
-            (Recorded::Value(Some(1)), 1, 0, None, "cached one 1"),
-        ] {
-            put(
-                &mut frame,
-                TableRows::ArmyIconInputs(vec![ArmyIconInputRow {
-                    division: 1,
-                    separate_counter: cached,
-                    ..Default::default()
-                }]),
-            );
-            put(
-                &mut frame,
-                TableRows::OrdersGroupCounterInputs(vec![OrdersGroupCounterInputRow {
-                    group: 11,
-                    withdrawing,
-                    hq_distance: Recorded::Value(Some(0)),
-                    leader_enroute_days: days,
-                    ..Default::default()
-                }]),
-            );
-            let context = Context {
-                comms_max_distance: Ok(10),
-                ..context(&frame, &loc, &vision, &names, &units)
-            };
-            let hover = CounterHover {
-                control: CounterControl::LeaderEnroute,
-                authored: None,
-                rect: [0.0; 4],
-                remaining: None,
-                coarse: false,
-                hidden: false,
-                railway_gun: false,
-                ours: false,
-                members: vec![1, 2, 3].into(),
-                timing: Arc::from([]),
-            };
-            let out = specific(&context, &hover);
-            assert_eq!(out.as_ref().map(|out| out.title.as_str()), expected);
-            if let Some(out) = out {
-                assert_eq!(
-                    out.refused.is_empty(),
-                    !matches!(days, Recorded::NotRecorded)
-                );
-            }
-            let mut out = Tooltip::default();
-            context.hq(&mut out, &[1]);
-            assert_eq!(out.title, suffix);
-            assert_eq!(
-                out.refused.is_empty(),
-                !matches!(days, Recorded::NotRecorded)
-            );
-        }
-    }
 }

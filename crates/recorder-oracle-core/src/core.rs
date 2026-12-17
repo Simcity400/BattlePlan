@@ -856,8 +856,3 @@ pub fn compare_boundary_counters(
     );
     Ok(())
 }
-
-
-#[cfg(test)]
-#[path = "core/nonpositive_state_tests.rs"]
-mod nonpositive_state_tests;

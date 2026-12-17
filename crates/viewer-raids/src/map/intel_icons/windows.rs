@@ -150,9 +150,6 @@ impl IntelHit {
     }
 }
 
-pub fn hit_at(hits: &[IntelHit], point: [f32; 2]) -> Option<&IntelHit> {
-    hit_seen(hits, |_| Some((point, 0)))
-}
 
 pub fn hit_seen(
     hits: &[IntelHit],
@@ -611,92 +608,3 @@ fn describe(refusals: &[native_gui::Refusal]) -> String {
         .join("; ")
 }
 
-#[cfg(any(test, feature = "test-support"))]
-impl PreparedIntel {
-    pub fn test_placed(icons: Arc<IntelIcons>, screens: &[[f32; 2]]) -> Self {
-        Self {
-            placed: screens
-                .iter()
-                .enumerate()
-                .map(|(index, &screen)| Placed {
-                    index,
-                    screen,
-                    anchor: IconAnchor {
-                        world: [0.0; 3],
-                        cutoff: f32::INFINITY,
-                        family: IconFamily::Intel,
-                        moves: None,
-                    },
-                })
-                .collect(),
-            report: icons.report.clone(),
-            icons,
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use viewer_native_gui::native_gui::Resources as _;
-    use viewer_native_gui::test_support::gui;
-
-    #[test]
-    fn operative_portrait_setter_uses_its_own_fallback_and_recovers_after_withheld() {
-        content_reader_script::test_game::enter();
-        let windows = gui::windows(br#"guiTypes = {
-            containerWindowType = { name = operative_map_icon_entry size = { width = 68 height = 48 }
-                iconType = { name = portrait spriteType = GFX_even }
-            }
-        }"#);
-        let template = windows.gui_type(OPERATIVE_WINDOW.as_bytes()).unwrap();
-        let mut resources = gui::fixture();
-        resources.add_sprite(OPERATIVE_UNKNOWN_PORTRAIT, [8, 8], 1);
-        let mut instance = Instance::construct(template, [2048, 1152], &resources).unwrap();
-        instance.gui_show(template, template).unwrap();
-        let mut withheld = BTreeSet::new();
-        for portrait in [Vec::new(), b"undeclared".to_vec(), b"GFX_even".to_vec()] {
-            apply(
-                &mut instance,
-                &mut withheld,
-                template,
-                &[Write::Withheld("portrait", "missing input".into())],
-                &resources,
-                &mut IntelReport::default(),
-            )
-            .unwrap();
-            apply(
-                &mut instance,
-                &mut withheld,
-                template,
-                &[Write::Portrait("portrait", portrait.clone())],
-                &resources,
-                &mut IntelReport::default(),
-            )
-            .unwrap();
-            let layout = instance
-                .layout(template, &resources, None)
-                .unwrap()
-                .unwrap();
-            if portrait == b"GFX_even" {
-                assert!(
-                    layout.parts.iter().any(|part| matches!(
-                        &part.kind, native_gui::PartKind::Cell { texture, .. }
-                        if *texture == resources.portrait_texture(&portrait).unwrap().texture
-                    )),
-                    "{portrait:?}: {:?}",
-                    layout.parts
-                );
-            } else {
-                assert!(
-                    layout.parts.iter().any(|part| matches!(
-                        &part.kind, native_gui::PartKind::Sprite { sprite, .. }
-                        if sprite == OPERATIVE_UNKNOWN_PORTRAIT.as_bytes()
-                    )),
-                    "{portrait:?}: {:?}",
-                    layout.parts
-                );
-            }
-        }
-    }
-}

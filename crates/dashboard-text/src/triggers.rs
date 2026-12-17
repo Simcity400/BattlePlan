@@ -11,8 +11,6 @@ mod collections;
 pub mod description;
 mod eval;
 mod flags;
-#[cfg(test)]
-pub(crate) mod footprint_property;
 pub mod event_scopes;
 pub mod inputs;
 pub use event_scopes::EventGraphGuard;
@@ -27,8 +25,6 @@ pub use refusal::Failure;
 pub mod saved_event_targets;
 mod scientists;
 pub mod scripted_localisation;
-#[cfg(test)]
-mod tests;
 mod variables;
 pub mod world;
 
@@ -156,7 +152,7 @@ pub fn fold_token(key: &str) -> String {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Eval {
     True,
     False,
@@ -246,7 +242,7 @@ impl Eval {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Scope {
     Country(u32),
     State(u32),

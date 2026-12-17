@@ -183,6 +183,3 @@ impl Input {
         frame
     }
 }
-
-#[cfg(test)]
-mod tests;

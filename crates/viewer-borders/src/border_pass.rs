@@ -1118,6 +1118,3 @@ impl BorderPass {
         )
     }
 }
-
-#[cfg(test)]
-mod tests;

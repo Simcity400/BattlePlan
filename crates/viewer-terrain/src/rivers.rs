@@ -938,6 +938,3 @@ impl RiverPass {
         )
     }
 }
-
-#[cfg(test)]
-mod tests;

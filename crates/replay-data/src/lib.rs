@@ -29,7 +29,7 @@ pub mod ops {
     pub use replay_rows_projects::ops::*;
     pub use replay_rows_intelligence::ops::*;
     pub use replay_rows_politics::ops::*;
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     pub mod fixtures {
         pub use replay_tables_economy::fixtures::*;
         pub use replay_tables_world::fixtures::*;

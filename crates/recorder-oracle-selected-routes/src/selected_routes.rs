@@ -236,6 +236,3 @@ fn enemies(frame: &DecodedFrame, report: &mut Report) -> io::Result<()> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

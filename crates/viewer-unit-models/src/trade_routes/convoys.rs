@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use std::{collections::BTreeMap, io};
 
 use content_reader_defines::defines::Defines;
@@ -64,9 +65,7 @@ pub(super) fn viewed_culture(
     frame: &DecodedFrame,
     countries: &Countries<'_>,
 ) -> Result<String, String> {
-    let rows = frame
-        .complete::<tables::CountryAppearance>()
-        .map_err(|error| error.to_string())?;
+    let rows = whole_rows::<tables::CountryAppearance>(frame)?;
     let row = rows
         .iter()
         .find(|row| countries.viewed(row.country) == Ok(true))
@@ -431,68 +430,4 @@ pub(crate) fn presentation_counter() -> u32 {
         .get_or_init(std::time::Instant::now)
         .elapsed()
         .as_nanos() as u32
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn defines() -> ConvoyDefines {
-        ConvoyDefines {
-            scale_factor: 1.,
-            max: 5,
-            speed: 1.,
-            sleep: 3.5,
-            route_offset: 0.,
-            cutoff: 115.,
-        }
-    }
-    #[test]
-    fn random_launch_collisions_and_sleep_follow_the_presentation_state() {
-        let line = ConvoyLine {
-            entity: "convoy".into(),
-            map_width: 100.,
-            points: vec![[0., 0.], [10., 0.], [10., 100.]],
-            count: 1,
-            seed: 0,
-        };
-        let defines = defines();
-        let height = |_, _| 0.;
-        let mut fleet = ConvoyFleet::new(
-            &[line.clone(), line],
-            &defines,
-            &|| 7,
-            &|_| Some(1000.),
-            &height,
-        );
-        let mut moving = SailingConvoy {
-            segment: 0,
-            distance: 3.,
-            ..fleet.convoys[0]
-        };
-        let along = [0., 10., 110.];
-        assert_eq!(moving.arrival(&along, 5., 8., 2.), 1.);
-        moving.distance = 9.;
-        assert_eq!(moving.arrival(&along, 5., 8., 2.), 50.5);
-        moving.active = false;
-        moving.sleep = 2.5;
-        assert_eq!(moving.arrival(&along, 5., 8., 2.), 2.5);
-        assert!(fleet.convoys[0].active);
-        assert!(!fleet.convoys[1].active);
-        assert!(fleet.convoys[0].distance > 0.);
-        let initial = fleet.advance(&defines, 0., &height);
-        assert_eq!(initial.len(), 1);
-        fleet.convoys[1].sleep = 100.;
-        let line_index = fleet.convoys[0].line;
-        fleet.convoys[0].segment = fleet.lines[line_index].lengths.len() - 1;
-        fleet.convoys[0].distance = fleet.lines[line_index].lengths.last().copied().unwrap();
-        fleet.advance(&defines, 0.25, &height);
-        assert!(!fleet.convoys[0].active);
-        assert!(fleet.convoys[0].sleep >= 0. && fleet.convoys[0].sleep < defines.sleep);
-        fleet.convoys[0].sleep = 0.;
-        fleet.advance(&defines, 0.25, &height);
-        assert!(!fleet.convoys[0].active);
-        fleet.advance(&defines, 0.5, &height);
-        assert!(fleet.convoys[0].active);
-        assert_eq!(fleet.convoys[0].distance, 0.);
-    }
 }

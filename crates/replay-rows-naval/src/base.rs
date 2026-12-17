@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct FleetRow {
     pub id: u64,
     pub owner: u32,
@@ -11,7 +11,7 @@ pub struct FleetRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct TaskForceRow {
     pub id: u64,
     pub fleet: u64,
@@ -25,7 +25,7 @@ pub struct TaskForceRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct ShipRow {
     pub name: Recorded<Option<Vec<u8>>>,
     pub naming: Recorded<Option<ShipNamingOperands>>,
@@ -42,7 +42,7 @@ pub struct ShipRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct ShipNamingOperands {
     pub kind: i32,
     pub order: i32,
@@ -61,7 +61,7 @@ impl ShipRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct NavalCombatRow {
     pub id: u64,
     pub province: u32,
@@ -73,7 +73,7 @@ pub struct NavalCombatRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct NavalCombatParticipantRow {
     pub combat: u64,
     pub side: u8,

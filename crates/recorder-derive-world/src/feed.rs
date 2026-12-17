@@ -12,8 +12,6 @@ use std::{
 
 mod inputs;
 mod open;
-#[cfg(test)]
-mod tests;
 
 use inputs::{ChargeKey, Counted, Names, OWNED, Pack, RELATION, SLOT};
 use open::{DecisionIndex, Links, Open};

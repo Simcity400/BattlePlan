@@ -16,7 +16,7 @@ use widget_core::value::Reason;
 use widget_core::{Art, Fixed, Format, Formatted, ListState, Look, Previous, Rows, TextValue, Value};
 
 use crate::facts::{Facts, Part, Said, Shape, compose, text_of, tween_to, tweens};
-use widget_core::stamp::{At, row_stamp, unchanged};
+use widget_core::stamp::{at, row_stamp, unchanged};
 use widget_core::{Fact, Share, Shown};
 use crate::family::Bars;
 
@@ -843,21 +843,6 @@ fn is_section(t: &Table, cols: &Cols, row: usize) -> bool {
     !matches!(cell(t, row, cols.section), Cell::Empty)
 }
 
-pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, body: Rect, cx: &Ctx<'_>) -> BarsLayout {
-    layout_from(model, next, state, body, cx, None)
-}
-
-pub fn relayout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, Bars>) -> BarsLayout {
-    layout_from(model, next, state, body, cx, Some(previous))
-}
-
-fn at<'a>(t: &'a Table, hint: usize, key: &RowKey) -> Option<At<'a, Cell>> {
-    match t.rows().get(hint) {
-        Some(r) if r.key == *key => Some((t, hint)),
-        _ => t.position(key).map(|i| (t, i)),
-    }
-}
-
 struct Reuse<'a> {
     model: &'a BarsModel,
     next: Option<&'a BarsModel>,
@@ -1092,7 +1077,7 @@ fn leave(r: &mut Row<'_, '_>, row: &RowKey, leaving: Vec<Gone>, radius: f32) {
     }
 }
 
-fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Bars>>) -> BarsLayout {
+pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Bars>>) -> BarsLayout {
     let before = previous.as_ref().map(|p| before_of(p, model)).unwrap_or_default();
     let next = tween_to(model, next);
     let frame = |n: Option<&BarsModel>| n.map(|n| (n.spec.clone(), n.rows.columns().to_vec()));

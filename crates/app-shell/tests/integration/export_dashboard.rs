@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use app_harness::capture::{PollMode, ReadbackPoll, ReadbackSlot, RenderTarget};
+use app_capture::capture::{PollMode, ReadbackPoll, ReadbackSlot, RenderTarget};
 use app_shell::art::{Art, Done, Loader, Set};
 use app_shell::dashboard::{Export, Settled};
 use app_shell::headless::draw::{DrawLayout, DrawPasses, DrawTarget, Layer as Draw, draw_and_submit_readback};

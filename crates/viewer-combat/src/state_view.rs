@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{binding::Bindings, content::Content};
 
 mod buildings;
@@ -153,9 +154,7 @@ pub(super) fn bind(
     seed(content, root, &mut out);
     let state = state_of(frame, province);
     let row = state.as_ref().map_err(Clone::clone).and_then(|&id| {
-        frame
-            .complete::<tables::States>()
-            .map_err(|e| e.to_string())?
+        whole_rows::<tables::States>(frame)?
             .iter()
             .find(|row| row.id == id)
             .cloned()
@@ -212,14 +211,12 @@ pub(super) fn bind(
         Err(why) => withhold_named(&mut out, root, &["scorched_earth_state_button"], &format!("state view scorched earth button: {why}")),
     }
     let parts = (|| -> Result<(replay_data::rows::ProvinceRow, std::collections::BTreeMap<u32, u32>, super::binding::Flags), String> {
-        let provinces = frame.complete::<tables::Provinces>().map_err(|e| e.to_string())?;
+        let provinces = whole_rows::<tables::Provinces>(frame)?;
         let picked = provinces
             .binary_search_by_key(&province, |row| row.id)
             .map(|at| provinces[at].clone())
             .map_err(|_| format!("Provinces province {province} is absent"))?;
-        let links = frame
-            .complete::<tables::CountryLinks>()
-            .map_err(|e| e.to_string())?
+        let links = whole_rows::<tables::CountryLinks>(frame)?
             .iter()
             .map(|link| (link.id, link.canonical_slot))
             .collect();
@@ -255,7 +252,7 @@ pub(super) fn bind(
 }
 
 fn state_of(frame: &DecodedFrame, province: u32) -> Result<u32, String> {
-    let rows = frame.complete::<tables::Provinces>().map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::Provinces>(frame)?;
     let state = rows
         .binary_search_by_key(&province, |row| row.id)
         .map(|at| rows[at].state)
@@ -267,7 +264,7 @@ fn state_of(frame: &DecodedFrame, province: u32) -> Result<u32, String> {
 }
 
 fn slot(frame: &DecodedFrame, raw: u32) -> Result<u32, String> {
-    let links = frame.complete::<tables::CountryLinks>().map_err(|e| e.to_string())?;
+    let links = whole_rows::<tables::CountryLinks>(frame)?;
     links
         .binary_search_by_key(&raw, |row| row.id)
         .map(|at| links[at].canonical_slot)
@@ -279,27 +276,5 @@ fn scorched_feature(frame: &DecodedFrame) -> Result<bool, String> {
         Ok([features]) => Ok(features.dlc_mask & SCORCHED_FEATURE != 0),
         Ok(_) => Err("the DLC mask needs one SimulationFeatures row".into()),
         Err(why) => Err(why.to_string()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn withheld_controls_hide_wherever_a_mod_nests_them_and_count_once() {
-        content_reader_script::test_game::enter();
-        let gui = native::read(
-            b"guiTypes={containerWindowType={name=countrystateview containerWindowType={name=moved gridBoxType={name=state_shared_slot_building_entries}} instantTextboxType={name=state_name} containerWindowType={name=province_info_window iconType={name=province_building_entries} iconType={name=province_custom_icon_building_entries}}}}",
-        );
-        let root = gui.templates().iter().find(|root| root.is_named(WINDOW)).unwrap();
-        assert_eq!(paths_named(root, "state_shared_slot_building_entries"), ["moved/state_shared_slot_building_entries"]);
-        let mut out = Bindings::default();
-        withhold_named(&mut out, root, &["state_shared_slot_building_entries", "absent"], "why");
-        withhold_named(&mut out, root, &["absent"], "unseen");
-        assert!(out.values["moved/state_shared_slot_building_entries"].hidden);
-        assert!(!out.values.contains_key("province_info_window/province_building_entries"));
-        assert!(!out.values.contains_key("state_name"));
-        assert_eq!(out.refused().len(), 1, "{:?}", out.refused());
     }
 }

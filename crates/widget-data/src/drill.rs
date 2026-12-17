@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use crate::frame::Drill;
-use crate::model::{Codec, CodecError, Reader, Writer};
 
 pub const LABEL: &str = "n:";
 pub const COUNTRY: &str = "t:";
@@ -31,34 +30,6 @@ impl Sibling {
     }
 }
 
-impl Codec for Sibling {
-    fn encode(&self, w: &mut Writer) {
-        w.str(&self.view);
-        w.list(&self.options, |w, (name, value)| {
-            w.str(name);
-            w.str(value);
-        });
-        w.opt(&self.hour, |w, hour| w.i64(i64::from(*hour)));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Sibling { view: r.str()?, options: r.list(|r| Ok((r.str()?, r.str()?)))?, hour: r.opt(Reader::i64)?.and_then(|hour| i32::try_from(hour).ok()) })
-    }
-}
-
-impl Codec for Into {
-    fn encode(&self, w: &mut Writer) {
-        w.list(&self.ids, |w, id| w.str(id));
-        w.str(&self.name);
-        w.str(&self.title);
-        w.opt(&self.view, |w, view| view.encode(w));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Into { ids: r.list(Reader::str)?, name: r.str()?, title: r.str()?, view: r.opt(Sibling::decode)? })
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Drillable {
     pub trail: Vec<Into>,
@@ -75,28 +46,6 @@ impl Drillable {
 
     pub fn reached(&self) -> usize {
         self.trail.iter().map(|step| step.ids.len()).sum()
-    }
-}
-
-impl Codec for Drillable {
-    fn encode(&self, w: &mut Writer) {
-        w.list(&self.trail, |w, step| step.encode(w));
-        w.list(&self.parts, |w, (key, into)| {
-            w.str(key);
-            into.encode(w);
-        });
-        w.opt(&self.share, |w, s| w.str(s));
-        w.list(&self.held, |w, held| {
-            w.str(&held.option);
-            w.str(&held.why);
-        });
-        w.opt(&self.moved, |w, s| w.str(s));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let trail = r.list(Into::decode)?;
-        let parts = r.list(|r| Ok((r.str()?, Into::decode(r)?)))?;
-        Ok(Drillable { trail, parts, share: r.opt(Reader::str)?, held: r.list(|r| Ok(crate::hold::HeldOption { option: r.str()?, why: r.str()? }))?, moved: r.opt(Reader::str)? })
     }
 }
 
@@ -225,70 +174,5 @@ impl Drilling {
         let last = below.last()?;
         let parent = below.iter().rev().nth(1).map(|s| s.title.to_string());
         Some(Drill { title: Some(last.title.to_string()), suffix: String::new(), parent, path: below.iter().map(|s| s.name.to_string()).collect() })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use super::{Drillable, Drilling, Into};
-
-    fn level(ids: &[&str], name: &str) -> Into {
-        Into { ids: ids.iter().map(|id| Arc::from(*id)).collect(), name: Arc::from(name), title: Arc::from(format!("{name} Produced")), view: None }
-    }
-
-    fn light_hull_new_ships() -> (Drilling, Drillable) {
-        let mut drilling = Drilling::default();
-        drilling.drill(level(&["c:screen", "y:light", "p:new"], "New Ships"));
-        let shown = Drillable { trail: vec![level(&["c:screen"], "Screen Ships"), level(&["y:light"], "Light Hull"), level(&["p:new"], "New Ships")], ..Drillable::default() };
-        (drilling, shown)
-    }
-
-    #[test]
-    fn a_step_into_another_view_keeps_its_title_and_back_when_that_view_draws_no_trail() {
-        let mut drilling = Drilling::default();
-        drilling.drill(level(&["h:1200"], "1 Jan 1938"));
-        let drill = drilling.frame(Some(&Drillable::default())).expect("the carried step still frames the widget");
-        assert_eq!(drill.title.as_deref(), Some("1 Jan 1938 Produced"));
-        assert_eq!(drill.path, ["1 Jan 1938"]);
-        assert_eq!(Drilling::default().frame(Some(&Drillable::default())), None, "an undrilled widget has no drill frame");
-    }
-
-    #[test]
-    fn back_from_a_part_entered_through_an_open_parent_returns_to_that_parent() {
-        let (mut drilling, shown) = light_hull_new_ships();
-        assert!(drilling.back(Some(&shown)));
-        assert_eq!(drilling.path(), [Arc::from("c:screen"), Arc::from("y:light")]);
-        assert_eq!(drilling.frame(None).and_then(|d| d.title), Some("Light Hull Produced".to_owned()));
-    }
-
-    #[test]
-    fn a_crumb_returns_to_its_own_level_even_inside_one_drill() {
-        let (mut drilling, shown) = light_hull_new_ships();
-        assert!(drilling.back_to(Some(&shown), 2));
-        assert_eq!(drilling.path(), [Arc::from("c:screen"), Arc::from("y:light")]);
-        let (mut drilling, shown) = light_hull_new_ships();
-        assert!(drilling.back_to(Some(&shown), 1));
-        assert_eq!(drilling.path(), [Arc::from("c:screen")]);
-    }
-
-    #[test]
-    fn a_root_names_every_level_so_one_purpose_under_two_types_stays_apart() {
-        let (drilling, shown) = light_hull_new_ships();
-        assert_eq!(drilling.root_of(Some(&shown)), ["c:screen", "y:light", "p:new", "n:Screen Ships", "n:Light Hull", "n:New Ships"]);
-        let rooted = Drilling::rooted(&drilling.root_of(Some(&shown)));
-        assert_eq!(rooted.label.as_deref(), Some("New Ships"), "the root's own name is its deepest level's");
-    }
-
-    #[test]
-    fn a_rooted_widget_steps_back_only_below_its_root() {
-        let mut drilling = Drilling::rooted(&["c:screen".to_owned()]);
-        drilling.drill(level(&["y:light", "p:new"], "New Ships"));
-        let shown = Drillable { trail: vec![level(&["c:screen"], "Screen Ships"), level(&["y:light"], "Light Hull"), level(&["p:new"], "New Ships")], ..Drillable::default() };
-        assert!(drilling.back(Some(&shown)));
-        assert_eq!(drilling.path(), [Arc::from("c:screen"), Arc::from("y:light")]);
-        assert!(drilling.back(Some(&Drillable { trail: shown.trail[..2].to_vec(), ..Drillable::default() })));
-        assert_eq!(drilling.path(), [Arc::from("c:screen")]);
     }
 }

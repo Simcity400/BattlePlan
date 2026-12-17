@@ -1,7 +1,3 @@
-#[cfg(test)]
-#[global_allocator]
-static TEST_ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
-
 pub mod atlas_pages;
 pub mod camera;
 pub mod frame;
@@ -26,8 +22,6 @@ pub mod stack_anchors;
 pub mod surface_motion;
 pub mod terrain_content;
 pub mod terrain_sight;
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support;
 pub mod textures;
 pub mod ui_scale;
 pub mod unit_pose;

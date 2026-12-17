@@ -5,7 +5,7 @@ use dataset::definitions::{LEXICON, Lexicon};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars};
 use dataset::rows::{Population, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
@@ -429,8 +429,16 @@ impl Fold for AgencyUpgrades {
         self.shown.take_changed(out)
     }
 
-    fn settle(&mut self) -> bool {
-        self.shown.settle()
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
+    }
+
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        dataset::ShownView::full(Fold::shown(self))
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
@@ -460,25 +468,5 @@ impl Fold for AgencyUpgrades {
         let held = self.held.changed(HELD, out, put_held);
         let work = self.work.changed(WORK, out, put_work);
         read && shown && held && work
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn state(&self) -> Arc<State> {
-        self.shown.state()
     }
 }

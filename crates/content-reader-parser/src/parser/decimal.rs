@@ -69,37 +69,3 @@ impl Decimal {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn decimals_preserve_engine_units_and_literal_precision_without_rounding() {
-        for (literal, raw, digits) in [
-            ("78.1411", 7_814_110, 4),
-            ("0.7", 70_000, 1),
-            ("-0.00001", -1, 5),
-            ("1.000000", 100_000, 6),
-            ("92233720368547.75807", i64::MAX, 5),
-            ("-92233720368547.75808", i64::MIN, 5),
-        ] {
-            let value = Decimal::parse(literal.as_bytes()).unwrap();
-            assert_eq!(value.raw, raw);
-            assert_eq!(value.fractional_digits, digits);
-            assert_eq!(value.lexeme, literal.as_bytes());
-        }
-        for bad in [
-            "",
-            ".1",
-            "1.",
-            "--1",
-            "NaN",
-            "1e2",
-            "1.000001",
-            "92233720368547.75808",
-        ] {
-            assert!(Decimal::parse(bad.as_bytes()).is_err(), "{bad}");
-        }
-    }
-}

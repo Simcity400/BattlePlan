@@ -690,8 +690,6 @@ pub fn describe(kind: CountKind) -> &'static str {
         CountKind::Equipment => "an equipment category trigger",
     }
 }
-#[cfg(test)]
-pub const SCRIPTED: &str = "a scripted trigger";
 #[derive(Clone, Debug, Default)]
 pub struct TriggerNames {
     pub scripted: ScriptedTriggers,
@@ -811,7 +809,7 @@ pub fn frame(template: &Template) -> Vec<u8> {
     template.name.to_ascii_lowercase()
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub(crate) fn synthetic_vocabulary(game: synthetic_game::Executable) -> synthetic_game::Executable {
     use crate::scope::ScopeKind::{Character, Combat, Country, State};
     let (flag, flag_fields) = crate::test_game::TriggerShape::Flag.readers();

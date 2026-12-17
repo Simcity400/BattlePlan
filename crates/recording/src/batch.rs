@@ -626,8 +626,6 @@ impl<'r> Ctx<'r> {
     }
 
     fn held(&self) -> std::sync::MutexGuard<'_, HashMap<(RunId, ColumnId, Hour, Chunks), Result<Arc<Epoch>, Refusal>>> {
-        #[cfg(test)]
-        crate::counts::lock();
         self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 

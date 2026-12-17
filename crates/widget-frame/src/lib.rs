@@ -793,6 +793,3 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
         }
     }
 }
-
-#[cfg(test)]
-mod ui_tests;

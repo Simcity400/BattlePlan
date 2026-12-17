@@ -19,7 +19,6 @@ use widget_data::Fixed;
 pub const OWN: &str = "Self";
 pub const NONE_BETWEEN: &str = "None Between Them";
 pub const NONE: &str = "None";
-pub const NOT_APPLICABLE: &str = "Not Applicable";
 
 pub fn name_of(t: &TextValue) -> Formatted {
     format_text(t, &FormatOptions { figure: Some("Name"), ..FormatOptions::default() })

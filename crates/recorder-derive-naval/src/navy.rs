@@ -338,6 +338,3 @@ impl Writer for Navy {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

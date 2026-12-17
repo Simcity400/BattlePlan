@@ -56,87 +56,77 @@ impl Rail {
         depth: wgpu::TextureFormat,
     ) -> io::Result<Self> {
         shader_pipeline::library::with_recorded(effect, |effect| {
-            Self::build(device, effect, samples, format, depth)
-        })
-    }
-
-    fn build(
-        device: &wgpu::Device,
-        effect: &Arc<Effect>,
-        samples: u32,
-        format: wgpu::TextureFormat,
-        depth: wgpu::TextureFormat,
-    ) -> io::Result<Self> {
-        let technique = "railroad";
-        let selection = effect
-            .select(technique)
-            .map_err(refuse)?
-            .ok_or_else(|| refuse(format!("{technique} absent; retained program unavailable")))?;
-        let program = &effect.source;
-        let compiled = effect.compiled(selection.index).map_err(refuse)?;
-        let texel_reads = viewer_scene_base::shadow::texel_reads(&compiled, SHADOW_SLOT, technique);
-        let mut state =
-            gpu::State::authored(program, &program.techniques[selection.index]).map_err(refuse)?;
-        state
-            .samplers
-            .retain(|slot, _| (0..16).any(|i| *slot == binding(i, Stage::Pixel)));
-        let mut pass = gpu::Pass::packed(&compiled, &state, format, samples);
-        let attributes = compiled
-            .vertex
-            .inputs
-            .iter()
-            .map(|input| {
-                let offset = match (input.semantic.as_str(), input.kind, input.components) {
-                    ("POSITION" | "POSITION0", ScalarKind::Float, 1..=4) => 0,
-                    ("TEXCOORD" | "TEXCOORD0", ScalarKind::Float, 1..=2) => 16,
-                    _ => {
-                        return Err(refuse(format!(
-                            "native vertex stream cannot supply {input:?}"
-                        )));
-                    }
-                };
-                Ok(wgpu::VertexAttribute {
-                    format: if offset == 0 {
-                        wgpu::VertexFormat::Float32x4
-                    } else {
-                        wgpu::VertexFormat::Float32x2
-                    },
-                    offset,
-                    shader_location: input.location,
+            let technique = "railroad";
+            let selection = effect
+                .select(technique)
+                .map_err(refuse)?
+                .ok_or_else(|| refuse(format!("{technique} absent; retained program unavailable")))?;
+            let program = &effect.source;
+            let compiled = effect.compiled(selection.index).map_err(refuse)?;
+            let texel_reads = viewer_scene_base::shadow::texel_reads(&compiled, SHADOW_SLOT, technique);
+            let mut state =
+                gpu::State::authored(program, &program.techniques[selection.index]).map_err(refuse)?;
+            state
+                .samplers
+                .retain(|slot, _| (0..16).any(|i| *slot == binding(i, Stage::Pixel)));
+            let mut pass = gpu::Pass::packed(&compiled, &state, format, samples);
+            let attributes = compiled
+                .vertex
+                .inputs
+                .iter()
+                .map(|input| {
+                    let offset = match (input.semantic.as_str(), input.kind, input.components) {
+                        ("POSITION" | "POSITION0", ScalarKind::Float, 1..=4) => 0,
+                        ("TEXCOORD" | "TEXCOORD0", ScalarKind::Float, 1..=2) => 16,
+                        _ => {
+                            return Err(refuse(format!(
+                                "native vertex stream cannot supply {input:?}"
+                            )));
+                        }
+                    };
+                    Ok(wgpu::VertexAttribute {
+                        format: if offset == 0 {
+                            wgpu::VertexFormat::Float32x4
+                        } else {
+                            wgpu::VertexFormat::Float32x2
+                        },
+                        offset,
+                        shader_location: input.location,
+                    })
                 })
+                .collect::<io::Result<Vec<_>>>()?;
+            pass.vertices = vec![gpu::VertexLayout {
+                stride: 24,
+                step: wgpu::VertexStepMode::Vertex,
+                attributes,
+            }];
+            let technique = &program.techniques[selection.index];
+            let raster = program.rasterizer(technique);
+            pass.primitive = gpu::primitive(&raster, wgpu::PrimitiveTopology::TriangleStrip).0;
+            pass.primitive.strip_index_format = Some(wgpu::IndexFormat::Uint32);
+            let (depth, stencil_reference) =
+                gpu::depth_stencil(&program.depth_stencil(technique), &raster, depth);
+            pass.depth_stencil = Some(depth);
+            let pipeline = gpu::Cache::default()
+                .get_pass(device, &selection, &state, &pass)
+                .map_err(refuse)?;
+            viewer_scene_base::shader_constants::scene(&pipeline).map_err(refuse)?;
+            viewer_scene_base::shader_constants::both(&pipeline, 1, 80, std::slice::from_ref(&(0..72)))
+                .map_err(refuse)?;
+            let retained = viewer_scene_base::shader_scene::Program::new(
+                &selection,
+                &pass.vertices,
+                &state,
+                &raster,
+                &program.depth_stencil(technique),
+            );
+            Ok(Self {
+                clock: viewer_scene_base::shader_constants::SurfaceClock::new(&compiled, 1, 64, &[]),
+                retained,
+                pipeline,
+                stencil_reference,
+                texel_reads,
             })
-            .collect::<io::Result<Vec<_>>>()?;
-        pass.vertices = vec![gpu::VertexLayout {
-            stride: 24,
-            step: wgpu::VertexStepMode::Vertex,
-            attributes,
-        }];
-        let technique = &program.techniques[selection.index];
-        let raster = program.rasterizer(technique);
-        pass.primitive = gpu::primitive(&raster, wgpu::PrimitiveTopology::TriangleStrip).0;
-        pass.primitive.strip_index_format = Some(wgpu::IndexFormat::Uint32);
-        let (depth, stencil_reference) =
-            gpu::depth_stencil(&program.depth_stencil(technique), &raster, depth);
-        pass.depth_stencil = Some(depth);
-        let pipeline = gpu::Cache::default()
-            .get_pass(device, &selection, &state, &pass)
-            .map_err(refuse)?;
-        viewer_scene_base::shader_constants::scene(&pipeline).map_err(refuse)?;
-        viewer_scene_base::shader_constants::both(&pipeline, 1, 80, std::slice::from_ref(&(0..72)))
-            .map_err(refuse)?;
-        let retained = viewer_scene_base::shader_scene::Program::new(
-            &selection,
-            &pass.vertices,
-            &state,
-            &raster,
-            &program.depth_stencil(technique),
-        );
-        Ok(Self {
-            clock: viewer_scene_base::shader_constants::SurfaceClock::new(&compiled, 1, 64, &[]),
-            retained,
-            pipeline,
-            stencil_reference,
-            texel_reads,
         })
     }
 
@@ -177,19 +167,7 @@ impl Rail {
                     inputs.retained_pixel_b2.bytes().to_vec(),
                 ),
             ]);
-            if let Some(retained) = inputs.retained {
-                let mut tracked = retained.borrow_mut();
-                self.retained.bind(&mut tracked, &buffers, &textures);
-                inputs.retained_pixel_b2.retain(&mut tracked);
-                for stage in [Stage::Vertex, Stage::Pixel] {
-                    tracked.stream.bind_partial_constants(
-                        1,
-                        stage,
-                        Some(&buffers[&binding(1, stage)]),
-                        std::slice::from_ref(&(0..72)),
-                    );
-                }
-            }
+            self.retained.bind_frame(inputs.retained, &inputs.retained_pixel_b2, &buffers, &textures, (1, 0..72));
             bound.push(
                 self.pipeline
                     .bindings(arena, &buffers, &textures)

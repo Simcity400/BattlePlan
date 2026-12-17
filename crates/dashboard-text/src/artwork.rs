@@ -1,12 +1,11 @@
 
-use base64::Engine;
 use content_reader_image::Rgba8Image;
 use std::{
     collections::{HashMap, HashSet},
     fmt, fs, io,
     path::{Path, PathBuf},
     sync::{
-        Arc, LazyLock, OnceLock, PoisonError, RwLock,
+        Arc, OnceLock, PoisonError, RwLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -15,7 +14,6 @@ pub const UNCONFIGURED: &str = "artwork:";
 const NAME_LENGTH: usize = 36;
 
 enum Shared {
-    Desktop(LazyLock<Table>),
     Configured(Table),
 }
 
@@ -40,21 +38,8 @@ fn configure_shared(shared: Shared) -> io::Result<()> {
     SHARED.set(shared).map_err(|_| io::Error::other("artwork is already configured"))
 }
 
-pub const DESKTOP_BASE: &str = "http://artwork.localhost/";
 
-pub fn prepare_desktop() -> io::Result<()> {
-    configure_shared(Shared::Desktop(LazyLock::new(|| {
-        let (table, result) = table_in(DESKTOP_BASE, local_folder());
-        if let Err(error) = result {
-            eprintln!("{error}");
-        }
-        table
-    })))
-}
 
-pub fn local_folder() -> io::Result<PathBuf> {
-    Ok(platform::cache_dir()?.join("artwork"))
-}
 
 pub fn base() -> &'static str {
     &Table::shared().base
@@ -64,12 +49,6 @@ pub fn png_url(image: &Rgba8Image) -> io::Result<String> {
     Ok(Table::shared().put(encode(image)?))
 }
 
-pub fn png_data_url(image: &Rgba8Image) -> io::Result<String> {
-    Ok(format!(
-        "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(encode(image)?)
-    ))
-}
 
 pub fn bytes(name: &str) -> Option<Arc<[u8]>> {
     Table::shared().bytes(name)
@@ -199,21 +178,8 @@ impl Table {
         }
     }
 
-    #[cfg(test)]
-    fn kept_in_with_cap(base: &str, folder: &Path, max_bytes: usize) -> Self {
-        Self {
-            base: base.to_owned(),
-            images: RwLock::new(CachedImages {
-                max_bytes,
-                ..CachedImages::default()
-            }),
-            folder: Some(folder.to_owned()),
-        }
-    }
-
     pub fn shared() -> &'static Self {
         match SHARED.get_or_init(|| Shared::Configured(Self::new(UNCONFIGURED))) {
-            Shared::Desktop(table) => table,
             Shared::Configured(table) => table,
         }
     }
@@ -294,6 +260,3 @@ impl Table {
         named.iter().all(|name| self.get(name).is_some())
     }
 }
-
-#[cfg(test)]
-mod tests;

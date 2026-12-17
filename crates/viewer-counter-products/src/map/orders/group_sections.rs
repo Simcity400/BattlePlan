@@ -283,9 +283,6 @@ pub fn emit(
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 pub fn children<'a>(
     plan: &ArmyOrderPlanRow,
     pairs: &'a [Pair],

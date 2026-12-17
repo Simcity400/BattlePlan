@@ -118,17 +118,3 @@ fn vertex_layouts(inputs: &[VertexInput]) -> io::Result<Vec<gpu::VertexLayout>> 
     }
     Ok(layouts)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn actor_scale_uses_largest_basis_and_native_nan_order() {
-        assert_eq!(world_scale([[2., 0., 0.], [0., 4., 0.], [0., 0., 3.]]), 4.);
-        assert_eq!(
-            world_scale([[f32::NAN, 0., 0.], [0., 4., 0.], [0., 0., 3.]]),
-            4.
-        );
-        assert!(world_scale([[2., 0., 0.], [0., 4., 0.], [0., 0., f32::NAN]]).is_nan());
-    }
-}

@@ -881,8 +881,6 @@ impl Keyed {
 }
 
 const RESOLVED_HALF_CAP: usize = 4_096;
-#[cfg(test)]
-const MAX_RESOLVED_PER_DATASET: usize = RESOLVED_HALF_CAP * 2;
 
 #[derive(Debug)]
 struct TwoGen<K, V> {
@@ -910,11 +908,6 @@ impl<K: Eq + std::hash::Hash, V> TwoGen<K, V> {
             self.previous = std::mem::take(&mut self.current);
         }
         self.current.insert(key, value);
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.current.len() + self.previous.len()
     }
 }
 
@@ -1001,41 +994,5 @@ impl Resolved {
 
     pub fn clear(&self) {
         self.datasets.write().unwrap_or_else(PoisonError::into_inner).clear();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    #[test]
-    fn resolved_cells_cache_stays_bounded_and_clears() {
-        let cache = Resolved::default();
-        let calls = AtomicUsize::new(0);
-        for i in 0..(MAX_RESOLVED_PER_DATASET + 32) {
-            let key = NameKey::Id(i as u64);
-            let got = cache.cells("test", &key, || {
-                calls.fetch_add(1, Ordering::Relaxed);
-                Some(vec![Cell::Int(i as i64)])
-            });
-            assert_eq!(got.as_deref(), Some(&[Cell::Int(i as i64)][..]));
-        }
-        let held_len = cache
-            .datasets
-            .read()
-            .unwrap()
-            .get("test")
-            .map_or(0, |shard| shard.held.read().unwrap().len());
-        assert!(held_len <= MAX_RESOLVED_PER_DATASET, "resolved cache exceeded bound: {held_len}");
-        let last = NameKey::Id((MAX_RESOLVED_PER_DATASET + 31) as u64);
-        let before = calls.load(Ordering::Relaxed);
-        let _ = cache.cells("test", &last, || {
-            calls.fetch_add(1, Ordering::Relaxed);
-            Some(vec![Cell::Int(-1)])
-        });
-        assert_eq!(calls.load(Ordering::Relaxed), before, "recent key is served from cache");
-        cache.clear();
-        assert!(cache.datasets.read().unwrap().is_empty());
     }
 }

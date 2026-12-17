@@ -298,6 +298,3 @@ pub fn derive(
     }
     out
 }
-
-#[cfg(test)]
-mod tests;

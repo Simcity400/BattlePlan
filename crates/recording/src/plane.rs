@@ -238,8 +238,6 @@ impl Eq for Plane {}
 
 impl Clone for Plane {
     fn clone(&self) -> Self {
-        #[cfg(test)]
-        crate::counts::copy();
         Self { kind: self.kind, words: self.words.clone(), states: self.states.clone(), reasons: self.reasons.clone(), heap: self.heap.clone(), garbage: self.garbage, touched: self.touched.clone(), events: self.events.clone() }
     }
 }
@@ -420,8 +418,6 @@ impl Plane {
     }
 
     pub fn assign(&mut self, from: &Plane) {
-        #[cfg(test)]
-        crate::counts::reset();
         self.track(None);
         if self.kind != from.kind {
             self.events = None;

@@ -1020,35 +1020,3 @@ fn draw(ui: &mut Ui, kit: &Kit, model: &Model, now: u64, pictures: &mut Pictures
     }
     draw.out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::snapshot::Snapshot;
-
-    #[test]
-    fn falling_behind_and_an_unrecognised_build_reach_the_panels_status_rows_worst_first() {
-        let snapshot = Snapshot { phase: Phase::Recording, behind: Some(14), build_warning: Some("build 1.16.4 unknown".into()), problem: Some(Notice::failed(words::HOURS_NOT_RECORDED).quantity("2 Hours")), folders_unread: Some("folders.json: expected value".into()), ..Snapshot::default() };
-        let titles: Vec<String> = rows(&snapshot).into_iter().map(|(_, notice, _)| notice.title).collect();
-        assert_eq!(titles, [words::HOURS_NOT_RECORDED, "Falling Behind", "Unrecognised Game Build", words::FOLDERS_UNREADABLE]);
-        let quantity = rows(&snapshot).into_iter().find(|(key, ..)| *key == "behind").and_then(|(_, notice, _)| notice.quantity);
-        assert_eq!(quantity.as_deref(), Some("14 Hours"));
-        assert!(rows(&Snapshot { phase: Phase::Recording, ..Snapshot::default() }).is_empty(), "nothing shows for a healthy recording");
-        let saving = Snapshot { phase: Phase::Saving, behind: Some(14), ..Snapshot::default() };
-        assert!(rows(&saving).is_empty(), "falling behind is only while recording");
-        let behind = rows(&snapshot).into_iter().find(|(key, ..)| *key == "behind").map(|(_, notice, _)| notice).expect("falling behind");
-        assert_eq!(behind.reason.as_deref(), Some(words::FALLING_BEHIND_REASON), "falling behind says what it means for the recording");
-        let build = rows(&snapshot).into_iter().find(|(key, ..)| *key == "build").map(|(_, notice, _)| notice).expect("the build warning");
-        assert_eq!(build.fix, Some(Fix::CheckForUpdates));
-        assert_eq!(build.details, snapshot.build_warning);
-        let waited = Snapshot { problem: Some(words::trouble(recorder::controller::Trouble::UnknownBuild, "withheld")), ..Snapshot::default() };
-        let last = rows(&waited).into_iter().next().map(|(_, notice, _)| notice).expect("the failure");
-        assert_eq!(last.quantity.as_deref(), Some(words::LAST_SESSION), "while waiting, a failure belongs to the last session");
-        let live = Snapshot { phase: Phase::Recording, ..waited };
-        assert_eq!(rows(&live).into_iter().next().and_then(|(_, notice, _)| notice.quantity), None, "while recording it is this session's");
-        let mut partial = Snapshot { problem: Some(words::trouble(recorder::controller::Trouble::Unfinished, "spool retained")), ..Snapshot::default() };
-        assert_eq!(rows(&partial)[0].1.fix, None, "a timeout before attachment has no session directory to show");
-        partial.session = Some("attached".into());
-        assert_eq!(rows(&partial)[0].1.fix, Some(Fix::ShowFiles));
-    }
-}

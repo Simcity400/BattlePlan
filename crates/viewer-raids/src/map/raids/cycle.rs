@@ -187,18 +187,6 @@ impl Cycle {
         (self.len - self.pending, self.len)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn pending(branch: BranchId, ours: u32) -> Self {
-        Self {
-            pending: 1,
-            ..Self::new(branch, ours)
-        }
-    }
-
-    #[cfg(test)]
-    pub fn kept(&self, at: usize) -> Option<&Arc<(Hour, Evaluation)>> {
-        self.row(at).kept.as_ref()
-    }
 
     pub fn provinces(&self) -> &BTreeMap<u32, Arc<Shown>> {
         &self.provinces
@@ -268,28 +256,5 @@ impl Cycle {
             wrapped,
             offer,
         }
-    }
-
-    #[cfg(test)]
-    pub fn offers(&self) -> super::offers::Offers {
-        let mut out = super::offers::Offers {
-            reasons: self.withheld.clone(),
-            ..Default::default()
-        };
-        if !self.withheld.is_empty() {
-            return out;
-        }
-        out.unresolved = self.unresolved;
-        for (&province, shown) in &self.provinces {
-            out.reasons.extend(shown.reasons.iter().cloned());
-            out.wrapped += usize::from(shown.wrapped);
-            if shown.withheld {
-                out.withheld.insert(province);
-            }
-            if let Some(offer) = &shown.offer {
-                out.provinces.insert(province, offer.clone());
-            }
-        }
-        out
     }
 }

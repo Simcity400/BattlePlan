@@ -2,7 +2,7 @@ use playback_clock::{Clock, Extent, Sample};
 use serde::{Deserialize, Serialize};
 use widget_data::format::counted;
 
-use crate::machine::{table, Event, Ignored, Kind, Machine, Nothing, Outcome, Token, Transition};
+use crate::machine::{Event, Ignored, Machine, Nothing, Outcome, Token};
 
 pub const SPEEDS: [f64; 8] = [0.25, 1.0, 4.0, 24.0, 60.0, 168.0, 720.0, 1440.0];
 pub const SLOWEST: f64 = SPEEDS[0];
@@ -145,27 +145,6 @@ pub enum PlaybackEvent {
     Tick(f64),
 }
 
-impl Kind for PlaybackEvent {
-    fn kind(&self) -> &'static str {
-        match self {
-            PlaybackEvent::Open { .. } => "open",
-            PlaybackEvent::Follow { .. } => "follow",
-            PlaybackEvent::Extend { .. } => "extend",
-            PlaybackEvent::Close => "close",
-            PlaybackEvent::Play => "play",
-            PlaybackEvent::Pause => "pause",
-            PlaybackEvent::Toggle => "toggle",
-            PlaybackEvent::Seek(_) => "seek",
-            PlaybackEvent::Step(_) => "step",
-            PlaybackEvent::Speed(_) => "speed",
-            PlaybackEvent::ScrubBegin(_) => "scrub-begin",
-            PlaybackEvent::ScrubMove(_) => "scrub-move",
-            PlaybackEvent::ScrubEnd => "scrub-end",
-            PlaybackEvent::Tick(_) => "tick",
-        }
-    }
-}
-
 impl Event for PlaybackEvent {}
 
 impl Default for Playback {
@@ -214,43 +193,6 @@ impl Playback {
 impl Machine for Playback {
     type Event = PlaybackEvent;
     type Effect = Nothing;
-
-    const TABLE: &'static [Transition] = table! {
-        "closed", "open" => "paused";
-        "paused", "open" => "paused";
-        "playing", "open" => "paused";
-        "scrubbing", "open" => "paused";
-        "paused", "close" => "closed";
-        "playing", "close" => "closed";
-        "scrubbing", "close" => "closed";
-        "paused", "play" => "playing";
-        "playing", "pause" => "paused";
-        "paused", "toggle" => "playing";
-        "playing", "toggle" => "paused";
-        "paused", "seek" => "paused";
-        "playing", "seek" => "paused";
-        "scrubbing", "seek" => "paused";
-        "paused", "step" => "paused";
-        "playing", "step" => "paused";
-        "closed", "speed" => "closed";
-        "paused", "speed" => "paused";
-        "playing", "speed" => "playing";
-        "scrubbing", "speed" => "scrubbing";
-        "paused", "scrub-begin" => "scrubbing";
-        "playing", "scrub-begin" => "scrubbing";
-        "scrubbing", "scrub-move" => "scrubbing";
-        "scrubbing", "scrub-end" => "paused";
-        "playing", "tick" => "playing";
-        "playing", "tick" => "paused";
-        "scrubbing", "tick" => "scrubbing";
-        "paused", "follow" => "paused";
-        "playing", "follow" => "playing";
-        "scrubbing", "follow" => "scrubbing";
-        "paused", "extend" => "paused";
-        "playing", "extend" => "playing";
-        "scrubbing", "extend" => "scrubbing";
-    };
-    const RESTING: &'static [&'static str] = &["closed", "paused", "playing"];
 
     fn step(&mut self, event: PlaybackEvent) -> Outcome<Nothing> {
         let clock = *self.clock();

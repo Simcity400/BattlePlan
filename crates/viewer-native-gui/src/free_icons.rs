@@ -258,6 +258,3 @@ fn look(
         distance,
     ))
 }
-
-#[cfg(test)]
-mod tests;

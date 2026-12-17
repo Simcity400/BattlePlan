@@ -39,16 +39,6 @@ impl<T> Load<T> {
             let _ = handle.join();
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn of(receiver: mpsc::Receiver<Result<T, String>>) -> Self {
-        Self { receiver, stop: Stop::default(), handle: None }
-    }
-
-    #[cfg(test)]
-    fn wait(&self) -> Result<T, String> {
-        self.receiver.recv().unwrap_or_else(|_| Err("the load ended without a result".into()))
-    }
 }
 
 impl<T> Drop for Load<T> {
@@ -90,6 +80,3 @@ pub(crate) fn start<T: Send + 'static>(
         })?;
     Ok(Load { receiver, stop, handle: Some(handle) })
 }
-
-#[cfg(test)]
-mod tests;

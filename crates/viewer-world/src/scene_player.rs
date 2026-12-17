@@ -119,7 +119,3 @@ pub fn copies(camera: &Camera, viewport: [u32; 2], (centre, radius): Sphere, out
         }
     }
 }
-
-#[cfg(test)]
-#[path = "scene_player/tests.rs"]
-mod tests;

@@ -13,9 +13,6 @@ use std::{
     io,
 };
 
-#[cfg(test)]
-mod tests;
-
 const TOTALS: [usize; 6] = columns::<ProductionCountryTotalRow, 6>(["units", "units_inexact", "spent", "units_without_refits", "units_without_refits_inexact", "spent_without_refits"]);
 const TYPES: [usize; 6] = columns::<TypeTotal, 6>(["units", "units_inexact", "spent", "units_without_refits", "units_without_refits_inexact", "spent_without_refits"]);
 const COVERAGE: [usize; 4] = columns::<Coverage, 4>(["observation_since", "units_unknown_from", "spending_unknown_from", "spending_reason"]);

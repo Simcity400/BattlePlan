@@ -50,9 +50,6 @@ impl Hasher for Mixed {
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 pub trait Spooled: Sized {
     const WEAKLY: bool = false;
 

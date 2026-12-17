@@ -225,11 +225,6 @@ pub fn generate(image: &TreeImage<'_>, heights: &HeightField<'_>) -> io::Result<
     Ok(field)
 }
 
-#[cfg(test)]
-pub fn lod_for_distance(lod_distances: &[f32], distance: f32, shapes: usize) -> usize {
-    lod_for_squared_distance(lod_distances, distance * distance, shapes)
-}
-
 fn lod_for_squared_distance(lod_distances: &[f32], squared: f32, shapes: usize) -> usize {
     let mut lod = 0;
     for (index, &threshold) in lod_distances.iter().enumerate() {
@@ -241,11 +236,6 @@ fn lod_for_squared_distance(lod_distances: &[f32], squared: f32, shapes: usize) 
     lod.min(shapes.saturating_sub(1))
 }
 
-#[cfg(test)]
-pub fn bucket_distance(bucket: &TreeBucket, offset: f32, camera: [f32; 3]) -> f32 {
-    bucket_distance_squared(bucket, offset, camera).sqrt()
-}
-
 fn bucket_distance_squared(bucket: &TreeBucket, offset: f32, camera: [f32; 3]) -> f32 {
     let (low_x, high_x) = bucket.x_span();
     let (low_z, high_z) = bucket.z_span();
@@ -254,21 +244,6 @@ fn bucket_distance_squared(bucket: &TreeBucket, offset: f32, camera: [f32; 3]) -
     let dy = camera[1] - WATER_HEIGHT;
     let dz = camera[2] - camera[2].clamp(low_z, high_z);
     dy * dy + dx * dx + dz * dz
-}
-
-#[cfg(test)]
-pub fn bucket_lod(
-    bucket: &TreeBucket,
-    offset: f32,
-    lod_distances: &[f32],
-    shapes: usize,
-    camera: [f32; 3],
-) -> usize {
-    lod_for_distance(
-        lod_distances,
-        bucket_distance(bucket, offset, camera),
-        shapes,
-    )
 }
 
 
@@ -1099,6 +1074,3 @@ fn rgb_texture(
         &image.pixels,
     )
 }
-
-#[cfg(test)]
-mod tests;

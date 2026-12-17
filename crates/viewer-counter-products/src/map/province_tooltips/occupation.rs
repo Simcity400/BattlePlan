@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{
     Context,
     mode_lines::{FIXED5 as ONE, OccupationDefines, mul, percent},
@@ -154,27 +155,7 @@ fn validate_sources(
 }
 
 impl Context<'_> {
-    pub(super) fn occupation_complete(
-        &self,
-        row: &rows::StateResistanceRow,
-        hover: &rows::OccupationHover,
-        sources: &[rows::OccupationModifierSource],
-        refused: &mut Vec<(&'static str, String)>,
-    ) -> Result<String, String> {
-        self.occupation_sections(row, hover, sources, refused, false)
-    }
-
-    pub(super) fn occupation_marker(
-        &self,
-        row: &rows::StateResistanceRow,
-        hover: &rows::OccupationHover,
-        sources: &[rows::OccupationModifierSource],
-        refused: &mut Vec<(&'static str, String)>,
-    ) -> Result<String, String> {
-        self.occupation_sections(row, hover, sources, refused, true)
-    }
-
-    fn occupation_sections(
+    pub(super) fn occupation_sections(
         &self,
         row: &rows::StateResistanceRow,
         hover: &rows::OccupationHover,
@@ -525,9 +506,7 @@ impl Context<'_> {
             || (country != 0 && self.slot(selector as u32)? == self.slot(country)?))
     }
     fn modifier_definition(&self, key: u32) -> Result<&rows::ModifierDefinitionRow, String> {
-        self.frame
-            .complete::<tables::ModifierDefinitions>()
-            .map_err(|e| e.to_string())?
+        whole_rows::<tables::ModifierDefinitions>(self.frame)?
             .iter()
             .find(|row| row.index == key)
             .ok_or_else(|| format!("modifier definition {key} is absent"))
@@ -688,222 +667,5 @@ fn append_effect_block(
             Ok(_) => {}
             Err(why) => refused.push((key, format!("modifier {}: {why}", effect.key))),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn occupation_marker_resistance_section_needs_no_compliance_source_packet() {
-        let mut sources: Vec<_> = (0..3)
-            .flat_map(|section| {
-                (0..4).map(move |source| rows::OccupationModifierSource {
-                    section,
-                    source,
-                    total: Some(0),
-                    ..Default::default()
-                })
-            })
-            .collect();
-        assert!(validate_sources(&sources, true).is_ok());
-        assert!(validate_sources(&sources, false).is_err());
-        sources.push(rows::OccupationModifierSource {
-            section: 3,
-            source: 0,
-            total: None,
-            failure: b"compliance-only source refused".to_vec(),
-            ..Default::default()
-        });
-        assert!(validate_sources(&sources, true).is_ok());
-        sources[0].source = 4;
-        assert!(validate_sources(&sources, true).is_err());
-    }
-    #[test]
-    fn occupation_effect_children_use_aggregate_rows_without_refusal_or_duplication() {
-        let effects = [
-            rows::OccupationEffect {
-                key: 7,
-                value: 5_000,
-            },
-            rows::OccupationEffect {
-                key: 8,
-                value: 1_620,
-            },
-        ];
-        let mut expected = None;
-        for children in [0, 1, 5_000] {
-            let mut lines = vec!["previous section".into(), String::new()];
-            let mut refused = Vec::new();
-            let mut visited = Vec::new();
-            append_effect_block(
-                "COMPLIANCE_EFFECTS",
-                &effects,
-                &rows::OccupationEffectExtra {
-                    child_sources: children,
-                    custom_tooltips: 0,
-                },
-                || Ok("Effects".into()),
-                |effect| {
-                    visited.push(effect.key);
-                    Ok(format!("{}: {}", effect.key, effect.value))
-                },
-                (&mut lines, &mut refused),
-            );
-            assert_eq!(visited, [7, 8]);
-            assert_eq!(
-                lines,
-                ["previous section", "", "Effects", "7: 5000", "8: 1620"]
-            );
-            assert!(refused.is_empty());
-            assert_eq!(expected.get_or_insert_with(|| lines.clone()), &lines);
-        }
-        let mut lines = Vec::new();
-        let mut refused = Vec::new();
-        append_effect_block(
-            "RESISTANCE_EFFECTS",
-            &[],
-            &rows::OccupationEffectExtra {
-                child_sources: 1,
-                custom_tooltips: 0,
-            },
-            || Ok("Effects".into()),
-            |_| unreachable!(),
-            (&mut lines, &mut refused),
-        );
-        assert_eq!(lines, ["Effects"]);
-        assert!(refused.is_empty());
-    }
-
-    #[test]
-    fn occupation_unprinted_decay_root_total_does_not_refuse_growth_or_other_sections() {
-        let mut sources = engine_occupation::cresistance::hover::KEYS
-            .iter()
-            .enumerate()
-            .flat_map(|(section, &(key, occupied))| {
-                (0..if occupied == 0 { 3 } else { 4 }).map(move |source| {
-                    rows::OccupationModifierSource {
-                        section: section as u8,
-                        source,
-                        key: if source == 3 { occupied } else { key },
-                        total: Some(0),
-                        ..Default::default()
-                    }
-                })
-            })
-            .collect::<Vec<_>>();
-        let decay = sources
-            .iter_mut()
-            .find(|source| source.section == 2 && source.source == 0)
-            .unwrap();
-        decay.total = None;
-        decay.failure = b"fixture root value unreadable".to_vec();
-        let selected = resistance_rate_section(ONE, 2 * ONE, ONE).unwrap();
-        assert_eq!(selected, 1);
-        assert_eq!(source_total(&sources, selected).unwrap(), 0);
-        for section in [0, 3, 4, 5] {
-            assert_eq!(source_total(&sources, section).unwrap(), 0);
-        }
-        let why = source_total(&sources, 2).unwrap_err();
-        assert!(why.contains("section 2, source 0"));
-        assert!(why.contains("fixture root value unreadable"));
-        sources
-            .iter_mut()
-            .find(|source| source.section == 2 && source.source == 0)
-            .unwrap()
-            .failure
-            .clear();
-        assert!(source_total(&sources, 2).is_err());
-        sources
-            .iter_mut()
-            .find(|source| source.section == 2 && source.source == 0)
-            .unwrap()
-            .total = Some(0);
-        assert_eq!(source_total(&sources, 2).unwrap(), 0);
-    }
-
-    #[test]
-    fn occupation_rate_tree_selection_uses_current_target_even_with_stale_or_zero_speeds() {
-        let mut row = rows::StateResistanceRow {
-            level: ONE,
-            speed: -1_000,
-            active: 1,
-            ..Default::default()
-        };
-        let target = 2 * ONE;
-        assert!(row.speed < 0);
-        assert_eq!(resistance_rate_section(row.level, target, ONE), Some(1));
-        let d = OccupationDefines::default();
-        assert_eq!(resistance_rate(&d, row.level, target, false, 0).0, 0);
-        row.speed = 1_000;
-        assert!(row.speed > 0);
-        assert_eq!(resistance_rate_section(row.level, 0, ONE), Some(2));
-        assert_eq!(resistance_rate_section(row.level, row.level, ONE), None);
-        row.level = 0;
-        row.speed = 0;
-        assert_eq!(row.speed, 0);
-        assert_eq!(resistance_rate_section(row.level, ONE - 1, ONE), None);
-        assert_eq!(resistance_rate_section(row.level, ONE, ONE), Some(1));
-    }
-
-    #[test]
-    fn occupation_additional_compliance_state_precision_is_two_country_and_relation_three() {
-        let definition = rows::ModifierDefinitionRow {
-            flags: dashboard_text::modifier_text::PERCENT,
-            precision: 3,
-            ..Default::default()
-        };
-        for (source, expected) in [(0, "-0.012%"), (1, "-0.01%"), (2, "-0.012%")] {
-            let text = dashboard_text::modifier_text::value_text(
-                &definition,
-                -1_234,
-                source_precision(4, source, 3),
-                false,
-                false,
-                |_, _| Err("unexpected localisation".into()),
-            )
-            .unwrap();
-            assert!(text.contains(expected), "source {source}: {text:?}");
-        }
-        assert_eq!(source_precision(0, 1, 2), 2);
-        assert_eq!(source_precision(3, 1, 2), 2);
-    }
-
-    #[test]
-    fn occupation_rate_clamps_after_factors_and_then_to_target_distance() {
-        let d = OccupationDefines {
-            growth_base: 20_000,
-            growth_min: 1_000,
-            growth_max: 200_000,
-            decay_base: 10_000,
-            decay_min: 1_000,
-            decay_max: 200_000,
-            decay_claim: 2_500_000,
-            decay_factors: vec![(2_000_000, 5_000_000)],
-            ..Default::default()
-        };
-        assert_eq!(
-            resistance_rate(&d, ONE, ONE + 17, false, 50_000),
-            (17, 30_000, None)
-        );
-        assert_eq!(
-            resistance_rate(&d, ONE, ONE - 3, true, 0),
-            (3, 17_500, Some(50_000))
-        );
-        assert_eq!(
-            resistance_rate(&d, 2_000_000, 0, true, 0),
-            (12_500, 12_500, None)
-        );
-        assert_eq!(
-            resistance_rate(&d, ONE, ONE + 30_000, false, -200_000),
-            (1_000, -20_000, None)
-        );
-    }
-    #[test]
-    fn occupation_target_compliance_truncates_before_the_floor_and_legitimacy_keeps_sentinels() {
-        assert_eq!(points(3_999_999, -50_000), -19 * ONE);
-        assert_eq!(points(4_000_000, -50_000), -20 * ONE);
-        assert_eq!(ratio(7_500_000, 10_000_000), 75_000);
-        assert_eq!(ratio(1, 0), i64::from(u32::MAX));
     }
 }

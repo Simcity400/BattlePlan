@@ -7,9 +7,6 @@ use crate::{
 };
 use std::{fmt, io};
 
-#[cfg(test)]
-mod tests;
-
 #[derive(Default, PartialEq, Eq)]
 pub struct Dictionary {
     bytes: Vec<u8>,

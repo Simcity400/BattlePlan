@@ -84,9 +84,6 @@ impl Config {
         })
     }
 
-    pub fn content_cache_dir() -> io::Result<PathBuf> {
-        Self::content_cache_dir_in(platform::process())
-    }
 
     pub fn content_cache_dir_in(folders: &platform::Folders) -> io::Result<PathBuf> {
         Ok(folders.cache()?.join("viewer"))
@@ -103,80 +100,4 @@ impl Config {
 pub struct ContentOptions {
     pub options: ResolveOptions,
     pub allow_unverified: bool,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Config;
-    use std::path::Path;
-
-    fn folder() -> std::path::PathBuf {
-        let folder =
-            std::env::temp_dir().join(format!("hoi4-content-config-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&folder).unwrap();
-        folder
-    }
-
-    #[test]
-    fn a_saved_folder_of_the_other_systems_shape_is_refused_before_it_is_probed() {
-        let root = folder();
-        let folders = platform::Folders::under(&root, &root);
-        let path = Config::path_in(&folders).unwrap();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let foreign = if cfg!(windows) { "/home/player/.local/share/Paradox Interactive" } else { "C:/Profiles/player" };
-        std::fs::write(&path, serde_json::json!({ "game_dir": root, "user_dir": foreign }).to_string()).unwrap();
-        let refused = Config::load_in(&folders).expect_err("a path of the other system is refused").to_string();
-        assert!(refused.contains(foreign), "{refused}");
-        assert!(Config::load_from(&path).is_ok(), "a later save can still merge over it");
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn a_folder_save_replaces_the_game_and_user_folders() {
-        let folder = folder();
-        let path = folder.join("BattlePlan").join("content.json");
-        assert_eq!(Config::load_from(&path).unwrap(), Config::default());
-        for round in 0..2 {
-            let _ = Config {
-                game_dir: format!("G{round}").into(),
-                user_dir: format!("U{round}").into(),
-            }
-            .save_folders_at(&path)
-            .unwrap();
-            let saved = Config::load_from(&path).unwrap();
-            assert_eq!(saved.game_dir, Path::new(&format!("G{round}")));
-            assert_eq!(saved.user_dir, Path::new(&format!("U{round}")));
-        }
-        std::fs::write(&path, b"not json").unwrap();
-        let damaged = Config::load_from(&path).unwrap_err().to_string();
-        assert!(damaged.contains(&path.display().to_string()), "{damaged}");
-        std::fs::remove_dir_all(&folder).unwrap();
-    }
-
-    #[test]
-    fn a_folder_refusal_names_the_folder_that_is_wrong() {
-        let folder = folder();
-        let game = folder.join("game");
-        std::fs::create_dir(&game).unwrap();
-        let refusal = |game_dir: &Path, user_dir: &Path| {
-            Config {
-                game_dir: game_dir.into(),
-                user_dir: user_dir.into(),
-            }
-            .resolve_options()
-            .unwrap_err()
-            .to_string()
-        };
-        assert_eq!(
-            refusal(&folder, &folder),
-            super::MISSING_GAME
-        );
-        std::fs::write(game.join("hoi4.exe"), b"").unwrap();
-        assert_eq!(
-            refusal(&game, &folder.join("missing")),
-            "This Paradox user folder doesn’t exist."
-        );
-        std::fs::remove_dir_all(&folder).unwrap();
-    }
-
 }

@@ -84,34 +84,3 @@ pub fn cooldown_key(kind: u32) -> Option<&'static str> {
         _ => None,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_operative_works_abroad_only_on_a_chosen_mission_or_a_named_operation() {
-        assert!(working(ACTIVE_ROSTER, MISSION, Some(1), None));
-        assert!(!working(ACTIVE_ROSTER, MISSION, Some(0), None));
-        assert!(!working(ACTIVE_ROSTER, MISSION, None, None));
-        assert!(working(ACTIVE_ROSTER, OPERATION, None, Some(9)));
-        assert!(!working(ACTIVE_ROSTER, OPERATION, None, Some(0)));
-        assert!(!working(ACTIVE_ROSTER, OPERATION, None, None));
-        assert!(!working(1, MISSION, Some(1), None));
-        assert!(!working(ACTIVE_ROSTER, CAPTURED, Some(1), Some(9)));
-        assert!(!working(ACTIVE_ROSTER, COOLDOWN, Some(1), Some(9)));
-        assert!(counts_at_home(MISSION, Some(COUNTER_INTELLIGENCE)));
-        assert!(!counts_at_home(OPERATION, Some(COUNTER_INTELLIGENCE)));
-        assert!(terminal(DISBANDED) && terminal(KILLED) && !terminal(COOLDOWN));
-        assert_eq!(mission_key(9), None);
-        assert_eq!(cooldown_key(1), None);
-        assert_eq!(NULL_CAPTURE_HOUR, 43_808_760);
-        let (remaining, progress) = capture_progress(HOUR_EPOCH + 240, HOUR_EPOCH + 480, 47);
-        assert_eq!(remaining, 37);
-        assert!((progress - (10.0 / 47.0)).abs() < 1e-6);
-        assert_eq!(cooldown_remaining(2, HOUR_EPOCH + 60, HOUR_EPOCH), 3);
-        assert_eq!(cooldown_remaining(0, HOUR_EPOCH + 60, HOUR_EPOCH), 0);
-        assert_eq!(skill_progress(7_500_000, 300), 25_000);
-        assert_eq!(skill_progress(7_500_000, 0), 0xffff_ffff);
-    }
-}

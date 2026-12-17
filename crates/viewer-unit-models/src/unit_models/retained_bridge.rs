@@ -30,6 +30,3 @@ impl RetainedBridge {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -40,6 +40,14 @@ pub fn claimed(records: &[(u128, Vec<u8>)], parts: &[u8]) -> Result<(), String> 
     }
 }
 
+pub fn scalars<'a>(records: &'a [(u128, Vec<u8>)], part: u8, error: &str) -> Result<&'a [u8], String> {
+    let mut scalars = of(records, part);
+    let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+        return Err(error.to_owned());
+    };
+    Ok(bytes)
+}
+
 pub fn read<T>(what: &str, bytes: &[u8], f: impl FnOnce(&mut Reader<'_>) -> Result<T, CodecError>) -> Result<T, String> {
     let mut r = Reader::new(bytes);
     let value = f(&mut r).map_err(|why| format!("the handed-over {what} does not read: {why}"))?;
@@ -992,4 +1000,28 @@ pub fn reading_of(r: &mut Reader<'_>) -> Result<Reading, CodecError> {
         2 => Reading::Missing(r.str()?),
         tag => return Err(CodecError::BadTag(tag)),
     })
+}
+
+pub fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
+    Ok(())
+}
+
+pub fn put_i32(w: &mut Writer, value: &i32) {
+    w.i64(i64::from(*value));
+}
+
+pub fn i32_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
+    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
+}
+
+pub fn put_u32(w: &mut Writer, value: &u32) {
+    w.u64(u64::from(*value));
+}
+
+pub fn put_id(id: &u64, w: &mut Writer) {
+    w.u64(*id);
+}
+
+pub fn id_of(r: &mut Reader<'_>) -> Result<u64, CodecError> {
+    r.u64()
 }

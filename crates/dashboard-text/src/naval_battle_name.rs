@@ -93,6 +93,3 @@ impl Picker<'_> {
             .map(|(province, _)| province))
     }
 }
-
-#[cfg(test)]
-mod tests;

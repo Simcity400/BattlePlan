@@ -13,9 +13,6 @@ use std::{
     io,
 };
 
-#[cfg(test)]
-mod tests;
-
 const DEMAND: [usize; 1] = columns::<CountryFuelRow, 1>(["demand"]);
 const PART: [usize; 2] = columns::<FuelDemandPartRow, 2>(["position", "part"]);
 

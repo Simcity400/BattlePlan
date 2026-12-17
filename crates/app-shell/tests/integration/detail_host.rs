@@ -100,7 +100,7 @@ impl Bench {
     }
 
     fn at(&self, x: f32, y: f32) -> Option<(DetailId, Part)> {
-        self.host.at(&self.details, [x * self.ppp, y * self.ppp])
+        self.host.at(&self.details, [x * self.ppp, y * self.ppp]).map(|(_, id, part)| (id, part))
     }
 
     fn access(&self) -> Vec<Window> {

@@ -1,6 +1,6 @@
 use super::*;
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct NavalAccidentReportRow {
     pub country: u32,
     pub ordinal: u32,

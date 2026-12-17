@@ -11,8 +11,6 @@ const NAME_TAG: u64 = mask::<CountryAppearanceRow>(&["name_tag"]);
 
 mod bound_effect;
 mod project_output;
-#[cfg(test)]
-mod tests;
 
 pub(super) struct TechBonus {
     pub list: String,

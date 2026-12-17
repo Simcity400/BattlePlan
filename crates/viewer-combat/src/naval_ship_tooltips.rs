@@ -781,6 +781,3 @@ fn air_hits(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

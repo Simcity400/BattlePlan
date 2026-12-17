@@ -31,8 +31,6 @@ impl ProvinceRows for [WeatherProvinceRow] {
 
 pub const SCALE: i64 = 100_000;
 const REFUSED: i64 = 0xffff_ffff;
-#[cfg(test)]
-use weather_period::HOURS_PER_YEAR;
 pub use weather_period::{
     EPOCH, PERIOD_DEFAULT_DATE, PERIOD_DEFAULT_TEMPERATURE, Period, apply_bound, find_period,
     normalize_to_year_one, period_date, set_day_of_month_zero_based, set_month_zero_based,
@@ -918,6 +916,3 @@ impl Memo {
         self.simulation.as_ref()
     }
 }
-
-#[cfg(test)]
-mod tests;

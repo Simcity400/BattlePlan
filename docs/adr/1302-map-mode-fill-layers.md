@@ -40,7 +40,7 @@ Country thickness interpolates from region area using the configured bounds dire
 
 Resolve each key into a dense index and evaluate its colour once on the calling thread so per-pixel work needs neither a hash lookup nor a caller closure. Grid cells hold four-neighbour boundaries, wrap at the horizontal seam, and have no neighbours beyond the poles. The distance to nonempty cells skips empty interior work. Keep the original bucket scan order and close-distance early exit even when using a lower-bound test to skip a bucket. The CPU oracle writes disjoint, top-down row bands without materialising a full-resolution plane. Production uses the GPU path.
 
-[Field and CPU oracle](../../crates/viewer-scene-base/src/gradient.rs) · [GPU field](../../crates/viewer-map-modes/src/political_gpu.rs) · [Parity fixtures](../../crates/viewer-scene-base/src/gradient/tests.rs)
+[Field and CPU oracle](../../crates/viewer-scene-base/src/gradient.rs) · [GPU field](../../crates/viewer-map-modes/src/political_gpu.rs) · Parity fixtures
 
 ## Publish exact political fill updates on encoder submission
 
@@ -52,7 +52,7 @@ Dirty province boxes cover the full search halo, including wrapped cells and can
 
 Dispatch and copy each state's output together in command order. The distance and output buffers can be shared because copies read only the rectangles recomputed by that dispatch. Boundary masks cannot be shared because an incremental update reads retained cells. One compute pass records the ordered steps to avoid repeatedly opening passes on the display thread. Texture copies preserve exact bytes in both channels. A pending update is finished only after its encoder submits. Dropping an unsubmitted frame releases its recording token without clearing the pending update, allowing the next frame to record it again. Regression cases exercise the registry interleavings and shared scratch across views as well as aborted frames.
 
-[GPU fill](../../crates/viewer-map-modes/src/political_gpu.rs) · [Membership](../../crates/viewer-map-modes/src/political_gpu/membership.rs) · [Independent oracle](../../crates/viewer-map-modes/src/political/oracle.rs)
+[GPU fill](../../crates/viewer-map-modes/src/political_gpu.rs) · [Membership](../../crates/viewer-map-modes/src/political_gpu/membership.rs) · Independent oracle
 
 ## Rebuild scripted borders with explicit evidence of refresh state
 
@@ -64,4 +64,4 @@ Refresh on a first presentation, a mode's scheduled daily boundary, or a witness
 
 Alpha gates the other outputs. A proved zero alpha needs no RGB or highlight evidence and leaves a retained style alone when membership still matches. A failed callback can likewise retain the style of an unchanged border, with its refusal reported again between refreshes. Changed memberships and untrustworthy refresh evidence cannot borrow earlier paint to fill the gap. Untickled inputs and stable float bits can reuse exact fill results. Without a thick outline the callback uses the flat gradient, with a thick outline it uses the scripted width.
 
-[Scripted colour evaluator](../../crates/viewer-map-modes/src/map_mode/colour_script.rs) · [Colour oracle](../../crates/viewer-map-modes/src/map_mode/colour_oracle.rs) · [Retained fold](../../crates/viewer-map-modes/src/map_mode/colour_script/fold.rs) · [Parity fixtures](../../crates/viewer-map-modes/src/map_mode/tests.rs)
+[Scripted colour evaluator](../../crates/viewer-map-modes/src/map_mode/colour_script.rs) · Colour oracle · [Retained fold](../../crates/viewer-map-modes/src/map_mode/colour_script/fold.rs) · Parity fixtures

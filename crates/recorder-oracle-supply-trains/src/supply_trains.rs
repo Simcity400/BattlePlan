@@ -360,6 +360,3 @@ fn floating_harbors(frame: &DecodedFrame, save: &Save, report: &mut Report) -> i
     );
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

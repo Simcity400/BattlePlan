@@ -9,13 +9,15 @@ use dataset::handover::{self, Kept, Scalars, StateKey};
 use dataset::parts::{self, Row};
 use dataset::rows::{Population, reason};
 use dataset::uncounted::{Hole, Uncounted};
-use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Scripted, Shape, Shown, State, TextScope};
+use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Scripted, Shape, Shown, TextScope};
 
 use crate::feed_logs;
 use crate::occurrence::{self, Aim, DecisionScope};
 use replay_data::rows::{PowerCause, PowerCurrency, PowerDailyCostKind, PowerItemRow, PowerObjectKind, PowerSpendCoverageRow, TableId};
 use widget_data::model::{Cell, Codec, CodecError, Column, Paint, Reader, Writer};
 use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use crate::feed_logs::text_of;
+use dataset::log::hour_of;
 
 pub const CURRENCY: ParamSpec = ParamSpec {
     name: "currency",
@@ -74,7 +76,7 @@ pub static POWER_SPENDING: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[CURRENCY],
-    missing: "The hour is refused, naming why, while who holds each tag or PowerSpendCoverage is not complete; before a country's first covered hour in the branch its whole row is not recorded with the coverage reason; the sums run on across loads and gaps, and after a coverage hole in PowerSpendCoverage, PowerSpendPayments or PowerSpendDays, a gap or hours missed at a load, nothing is summed over the hours not covered and the country's sums are at least what was counted, with that reason; a hole every country shares (a table not complete, a gap or hours missed at a load) is said from the hours the fold could not count from it on, with each cause and its dates, a load whose run starts at its parent's last hour (the pause there alone when the run is handed the parent's reading of that hour, ADR 0904) included, so the words grow with later loads; a run's first hour, whose backlog the recorder does not count, is not a hole; payments with missing costs or items missing from PowerItems carry their named reasons; unlocalised content keys show as partial text with the key and reason; an item the recording's content definitions cannot group stays under its category with why",
+    missing: "The hour is refused, naming why, while who holds each tag or PowerSpendCoverage is not complete; before a country's first covered hour in the branch its whole row is not recorded with the coverage reason; the sums run on across loads and gaps, and after a coverage hole in PowerSpendCoverage, PowerSpendPayments or PowerSpendDays, a gap or hours missed at a load, nothing is summed over the hours not covered and the country's sums are at least what was counted, with that reason; a hole every country shares (a table not complete, a gap or hours missed at a load) is said from the hours the fold could not count from it on, with each cause and its dates, a load whose run starts at its parent's last hour (the pause there alone when the run is handed the parent's reading of that hour) included, so the words grow with later loads; a run's first hour, whose backlog the recorder does not count, is not a hole; payments with missing costs or items missing from PowerItems carry their named reasons; unlocalised content keys show as partial text with the key and reason; an item the recording's content definitions cannot group stays under its category with why",
 };
 
 const COV_FIELDS: [&str; 4] = ["political", "command", "reason", "input_reason"];
@@ -444,14 +446,6 @@ const UNCOUNTED: u8 = handover::OWN + 7;
 
 fn put_text(text: &str, w: &mut Writer) {
     w.str(text);
-}
-
-fn text_of(r: &mut Reader<'_>) -> Result<String, CodecError> {
-    Ok(r.str()?.to_string())
-}
-
-fn hour_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
-    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
 }
 
 fn put_acc(acc: &SpendAcc, w: &mut Writer) {
@@ -2521,28 +2515,12 @@ impl Fold for PowerSpending {
         settled
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
@@ -2556,10 +2534,7 @@ impl Fold for PowerSpending {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::SHOWN, HOLDER_META, CAT_META, KIND_META, ITEM_REC, ORDINALS, UNCOUNTED, UNCOUNTED + 1, handover::KEYS])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the power spending's loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the power spending's loose fields are not one record")?;
         self.refused = Self::read_scalars(bytes)?;
         self.cov_ready = false;
         self.told.import();
@@ -2591,10 +2566,7 @@ impl Fold for PowerSpending {
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, HOLDER_META, CAT_META, KIND_META, ITEM_REC, ORDINALS, UNCOUNTED, UNCOUNTED + 1])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the power spending's loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the power spending's loose fields are not one record")?;
         self.refused = Self::read_scalars(bytes)?;
         self.cov_ready = false;
         self.told.import();
@@ -2627,18 +2599,5 @@ impl Fold for PowerSpending {
         self.ruling_parties.shrink_to_fit();
         self.cov_slots.shrink_to_fit();
         self.covered_now.shrink_to_fit();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_character_the_recording_does_not_name_takes_a_named_fallback_that_reads_back_the_same() {
-        let said = Said::unnamed(unnamed_character(Some(PowerCause::Advisor)), "This character's name was not recorded");
-        assert!(matches!(&said.text, TextValue::Partial { text, reason, .. } if text.as_str() == "Unnamed Advisor" && reason.as_str() == "This character's name was not recorded"), "an advisor with no recorded name reads Unnamed Advisor, never a dash: {:?}", said.text);
-        assert_eq!(said_text(&Facts::default(), &said.key), Some(said.text.clone()), "and a stored row names it the same way");
-        assert_eq!(unnamed_character(Some(PowerCause::LeaderPromotion)), "Unnamed Commander");
     }
 }

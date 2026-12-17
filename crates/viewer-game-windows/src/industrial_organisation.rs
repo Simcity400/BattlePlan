@@ -52,9 +52,6 @@ use viewer_native_gui::native_gui::{
     self, Assets, Layout, Resources, TextureFile, lifecycle::Instance,
 };
 
-#[cfg(test)]
-mod tests;
-
 const FIXED5_SCALE: f64 = 100_000.0;
 const NOT_RECORDED_VALUE: &str = super::BLANK_VALUE;
 const DETAIL_WINDOW_NAME: &str = "industrial_organisation_detail_window";
@@ -608,13 +605,6 @@ pub fn organisation_history_range(
     first..first + count
 }
 
-pub fn organisation_history_slice(
-    rows: &[IndustrialOrganisationHistoryRow],
-    org_id: u64,
-) -> &[IndustrialOrganisationHistoryRow] {
-    let range = organisation_history_range(rows, org_id);
-    &rows[range]
-}
 
 fn history_record_from_row(row: &IndustrialOrganisationHistoryRow) -> HistoryRecord {
     HistoryRecord {
@@ -628,15 +618,6 @@ fn history_record_from_row(row: &IndustrialOrganisationHistoryRow) -> HistoryRec
     }
 }
 
-pub fn extract_history_records(
-    rows: &[IndustrialOrganisationHistoryRow],
-    org_id: u64,
-) -> Vec<HistoryRecord> {
-    organisation_history_slice(rows, org_id)
-        .iter()
-        .map(history_record_from_row)
-        .collect()
-}
 
 pub fn resolve_history_entry(
     record: HistoryRecord,
@@ -677,17 +658,6 @@ pub fn resolve_history_entry(
     }
 }
 
-pub fn extract_history(
-    rows: &[IndustrialOrganisationHistoryRow],
-    org_id: u64,
-    variants: &Result<&[VariantDefinitionRow], String>,
-    lexical: &Result<&[LexicalTokenRow], String>,
-) -> Vec<HistoryEntry> {
-    extract_history_records(rows, org_id)
-        .into_iter()
-        .map(|record| resolve_history_entry(record, variants, lexical))
-        .collect()
-}
 
 pub struct Loc<'a> {
     localisation: &'a Localisation,
@@ -4232,22 +4202,6 @@ fn prepare_visible_history_icons(
     resolved
 }
 
-#[expect(clippy::too_many_arguments, reason = "window render entry mirrors the host's request parts")]
-pub fn render_data(
-    service: &Service,
-    layers: &ResolvedLayers,
-    content: Option<&Arc<ResolvedContent>>,
-    key: WindowCacheKey,
-    data: OrganisationViewData,
-    text: (&DecodedFrame, &Result<Arc<ScriptedContent>, String>),
-    sub_view: SubView,
-    scale: f32,
-    scroll: &BTreeMap<String, f32>,
-    admitted_gen: Option<(u64, u64)>,
-    cancel: &AtomicBool,
-) -> Result<GameWindowRender, GameWindowError> {
-    made_data(service, layers, content, key, data, text, (sub_view, scale, scroll), admitted_gen, cancel, Wanted::Bitmap)?.bitmap()
-}
 
 #[expect(clippy::too_many_arguments, reason = "window render entry mirrors the host's request parts and which output is wanted")]
 fn made_data(

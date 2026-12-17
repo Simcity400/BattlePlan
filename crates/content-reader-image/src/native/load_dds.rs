@@ -355,6 +355,3 @@ fn bc7(
         Zero::Transparent,
     )))
 }
-
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) mod tests;

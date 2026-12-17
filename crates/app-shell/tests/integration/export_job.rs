@@ -610,7 +610,7 @@ fn a_2160p_video_over_the_memory_budget_is_refused_by_name_before_it_draws_or_st
 
 #[test]
 fn a_2160p_page_video_through_media_foundation_peaks_within_what_its_admission_counts() {
-    use app_harness::capture::{ExportMedia, estimate_export, query_allocator_commitment};
+    use app_capture::capture::{ExportMedia, estimate_export, query_allocator_commitment};
 
     struct Peaks {
         device: wgpu::Device,

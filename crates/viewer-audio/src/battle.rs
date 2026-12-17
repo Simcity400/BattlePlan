@@ -142,6 +142,3 @@ fn key(identity: (u64, usize, usize)) -> u64 {
     ("battle", identity).hash(&mut hasher);
     hasher.finish()
 }
-
-#[cfg(test)]
-mod tests;

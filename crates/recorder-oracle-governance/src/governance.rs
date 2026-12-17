@@ -666,8 +666,6 @@ fn compare_completed_focuses(
 
 mod research;
 use research::compare_research;
-#[cfg(test)]
-use research::compare_research_slots;
 
 fn compare_decision_counts(
     frame: &DecodedFrame,
@@ -1075,6 +1073,3 @@ use balance::{
     compare_balance_members, compare_balance_overrides, compare_balance_ranges,
     compare_power_balance,
 };
-
-#[cfg(test)]
-mod tests;

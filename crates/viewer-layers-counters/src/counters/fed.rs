@@ -1,6 +1,6 @@
 
-use super::{Admits, Counters, PHASES, Sees, Source, TABLES, action};
-use viewer_layer_core::{layers::{Carried, Settling, Fed as Products, Inputs, Layer, Published, Upstream, View}, vision::{SightChange, SightCopy, SightKeys, Vision as VisionLayer}, playhead_host::mirror::{Mirror, Mirrors}};
+use super::{Admits, Counters, PHASES, Sees, TABLES, action};
+use viewer_layer_core::{layers::{Settling, Fed as Products, Inputs, Layer, Published, Upstream, View}, vision::{SightChange, SightCopy, SightKeys, Vision as VisionLayer}, playhead_host::mirror::{Mirror, Mirrors}};
 use crate::relations::{self, Relations};
 use playhead::Step;
 use replay_data::{Hour, rows::TableId};
@@ -12,9 +12,8 @@ use std::{
     time::Instant,
 };
 use viewer_counter_kit::type_tint;
-use viewer_counters_land::members::{LandStacks, Member};
+use viewer_counters_land::members::{LandStacks};
 use viewer_gpu::camera::Placement;
-use viewer_unit_reads::counter_action::Action;
 use viewer_foundation::perspective::{Choice, Vision};
 
 type Relating = Option<(Arc<type_tint::Index>, Option<Arc<relations::Facts>>)>;
@@ -69,7 +68,7 @@ impl Work {
         let Changes { steps, sight, relating, viewing, given, .. } = changes;
         for step in steps {
             self.mirrors.apply(&step);
-            self.model.apply(&step, &self.mirrors);
+            self.model.apply_with(&step, &self.mirrors, &Upstream::new(&[]));
         }
         self.relate(relating);
         if let Some((choice, vision)) = given {
@@ -114,29 +113,9 @@ impl Work {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Default)]
-pub struct Gate {
-    held: std::sync::Mutex<bool>,
-    open: std::sync::Condvar,
-    answered: std::sync::atomic::AtomicUsize,
-}
 
-#[cfg(any(test, feature = "test-support"))]
-impl Gate {
-    fn pass(&self) {
-        let mut held = self.held.lock().unwrap();
-        while *held {
-            held = self.open.wait(held).unwrap();
-        }
-    }
 
-    fn answer(&self, jobs: usize) {
-        self.answered.fetch_add(jobs, Ordering::AcqRel);
-    }
-}
-
-fn run(jobs: mpsc::Receiver<Job>, made: viewer_runtime::landed::Sender<Made>, #[cfg(any(test, feature = "test-support"))] gate: Arc<Gate>) {
+fn run(jobs: mpsc::Receiver<Job>, made: viewer_runtime::landed::Sender<Made>, ) {
     let mut work: Option<Work> = None;
     let mut epoch = 0;
     let mut next = None;
@@ -148,8 +127,6 @@ fn run(jobs: mpsc::Receiver<Job>, made: viewer_runtime::landed::Sender<Made>, #[
                 Err(_) => return,
             },
         };
-        #[cfg(any(test, feature = "test-support"))]
-        gate.pass();
         let started = Instant::now();
         let product = match job {
             Job::Reset { epoch: of, model, mirrors, sight, relating } => {
@@ -162,8 +139,6 @@ fn run(jobs: mpsc::Receiver<Job>, made: viewer_runtime::landed::Sender<Made>, #[
                 held.make(epoch, None, 1, started)
             }
             Job::Frame { epoch: of, .. } if of != epoch => {
-                #[cfg(any(test, feature = "test-support"))]
-                gate.answer(1);
                 continue;
             }
             Job::Frame { changes, .. } => {
@@ -179,8 +154,6 @@ fn run(jobs: mpsc::Receiver<Job>, made: viewer_runtime::landed::Sender<Made>, #[
                             answers += 1;
                         }
                         Job::Frame { .. } => {
-                            #[cfg(any(test, feature = "test-support"))]
-                            gate.answer(1);
                         }
                         reset @ Job::Reset { .. } => {
                             next = Some(reset);
@@ -191,13 +164,9 @@ fn run(jobs: mpsc::Receiver<Job>, made: viewer_runtime::landed::Sender<Made>, #[
                 held.make(epoch, stamp, answers, started)
             }
         };
-        #[cfg(any(test, feature = "test-support"))]
-        let answers = product.answers;
         if made.send(product).is_err() {
             return;
         }
-        #[cfg(any(test, feature = "test-support"))]
-        gate.answer(answers);
     }
 }
 
@@ -228,14 +197,6 @@ pub struct Fed {
     worker_held: usize,
     stopped: bool,
     tally: Tally,
-    #[cfg(any(test, feature = "test-support"))]
-    gate: Arc<Gate>,
-    #[cfg(any(test, feature = "test-support"))]
-    sent: usize,
-    #[cfg(any(test, feature = "test-support"))]
-    blocked: u64,
-    #[cfg(any(test, feature = "test-support"))]
-    taken: u64,
 }
 
 impl Fed {
@@ -259,14 +220,6 @@ impl Fed {
             worker_held: 0,
             stopped: false,
             tally: Tally::default(),
-            #[cfg(any(test, feature = "test-support"))]
-            gate: Arc::default(),
-            #[cfg(any(test, feature = "test-support"))]
-            sent: 0,
-            #[cfg(any(test, feature = "test-support"))]
-            blocked: 0,
-            #[cfg(any(test, feature = "test-support"))]
-            taken: 0,
         }
     }
 
@@ -274,9 +227,6 @@ impl Fed {
         self.stacks.as_ref()
     }
 
-    pub fn sources_acting(&self) -> impl Iterator<Item = (Source, impl Iterator<Item = (&Member, Action)> + '_)> + '_ {
-        self.stacks.iter().flat_map(|stacks| stacks.iter()).map(|(&source, members)| (source, members.iter().map(|(member, action)| (member, *action))))
-    }
 
     pub fn admitted(&self, province: u32) -> bool {
         self.admits.as_ref().is_none_or(|admits| admits(province))
@@ -327,31 +277,10 @@ impl Fed {
         model
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn hold_worker(&self, held: bool) {
-        *self.gate.held.lock().unwrap() = held;
-        self.gate.open.notify_all();
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn answered(&self) -> bool {
-        self.gate.answered.load(Ordering::Acquire) == self.sent
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn blocked(&self) -> u64 {
-        self.blocked
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn taken(&self) -> u64 {
-        self.taken
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn applied_hour(&self) -> Option<Hour> {
-        self.products.applied_hour()
-    }
 
     fn viewing(&self) -> Viewing {
         Viewing { camera: self.spec.camera, hidden: self.spec.hidden }
@@ -362,10 +291,6 @@ impl Fed {
             && jobs.send(job).is_ok()
         {
             self.owed += 1;
-            #[cfg(any(test, feature = "test-support"))]
-            {
-                self.sent += 1;
-            }
         }
     }
 
@@ -373,10 +298,6 @@ impl Fed {
         if let Some(receive) = &self.made {
             loop {
                 let made = if wait && self.owed > 0 {
-                    #[cfg(any(test, feature = "test-support"))]
-                    {
-                        self.blocked += 1;
-                    }
                     receive.recv().map_err(|_| mpsc::TryRecvError::Disconnected)
                 } else {
                     receive.try_recv()
@@ -401,10 +322,6 @@ impl Fed {
             let tally = &mut self.tally;
             (tally.products, tally.jobs, tally.made_ns, tally.made_ns_worst) = (tally.products + 1, tally.jobs + made.answers as u64, tally.made_ns + made.made_ns, tally.made_ns_worst.max(made.made_ns));
             (self.stacks, self.admits, self.refused, self.marked, self.phases, self.worker_held) = (Some(made.stacks), made.admits, made.refused, made.marked, made.phases, made.held);
-            #[cfg(any(test, feature = "test-support"))]
-            {
-                self.taken += 1;
-            }
         }
         if self.stopped {
             self.stacks = None;
@@ -433,10 +350,6 @@ impl Layer for Fed {
         self.spec.inputs(view, inputs)
     }
 
-    fn moved_at(&self, step: &playhead::Step, mirrors: &Mirrors, into: &mut viewer_unit_reads::counter_move::MovedHours) {
-        self.spec.moved_at(step, mirrors, into);
-    }
-
     fn moving(&self) -> Option<viewer_layer_core::layers::Moving> {
         self.spec.moving()
     }
@@ -445,15 +358,11 @@ impl Layer for Fed {
         if self.jobs.is_none() {
             let (jobs, receive) = mpsc::channel();
             let (send, made) = viewer_runtime::landed::channel();
-            #[cfg(any(test, feature = "test-support"))]
-            let gate = Arc::clone(&self.gate);
             thread::Builder::new().name("counters fold".into()).spawn(move || {
                 viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Kept);
                 run(
                     receive,
                     send,
-                    #[cfg(any(test, feature = "test-support"))]
-                    gate,
                 )
             })?;
             (self.jobs, self.made) = (Some(jobs), Some(made));
@@ -481,11 +390,7 @@ impl Layer for Fed {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
-        self.compose_with(mirrors, &Upstream::new(&[]))
-    }
-
-    fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         self.products.applied(step);
     }
 
@@ -538,14 +443,6 @@ impl Layer for Fed {
         self.join(mirrors, upstream, settling)
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
-        self.settle_with(mirrors, &Upstream::new(&[]), settling)
-    }
-
-
-    fn carried(&self) -> Carried {
-        Carried::default()
-    }
 
     fn published(&self) -> Published {
         if self.stopped {
@@ -556,10 +453,6 @@ impl Layer for Fed {
 
     fn held(&self) -> usize {
         self.worker_held + self.waiting.capacity() * 8
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }
 

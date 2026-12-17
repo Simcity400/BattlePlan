@@ -23,7 +23,6 @@ pub const PLACE: usize = 5;
 pub const EVENT: usize = 6;
 pub const KILLER: usize = 7;
 pub const AFTER: usize = 8;
-pub const KILLER_DIVISION: usize = 9;
 pub const KIND: usize = 10;
 pub const COUNTRY_KIND: usize = 11;
 

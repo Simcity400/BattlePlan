@@ -1,8 +1,8 @@
 use scene_marks::{Key, Rect, Stamp};
-use widget_core::model::{Cell, RowKey, Table};
-use widget_core::stamp::{At, row_stamp, unchanged};
+use widget_core::model::{RowKey, Table};
+use widget_core::stamp::{at, row_stamp, unchanged};
 use widget_core::ctx::FlagSet;
-use widget_core::{Art, Ctx, ListState, Previous, Rows, TextValue};
+use widget_core::{Art, Ctx, Previous, Rows, TextValue};
 
 use crate::meter::facts::{Cols, Facts, cell, compose, heading, is_heading, line_of};
 use crate::meter::family::Meters;
@@ -22,39 +22,7 @@ impl MeterTarget {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct MeterState {
-    pub list: ListState<MeterTarget>,
-    pub folded: Vec<RowKey>,
-    pub every: bool,
-}
-
-impl MeterState {
-    pub fn is_folded(&self, key: &RowKey) -> bool {
-        self.folded.contains(key)
-    }
-
-    pub fn toggled(&self, key: &RowKey) -> MeterState {
-        let mut state = self.clone();
-        match state.folded.iter().position(|k| k == key) {
-            Some(at) => {
-                state.folded.remove(at);
-            }
-            None => state.folded.push(key.clone()),
-        }
-        state
-    }
-
-    pub fn saved(&self) -> Vec<String> {
-        let mut keys: Vec<String> = self.folded.iter().map(|k| k.as_str().to_owned()).collect();
-        keys.sort_unstable();
-        keys
-    }
-
-    pub fn with_saved(&self, folded: &[String]) -> MeterState {
-        MeterState { folded: folded.iter().map(|k| RowKey::from(k.as_str())).collect(), ..self.clone() }
-    }
-}
+pub type MeterState = crate::layout::Folding<MeterTarget>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ids {
@@ -183,21 +151,6 @@ impl Rows<MeterTarget> for RowsOf<'_> {
     }
 }
 
-pub fn layout(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState, body: Rect, cx: &Ctx<'_>) -> MeterLayout {
-    layout_from(model, next, state, body, cx, None)
-}
-
-pub fn relayout(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, Meters>) -> MeterLayout {
-    layout_from(model, next, state, body, cx, Some(previous))
-}
-
-fn at<'a>(t: &'a Table, hint: usize, key: &RowKey) -> Option<At<'a, Cell>> {
-    match t.rows().get(hint) {
-        Some(r) if r.key == *key => Some((t, hint)),
-        _ => t.position(key).map(|i| (t, i)),
-    }
-}
-
 fn later<'a>(next: Option<&'a (&'a MeterModel, Cols)>, i: usize, key: &RowKey) -> Option<Facts<'a>> {
     let (n, nc) = next?;
     let (_, j) = at(&n.rows, i, key)?;
@@ -212,7 +165,7 @@ struct Prior<'a> {
     rows: Vec<Placed>,
 }
 
-fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Meters>>) -> MeterLayout {
+pub fn layout(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Meters>>) -> MeterLayout {
     let st = &cx.styles.meter;
     let t = &model.rows;
     let folding = previous.as_ref().is_some_and(|p| p.state.folded != state.folded);

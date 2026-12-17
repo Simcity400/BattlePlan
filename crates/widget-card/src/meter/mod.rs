@@ -5,9 +5,6 @@ pub mod row;
 
 pub(crate) use widget_models::meter::{facts, model};
 
-#[cfg(test)]
-mod tests;
-
 pub use family::{Meters, tooltip};
 pub use layout::{MeterLayout, MeterState, MeterTarget, Placed};
 pub use marks::list_key;

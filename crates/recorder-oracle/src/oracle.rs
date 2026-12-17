@@ -7,22 +7,14 @@ use std::{
 };
 
 use content_reader_layers::ResolveOptions;
-#[cfg(test)]
-use content_reader_save::Decimal;
 use content_reader_save::{self as save, Save};
 use replay::{campaign::SeekResult, campaign::recorded::Recorded as Recording};
-#[cfg(test)]
-use replay_data::rows::TableRows;
 use replay_data::{
     BranchId, Hour, identity::SampleBoundary, identity::Verification, rows::TableId, rows::tables,
 };
 use replay_frame::frame::DecodedFrame;
-#[cfg(test)]
-use replay_frame::frame::TableView;
 
 use self::support::*;
-#[cfg(test)]
-use recorder_oracle_support::fixtures;
 use recorder_oracle_support::support;
 
 use recorder_oracle_air::air;
@@ -34,16 +26,12 @@ use recorder_oracle_combat_log::combat_log;
 use recorder_oracle_construction::construction;
 use recorder_oracle_core::core;
 use recorder_oracle_counters::counters;
-#[cfg(test)]
-mod country_emissions;
 use recorder_oracle_economy::economy;
 use recorder_oracle_equipment_destruction::equipment_destruction;
 use recorder_oracle_event_feed::{choice_links, event_feed, map_events};
 use recorder_oracle_faction_theatres::faction_theatres;
 use recorder_oracle_factories::factories;
 use recorder_oracle_fog::fog;
-#[cfg(test)]
-mod fresh_movement_tests;
 use recorder_oracle_game_score::game_score;
 mod surrender;
 use recorder_oracle_governance::governance;
@@ -70,16 +58,12 @@ use recorder_oracle_selected_routes::selected_routes;
 use recorder_oracle_session::session;
 use recorder_oracle_stability::stability;
 use recorder_oracle_support::report;
-#[cfg(test)]
-mod state_history_tests;
 use recorder_oracle_supply_trains::supply_trains;
 use recorder_oracle_unit_combat_references::unit_combat_references;
 use recorder_oracle_visibility::visibility;
 use recorder_oracle_wars::wars;
 use recorder_oracle_weather::weather;
 
-#[cfg(test)]
-use self::relations::saved_country_slot;
 use self::relations::{
     compare_country_intel, compare_faction_goals, compare_factions, compare_relation_opinions,
     compare_relation_tuples, compare_war_relations,
@@ -96,9 +80,6 @@ use self::core::{
     compare_boundary_counters, compare_countries, compare_players, compare_province_names,
     compare_provinces, compare_state_flags, compare_states,
 };
-
-#[cfg(test)]
-use self::report::recorded_table_counts;
 
 use self::report::{Report, is_load_hour, last_read_hours};
 
@@ -1576,35 +1557,6 @@ fn compare_extended(
             report,
         )
     });
-}
-
-#[cfg(test)]
-#[path = "oracle/report_tests.rs"]
-mod reporting_tests;
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-#[test]
-fn validation_refusal_is_incomplete_even_when_publication_was_deferred() {
-    let (mut frame, _, _, _) = fixtures::fixture();
-    frame.tables[TableId::OperationCompletions.index()] = TableView::Unavailable {
-        reason: "spool validation failed: OperationCompletions: row 7 column country: missing or not recorded row field".into(),
-    }.into();
-    let mut report = Report::default();
-    report.record_tables(&frame);
-    report
-        .deferred_tables
-        .insert(TableId::OperationCompletions, "publication pending".into());
-    assert_eq!(report.unavailable_tables(), 1);
-    assert!(
-        report
-            .outcome()
-            .unwrap_err()
-            .to_string()
-            .contains("comparison incomplete")
-    );
 }
 
 fn recorded_facts(replay: &Recording) -> Result<content_reader_layers::content::facts::Pack, String> {

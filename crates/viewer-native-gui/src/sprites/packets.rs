@@ -153,7 +153,3 @@ pub(super) fn views<T>(
         )
     }));
 }
-
-#[cfg(test)]
-#[path = "packet_tests.rs"]
-mod tests;

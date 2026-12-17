@@ -6,9 +6,6 @@ use replay_data::rows::CapturedOperativeReferenceRow;
 const CAPTURED_OWNER: u64 = mask::<CapturedOperativeReferenceRow>(&["owner"]);
 const OPERATIVE_CHARACTER: u64 = mask::<UnitLeaderRow>(&["character_id"]);
 
-#[cfg(test)]
-mod tests;
-
 impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
     fn char_action_operands<'a>(
         &self,

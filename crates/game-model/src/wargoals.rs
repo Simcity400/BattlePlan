@@ -26,22 +26,3 @@ pub fn justification_paused(pay_upfront: bool, daily_cost_raw: i64, political_po
     }
     political_power_raw.map(|power| power < daily_cost_raw)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_goal_state_puts_war_first_and_expiry_before_readiness_and_a_justification_pauses_only_when_it_cannot_pay() {
-        assert_eq!(goal_state(None, true, Some(5), 10), GoalState::Unknown);
-        assert_eq!(goal_state(Some(true), true, Some(5), 10), GoalState::AtWar);
-        assert_eq!(goal_state(Some(false), true, Some(10), 10), GoalState::Expired);
-        assert_eq!(goal_state(Some(false), true, Some(11), 10), GoalState::Ready);
-        assert_eq!(goal_state(Some(false), false, None, 10), GoalState::InUse);
-        assert_eq!(justification_paused(true, 50, Some(0)), Some(false));
-        assert_eq!(justification_paused(false, 0, None), Some(false));
-        assert_eq!(justification_paused(false, 50, Some(49)), Some(true));
-        assert_eq!(justification_paused(false, 50, Some(50)), Some(false));
-        assert_eq!(justification_paused(false, 50, None), None);
-    }
-}

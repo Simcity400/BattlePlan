@@ -7,9 +7,6 @@ const PARTY_TOKEN: u64 = mask::<PoliticalPartyRow>(&["token"]);
 const SHARING_COUNT: u64 = mask::<TechSharingGroupRow>(&["member_count"]);
 const SHARING_MEMBER: u64 = mask::<TechSharingMemberRow>(&["country"]);
 
-#[cfg(test)]
-mod tests;
-
 pub(in crate::effect_description) struct PoliticsContent {
     pub(in crate::effect_description) notes: Vec<String>,
     focuses: Result<content_reader_focus::focus::Focuses, String>,

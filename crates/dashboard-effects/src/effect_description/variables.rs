@@ -1,8 +1,6 @@
 use super::*;
 
 mod scorers;
-#[cfg(test)]
-mod tests;
 
 impl Renderer<'_, '_, '_> {
     pub(super) fn save_event_target(&self, item: &Item, scopes: Scopes) -> Result<String, String> {

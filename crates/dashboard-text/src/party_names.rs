@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct PartyNaming {
     pub token: String,
     pub tag: Option<String>,
@@ -60,6 +60,3 @@ pub fn party_key_for_tag_checked(
         )
     })
 }
-
-#[cfg(test)]
-mod tests;

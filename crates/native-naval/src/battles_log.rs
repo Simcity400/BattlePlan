@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Hour, In, Input, Seed};
-use dataset::handover::{self, Kept};
+use dataset::handover::{self, Kept, i32_of, id_of, put_i32, put_id, put_u32, unit_of};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, LogOut, Occurrence};
 use dataset::rows::reason;
@@ -287,7 +287,7 @@ fn side_cell(countries: &[u32], missing: &Option<String>) -> Cell {
     }
 }
 
-fn compute_ic(lost: &BTreeMap<u128, Option<i64>>, sunk: [Option<u32>; 2]) -> [Option<i64>; 2] {
+pub(crate) fn compute_ic(lost: &BTreeMap<u128, Option<i64>>, sunk: [Option<u32>; 2]) -> [Option<i64>; 2] {
     std::array::from_fn(|side| {
         let (count, sum) = lost
             .iter()
@@ -367,19 +367,7 @@ const RESULT_IDS: u8 = handover::OWN + 2;
 const BATTLES: u8 = handover::OWN + 3;
 const ACTIVE_LIVE: u8 = handover::OWN + 4;
 
-fn put_i32(w: &mut Writer, value: &i32) {
-    w.i64(i64::from(*value));
-}
-
-fn i32_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
-    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
-}
-
-fn put_u32(w: &mut Writer, value: &u32) {
-    w.u64(u64::from(*value));
-}
-
-fn u32_read(r: &mut Reader<'_>) -> Result<u32, CodecError> {
+pub(crate) fn u32_read(r: &mut Reader<'_>) -> Result<u32, CodecError> {
     u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)
 }
 
@@ -392,19 +380,7 @@ fn pair_of(r: &mut Reader<'_>) -> Result<[Option<u32>; 2], CodecError> {
     Ok([r.opt(u32_read)?, r.opt(u32_read)?])
 }
 
-fn put_id(id: &u64, w: &mut Writer) {
-    w.u64(*id);
-}
-
-fn id_of(r: &mut Reader<'_>) -> Result<u64, CodecError> {
-    r.u64()
-}
-
 fn put_unit(_: &(), _: &mut Writer) {}
-
-fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
-    Ok(())
-}
 
 fn put_battle(state: &BattleState, w: &mut Writer) {
     match state.key {
@@ -619,13 +595,13 @@ impl BattlesFold {
     }
 }
 
-fn push_unique(list: &mut Vec<u32>, slot: u32) {
+pub(crate) fn push_unique(list: &mut Vec<u32>, slot: u32) {
     if !list.contains(&slot) {
         list.push(slot);
     }
 }
 
-fn u32_of(table: &In<'_>, col: usize, slot: u32) -> Option<u32> {
+pub(crate) fn u32_of(table: &In<'_>, col: usize, slot: u32) -> Option<u32> {
     table.number(col, slot).and_then(|v| u32::try_from(v).ok())
 }
 
@@ -1041,10 +1017,7 @@ impl Stream for BattlesFold {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::LOG, LIVE_IDS, RESULT_IDS, BATTLES, ACTIVE_LIVE])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the naval battles log's loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the naval battles log's loose fields are not one record")?;
         self.next_id = handover::read("naval battles log's fields", bytes, |r| r.u64())?;
         self.told.import();
         self.out.import(handover::LOG, records)?;
@@ -1066,247 +1039,5 @@ impl Stream for BattlesFold {
 
     fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
         self.out.closed(out);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use dataset::definitions::{Decision, DefinitionSource, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, TokenOf};
-    use dataset::log::Filter;
-    use dataset::log_read::Ask;
-    use dataset::testing::{Campaign, recording, snapshot};
-    use dataset::Registration;
-    use replay_data::rows::{
-        CountryLinkRow, NavalBattleRow, NavalCombatParticipantRow, NavalCombatRow, NavalCombatShipRow, NavalResultCountryRow, NavalResultRow, Recorded, VariantStatsRow,
-    };
-    use timeline::Span;
-
-    use super::*;
-
-    struct BattleDefs;
-
-    impl DefinitionSource for BattleDefs {
-        fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
-        fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
-        fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
-        fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
-        fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
-        fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
-        fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
-        fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
-        fn strategic_region(&self, id: u32) -> Result<Option<StrategicRegion>, String> {
-            Ok(match id {
-                1 => Some(StrategicRegion { name_key: "ZZ_SEA_SOLVIK".to_owned(), sea: Ok(true), naval_terrain: None }),
-                2 => Some(StrategicRegion { name_key: "ZZ_SEA_BEX".to_owned(), sea: Ok(true), naval_terrain: None }),
-                _ => None,
-            })
-        }
-        fn province_strategic_region(&self, province: u32) -> Result<Option<u32>, String> {
-            Ok(match province {
-                42 => Some(1),
-                60 => Some(2),
-                _ => None,
-            })
-        }
-        fn digest(&self, hash: &mut Hasher) {
-            hash.update(b"naval-battles-test-defs/v1");
-        }
-    }
-
-    fn test_facts() -> Facts {
-        let mut names = Names::default();
-        names.insert("ZZ_SEA_SOLVIK", "Solvik Sound");
-        names.insert("ZZ_SEA_BEX", "Bex Bay");
-        Facts {
-            names: Arc::new(names),
-            definitions: Arc::new(Definitions::with_source(Arc::new(BattleDefs))),
-            ..Facts::default()
-        }
-    }
-
-    fn campaign() -> Campaign {
-        let rec = recording(1, |s, h| {
-            if h > 9 {
-                return;
-            }
-            let links = [CountryLinkRow { id: 100, canonical_slot: 1 }, CountryLinkRow { id: 200, canonical_slot: 2 }];
-            snapshot(s, TableId::CountryLinks, &links);
-            let mut stats = VariantStatsRow { variant: 50, ..Default::default() };
-            stats.values[VariantStatsRow::BUILD_COST_IC] = Some(350_000);
-            snapshot(s, TableId::VariantStats, &[stats]);
-
-            match h {
-                0 => {
-                    snapshot::<NavalBattleRow>(s, TableId::NavalBattles, &[]);
-                    snapshot::<NavalResultRow>(s, TableId::NavalResults, &[]);
-                    snapshot::<NavalCombatRow>(s, TableId::NavalCombats, &[]);
-                    snapshot::<NavalCombatParticipantRow>(s, TableId::NavalCombatParticipants, &[]);
-                    snapshot::<NavalCombatShipRow>(s, TableId::NavalCombatShips, &[]);
-                    snapshot::<NavalResultObservationRow>(s, TableId::NavalResultObservations, &[]);
-                    snapshot::<NavalResultCountryRow>(s, TableId::NavalResultCountries, &[]);
-                }
-                1 => {
-                    snapshot(s, TableId::NavalBattles, &[NavalBattleRow {
-                        combat: 77,
-                        first_hour: 1,
-                        attacker_sunk: Recorded::Value(0),
-                        defender_sunk: Recorded::Value(1),
-                        attacker_convoys_sunk: Recorded::Value(0),
-                        defender_convoys_sunk: Recorded::Value(0),
-                        ..Default::default()
-                    }]);
-                    snapshot::<NavalResultRow>(s, TableId::NavalResults, &[]);
-                    snapshot(s, TableId::NavalCombats, &[NavalCombatRow { id: 77, province: 42, ..Default::default() }]);
-                    snapshot(s, TableId::NavalCombatParticipants, &[
-                        NavalCombatParticipantRow { combat: 77, side: 0, battle_slot: 0, ship: 10, owner: 100, state: 0 },
-                        NavalCombatParticipantRow { combat: 77, side: 1, battle_slot: 0, ship: 20, owner: 200, state: 0x20 },
-                    ]);
-                    snapshot(s, TableId::NavalCombatShips, &[
-                        NavalCombatShipRow { combat: 77, side: 1, battle_slot: 0, ship: 20, owner: 200, state: 0x20, variant: 50, ..Default::default() },
-                    ]);
-                    snapshot::<NavalResultObservationRow>(s, TableId::NavalResultObservations, &[]);
-                    snapshot::<NavalResultCountryRow>(s, TableId::NavalResultCountries, &[]);
-                }
-                2 => {
-                    snapshot::<NavalBattleRow>(s, TableId::NavalBattles, &[]);
-                    snapshot(s, TableId::NavalResults, &[NavalResultRow {
-                        id: 900,
-                        province: 42,
-                        result_hour: 2,
-                        winning_side: 1,
-                        ..Default::default()
-                    }]);
-                    snapshot::<NavalCombatRow>(s, TableId::NavalCombats, &[]);
-                    snapshot::<NavalCombatParticipantRow>(s, TableId::NavalCombatParticipants, &[]);
-                    snapshot::<NavalCombatShipRow>(s, TableId::NavalCombatShips, &[]);
-                    snapshot(s, TableId::NavalResultObservations, &[NavalResultObservationRow {
-                        result: 900,
-                        refusal: NavalResultObservationRow::OBSERVED,
-                        combat: 77,
-                        first_hour: Recorded::Value(1),
-                        attacker_ships: Recorded::Value(1),
-                        attacker_convoys: Recorded::Value(0),
-                        attacker_sunk: Recorded::Value(0),
-                        attacker_convoys_sunk: Recorded::Value(0),
-                        defender_ships: Recorded::Value(1),
-                        defender_convoys: Recorded::Value(0),
-                        defender_sunk: Recorded::Value(1),
-                        defender_convoys_sunk: Recorded::Value(0),
-                        ..Default::default()
-                    }]);
-                    snapshot(s, TableId::NavalResultCountries, &[
-                        NavalResultCountryRow { result: 900, list: 0, country: 100, ordinal: 0 },
-                        NavalResultCountryRow { result: 900, list: 1, country: 200, ordinal: 0 },
-                    ]);
-                }
-                3 => {
-                    snapshot(s, TableId::NavalBattles, &[NavalBattleRow {
-                        combat: 88,
-                        first_hour: 3,
-                        attacker_sunk: Recorded::Value(0),
-                        defender_sunk: Recorded::Value(0),
-                        attacker_convoys_sunk: Recorded::Value(0),
-                        defender_convoys_sunk: Recorded::Value(0),
-                        ..Default::default()
-                    }]);
-                    snapshot::<NavalResultRow>(s, TableId::NavalResults, &[]);
-                    snapshot(s, TableId::NavalCombats, &[NavalCombatRow { id: 88, province: 55, ..Default::default() }]);
-                    snapshot(s, TableId::NavalCombatParticipants, &[
-                        NavalCombatParticipantRow { combat: 88, side: 0, battle_slot: 0, ship: 30, owner: 100, state: 0 },
-                    ]);
-                    snapshot::<NavalCombatShipRow>(s, TableId::NavalCombatShips, &[]);
-                    snapshot::<NavalResultObservationRow>(s, TableId::NavalResultObservations, &[]);
-                    snapshot::<NavalResultCountryRow>(s, TableId::NavalResultCountries, &[]);
-                }
-                4 => {
-                    snapshot::<NavalBattleRow>(s, TableId::NavalBattles, &[]);
-                    snapshot::<NavalResultRow>(s, TableId::NavalResults, &[]);
-                    snapshot::<NavalCombatRow>(s, TableId::NavalCombats, &[]);
-                    snapshot::<NavalCombatParticipantRow>(s, TableId::NavalCombatParticipants, &[]);
-                    snapshot::<NavalCombatShipRow>(s, TableId::NavalCombatShips, &[]);
-                    snapshot::<NavalResultObservationRow>(s, TableId::NavalResultObservations, &[]);
-                    snapshot::<NavalResultCountryRow>(s, TableId::NavalResultCountries, &[]);
-                }
-                5 | 6 => {}
-                _ => {
-                    snapshot::<NavalBattleRow>(s, TableId::NavalBattles, &[]);
-                    snapshot(s, TableId::NavalResults, &[NavalResultRow {
-                        id: 950,
-                        province: 60,
-                        result_hour: 7,
-                        flag_a: 1,
-                        winning_side: 2,
-                        ..Default::default()
-                    }]);
-                    snapshot::<NavalCombatRow>(s, TableId::NavalCombats, &[]);
-                    snapshot::<NavalCombatParticipantRow>(s, TableId::NavalCombatParticipants, &[]);
-                    snapshot::<NavalCombatShipRow>(s, TableId::NavalCombatShips, &[]);
-                    snapshot::<NavalResultObservationRow>(s, TableId::NavalResultObservations, &[]);
-                    snapshot(s, TableId::NavalResultCountries, &[
-                        NavalResultCountryRow { result: 950, list: 0, country: 200, ordinal: 0 },
-                        NavalResultCountryRow { result: 950, list: 1, country: 100, ordinal: 0 },
-                    ]);
-                }
-            }
-        });
-        Campaign {
-            facts: test_facts(),
-            recording: rec,
-            stretches: vec![(0, 0, 5), (0, 7, 9)],
-            span: Span::new(0, 9).unwrap(),
-            witnessed: BTreeMap::new(),
-        }
-    }
-
-    #[test]
-    fn battles_log_tracks_live_to_result_amendment_ended_without_result_and_port_strike() {
-        let campaign = campaign();
-        let reg = Registration::Stream(&DATASET);
-        let instance = BATTLES_LOG.instance(BATTLES_LOG.defaults());
-        let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
-
-        let at1 = baked.page(1, Ask { offset: 0, limit: 10, filter: None, sift: Default::default() });
-        assert_eq!(at1.total, 1);
-        let live = &at1.rows[0].occurrence;
-        assert_eq!(battle_key(live), Some(NavalBattleKey::Live { combat: 77, first_hour: 1 }));
-        assert_eq!(live.cells[COL_BATTLE], known_text("Solvik Sound"));
-        assert_eq!(live.cells[COL_RESULT], known_text(STATUS_ONGOING));
-        assert!(matches!(&live.cells[COL_DEFENDER_SUNK], Cell::Value(Value::Partial { bound: Bound::AtLeast, .. })));
-        assert!(matches!(&live.cells[COL_DEFENDER_IC], Cell::Value(Value::Partial { value, bound: Bound::AtLeast, .. }) if *value == Fixed::from_i64(350_000, FIXED5).unwrap()));
-
-        let at2 = baked.page(2, Ask { offset: 0, limit: 10, filter: None, sift: Default::default() });
-        assert_eq!(at2.total, 1);
-        let resolved = &at2.rows[0].occurrence;
-        assert_eq!(battle_key(resolved), Some(NavalBattleKey::Live { combat: 77, first_hour: 1 }));
-        assert_eq!(resolved.cells[COL_RESULT], known_text(STATUS_ATTACKER_WON));
-        assert_eq!(resolved.cells[COL_DEFENDER_SUNK], Cell::Value(Value::known(Fixed::integer(1))));
-        assert_eq!(resolved.cells[COL_DEFENDER_IC], Cell::Value(Value::known(Fixed::from_i64(350_000, FIXED5).unwrap())));
-
-        let at4 = baked.page(4, Ask { offset: 0, limit: 10, filter: None, sift: Default::default() });
-        assert_eq!(at4.total, 2);
-        assert!(matches!(
-            &at4.rows[0].occurrence.cells[COL_BATTLE],
-            Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Sea zone 55" && reason.as_str().contains("game content")
-        ));
-        assert_eq!(at4.rows[0].occurrence.cells[COL_RESULT], known_text(STATUS_ENDED));
-
-        let at9 = baked.page(9, Ask { offset: 0, limit: 10, filter: None, sift: Default::default() });
-        assert_eq!(at9.total, 3);
-        assert!(at9.bounded);
-        let strike = &at9.rows[0].occurrence;
-        assert_eq!(battle_key(strike), Some(NavalBattleKey::Result { id: 950 }));
-        assert_eq!(strike.cells[COL_RESULT], known_text(STATUS_DEFENDER_WON));
-        assert_eq!(strike.cells[COL_BATTLE], known_text("Port strike · Bex Bay"));
-
-        let slot2 = baked.page(4, Ask { offset: 0, limit: 10, filter: Some(Filter::one(COL_COUNTRY as u8, 2)), sift: Default::default() });
-        assert_eq!(slot2.total, 1);
-    }
-
-    #[test]
-    fn naval_battles_log_holds_bakes_property_carried_check_and_pin() {
-        let campaign = campaign();
-        let reg = Registration::Stream(&DATASET);
-        let instance = BATTLES_LOG.instance(BATTLES_LOG.defaults());
-        dataset_fixtures::shapes::property(&campaign, reg, &instance, 16).unwrap();
     }
 }

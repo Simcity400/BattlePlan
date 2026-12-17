@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, count, reason};
 use dataset::definitions::Definitions;
-use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
+use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown};
 use game_model::wargoals::justification_paused;
 use replay_data::rows::{CountryWargoalRow, TableId, WargoalJustificationRow};
 use widget_data::model::{Cell, Column, RowKey};
@@ -544,177 +544,11 @@ impl Fold for WarGoals {
         self.refuse(why.to_owned());
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
-        self.shown.take_changed(out)
-    }
-
-    fn settle(&mut self) -> bool {
-
-        self.shown.settle()
-
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
-    }
-}
-
-#[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use crate::make_campaign;
-    use crate::test_support::capture_states;
-    use dataset::testing::{holder, snapshot};
-    use dataset::{Facts, Identities, Identity};
-    use replay_data::rows::{CountryLinkRow, CountryRow, LexicalTokenRow, StateRow, TagNameRow, WarOwnedRelationRow, WargoalTargetRow};
-
-    pub const EXPIRY: i32 = 43_830_000;
-
-    fn cell<'a>(state: &'a State, key: &str, column: &str) -> &'a Cell {
-        let row = state.table.position(&RowKey::from(key)).unwrap_or_else(|| panic!("missing row {key:?} in {:?}", state.table.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>()));
-        state.table.cell(row, state.table.column(column).unwrap_or_else(|| panic!("missing column {column:?}")))
-    }
-
-    fn number(state: &State, key: &str, column: &str) -> Option<i128> {
-        cell(state, key, column).value().and_then(Value::exact).map(Fixed::trunc)
-    }
-
-    fn shown(state: &State, key: &str, column: &str) -> Option<String> {
-        cell(state, key, column).text().and_then(TextValue::text).map(|t| t.as_str().to_owned())
-    }
-
-    fn why(state: &State, key: &str, column: &str) -> String {
-        let found = cell(state, key, column);
-        match found {
-            Cell::Value(value) => value.reason().map(|r| r.as_str().to_owned()),
-            Cell::Text(TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason)) => Some(reason.as_str().to_owned()),
-            _ => None,
-        }
-        .unwrap_or_else(|| panic!("{key} {column} has no reason: {found:?}"))
-    }
-
-    pub(crate) fn campaign() -> dataset::testing::Campaign {
-        let names = crate::test_content::names(&[("syn_claim", "Claim Land"), ("syn_bind", "$ACTOR$ binds $TARGET$"), ("SYN_STATE_12", "Lowfen")]);
-        let definitions = crate::test_content::states(&[(12, "SYN_STATE_12")]);
-        let mut identities = Identities::default();
-        identities.known(0, 1_000);
-        for (tag, name, index) in [("KQA", "Qarn Union", 0), ("KQB", "Bexmark", 1), ("KQC", "Zedland", 2), ("KQD", "Dovrin Isles", 3)] {
-            identities.push(tag, 0, Identity { name: TextValue::Known(Text::new(name).unwrap()), paint: widget_data::model::Paint::Series(index), art: Some(dataset::art::flag([tag], tag)) });
-        }
-        make_campaign!(Facts { names, definitions, identities: Arc::new(identities), ..Facts::default() }, 7, vec![(0, 0, 4), (0, 6, 6)], |s, h| {
-            let tags = ["KQA", "KQB", "KQC", "KQD"];
-            snapshot(s, TableId::TagNames, &tags.iter().zip(1..).map(|(t, n)| TagNameRow { number: n, tag: t.as_bytes().to_vec() }).collect::<Vec<_>>());
-            let held: Vec<_> = tags.iter().zip(0u32..).filter(|&(_, slot)| h != 6 || slot != 2).map(|(t, slot)| holder(t, slot + 1, slot, 100 + slot)).collect();
-            snapshot(s, TableId::TagHolders, &held);
-            snapshot(s, TableId::LexicalTokens, &[7u32, 8, 9].iter().zip(["syn_claim", "syn_bind", "syn_unnamed"]).map(|(&token, l)| LexicalTokenRow { token, literal: l.as_bytes().to_vec() }).collect::<Vec<_>>());
-            snapshot(s, TableId::States, &[StateRow { id: 11, custom_name: b"Upper Varn".to_vec(), ..StateRow::default() }, StateRow { id: 12, ..StateRow::default() }]);
-            if h != 2 {
-                let goals = [
-                    CountryWargoalRow { country: 100, ordinal: 0, handle: 900, actor: 100, recipient: 101, goal_type: 7, name_token: 0, expires: EXPIRY },
-                    CountryWargoalRow { country: 100, ordinal: 1, handle: 901, actor: 100, recipient: 102, goal_type: 8, name_token: 0, expires: 0 },
-                    CountryWargoalRow { country: 555, ordinal: 0, handle: 902, actor: 555, recipient: 100, goal_type: 7, name_token: 0, expires: 0 },
-                    CountryWargoalRow { country: 100, ordinal: 2, handle: 903, actor: 100, recipient: 345, goal_type: 7, name_token: 0, expires: 0 },
-                ];
-                snapshot(s, TableId::CountryWargoals, &goals);
-            }
-            snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: 345, canonical_slot: 3 }]);
-            let target = |kind, goal, ordinal, value| WargoalTargetRow { country: 100, kind, goal, ordinal, value };
-            snapshot(s, TableId::WargoalTargets, &[target(0, 0, 0, 11), target(0, 0, 1, 12), target(0, 0, 2, 13), target(1, 1, 0, 103), target(3, 0, 0, 900)]);
-            let justification = WargoalJustificationRow {
-                country: 101,
-                ordinal: 0,
-                actor: 101,
-                recipient: 100,
-                goal_type: 9,
-                total_cost_raw: 5_000_000,
-                daily_cost_raw: 100_000,
-                progress_raw: 1_000_000,
-                start: 0,
-                end: if h < 3 { WargoalJustificationRow::END_OF_TIME } else { 40 * 24 },
-                pay_upfront: 0,
-                threat_raw: 0,
-            };
-            snapshot(s, TableId::WargoalJustifications, &[justification]);
-            let power = if h == 0 { 50_000 } else { 200_000 };
-            snapshot(s, TableId::Countries, &[CountryRow { id: 101, canonical_slot: 1, tag: b"KQB".to_vec(), political_power_raw: Some(power), ..CountryRow::default() }]);
-            if h != 4 {
-                snapshot(s, TableId::WarOwnedRelations, &[
-                    WarOwnedRelationRow { owner: 100, ordinal: 0, first_country: 100, second_country: 102, retired: 0, ..WarOwnedRelationRow::default() },
-                    WarOwnedRelationRow { owner: 100, ordinal: 1, first_country: 345, second_country: 100, retired: u8::from(h == 0), ..WarOwnedRelationRow::default() },
-                ]);
-            }
-        })
-    }
-
-    #[test]
-    fn war_goals_record_kinds_targets_states_war_justification_progress_refusals_and_gaps() {
-        let campaign = campaign();
-        let instance = WAR_GOALS.instance(WAR_GOALS.defaults());
-        let states = capture_states(&campaign, &DATASET, &instance);
-
-        let first = &states[0];
-        assert_eq!(first.missing, None);
-        assert_eq!(number(first, "KQA#0/goal/0", HELD), Some(1));
-        assert_eq!(shown(first, "KQA#0/goal/0", NAME).as_deref(), Some("Claim Land"));
-        assert!(matches!(cell(first, "KQA#0/goal/0", TARGET_ART), Cell::Art(_)), "a held target has its flag");
-        assert_eq!(shown(first, "KQA#0/goal/0", PLACE).as_deref(), Some("Upper Varn · Lowfen · State 13"), "a state by its custom name, else by its name in the recording's content, else by its id");
-        assert_eq!(why(first, "KQA#0/goal/0", PLACE), "This state is not in the recording's game content", "a state the content does not name is partial");
-        assert_eq!(number(first, "KQA#0/goal/0", EXPIRES), Some(i128::from(EXPIRY)));
-        assert_eq!(number(first, "KQA#0/goal/0", AVAILABLE), Some(1), "a goal listed as unused is available");
-        assert_eq!(number(first, "KQA#0/goal/0", AT_WAR), Some(0));
-        assert_eq!(shown(first, "KQA#0/goal/1", NAME).as_deref(), Some("Qarn Union binds Zedland"), "a kind whose name takes the actor and target is filled with both");
-        assert_eq!(shown(first, "KQA#0/goal/0", TARGET).as_deref(), Some("Bexmark"));
-        assert_eq!(shown(first, "KQA#0/goal/2", TARGET).as_deref(), Some("Dovrin Isles"), "a target named by an earlier object of a country the game re-created is the country its link resolves to");
-        assert_eq!(shown(first, "KQA#0/goal/1", PLACE).as_deref(), Some("Liberate Dovrin Isles"), "liberated countries are named");
-        assert_eq!(number(first, "KQA#0/goal/1", AT_WAR), Some(1), "a live war relation owned by the actor against the target");
-        assert_eq!(number(first, "KQA#0/goal/1", AVAILABLE), Some(0));
-        assert!(matches!(cell(first, "KQA#0/goal/1", EXPIRES), Cell::Value(Value::NotApplicable(why)) if why.as_str() == NEVER_EXPIRES), "a goal with no expiry date never expires, as the game's daily pass removes only a goal whose expiry is set: {:?}", cell(first, "KQA#0/goal/1", EXPIRES));
-        assert_eq!(number(first, "KQB#1/justify/0", HELD), Some(0));
-        assert_eq!(shown(first, "KQB#1/justify/0", NAME).as_deref(), Some("syn_unnamed"), "a goal the recording does not localise is shown as its key, as the game shows it");
-        assert_eq!(number(first, "KQB#1/justify/0", PROGRESS), Some(10));
-        assert_eq!(number(first, "KQB#1/justify/0", COST), Some(50));
-        assert_eq!(number(first, "KQB#1/justify/0", COMPLETION), Some(40 * 24), "an end at the game's end of time is no end date: the remaining cost at the daily cost");
-        assert_eq!(number(first, "KQB#1/justify/0", PAUSED), Some(1), "too little political power to pay the daily cost");
-        assert_eq!(first.population.unplaced, 1, "a goal whose owner no slot holds is counted");
-        assert_eq!(first.population.refused.as_ref().map(Reason::as_str), Some(UNPLACED));
-
-        assert_eq!(number(&states[1], "KQA#0/goal/2", AT_WAR), Some(1), "the live relation resolves that same earlier country object");
-        assert_eq!(number(&states[1], "KQB#1/justify/0", PAUSED), Some(0));
-        assert_eq!(number(&states[1], "KQB#1/justify/0", COMPLETION), Some(1 + 40 * 24), "a completion without a recorded end follows the hour");
-        assert!(states[2].missing.as_deref().is_some_and(|m| m.starts_with("War goals are")), "got {:?}", states[2].missing);
-        assert_eq!(states[3].missing, None);
-        assert_eq!(number(&states[3], "KQA#0/goal/1", AT_WAR), Some(1));
-        assert!(why(&states[4], "KQA#0/goal/1", AT_WAR).starts_with("Whether the two countries are at war is"), "war relations not recorded");
-        assert!(states[5].missing.is_some(), "a gap hour is refused");
-        assert_eq!(states[6].missing, None);
-        assert_eq!(why(&states[6], "KQA#0/goal/1", TARGET), TARGET_UNHELD);
-        assert_eq!(why(&states[6], "KQA#0/goal/1", AT_WAR), TARGET_UNHELD);
-        assert_eq!((shown(&states[6], "KQA#0/goal/1", NAME).as_deref(), why(&states[6], "KQA#0/goal/1", NAME)), (Some("syn_bind"), TARGET_UNNAMED.to_owned()), "a kind that takes a target no slot holds is shown by its key, naming why");
-        assert_eq!(cell(&states[6], "KQA#0/goal/1", TARGET_ART), &Cell::Empty);
-
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 }

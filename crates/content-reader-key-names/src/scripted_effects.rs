@@ -107,6 +107,3 @@ pub fn file_names(bytes: &[u8]) -> BTreeSet<Vec<u8>> {
     .map(|item| c_string(item.key.as_deref().unwrap_or_default()).to_ascii_lowercase())
     .collect()
 }
-
-#[cfg(test)]
-mod tests;

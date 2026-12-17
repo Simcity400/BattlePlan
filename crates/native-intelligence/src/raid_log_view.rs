@@ -9,12 +9,13 @@ use views::series::{LABELS, Labels};
 use views::{Beside, Family, Options, Program, Read, View};
 use widget_data::model::{Cell, Valid};
 use widget_data::{Text, TextValue, Value};
-use widget_models::table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
+use widget_models::table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone};
 
 use crate::raid_log::{
     DATE, OUTCOME_NOT_RECORDED, PLACE, PREPARATION, RAID_LOG, RAID_TYPE, RAIDER, STATUS, STATUS_ASSEMBLING, STATUS_CANCELLED, STATUS_CRITICAL_SUCCESS, STATUS_FAILED, STATUS_IN_PROGRESS, STATUS_LIMITED_SUCCESS,
     STATUS_PREPARED, STATUS_PREPARING, STATUS_SUCCEEDED, VICTIM,
 };
+use crate::operations_log_view::who_of;
 
 const READS: &[Read] = &[Read { dataset: &RAID_LOG, params: &[] }, LABELS];
 
@@ -33,25 +34,6 @@ fn text_of(cell: &Cell) -> TextValue {
         Cell::Value(Value::NotRecorded(why)) => TextValue::NotRecorded(why.clone()),
         Cell::Value(Value::Pending(why)) => TextValue::Pending(why.clone()),
         _ => TextValue::NotRecorded(label(NOT_TEXT)),
-    }
-}
-
-fn who_of(labels: &Labels, cell: &Cell) -> Option<Who> {
-    match cell {
-        Cell::Int(slot) => {
-            let (name, paint, art) = labels.who(u64::try_from(*slot).ok()?);
-            let who = Who::new(name);
-            let who = match paint {
-                Some(paint) => who.paint(paint),
-                None => who,
-            };
-            Some(match art {
-                Some(art) => who.art(art),
-                None => who,
-            })
-        }
-        Cell::Text(text) => Some(Who::new(text.clone())),
-        _ => None,
     }
 }
 

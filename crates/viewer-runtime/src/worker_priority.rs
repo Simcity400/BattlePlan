@@ -69,9 +69,6 @@ pub fn entered() -> Vec<Entered> {
 }
 
 fn set(priority: i32) {
-    if cfg!(feature = "test-support") {
-        return;
-    }
     #[cfg(windows)]
     {
         unsafe extern "system" {

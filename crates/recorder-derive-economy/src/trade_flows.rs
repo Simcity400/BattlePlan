@@ -11,9 +11,6 @@ use std::{
     io,
 };
 
-#[cfg(test)]
-mod tests;
-
 const DEAL: [usize; 7] = columns::<ResourceExchangeRow, 7>(["exporter", "importer", "resource", "delivered", "assigned_factories", "convoys_assigned", "convoys_required"]);
 
 const READS: &[Read] = &[

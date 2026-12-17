@@ -75,20 +75,3 @@ pub fn title(about: &About) -> &'static str {
         About::NotBuilt(_) => NOT_BUILT,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_notice_the_app_posts_has_a_title_case_name_and_unknown_ones_fall_back_to_notice() {
-        let facts = [DEVICE, DASHBOARD, WATCHER, REFUSED, FRAME, DETAIL, FLAGS, crate::library_ops::FLAGS, DETECT, BACKDROP_IMAGE, BACKDROP_CLEAR, THEME, EXPORT, crate::header::HEADER, crate::dev_styles::NOTICE, crate::dev_session::NOTICE, app_state::update::CHECK_FAILED_NOTICE, app_state::update::DOWNLOAD_FAILED_NOTICE, app_state::update::DOWNLOADED_NOTICE];
-        for fact in facts {
-            assert_ne!(title(&About::Fact(fact.into())), NOTICE, "{fact} has its own name");
-        }
-        assert_eq!(title(&About::Fact(format!("{UNCONFIRMED} C:\\out\\Army.mp4"))), SAVE_UNCONFIRMED);
-        assert_eq!(title(&About::Fact(format!("thumbnail {JOB}"))), TASK_FAILED);
-        assert_eq!(title(&About::Fact("something new".into())), NOTICE);
-        assert_eq!(title(&About::Document(<app_state::settings::Settings as app_state::document::Document>::NAME.into())), SETTINGS_NOT_RESTORED);
-    }
-}

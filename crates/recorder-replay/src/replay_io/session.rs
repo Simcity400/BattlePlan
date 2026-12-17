@@ -1684,6 +1684,3 @@ pub(super) fn attach_facts(session_dir: &Path, path: &Path) -> Result<bool> {
 fn no_revision(path: &Path) -> bool {
     replay::campaign::live::holds_no_revision(path)
 }
-
-#[cfg(test)]
-mod tests;

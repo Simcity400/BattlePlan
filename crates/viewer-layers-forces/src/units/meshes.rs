@@ -333,21 +333,6 @@ impl Meshes {
         set("units", "meshes_withheld", self.withheld.len() as u64);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn state(&self) -> String {
-        let held = self.shared.lock();
-        format!(
-            "keys declared {}; asks queued {}, waiting for their rows {}, owed {}, clear {}, hour {:?}, answered {:?}, refused {:?}",
-            held.keys,
-            held.asks.len(),
-            held.waiting,
-            held.owed,
-            held.clear,
-            held.hour.as_ref(),
-            held.answered.as_ref(),
-            held.refused.as_ref()
-        )
-    }
 
     pub fn bytes(&self) -> usize {
         self.meshes.capacity() * (8 + 8 + 8) + self.withheld.capacity() * (8 + 24 + 8) + self.withheld.values().map(String::capacity).sum::<usize>()

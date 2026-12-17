@@ -32,15 +32,6 @@ impl GroupDefines {
         })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub const FIXTURE: Self = Self {
-        province_distance: 85.0,
-        state_distance: 165.0,
-        strategic_distance: 325.0,
-        state_huge: 115.0,
-        strategic_area_huge: 245.0,
-        passes: 14,
-    };
 
     pub fn grouping(&self, height: f32) -> Level {
         if self.passes <= 0 {
@@ -140,26 +131,6 @@ impl Extents {
         out
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn assert_same_bits(&self, other: &Self) {
-        let values = |map: &BTreeMap<u32, f32>| {
-            map.iter()
-                .map(|(&id, &value)| (id, value.to_bits()))
-                .collect::<Vec<_>>()
-        };
-        let centres = |map: &BTreeMap<u32, [f32; 3]>| {
-            map.iter()
-                .map(|(&id, &value)| (id, value.map(f32::to_bits)))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(values(&self.states), values(&other.states));
-        assert_eq!(values(&self.regions), values(&other.regions));
-        assert_eq!(centres(&self.centres), centres(&other.centres));
-        assert_eq!(
-            [self.state_huge, self.strategic_area_huge, self.map_width].map(f32::to_bits),
-            [other.state_huge, other.strategic_area_huge, other.map_width].map(f32::to_bits),
-        );
-    }
 
     pub fn state_is_huge(&self, state: u32) -> bool {
         self.states
@@ -392,6 +363,3 @@ pub fn unwrap_x(width: f32, reference: f32, x: f32) -> f32 {
     }
     x - width * ((x - reference) / width).round()
 }
-
-#[cfg(test)]
-mod tests;

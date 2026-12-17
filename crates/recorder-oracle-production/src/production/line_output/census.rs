@@ -123,6 +123,3 @@ impl CensusCheck {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -26,10 +26,4 @@ pub use theme::{FloorTarget, Mode, Theme, ThemeError, ThemeInputs};
 pub use tokens::{PROBE, PROBE_ALTERNATE, Partner, Tokens};
 pub use type_scale::{TypeFamily, TypeStyle, Typography};
 
-#[cfg(test)]
-mod independent;
-#[cfg(test)]
-mod live_tests;
-#[cfg(test)]
-mod tests;
 pub const TEXT_FLOOR: f64 = generated::GATE.text;

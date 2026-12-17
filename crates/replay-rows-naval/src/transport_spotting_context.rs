@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct TransportRadarCounts {
     pub signed_count: i32,
     pub counts: Option<Vec<i32>>,
@@ -9,7 +9,7 @@ pub struct TransportRadarCounts {
 value_struct!(TransportRadarCounts { signed_count: i32, counts: Option<Vec<i32>> });
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct TransportSpottingRegion {
     pub region_id: u32,
     pub runtime_slot: Option<i32>,
@@ -25,7 +25,7 @@ value_struct!(TransportSpottingRegion {
 });
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum SpottingSample {
     Recorded(Option<u32>),
     #[default]

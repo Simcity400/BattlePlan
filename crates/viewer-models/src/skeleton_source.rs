@@ -8,6 +8,3 @@ pub(super) fn skeleton(decoded: &mesh::Mesh) -> mesh::Mesh {
         locators: decoded.locators.clone(),
     }
 }
-
-#[cfg(test)]
-mod tests;

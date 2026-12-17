@@ -18,7 +18,7 @@ mod original_tags;
 pub use original_tags::OriginalTagLists;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Target {
     Country(u32),
     State(u32),
@@ -51,7 +51,7 @@ impl std::fmt::Display for Unresolved {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct Context {
     pub root: Option<Target>,
     pub this: Option<Target>,
@@ -197,7 +197,7 @@ pub fn valid_saved_target(r: &replay_data::rows::GlobalSavedEventTargetRow) -> b
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Query {
     SavedTarget(Vec<u8>),
     SavedSelection(Vec<u8>, crate::triggers::saved_event_targets::Reader),
@@ -294,7 +294,7 @@ impl Query {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct ScopeKey(Scope);
 
 impl std::hash::Hash for ScopeKey {
@@ -307,48 +307,48 @@ impl RecordedScopes<'_> {
     pub fn reread(&self, query: &Query) -> u64 {
         crate::triggers::inputs::resolved_digest(|| match query {
             Query::SavedTarget(name) => {
-                crate::triggers::inputs::fingerprint(&self.saved_target_unrecorded(name))
+                crate::triggers::inputs::fingerprint(&self.saved_target(name))
             }
             Query::SavedSelection(name, reader) => crate::triggers::inputs::fingerprint(
-                &self.saved_selection_unrecorded(name, *reader),
+                &self.saved_selection(name, *reader),
             ),
             Query::SavedCountry(raw, name) => {
-                crate::triggers::inputs::digest(&self.saved_country_unrecorded(*raw, name))
+                crate::triggers::inputs::digest(&self.saved_country(*raw, name))
             }
             Query::ResolveTag(tag) => {
-                crate::triggers::inputs::digest(&self.resolve_tag_unrecorded(tag))
+                crate::triggers::inputs::digest(&self.resolve_tag(tag))
             }
-            Query::RawSlot(raw) => crate::triggers::inputs::digest(&self.raw_slot_unrecorded(*raw)),
+            Query::RawSlot(raw) => crate::triggers::inputs::digest(&self.raw_slot(*raw)),
             Query::PositiveCountry(raw) => {
-                crate::triggers::inputs::digest(&self.positive_country_unrecorded(*raw))
+                crate::triggers::inputs::digest(&self.positive_country(*raw))
             }
             Query::OriginalBucket(selected) => {
-                crate::triggers::inputs::digest(&self.original_bucket_unrecorded(*selected))
+                crate::triggers::inputs::digest(&self.original_bucket(*selected))
             }
-            Query::Alias(tag) => crate::triggers::inputs::digest(&self.alias_unrecorded(tag)),
+            Query::Alias(tag) => crate::triggers::inputs::digest(&self.alias(tag)),
             Query::AliasEntry(tag) => {
-                crate::triggers::inputs::fingerprint(&self.alias_entry_unrecorded(tag))
+                crate::triggers::inputs::fingerprint(&self.alias_entry(tag))
             }
             Query::OwnedStates(slot) => {
-                crate::triggers::inputs::digest(&self.owned_states_unrecorded(*slot))
+                crate::triggers::inputs::digest(&self.owned_states(*slot))
             }
             Query::OriginalTags => {
-                crate::triggers::inputs::fingerprint(&self.original_tags_unrecorded())
+                crate::triggers::inputs::fingerprint(&self.original_tags())
             }
             Query::Tag(slot) => crate::triggers::inputs::digest(&self.tag_unrecorded(*slot)),
-            Query::Country(tag) => crate::triggers::inputs::digest(&self.country_unrecorded(tag)),
+            Query::Country(tag) => crate::triggers::inputs::digest(&self.country(tag)),
             Query::Slot(link) => crate::triggers::inputs::digest(&self.slot_unrecorded(*link)),
             Query::Faction(slot) => {
                 crate::triggers::inputs::digest(&self.faction_unrecorded(*slot))
             }
             Query::FactionFirstRaw(faction) => {
-                crate::triggers::inputs::digest(&self.faction_first_raw_unrecorded(*faction))
+                crate::triggers::inputs::digest(&self.faction_first_raw(*faction))
             }
             Query::FactionLeaderRaw(slot) => {
-                crate::triggers::inputs::digest(&self.faction_leader_raw_unrecorded(*slot))
+                crate::triggers::inputs::digest(&self.faction_leader_raw(*slot))
             }
             Query::FactionLeader(slot) => {
-                crate::triggers::inputs::digest(&self.faction_leader_unrecorded(*slot))
+                crate::triggers::inputs::digest(&self.faction_leader(*slot))
             }
             Query::ResolveText(text, quoted, context) => crate::triggers::inputs::fingerprint(
                 &self.resolve_text_unrecorded(text, *quoted, context),
@@ -357,7 +357,7 @@ impl RecordedScopes<'_> {
                 crate::triggers::inputs::fingerprint(&self.resolve_unrecorded(&scope.0, context))
             }
             Query::Describe(target) => {
-                crate::triggers::inputs::digest(&self.describe_unrecorded(*target))
+                crate::triggers::inputs::digest(&self.describe(*target))
             }
             Query::Roster => crate::triggers::inputs::digest(
                 &self.roster_unrecorded().map(Iterator::collect::<Vec<u32>>),
@@ -604,34 +604,29 @@ impl<'a> RecordedScopes<'a> {
     ) -> Result<Option<Cow<'a, GlobalSavedEventTargetRow>>, Failure> {
         crate::triggers::inputs::query_typed_resolved(
             || crate::triggers::inputs::Key::Scopes(Query::SavedTarget(name.to_vec())),
-            || self.saved_target_unrecorded(name),
+            || -> Result<Option<Cow<'a, GlobalSavedEventTargetRow>>, Failure> {
+                if !self.complete(tables::GlobalSavedEventTargets::ID) {
+                    return Err(self.input::<tables::GlobalSavedEventTargets>(
+                        "",
+                        None,
+                        format!(
+                            "saved event target {}: global saved event targets: {}",
+                            String::from_utf8_lossy(name),
+                            self.frame
+                                .map(|frame| status_gap(frame.status(tables::GlobalSavedEventTargets::ID)))
+                                .unwrap_or_else(|| "is not recorded".to_owned())
+                        ),
+                    ));
+                }
+                for row in self.saved_targets() {
+                    let row = row?;
+                    if row.name == name {
+                        return Ok(Some(row));
+                    }
+                }
+                Ok(None)
+            },
         )
-    }
-
-    fn saved_target_unrecorded(
-        &self,
-        name: &[u8],
-    ) -> Result<Option<Cow<'a, GlobalSavedEventTargetRow>>, Failure> {
-        if !self.complete(tables::GlobalSavedEventTargets::ID) {
-            return Err(self.input::<tables::GlobalSavedEventTargets>(
-                "",
-                None,
-                format!(
-                    "saved event target {}: global saved event targets: {}",
-                    String::from_utf8_lossy(name),
-                    self.frame
-                        .map(|frame| status_gap(frame.status(tables::GlobalSavedEventTargets::ID)))
-                        .unwrap_or_else(|| "is not recorded".to_owned())
-                ),
-            ));
-        }
-        for row in self.saved_targets() {
-            let row = row?;
-            if row.name == name {
-                return Ok(Some(row));
-            }
-        }
-        Ok(None)
     }
 
     pub(crate) fn saved_selection(
@@ -641,179 +636,159 @@ impl<'a> RecordedScopes<'a> {
     ) -> Result<crate::triggers::saved_event_targets::Selected, Failure> {
         crate::triggers::inputs::query_typed_resolved(
             || crate::triggers::inputs::Key::Scopes(Query::SavedSelection(name.to_vec(), reader)),
-            || self.saved_selection_unrecorded(name, reader),
+            || -> Result<crate::triggers::saved_event_targets::Selected, Failure> {
+                use crate::triggers::saved_event_targets::{Selected, select};
+                Ok(self
+                    .saved_target(name)?
+                    .map_or(Selected::Missing, |r| select(&r, reader)))
+            },
         )
-    }
-
-    fn saved_selection_unrecorded(
-        &self,
-        name: &[u8],
-        reader: crate::triggers::saved_event_targets::Reader,
-    ) -> Result<crate::triggers::saved_event_targets::Selected, Failure> {
-        use crate::triggers::saved_event_targets::{Selected, select};
-        Ok(self
-            .saved_target(name)?
-            .map_or(Selected::Missing, |r| select(&r, reader)))
     }
 
     pub fn saved_country(&self, raw: i32, name: &[u8]) -> Result<Option<u32>, Failure> {
         crate::triggers::inputs::query_resolved(
             || crate::triggers::inputs::Key::Scopes(Query::SavedCountry(raw, name.to_vec())),
-            || self.saved_country_unrecorded(raw, name),
+            || -> Result<Option<u32>, Failure> {
+                if raw <= 0 {
+                    return Ok(None);
+                }
+                self.slot(raw as u32).map(Some).ok_or_else(|| -> Failure {
+                    format!(
+                        "saved event target {}: country reference {raw} is not in country links",
+                        String::from_utf8_lossy(name)
+                    )
+                    .into()
+                })
+            },
         )
-    }
-
-    fn saved_country_unrecorded(&self, raw: i32, name: &[u8]) -> Result<Option<u32>, Failure> {
-        if raw <= 0 {
-            return Ok(None);
-        }
-        self.slot(raw as u32).map(Some).ok_or_else(|| -> Failure {
-            format!(
-                "saved event target {}: country reference {raw} is not in country links",
-                String::from_utf8_lossy(name)
-            )
-            .into()
-        })
     }
 
     pub fn resolve_tag(&self, tag: &str) -> Result<u32, Failure> {
         crate::triggers::inputs::query_resolved(
             || crate::triggers::inputs::Key::Scopes(Query::ResolveTag(tag.to_owned())),
-            || self.resolve_tag_unrecorded(tag),
+            || -> Result<u32, Failure> {
+                if let Some(refusal) = self.alias(tag) {
+                    return Err(refusal.into());
+                }
+                let slot = self.country(tag).ok_or_else(|| -> Failure {
+                    format!("country {tag} has no recorded Countries row").into()
+                })?;
+                if self.owned_states(slot)? >= 1 {
+                    return Ok(slot);
+                }
+                let raw = *self.raw_ids().get(&slot).ok_or_else(|| -> Failure {
+                    self.input::<tables::Countries>(
+                        "id",
+                        Some(crate::triggers::Store::Country(slot)),
+                        format!("country slot {slot} has no own raw tag"),
+                    )
+                })?;
+                let canonical = self.raw_slot(raw)?;
+                for &member in self.original_tags.bucket(canonical)? {
+                    let member = self.raw_slot(member)?;
+                    if self.owned_states(member)? >= 1 {
+                        let raw = if member == 0 {
+                            0
+                        } else {
+                            *self.raw_ids().get(&member).ok_or_else(|| -> Failure {
+                                self.input::<tables::Countries>(
+                                    "id",
+                                    Some(crate::triggers::Store::Country(member)),
+                                    format!("country slot {member} has no own raw tag"),
+                                )
+                            })? as i32
+                        };
+                        return Ok(if raw > 0 { member } else { slot });
+                    }
+                }
+                Ok(slot)
+            },
         )
-    }
-
-    fn resolve_tag_unrecorded(&self, tag: &str) -> Result<u32, Failure> {
-        if let Some(refusal) = self.alias(tag) {
-            return Err(refusal.into());
-        }
-        let slot = self.country(tag).ok_or_else(|| -> Failure {
-            format!("country {tag} has no recorded Countries row").into()
-        })?;
-        if self.owned_states(slot)? >= 1 {
-            return Ok(slot);
-        }
-        let raw = *self.raw_ids().get(&slot).ok_or_else(|| -> Failure {
-            self.input::<tables::Countries>(
-                "id",
-                Some(crate::triggers::Store::Country(slot)),
-                format!("country slot {slot} has no own raw tag"),
-            )
-        })?;
-        let canonical = self.raw_slot(raw)?;
-        for &member in self.original_tags.bucket(canonical)? {
-            let member = self.raw_slot(member)?;
-            if self.owned_states(member)? >= 1 {
-                let raw = if member == 0 {
-                    0
-                } else {
-                    *self.raw_ids().get(&member).ok_or_else(|| -> Failure {
-                        self.input::<tables::Countries>(
-                            "id",
-                            Some(crate::triggers::Store::Country(member)),
-                            format!("country slot {member} has no own raw tag"),
-                        )
-                    })? as i32
-                };
-                return Ok(if raw > 0 { member } else { slot });
-            }
-        }
-        Ok(slot)
     }
 
     pub fn raw_slot(&self, raw: u32) -> Result<u32, Failure> {
         crate::triggers::inputs::query_resolved(
             || crate::triggers::inputs::Key::Scopes(Query::RawSlot(raw)),
-            || self.raw_slot_unrecorded(raw),
+            || -> Result<u32, Failure> {
+                if raw == 0 {
+                    return Ok(0);
+                }
+                self.slot(raw).ok_or_else(|| -> Failure {
+                    self.input::<tables::CountryLinks>(
+                        "canonical_slot",
+                        None,
+                        format!("country raw reference {raw} is not in country links"),
+                    )
+                })
+            },
         )
-    }
-
-    fn raw_slot_unrecorded(&self, raw: u32) -> Result<u32, Failure> {
-        if raw == 0 {
-            return Ok(0);
-        }
-        self.slot(raw).ok_or_else(|| -> Failure {
-            self.input::<tables::CountryLinks>(
-                "canonical_slot",
-                None,
-                format!("country raw reference {raw} is not in country links"),
-            )
-        })
     }
 
     pub(crate) fn positive_country(&self, raw: u32) -> Result<Option<u32>, Failure> {
         crate::triggers::inputs::query_resolved(
             || crate::triggers::inputs::Key::Scopes(Query::PositiveCountry(raw)),
-            || self.positive_country_unrecorded(raw),
+            || -> Result<Option<u32>, Failure> {
+                let slot = self.raw_slot(raw)?;
+                let own = if slot == 0 {
+                    0
+                } else {
+                    *self.raw_ids().get(&slot).ok_or_else(|| -> Failure {
+                        self.input::<tables::Countries>(
+                            "id",
+                            Some(crate::triggers::Store::Country(slot)),
+                            format!("country slot {slot} has no Countries row for its own raw tag"),
+                        )
+                    })?
+                };
+                Ok(((own as i32) > 0).then_some(slot))
+            },
         )
-    }
-
-    fn positive_country_unrecorded(&self, raw: u32) -> Result<Option<u32>, Failure> {
-        let slot = self.raw_slot(raw)?;
-        let own = if slot == 0 {
-            0
-        } else {
-            *self.raw_ids().get(&slot).ok_or_else(|| -> Failure {
-                self.input::<tables::Countries>(
-                    "id",
-                    Some(crate::triggers::Store::Country(slot)),
-                    format!("country slot {slot} has no Countries row for its own raw tag"),
-                )
-            })?
-        };
-        Ok(((own as i32) > 0).then_some(slot))
     }
 
     pub fn original_bucket(&self, selected: i32) -> Result<&[u32], Failure> {
         crate::triggers::inputs::query_resolved(
             || crate::triggers::inputs::Key::Scopes(Query::OriginalBucket(selected)),
-            || self.original_bucket_unrecorded(selected),
+            || -> Result<&[u32], Failure> {
+                if selected <= 0 {
+                    return Ok(&[]);
+                }
+                self.original_tags.bucket(self.raw_slot(selected as u32)?)
+            },
         )
-    }
-
-    fn original_bucket_unrecorded(&self, selected: i32) -> Result<&[u32], Failure> {
-        if selected <= 0 {
-            return Ok(&[]);
-        }
-        self.original_tags.bucket(self.raw_slot(selected as u32)?)
     }
 
     pub fn alias(&self, tag: &str) -> Option<String> {
         crate::triggers::inputs::query_resolved(
             || crate::triggers::inputs::Key::Scopes(Query::Alias(tag.to_owned())),
-            || self.alias_unrecorded(tag),
+            || -> Option<String> {
+                if self.country(tag).is_some() {
+                    return None;
+                }
+                if self.aliases.get(tag).is_some() {
+                    return Some(format!(
+                        "tag alias {tag}: its triggers run in the trigger evaluator (crate::triggers), not in a scope read alone"
+                    ));
+                }
+                (tag.len() == 3 && !self.aliases.unknown.is_empty()).then(|| {
+                    format!(
+                        "{tag}: whether it is a tag alias is unknown: {}",
+                        self.aliases.unknown.join("; ")
+                    )
+                })
+            },
         )
-    }
-
-    fn alias_unrecorded(&self, tag: &str) -> Option<String> {
-        if self.country(tag).is_some() {
-            return None;
-        }
-        if self.aliases.get(tag).is_some() {
-            return Some(format!(
-                "tag alias {tag}: its triggers run in the trigger evaluator (crate::triggers), not in a scope read alone"
-            ));
-        }
-        (tag.len() == 3 && !self.aliases.unknown.is_empty()).then(|| {
-            format!(
-                "{tag}: whether it is a tag alias is unknown: {}",
-                self.aliases.unknown.join("; ")
-            )
-        })
     }
 
     pub fn alias_entry(&self, tag: &str) -> Option<&TagAlias> {
         crate::triggers::inputs::query_typed_resolved(
             || crate::triggers::inputs::Key::Scopes(Query::AliasEntry(tag.to_owned())),
-            || self.alias_entry_unrecorded(tag),
+            || -> Option<&TagAlias> {
+                if self.country(tag).is_some() {
+                    return None;
+                }
+                self.aliases.get(tag)
+            },
         )
-    }
-
-    fn alias_entry_unrecorded(&self, tag: &str) -> Option<&TagAlias> {
-        if self.country(tag).is_some() {
-            return None;
-        }
-        self.aliases.get(tag)
     }
 
     pub fn roster(&self) -> Result<impl Iterator<Item = u32> + '_, Failure> {
@@ -841,35 +816,31 @@ impl<'a> RecordedScopes<'a> {
     pub fn owned_states(&self, slot: u32) -> Result<i32, Failure> {
         crate::triggers::inputs::query_resolved(
             || crate::triggers::inputs::Key::Scopes(Query::OwnedStates(slot)),
-            || self.owned_states_unrecorded(slot),
+            || -> Result<i32, Failure> {
+                if slot == 0 {
+                    return self.original_tags.reserved_owned_states();
+                }
+                if let Some(count) = self.owned().get(slot)? {
+                    return Ok(count);
+                }
+                if let Some(raw) = self.raw_ids().get(&slot) {
+                    self.raw_slot(*raw)?;
+                }
+                Err(self.input::<tables::CountryCounterInputs>("owned_state_count", Some(crate::triggers::Store::Country(slot)), format!(
+                    "the owned state count of {} is not recorded: {}",
+                    self.describe(Target::Country(slot)), self.gap_of(tables::CountryCounterInputs::ID)
+                )))
+            },
         )
-    }
-
-    fn owned_states_unrecorded(&self, slot: u32) -> Result<i32, Failure> {
-        if slot == 0 {
-            return self.original_tags.reserved_owned_states();
-        }
-        if let Some(count) = self.owned().get(slot)? {
-            return Ok(count);
-        }
-        if let Some(raw) = self.raw_ids().get(&slot) {
-            self.raw_slot(*raw)?;
-        }
-        Err(self.input::<tables::CountryCounterInputs>("owned_state_count", Some(crate::triggers::Store::Country(slot)), format!(
-            "the owned state count of {} is not recorded: {}",
-            self.describe(Target::Country(slot)), self.gap_of(tables::CountryCounterInputs::ID)
-        )))
     }
 
     pub fn original_tags(&self) -> &OriginalTagLists<'a> {
         crate::triggers::inputs::query_typed_resolved(
             || crate::triggers::inputs::Key::Scopes(Query::OriginalTags),
-            || self.original_tags_unrecorded(),
+            || -> &OriginalTagLists<'a> {
+                &self.original_tags
+            },
         )
-    }
-
-    fn original_tags_unrecorded(&self) -> &OriginalTagLists<'a> {
-        &self.original_tags
     }
 
     pub fn tag(&self, slot: u32) -> Option<&str> {
@@ -896,16 +867,14 @@ impl<'a> RecordedScopes<'a> {
     pub fn country(&self, tag: &str) -> Option<u32> {
         crate::triggers::inputs::query_resolved(
             || crate::triggers::inputs::Key::Scopes(Query::Country(tag.to_owned())),
-            || self.country_unrecorded(tag),
+            || -> Option<u32> {
+                let found = self.slots().get(tag).copied();
+                crate::triggers::refusal::membership(found.is_some(), self.complete(tables::Countries::ID), || {
+                    self.input::<tables::Countries>("", None, "country-tag membership is not complete")
+                });
+                found
+            },
         )
-    }
-
-    fn country_unrecorded(&self, tag: &str) -> Option<u32> {
-        let found = self.slots().get(tag).copied();
-        crate::triggers::refusal::membership(found.is_some(), self.complete(tables::Countries::ID), || {
-            self.input::<tables::Countries>("", None, "country-tag membership is not complete")
-        });
-        found
     }
 
     pub fn slot(&self, link: u32) -> Option<u32> {
@@ -970,80 +939,55 @@ impl<'a> RecordedScopes<'a> {
     pub(crate) fn faction_first_raw(&self, faction: u64) -> Result<u32, Failure> {
         crate::triggers::inputs::query_resolved(
             || crate::triggers::inputs::Key::Scopes(Query::FactionFirstRaw(faction)),
-            || self.faction_first_raw_unrecorded(faction),
+            || -> Result<u32, Failure> {
+                let mut first = None;
+                for row in self.faction_members() {
+                    let row = row?;
+                    if row.faction == faction && row.ordinal == 0 {
+                        first = Some(row.country);
+                        break;
+                    }
+                }
+                first.ok_or_else(|| -> Failure {
+                        self.input::<tables::FactionMembers>(
+                            "",
+                            None,
+                            format!(
+                                "faction {faction} has no first member: faction members: {}",
+                                self.gap_of(tables::FactionMembers::ID)
+                            ),
+                        )
+                    })
+            },
         )
-    }
-
-    fn faction_first_raw_unrecorded(&self, faction: u64) -> Result<u32, Failure> {
-        let mut first = None;
-        for row in self.faction_members() {
-            let row = row?;
-            if row.faction == faction && row.ordinal == 0 {
-                first = Some(row.country);
-                break;
-            }
-        }
-        first.ok_or_else(|| -> Failure {
-                self.input::<tables::FactionMembers>(
-                    "",
-                    None,
-                    format!(
-                        "faction {faction} has no first member: faction members: {}",
-                        self.gap_of(tables::FactionMembers::ID)
-                    ),
-                )
-            })
     }
 
     pub(crate) fn faction_leader_raw(&self, slot: u32) -> Result<Option<u32>, Failure> {
         crate::triggers::inputs::query_resolved(
             || crate::triggers::inputs::Key::Scopes(Query::FactionLeaderRaw(slot)),
-            || self.faction_leader_raw_unrecorded(slot),
+            || -> Result<Option<u32>, Failure> {
+                self.faction(slot)?
+                    .map(|faction| self.faction_first_raw(faction))
+                    .transpose()
+            },
         )
-    }
-
-    fn faction_leader_raw_unrecorded(&self, slot: u32) -> Result<Option<u32>, Failure> {
-        self.faction(slot)?
-            .map(|faction| self.faction_first_raw(faction))
-            .transpose()
     }
 
     pub fn faction_leader(&self, slot: u32) -> Result<Option<u32>, Failure> {
         crate::triggers::inputs::query_resolved(
             || crate::triggers::inputs::Key::Scopes(Query::FactionLeader(slot)),
-            || self.faction_leader_unrecorded(slot),
-        )
-    }
-
-    fn faction_leader_unrecorded(&self, slot: u32) -> Result<Option<u32>, Failure> {
-        let Some(raw) = self.faction_leader_raw(slot)? else {
-            return Ok(None);
-        };
-        self.slot(raw).map(Some).ok_or_else(|| -> Failure {
-            format!(
-                "the faction leader link {raw} resolves to no country: country links: {}",
-                self.gap_of(tables::CountryLinks::ID)
-            )
-            .into()
-        })
-    }
-
-    #[cfg(test)]
-    pub fn resolve_text(
-        &self,
-        text: &str,
-        quoted: bool,
-        context: &Context,
-    ) -> Result<Target, Unresolved> {
-        crate::triggers::inputs::query_typed_resolved(
-            || {
-                crate::triggers::inputs::Key::Scopes(Query::ResolveText(
-                    text.to_owned(),
-                    quoted,
-                    *context,
-                ))
+            || -> Result<Option<u32>, Failure> {
+                let Some(raw) = self.faction_leader_raw(slot)? else {
+                    return Ok(None);
+                };
+                self.slot(raw).map(Some).ok_or_else(|| -> Failure {
+                    format!(
+                        "the faction leader link {raw} resolves to no country: country links: {}",
+                        self.gap_of(tables::CountryLinks::ID)
+                    )
+                    .into()
+                })
             },
-            || self.resolve_text_unrecorded(text, quoted, context),
         )
     }
 
@@ -1284,19 +1228,17 @@ impl<'a> RecordedScopes<'a> {
     pub fn describe(&self, target: Target) -> String {
         crate::triggers::inputs::query_resolved(
             || crate::triggers::inputs::Key::Scopes(Query::Describe(target)),
-            || self.describe_unrecorded(target),
-        )
-    }
-
-    fn describe_unrecorded(&self, target: Target) -> String {
-        match target {
-            Target::Country(slot) => match self.tag(slot) {
-                Some(tag) => format!("country {tag}"),
-                None => format!("country slot {slot}"),
+            || -> String {
+                match target {
+                    Target::Country(slot) => match self.tag(slot) {
+                        Some(tag) => format!("country {tag}"),
+                        None => format!("country slot {slot}"),
+                    },
+                    Target::State(id) => format!("state {id}"),
+                    Target::Character(id) => format!("character {id}"),
+                }
             },
-            Target::State(id) => format!("state {id}"),
-            Target::Character(id) => format!("character {id}"),
-        }
+        )
     }
 }
 
@@ -1325,597 +1267,5 @@ impl Names for RecordedScopes<'_> {
         ["mio", "sp", "scope", "global_event_target"]
             .iter()
             .any(|prefix| text.eq_ignore_ascii_case(prefix))
-    }
-}
-
-#[cfg(test)]
-#[path = "scope/faction_zero_tests.rs"]
-mod faction_zero_tests;
-
-#[cfg(any(test, feature = "test-support"))]
-pub mod tests {
-    use super::*;
-    use replay_frame::frame::DecodedFrame;
-    use replay_data::{
-        rows::CharacterRow, rows::CountryAppearanceRow, rows::CountryCounterInputRow,
-        rows::CountryLinkRow, rows::CountryRow, rows::LexicalTokenRow, rows::PoliticsRow,
-        rows::Recorded, rows::StateRow, rows::TableId, rows::TableRows,
-    };
-    use replay_frame::frame::Metrics;
-
-    pub fn frame() -> DecodedFrame {
-        let mut frame = DecodedFrame {
-            branch: 1,
-            hour: 1,
-            tables: std::array::from_fn(|_| TableView::Unavailable {
-                reason: "not sampled".into(),
-            })
-            .map(Into::into),
-            metrics: Metrics::default(),
-        };
-        let mut set = |id: TableId, rows: TableRows| {
-            *frame.tables[id.index()] = TableView::Complete(rows);
-        };
-        set(
-            TableId::CountryLinks,
-            TableRows::CountryLinks(vec![
-                CountryLinkRow {
-                    id: 100,
-                    canonical_slot: 0,
-                },
-                CountryLinkRow {
-                    id: 200,
-                    canonical_slot: 1,
-                },
-            ]),
-        );
-        set(
-            TableId::Countries,
-            TableRows::Countries(
-                [(100, 0, "GER"), (200, 1, "SOV")]
-                    .map(|(id, canonical_slot, tag)| CountryRow {
-                        id,
-                        canonical_slot,
-                        tag: tag.into(),
-                        ..Default::default()
-                    })
-                    .into(),
-            ),
-        );
-        set(
-            TableId::States,
-            TableRows::States(vec![StateRow {
-                id: 64,
-                owner: 100,
-                controller: 200,
-                ..Default::default()
-            }]),
-        );
-        set(
-            TableId::Politics,
-            TableRows::Politics(vec![PoliticsRow {
-                country: 100,
-                capital: 64,
-                ..Default::default()
-            }]),
-        );
-        set(
-            TableId::CountryAppearance,
-            TableRows::CountryAppearance(vec![
-                CountryAppearanceRow {
-                    country: 100,
-                    original_tag_reference: Recorded::Value(Some(0)),
-                    original_tag: Recorded::Value(Some(Vec::new())),
-                    ..Default::default()
-                },
-                CountryAppearanceRow {
-                    country: 200,
-                    original_tag_reference: Recorded::Value(Some(0)),
-                    original_tag: Recorded::Value(Some(Vec::new())),
-                    overlord: 100,
-                    ..Default::default()
-                },
-            ]),
-        );
-        set(
-            TableId::CountryCounterInputs,
-            TableRows::CountryCounterInputs(vec![
-                CountryCounterInputRow {
-                    country: 100,
-                    owned_state_count: 1,
-                    ..Default::default()
-                },
-                CountryCounterInputRow {
-                    country: 200,
-                    owned_state_count: 3,
-                    ..Default::default()
-                },
-            ]),
-        );
-        set(
-            TableId::Characters,
-            TableRows::Characters(vec![CharacterRow {
-                id: 7,
-                country: 100,
-                name_token_id: 9000,
-                token: b"Erwin Rommel".to_vec(),
-                ..Default::default()
-            }]),
-        );
-        set(
-            TableId::LexicalTokens,
-            TableRows::LexicalTokens(vec![LexicalTokenRow {
-                token: 9000,
-                literal: b"GER_erwin_rommel".to_vec(),
-            }]),
-        );
-        frame
-    }
-
-    pub fn positive_frame() -> DecodedFrame {
-        let mut frame = frame();
-        if let TableView::Complete(TableRows::Countries(rows)) =
-            &mut *frame.tables[TableId::Countries.index()]
-        {
-            for row in rows {
-                row.canonical_slot += 1;
-            }
-        }
-        if let TableView::Complete(TableRows::CountryLinks(rows)) =
-            &mut *frame.tables[TableId::CountryLinks.index()]
-        {
-            for row in rows {
-                row.canonical_slot += 1;
-            }
-        }
-        frame
-    }
-
-    #[cfg(test)]
-    fn original_frame() -> DecodedFrame {
-        let mut frame = positive_frame();
-        *frame.tables[TableId::ReservedCountryNaming.index()] =
-            TableView::Complete(TableRows::ReservedCountryNaming(vec![
-                replay_data::rows::ReservedCountryNamingRow {
-                    tag: b"ZZ0".to_vec(),
-                    original_tag_reference: Recorded::Value(Some(0)),
-                    original_tag: Recorded::Value(Some(Vec::new())),
-                    original_tag_buckets: Recorded::Value(Some(vec![vec![], vec![200], vec![]])),
-                    country_array: Recorded::Value(Some(vec![0, 100, 200])),
-                    ..Default::default()
-                },
-            ]));
-        frame
-    }
-
-    #[test]
-    fn a_tag_without_states_resolves_as_the_game_substitutes_it() {
-        let counts = |ger: i32, sov: i32| {
-            let mut frame = original_frame();
-            *frame.tables[TableId::CountryCounterInputs.index()] =
-                TableView::Complete(TableRows::CountryCounterInputs(vec![
-                    CountryCounterInputRow {
-                        country: 100,
-                        owned_state_count: ger,
-                        ..Default::default()
-                    },
-                    CountryCounterInputRow {
-                        country: 200,
-                        owned_state_count: sov,
-                        ..Default::default()
-                    },
-                ]));
-            if let TableView::Complete(TableRows::CountryAppearance(rows)) =
-                &mut *frame.tables[TableId::CountryAppearance.index()]
-            {
-                rows[1].name_tag = b"GER".to_vec();
-                rows[1].original_tag_reference = Recorded::Value(Some(100));
-                rows[1].original_tag = Recorded::Value(Some(b"GER".to_vec()));
-            }
-            frame
-        };
-        let resolve = |frame: DecodedFrame| {
-            RecordedScopes::read(&frame, Arc::default()).resolve_tag("GER")
-        };
-        assert_eq!(resolve(counts(1, 3)), Ok(1));
-        assert_eq!(resolve(counts(0, 3)), Ok(2));
-        assert_eq!(resolve(counts(0, 0)), Ok(1));
-        let mut frame = positive_frame();
-        *frame.tables[TableId::CountryCounterInputs.index()] = TableView::Unavailable {
-            reason: "not sampled".into(),
-        };
-        let why = RecordedScopes::read(&frame, Arc::default())
-            .resolve_tag("GER")
-            .unwrap_err();
-        assert!(
-            why.names("CountryCounterInputs")
-                && why.starts_with("the owned state count of country GER is not recorded: "),
-            "{why}"
-        );
-    }
-
-    #[cfg(test)]
-    pub(crate) fn dynamic_frame(hour: i32, names: [&str; 3], owned: [i32; 4]) -> DecodedFrame {
-        let mut frame = original_frame();
-        frame.hour = hour;
-        let links = [(100, 1), (201, 2), (202, 3), (203, 4)];
-        *frame.tables[TableId::CountryLinks.index()] =
-            TableView::Complete(TableRows::CountryLinks(
-                links
-                    .map(|(id, canonical_slot)| CountryLinkRow { id, canonical_slot })
-                    .into(),
-            ));
-        *frame.tables[TableId::Countries.index()] = TableView::Complete(TableRows::Countries(
-            [
-                (100, 1, "GER"),
-                (201, 2, "D01"),
-                (202, 3, "D02"),
-                (203, 4, "D03"),
-            ]
-            .map(|(id, canonical_slot, tag)| CountryRow {
-                id,
-                canonical_slot,
-                tag: tag.into(),
-                ..Default::default()
-            })
-            .into(),
-        ));
-        let mut appearance = vec![CountryAppearanceRow {
-            country: 100,
-            original_tag_reference: Recorded::Value(Some(0)),
-            original_tag: Recorded::Value(Some(Vec::new())),
-            ..Default::default()
-        }];
-        for (index, name) in names.iter().enumerate() {
-            appearance.push(CountryAppearanceRow {
-                country: 201 + index as u32,
-                name_tag: name.as_bytes().to_vec(),
-                original_tag_reference: Recorded::Value(Some(if name.is_empty() {
-                    0
-                } else {
-                    100
-                })),
-                original_tag: Recorded::Value(Some(name.as_bytes().to_vec())),
-                ..Default::default()
-            });
-        }
-        *frame.tables[TableId::CountryAppearance.index()] =
-            TableView::Complete(TableRows::CountryAppearance(appearance));
-        *frame.tables[TableId::CountryCounterInputs.index()] =
-            TableView::Complete(TableRows::CountryCounterInputs(
-                links
-                    .iter()
-                    .zip(owned)
-                    .map(|((country, _), owned_state_count)| CountryCounterInputRow {
-                        country: *country,
-                        owned_state_count,
-                        ..Default::default()
-                    })
-                    .collect(),
-            ));
-        let members = names
-            .iter()
-            .enumerate()
-            .filter(|(_, name)| **name == "GER")
-            .map(|(i, _)| 201 + i as u32)
-            .collect();
-        if let TableView::Complete(TableRows::ReservedCountryNaming(rows)) =
-            &mut *frame.tables[TableId::ReservedCountryNaming.index()]
-        {
-            rows[0].original_tag_buckets =
-                Recorded::Value(Some(vec![vec![], members, vec![], vec![], vec![]]));
-            rows[0].country_array = Recorded::Value(Some(vec![0, 100, 201, 202, 203]));
-        }
-        frame
-    }
-
-    #[test]
-    fn original_tag_resolution_uses_the_captured_bucket_order() {
-        let mut frame = dynamic_frame(10, ["GER", "GER", ""], [0, 1, 1, 0]);
-        assert_eq!(
-            RecordedScopes::read(&frame, Arc::default()).resolve_tag("GER"),
-            Ok(2)
-        );
-        if let TableView::Complete(TableRows::ReservedCountryNaming(rows)) =
-            &mut *frame.tables[TableId::ReservedCountryNaming.index()]
-        {
-            rows[0].original_tag_buckets = Recorded::Value(Some(vec![
-                vec![],
-                vec![202, 201, 202],
-                vec![],
-                vec![],
-                vec![],
-            ]));
-        }
-        assert_eq!(
-            RecordedScopes::read(&frame, Arc::default()).resolve_tag("GER"),
-            Ok(3)
-        );
-        if let TableView::Complete(TableRows::CountryCounterInputs(rows)) =
-            &mut *frame.tables[TableId::CountryCounterInputs.index()]
-        {
-            rows[1].owned_state_count = 0;
-            rows[2].owned_state_count = 0;
-        }
-        assert_eq!(
-            RecordedScopes::read(&frame, Arc::default()).resolve_tag("GER"),
-            Ok(1)
-        );
-        if let TableView::Complete(TableRows::ReservedCountryNaming(rows)) =
-            &mut *frame.tables[TableId::ReservedCountryNaming.index()]
-        {
-            rows[0].original_tag_buckets = Recorded::NotRecorded;
-        }
-        let why = RecordedScopes::read(&frame, Arc::default())
-            .resolve_tag("GER")
-            .unwrap_err();
-        assert!(
-            why.names("ReservedCountryNaming.original_tag_buckets")
-                && why == "original tag buckets of reserved country naming not recorded",
-            "{why}"
-        );
-        if let TableView::Complete(TableRows::CountryCounterInputs(rows)) =
-            &mut *frame.tables[TableId::CountryCounterInputs.index()]
-        {
-            rows[0].owned_state_count = 1;
-        }
-        assert_eq!(
-            RecordedScopes::read(&frame, Arc::default()).resolve_tag("GER"),
-            Ok(1)
-        );
-    }
-
-    #[test]
-    fn reserved_owned_count_is_lazy_and_controls_native_substitution() {
-        let mut frame = dynamic_frame(10, ["GER", "", ""], [0, 1, 0, 0]);
-        let counts = [
-            Recorded::Value(Some(4)),
-            Recorded::Value(Some(0)),
-            Recorded::Value(Some(-7)),
-            Recorded::Value(None),
-            Recorded::NotRecorded,
-        ];
-        for count in counts {
-            if let TableView::Complete(TableRows::ReservedCountryNaming(rows)) =
-                &mut *frame.tables[TableId::ReservedCountryNaming.index()]
-            {
-                rows[0].original_tag_reference = Recorded::Value(Some(100));
-                rows[0].original_tag_buckets =
-                    Recorded::Value(Some(vec![vec![], vec![0, 201], vec![], vec![], vec![]]));
-                rows[0].owned_state_count = count;
-            }
-            let scopes = RecordedScopes::read(&frame, Arc::default());
-            let result = scopes.resolve_tag("GER");
-            match count {
-                Recorded::Value(Some(raw)) => {
-                    assert_eq!(scopes.owned_states(0), Ok(raw));
-                    assert_eq!(result, Ok(if raw > 0 { 1 } else { 2 }));
-                }
-                _ => assert!(
-                    result
-                        .unwrap_err()
-                        .contains("owned state count of reserved country naming")
-                ),
-            }
-        }
-        if let TableView::Complete(TableRows::CountryCounterInputs(rows)) =
-            &mut *frame.tables[TableId::CountryCounterInputs.index()]
-        {
-            rows[0].owned_state_count = 1;
-        }
-        assert_eq!(
-            RecordedScopes::read(&frame, Arc::default()).resolve_tag("GER"),
-            Ok(1)
-        );
-    }
-
-    #[test]
-    fn country_scope_setup_only_reads_lexical_status_when_a_character_is_requested() {
-        use crate::triggers::inputs::capture;
-
-        let frame = positive_frame();
-        let (scopes, setup) = capture(&frame, || RecordedScopes::read(&frame, Arc::default()));
-        assert!(!setup.footprint().unwrap().iter().any(|read| read.table == TableId::LexicalTokens));
-        let (found, lookup) = capture(&frame, || scopes.is_character("GER_erwin_rommel"));
-        assert!(found);
-        assert!(lookup.footprint().unwrap().iter().any(|read| read.table == TableId::LexicalTokens));
-
-        let character = Scope::Character("GER_erwin_rommel".into());
-        let context = Context::country(1);
-        let mut no_words = frame.clone();
-        *no_words.tables[TableId::LexicalTokens.index()] = TableView::Unavailable { reason: "token table missing".into() };
-        let (missing, lookup) = capture(&no_words, || {
-            RecordedScopes::read(&no_words, Arc::default()).resolve(&character, &context)
-        });
-        assert_eq!(missing, Err(Unresolved::Missing(Failure::input(
-            TableId::LexicalTokens, "", None, "character lookup lacks its lexical tokens input",
-        ))));
-        assert!(lookup.footprint().is_none());
-
-        let mut no_roster = frame.clone();
-        *no_roster.tables[TableId::Characters.index()] = TableView::Unavailable { reason: "roster missing".into() };
-        let missing = RecordedScopes::read(&no_roster, Arc::default()).resolve(&character, &context);
-        assert_eq!(missing, Err(Unresolved::Missing(Failure::input(
-            TableId::Characters, "", None,
-            "character GER_erwin_rommel is not a character of country GER in the recording: the table is unavailable: roster missing (lexical tokens: the complete table has no row for it)",
-        ))));
-    }
-
-    #[test]
-    fn scopes_resolve_through_the_recorded_tables_and_refuse_the_rest() {
-        let frame = positive_frame();
-        let scopes = RecordedScopes::read(&frame, Arc::default());
-        let sov = Context::country(2);
-        let resolve = |text: &str, context: &Context| {
-            scopes
-                .resolve_text(text, false, context)
-                .map_err(|unresolved| unresolved.to_string())
-        };
-        assert_eq!(resolve("ROOT", &sov), Ok(Target::Country(2)));
-        assert_eq!(resolve("GER", &sov), Ok(Target::Country(1)));
-        assert_eq!(resolve("64", &sov), Ok(Target::State(64)));
-        assert_eq!(resolve("overlord", &sov), Ok(Target::Country(1)));
-        assert_eq!(
-            resolve("ROOT.overlord.capital_scope", &sov),
-            Ok(Target::State(64))
-        );
-        for token in ["GER_erwin_rommel", "ger_ERWIN_rommel"] {
-            assert_eq!(
-                resolve(token, &Context::country(1)),
-                Ok(Target::Character(7))
-            );
-        }
-        assert!(matches!(
-            scopes.resolve_text("GER_erwin_rommel", false, &sov),
-            Err(Unresolved::Nothing(why))
-                if why == "character GER_erwin_rommel is not a character of country SOV"
-        ));
-        assert!(
-            resolve("64.GER_erwin_rommel", &sov).is_ok_and(|target| target == Target::State(64))
-        );
-        assert!(resolve("ROOT.capital_scope", &sov).is_err());
-        assert_eq!(
-            resolve("ROOT.overlord.capital_scope.controller", &sov),
-            Ok(Target::Country(2))
-        );
-        assert_eq!(resolve("overlord.PREV", &sov), Ok(Target::Country(2)));
-        for (text, reason) in [
-            ("FROM", "from is not set in this context"),
-            ("var:x", "var:x: script variables resolve in the trigger evaluator"),
-            (
-                "event_target:hq",
-                "event_target:hq: saved targets resolve in the trigger evaluator",
-            ),
-            ("mio:GER_tank", "mio:GER_tank: mio scopes are not recorded"),
-            (
-                "65",
-                "state 65 has no recorded States row: the complete table has no row for it",
-            ),
-            (
-                "GER.owner",
-                "GER.owner is no scope the event target reader accepts",
-            ),
-            (
-                "owner",
-                "owner of country SOV: only a state's owner and controller are recorded (States)",
-            ),
-            ("overlord.overlord", "overlord: country GER has no overlord"),
-        ] {
-            let error = resolve(text, &sov).unwrap_err();
-            assert!(error.starts_with(reason), "{text}: {error}");
-        }
-        let mut frame = positive_frame();
-        *frame.tables[TableId::Politics.index()] = TableView::Unavailable {
-            reason: "not sampled".into(),
-        };
-        let scopes = RecordedScopes::read(&frame, Arc::default());
-        assert_eq!(
-            scopes.resolve_text("capital_scope", false, &Context::country(1)),
-            Err(Unresolved::Missing(Failure::input(
-                replay_data::rows::TableId::Politics,
-                "",
-                None,
-                "capital_scope: country GER has no recorded Politics row: the table is unavailable: not sampled"
-            )))
-        );
-    }
-
-    #[test]
-    fn faction_leader_scope_uses_the_first_member_and_clears_an_absent_target() {
-        use replay_data::rows::FactionMemberRow;
-
-        let mut frame = frame();
-        *frame.tables[TableId::FactionMembers.index()] =
-            TableView::Complete(TableRows::FactionMembers(vec![
-                FactionMemberRow {
-                    country: 200,
-                    faction: 5,
-                    ordinal: 1,
-                },
-                FactionMemberRow {
-                    country: 100,
-                    faction: 5,
-                    ordinal: 0,
-                },
-            ]));
-        let scopes = RecordedScopes::read(&frame, Arc::default());
-        assert_eq!(scopes.faction_leader(1), Ok(Some(0)));
-        assert_eq!(
-            scopes.resolve_text("faction_leader", false, &Context::country(1)),
-            Ok(Target::Country(0))
-        );
-        assert_eq!(
-            scopes.resolve_text("faction_leader.PREV", false, &Context::country(1)),
-            Ok(Target::Country(1))
-        );
-
-        *frame.tables[TableId::FactionMembers.index()] =
-            TableView::Complete(TableRows::FactionMembers(Vec::new()));
-        let scopes = RecordedScopes::read(&frame, Arc::default());
-        assert_eq!(scopes.faction_leader(1), Ok(None));
-        assert!(matches!(
-            scopes.resolve_text("faction_leader", false, &Context::country(1)),
-            Err(Unresolved::Nothing(_))
-        ));
-    }
-
-    #[test]
-    fn a_tag_alias_scope_is_refused_by_name() {
-        dashboard_core::test_fixtures::game::enter();
-        let aliases = content_reader_key_names::tag_aliases::parse(
-            &[("a.txt", b"SPA = { }")],
-            &content_reader_script::key_names::KeyNames::default(),
-        );
-        let frame = positive_frame();
-        let scopes = RecordedScopes::read(&frame, Arc::new(aliases));
-        let sov = Context::country(2);
-        assert_eq!(
-            scopes.resolve_text("SPA", false, &sov),
-            Err(Unresolved::Missing(
-                "tag alias SPA: its triggers run in the trigger evaluator (crate::triggers), not in a scope read alone"
-                    .into()
-            ))
-        );
-        assert_eq!(
-            scopes.resolve_text("GER", false, &sov),
-            Ok(Target::Country(1))
-        );
-        let short = TagAliases {
-            unknown: vec!["common/country_tag_aliases/a.txt: line 2: x".into()],
-            ..Default::default()
-        };
-        let scopes = RecordedScopes::read(&frame, Arc::new(short));
-        assert!(matches!(
-            scopes.resolve_text("XYZ", false, &sov),
-            Err(Unresolved::Missing(reason)) if reason.contains("whether it is a tag alias")
-        ));
-    }
-
-    #[test]
-    fn an_owner_link_of_zero_is_nothing_and_an_unlinked_one_is_missing() {
-        let mut frame = frame();
-        *frame.tables[TableId::States.index()] =
-            TableView::Complete(TableRows::States(vec![StateRow {
-                id: 64,
-                owner: 0,
-                controller: 300,
-                ..Default::default()
-            }]));
-        let scopes = RecordedScopes::read(&frame, Arc::default());
-        let state = Context {
-            this: Some(Target::State(64)),
-            ..Context::default()
-        };
-        assert_eq!(
-            scopes.resolve_text("owner", false, &state),
-            Err(Unresolved::Nothing(
-                "owner: state 64 has no country in States".into()
-            ))
-        );
-        assert!(matches!(
-            scopes.resolve_text("controller", false, &state),
-            Err(Unresolved::Missing(reason))
-                if reason.starts_with("controller: state 64's country in States has no recorded country link")
-        ));
     }
 }

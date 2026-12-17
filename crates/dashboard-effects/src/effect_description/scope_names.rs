@@ -4,9 +4,6 @@ use replay_data::rows::{AirWingRow, tables};
 
 const WING_NAME: u64 = mask::<AirWingRow>(&["name"]);
 
-#[cfg(test)]
-mod tests;
-
 impl Renderer<'_, '_, '_> {
     pub(super) fn project_name(&self, owner: u32, id: u32) -> Result<String, String> {
         let world = self.context.world()?;

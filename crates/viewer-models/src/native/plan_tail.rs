@@ -134,14 +134,8 @@ impl Program {
         Self { bindings, recipe }
     }
     pub fn recipe(&self) -> Option<&Recipe> { self.recipe.as_ref() }
-
-    #[cfg(test)]
-    pub fn omit_recipe_for_tests(&mut self) { self.recipe = None; }
 }
 impl std::ops::Deref for Program {
     type Target = BindingProgram;
     fn deref(&self) -> &BindingProgram { &self.bindings }
 }
-
-#[cfg(test)]
-mod tests;

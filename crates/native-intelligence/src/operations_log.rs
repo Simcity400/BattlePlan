@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::{Definitions, LEXICON, Lexicon};
 use dataset::fold::{self, Facts, HOLDER_TABLES, Holding, Hour, In, Input, Seam, Seed};
-use dataset::handover::{self, Kept, Scalars};
+use dataset::handover::{self, Kept, Scalars, unit_of};
 use dataset::keyed::{Keyed, NameKey, Named, Spelled};
 use dataset::log::{Amendment, Birth, LogOut};
 use dataset::rows::{label, reason};
@@ -418,10 +418,6 @@ fn episode_of(r: &mut Reader<'_>) -> Result<OpEpisode, CodecError> {
 }
 
 fn put_unit(_: &(), _: &mut Writer) {}
-
-fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
-    Ok(())
-}
 
 impl OperationsLog {
     pub fn new(facts: &Facts) -> Self {
@@ -889,10 +885,7 @@ impl Stream for OperationsLog {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::LOG, OPEN, SEEN])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the operations log's loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the operations log's loose fields are not one record")?;
         let hour = |r: &mut Reader<'_>| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber);
         (self.next_id, self.comps_complete, self.joined) =
             handover::read("operations log's fields", bytes, |r| Ok((r.u64()?, r.bool()?, r.opt(|r| Ok(Seam { last: hour(r)?, first: hour(r)?, handed: hour(r)? }))?)))?;

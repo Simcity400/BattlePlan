@@ -60,33 +60,7 @@ impl LanesState {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Size {
-    Tiny,
-    Compressed,
-    Medium,
-    Wide,
-}
-
-impl Size {
-    pub fn of(body: Rect, cx: &Ctx<'_>) -> Self {
-        let st = &cx.styles.heat_lanes;
-        let width = body.width() + cx.styles.frame.body_pad_x + cx.styles.frame.body_pad_x;
-        if width >= st.wide_min {
-            Size::Wide
-        } else if width >= st.medium_min {
-            Size::Medium
-        } else if width >= st.compressed_min {
-            Size::Compressed
-        } else {
-            Size::Tiny
-        }
-    }
-
-    pub fn stacked(self) -> bool {
-        self <= Size::Compressed
-    }
-}
+pub use widget_core::Size;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TileLook {
@@ -416,7 +390,7 @@ fn wanted_name(model: &LanesModel, flags: bool, cx: &Ctx<'_>) -> f32 {
 fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2], drilled: bool, cx: &Ctx<'_>) -> Geo {
     let st = &cx.styles.heat_lanes;
     let spec = &model.spec.0;
-    let size = Size::of(body, cx);
+    let size = Size::lanes(body, cx);
     let wide = size == Size::Wide;
     let max_lines = widget_core::paint::legend_lines(LegendAt::Top, body.height(), cx);
     let at = spec.legend.shown(wide);
@@ -775,15 +749,7 @@ fn hover_hour(model: &LanesModel, geo: &Geo, state: &LanesState) -> Option<(i32,
     Some((hour, geo.x(hour).clamp(geo.plot.x0, geo.plot.x1)))
 }
 
-pub fn layout(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState, body: Rect, cx: &Ctx<'_>) -> LanesLayout {
-    layout_from(model, next, state, body, cx, None)
-}
-
-pub fn relayout(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, HeatLanes>) -> LanesLayout {
-    layout_from(model, next, state, body, cx, Some(previous))
-}
-
-fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, HeatLanes>>) -> LanesLayout {
+pub fn layout(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, HeatLanes>>) -> LanesLayout {
     let previous = match previous {
         Some(p) if p.model == model && p.next == next && p.state == state && p.body == body => return p.layout,
         other => other,

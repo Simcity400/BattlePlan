@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{Content, Element, links};
 use crate::binding::{self, Bindings};
 use crate::modifier_text::Definitions;
@@ -33,7 +34,7 @@ fn terrain(content: &Content, frame: &DecodedFrame, vision: &Vision, region: u32
         .map(str::as_bytes)
         .filter(|name| terrain.has_category(name))
         .unwrap_or(b"ocean");
-    let countries = frame.complete::<tables::Countries>().map_err(|e| e.to_string())?;
+    let countries = whole_rows::<tables::Countries>(frame)?;
     let definitions = Definitions::read(frame, &content.modifier_names).map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
     terrain.prefix(name, &definitions, content.assets.as_ref(), &content.localisation, viewing_tag(countries, vision), dropped)
 }
@@ -46,9 +47,7 @@ fn marked(content: &Content, frame: &DecodedFrame, raw: u32, slot: u32) -> Resul
 }
 
 fn leader(content: &Content, frame: &DecodedFrame, region: u32) -> Result<Option<String>, String> {
-    let Some(row) = frame
-        .complete::<tables::NavalSupremacy>()
-        .map_err(|e| e.to_string())?
+    let Some(row) = whole_rows::<tables::NavalSupremacy>(frame)?
         .iter()
         .find(|row| row.region == region && row.region_slot == 0)
     else {

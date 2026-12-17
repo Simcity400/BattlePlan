@@ -4,7 +4,7 @@ use viewer_layers_counters::{air_mission_counters, base_counters, counters, gun_
 use viewer_layers_forces::{aircraft, convoys, intel_icons, orders, ships, units as ground_units};
 use viewer_layers_infrastructure::{buildings, intel, radar, rails, snow, sounds, strikes, trains};
 use viewer_layers_political::{labels, map_text, mode_fills, names, naval, occupation_marks, political, resource_icons};
-use viewer_layer_core::{layers::{Layer, SightInputs, View}, playhead_host::{At, MapClock, OrdersPolicy, PlaybackProducts, at_hour::{Composer, HourTables, Reading}, combat::Asking, engaged_form::EngagedForm, feed::ReaderClock, keep_registered, views::{self, RowsFrom}}};
+use viewer_layer_core::{layers::{Layer, SightInputs, View}, playhead_host::{At, MapClock, OrdersPolicy, PlaybackProducts, at_hour::{HourTables, Reading}, combat::Asking, engaged_form::EngagedForm, feed::ReaderClock, keep_registered, views::{self, RowsFrom}}};
 use crate::{document::Content, overlay::{Ask, Made, Overlay}};
 use replay_data::Hour;
 use std::{io, sync::Arc};
@@ -132,14 +132,6 @@ fn on_reader(document: &Arc<Content>, on: &crate::on_reader::OnReader, weather: 
     let (position, playing, speed) = at.map_or((f64::from(hour), false, 0.0), |at| (f64::from(at.hour) + at.fraction, at.playing, at.speed));
     clock.follow(position, playing, speed, std::time::Instant::now(), true);
     Ok(side)
-}
-
-pub fn composer(document: &crate::document::Document, reading: Reading, branch: replay_data::BranchId, policy: OrdersPolicy) -> io::Result<Composer> {
-    let tables = reading.tables();
-    let engaged = EngagedForm::of(tables.reader());
-    let history = engaged.as_ref().map(|form| Arc::clone(form.history()));
-    let layers = layers(&document.content, crate::layer_sources::weather(document), RowsFrom::from(reading), branch, history, policy)?;
-    Ok(Composer::new(tables, branch, layers, View::default()).with_engaged(engaged))
 }
 
 fn layers(

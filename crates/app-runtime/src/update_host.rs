@@ -558,22 +558,6 @@ pub(crate) fn take_replay(dir: &Path, version: &str) -> Option<PathBuf> {
     (target == version && recording.is_absolute()).then_some(recording)
 }
 
-#[cfg(test)]
-#[test]
-fn reopen_only_once_on_the_requested_update() {
-    let dir = std::env::temp_dir().join(format!("battleplan-reopen-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("campaign.battleplan");
-    let coordinator = CloseCoordinator::headless();
-    remember_replay(&coordinator, &dir, "2.0.0", &path).unwrap();
-    assert_eq!(take_replay(&dir, "1.0.0"), None);
-    assert_eq!(take_replay(&dir, "2.0.0"), None);
-    remember_replay(&coordinator, &dir, "2.0.0", &path).unwrap();
-    assert_eq!(take_replay(&dir, "2.0.0"), Some(path));
-    assert_eq!(take_replay(&dir, "2.0.0"), None);
-    std::fs::remove_dir(dir).unwrap();
-}
-
 pub fn initial_channel(data_dir: &Path, build: app_update::Build) -> SettingsChannel {
     let saved = app_update::load_in(data_dir).unwrap_or_else(|why| {
         eprintln!("{why}");

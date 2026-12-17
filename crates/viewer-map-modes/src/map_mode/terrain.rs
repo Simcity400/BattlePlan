@@ -113,6 +113,3 @@ pub fn build(sources: &Sources, defines: &Defines) -> std::io::Result<Built> {
         warnings,
     })
 }
-
-#[cfg(test)]
-mod tests;

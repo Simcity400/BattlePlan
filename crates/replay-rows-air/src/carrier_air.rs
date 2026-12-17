@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct AirBaseCountryOccurrence {
     pub country: u32,
     pub slot: u32,
@@ -12,7 +12,7 @@ value_struct!(AirBaseCountryOccurrence {
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct AirBaseCarrierInputs {
     pub registered_countries: Option<Vec<AirBaseCountryOccurrence>>,
     pub host_name: Option<Vec<u8>>,
@@ -24,7 +24,7 @@ value_struct!(AirBaseCarrierInputs {
 impl OpaqueValue for AirBaseCarrierInputs {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct CarrierAirPool {
     pub type_index: i32,
     pub subunit_index: u32,
@@ -43,7 +43,7 @@ value_struct!(CarrierAirPool {
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct AirBaseRegistrationCarrierInputs {
     pub country: u32,
     pub fuel_demand_raw: Option<i64>,
@@ -57,7 +57,3 @@ value_struct!(AirBaseRegistrationCarrierInputs {
     pools: Option<Vec<CarrierAirPool>>
 });
 impl OpaqueValue for AirBaseRegistrationCarrierInputs {}
-
-#[cfg(test)]
-#[path = "carrier_air/tests.rs"]
-mod tests;

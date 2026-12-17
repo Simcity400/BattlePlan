@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use content_reader_gui::gui::native;
 use replay_data::rows::tables;
 use replay_frame::frame::DecodedFrame;
@@ -67,9 +68,7 @@ pub fn prepare(
             .copied()
             .ok_or_else(|| "naval status country link unavailable".to_owned())
     };
-    let own_raw = frame
-        .complete::<tables::Countries>()
-        .map_err(|e| e.to_string())
+    let own_raw = whole_rows::<tables::Countries>(frame)
         .and_then(|rows| {
             rows.iter()
                 .find(|r| r.canonical_slot == vision.ours())
@@ -78,25 +77,19 @@ pub fn prepare(
         });
     let levels = std::sync::OnceLock::new();
     let enemies = raw_roster(frame, vision.ours(), AirCountryRelationRow::ENEMY);
-    let counters: Fact<BTreeMap<u32, i32>> = frame
-        .complete::<tables::CountryCounterInputs>()
-        .map_err(|e| e.to_string())
+    let counters: Fact<BTreeMap<u32, i32>> = whole_rows::<tables::CountryCounterInputs>(frame)
         .and_then(|rows| {
             rows.iter()
                 .map(|row| Ok((slot(row.country)?, row.owned_state_count)))
                 .collect()
         });
-    let capitulations: Fact<BTreeMap<u32, u8>> = frame
-        .complete::<tables::Capitulation>()
-        .map_err(|e| e.to_string())
+    let capitulations: Fact<BTreeMap<u32, u8>> = whole_rows::<tables::Capitulation>(frame)
         .and_then(|rows| {
             rows.iter()
                 .map(|row| Ok((slot(row.country)?, row.capitulated)))
                 .collect()
         });
-    let accidents: Fact<BTreeMap<u32, i32>> = frame
-        .complete::<tables::NavalAccidentReports>()
-        .map_err(|e| e.to_string())
+    let accidents: Fact<BTreeMap<u32, i32>> = whole_rows::<tables::NavalAccidentReports>(frame)
         .and_then(|rows| {
             let mut counts = BTreeMap::new();
             for row in rows.iter().filter(|row| row.kind == 0) {
@@ -414,33 +407,4 @@ pub fn relayout(
         .wrapping_add(if status_visible { status_height } else { 0 })
         .wrapping_add(grids_height);
     instance.set_position(root, content, [0, (total / 2).wrapping_neg()])
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{enemy_sum, native_gui, ratio};
-    #[test]
-    fn progress_normalization_keeps_own_overcapacity_and_native_wrapping() {
-        assert_eq!(ratio(150_000, 100_000), 1.5);
-        assert_eq!(ratio(-10, 100_000), -0.0001);
-        assert_eq!(ratio(i64::MAX, 100_000), 0xffff_ffff_i64 as f32 / 100_000.0);
-        assert_eq!(native_gui::normalized_progress_value(0.125, 12), 2);
-        assert_eq!(native_gui::normalized_progress_value(-0.125, 12), 0);
-        assert_eq!(native_gui::normalized_progress_value(1.5, 12), 12);
-    }
-    #[test]
-    fn enemy_roster_keeps_repeats_and_skips_ineligible_owners_without_amount_demand() {
-        assert_eq!(
-            enemy_sum(
-                &[1, 2, 1],
-                |raw| Ok(raw != 2),
-                |raw| {
-                    assert_eq!(raw, 1);
-                    Ok(7)
-                }
-            ),
-            Ok(14)
-        );
-        assert_eq!(enemy_sum(&[1, 1], |_| Ok(true), |_| Ok(i64::MAX)), Ok(-2));
-    }
 }

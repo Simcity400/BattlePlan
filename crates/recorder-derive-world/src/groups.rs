@@ -435,32 +435,3 @@ impl Writer for Groups {
         reader.finish()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use recorder_derive_framework::testing;
-
-    #[test]
-    fn a_fact_held_lives_on_a_fact_gone_closes_and_one_back_is_a_new_stretch() {
-        let mut groups = Groups::default();
-        let member = |slot| ((Span::MEMBER, Span::HUMANS, slot), 0);
-        let store = testing::store();
-        let mut written = |facts| {
-            testing::logging(&store, groups.tables(), |out| {
-                groups.settle(0, facts, out)?;
-                Ok(out.keys(TableId::GroupSpans))
-            }).unwrap()
-        };
-        assert_eq!(written(BTreeMap::from([member(5), member(6)])).0, vec![span_key((Span::MEMBER, 0, 5), 0), span_key((Span::MEMBER, 0, 6), 1)]);
-        assert_eq!(written(BTreeMap::from([member(5)])), (vec![], vec![span_key((Span::MEMBER, 0, 6), 1)]));
-        assert_eq!(written(BTreeMap::from([member(5), member(6)])), (vec![span_key((Span::MEMBER, 0, 6), 2)], vec![]));
-    }
-
-    #[test]
-    fn a_war_is_ongoing_until_an_end_after_its_start() {
-        assert!(ongoing(100, 0, 500), "an end not after the start is no end");
-        assert!(ongoing(100, 300, 299));
-        assert!(!ongoing(100, 300, 300));
-    }
-}

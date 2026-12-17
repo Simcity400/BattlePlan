@@ -25,6 +25,7 @@ use crate::missing::{BUSY, BLANK_VALUE};
 use widget_data::{Fixed, Format, TextValue, Value};
 
 use super::host::pixels;
+use super::windows::{clip_of, points, seen, topmost};
 use super::{Census, Spec};
 use app_base::draw_pass::PixelClip;
 
@@ -445,14 +446,6 @@ pub struct Leaders {
     resizes: Vec<(DetailId, Area)>,
 }
 
-fn clip_of(rect: Rect, size: [u32; 2]) -> Option<PixelClip> {
-    let x0 = rect.x0.max(0.0) as u32;
-    let y0 = rect.y0.max(0.0) as u32;
-    let x1 = (rect.x1.max(0.0) as u32).min(size[0]);
-    let y1 = (rect.y1.max(0.0) as u32).min(size[1]);
-    (x1 > x0 && y1 > y0).then_some(PixelClip { x: x0, y: y0, width: x1 - x0, height: y1 - y0 })
-}
-
 impl Leaders {
     pub fn has(&self, id: DetailId) -> bool {
         self.held.contains_key(&id)
@@ -749,36 +742,15 @@ impl Leaders {
             .filter_map(|window| {
                 let held = self.held.get(&window.id)?;
                 let widget = held.widget?;
-                let visible = self.visible(held.rect)?;
+                let visible = seen(self.viewport, held.rect)?;
                 clip_of(visible, size).map(|clip| (window.id, widget, clip))
             })
             .collect()
     }
 
-    fn visible(&self, rect: Rect) -> Option<Rect> {
-        let Some(view) = self.viewport else { return Some(rect) };
-        let cut = Rect::new(rect.x0.max(view.x0), rect.y0.max(view.y0), rect.x1.min(view.x1), rect.y1.min(view.y1));
-        (cut.x1 > cut.x0 && cut.y1 > cut.y0).then_some(cut)
-    }
-
     pub fn at(&self, details: &Details, px: [f32; 2]) -> Option<(usize, DetailId, Hit)> {
-        details.windows().iter().enumerate().rev().find_map(|(index, window)| {
-            if window.endpoint != DETAIL {
-                return None;
-            }
-            let held = self.held.get(&window.id)?;
-            let r = self.visible(held.rect)?;
-            if !(px[0] >= r.x0 && px[0] < r.x1 && px[1] >= r.y0 && px[1] < r.y1) {
-                return None;
-            }
-            let local = [px[0] - held.rect.x0, px[1] - held.rect.y0];
-            let hit = held
-                .laid
-                .as_ref()
-                .and_then(|laid| laid.hits.iter().rev().find(|(rect, _)| contains(*rect, local)).map(|(_, hit)| *hit))
-                .unwrap_or(Hit::Body);
-            Some((index, window.id, hit))
-        })
+        let hit = |held: &Held, local| held.laid.as_ref().and_then(|laid| laid.hits.iter().rev().find(|(rect, _)| contains(*rect, local)).map(|(_, hit)| *hit)).unwrap_or(Hit::Body);
+        topmost(details, px, self.viewport, &self.held, |window, held| (window.endpoint == DETAIL).then_some(held.rect), hit)
     }
 
     pub fn hit_of(&self, id: DetailId, k: Key) -> Option<Hit> {
@@ -853,10 +825,7 @@ impl Leaders {
             .filter_map(|window| {
                 let held = self.held.get(&window.id)?;
                 let laid = held.laid.as_ref()?;
-                let rect = egui::Rect::from_min_max(
-                    egui::pos2(held.rect.x0 / ppp, held.rect.y0 / ppp),
-                    egui::pos2(held.rect.x1 / ppp, held.rect.y1 / ppp),
-                );
+                let rect = points(held.rect, ppp);
                 let title = window_title(self.read_of(window.id));
                 let nodes = laid
                     .nodes
@@ -872,9 +841,7 @@ impl Leaders {
     pub fn census(&self) -> Census {
         let mut census = Census { windows: self.held.len(), targets: 0, ..Census::default() };
         for held in self.held.values() {
-            let (pool, order) = (held.scene.pool_len() as u64, held.scene.order_len() as u64);
-            census.gpu_bytes += pool * 64 + order * 4;
-            census.cpu_bytes += pool * 64 + order * 4 + held.scene.record_count() as u64 * 64;
+            census.count(&held.scene);
         }
         census
     }
@@ -966,6 +933,8 @@ fn stamp_of(
     }
     h.finish()
 }
+
+
 
 trait TrainingTag {
     fn len_tag(&self) -> (u8, usize);

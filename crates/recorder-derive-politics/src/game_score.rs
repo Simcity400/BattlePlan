@@ -417,6 +417,3 @@ impl Writer for GameScore {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

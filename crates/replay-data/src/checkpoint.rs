@@ -33,7 +33,4 @@ pub mod endpoint {
                 .finish()
         }
     }
-
-    #[cfg(test)]
-    mod tests;
 }

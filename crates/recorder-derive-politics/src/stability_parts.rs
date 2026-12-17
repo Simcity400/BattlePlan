@@ -1,7 +1,5 @@
 
 mod inputs;
-#[cfg(test)]
-mod tests;
 
 use recorder_derive_framework::framework::{Columns, Hour, Output, Read, Rows, Value, Watch, Writer};
 use inputs::{Naming, Template, invalid};

@@ -371,19 +371,3 @@ impl Viewer {
         self.picker.minimap.now
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_string_the_localisation_cannot_give_is_refused_by_name_and_shows_nothing() {
-        let localisation = Localisation::default();
-        let mut refused = BTreeMap::new();
-        assert_eq!(text(&localisation, "TYPE_HERE", &mut refused).as_deref(), Some("TYPE_HERE"), "a key the content lacks is drawn as its own text, as the game does");
-        assert!(refused.is_empty());
-        let cut = format!("{}§", "X".repeat(0x17FF));
-        assert_eq!(text(&localisation, &cut, &mut refused), None);
-        assert!(refused.keys().all(|reason| reason.starts_with("localisation XXX")) && refused.len() == 1, "{refused:?}");
-    }
-}

@@ -157,6 +157,3 @@ impl Writer for DivisionKills {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

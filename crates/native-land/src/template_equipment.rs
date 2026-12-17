@@ -1,15 +1,16 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, Input, Seed, Stored};
 use dataset::rows::{Population, label, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown};
 use replay_data::rows::{DivisionEquipmentCountRow, TableId};
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Format, Value};
 
 use crate::equipment::{UNRESOLVED, coverage};
 use crate::template::{self, count, partial, share};
+use crate::templates::keys;
 
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country whose divisions these are, as world.countries shows it; expeditionary divisions count for the country that sent them").label("Country");
 pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The template's name: its recorded name, or else its localisation key named through the recording's localisation, the owner's own key first").label("Template");
@@ -178,10 +179,6 @@ fn drop_from<K: std::hash::Hash + Eq>(map: &mut HashMap<K, BTreeSet<u128>>, at: 
     }
 }
 
-fn keys(input: &In<'_>) -> impl Iterator<Item = u128> {
-    input.touched().into_iter().chain(input.deleted().iter().copied()).map(|(_, key)| key)
-}
-
 impl Fold for TemplateEquipment {
     fn hour(&mut self, at: &Hour<'_>) {
         let held = at.holders();
@@ -251,42 +248,11 @@ impl Fold for TemplateEquipment {
         self.refuse(why);
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
-        self.shown.take_changed(out)
-    }
-
-
-    fn settle(&mut self) -> bool {
-
-        self.shown.settle()
-
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 }

@@ -2,9 +2,6 @@ use shader_pipeline::gpu::stats::CountedPasses as _;
 use eframe::{egui, egui_wgpu, wgpu};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-#[cfg(test)]
-mod tests;
-
 type SharedRenderer = egui::mutex::RwLock<egui_wgpu::Renderer>;
 
 pub(crate) struct RendererSession;

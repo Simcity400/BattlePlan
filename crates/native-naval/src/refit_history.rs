@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::campaign::Start;
-use dataset::categories;
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, categories};
 use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, Seam, Seed, Stored};
@@ -10,10 +10,10 @@ use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::rows::{Population, label, reason};
 use dataset::uncounted::Uncounted;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{OutputPurpose, TableId};
 use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
-use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_data::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
+use crate::refits::key_text;
 
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country refitting, as world.countries shows it").label("Country");
 pub const PARENT: ColumnSpec = ColumnSpec::new("parent", CellKind::Text, "Empty on a refit line's row; on a source design's row, the key of its refit line");
@@ -203,10 +203,6 @@ pub struct RefitHistory {
 
 fn stirred(input: &In<'_>) -> bool {
     input.whole || input.moved || !input.quiet()
-}
-
-fn key_text(key: &str) -> Cell {
-    Cell::Text(Text::new(key).map_or_else(|_| TextValue::NotRecorded(reason("The row has no key")), TextValue::Known))
 }
 
 fn counted_since(hour: i32) -> String {
@@ -556,28 +552,12 @@ impl Fold for RefitHistory {
         self.shown.settle()
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn takes_up_load_hour(&self) -> bool {
@@ -597,10 +577,7 @@ impl Fold for RefitHistory {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[handover::SHOWN, handover::KEYS, LINES_KEPT, SCALARS, UNCOUNTED, UNCOUNTED + 1, START])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the refit history's loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the refit history's loose fields are not one record")?;
         let (stale, refused) = handover::read("refit history's fields", bytes, |r| Ok((r.list(|r| Ok(r.str()?.to_string()))?, r.bool()?)))?;
         self.stale = stale;
         self.refused = refused;

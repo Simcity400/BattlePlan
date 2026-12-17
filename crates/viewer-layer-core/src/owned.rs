@@ -579,12 +579,6 @@ impl Table {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn unname(&mut self, column: Text, slot: u32, id: u32) {
-        let owned = self.ensure_owned();
-        let (_, values, states) = owned.texts.iter_mut().find(|(held, _, _)| *held == column.column).expect("a kept text column");
-        (values[slot as usize], states[slot as usize]) = (id, UNNAMED);
-    }
 
     pub fn text(&self, column: Text, slot: u32) -> Cell<&[u8]> {
         match &self.backing {

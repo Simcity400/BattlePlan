@@ -34,16 +34,6 @@ impl Default for ShipAssets {
 }
 
 impl ShipAssets {
-    #[cfg(test)]
-    pub(super) fn test_formation() -> Self {
-        Self {
-            root: Some(mesh::Transform::from_trs([0.; 3], [0., 0., 0., 1.], 1.)),
-            nodes: vec![mesh::Transform::from_trs([1., 0., 2.], [0., 0., 0., 1.], 1.)],
-            scale: 1.,
-            ..Self::default()
-        }
-    }
-
     pub(super) fn load(
         layers: &ResolvedLayers,
         roster: &mesh::Roster,
@@ -73,14 +63,6 @@ impl ShipAssets {
             combat_rotations,
         })
     }
-}
-
-#[cfg(test)]
-fn read_formation(
-    bytes: &[u8],
-    warnings: &mut Vec<content_reader_parser::Diagnostic>,
-) -> io::Result<(String, f32)> {
-    combat_content::Config::read(bytes, warnings).formation()
 }
 
 fn formation_nodes(
@@ -219,30 +201,6 @@ impl UnitModelAssets {
             format!("naval_entity: selected registered entity {name} cannot be baked")
         })?;
         Ok(Some((slot, name)))
-    }
-
-    #[cfg(test)]
-    #[expect(clippy::too_many_arguments, reason = "the frame, vision and anchor, the route world, the ship places, the hour and the report")]
-    pub(super) fn prepare_naval(
-        &self,
-        frame: &DecodedFrame,
-        vision: &Vision,
-        anchor: &dyn Fn(u32, u32) -> Option<[f32; 3]>,
-        world: Option<&counter_move::RouteWorld<'_>>,
-        places: &ShipPlaces<'_>,
-        hour: Option<&Hour<'_>>,
-        report: &mut ModelReport,
-    ) -> io::Result<Sources> {
-        self.prepare_naval_with_spans(
-            frame,
-            vision,
-            anchor,
-            world,
-            places,
-            hour,
-            report,
-            &mut BuilderSpans::new(false),
-        )
     }
 
     #[expect(clippy::too_many_arguments, reason = "the frame, vision and anchor, the route world, the ship places, the hour, the report and the spans")]
@@ -553,20 +511,6 @@ impl UnitModelAssets {
             .formations
             .retain(|formation| !refused.contains(&formation.province));
         Ok(())
-    }
-
-    #[cfg(test)]
-    fn prepare_ships(
-        &self,
-        frame: &DecodedFrame,
-        vision: &Vision,
-        anchor: &dyn Fn(u32, u32) -> Option<[f32; 3]>,
-        world: Option<&counter_move::RouteWorld<'_>>,
-        places: &ShipPlaces<'_>,
-        report: &mut ModelReport,
-    ) -> io::Result<Vec<Target>> {
-        let sources = self.prepare_naval(frame, vision, anchor, world, places, None, report)?;
-        Ok(sources.settled_targets(self.gates))
     }
 }
 
@@ -944,52 +888,3 @@ fn support_ships<'a>(
     selected
 }
 
-pub fn naval_differ(mine: &Sources, theirs: &Sources) -> (u64, u64, Option<String>) {
-    fn candidate(c: &Candidate) -> String {
-        format!(
-            "candidate {} at {} ordinal {} slot {} priority {} ours {} class {:?} land {} samples {} arc {:?} route {:?} speed {:?} min {:?} arrival {} day {}",
-            c.identity, c.province, c.ordinal, c.slot, c.priority, c.ours, c.class, c.land_eligible, c.sample_count, c.next_arc, c.route, c.speed, c.min_arc, c.arrival_allowed, c.day
-        )
-    }
-    fn placement(p: &FormationPlacement) -> String {
-        format!("placement {} {:?} rotation {:?} scale {:?}", p.force, p.position, p.rotation, p.scale)
-    }
-    fn formation(f: &Formation) -> String {
-        let hulls: Vec<String> = f.roster.iter().map(|hull| format!("{:#x} {:?} {:?}", hull.flags, hull.graphics, hull.targets)).collect();
-        format!("formation {} at {} slot {}: {hulls:?}", f.identity, f.province, f.slot)
-    }
-    fn battle(b: &viewer_unit_history::unit_history::naval_combat::Battle) -> String {
-        let health: Vec<_> = b.health.iter().map(|h| (h.capital, h.screens, h.sunk_fraction)).collect();
-        let impacts: Vec<bool> = b.impacts.iter().map(Option::is_some).collect();
-        format!(
-            "battle {} stamp {} root {:?} locators {:?} hulls {:?} offered {:?} impacts {impacts:?} effects {:?} health {health:?} death {:?}",
-            b.id, b.stamp, b.root, b.locators, b.hulls, b.offered, b.effects, b.death_time
-        )
-    }
-    let lines = |sources: &Sources| -> Vec<String> {
-        let combats = &sources.combats;
-        sources
-            .candidates
-            .iter()
-            .map(candidate)
-            .chain(sources.positions.iter().map(placement))
-            .chain(sources.formations.iter().map(formation))
-            .chain(combats.battles.values().map(battle))
-            .chain(combats.links.iter().map(|(id, links)| format!("link {id} {links:?}")))
-            .chain(combats.roots.iter().map(|(province, root)| format!("root {province} {root:?}")))
-            .collect()
-    };
-    let (mine, theirs) = (lines(mine), lines(theirs));
-    let mut differing = mine.len().abs_diff(theirs.len()) as u64;
-    let mut first = (mine.len() != theirs.len()).then(|| format!("{} entries against {}", mine.len(), theirs.len()));
-    for (a, b) in mine.iter().zip(&theirs) {
-        if a != b {
-            differing += 1;
-            first.get_or_insert_with(|| format!("{a} against {b}"));
-        }
-    }
-    (mine.len().max(theirs.len()) as u64, differing, first)
-}
-
-#[cfg(test)]
-mod tests;

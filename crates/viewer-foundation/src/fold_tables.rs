@@ -4,10 +4,7 @@ use dashboard_text::table_access::Available;
 use replay_data::rows::{TableSchema, tables};
 use replay_frame::frame::{OperandStatus, Tables};
 use std::{collections::BTreeMap, io};
-
-fn invalid(message: String) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
-}
+use viewer_runtime::errors::invalid;
 
 fn decoded<T: TableSchema, F: Tables + ?Sized>(frame: &F) -> io::Result<&[T::Row]> {
     match frame.rows::<T>(u64::MAX) {

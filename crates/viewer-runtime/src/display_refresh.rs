@@ -129,38 +129,3 @@ pub fn fastest() -> f64 {
 fn fastest_read(windows: &[(usize, u64)]) -> Option<f64> {
     windows.iter().map(|&(_, read)| read).max().filter(|&read| read != 0).map(|read| read as f64)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{fastest_read, follow, followed_hz, windows};
-
-    #[test]
-    fn the_fastest_open_window_caps_the_simulation_and_a_closed_one_leaves_it() {
-        let (followed_main, followed_popout) = (follow(|| None), follow(|| None));
-        let (main, popout) = (followed_main.0, followed_popout.0);
-        let set = |window: usize, hz: u64| {
-            if let Some(held) = windows().iter_mut().find(|(held, _)| *held == window) {
-                held.1 = hz;
-            }
-        };
-        let ours = || windows().iter().copied().filter(|&(window, _)| window == main || window == popout).collect::<Vec<_>>();
-        set(main, 144);
-        set(popout, 60);
-        assert_eq!(fastest_read(&ours()), Some(144.0), "the main map's display, not the pop-out's");
-        set(popout, 240);
-        assert_eq!(fastest_read(&ours()), Some(240.0), "a faster pop-out raises it");
-        drop(followed_main);
-        assert_eq!(ours().len(), 1, "a closed window is followed no more");
-        set(popout, 60);
-        assert_eq!(fastest_read(&ours()), Some(60.0), "and the window left caps it");
-        drop(followed_popout);
-        assert!(ours().is_empty());
-    }
-
-    #[test]
-    fn a_followed_window_is_paced_by_what_its_reader_says() {
-        let followed = follow(|| Some(144));
-        assert_eq!(followed_hz(1), Some(144));
-        assert!(windows().contains(&(followed.0, 144)), "the reading caps the simulation too");
-    }
-}

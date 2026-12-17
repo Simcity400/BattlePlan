@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{binding::Bindings, content::Content, state_view};
 use content_reader_gui::gui::native::Element;
 use replay_data::rows::{AirCountryRelationRow, tables};
@@ -31,18 +32,14 @@ fn mine_share(amount: i64, maximum: i64) -> i64 {
 }
 
 fn links(frame: &DecodedFrame) -> Result<BTreeMap<u32, u32>, String> {
-    Ok(frame
-        .complete::<tables::CountryLinks>()
-        .map_err(|e| e.to_string())?
+    Ok(whole_rows::<tables::CountryLinks>(frame)?
         .iter()
         .map(|row| (row.id, row.canonical_slot))
         .collect())
 }
 
 fn own_raw(frame: &DecodedFrame, vision: &Vision) -> Result<u32, String> {
-    frame
-        .complete::<tables::Countries>()
-        .map_err(|e| e.to_string())?
+    whole_rows::<tables::Countries>(frame)?
         .iter()
         .find(|row| row.canonical_slot == vision.ours())
         .map(|row| row.id)
@@ -88,9 +85,7 @@ fn mines(content: &Content, frame: &DecodedFrame, vision: &Vision, root: &Elemen
 }
 
 fn access_mode(frame: &DecodedFrame, links: &BTreeMap<u32, u32>, viewer: u32, region: u32) -> Result<u8, String> {
-    Ok(frame
-        .complete::<tables::NavalRegionAccess>()
-        .map_err(|e| e.to_string())?
+    Ok(whole_rows::<tables::NavalRegionAccess>(frame)?
         .iter()
         .find(|row| row.region == region && links.get(&row.country) == Some(&viewer))
         .map_or(0, |row| row.mode))

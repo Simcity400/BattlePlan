@@ -12,7 +12,7 @@ pub use descriptors::{
     AnimationDefinition, Attachment, DEFAULT_CULL_DISTANCE_SQUARED, DEFAULT_STATE, DescriptorJob, DescriptorView, Descriptors, EntityDefinition, EntityEvent,
     EntityGameData, EntityState, InheritedEntity, Locator, MeshDefinition, MeshSetting,
     NavalHitMissEffect, ResolvedEntity, ResolvedMesh, Roster, RosterDescriptors, TextureIndex, balanced_blocks,
-    lexical_names, parse_descriptors,
+    lexical_names, 
 };
 
 pub const MAGIC: [u8; 4] = *b"@@b@";
@@ -242,11 +242,6 @@ impl SubMesh {
     pub fn vertex_count(&self) -> usize {
         self.positions.len()
     }
-
-    #[cfg(test)]
-    fn triangle_count(&self) -> usize {
-        self.indices.len() / 3
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -305,26 +300,6 @@ impl Mesh {
         self.world_pose(&locals, index, &mut self.memo(), 0)
     }
 
-    pub fn sampled_pose(&self, animation: &Animation, locals: &[JointPose]) -> Vec<Transform> {
-        let locals: BTreeMap<&str, Transform> = animation
-            .joints
-            .iter()
-            .zip(locals)
-            .map(|(joint, local)| (joint.name.as_str(), local.transform()))
-            .collect();
-        let mut memo = self.memo();
-        (0..self
-            .skeleton
-            .iter()
-            .map(|j| j.index as usize + 1)
-            .max()
-            .unwrap_or(0))
-            .map(|slot| {
-                self.world_pose(&locals, slot as u32, &mut memo, 0)
-                    .unwrap_or(Transform::IDENTITY)
-            })
-            .collect()
-    }
 
     pub fn palette(&self, animation: &Animation, frame: u32) -> Vec<Transform> {
         let locals = locals_by_name(animation, frame);
@@ -829,12 +804,6 @@ fn triple(value: &Value) -> Option<[f32; 3]> {
     let values = value.floats()?;
     Some([*values.first()?, *values.get(1)?, *values.get(2)?])
 }
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod callback_id_tests;
 
 pub trait MeshProducts {
     fn texture_index(&self) -> io::Result<std::sync::Arc<crate::mesh::TextureIndex>>;

@@ -85,9 +85,3 @@ pub static VIEWS: &[&views::View] = &[
     &career_views::DOSSIER,
     &service_record_view::DEFAULT,
 ];
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod division_tests;

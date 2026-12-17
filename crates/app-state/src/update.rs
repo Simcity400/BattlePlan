@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Token, Transition};
+use crate::machine::{Event, Ignored, Machine, Mint, Outcome, Token};
 
 pub const FIRST_CHECK_SECONDS: f64 = 15.0;
 pub const CHECK_EVERY_SECONDS: f64 = 240.0;
@@ -96,24 +96,6 @@ pub enum UpdateEffect {
     Install { token: Token },
 }
 
-impl Kind for UpdateEvent {
-    fn kind(&self) -> &'static str {
-        match self {
-            UpdateEvent::Check => "check",
-            UpdateEvent::Download => "download",
-            UpdateEvent::Install => "install",
-            UpdateEvent::ChannelChanged => "channel-changed",
-            UpdateEvent::Tick(_) => "tick",
-            UpdateEvent::Checked { .. } => "checked",
-            UpdateEvent::NotChecked { .. } => "not-checked",
-            UpdateEvent::Progress { .. } => "progress",
-            UpdateEvent::Downloaded { .. } => "downloaded",
-            UpdateEvent::NotDownloaded { .. } => "not-downloaded",
-            UpdateEvent::NotInstalled { .. } => "not-installed",
-        }
-    }
-}
-
 impl Event for UpdateEvent {
     fn reply(&self) -> Option<Token> {
         match self {
@@ -124,16 +106,6 @@ impl Event for UpdateEvent {
             | UpdateEvent::NotDownloaded { token, .. }
             | UpdateEvent::NotInstalled { token, .. } => Some(*token),
             _ => None,
-        }
-    }
-}
-
-impl Kind for UpdateEffect {
-    fn kind(&self) -> &'static str {
-        match self {
-            UpdateEffect::Check { .. } => "check",
-            UpdateEffect::Download { .. } => "download",
-            UpdateEffect::Install { .. } => "install",
         }
     }
 }
@@ -228,70 +200,6 @@ impl Update {
 impl Machine for Update {
     type Event = UpdateEvent;
     type Effect = UpdateEffect;
-
-    const TABLE: &'static [Transition] = table! {
-        "idle", "check" => "checking" ["check"];
-        "checking", "check" => "checking" ["check"];
-        "no-stable-release", "check" => "checking" ["check"];
-        "up-to-date", "check" => "checking" ["check"];
-        "check-failed", "check" => "checking" ["check"];
-        "available", "check" => "checking" ["check"];
-        "download-failed", "check" => "checking" ["check"];
-        "idle", "tick" => "idle";
-        "idle", "tick" => "checking" ["check"];
-        "no-stable-release", "tick" => "no-stable-release";
-        "no-stable-release", "tick" => "checking" ["check"];
-        "up-to-date", "tick" => "up-to-date";
-        "up-to-date", "tick" => "checking" ["check"];
-        "check-failed", "tick" => "check-failed";
-        "check-failed", "tick" => "checking" ["check"];
-        "available", "tick" => "available";
-        "available", "tick" => "checking" ["check"];
-        "download-failed", "tick" => "download-failed";
-        "download-failed", "tick" => "checking" ["check"];
-        "idle", "channel-changed" => "checking" ["check"];
-        "checking", "channel-changed" => "checking" ["check"];
-        "no-stable-release", "channel-changed" => "checking" ["check"];
-        "up-to-date", "channel-changed" => "checking" ["check"];
-        "check-failed", "channel-changed" => "checking" ["check"];
-        "available", "channel-changed" => "checking" ["check"];
-        "download-failed", "channel-changed" => "checking" ["check"];
-        "downloaded", "channel-changed" => "checking" ["check"];
-        "blocked", "channel-changed" => "checking" ["check"];
-        "install-failed", "channel-changed" => "checking" ["check"];
-        "checking", "checked" => "up-to-date";
-        "checking", "checked" => "no-stable-release";
-        "checking", "checked" => "available";
-        "checking", "checked" => "disabled";
-        "checking", "not-checked" => "check-failed";
-        "checking", "not-checked" => "available";
-        "checking", "not-checked" => "download-failed";
-        "available", "download" => "downloading" ["download"];
-        "downloading", "download" => "downloading" ["download"];
-        "download-failed", "download" => "downloading" ["download"];
-        "downloading", "progress" => "downloading";
-        "downloading", "downloaded" => "downloaded";
-        "downloading", "downloaded" => "blocked";
-        "downloading", "not-downloaded" => "download-failed";
-        "downloaded", "install" => "installing" ["install"];
-        "install-failed", "install" => "installing" ["install"];
-        "installing", "not-installed" => "install-failed";
-    };
-    const RESTING: &'static [&'static str] = &[
-        "disabled",
-        "idle",
-        "checking",
-        "no-stable-release",
-        "up-to-date",
-        "check-failed",
-        "available",
-        "downloading",
-        "download-failed",
-        "downloaded",
-        "blocked",
-        "installing",
-        "install-failed",
-    ];
 
     fn step(&mut self, event: UpdateEvent) -> Outcome<UpdateEffect> {
         if let Some(token) = event.reply() {

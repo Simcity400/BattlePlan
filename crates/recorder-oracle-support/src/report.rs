@@ -772,23 +772,3 @@ impl Report {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_incomplete_reason_for_one_group_survives() {
-        let group = "EventFeedHistory delayed_events";
-        let mut report = Report::default();
-        report.incomplete(group, "first reason");
-        assert!(!report.attempt(group, |_| Err(io::Error::other("second reason"))));
-        report.incomplete(group, "third reason");
-        assert_eq!(
-            report.failed_comparisons[group],
-            "first reason; second reason; third reason"
-        );
-        assert_eq!(report.failed_comparisons.len(), 1);
-        assert!(report.outcome().is_err());
-    }
-}

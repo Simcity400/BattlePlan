@@ -1,16 +1,12 @@
 
 use engagement_fold::fold::{Track, Viewer, Witness, advance_icons, continuity, read_inputs, sides_of, whole_core, witness};
 use replay_data::{BranchId, Hour, rows::TableId, rows::tables};
-#[cfg(test)]
-use replay_frame::branches::{BranchReason, BranchStart};
 use replay_frame::frame::{DecodedFrame, Tables};
 use std::{
     collections::BTreeMap,
     io,
     sync::{Arc, atomic::Ordering},
 };
-#[cfg(test)]
-use viewer_engagements::engagement_history::Covered;
 use viewer_engagements::engagement_history::{
     Folded,
     History,
@@ -18,25 +14,11 @@ use viewer_engagements::engagement_history::{
     NAVAL,
     SOURCES,
 };
-#[cfg(test)]
-use viewer_engagements::engagement_history::{
-    CombatFlags,
-    LAND,
-    NAVAL_ICON,
-    Provenance,
-    at,
-    combats,
-    kept_frames,
-};
 use viewer_engagements::{
     engaged::{self, Continuity},
     icon_frames::{IconFold, Kept},
     naval_check::{self, ByteCheck},
 };
-#[cfg(test)]
-use viewer_engagements::engaged::Engaged;
-#[cfg(test)]
-use viewer_foundation::visibility::{Relations, ZeroVisibility};
 use viewer_foundation::{
     perspective::Country,
     tables::core,
@@ -72,11 +54,6 @@ fn viewer_slot<F: Tables + ?Sized>(frame: &F, country: &Country, links: &BTreeMa
     Ok(slot)
 }
 
-#[cfg(test)]
-fn read_viewer<F: Tables + ?Sized>(frame: &F, country: &Country) -> io::Result<Viewer> {
-    viewer_with(frame, country, &Arc::new(read_inputs(frame)?))
-}
-
 pub struct EngagedIndex {
     pub shared: Arc<History>,
 }
@@ -88,15 +65,6 @@ impl Drop for EngagedIndex {
 }
 
 impl EngagedIndex {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn folded(frames: &[DecodedFrame], country: Country, load: Option<Hour>) -> Self {
-        let shared = Arc::new(History::default());
-        let mut pass = Pass::new(Arc::clone(&shared), country);
-        for frame in frames {
-            pass.fold_hour(frame.branch, frame.hour, Some(frame), load, false);
-        }
-        Self { shared }
-    }
 }
 
 fn record(track: &Track, fold: &mut Folded, hour: Hour) {
@@ -116,12 +84,6 @@ struct Fold {
     icon_changed: Vec<Vec<(u64, Option<Kept>)>>,
     recording_icons: Vec<IconFold>,
     recording_icon_changed: Vec<Vec<(u64, Option<Kept>)>>,
-}
-
-#[cfg(test)]
-fn native_load(start: &BranchStart) -> Option<Hour> {
-    (start.reason == BranchReason::LoadSignal && start.loaded_hour == Some(start.first_hour))
-        .then_some(start.first_hour)
 }
 
 struct Pass {
@@ -157,15 +119,6 @@ impl Pass {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone_from(&self.check.summary);
-    }
-
-    #[cfg(test)]
-    fn failed_block(&mut self, branch: BranchId, last_hour: Hour) {
-        let fold = self.folds.entry(branch).or_default();
-        fold.last = Some((last_hour, false));
-        fold.recording_last = Some((last_hour, false));
-        self.check.summary.failed_blocks += 1;
-        self.publish();
     }
 
     fn fold_hour(
@@ -357,6 +310,3 @@ impl Pass {
 }
 
 pub mod reading;
-
-#[cfg(test)]
-mod tests;

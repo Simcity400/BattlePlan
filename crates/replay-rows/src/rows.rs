@@ -6,7 +6,7 @@ use engine_allocation as allocation;
 pub use extended_rows::*;
 pub use modifier_breakdown_rows::*;
 use std::io;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 thread_local! {
     pub static VALIDATED_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -120,7 +120,7 @@ pub trait Fields {
 pub mod checkpoint;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Recorded<T> {
     NotRecorded,
     Value(T),
@@ -151,7 +151,7 @@ impl<T> Recorded<T> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct DeltaRow {
     pub format: u16,
     pub key: u128,
@@ -184,7 +184,7 @@ pub fn check_native_key(key: u128, bits: u32) -> io::Result<()> {
     }
     Ok(())
 }
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub fn encode_row<T: RowCodec>(row: &T, previous: u128, output: &mut Vec<u8>) -> io::Result<()> {
     allocation::reserve(output, row.snapshot_bytes()?)?;
     encode_row_reserved(row, previous, output)
@@ -213,7 +213,7 @@ pub fn decode_row<T: RowCodec>(previous: u128, input: &mut Decoder<'_>) -> io::R
 pub fn validate_typed<T: RowCodec>(rows: &[T]) -> io::Result<()> {
     let mut previous = None;
     for row in rows {
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(feature = "test-support")]
         VALIDATED_ROWS.with(|count| count.set(count.get() + 1));
         let key = row.key();
         check_native_key(key, T::KEY_BITS)?;
@@ -491,7 +491,7 @@ pub fn apply_typed_validated<T: RowCodec>(
 pub fn validate_typed_at<T: RowCodec>(rows: &[T], at: &[usize]) -> io::Result<()> {
     let unordered = || invalid("table rows must have matching types and unique ascending keys");
     for (index, &position) in at.iter().enumerate() {
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(feature = "test-support")]
         VALIDATED_ROWS.with(|count| count.set(count.get() + 1));
         measurement::count(Counter::ValidatedRows, 1);
         let key = rows[position].key();
@@ -1096,7 +1096,7 @@ macro_rules! typed_codec {
     ($ty:ident, $bits:literal, |$row:ident| $key:expr, |$key_name:ident| $initial:expr,
      { $($index:literal => ($($field:tt)+) : $kind:ident $(@ $step:path)?),+ $(,)? }, |$checked:ident, $mask:ident| $check:expr, |$wf:ident, $wfmt:ident| $withhold:expr, settle |$settled:ident| $settle:expr) => {
         $crate::row!($ty, |$key_name| $initial, { $(($($field)+): $kind),+ });
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(feature = "test-support")]
         impl $crate::checkpoint::endpoint::sparse::SparseReference for $ty {
             fn sparse_fixture(&self, field: usize) -> $crate::checkpoint::endpoint::sparse::SparseFixture<Self> {
                 use $crate::checkpoint::endpoint::sparse::{SparseFixture, different, native_bytes, native_copy};
@@ -1950,16 +1950,12 @@ pub use air_history_channels::*;
 mod shared_rows;
 pub use shared_rows::*;
 
-#[cfg(any(test, feature = "capture", feature = "test-support"))]
+#[cfg(any(feature = "capture", feature = "test-support"))]
 pub mod capture;
 pub mod ops;
 pub use ops::{RowOps, TableRow};
 pub(crate) mod edit;
-#[cfg(test)]
-mod reference;
-#[cfg(test)]
-mod edit_tests;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_rows;

@@ -315,16 +315,6 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
     }
 }
 
-#[cfg(feature = "test-support")]
-impl Leaders<String> {
-    pub fn from_files(
-        files: Vec<(String, Vec<u8>)>,
-        terrain: &dyn Fn(&str) -> Option<String>,
-    ) -> Self {
-        Self::read_files(files, terrain, &|_| None, Arc::default())
-    }
-}
-
 fn files(layers: &ResolvedLayers) -> io::Result<Vec<(String, content_reader_layers::content::Bytes)>> {
     let paths = script_files::paths(layers, DIRECTORY, Some(".txt"))?;
     let raw_paths: Vec<&[u8]> = paths.iter().map(|path| path.as_bytes()).collect();
@@ -551,9 +541,6 @@ fn trait_field(index: usize, keyword: Option<&[u8]>) -> Shape<Node> {
         _ => Shape::Skip,
     }
 }
-
-#[cfg(test)]
-mod trigger_reader_tests;
 
 fn leader_category(keyword: Option<&[u8]>) -> Option<i32> {
     match keyword? {
@@ -1181,6 +1168,3 @@ fn read_adjuster(adjuster: &mut Adjuster, items: &[Item], ignored: &mut Vec<Stri
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

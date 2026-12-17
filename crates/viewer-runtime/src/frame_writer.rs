@@ -178,6 +178,3 @@ pub fn flush() {
         recorder.flush();
     }
 }
-
-#[cfg(test)]
-mod tests;

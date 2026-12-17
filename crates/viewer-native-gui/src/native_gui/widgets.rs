@@ -461,10 +461,6 @@ impl ListBoxRows {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn smooth_list_step(current: f32) -> f32 {
-    (0.0 - current) * 0.2 + current
-}
 
 struct ListBoxOutcome {
     places: Vec<Option<[i32; 2]>>,

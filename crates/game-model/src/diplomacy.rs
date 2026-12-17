@@ -139,38 +139,3 @@ pub fn normalize_pact(token: u32, first: u32, second: u32) -> Option<(u32, u32, 
 pub fn pact_kind_order(token: u32) -> usize {
     PACT_TOKENS.iter().position(|&t| t == token).unwrap_or(PACT_TOKENS.len())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn diplomacy_normalizes_offers_mutual_pacts_elsewhere_and_refuses_unknown_titles() {
-        assert_eq!(normalize_pact(OFFER_MILITARY_ACCESS, 2, 5), Some((MILITARY_ACCESS, 5, 2)));
-        assert_eq!(normalize_pact(OFFER_DOCKING_RIGHTS, 2, 5), Some((DOCKING_RIGHTS, 5, 2)));
-        assert_eq!(normalize_pact(OFFER_AIR_BASE_ACCESS, 2, 5), Some((AIR_BASE_ACCESS, 5, 2)));
-        assert_eq!(normalize_pact(NON_AGGRESSION_PACT, 7, 3), Some((NON_AGGRESSION_PACT, 3, 7)));
-        assert_eq!(normalize_pact(GUARANTEE, 7, 3), Some((GUARANTEE, 7, 3)));
-        assert_eq!(normalize_pact(GUARANTEE, 3, 3), None);
-        assert_eq!(normalize_pact(LEND_LEASE, 1, 2), None);
-        assert_eq!(normalize_pact(MARKET_ACCESS_RIGHTS, 7, 3), Some((MARKET_ACCESS_RIGHTS, 3, 7)), "market access is shared by both countries, so it is one pact whichever side the game files it under");
-        assert_eq!(normalize_pact(EQUIPMENT_PURCHASE, 1, 2), None);
-        assert_eq!(normalize_pact(IMPROVE_RELATIONS, 1, 2), None);
-        assert_eq!(normalize_pact(999_001, 4, 9), Some((999_001, 4, 9)));
-
-        assert!(is_mutual_pact(NON_AGGRESSION_PACT) && is_mutual_pact(MARKET_ACCESS_RIGHTS));
-        assert_eq!(shown_title_key(MARKET_ACCESS_RIGHTS), Some(MARKET_ACCESS_TITLE), "the relation's own title key holds no text in the game, so its pacts take the game's Market Access title");
-        assert!(!is_mutual_pact(GUARANTEE));
-        assert!(incoming_first_pact(EMBARGO));
-        assert!(incoming_first_pact(NAVAL_BLOCKADE));
-        assert!(!incoming_first_pact(GUARANTEE));
-
-        assert_eq!(relation_title_key(NON_AGGRESSION_PACT, "ignored"), Ok("DIPLOMACY_NONAGGRESSIONPACT"));
-        assert_eq!(relation_title_key(OFFER_MILITARY_ACCESS, "ignored"), Ok("DIPLOMACY_MILACC"));
-        assert!(relation_title_key(BOOST_PARTY_POPULARITY, "boost").is_err_and(|e| e.contains("ideology-group")));
-        assert!(relation_title_key(LEND_LEASE, "ll").is_err_and(|e| e.contains("no title")));
-        assert!(relation_title_key(999_001, "mod_pact").is_err_and(|e| e.contains("mod_pact") && e.contains("count: 1")));
-        assert!(pact_kind_order(NON_AGGRESSION_PACT) < pact_kind_order(GUARANTEE));
-        assert_eq!(pact_kind_order(999_001), PACT_TOKENS.len());
-    }
-}

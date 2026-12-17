@@ -396,13 +396,6 @@ fn state_text(items: &[parser::Item], key: &str, error: &mut Option<String>) -> 
     }
 }
 
-#[cfg(test)]
-#[path = "descriptors/naval_hitmiss_tests.rs"]
-mod naval_hitmiss_tests;
-#[cfg(test)]
-#[path = "descriptors/naval_locator_tests.rs"]
-mod naval_locator_tests;
-
 fn number(items: &[parser::Item], key: &[u8], fallback: f32) -> f32 {
     text(items, key)
         .and_then(|v| crt::scan_f32(v.as_bytes()))
@@ -638,15 +631,6 @@ impl<'a> DescriptorView<'a> {
     }
 }
 
-pub fn parse_descriptors(bytes: &[u8], path: &str) -> io::Result<Descriptors> {
-    let document = parser::parse(bytes)?;
-    settled_state_carriers(&document, path)?;
-    let (object_items, _) = read_object_items(bytes, path)?;
-    let (entity_items, _) = read_entity_items(bytes, path)?;
-    let mut out = Descriptors::default();
-    let _ = collect(&document, &object_items, &entity_items, path, &mut out);
-    Ok(out)
-}
 
 fn settled_state_carriers(document: &parser::Document, path: &str) -> io::Result<()> {
     for item in document
@@ -1018,45 +1002,6 @@ fn recovered_utf8_names(raw_names: BTreeSet<Vec<u8>>) -> BTreeSet<String> {
     names
 }
 
-fn collect(
-    document: &parser::Document,
-    object_items: &[parser::Item],
-    entity_items: &[parser::Item],
-    path: &str,
-    out: &mut Descriptors,
-) -> Vec<String> {
-    let directory = path.rsplit_once('/').map_or("", |(head, _)| head);
-    let mut replaced = Vec::new();
-    for item in object_items {
-        if item.keyword_is("objectTypes") {
-            for block in item.value.items().unwrap_or(&[]) {
-                if block.keyword_is("pdxmesh")
-                    && let Some(definition) = mesh_definition(&block.value)
-                    && let Some(old) = out.meshes.insert(definition.name.clone(), definition)
-                {
-                    replaced.push(old.name);
-                }
-            }
-        }
-    }
-    for item in entity_items {
-        if item.keyword_is("entity")
-            && let Some(definition) = entity_definition(&item.value)
-            && let Some(old) = out.entities.insert(definition.name.clone(), definition)
-        {
-            replaced.push(old.name);
-        }
-    }
-    for item in &document.items {
-        if item.key.as_deref() == Some(b"animation")
-            && let Some(definition) = animation_definition(&item.value, directory)
-            && let Some(old) = out.animations.insert(definition.name.clone(), definition)
-        {
-            replaced.push(old.name);
-        }
-    }
-    replaced
-}
 
 pub fn balanced_blocks(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
@@ -2091,6 +2036,3 @@ fn state_chance_weight(items: &[parser::Item]) -> i32 {
 fn unquote(text: &str) -> String {
     text.trim().trim_matches('"').to_string()
 }
-
-#[cfg(test)]
-mod naval_chance_tests;

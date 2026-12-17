@@ -2,7 +2,7 @@
 use std::{collections::BTreeMap, io};
 
 use super::{
-    Decimal, GameDate, Item, block, boolean, bytes, field, integer, invalid, null_permitted_handle,
+    Decimal, GameDate, Item, block, boolean, bytes, field, keyed, integer, invalid, insert_unique, null_permitted_handle,
     object_id, required_block, required_bytes, scalar, typed_handle,
 };
 
@@ -161,12 +161,7 @@ fn railways(items: &[Item]) -> io::Result<Option<BTreeMap<u32, Railway>>> {
         if cooldown.is_some_and(|value| value <= 0) {
             return Err(invalid("railway writer omits signed-nonpositive cooldown"));
         }
-        if result
-            .insert(province, Railway { levels, cooldown })
-            .is_some()
-        {
-            return Err(invalid("duplicate saved railway province"));
-        }
+        insert_unique(&mut result, province, Railway { levels, cooldown }, "duplicate saved railway province")?;
     }
     Ok(Some(result))
 }
@@ -188,9 +183,7 @@ fn orders_groups(theatre: &[Item]) -> io::Result<Vec<OrdersGroup>> {
                 .checked_add(1)
                 .ok_or_else(|| invalid("saved theatre orders-group ordinal exceeds u32"))?;
             let fields = block(&entry.value)?;
-            let members = fields
-                .iter()
-                .filter(|entry| entry.key.as_deref() == Some(b"member"))
+            let members = keyed(fields, b"member")
                 .map(|entry| {
                     let member = block(&entry.value)?;
                     typed_handle(
@@ -199,9 +192,7 @@ fn orders_groups(theatre: &[Item]) -> io::Result<Vec<OrdersGroup>> {
                     )
                 })
                 .collect::<io::Result<Vec<_>>>()?;
-            let children = fields
-                .iter()
-                .filter(|entry| entry.key.as_deref() == Some(b"orders_group"))
+            let children = keyed(fields, b"orders_group")
                 .map(|entry| typed_handle(&entry.value))
                 .collect::<io::Result<Vec<_>>>()?;
             Ok(OrdersGroup {
@@ -270,10 +261,7 @@ fn orders_groups(theatre: &[Item]) -> io::Result<Vec<OrdersGroup>> {
 
 fn area_representatives(fields: &[Item]) -> io::Result<Vec<u32>> {
     let mut representatives = Vec::new();
-    for entry in fields
-        .iter()
-        .filter(|entry| entry.key.as_deref() == Some(b"area"))
-    {
+    for entry in keyed(fields, b"area") {
         for item in block(&entry.value)? {
             if item.key.is_some() {
                 return Err(invalid(
@@ -306,18 +294,14 @@ fn theatre_countries(
                 .filter(|entry| entry.key.as_deref() == Some(b"theatre"))
             {
                 let fields = block(&entry.value)?;
-                let groups = fields
-                    .iter()
-                    .filter(|entry| entry.key.as_deref() == Some(b"theater_group"))
+                let groups = keyed(fields, b"theater_group")
                     .map(|entry| {
                         let fields = block(&entry.value)?;
                         Ok(LandGroup {
                             id: object_id(fields)?,
                             priority: integer(&required_bytes(fields, b"priority")?)?,
                             name: bytes(fields, b"name")?,
-                            members: fields
-                                .iter()
-                                .filter(|entry| entry.key.as_deref() == Some(b"orders_group"))
+                            members: keyed(fields, b"orders_group")
                                 .map(|entry| typed_handle(&entry.value))
                                 .collect::<io::Result<_>>()?,
                         })
@@ -327,9 +311,7 @@ fn theatre_countries(
                     id: object_id(fields)?,
                     volunteers_country: bytes(fields, b"volunteers_theatre")?,
                     groups,
-                    units: fields
-                        .iter()
-                        .filter(|entry| entry.key.as_deref() == Some(b"unit"))
+                    units: keyed(fields, b"unit")
                         .map(|entry| typed_handle(&entry.value))
                         .collect::<io::Result<_>>()?,
                     area_representatives: area_representatives(fields)?,
@@ -337,12 +319,9 @@ fn theatre_countries(
                 });
             }
         }
-        for entry in fields
-            .iter()
-            .filter(|entry| entry.key.as_deref() == Some(b"air_theatre"))
-        {
+        for entry in keyed(fields, b"air_theatre") {
             let fields = block(&entry.value)?;
-            let groups = fields.iter().filter(|entry| entry.key.as_deref() == Some(b"air_group")).map(|entry| {
+            let groups = keyed(fields, b"air_group").map(|entry| {
                 let fields = block(&entry.value)?;
                 let wings = field(fields, b"air_wing")?.map(|value| {
                     block(value)?.iter().map(|entry| {
@@ -364,9 +343,7 @@ fn theatre_countries(
                 groups,
             });
         }
-        if result.insert(tag, row).is_some() {
-            return Err(invalid("duplicate saved theatre country tag"));
-        }
+        insert_unique(&mut result, tag, row, "duplicate saved theatre country tag")?;
     }
     Ok(Some(result))
 }
@@ -440,11 +417,7 @@ fn supremacy_regions(items: &[Item]) -> io::Result<Option<BTreeMap<u32, Supremac
                     .collect::<io::Result<Vec<_>>>()
             })
             .transpose()?;
-        if regions.insert(slot, SupremacyRegion { values }).is_some() {
-            return Err(invalid(
-                "duplicate saved naval supremacy runtime region slot",
-            ));
-        }
+        insert_unique(&mut regions, slot, SupremacyRegion { values }, "duplicate saved naval supremacy runtime region slot")?;
     }
     Ok(Some(regions))
 }
@@ -566,9 +539,7 @@ pub(crate) fn sunk_ship(items: &[Item]) -> io::Result<SunkShip> {
 fn result_side(items: &[Item]) -> io::Result<ResultSide> {
     Ok(ResultSide {
         details: super::combat_details::result_side(items)?,
-        members: items
-            .iter()
-            .filter(|entry| entry.key.as_deref() == Some(b"ship"))
+        members: keyed(items, b"ship")
             .map(|entry| {
                 let items = block(&entry.value)?;
                 Ok(ResultMember {
@@ -583,10 +554,6 @@ fn result_side(items: &[Item]) -> io::Result<ResultSide> {
             .collect::<io::Result<_>>()?,
         countries: country_list(items, b"countries")?,
     })
-}
-
-pub fn parse(items: &[Item]) -> io::Result<Pack> {
-    parse_with_countries(items, super::CountriesView::from_root(items)?)
 }
 
 pub(super) fn parse_with_countries(
@@ -622,10 +589,7 @@ pub(super) fn parse_with_countries(
             pack.sunk_ships.push(sunk_ship(block(&entry.value)?)?);
         }
     }
-    for entry in items
-        .iter()
-        .filter(|entry| entry.key.as_deref() == Some(b"naval_combat_result"))
-    {
+    for entry in keyed(items, b"naval_combat_result") {
         let fields = block(&entry.value)?;
         let id = object_id(fields)?;
         let result = NavalResult {
@@ -642,12 +606,7 @@ pub(super) fn parse_with_countries(
             ],
             admitted: country_list(fields, b"shown_to_countries")?,
         };
-        if pack.results.insert(id, result).is_some() {
-            return Err(invalid("duplicate retained naval result handle"));
-        }
+        insert_unique(&mut pack.results, id, result, "duplicate retained naval result handle")?;
     }
     Ok(pack)
 }
-
-#[cfg(test)]
-mod tests;

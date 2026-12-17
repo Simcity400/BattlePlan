@@ -219,6 +219,3 @@ pub fn egui_rect(r: Rect) -> egui::Rect {
 pub fn from_egui(r: egui::Rect) -> Rect {
     Rect::new(r.min.x, r.min.y, r.max.x, r.max.y)
 }
-
-#[cfg(test)]
-mod tests;

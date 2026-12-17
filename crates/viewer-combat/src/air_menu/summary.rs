@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{Content, DecodedFrame, Vision, bind_hover, loc, text};
 use crate::binding::Bindings;
 use content_reader_localisation::localisation::Argument;
@@ -35,20 +36,14 @@ impl CountryVectors for RelationRows<'_> {
 }
 
 pub(super) fn sides(frame: &DecodedFrame, ours: u32) -> Result<[Vec<u32>; 2], String> {
-    let links: BTreeMap<_, _> = frame
-        .complete::<tables::CountryLinks>()
-        .map_err(|e| e.to_string())?
+    let links: BTreeMap<_, _> = whole_rows::<tables::CountryLinks>(frame)?
         .iter()
         .map(|row| (row.id, row.canonical_slot))
         .collect();
     let relations = RelationRows(
-        frame
-            .complete::<tables::AirCountryRelations>()
-            .map_err(|e| e.to_string())?,
+        whole_rows::<tables::AirCountryRelations>(frame)?,
     );
-    let mut hosts: Vec<_> = frame
-        .complete::<tables::VolunteerHosts>()
-        .map_err(|e| e.to_string())?
+    let mut hosts: Vec<_> = whole_rows::<tables::VolunteerHosts>(frame)?
         .iter()
         .filter(|row| links.get(&row.country) == Some(&ours))
         .map(|row| (row.position, row.host))
@@ -120,9 +115,7 @@ pub(crate) fn clock(
     frame: &DecodedFrame,
     province: u32,
 ) -> Result<replay_data::day_night::Clock, String> {
-    let rows = frame
-        .complete::<tables::WeatherProvinces>()
-        .map_err(|error| error.to_string())?;
+    let rows = whole_rows::<tables::WeatherProvinces>(frame)?;
     let at = rows
         .binary_search_by_key(&province, |row| row.id)
         .map_err(|_| "air region province clock is unavailable")?;
@@ -131,9 +124,7 @@ pub(crate) fn clock(
         row,
         |id| updated_clock(content, frame, id),
         || {
-            Ok(frame
-                .complete::<tables::SimulationFeatures>()
-                .map_err(|e| e.to_string())?
+            Ok(whole_rows::<tables::SimulationFeatures>(frame)?
                 .first()
                 .ok_or("simulation features absent")?
                 .weather_suspend
@@ -148,9 +139,7 @@ pub(crate) fn clock(
 }
 
 fn weather(content: &Content, frame: &DecodedFrame, region: u32) -> Result<String, String> {
-    let weather = frame
-        .complete::<tables::WeatherRegions>()
-        .map_err(|e| e.to_string())?
+    let weather = whole_rows::<tables::WeatherRegions>(frame)?
         .iter()
         .find(|row| row.id == region)
         .ok_or("air region weather record is absent")?;
@@ -191,9 +180,7 @@ fn anti_air(
         .air_context
         .as_ref()
         .ok_or("air region building content is unavailable")?;
-    let links: BTreeMap<_, _> = frame
-        .complete::<tables::CountryLinks>()
-        .map_err(|e| e.to_string())?
+    let links: BTreeMap<_, _> = whole_rows::<tables::CountryLinks>(frame)?
         .iter()
         .map(|row| (row.id, row.canonical_slot))
         .collect();
@@ -207,15 +194,11 @@ fn anti_air(
                 .ok_or("air region controller is unresolved")
         }
     };
-    let states: BTreeMap<_, _> = frame
-        .complete::<tables::States>()
-        .map_err(|e| e.to_string())?
+    let states: BTreeMap<_, _> = whole_rows::<tables::States>(frame)?
         .iter()
         .map(|row| (row.id, row))
         .collect();
-    let provinces: BTreeMap<_, _> = frame
-        .complete::<tables::Provinces>()
-        .map_err(|e| e.to_string())?
+    let provinces: BTreeMap<_, _> = whole_rows::<tables::Provinces>(frame)?
         .iter()
         .map(|row| (row.id, row))
         .collect();
@@ -237,9 +220,7 @@ fn anti_air(
     }
     let tokens =
         dashboard_text::table_access::TokenNames::new(frame).map_err(|e| e.to_string())?;
-    let buildings = frame
-        .complete::<tables::StateBuildings>()
-        .map_err(|e| e.to_string())?;
+    let buildings = whole_rows::<tables::StateBuildings>(frame)?;
     let mut total = 0_i32;
     for (id, overlap) in overlaps {
         let state = states.get(&id).ok_or("air region state is unavailable")?;
@@ -301,9 +282,7 @@ fn cipher(
     ours: u32,
     region: u32,
 ) -> Result<Vec<u32>, String> {
-    let links: BTreeMap<_, _> = frame
-        .complete::<tables::CountryLinks>()
-        .map_err(|e| e.to_string())?
+    let links: BTreeMap<_, _> = whole_rows::<tables::CountryLinks>(frame)?
         .iter()
         .map(|row| (row.id, row.canonical_slot))
         .collect();
@@ -315,9 +294,7 @@ fn cipher(
     };
     let relations = viewer_foundation::visibility::Relations::read(frame, &links)
         .map_err(str::to_owned)?;
-    let mut rows: Vec<_> = frame
-        .complete::<tables::Cryptology>()
-        .map_err(|e| e.to_string())?
+    let mut rows: Vec<_> = whole_rows::<tables::Cryptology>(frame)?
         .iter()
         .filter(|row| links.get(&row.owner_country) == Some(&ours))
         .collect();
@@ -330,9 +307,7 @@ fn cipher(
     });
     let mut strength = BTreeMap::new();
     if rows.iter().any(|row| row.bonus_active == 0) {
-        for row in frame
-            .complete::<tables::RaidIntelInputs>()
-            .map_err(|error| error.to_string())?
+        for row in whole_rows::<tables::RaidIntelInputs>(frame)?
         {
             if let Some(&country) = links.get(&row.country) {
                 strength.entry(country).or_insert(row.crypto_strength);
@@ -365,15 +340,11 @@ fn cipher(
     if targets.is_empty() {
         return Ok(targets);
     }
-    let wings: BTreeMap<_, _> = frame
-        .complete::<tables::AirWings>()
-        .map_err(|e| e.to_string())?
+    let wings: BTreeMap<_, _> = whole_rows::<tables::AirWings>(frame)?
         .iter()
         .map(|wing| (wing.id, wing))
         .collect();
-    let registrations = frame
-        .complete::<tables::AirRegionalMissions>()
-        .map_err(|e| e.to_string())?;
+    let registrations = whole_rows::<tables::AirRegionalMissions>(frame)?;
     let mut regional_owners = std::collections::BTreeSet::new();
     for registration in registrations {
         let wing = wings
@@ -395,9 +366,7 @@ struct MarkedCountries<'a> {
 }
 impl<'a> MarkedCountries<'a> {
     fn new(content: &'a Content, frame: &DecodedFrame) -> Result<Self, String> {
-        let raw = frame
-            .complete::<tables::Countries>()
-            .map_err(|e| e.to_string())?
+        let raw = whole_rows::<tables::Countries>(frame)?
             .iter()
             .map(|row| (row.canonical_slot, row.id))
             .collect();
@@ -499,9 +468,7 @@ fn efficiency_tooltip(
         &[(key, Argument::Fixed5(value))],
     )?;
     text.push('\n');
-    let weather = frame
-        .complete::<tables::WeatherRegions>()
-        .map_err(|e| e.to_string())?
+    let weather = whole_rows::<tables::WeatherRegions>(frame)?
         .iter()
         .find(|row| row.id == region)
         .ok_or("air efficiency weather region was not recorded")?;
@@ -514,9 +481,7 @@ fn efficiency_tooltip(
         .first()
         .ok_or("air efficiency weather breakdown has no root")?
         .value;
-    let definition = frame
-        .complete::<tables::ModifierDefinitions>()
-        .map_err(|e| e.to_string())?
+    let definition = whole_rows::<tables::ModifierDefinitions>(frame)?
         .iter()
         .find(|row| row.index == 0x11)
         .ok_or("sortie efficiency modifier definition is missing")?;
@@ -547,16 +512,12 @@ fn detection_tooltip(
     detection: &dyn Fn(u32) -> Result<(i64, String), String>,
 ) -> Result<String, String> {
     let body = if enemy {
-        let links: BTreeMap<_, _> = frame
-            .complete::<tables::CountryLinks>()
-            .map_err(|e| e.to_string())?
+        let links: BTreeMap<_, _> = whole_rows::<tables::CountryLinks>(frame)?
             .iter()
             .map(|row| (row.id, row.canonical_slot))
             .collect();
         let mut maximum = (0, String::new());
-        for row in frame
-            .complete::<tables::AirCountryRelations>()
-            .map_err(|e| e.to_string())?
+        for row in whole_rows::<tables::AirCountryRelations>(frame)?
             .iter()
             .filter(|row| row.country == ours && row.kind == AirCountryRelationRow::ENEMY)
         {

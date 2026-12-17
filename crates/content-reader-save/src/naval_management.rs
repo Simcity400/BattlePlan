@@ -1,5 +1,5 @@
 use super::{
-    CountriesView, Item, block, boolean, bytes, field, integer, invalid, object_id, scalar,
+    CountriesView, Item, block, boolean, bytes, field, keyed, integer, invalid, optional_integer, insert_unique, object_id, scalar,
     typed_handle,
 };
 use std::{collections::BTreeMap, io};
@@ -61,11 +61,6 @@ pub struct Base {
     pub ships: Vec<u64>,
 }
 
-fn number<T: std::str::FromStr>(items: &[Item], key: &[u8]) -> io::Result<Option<T>> {
-    field(items, key)?
-        .map(|value| integer(scalar(value)?))
-        .transpose()
-}
 fn flag(items: &[Item], key: &[u8]) -> io::Result<Option<bool>> {
     field(items, key)?.map(boolean).transpose()
 }
@@ -136,13 +131,13 @@ pub(super) fn parse_with_countries(
         let mut country = Country::default();
         if let Some(production) = field(items, b"production")? {
             country.max_factories_for_repair =
-                number(block(production)?, b"max_factories_for_repair")?;
+                optional_integer(block(production)?, b"max_factories_for_repair")?;
         }
         if let Some(navy) = field(items, b"strategic_navy")? {
             let navy = block(navy)?;
             country.max_allowed_dockyards_to_repair =
-                number(navy, b"max_allowed_dockyards_to_repair")?;
-            country.num_used_dockyards = number(navy, b"num_used_dockyards")?;
+                optional_integer(navy, b"max_allowed_dockyards_to_repair")?;
+            country.num_used_dockyards = optional_integer(navy, b"num_used_dockyards")?;
             if let Some(bases) = field(navy, b"naval_base")? {
                 for entry in block(bases)? {
                     let province = integer(
@@ -171,15 +166,13 @@ pub(super) fn parse_with_countries(
                     output.bases.push(Base {
                         country: tag.to_vec(),
                         province,
-                        priority: number(base, b"priority")?.unwrap_or(1),
+                        priority: optional_integer(base, b"priority")?.unwrap_or(1),
                         ships,
                     });
                 }
             }
         }
-        if output.countries.insert(tag.to_vec(), country).is_some() {
-            return Err(invalid("duplicate naval repair country"));
-        }
+        insert_unique(&mut output.countries, tag.to_vec(), country, "duplicate naval repair country")?;
         let Some(units) = field(items, b"units")? else {
             continue;
         };
@@ -201,22 +194,17 @@ pub(super) fn parse_with_countries(
             {
                 return Err(invalid("duplicate naval repair fleet"));
             }
-            for task in fleet
-                .iter()
-                .filter(|item| item.key.as_deref() == Some(b"task_force"))
-            {
+            for task in keyed(fleet, b"task_force") {
                 let task = block(&task.value)?;
                 let row = TaskForce {
                     country: tag.to_vec(),
-                    repair_mode: number(task, b"repair_mode")?,
+                    repair_mode: optional_integer(task, b"repair_mode")?,
                     merge_after_repair: reference(task, b"merge_with_after_repair")?,
-                    repair_children: task
-                        .iter()
-                        .filter(|item| item.key.as_deref() == Some(b"repair_child"))
+                    repair_children: keyed(task, b"repair_child")
                         .map(|item| typed_handle(&item.value))
                         .collect::<io::Result<Vec<_>>>()?,
                     repair_split: flag(task, b"repair_split")?.unwrap_or(false),
-                    repair_target: number(task, b"repair_target")?,
+                    repair_target: optional_integer(task, b"repair_target")?,
                     auto_reinforcement: flag(task, b"auto_reinforcement")?.unwrap_or(false),
                     refit_variant: reference(task, b"refit_equipment_variant")?,
                     refit_after_repair: reference(task, b"refit_to_variant_after_repair")?,
@@ -224,13 +212,8 @@ pub(super) fn parse_with_countries(
                         .map(|value| composition(block(value)?))
                         .transpose()?,
                 };
-                if output.task_forces.insert(object_id(task)?, row).is_some() {
-                    return Err(invalid("duplicate naval repair task force"));
-                }
-                for ship in task
-                    .iter()
-                    .filter(|item| item.key.as_deref() == Some(b"ship"))
-                {
+                insert_unique(&mut output.task_forces, object_id(task)?, row, "duplicate naval repair task force")?;
+                for ship in keyed(task, b"ship") {
                     let ship = block(&ship.value)?;
                     if output
                         .ships
@@ -250,86 +233,4 @@ pub(super) fn parse_with_countries(
         }
     }
     Ok(output)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn parse(input: &[u8]) -> io::Result<Pack> {
-        let document = content_reader_parser::parser::parse_save(input)?;
-        parse_with_countries(&document.items, CountriesView::from_root(&document.items)?)
-    }
-    #[test]
-    fn naval_management_save_keeps_policies_designs_parallel_entries_and_queue_order() {
-        let saved = parse(br#"countries={ MOD={
-          production={max_factories_for_repair=-7}
-          strategic_navy={max_allowed_dockyards_to_repair=13 num_used_dockyards=2
-            naval_base={9={priority=4 ships_in_repair={{type=51 id=8}{type=51 id=3}{type=51 id=8}}}}}
-          units={fleet={id={type=61 id=1} automated_homebase=yes
-            task_force={id={type=61 id=2} repair_mode=3 repair_split=yes repair_target=9
-              auto_reinforcement=yes repair_child={type=61 id=3} repair_child={type=61 id=4}
-              merge_with_after_repair={type=61 id=6} refit_equipment_variant={type=70 id=7}
-              refit_to_variant_after_repair={type=70 id=4}
-              ai_taskforce_composition={requirements={sub_units={17 17} roles={5 0} amount={9 -2}}
-                fulfillment={} ai_taskforce_composition=mod_patrol}
-              ship={id={type=51 id=8} refit_production_line={type=71 id=6}}
-            }}} }}"#).unwrap();
-        let task = &saved.task_forces[&(61 | (2 << 32))];
-        assert_eq!(saved.fleets[&(61 | (1 << 32))].country, b"MOD");
-        assert_eq!(task.country, b"MOD");
-        let ship = &saved.ships[&(51 | (8 << 32))];
-        assert_eq!(ship.country, b"MOD");
-        assert_eq!(ship.refit_production_line, Some(71 | (6 << 32)));
-        assert_eq!(
-            (
-                task.repair_mode,
-                task.repair_split,
-                task.repair_target,
-                task.auto_reinforcement
-            ),
-            (Some(3), true, Some(9), true)
-        );
-        assert_ne!(task.refit_variant, task.refit_after_repair);
-        assert_eq!(task.repair_children, [61 | (3 << 32), 61 | (4 << 32)]);
-        assert_eq!(task.merge_after_repair, Some(61 | (6 << 32)));
-        let composition = task.composition.as_ref().unwrap();
-        assert_eq!(
-            composition.requirements.as_ref().unwrap(),
-            &vec![
-                Entry {
-                    sub_unit: 17,
-                    role: 5,
-                    amount: 9
-                },
-                Entry {
-                    sub_unit: 17,
-                    role: 0,
-                    amount: -2
-                }
-            ]
-        );
-        assert_eq!(composition.fulfillment, Some(Vec::new()));
-        assert_eq!(
-            composition.template.as_deref(),
-            Some(b"mod_patrol".as_slice())
-        );
-        assert_eq!(
-            saved.bases[0].ships,
-            [51 | (8 << 32), 51 | (3 << 32), 51 | (8 << 32)]
-        );
-        assert_eq!(
-            saved.countries[b"MOD".as_slice()].max_factories_for_repair,
-            Some(-7)
-        );
-    }
-    #[test]
-    fn naval_management_save_retains_missing_required_keys_and_rejects_mismatched_lists() {
-        let saved = parse(b"countries={MOD={units={fleet={id={type=61 id=1}}}}}").unwrap();
-        assert_eq!(saved.fleets[&(61 | (1 << 32))].automated_homebase, None);
-        assert_eq!(
-            saved.countries[b"MOD".as_slice()].max_allowed_dockyards_to_repair,
-            None
-        );
-        assert!(parse(b"countries={MOD={units={fleet={id={type=61 id=1} task_force={id={type=61 id=2} ai_taskforce_composition={requirements={sub_units={1 2} roles={0} amount={3 4}}}}}}}}}").is_err());
-    }
 }

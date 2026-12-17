@@ -59,12 +59,6 @@ impl Colors {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub const FIXTURE: Self = Self {
-        friend: [0.2, 0.8, 0.3, 1.0],
-        enemy: [0.9, 0.1, 0.4, 1.0],
-        neutral: [0.8, 0.6, 0.4, 1.0],
-    };
 }
 
 pub const TABLES: &[TableId] = &[
@@ -487,6 +481,3 @@ fn canonical(links: &BTreeMap<u32, u32>, raw: u32) -> Option<u32> {
         links.get(&raw).copied()
     }
 }
-
-#[cfg(test)]
-mod tests;

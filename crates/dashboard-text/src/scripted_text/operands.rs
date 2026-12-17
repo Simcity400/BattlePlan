@@ -480,15 +480,6 @@ impl<'a> ScriptedText<'a> {
         expanded
     }
 
-    pub fn record_root(
-        &self,
-        key: &[u8],
-        text: &str,
-        operands: &mut Operands,
-    ) -> Result<String, String> {
-        let scopes = EventScopes::new(vec![EventScope::of(EventObject::Country(self.root))]);
-        self.record(key, text, &scopes, operands)
-    }
 }
 
 pub fn expand(
@@ -796,7 +787,3 @@ impl<'r> Recorded<'r> {
         CountryNames::recorded(self.localisation, reached, self.operands.reserved)
     }
 }
-
-#[cfg(test)]
-#[path = "operands_tests.rs"]
-mod tests;

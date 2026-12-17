@@ -6,7 +6,7 @@ use playback_clock::Extent;
 use serde::{Deserialize, Serialize};
 
 use crate::document::{Document, Stored};
-use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Refusal, Token, Transition};
+use crate::machine::{Event, Ignored, Machine, Mint, Outcome, Refusal, Token};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct RecordingId(pub String);
@@ -179,43 +179,11 @@ pub enum CampaignEffect {
     Follow { token: Token, path: PathBuf, joins: Joins },
 }
 
-impl Kind for CampaignEvent {
-    fn kind(&self) -> &'static str {
-        match self {
-            CampaignEvent::Open(_) => "open",
-            CampaignEvent::Retry => "retry",
-            CampaignEvent::Close => "close",
-            CampaignEvent::ChooseBranch(_) => "choose-branch",
-            CampaignEvent::ChooseJoin { .. } => "choose-join",
-            CampaignEvent::Rejoin(_) => "rejoin",
-            CampaignEvent::Moved(_) => "moved",
-            CampaignEvent::Opened { .. } => "opened",
-            CampaignEvent::NotOpened { .. } => "not-opened",
-            CampaignEvent::Repointed { .. } => "repointed",
-            CampaignEvent::NotRepointed { .. } => "not-repointed",
-            CampaignEvent::Superseded { .. } => "superseded",
-            CampaignEvent::AnalyticsUpdated { .. } => "analytics-updated",
-        }
-    }
-}
-
 impl Event for CampaignEvent {
     fn reply(&self) -> Option<Token> {
         match self {
             CampaignEvent::Opened { token, .. } | CampaignEvent::NotOpened { token, .. } | CampaignEvent::Repointed { token, .. } | CampaignEvent::NotRepointed { token, .. } => Some(*token),
             _ => None,
-        }
-    }
-}
-
-impl Kind for CampaignEffect {
-    fn kind(&self) -> &'static str {
-        match self {
-            CampaignEffect::Open { .. } => "open",
-            CampaignEffect::Release { .. } => "release",
-            CampaignEffect::Check { .. } => "check",
-            CampaignEffect::Repoint { .. } => "repoint",
-            CampaignEffect::Follow { .. } => "follow",
         }
     }
 }
@@ -300,45 +268,6 @@ impl Slot {
 impl Machine for Slot {
     type Event = CampaignEvent;
     type Effect = CampaignEffect;
-
-    const TABLE: &'static [Transition] = table! {
-        "empty", "open" => "opening" ["open"];
-        "opening", "open" => "opening" ["open"];
-        "open", "open" => "opening" ["release", "open"];
-        "failed", "open" => "opening" ["open"];
-        "failed", "retry" => "opening" ["open"];
-        "opening", "close" => "empty";
-        "open", "close" => "empty" ["release"];
-        "failed", "close" => "empty";
-        "opening", "opened" => "open";
-        "opening", "opened" => "failed";
-        "opening", "not-opened" => "failed";
-        "open", "choose-branch" => "open";
-        "open", "choose-join" => "opening" ["release", "open"];
-        "open", "rejoin" => "opening" ["release", "open"];
-        "open", "moved" => "moving" ["check"];
-        "moving", "moved" => "moving" ["check"];
-        "moving", "repointed" => "open" ["repoint"];
-        "moving", "repointed" => "open";
-        "moving", "not-repointed" => "open";
-        "moving", "open" => "opening" ["release", "open"];
-        "moving", "close" => "empty" ["release"];
-        "moving", "choose-branch" => "moving";
-        "moving", "choose-join" => "opening" ["release", "open"];
-        "moving", "rejoin" => "opening" ["release", "open"];
-        "open", "superseded" => "following" ["follow"];
-        "following", "opened" => "open";
-        "following", "opened" => "failed" ["release"];
-        "following", "not-opened" => "failed" ["release"];
-        "following", "open" => "opening" ["release", "open"];
-        "following", "close" => "empty" ["release"];
-        "following", "choose-branch" => "following";
-        "following", "choose-join" => "opening" ["release", "open"];
-        "following", "rejoin" => "opening" ["release", "open"];
-        "open", "analytics-updated" => "open";
-        "moving", "analytics-updated" => "open";
-    };
-    const RESTING: &'static [&'static str] = &["empty", "open", "failed"];
 
     fn step(&mut self, event: CampaignEvent) -> Outcome<CampaignEffect> {
         if let Some(token) = event.reply() {

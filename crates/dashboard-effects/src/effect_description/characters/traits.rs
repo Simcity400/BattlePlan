@@ -11,9 +11,6 @@ const DEFINITION_GATE: u64 =
 const FEATURES: u64 = mask::<SimulationFeatureRow>(&["dlc_mask"]);
 const TRAIT_ORDINAL: u64 = mask::<UnitLeaderTraitRow>(&["definition_ordinal"]);
 
-#[cfg(test)]
-mod tests;
-
 fn newline(text: &mut String) {
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');

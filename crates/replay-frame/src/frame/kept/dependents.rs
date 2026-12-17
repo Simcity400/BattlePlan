@@ -12,7 +12,7 @@ pub trait Grouped {
 }
 
 #[derive(Clone)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 struct Readers<K> {
     rows: HashMap<u128, Vec<(K, u64)>>,
     ranges: Vec<(u128, u128, u64, K)>,
@@ -77,7 +77,7 @@ impl<K: Clone> Readers<K> {
 }
 
 #[derive(Clone)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct Dependents<K, D> {
     of: HashMap<K, Arc<[Read<D>]>>,
     tables: HashMap<TableId, Readers<K>>,

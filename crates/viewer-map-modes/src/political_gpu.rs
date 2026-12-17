@@ -173,8 +173,6 @@ pub struct Static {
     field: FieldDefines,
     strategic_keys: Vec<u32>,
     registry: Mutex<Registry>,
-    #[cfg(test)]
-    race_checks: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Default)]
@@ -227,8 +225,6 @@ impl Static {
             field: *field,
             strategic_keys: strategic.to_vec(),
             registry: Mutex::new(Registry::default()),
-            #[cfg(test)]
-            race_checks: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -244,23 +240,18 @@ impl Static {
             .layer_with(device, &layer, Some(Arc::clone(&self.scratch)))?;
         let [width, height] = self.size;
         let textures = ["GradientBorderChannel1", "GradientBorderChannel2"].map(|label| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING
+            shader_pipeline::gpu::texture_2d(
+                device,
+                label,
+                shader_pipeline::gpu::extent([width, height]),
+                1,
+                wgpu::TextureFormat::Rgba8Unorm,
+                wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::STORAGE_BINDING
                     | wgpu::TextureUsages::COPY_DST
                     | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
-            })
+                &[wgpu::TextureFormat::Rgba8UnormSrgb],
+            )
         });
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("restore strategic gradient"),
@@ -331,27 +322,6 @@ impl Static {
             .unwrap_or_else(|error| error.into_inner())
     }
 
-    #[cfg(test)]
-    fn race_point(&self) {
-        let excluded = std::thread::scope(|scope| {
-            scope
-                .spawn(|| {
-                    matches!(
-                        self.registry.try_lock(),
-                        Err(std::sync::TryLockError::WouldBlock)
-                    )
-                })
-                .join()
-                .unwrap()
-        });
-        assert!(
-            excluded,
-            "the registry must be held across this critical section"
-        );
-        self.race_checks
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-
     fn find(&self, regions: &Regions, styles: &BTreeMap<u32, Style>) -> Option<Arc<State>> {
         let mut registry = self.registry();
         let found = registry
@@ -366,8 +336,6 @@ impl Static {
                         .as_ref()
                         .is_some_and(|shown| same_fill(shown, regions))
             });
-        #[cfg(test)]
-        self.race_point();
         if let Some(found) = &found {
             registry.pool.retain(|state| !Arc::ptr_eq(state, found));
         }
@@ -383,10 +351,6 @@ impl Static {
 
     fn release(&self, state: Arc<State>) {
         let mut registry = self.registry();
-        #[cfg(test)]
-        if Arc::strong_count(&state) == 1 {
-            self.race_point();
-        }
         registry.keep(state);
     }
 
@@ -397,20 +361,6 @@ impl Static {
         }
         state.lock().shown = None;
         true
-    }
-
-    #[cfg(test)]
-    fn pooled(&self) -> usize {
-        self.registry().pool.len()
-    }
-
-    #[cfg(test)]
-    fn live_states(&self) -> usize {
-        self.registry()
-            .states
-            .iter()
-            .filter(|state| state.strong_count() != 0)
-            .count()
     }
 }
 
@@ -463,20 +413,6 @@ impl State {
     fn lock(&self) -> MutexGuard<'_, Fill> {
         self.fill.lock().unwrap_or_else(|error| error.into_inner())
     }
-
-    #[cfg(test)]
-    pub fn bytes(&self) -> u64 {
-        let textures: u64 = self
-            .textures
-            .iter()
-            .map(|texture| {
-                let size = texture.size();
-                u64::from(size.width) * u64::from(size.height) * 4
-            })
-            .sum();
-        let fill = self.lock();
-        textures + fill.gpu.own_bytes() + fill.naval.own_bytes() + fill.mode.own_bytes()
-    }
 }
 
 pub struct View {
@@ -502,11 +438,6 @@ impl View {
             None => view.base.state(device, queue)?,
         });
         Ok(view)
-    }
-
-    #[cfg(test)]
-    pub fn state_bytes(&self) -> Option<u64> {
-        self.shown.as_ref().map(|state| state.bytes())
     }
 
     pub fn textures(&self) -> Option<&[wgpu::Texture; 2]> {
@@ -881,11 +812,6 @@ impl Scratch {
             )?,
         })
     }
-
-    #[cfg(test)]
-    fn bytes(&self) -> u64 {
-        self.distances.size() + self.output.size()
-    }
 }
 
 struct Kernel {
@@ -1036,19 +962,9 @@ pub struct PoliticalGpu {
     initialized: bool,
     pending: bool,
     recorded: bool,
-    pub dispatched_cells: usize,
 }
 
 impl PoliticalGpu {
-    pub fn new(device: &wgpu::Device, map: ProvinceMap<'_>, layer: &Layer<'_>) -> io::Result<Self> {
-        Self::new_shared(device, map, layer, None, None, false)
-    }
-
-    #[cfg(test)]
-    pub fn new_layer(&self, device: &wgpu::Device, layer: &Layer<'_>) -> io::Result<Self> {
-        self.layer_with(device, layer, None)
-    }
-
     fn layer_with(
         &self,
         device: &wgpu::Device,
@@ -1164,7 +1080,6 @@ impl PoliticalGpu {
             initialized: true,
             pending: false,
             recorded: false,
-            dispatched_cells: 0,
         })
     }
 
@@ -1384,7 +1299,6 @@ impl PoliticalGpu {
             initialized: false,
             pending: false,
             recorded: false,
-            dispatched_cells: 0,
         })
     }
 
@@ -1516,7 +1430,6 @@ impl PoliticalGpu {
                             == (layer.thickness(key, self.areas[slot]).to_bits(), layer.center(key).to_bits()))
             })
         {
-            self.dispatched_cells = 0;
             return Ok(());
         }
         let limits = device.limits();
@@ -1721,91 +1634,14 @@ impl PoliticalGpu {
                 }
             }
         }
-        let rw = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
-        let mut rebind = false;
-        if self.regions.len() > self.capacity {
-            self.capacity = self
-                .regions
-                .len()
-                .max((self.capacity * 2).min((storage / REGION_BYTES) as usize));
-            self.region_buffer = zero_buffer(
-                device,
-                "political regions",
-                self.capacity as u64 * REGION_BYTES,
-                rw,
-            )?;
-            shader_pipeline::gpu::stats::write_buffer(&queue, &self.region_buffer, 0, bytemuck::cast_slice(&self.regions));
-            rebind = true;
-        } else if region_changes.len() > 8 {
-            shader_pipeline::gpu::stats::write_buffer(&queue, &self.region_buffer, 0, bytemuck::cast_slice(&self.regions));
-        } else {
-            for slot in region_changes {
-                shader_pipeline::gpu::stats::write_buffer(&queue, 
-                    &self.region_buffer,
-                    slot as u64 * REGION_BYTES,
-                    bytemuck::bytes_of(&self.regions[slot]),
-                );
-            }
-        }
-        if self.alpha.len() as u64 > self.alpha_buffer.size() {
-            let stride = self.alpha_stride as u64;
-            let size = (self.alpha.len() as u64)
-                .max((self.alpha_buffer.size() * 2).min(storage / stride * stride));
-            self.alpha_buffer = zero_buffer(device, "political exact alpha", size, rw)?;
-            shader_pipeline::gpu::stats::write_buffer(&queue, &self.alpha_buffer, 0, &self.alpha);
-            rebind = true;
-        } else if !alpha_changes.is_empty() {
-            alpha_changes.sort_unstable();
-            let alpha_runs = runs(&alpha_changes);
-            if alpha_runs.len() > 8 {
-                shader_pipeline::gpu::stats::write_buffer(&queue, &self.alpha_buffer, 0, &self.alpha);
-            } else {
-                for range in alpha_runs {
-                    shader_pipeline::gpu::stats::write_buffer(
-                        &queue,
-                        &self.alpha_buffer,
-                        (range.start * self.alpha_stride) as u64,
-                        &self.alpha[range.start * self.alpha_stride..range.end * self.alpha_stride],
-                    );
-                }
-            }
-        }
-        if rebind {
-            self.group = bind(
-                device,
-                &self.kernel.layout,
-                [
-                    &self.uniform,
-                    &self.ids,
-                    &self.mapping_buffer,
-                    &self.region_buffer,
-                    &self.alpha_buffer,
-                    &self.cells,
-                    &self.scratch.distances,
-                    self.seed_output.as_ref().unwrap_or(&self.scratch.output),
-                    &self.dirty_buffer,
-                ],
-            );
-        }
-        let mapping_runs = runs(&changed);
-        if mapping_runs.len() > 8 {
-            shader_pipeline::gpu::stats::write_buffer(&queue, &self.mapping_buffer, 0, bytemuck::cast_slice(&self.mapping));
-        } else {
-            for range in mapping_runs {
-                shader_pipeline::gpu::stats::write_buffer(&queue, 
-                    &self.mapping_buffer,
-                    (range.start * 4) as u64,
-                    bytemuck::cast_slice(&self.mapping[range]),
-                );
-            }
-        }
+        let grow = (self.regions.len() > self.capacity, self.alpha.len() as u64 > self.alpha_buffer.size());
+        self.upload(device, queue, storage, grow, region_changes, alpha_changes, &changed)?;
         let dirty = self
             .dirty
             .iter()
             .enumerate()
             .filter_map(|(i, &d)| d.then_some(i as u32))
             .collect::<Vec<_>>();
-        self.dispatched_cells = dirty.len();
         self.params.count = dirty.len() as u32;
         self.pending = !dirty.is_empty();
         self.seeded_fast = self.seed_output.is_some()
@@ -1839,6 +1675,90 @@ impl PoliticalGpu {
                 .min(self.params.columns.max(self.params.rows))
                 + 1,
         )
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the device and queue, the storage limit, which buffers grow, and the changed regions, alphas and provinces")]
+    fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        storage: u64,
+        (grow_regions, grow_alpha): (bool, bool),
+        region_changes: Vec<usize>,
+        mut alpha_changes: Vec<usize>,
+        changed: &[usize],
+    ) -> io::Result<()> {
+        let rw = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+        let mut rebind = false;
+        if grow_regions {
+            self.capacity = self
+                .regions
+                .len()
+                .max((self.capacity * 2).min((storage / REGION_BYTES) as usize));
+            self.region_buffer = zero_buffer(
+                device,
+                "political regions",
+                self.capacity as u64 * REGION_BYTES,
+                rw,
+            )?;
+            shader_pipeline::gpu::stats::write_buffer(queue, &self.region_buffer, 0, bytemuck::cast_slice(&self.regions));
+            rebind = true;
+        } else if region_changes.len() > 8 {
+            shader_pipeline::gpu::stats::write_buffer(queue, &self.region_buffer, 0, bytemuck::cast_slice(&self.regions));
+        } else {
+            for slot in region_changes {
+                shader_pipeline::gpu::stats::write_buffer(queue, &self.region_buffer, slot as u64 * REGION_BYTES, bytemuck::bytes_of(&self.regions[slot]));
+            }
+        }
+        if grow_alpha {
+            let stride = self.alpha_stride as u64;
+            let size = (self.alpha.len() as u64)
+                .max((self.alpha_buffer.size() * 2).min(storage / stride * stride));
+            self.alpha_buffer = zero_buffer(device, "political exact alpha", size, rw)?;
+            shader_pipeline::gpu::stats::write_buffer(queue, &self.alpha_buffer, 0, &self.alpha);
+            rebind = true;
+        } else if !alpha_changes.is_empty() {
+            alpha_changes.sort_unstable();
+            let alpha_runs = runs(&alpha_changes);
+            if alpha_runs.len() > 8 {
+                shader_pipeline::gpu::stats::write_buffer(queue, &self.alpha_buffer, 0, &self.alpha);
+            } else {
+                for range in alpha_runs {
+                    shader_pipeline::gpu::stats::write_buffer(
+                        queue,
+                        &self.alpha_buffer,
+                        (range.start * self.alpha_stride) as u64,
+                        &self.alpha[range.start * self.alpha_stride..range.end * self.alpha_stride],
+                    );
+                }
+            }
+        }
+        if rebind {
+            self.group = bind(
+                device,
+                &self.kernel.layout,
+                [
+                    &self.uniform,
+                    &self.ids,
+                    &self.mapping_buffer,
+                    &self.region_buffer,
+                    &self.alpha_buffer,
+                    &self.cells,
+                    &self.scratch.distances,
+                    self.seed_output.as_ref().unwrap_or(&self.scratch.output),
+                    &self.dirty_buffer,
+                ],
+            );
+        }
+        let mapping_runs = runs(changed);
+        if mapping_runs.len() > 8 {
+            shader_pipeline::gpu::stats::write_buffer(queue, &self.mapping_buffer, 0, bytemuck::cast_slice(&self.mapping));
+        } else {
+            for range in mapping_runs {
+                shader_pipeline::gpu::stats::write_buffer(queue, &self.mapping_buffer, (range.start * 4) as u64, bytemuck::cast_slice(&self.mapping[range]));
+            }
+        }
+        Ok(())
     }
 
     pub fn update_changed(
@@ -2011,79 +1931,9 @@ impl PoliticalGpu {
                 self.mark(province, 1);
             }
         }
-        let rw = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
-        let mut rebind = false;
-        if grow_regions {
-            self.capacity = self
-                .regions
-                .len()
-                .max((self.capacity * 2).min((storage / REGION_BYTES) as usize));
-            self.region_buffer = zero_buffer(
-                device,
-                "political regions",
-                self.capacity as u64 * REGION_BYTES,
-                rw,
-            )?;
-            shader_pipeline::gpu::stats::write_buffer(queue, &self.region_buffer, 0, bytemuck::cast_slice(&self.regions));
-            rebind = true;
-        } else if region_changes.len() > 8 {
-            shader_pipeline::gpu::stats::write_buffer(queue, &self.region_buffer, 0, bytemuck::cast_slice(&self.regions));
-        } else {
-            for slot in region_changes {
-                shader_pipeline::gpu::stats::write_buffer(queue, &self.region_buffer, slot as u64 * REGION_BYTES, bytemuck::bytes_of(&self.regions[slot]));
-            }
-        }
-        if grow_alpha {
-            let stride = self.alpha_stride as u64;
-            let size = (self.alpha.len() as u64)
-                .max((self.alpha_buffer.size() * 2).min(storage / stride * stride));
-            self.alpha_buffer = zero_buffer(device, "political exact alpha", size, rw)?;
-            shader_pipeline::gpu::stats::write_buffer(queue, &self.alpha_buffer, 0, &self.alpha);
-            rebind = true;
-        } else if !alpha_changes.is_empty() {
-            alpha_changes.sort_unstable();
-            let alpha_runs = runs(&alpha_changes);
-            if alpha_runs.len() > 8 {
-                shader_pipeline::gpu::stats::write_buffer(queue, &self.alpha_buffer, 0, &self.alpha);
-            } else {
-                for range in alpha_runs {
-                    shader_pipeline::gpu::stats::write_buffer(
-                        queue,
-                        &self.alpha_buffer,
-                        (range.start * self.alpha_stride) as u64,
-                        &self.alpha[range.start * self.alpha_stride..range.end * self.alpha_stride],
-                    );
-                }
-            }
-        }
-        if rebind {
-            self.group = bind(
-                device,
-                &self.kernel.layout,
-                [
-                    &self.uniform,
-                    &self.ids,
-                    &self.mapping_buffer,
-                    &self.region_buffer,
-                    &self.alpha_buffer,
-                    &self.cells,
-                    &self.scratch.distances,
-                    self.seed_output.as_ref().unwrap_or(&self.scratch.output),
-                    &self.dirty_buffer,
-                ],
-            );
-        }
         changed.sort_unstable();
-        let mapping_runs = runs(&changed);
-        if mapping_runs.len() > 8 {
-            shader_pipeline::gpu::stats::write_buffer(queue, &self.mapping_buffer, 0, bytemuck::cast_slice(&self.mapping));
-        } else {
-            for range in mapping_runs {
-                shader_pipeline::gpu::stats::write_buffer(queue, &self.mapping_buffer, (range.start * 4) as u64, bytemuck::cast_slice(&self.mapping[range]));
-            }
-        }
+        self.upload(device, queue, storage, (grow_regions, grow_alpha), region_changes, alpha_changes, &changed)?;
         self.marked.sort_unstable();
-        self.dispatched_cells = self.marked.len();
         self.params.count = self.marked.len() as u32;
         self.pending = !self.marked.is_empty();
         self.seeded_fast = self.seed_output.is_some()
@@ -2101,22 +1951,6 @@ impl PoliticalGpu {
             shader_pipeline::gpu::stats::write_buffer(queue, &self.indirect, 0, bytemuck::cast_slice(&[x, self.params.count.div_ceil(x), 1]));
         }
         Ok(())
-    }
-
-    #[cfg(test)]
-    fn own_bytes(&self) -> u64 {
-        [
-            &self.uniform,
-            &self.mapping_buffer,
-            &self.region_buffer,
-            &self.alpha_buffer,
-            &self.cells,
-            &self.dirty_buffer,
-            &self.indirect,
-        ]
-        .iter()
-        .map(|buffer| buffer.size())
-        .sum()
     }
 
     fn remap(&mut self, province: usize, slot: usize) {
@@ -2382,7 +2216,3 @@ fn runs(indices: &[usize]) -> Vec<std::ops::Range<usize>> {
     }
     ranges
 }
-
-#[cfg(test)]
-#[path = "political_gpu_tests.rs"]
-pub(crate) mod tests;

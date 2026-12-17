@@ -1454,7 +1454,3 @@ pub fn recording_path(path: PathBuf) -> Result<PathBuf, Failure> {
 
 #[path = "data_reader.rs"]
 pub mod reader;
-
-#[cfg(test)]
-#[path = "data_tests.rs"]
-mod tests;

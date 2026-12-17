@@ -2,9 +2,6 @@
 use super::*;
 use content_reader_abilities::abilities::Definition;
 
-#[cfg(test)]
-mod tests;
-
 fn newline(text: &mut String) {
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');

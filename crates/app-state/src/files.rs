@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Token, Transition};
+use crate::machine::{Event, Ignored, Machine, Mint, Outcome, Token};
 use crate::settings::Theme;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,36 +54,11 @@ pub enum FilesEffect {
     Store { token: Token, from: PathBuf },
 }
 
-impl Kind for FilesEvent {
-    fn kind(&self) -> &'static str {
-        match self {
-            FilesEvent::Start(_) | FilesEvent::StartUnder(..) => "start",
-            FilesEvent::Cancel => "cancel",
-            FilesEvent::Retry => "retry",
-            FilesEvent::Dismiss => "dismiss",
-            FilesEvent::Imported { .. } => "imported",
-            FilesEvent::Exported { .. } => "exported",
-            FilesEvent::Stored { .. } => "stored",
-            FilesEvent::NotDone { .. } => "not-done",
-        }
-    }
-}
-
 impl Event for FilesEvent {
     fn reply(&self) -> Option<Token> {
         match self {
             FilesEvent::Imported { token, .. } | FilesEvent::Exported { token } | FilesEvent::Stored { token, .. } | FilesEvent::NotDone { token, .. } => Some(*token),
             _ => None,
-        }
-    }
-}
-
-impl Kind for FilesEffect {
-    fn kind(&self) -> &'static str {
-        match self {
-            FilesEffect::Import { .. } => "import",
-            FilesEffect::Export { .. } => "export",
-            FilesEffect::Store { .. } => "store",
         }
     }
 }
@@ -161,25 +136,6 @@ impl FileJobs {
 impl Machine for FileJobs {
     type Event = FilesEvent;
     type Effect = FilesEffect;
-
-    const TABLE: &'static [Transition] = table! {
-        "idle", "start" => "busy" ["import"];
-        "idle", "start" => "busy" ["export"];
-        "idle", "start" => "busy" ["store"];
-        "failed", "start" => "busy" ["import"];
-        "failed", "start" => "busy" ["export"];
-        "failed", "start" => "busy" ["store"];
-        "failed", "retry" => "busy" ["import"];
-        "failed", "retry" => "busy" ["export"];
-        "failed", "retry" => "busy" ["store"];
-        "busy", "cancel" => "idle";
-        "failed", "dismiss" => "idle";
-        "busy", "imported" => "idle";
-        "busy", "exported" => "idle";
-        "busy", "stored" => "idle";
-        "busy", "not-done" => "failed";
-    };
-    const RESTING: &'static [&'static str] = &["idle", "failed"];
 
     fn step(&mut self, event: FilesEvent) -> Outcome<FilesEffect> {
         if let Some(token) = event.reply() {

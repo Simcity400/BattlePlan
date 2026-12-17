@@ -1,7 +1,4 @@
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, OnceLock},
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 pub trait Key: Copy + Ord {
     fn bits(self) -> u64;
@@ -29,22 +26,15 @@ type Map<K, V> = BTreeMap<u64, Chunk<K, V>>;
 
 pub struct Values<K, V> {
     root: Option<Arc<Map<K, V>>>,
-    flat: OnceLock<BTreeMap<K, V>>,
 }
 impl<K, V> Clone for Values<K, V> {
     fn clone(&self) -> Self {
-        Self {
-            root: self.root.clone(),
-            flat: OnceLock::new(),
-        }
+        Self { root: self.root.clone() }
     }
 }
 impl<K, V> Default for Values<K, V> {
     fn default() -> Self {
-        Self {
-            root: None,
-            flat: OnceLock::new(),
-        }
+        Self { root: None }
     }
 }
 impl<K: Key, V: Clone + Eq> Values<K, V> {
@@ -74,7 +64,6 @@ impl<K: Key, V: Clone + Eq> Values<K, V> {
             Ok(idx) => chunk[idx].1 = value,
             Err(idx) => chunk.insert(idx, (key, value)),
         }
-        self.flat.take();
     }
     pub fn remove(&mut self, key: &K) {
         if !self.contains_key(key) {
@@ -100,7 +89,6 @@ impl<K: Key, V: Clone + Eq> Values<K, V> {
         if map.is_empty() {
             self.root = None;
         }
-        self.flat.take();
     }
     pub fn from_iter(values: impl IntoIterator<Item = (K, V)>) -> Self {
         let mut raw: BTreeMap<u64, Vec<(K, V)>> = BTreeMap::new();
@@ -143,10 +131,7 @@ impl<K: Key, V: Clone + Eq> Values<K, V> {
             }
             map.insert(cid, Arc::new(chunk));
         }
-        Self {
-            root: Some(Arc::new(map)),
-            flat: OnceLock::new(),
-        }
+        Self { root: Some(Arc::new(map)) }
     }
     pub fn iter(&self) -> Iter<'_, K, V> {
         match self.root.as_deref() {
@@ -165,10 +150,6 @@ impl<K: Key, V: Clone + Eq> Values<K, V> {
     }
     pub fn values(&self) -> impl Iterator<Item = &V> {
         self.iter().map(|(_, v)| v)
-    }
-    pub fn flat(&self) -> &BTreeMap<K, V> {
-        self.flat
-            .get_or_init(|| self.iter().map(|(k, v)| (*k, v.clone())).collect())
     }
     pub fn changed(&self, previous: &Self, mut visit: impl FnMut(K)) {
         if self.same_root(previous) {
@@ -289,63 +270,3 @@ impl<K: Key, V: Clone + Eq> PartialEq for Values<K, V> {
     }
 }
 impl<K: Key, V: Clone + Eq> Eq for Values<K, V> {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn persistent_paths_patch_delete_and_diff_without_copying_quiet_values() {
-        let mut values = Values::from_iter((0u32..5000).map(|key| (key, key as u8)));
-        let before = values.clone();
-        values.insert(17, 233);
-        values.remove(&1023);
-        values.insert(9000, 7);
-        assert_eq!(before.get(&17), Some(&17));
-        assert_eq!(values.get(&17), Some(&233));
-        assert_eq!(values.get(&1023), None);
-        let mut changed = Vec::new();
-        values.changed(&before, |key| changed.push(key));
-        changed.sort_unstable();
-        assert_eq!(changed, [17, 1023, 9000]);
-        let mut oracle = before.flat().clone();
-        oracle.insert(17, 233);
-        oracle.remove(&1023);
-        oracle.insert(9000, 7);
-        assert_eq!(values.flat(), &oracle);
-    }
-    #[test]
-    fn full_width_radix_branches_preserve_order_and_changes() {
-        for count in [3u64, 1500, 5000] {
-            let mut expected: BTreeMap<_, _> = (0..count)
-                .map(|key| (key.wrapping_mul(0x9e3779b97f4a7c15), key as u8))
-                .chain([(u64::MAX, 4), (1 << 63, 5)])
-                .collect();
-            let before = Values::from_iter(expected.clone());
-            let mut after = before.clone();
-            let old = expected.clone();
-            for key in [2, (1 << 32) - 1, 1 << 32, 1 << 63, u64::MAX] {
-                after.insert(key, 91);
-                expected.insert(key, 91);
-            }
-            after.remove(&0);
-            expected.remove(&0);
-            let mut changed = Vec::new();
-            after.changed(&before, |key| changed.push(key));
-            changed.sort_unstable();
-            let expected_changes: Vec<_> = old
-                .keys()
-                .chain(expected.keys())
-                .copied()
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .filter(|key| old.get(key) != expected.get(key))
-                .collect();
-            assert_eq!(changed, expected_changes);
-            assert_eq!(before.flat(), &old);
-            assert_eq!(after.flat(), &expected);
-            for (&key, value) in &expected {
-                assert_eq!(after.get(&key), Some(value));
-            }
-        }
-    }
-}

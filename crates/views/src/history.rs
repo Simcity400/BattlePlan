@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use dataset::Descriptor;
+use dataset::stream::Dark;
 use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
 use widget_data::model::{Cell, Darkness, LogDelta, Paint, Row, RowKey, TableDelta, Valid};
 use widget_data::value::Reason;
@@ -36,7 +37,7 @@ fn reason(text: &str) -> Reason {
     dataset::rows::reason(if text.trim().is_empty() { UNREASONED } else { text })
 }
 
-fn data_paint(paint: Option<Paint>) -> Option<Paint> {
+pub fn data_paint(paint: Option<Paint>) -> Option<Paint> {
     match paint {
         Some(Paint::Role(_)) | None => None,
         Some(other) => Some(other),
@@ -116,11 +117,11 @@ fn replay(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option<i32>,
     }
 }
 
-fn since(run: &Run) -> Since {
+pub fn since(run: &Run) -> Since {
     if run.held_before { Since::HeldBefore } else { Since::Seen }
 }
 
-fn until(run: &Run) -> Until {
+pub fn until(run: &Run) -> Until {
     if run.unseen { Until::Unseen } else { Until::Seen }
 }
 
@@ -239,13 +240,6 @@ fn ordered_lanes(lanes: &[u64], parent: Option<fn(u64) -> Option<u64>>) -> Vec<(
         visit(lane, &parents, &children, &mut seen, &mut out);
     }
     out
-}
-
-fn darkness(dark: &dataset::stream::Dark) -> Darkness {
-    match dark {
-        dataset::stream::Dark::Gap(_) => Darkness::Gap,
-        dataset::stream::Dark::Blind(_) => Darkness::Blind,
-    }
 }
 
 fn kind_now(gaps: &mut [Gap], replay: &HistoryReplay) {
@@ -498,4 +492,11 @@ pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, 
     let gaps = widget_models::timeline::GapStep { tail, appended: gaps.split_off(held_gaps) };
     let delta = TimelineDelta { hour: (hour != base).then_some(hour), gaps, lanes: lanes_delta, runs, ..TimelineDelta::default() };
     model.apply(&delta).map_err(crate::not_built)
+}
+
+pub fn darkness(dark: &Dark) -> Darkness {
+    match dark {
+        Dark::Gap(_) => Darkness::Gap,
+        Dark::Blind(_) => Darkness::Blind,
+    }
 }

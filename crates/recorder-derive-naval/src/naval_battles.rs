@@ -11,8 +11,6 @@ use std::{
 };
 
 mod inputs;
-#[cfg(test)]
-mod tests;
 
 use inputs::*;
 

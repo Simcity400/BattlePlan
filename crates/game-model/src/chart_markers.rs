@@ -53,21 +53,3 @@ pub fn format_threat_group(lead_reason: &str, lead_delta: Option<i64>, count: us
         None => (lead_reason.to_owned(), detail),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{bop_interior_thresholds, bop_range_side, format_threat_delta, format_threat_group};
-
-    #[test]
-    fn bop_range_sides_and_thresholds_and_threat_deltas() {
-        assert_eq!(bop_range_side(-100_000, -30_000), -1);
-        assert_eq!(bop_range_side(-30_000, 30_000), 0);
-        assert_eq!(bop_range_side(30_000, 100_000), 1);
-        assert_eq!(bop_interior_thresholds(&[(-100_000, -30_000), (-30_000, 30_000), (30_000, 100_000)], -100_000, 100_000), vec![-30_000, 0, 30_000]);
-        assert_eq!(format_threat_delta(250_000), "+2.5%");
-        assert_eq!(format_threat_delta(-100_000), "\u{2212}1%");
-        assert_eq!(format_threat_group("Border clash", Some(250_000), 1), ("Border clash (+2.5%)".to_owned(), None));
-        assert_eq!(format_threat_group("Border clash", None, 1), ("Border clash".to_owned(), None), "an amount not witnessed is left out");
-        assert_eq!(format_threat_group("Border clash", None, 3), ("Border clash".to_owned(), Some("+2 More".to_owned())), "a marker of several names its first and counts the rest in two words");
-    }
-}

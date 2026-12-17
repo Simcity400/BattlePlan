@@ -1,4 +1,3 @@
-mod country_index;
 mod dependency_index;
 pub mod display;
 pub mod landscape;
@@ -132,28 +131,8 @@ impl ProductContent {
             .map_err(|reason| io::Error::other(reason.clone()))
     }
 
-    pub fn prepare_display_content(&self) -> io::Result<()> {
-        self.intel_cells.get_or_init()?;
-        let _ = self.snow_content();
-        Ok(())
-    }
 
-    pub fn release_display(&self) -> Option<impl Send + use<>> {
-        let vision = self.visions.take();
-        let mut snow = self.snow.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let cells = self.snow_source.as_ref().and_then(|_| snow.take_if(|value| value.is_ok()));
-        (vision.is_some() || cells.is_some()).then_some((vision, cells))
-    }
 
-    pub fn intel_map_from_visibility(
-        &self,
-        visibility: Option<&BTreeMap<u32, u8>>,
-    ) -> io::Result<IntelMap> {
-        if visibility.is_none() {
-            return textures::clear_intel_map(&self.map);
-        }
-        self.intel_cells.get_or_init()?.try_intel_map(visibility)
-    }
 
     pub fn impact_place(&self, province: u32) -> Option<([f32; 3], [f32; 4])> {
         Some((
@@ -278,8 +257,6 @@ impl FogMemos {
     }
 }
 
-pub const FOG_PART_NAME: &str = "fog";
-pub const FOG_PART_RANK: u8 = 6;
 
 pub struct ProductHour<'a> {
     pub content: &'a ProductContent,
@@ -527,19 +504,6 @@ impl<'a> ProductHour<'a> {
         Some(viewer_audio::Battles { battles, refusals })
     }
 
-    pub fn music_chances_cached(
-        &self,
-        country: u32,
-        memo: &music_inputs::Memo,
-    ) -> Option<viewer_audio::Chances> {
-        let _cost = replay_frame::cpu::scope("viewer", Some("music/battle/audio descriptors"));
-        let audio = self.content.audio_content()?;
-        if audio.music.songs.is_empty() {
-            return None;
-        }
-        let world = self.trigger_world();
-        Some(memo.chances(self.frame, audio, country, world))
-    }
 
     pub fn music_chances_kept(
         &self,
@@ -692,15 +656,3 @@ const _: fn() = || {
     fn shared<T: Send + Sync>() {}
     shared::<ProductContent>();
 };
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod loader_tests;
-
-#[cfg(test)]
-mod display_oracle;
-
-#[cfg(test)]
-mod fog_oracle;

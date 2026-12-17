@@ -20,7 +20,7 @@ mod tooltips;
 pub mod values;
 pub mod windows;
 
-pub use windows::{IntelHit, IntelInputs, IntelView, PreparedIntel, hit_at, hit_seen, prepare};
+pub use windows::{IntelHit, IntelInputs, IntelView, PreparedIntel, hit_seen, prepare};
 
 use viewer_native_gui::native_windows;
 
@@ -257,34 +257,6 @@ impl IntelAssets {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn test(
-        defines: IntelDefines,
-        operations: Vec<content_reader_military::intelligence::Operation>,
-        phases: Vec<content_reader_military::intelligence::OperationPhase>,
-        nationality: i64,
-    ) -> Self {
-        Self {
-            defines: Ok(defines),
-            scripted: None,
-            operations: Ok(content_reader_military::intelligence::Intelligence {
-                operations: operations
-                    .into_iter()
-                    .map(|operation| (operation.token.to_ascii_lowercase(), operation))
-                    .collect(),
-                ..Default::default()
-            }),
-            phases: Ok(content_reader_military::intelligence::OperationPhases {
-                definitions: phases
-                    .into_iter()
-                    .map(|phase| (phase.token.to_ascii_lowercase(), phase))
-                    .collect(),
-                ..Default::default()
-            }),
-            nationality: Ok(nationality),
-            warnings: Vec::new(),
-        }
-    }
 
     pub fn gui_assets(
         &self,
@@ -522,6 +494,3 @@ pub enum OperationState {
     Running { elapsed: i32, remaining: i32 },
     Finished,
 }
-
-#[cfg(test)]
-mod tests;

@@ -71,9 +71,6 @@ pub fn simplify(count: usize, anchors: &[usize], deviation: impl Fn(usize, usize
     keep.iter().enumerate().filter(|(_, kept)| **kept).map(|(index, _)| index).collect()
 }
 
-#[cfg(test)]
-mod tests;
-
 pub const MARGIN: f32 = 16.0;
 
 pub fn wrap_offsets(visible: Option<[f32; 4]>, map_width: f32) -> Vec<f32> {

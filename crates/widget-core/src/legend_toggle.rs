@@ -49,21 +49,3 @@ pub fn targets<T: Hash + Clone>(out: &mut Out<T>, key: Key, entries: &[LegendEnt
 pub fn stops<T>(entries: &[LegendEntry], places: &[Rect], target: impl Fn(Arc<str>) -> T) -> Vec<(T, Rect)> {
     entries.iter().zip(places).filter_map(|(e, rect)| e.id.clone().map(|id| (target(id), *rect))).collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_legend_entry_hides_and_shows_its_data_and_the_last_one_shown_stays() {
-        let ids: Vec<Arc<str>> = ["a", "b"].into_iter().map(Arc::from).collect();
-        let hidden = toggled(&[], &ids, "a").unwrap();
-        assert_eq!(hidden, [Arc::<str>::from("a")]);
-        assert_eq!(toggled(&hidden, &ids, "b"), None, "the last entry shown cannot be hidden");
-        assert!(!can_hide(&hidden, &ids, "b"));
-        assert_eq!(toggled(&hidden, &ids, "a"), Some(Vec::new()), "clicking a hidden entry shows it again");
-        let gone: Vec<Arc<str>> = vec![Arc::from("z")];
-        assert_eq!(toggled(&gone, &ids, "a").map(|h| h.len()), Some(1 + 1), "an id this recording lacks is ignored, never counted as shown");
-        assert_eq!(node(Key::of("k"), Rect::default(), "Snow", "snow", true).pressed, Some(false));
-    }
-}

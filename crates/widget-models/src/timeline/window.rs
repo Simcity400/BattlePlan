@@ -106,9 +106,6 @@ impl Scale {
         self.grain + self.grain
     }
 
-    pub fn px_at_least(self, hours: f64) -> f64 {
-        hours / self.coarse()
-    }
 }
 
 pub fn origin(span: Span) -> i32 {

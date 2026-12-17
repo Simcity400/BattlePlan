@@ -100,9 +100,7 @@ struct PoolSpec {
 }
 
 fn pool(state: &State, faction: &ChosenFaction, spec: &PoolSpec, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let t = &state.table;
     let (owner, kind, at) = (t.column(FACTION.key), t.column(POOL.key), t.column(spec.figure));
     if let Some(why) = status_refusal(state, spec.status_key, at) {

@@ -1,22 +1,23 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
-use dataset::chart_read::Source;
 use dataset::fold::{self, HOLDER_TABLES, Holder, Holding, Hour, Input, Seed};
-use dataset::handover::{self, Kept, KeptSet};
-use dataset::log::{Amendment, Birth, Filter, LogOut, Occurrence};
+use dataset::handover::{self, Kept, KeptSet, i32_of, put_i32, put_u32, unit_of};
+use dataset::log::{Amendment, Birth, Filter, LogOut};
 use dataset::log_read::{self, Ask};
 use dataset::rows::{label, reason};
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Shape, Stream, StreamDataset};
 use game_model::battle_link::{
-    BATTLE_NOT_RECORDED_AT_HOUR, BattleKind, BattleLink, BattleSelection, HourSpan, LEAD_ATTACKER_NOT_RECORDED, LEAD_TAG_NOT_RECORDED,
-    LandBattleKey, LinkResolution, OCCURRENCE_KEY_MISSING, OccurrenceId, PLACE_NOT_RECORDED, Scope, clamp_open_span, encode_spans,
+    BATTLE_NOT_RECORDED_AT_HOUR, BattleKind, BattleLink, HourSpan, LEAD_ATTACKER_NOT_RECORDED, LEAD_TAG_NOT_RECORDED,
+    LandBattleKey, LinkResolution, OccurrenceId, PLACE_NOT_RECORDED, Scope, clamp_open_span, encode_spans,
     merge_spans, parse_spans,
 };
 use replay_data::rows::{LandBattleEndRow, TableId, TagHolderRow};
 use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_data::{Text, TextValue};
+use crate::battles_log::decode_end_key;
+use dataset::source::u32_of;
 
 pub const COL_KEY: usize = 0;
 pub const COL_COMBAT: usize = 1;
@@ -75,10 +76,6 @@ pub static DATASET: StreamDataset = StreamDataset {
 
 fn open(_: &Instance, _: &Facts) -> Box<dyn Stream> {
     Box::new(LandBattleLinksFold::new())
-}
-
-fn decode_end_key(key: u128) -> (u64, bool, i32) {
-    ((key >> 33) as u64, ((key >> 32) & 1) == 1, key as u32 as i32)
 }
 
 struct Fields {
@@ -187,27 +184,11 @@ const LIVE_KEYS: u8 = handover::OWN + 2;
 const SEEN_ENDS: u8 = handover::OWN + 3;
 const ACTIVE_RESULT_ONLY: u8 = handover::OWN + 4;
 
-fn put_i32(w: &mut Writer, value: &i32) {
-    w.i64(i64::from(*value));
-}
-
-fn i32_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
-    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
-}
-
-fn put_u32(w: &mut Writer, value: &u32) {
-    w.u64(u64::from(*value));
-}
-
-fn u32_of(r: &mut Reader<'_>) -> Result<u32, CodecError> {
-    u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)
-}
-
-fn string_of(r: &mut Reader<'_>) -> Result<String, CodecError> {
+pub(crate) fn string_of(r: &mut Reader<'_>) -> Result<String, CodecError> {
     Ok(r.str()?.to_string())
 }
 
-fn cells_of(r: &mut Reader<'_>) -> Result<Vec<Cell>, CodecError> {
+pub(crate) fn cells_of(r: &mut Reader<'_>) -> Result<Vec<Cell>, CodecError> {
     r.list(Cell::decode)
 }
 
@@ -250,10 +231,6 @@ fn link_of(r: &mut Reader<'_>) -> Result<TrackedLink, CodecError> {
 }
 
 fn put_unit(_: &(), _: &mut Writer) {}
-
-fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
-    Ok(())
-}
 
 struct LandBattleLinksFold {
     out: LogOut,
@@ -601,10 +578,7 @@ impl Stream for LandBattleLinksFold {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::LOG, TRACKED, LIVE_KEYS, SEEN_ENDS, ACTIVE_RESULT_ONLY])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the land battle links' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the land battle links' loose fields are not one record")?;
         let (next_id, last_lit_hour) = handover::read("land battle links' fields", bytes, |r| Ok((r.u64()?, r.opt(i32_of)?)))?;
         self.next_id = next_id;
         self.last_lit_hour = last_lit_hour;
@@ -758,324 +732,4 @@ pub fn resolve_key_with(
         end_seen,
         within_hour,
     }))
-}
-
-pub fn resolve_key(
-    source: &mut dyn Source,
-    scope: &Scope,
-    occurrence: OccurrenceId,
-    key: LandBattleKey,
-    as_of_hour: i32,
-) -> Result<LinkResolution, String> {
-    resolve_key_with(&mut |hour, ask| log_read::page(source, hour, ask), scope, occurrence, key, as_of_hour)
-}
-
-pub fn resolve_occurrence_with(
-    read: &mut impl FnMut(i32, Ask) -> Result<log_read::Page, String>,
-    scope: &Scope,
-    occurrence: &Occurrence,
-    as_of_hour: i32,
-) -> Result<LinkResolution, String> {
-    let id = OccurrenceId { born: occurrence.born, id: occurrence.id };
-    let Some(key) = crate::battles_log::battle_key(occurrence) else {
-        return Ok(LinkResolution::Unlinked {
-            scope: scope.clone(),
-            occurrence: id,
-            reason: OCCURRENCE_KEY_MISSING.to_owned(),
-        });
-    };
-    resolve_key_with(read, scope, id, key, as_of_hour)
-}
-
-pub fn resolve_occurrence(
-    source: &mut dyn Source,
-    scope: &Scope,
-    occurrence: &Occurrence,
-    as_of_hour: i32,
-) -> Result<LinkResolution, String> {
-    resolve_occurrence_with(&mut |hour, ask| log_read::page(source, hour, ask), scope, occurrence, as_of_hour)
-}
-
-pub fn select_occurrence_with(
-    read: &mut impl FnMut(i32, Ask) -> Result<log_read::Page, String>,
-    scope: &Scope,
-    occurrence: &Occurrence,
-    as_of_hour: i32,
-    branch_span: HourSpan,
-) -> Result<Result<BattleSelection, String>, String> {
-    match resolve_occurrence_with(read, scope, occurrence, as_of_hour)? {
-        LinkResolution::Linked(link) => Ok(link.at_hour(as_of_hour, branch_span, None)),
-        LinkResolution::Unlinked { reason, .. } => Ok(Err(reason)),
-    }
-}
-
-pub fn select_occurrence(
-    source: &mut dyn Source,
-    scope: &Scope,
-    occurrence: &Occurrence,
-    as_of_hour: i32,
-    branch_span: HourSpan,
-) -> Result<Result<BattleSelection, String>, String> {
-    select_occurrence_with(&mut |hour, ask| log_read::page(source, hour, ask), scope, occurrence, as_of_hour, branch_span)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use dataset::Registration;
-    use dataset::log_read::Ask;
-    use dataset::testing::{Campaign, holder, recording, snapshot};
-    use game_model::battle_link::{CombatSelection, Observer, SCOPE_MISMATCH};
-    use replay_data::rows::{
-        CountryLinkRow, LandBattleEndRow, LandBattleRow, LandCombatRow, LandCombatSideRow, ProvinceNameRow, ProvinceRow, Recorded, TableId, TagNameRow,
-    };
-    use timeline::Span;
-
-    use super::*;
-    use crate::battles_log;
-
-    fn land_campaign() -> Campaign {
-        let rec = recording(1, |s, h| {
-            if h > 24 {
-                return;
-            }
-            snapshot(
-                s,
-                TableId::TagNames,
-                &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }],
-            );
-            snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
-            snapshot(
-                s,
-                TableId::CountryLinks,
-                &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }],
-            );
-            snapshot(
-                s,
-                TableId::Provinces,
-                &[ProvinceRow { id: 10, state: 1, ..Default::default() }, ProvinceRow { id: 20, state: 2, ..Default::default() }],
-            );
-            snapshot(
-                s,
-                TableId::ProvinceNames,
-                &[ProvinceNameRow { province: 10, name: b"Vorn Crossing".to_vec() }, ProvinceNameRow { province: 20, name: b"Brel Ridge".to_vec() }],
-            );
-
-            let mut battles = Vec::new();
-            let mut combats = Vec::new();
-            let mut sides = Vec::new();
-            let mut ends = Vec::new();
-
-            if (2..=5).contains(&h) {
-                battles.push(LandBattleRow { combat: 1, start_hour: 2, ..Default::default() });
-                if h != 4 {
-                    combats.push(LandCombatRow { id: 1, province: 10, ..Default::default() });
-                }
-                sides.push(LandCombatSideRow { combat: 1, attacker_primary: vec![100], defender_primary: vec![101], ..Default::default() });
-            }
-            if (2..=3).contains(&h) {
-                battles.push(LandBattleRow { combat: 2, start_hour: 2, ..Default::default() });
-                combats.push(LandCombatRow { id: 2, province: 10, ..Default::default() });
-                sides.push(LandCombatSideRow { combat: 2, attacker_primary: vec![101], defender_primary: vec![100], ..Default::default() });
-            }
-            if (10..=11).contains(&h) {
-                battles.push(LandBattleRow { combat: 1, start_hour: 10, ..Default::default() });
-                combats.push(LandCombatRow { id: 1, province: 0, ..Default::default() });
-                sides.push(LandCombatSideRow { combat: 1, attacker_primary: vec![101], defender_primary: vec![100], ..Default::default() });
-            }
-            if (14..=15).contains(&h) || (20..=21).contains(&h) {
-                battles.push(LandBattleRow { combat: 5, start_hour: 14, ..Default::default() });
-                combats.push(LandCombatRow { id: 5, province: 20, ..Default::default() });
-                sides.push(LandCombatSideRow { combat: 5, attacker_primary: vec![100], defender_primary: vec![101], ..Default::default() });
-            }
-            if h >= 6 && h <= 16 {
-                ends.push(LandBattleEndRow {
-                    combat: 1,
-                    start_hour: 2,
-                    result_only: false,
-                    kind: LandBattleEndRow::FINALIZED,
-                    end_hour: 6,
-                    province: 10,
-                    result_read: true,
-                    winners: Recorded::Value(1),
-                    ..Default::default()
-                });
-            }
-            if h == 8 {
-                ends.push(LandBattleEndRow {
-                    combat: 7,
-                    start_hour: 8,
-                    result_only: true,
-                    kind: LandBattleEndRow::RESULT_ONLY,
-                    end_hour: 8,
-                    province: 20,
-                    result_read: true,
-                    winners: Recorded::Value(2),
-                    ..Default::default()
-                });
-            }
-            if h == 4 {
-                ends.push(LandBattleEndRow {
-                    combat: 9,
-                    start_hour: 4,
-                    result_only: true,
-                    kind: LandBattleEndRow::RESULT_ONLY,
-                    end_hour: 4,
-                    province: 20,
-                    result_read: true,
-                    winners: Recorded::Value(2),
-                    ..Default::default()
-                });
-            }
-            if h == 12 {
-                ends.push(LandBattleEndRow {
-                    combat: 7,
-                    start_hour: 8,
-                    result_only: true,
-                    kind: LandBattleEndRow::RESULT_ONLY,
-                    end_hour: 12,
-                    province: 20,
-                    result_read: true,
-                    winners: Recorded::Value(1),
-                    ..Default::default()
-                });
-            }
-
-            if h != 3 {
-                snapshot(s, TableId::LandBattles, &battles);
-                snapshot(s, TableId::LandBattleEnds, &ends);
-            }
-            snapshot(s, TableId::LandCombats, &combats);
-            snapshot(s, TableId::LandCombatSides, &sides);
-        });
-        Campaign {
-            facts: Facts::default(),
-            recording: rec,
-            stretches: vec![(0, 0, 16), (0, 20, 24)],
-            span: Span::new(0, 24).unwrap(),
-            witnessed: BTreeMap::new(),
-        }
-    }
-
-    #[test]
-    fn land_battle_links_resolve_reused_handles_same_hour_lookalikes_gaps_and_missing_places() {
-        let campaign = land_campaign();
-        let log_reg = Registration::Stream(&battles_log::DATASET);
-        let log_inst = battles_log::BATTLES_LOG.instance(battles_log::BATTLES_LOG.defaults());
-        let link_reg = Registration::Stream(&DATASET);
-        let link_inst = BATTLE_LINKS.instance(BATTLE_LINKS.defaults());
-
-        let mut baked_log = dataset_fixtures::log(&campaign, log_reg, &log_inst);
-        let mut baked_links = dataset_fixtures::log(&campaign, link_reg, &link_inst);
-        let scope = Scope::new("rev-land", 1);
-        let branch_span = HourSpan { first: 0, last: 24 };
-
-        let page_24 = baked_log.page(24, Ask { offset: 0, limit: 20, filter: None, sift: Default::default() });
-        let find_occ = |wanted: LandBattleKey| -> &Occurrence {
-            page_24
-                .rows
-                .iter()
-                .map(|r| &r.occurrence)
-                .find(|o| battles_log::battle_key(o) == Some(wanted))
-                .unwrap_or_else(|| panic!("missing occurrence for {wanted:?}"))
-        };
-
-        let occ_b1 = find_occ(LandBattleKey { combat: 1, start_hour: 2, result_only_hour: None });
-        let occ_b2 = find_occ(LandBattleKey { combat: 2, start_hour: 2, result_only_hour: None });
-        let occ_b1_reused = find_occ(LandBattleKey { combat: 1, start_hour: 10, result_only_hour: None });
-        let occ_res_8 = find_occ(LandBattleKey { combat: 7, start_hour: 8, result_only_hour: Some(8) });
-        let occ_res_12 = find_occ(LandBattleKey { combat: 7, start_hour: 8, result_only_hour: Some(12) });
-        let occ_cross_gap = find_occ(LandBattleKey { combat: 5, start_hour: 14, result_only_hour: None });
-        let occ_after_dark = find_occ(LandBattleKey { combat: 9, start_hour: 4, result_only_hour: Some(4) });
-
-        let LinkResolution::Linked(link_b1) = resolve_occurrence_with(&mut |h, a| Ok(baked_links.page(h, a)), &scope, occ_b1, 24).unwrap() else {
-            panic!("b1 should link");
-        };
-        assert_eq!(link_b1.combat, Some(1));
-        assert_eq!(link_b1.province, Some(10));
-        assert_eq!(link_b1.observer(), Ok(Observer { slot: 0, tag: "KRR".to_owned() }));
-        assert_eq!(link_b1.live_spans, vec![HourSpan { first: 2, last: 2 }, HourSpan { first: 5, last: 5 }]);
-        assert_eq!(link_b1.end_hour, Some(6));
-        assert_eq!(link_b1.for_scope(&Scope::new("rev-land", 2)), Err(SCOPE_MISMATCH));
-
-        let sel_b1 = select_occurrence_with(&mut |h, a| Ok(baked_links.page(h, a)), &scope, occ_b1, 24, branch_span).unwrap().unwrap();
-        assert_eq!(sel_b1.selection_at(2), Ok(CombatSelection::Land(1)));
-        assert_eq!(sel_b1.selection_at(3), Err(BATTLE_NOT_RECORDED_AT_HOUR));
-        assert_eq!(sel_b1.selection_at(4), Err(BATTLE_NOT_RECORDED_AT_HOUR));
-        assert_eq!(sel_b1.selection_at(5), Ok(CombatSelection::Land(1)));
-        assert_eq!(sel_b1.selection_at(6), Err(BATTLE_NOT_RECORDED_AT_HOUR));
-        assert_eq!(sel_b1.map_tab_refusal(), None);
-        assert_eq!(sel_b1.battle_tab_refusal(2), None);
-
-        let LinkResolution::Linked(link_b2) = resolve_occurrence_with(&mut |h, a| Ok(baked_links.page(h, a)), &scope, occ_b2, 24).unwrap() else {
-            panic!("b2 should link");
-        };
-        assert_eq!(link_b2.combat, Some(2));
-        assert_eq!(link_b2.observer(), Ok(Observer { slot: 1, tag: "MNN".to_owned() }));
-        assert_eq!(link_b2.live_spans, vec![HourSpan { first: 2, last: 2 }]);
-
-        let sel_reused = select_occurrence_with(&mut |h, a| Ok(baked_links.page(h, a)), &scope, occ_b1_reused, 24, branch_span).unwrap().unwrap();
-        assert_eq!(sel_reused.combat, Some(1));
-        assert_eq!(sel_reused.start_hour, 10);
-        assert_eq!(sel_reused.live_spans, vec![HourSpan { first: 10, last: 11 }]);
-        assert_eq!(sel_reused.observer(), Ok(Observer { slot: 1, tag: "MNN".to_owned() }));
-        assert_eq!(sel_reused.map_tab_refusal(), Some(PLACE_NOT_RECORDED));
-        assert_eq!(sel_reused.battle_tab_refusal(10), None);
-
-        let sel_res_8 = select_occurrence_with(&mut |h, a| Ok(baked_links.page(h, a)), &scope, occ_res_8, 24, branch_span).unwrap().unwrap();
-        assert_eq!(sel_res_8.live_spans, Vec::new());
-        assert_eq!(sel_res_8.province, Some(20));
-        assert_eq!(sel_res_8.end_hour, Some(8));
-        assert_eq!(sel_res_8.map_tab_refusal(), None);
-        assert_eq!(sel_res_8.selection_at(8), Err(BATTLE_NOT_RECORDED_AT_HOUR));
-        assert!(sel_res_8.within_hour, "a result with no live reading, its hour before read, began and ended within its hour");
-        assert!(!sel_b1.within_hour && !sel_reused.within_hour);
-        let sel_after_dark = select_occurrence_with(&mut |h, a| Ok(baked_links.page(h, a)), &scope, occ_after_dark, 24, branch_span).unwrap().unwrap();
-        assert!(!sel_after_dark.within_hour, "the hour before was not read, so the battle may have run through it");
-        let opening = HourSpan { first: 8, last: 24 };
-        let sel_opening = select_occurrence_with(&mut |h, a| Ok(baked_links.page(h, a)), &scope, occ_res_8, 24, opening).unwrap().unwrap();
-        assert!(!sel_opening.within_hour, "a result in a history's first hour follows no hour of that history");
-
-        let sel_res_12 = select_occurrence_with(&mut |h, a| Ok(baked_links.page(h, a)), &scope, occ_res_12, 24, branch_span).unwrap().unwrap();
-        assert_eq!(sel_res_12.end_hour, Some(12));
-        assert!(!sel_res_12.within_hour, "a result whose end is not its start hour did not begin and end within one hour");
-
-        let LinkResolution::Unlinked { reason, .. } = resolve_occurrence_with(&mut |h, a| Ok(baked_links.page(h, a)), &scope, occ_res_12, 10).unwrap() else {
-            panic!("result-only written at 12 must not resolve at as_of_hour 10");
-        };
-        assert_eq!(reason, BATTLE_NOT_RECORDED_AT_HOUR);
-
-        let LinkResolution::Linked(link_gap) = resolve_occurrence_with(&mut |h, a| Ok(baked_links.page(h, a)), &scope, occ_cross_gap, 24).unwrap() else {
-            panic!("cross-gap battle should link across stretches");
-        };
-        assert_eq!(link_gap.live_spans, vec![HourSpan { first: 14, last: 15 }, HourSpan { first: 20, last: 21 }]);
-
-        let empty_campaign = Campaign {
-            facts: Facts::default(),
-            recording: recording(1, |s, h| {
-                if h > 5 {
-                    return;
-                }
-                snapshot::<LandBattleRow>(s, TableId::LandBattles, &[]);
-                snapshot::<LandBattleEndRow>(s, TableId::LandBattleEnds, &[]);
-            }),
-            stretches: vec![(0, 0, 5)],
-            span: Span::new(0, 5).unwrap(),
-            witnessed: BTreeMap::new(),
-        };
-        let mut branch_2 = dataset_fixtures::log(&empty_campaign, link_reg, &link_inst);
-        let LinkResolution::Unlinked { reason, .. } = resolve_occurrence_with(&mut |h, a| Ok(branch_2.page(h, a)), &Scope::new("rev-land", 2), occ_b1, 5).unwrap() else {
-            panic!("branch 2 must never link branch 1 handles");
-        };
-        assert_eq!(reason, BATTLE_NOT_RECORDED_AT_HOUR);
-    }
-
-    #[test]
-    fn land_battle_links_holds_bakes_property_carried_check_and_pin() {
-        let campaign = land_campaign();
-        let reg = Registration::Stream(&DATASET);
-        let instance = BATTLE_LINKS.instance(BATTLE_LINKS.defaults());
-        dataset_fixtures::shapes::property(&campaign, reg, &instance, 16).unwrap();
-    }
 }

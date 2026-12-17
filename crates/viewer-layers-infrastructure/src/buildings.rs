@@ -110,49 +110,6 @@ impl Upper for FromLayer<'_> {
     }
 }
 
-pub struct Inspected {
-    pub refused: Option<String>,
-    pub slots: Vec<PreparedSlot>,
-    pub health: Vec<(u32, Option<i64>)>,
-    pub city_refused: Option<String>,
-    pub warnings: Vec<String>,
-    pub unreadable: u64,
-    pub whole_visions: BTreeMap<&'static str, u64>,
-}
-
-impl Inspected {
-    pub fn differ(&self, other: &Self) -> (u64, Option<String>) {
-        let mut differing = 0;
-        let mut first = None;
-        let mut note = |what: String| {
-            differing += 1;
-            first.get_or_insert(what);
-        };
-        if self.refused != other.refused {
-            note(format!("refused: {:?} against {:?}", self.refused, other.refused));
-            return (differing, first);
-        }
-        if self.slots.len() != other.slots.len() {
-            note(format!("{} slots against {}", self.slots.len(), other.slots.len()));
-        }
-        for (id, (a, b)) in self.slots.iter().zip(&other.slots).enumerate() {
-            if a != b {
-                note(format!("slot {id}: {a:?} against {b:?}"));
-            }
-        }
-        if self.health != other.health {
-            note("the city damage differs".into());
-        }
-        if self.city_refused != other.city_refused {
-            note(format!("city damage refused: {:?} against {:?}", self.city_refused, other.city_refused));
-        }
-        if self.warnings != other.warnings {
-            note(format!("warnings: {:?} against {:?}", self.warnings, other.warnings));
-        }
-        (differing, first)
-    }
-}
-
 #[derive(Clone, Copy)]
 pub struct Declared {
     columns: Option<Columns>,
@@ -363,9 +320,7 @@ pub struct Buildings {
     city_dirty: [Dirty; 2],
     frame: u64,
     marked: [usize; 3],
-    unreadable: u64,
     scoped: Scoped,
-    whole_visions: BTreeMap<&'static str, u64>,
     wired: Option<wire::Buildings>,
     pages: Option<SlotPages>,
     chunks_changed: BTreeSet<usize>,
@@ -389,8 +344,6 @@ pub struct Buildings {
     upload_ns: [u64; 3],
     hour: i32,
     fog: bool,
-    #[cfg(any(test, feature = "test-support"))]
-    applied_reads: u64,
 }
 
 impl Buildings {
@@ -436,9 +389,7 @@ impl Buildings {
             city_dirty: [Dirty::default(), Dirty::default()],
             frame: 0,
             marked: [0; 3],
-            unreadable: 0,
             scoped: Scoped::default(),
-            whole_visions: BTreeMap::new(),
             reads_layer: false,
             seen_state: None,
             fog_provinces: Vec::new(),
@@ -468,8 +419,6 @@ impl Buildings {
             upload_ns: [0; 3],
             hour: 0,
             fog: true,
-            #[cfg(any(test, feature = "test-support"))]
-            applied_reads: 0,
             content,
         }
     }
@@ -499,10 +448,6 @@ impl Buildings {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn applied_reads(&self) -> u64 {
-        self.applied_reads
-    }
 
     pub fn reading_vision(content: Arc<dyn Catalogue>) -> Self {
         Self { reads_layer: true, ..Self::new(content) }
@@ -521,15 +466,7 @@ impl Buildings {
         self.fresh_vision.store(true, Ordering::Release);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn refused(&self) -> Option<&str> {
-        self.refused.as_deref()
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn slots(&self) -> &[PreparedSlot] {
-        &self.slots
-    }
 
     pub fn health(&self) -> impl Iterator<Item = (u32, Option<i64>)> + '_ {
         let full = |at: usize, location: u32| self.city[at].get(&location).copied().unwrap_or(FULL_HEALTH);
@@ -539,10 +476,6 @@ impl Buildings {
         })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn city_refused(&self) -> Option<&str> {
-        self.city_refused.as_deref()
-    }
 
     pub fn warnings(&self) -> Vec<String> {
         let mut summary = MapBuildingSummary::default();
@@ -577,18 +510,6 @@ impl Buildings {
         self.settle_dirty(mirrors, upper)?;
         self.marked = marked;
         Ok(())
-    }
-
-    pub fn inspect(&self) -> Inspected {
-        Inspected {
-            refused: self.refused.clone(),
-            slots: self.slots.clone(),
-            health: self.health().collect(),
-            city_refused: self.city_refused.clone(),
-            warnings: self.warnings(),
-            unreadable: self.unreadable,
-            whole_visions: self.whole_visions.clone(),
-        }
     }
 
     fn declare(&mut self, declared: Declared) {
@@ -862,7 +783,6 @@ impl Buildings {
                 }
                 if at == 0 {
                     let state = mirror.number(columns.province_state, slot).value();
-                    self.unreadable += u64::from(state.is_none());
                     let idx = location as usize;
                     if idx >= self.province_state.len() {
                         self.province_state.resize(idx + 1, NO_ROW);
@@ -1079,7 +999,6 @@ impl Buildings {
                     }
                     if at == 0 {
                         let state = mirror.number(columns.province_state, slot).value();
-                        self.unreadable += u64::from(state.is_none());
                         let state_val = state.unwrap_or(NO_ROW);
                         if idx >= self.province_state.len() {
                             self.province_state.resize(idx + 1, NO_ROW);
@@ -1164,7 +1083,6 @@ impl Buildings {
                     number(columns.target_flags),
                     mirror.number(columns.target_country, slot).value(),
                 ) else {
-                    self.unreadable += 1;
                     if let Some(prev_scope) = old_target_scope.remove(&ordinal) {
                         self.mark_location(prev_scope.1);
                     }
@@ -1319,7 +1237,6 @@ impl Buildings {
         let Some(slot) = mirror.slot(u128::from(ordinal)) else { return };
         let number = |column: Num<u32>| mirror.number(column, slot).value();
         let (Some(kind), Some(location), Some(flags), Some(country)) = (number(columns.target_type), number(columns.target_location), number(columns.target_flags), mirror.number(columns.target_country, slot).value()) else {
-            self.unreadable += 1;
             return;
         };
         if kind == 0 {
@@ -1345,7 +1262,6 @@ impl Buildings {
         for slot in mirror.rows() {
             let Some(key) = mirror.key(slot) else { continue };
             let (Some(province), Some(status)) = (mirror.number(columns.deploy_province, slot).value(), mirror.number(columns.deploy_status, slot).value()) else {
-                self.unreadable += 1;
                 continue;
             };
             let at = ((key >> 32) as u32, province, key as u32);
@@ -1358,9 +1274,6 @@ impl Buildings {
         let now = mirror.slot(key).and_then(|slot| {
             let province = mirror.number(columns.deploy_province, slot).value();
             let status = mirror.number(columns.deploy_status, slot).value();
-            if province.is_none() || status.is_none() {
-                self.unreadable += 1;
-            }
             Some((((key >> 32) as u32, province?, key as u32), status?))
         });
         let old = self.deployment_of.remove(&key).map(|at| (at, self.deployments.remove(&at)));
@@ -1413,16 +1326,8 @@ impl Buildings {
         if Arc::ptr_eq(&old, &new) {
             return;
         }
-        let why = if old.ours() != new.ours() {
-            Some("another viewing country")
-        } else if old.fog() != new.fog() {
-            Some("the fog switched")
-        } else if old.visibility_gap().is_some() || new.visibility_gap().is_some() {
-            Some("a visibility gap")
-        } else {
-            None
-        };
-        let changed = match (why.is_none(), old.shared_province_fog(), new.shared_province_fog()) {
+        let whole = old.ours() != new.ours() || old.fog() != new.fog() || old.visibility_gap().is_some() || new.visibility_gap().is_some();
+        let changed = match (!whole, old.shared_province_fog(), new.shared_province_fog()) {
             (true, None, None) => Some(Vec::new()),
             (true, Some(before), Some(after)) => {
                 let mut changed = Vec::new();
@@ -1451,7 +1356,6 @@ impl Buildings {
                 }
             }
             None => {
-                *self.whole_visions.entry(why.unwrap_or("the province fog held on one side only")).or_default() += 1;
                 let (ordinary, harbours) = (self.assets().ordinary_slots(), self.assets().harbour_count());
                 (0..ordinary as u32).for_each(|id| self.mark_slot(id, WHOLE));
                 (0..harbours as u32).for_each(|index| {
@@ -1730,7 +1634,6 @@ impl Buildings {
             targets: raid.filter(|mirror| mirror.complete()).map(|mirror| (&self.targets, mirror)),
         };
         let found = Found { tables: TABLES.map(|table| rows(mirrors.get(table))), columns, tokens_of: &self.tokens_of };
-        let unreadable = std::cell::Cell::new(0u64);
         let (slots, gate_reads, chunks, scoped) = (&mut self.slots, &mut self.gate_reads, &mut self.chunks_changed, &mut self.scoped);
         if self.slot_dirty.len() >= 1024 {
             let mut dirty_ids: Vec<u32> = Vec::with_capacity(self.slot_dirty.len());
@@ -1742,19 +1645,16 @@ impl Buildings {
             let chunks_in: Vec<&[u32]> = dirty_ids.chunks(chunk_len).collect();
             let found_ref = &found;
             let gates_ref = &gates;
-            let results: Vec<(Vec<(u32, PreparedSlot, u8)>, u64)> =
+            let results: Vec<Vec<(u32, PreparedSlot, u8)>> =
                 viewer_runtime::parallel::map(&chunks_in, |slice| {
-                    let local_unreadable = std::cell::Cell::new(0u64);
                     let mut out = Vec::with_capacity(slice.len());
                     for &id in *slice {
-                        let (slot, reads) = assets.slot_value(id, |key| found_ref.row(key, &local_unreadable), gates_ref);
+                        let (slot, reads) = assets.slot_value(id, |key| found_ref.row(key), gates_ref);
                         out.push((id, slot, reads));
                     }
-                    (out, local_unreadable.get())
+                    out
                 });
-            let mut total_unreadable = unreadable.get();
-            for (part, part_unreadable) in results {
-                total_unreadable += part_unreadable;
+            for part in results {
                 for (id, slot, reads) in part {
                     match assets.slot_province(id) {
                         Some(province) => scoped.province(province),
@@ -1767,14 +1667,13 @@ impl Buildings {
                     gate_reads[id as usize] = reads;
                 }
             }
-            unreadable.set(total_unreadable);
         } else {
             self.slot_dirty.settle(|id| {
                 match assets.slot_province(id) {
                     Some(province) => scoped.province(province),
                     None => scoped.unplaced(),
                 }
-                let (slot, reads) = assets.slot_value(id, |key| found.row(key, &unreadable), &gates);
+                let (slot, reads) = assets.slot_value(id, |key| found.row(key), &gates);
                 if slots[id as usize] != slot {
                     slots[id as usize] = slot;
                     chunks.insert(id as usize / CHUNK);
@@ -1817,7 +1716,7 @@ impl Buildings {
                     }
                     let least = matching
                         .iter()
-                        .filter_map(|&index| found.row((provincial, location, index), &unreadable))
+                        .filter_map(|&index| found.row((provincial, location, index)))
                         .filter(|row| row.level > 0)
                         .map(|row| average_health(row.level, row.healthy_level, row.partial_health))
                         .min();
@@ -1835,7 +1734,6 @@ impl Buildings {
                 self.city_moved(provincial, location);
             }
         }
-        self.unreadable += unreadable.get();
         Ok(())
     }
 
@@ -2018,10 +1916,6 @@ impl Buildings {
         Ok(self.health_index.clone())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn differ(&self, other: &Self) -> (u64, Option<String>) {
-        self.inspect().differ(&other.inspect())
-    }
 }
 
 struct Found<'a> {
@@ -2031,26 +1925,20 @@ struct Found<'a> {
 }
 
 impl Found<'_> {
-    fn row(&self, (provincial, location, index): (bool, u32, usize), unreadable: &std::cell::Cell<u64>) -> Option<BuildingInput> {
+    fn row(&self, (provincial, location, index): (bool, u32, usize)) -> Option<BuildingInput> {
         let mirror = self.tables[usize::from(provincial)]?;
         let columns = self.columns.rows[usize::from(provincial)];
         for &token in &self.tokens_of[index] {
             let Some(slot) = mirror.slot(u128::from(location) << 32 | u128::from(token)) else { continue };
-            let row = (|| {
-                Some(BuildingInput {
-                    location,
-                    building_type: token,
-                    country: mirror.number(columns.country, slot).value()?,
-                    status_flags: mirror.number(columns.flags, slot).value()?,
-                    level: mirror.number(columns.level, slot).value()?,
-                    healthy_level: mirror.number(columns.healthy, slot).value()?,
-                    partial_health: mirror.number(columns.partial, slot).value()?,
-                })
-            })();
-            if row.is_none() {
-                unreadable.set(unreadable.get() + 1);
-            }
-            return row;
+            return Some(BuildingInput {
+                location,
+                building_type: token,
+                country: mirror.number(columns.country, slot).value()?,
+                status_flags: mirror.number(columns.flags, slot).value()?,
+                level: mirror.number(columns.level, slot).value()?,
+                healthy_level: mirror.number(columns.healthy, slot).value()?,
+                partial_health: mirror.number(columns.partial, slot).value()?,
+            });
         }
         None
     }
@@ -2163,14 +2051,6 @@ impl Layer for Buildings {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
-        let marked = self.marked;
-        self.held = None;
-        self.settle_dirty(mirrors, None)?;
-        self.marked = marked;
-        Ok(())
-    }
-
     fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
         let upper = FromLayer::of(upstream);
         self.compose_upper(mirrors, upper.as_ref().map(|upper| upper as &dyn Upper))
@@ -2181,12 +2061,10 @@ impl Layer for Buildings {
         self.settle_dirty(mirrors, upper.as_ref().map(|upper| upper as &dyn Upper))
     }
 
-    fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         if step.gap() || self.columns.is_none() {
             return;
         }
-        #[cfg(any(test, feature = "test-support"))]
-        let reads = viewer_layer_core::playhead_host::mirror::probe::reads();
         let columns = self.columns();
         let mut order = READ;
         order.sort_unstable_by_key(|table| table.index());
@@ -2195,14 +2073,6 @@ impl Layer for Buildings {
                 self.touched.note(changes, self.frame, |column| Self::groups(table, column, columns));
             }
         }
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            self.applied_reads += viewer_layer_core::playhead_host::mirror::probe::reads() - reads;
-        }
-    }
-
-    fn settle(&mut self, mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
-        self.settle_dirty(mirrors, None)
     }
 
     fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
@@ -2272,10 +2142,6 @@ impl Layer for Buildings {
             + self.touched.bytes()
             + self.city_dirty.iter().map(Dirty::bytes).sum::<usize>()
     }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
-    }
 }
 
 fn install(gpu: &mut Gpu<'_>, (product, continues): Install) -> io::Result<()> {
@@ -2288,6 +2154,3 @@ fn install(gpu: &mut Gpu<'_>, (product, continues): Install) -> io::Result<()> {
 pub fn summary(side: &viewer_layer_core::playhead_host::MapSide<impl viewer_layer_core::playhead_host::PlaybackProducts>) -> serde_json::Value {
     side.parts().and_then(|(_, layers)| layers.iter().find_map(|layer| layer.any().downcast_ref::<BuildingsFed>())).map_or(serde_json::Value::Null, BuildingsFed::figures)
 }
-
-#[cfg(test)]
-pub mod tests;

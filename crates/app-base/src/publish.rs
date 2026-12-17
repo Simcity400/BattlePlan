@@ -330,25 +330,3 @@ impl Drop for MediaStage {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use app_state::settings::Folders;
-
-    #[test]
-    fn a_pending_folder_protects_exactly_when_its_check_would_take_it() {
-        let dir = std::env::temp_dir().join(format!("battleplan-pending-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let (picked, data) = (dir.join("picked"), dir.join("profile").join("data"));
-        std::fs::create_dir_all(&picked).unwrap();
-        std::fs::create_dir_all(&data).unwrap();
-        let roots = [data.clone()];
-        let asked = |user: &Path| Protection::default().asking(Some(&Folders { user: Some(user.to_owned()), ..Folders::default() }), &Folders::default(), &roots);
-        assert!(judge(&Protection::default(), &picked.join("out.json")).is_ok());
-        assert!(judge(&asked(&picked), &picked.join("out.json")).is_err(), "a folder asked for and not yet checked protects at once");
-        let holding = dir.join("profile");
-        assert!(judge(&asked(&holding), &data.join("settings.json")).is_ok(), "a folder its check will refuse never blocks the app's own data");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}

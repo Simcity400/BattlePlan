@@ -124,22 +124,12 @@ impl<V: Clone + PartialEq> Owned<V> {
             }
             dirty = dirty.inserted(key, ())?;
         }
-        let mut raw_changes = ValueIndex::default();
-        let mut error = None;
-        links.values.visit_changes(
+        let mut raw_changes = super::super::country_fold::changed_keys(
+            &links.values,
             &old.map_or_else(ValueIndex::default, |old| old.links.clone()),
-            |raw, _, _| {
-                if error.is_none() {
-                    match raw_changes.inserted(*raw as u32, ()) {
-                        Ok(next) => raw_changes = next,
-                        Err(why) => error = Some(why),
-                    }
-                }
-            },
-        );
-        if let Some(error) = error {
-            return Err(error);
-        }
+            ValueIndex::default(),
+            |raw| *raw as u32,
+        )?;
         if old.is_none_or(|old| old.selected != selected) {
             for (&(_, raw), _) in by_slot_raw
                 .iter_from(&(selected, 0))
@@ -264,22 +254,12 @@ impl Wars {
             }
             dirty = dirty.inserted(key, ())?;
         }
-        let mut raws = ValueIndex::default();
-        let mut error = None;
-        links.values.visit_changes(
+        let mut raws = super::super::country_fold::changed_keys(
+            &links.values,
             &old.map_or_else(ValueIndex::default, |old| old.links.clone()),
-            |key, _, _| {
-                if error.is_none() {
-                    match raws.inserted(*key as u32, ()) {
-                        Ok(next) => raws = next,
-                        Err(why) => error = Some(why),
-                    }
-                }
-            },
-        );
-        if let Some(error) = error {
-            return Err(error);
-        }
+            ValueIndex::default(),
+            |key| *key as u32,
+        )?;
         if old.is_none_or(|old| old.selected != selected) {
             for (&(_, raw), _) in by_slot_raw
                 .iter_from(&(selected, 0))
@@ -525,22 +505,12 @@ impl Air {
                 ))
             },
         )?;
-        let mut dirty_rows = ValueIndex::default();
-        let mut error = None;
-        scores.active.visit_changes(
+        let dirty_rows = super::super::country_fold::changed_keys(
+            &scores.active,
             &old.map_or_else(ValueIndex::default, |old| old.scores.active.clone()),
-            |key, _, _| {
-                if error.is_none() {
-                    match dirty_rows.inserted(*key, ()) {
-                        Ok(next) => dirty_rows = next,
-                        Err(why) => error = Some(why),
-                    }
-                }
-            },
-        );
-        if let Some(error) = error {
-            return Err(error);
-        }
+            ValueIndex::default(),
+            |key| *key,
+        )?;
         let mut by_region_row =
             old.map_or_else(ValueIndex::default, |old| old.by_region_row.clone());
         let mut fallback_rows =

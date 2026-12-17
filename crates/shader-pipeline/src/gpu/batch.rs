@@ -306,17 +306,9 @@ impl Data {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn proof(&self) -> (Vec<(u32, Vec<u8>)>, Vec<f32>, usize) {
-        ((*self.constants).clone(), (*self.vertices).clone(), self.count)
-    }
 }
 
 impl Packet {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn data(&self) -> Option<&Data> {
-        self.batched()
-    }
 
     pub fn source_draws(&mut self, count: u64) {
         match self {
@@ -532,8 +524,6 @@ impl Batch {
                 }),
                 offsets,
                 count: 0,
-                #[cfg(any(test, feature = "test-support"))]
-                proof: Vec::new(),
             },
             vertices: arena.vertices(bytemuck::cast_slice(&vertices))?,
             count: (vertices.len() / self.program.stride) as u32,
@@ -834,20 +824,5 @@ fn append_indices(topology: wgpu::PrimitiveTopology, count: usize, mut append: i
         for index in 0..count - count % 3 {
             append(index);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn incomplete_lists_do_not_make_triangles_with_the_next_draw() {
-        let mut indices = Vec::new();
-        super::append_indices(wgpu::PrimitiveTopology::TriangleList, 4, |i| {
-            indices.push(i)
-        });
-        super::append_indices(wgpu::PrimitiveTopology::TriangleList, 3, |i| {
-            indices.push(i + 4)
-        });
-        assert_eq!(indices, [0, 1, 2, 4, 5, 6]);
     }
 }

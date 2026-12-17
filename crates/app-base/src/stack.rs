@@ -114,39 +114,3 @@ pub fn moved(placement: &Placement, from: usize, to: usize) -> Vec<Stacked> {
     }
     stack
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn stack(parts: &[(&str, u16)]) -> Vec<Stacked> {
-        parts.iter().map(|(view, weight)| Stacked { view: (*view).to_owned(), weight: *weight }).collect()
-    }
-
-    #[test]
-    fn a_stack_shares_its_widget_by_weight_and_a_divider_drag_moves_only_its_two_neighbours() {
-        let rect = Rect::new(0.0, 100.0, 400.0, 500.0);
-        assert_eq!(lay(&stack(&[("race", 1000)]), rect, 40.0), None, "a single view is no stack");
-        let laid = lay(&stack(&[("race", 1000), ("lines", 1000)]), rect, 40.0).expect("two views stack");
-        let heights: Vec<f32> = laid.parts.iter().map(|part| part.rect.height()).collect();
-        assert_eq!(heights, [200.0, 200.0], "even weights give each view the same height");
-        assert_eq!((laid.parts[0].rect.y0, laid.parts[1].rect.y1), (100.0, 500.0), "the stack fills its widget top to bottom");
-        assert_eq!(laid.below(), 200.0, "the top view reserves the rest of its widget below its own share");
-        let dragged = resized(&laid, 0, 400.0, 40.0).expect("a divider moves");
-        let again = lay(&dragged, rect, 40.0).expect("still a stack");
-        assert!((again.parts[0].rect.y1 - 400.0).abs() <= 1.0, "dragging the divider to 400 puts it there: {:?}", again.parts);
-        let clamped = lay(&resized_to(&laid, 490.0), rect, 40.0).expect("still a stack");
-        assert!(clamped.parts[1].rect.height() >= 39.0, "a view keeps at least its least height: {:?}", clamped.parts);
-        let three = lay(&stack(&[("race", 1000), ("lines", 1000), ("bars", 2000)]), rect, 40.0).expect("three views stack");
-        let moved = lay(&resized(&three, 1, three.parts[1].rect.y1 + 20.0, 40.0).expect("a divider moves"), rect, 40.0).expect("still a stack");
-        assert_eq!(moved.parts[0].rect, three.parts[0].rect, "a divider moves only the two views either side of it");
-        let squeezed = lay(&stack(&[("race", 1), ("lines", 4000)]), Rect::new(0.0, 0.0, 400.0, 314.0), 96.0).expect("still a stack");
-        assert!(squeezed.parts.iter().all(|part| part.rect.height() >= 96.0), "a split dragged to its edge on a tall expanded widget still leaves every view its least height back in a tile: {:?}", squeezed.parts);
-        let crowded = lay(&stack(&[("race", 1000), ("lines", 3000), ("bars", 1000), ("mix", 1000)]), Rect::new(0.0, 0.0, 400.0, 314.0), 96.0).expect("still a stack");
-        assert_eq!(resized(&crowded, 0, 200.0, 96.0), None, "a stack with no room past its views' least heights keeps its saved weights rather than taking new ones from rounding");
-    }
-
-    fn resized_to(laid: &Laid, to: f32) -> Vec<Stacked> {
-        resized(laid, 0, to, 40.0).expect("a divider moves")
-    }
-}

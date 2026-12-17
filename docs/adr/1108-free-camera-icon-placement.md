@@ -10,7 +10,7 @@ Visibility tests the whole icon along one sight line to its anchor, including te
 
 Resolve a hit from the drawn icon's family and key, because content can assign the same priority to distinct families. Transform the pointer back into the icon's unscaled layout, enforce its hit opacity threshold, and give the nearest icon priority. The map camera keeps its own placement path.
 
-[Free-camera placement](../../crates/viewer-native-gui/src/free_icons.rs) · [Visibility and position tests](../../crates/viewer-native-gui/src/free_icons/tests.rs)
+[Free-camera placement](../../crates/viewer-native-gui/src/free_icons.rs) · Visibility and position tests
 
 ## Evaluate sight against the continuous drawn terrain
 
@@ -20,4 +20,4 @@ Near the surface, test the actual triangle breaks, including a cell's authored d
 
 For combat widths, read province terrain from the recorded content and resolve categories in load order using ASCII case-insensitive names. Convert `combat_width` and `combat_support_width` to fixed5. A failed conversion is reported and leaves the earlier value in place.
 
-[Terrain sight](../../crates/viewer-gpu/src/terrain_sight.rs) · [Seam and precision tests](../../crates/viewer-gpu/src/terrain_sight/tests.rs) · [Terrain widths](../../crates/viewer-gpu/src/terrain_content.rs)
+[Terrain sight](../../crates/viewer-gpu/src/terrain_sight.rs) · Seam and precision tests · [Terrain widths](../../crates/viewer-gpu/src/terrain_content.rs)

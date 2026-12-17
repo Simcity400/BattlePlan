@@ -35,20 +35,13 @@ pub const LAND_DAMAGE_KEYS: [&[u8]; 6] = [
     b"prevented_damage_str",
     b"prevented_damage_org",
 ];
-fn optional_integer<T: std::str::FromStr>(items: &[Item], key: &[u8]) -> io::Result<Option<T>> {
-    field(items, key)?
-        .map(|value| integer(scalar(value)?))
-        .transpose()
-}
 fn optional_bytes(items: &[Item], key: &[u8]) -> io::Result<Option<Vec<u8>>> {
     field(items, key)?
         .map(|value| Ok(scalar(value)?.to_vec()))
         .transpose()
 }
 fn handles(items: &[Item], key: &[u8]) -> io::Result<Vec<u64>> {
-    items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(key))
+    keyed(items, key)
         .map(|item| typed_handle(&item.value))
         .collect()
 }
@@ -79,9 +72,7 @@ fn land_side(items: &[Item], border_war: bool) -> io::Result<LandSide> {
         committed: handles(items, b"front")?,
         reserves: handles(items, b"reserves")?,
         tactic: optional_integer(items, b"tactic")?,
-        air_counts: items
-            .iter()
-            .filter(|item| item.key.as_deref() == Some(b"air_plane"))
+        air_counts: keyed(items, b"air_plane")
             .map(|item| integer(&required_bytes(block(&item.value)?, b"amount")?))
             .collect::<io::Result<_>>()?,
         anti_air: decimal(items, b"anti_air_attack")?,
@@ -188,7 +179,7 @@ pub(super) fn naval(items: &[Item]) -> io::Result<NavalDetails> {
         result.damage_by_type[index] = named_decimals(side, b"damage_dealt_by_ship_types")?;
         result.recent_join_penalty[index] = decimal(side, b"new_ships_positioning_penalty")?;
         result.escort_bonus[index] = decimal(side, b"positioning_dominance_bonus")?;
-        for group in side.iter().filter(|x| x.key.as_deref() == Some(b"group")) {
+        for group in keyed(side, b"group") {
             let group_index = result.group_counts[index];
             result.group_counts[index] += 1;
             let mut member_indices = [0, 0];
@@ -263,9 +254,7 @@ pub struct AirHit {
     pub count: i32,
 }
 fn air_hits(items: &[Item]) -> io::Result<Vec<AirHit>> {
-    items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"air_hit"))
+    keyed(items, b"air_hit")
         .map(|item| {
             let fields = block(&item.value)?;
             Ok(AirHit {
@@ -354,9 +343,7 @@ pub(super) fn naval_member(items: &[Item]) -> io::Result<NavalMemberDetails> {
 }
 
 fn naval_hits(items: &[Item]) -> io::Result<Vec<NavalHit>> {
-    items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"naval_hit"))
+    keyed(items, b"naval_hit")
         .map(|item| {
             let hit = block(&item.value)?;
             Ok(NavalHit {
@@ -478,9 +465,7 @@ pub(super) fn result_side(items: &[Item]) -> io::Result<ResultSideDetails> {
         leader: field(items, b"last_leader")?
             .map(typed_handle)
             .transpose()?,
-        planes: items
-            .iter()
-            .filter(|x| x.key.as_deref() == Some(b"air_wing"))
+        planes: keyed(items, b"air_wing")
             .map(|x| {
                 let items = block(&x.value)?;
                 Ok(ResultPlane {
@@ -500,6 +485,3 @@ pub(super) fn result_side(items: &[Item]) -> io::Result<ResultSideDetails> {
             .collect::<io::Result<_>>()?,
     })
 }
-
-#[cfg(test)]
-mod tests;

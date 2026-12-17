@@ -279,18 +279,3 @@ pub fn report_phases() {
         eprintln!("{}", json!({ "phase": summary, "phase_peak": phase.tracked_peak, "os_at_peak": os, "labels": held }));
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn journal_encode_refuses_by_name_when_no_recording_facts_hold_the_executable_tables() {
-        let out = std::env::temp_dir().join(format!("journal-encode-no-recording-{}.battleplan", std::process::id()));
-        let refused = |facts: Option<&[u8]>| tables(facts, &out).err().map(|error| error.to_string()).expect("encoding without the tables is refused");
-        let none = refused(None);
-        assert!(none.starts_with(NO_TABLES) && none.contains("holds none"), "{none}");
-        let unreadable = refused(Some(b"not a pack"));
-        assert!(unreadable.starts_with(NO_TABLES) && unreadable.contains("cannot be read"), "{unreadable}");
-    }
-}

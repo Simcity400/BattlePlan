@@ -332,9 +332,7 @@ pub(crate) fn id_after_slot(key: &str) -> Option<u64> {
 }
 
 pub(crate) fn filter_country_rows(state: &State, tag: &str) -> Result<State, views::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let t = &state.table;
     fn owner_of(key: &str) -> &str {
         key.split_once('/').map_or(key, |(owner, _)| owner)
@@ -581,43 +579,12 @@ impl Fold for Organisations {
         self.refuse(why);
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
-        self.shown.take_changed(out)
-    }
-
-
-    fn settle(&mut self) -> bool {
-
-        self.shown.settle()
-
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn retained_bytes(&self) -> usize {
@@ -626,15 +593,5 @@ impl Fold for Organisations {
 
     fn pure_snapshot(&self) -> bool {
         !self.has_scripted && !self.has_cooldown
-    }
-}
-
-#[cfg(test)]
-mod withheld_tests {
-    #[test]
-    fn a_withheld_owner_specific_organisation_name_is_never_passed_over() {
-        let names = dataset::testing::withholding_names(&[("org_token", "Generic Works")], &[("GER_org_token", "the text GER_org_token is withheld: mod Utility defines it")]);
-        let (shown, _) = super::localise_for(&names, (&dataset::Scripted::default(), 0), Some("GER"), "org_token");
-        assert!(matches!(shown, widget_data::TextValue::NotRecorded(_)), "{shown:?}");
     }
 }

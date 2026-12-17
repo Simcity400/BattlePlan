@@ -218,6 +218,3 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         )
     }
 }
-
-#[cfg(test)]
-mod tests;

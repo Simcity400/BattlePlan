@@ -14,8 +14,6 @@ use content_reader_map::{map::MapData, positions::BuildingPosition};
 use content_reader_mesh::mesh;
 use content_reader_image::native::Decode;
 use replay_data::rows::{BuildingRow, TableId, tables};
-#[cfg(test)]
-use replay_data::rows::{FloatingHarborDeploymentRow, ProvinceSupplyRow};
 use replay_frame::frame::DecodedFrame;
 
 fn invalid(why: impl Into<String>) -> io::Error {
@@ -30,7 +28,7 @@ pub use available::BuildingInput;
 pub use display::{SlotPages, WireHour};
 pub const WIRE_CHUNK: usize = incremental::CHUNK_SIZE;
 pub use floating::HarbourCounts;
-pub use incremental::{BuildPath, BuildingsBase};
+pub use incremental::BuildingsBase;
 use incremental::{Chunked, Tally};
 
 use dashboard_text::table_access::{TokenKeys, TokenNames};
@@ -233,14 +231,6 @@ impl PreparedSlot {
             + self.entity.as_ref().map_or(0, |_| std::mem::size_of::<PreparedEntity>() + 16)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    fn entity_mut(&mut self) -> &mut PreparedEntity {
-        let entity = self.entity.as_mut().unwrap();
-        if entity.get_mut().is_none() {
-            *entity = (**entity).clone().retain();
-        }
-        entity.get_mut().unwrap()
-    }
 
     fn same_bits(&self, other: &Self) -> bool {
         if (self.id, self.source, self.drawn_at_distance)
@@ -471,18 +461,6 @@ impl BuildingHistory {
             active,
             next: 0,
         }
-    }
-
-    #[cfg(test)]
-    fn update(
-        &mut self,
-        camera: Camera,
-        viewport: [u32; 2],
-        time: f32,
-        enabled: bool,
-    ) -> Option<Vec<Placed>> {
-        self.frame(camera, viewport, time, enabled, true)
-            .finish(&mut viewer_scene_base::mesh_budget::Budget::new(0, true))
     }
 
     fn stream(&mut self, camera: Camera, viewport: [u32; 2]) -> Option<Vec<Placed>> {
@@ -1207,68 +1185,6 @@ impl MapBuildingAssets {
         self.ordinary_slot_count() + self.floating.len()
     }
 
-    pub fn field(
-        &self,
-        frame: &DecodedFrame,
-        vision: &Vision,
-        city: &CityTerrain<'_>,
-    ) -> io::Result<(PreparedBuildings, MapBuildingSummary)> {
-        self.field_profiled(
-            frame,
-            vision,
-            city,
-            &mut viewer_runtime::profiling::BuilderSpans::new(false),
-        )
-    }
-
-    pub fn field_profiled(
-        &self,
-        frame: &DecodedFrame,
-        vision: &Vision,
-        city: &CityTerrain<'_>,
-        spans: &mut viewer_runtime::profiling::BuilderSpans,
-    ) -> io::Result<(PreparedBuildings, MapBuildingSummary)> {
-        let built = self.build(frame, vision, city, Err("no base was offered"), spans)?;
-        Ok((built.prepared, built.summary))
-    }
-
-    pub fn field_patched(
-        &self,
-        frame: &DecodedFrame,
-        vision: &Arc<Vision>,
-        city: &CityTerrain<'_>,
-        base: Option<&BuildingsBase>,
-        spans: &mut viewer_runtime::profiling::BuilderSpans,
-    ) -> io::Result<(PreparedBuildings, MapBuildingSummary, BuildingsBase)> {
-        self.field_patched_bound(
-            replay_frame::frame::HourInput::new(frame),
-            vision,
-            city,
-            None,
-            base,
-            spans,
-        )
-    }
-
-    pub fn field_patched_shared_city(
-        &self,
-        frame: &DecodedFrame,
-        vision: &Arc<Vision>,
-        city: &CityTerrain<'_>,
-        bank: &Arc<BitMask>,
-        base: Option<&BuildingsBase>,
-        spans: &mut viewer_runtime::profiling::BuilderSpans,
-    ) -> io::Result<(PreparedBuildings, MapBuildingSummary, BuildingsBase)> {
-        self.field_patched_input(
-            replay_frame::frame::HourInput::new(frame),
-            vision,
-            city,
-            bank,
-            base,
-            spans,
-        )
-    }
-
     pub fn field_patched_input(
         &self,
         input: replay_frame::frame::HourInput<'_>,
@@ -1305,36 +1221,6 @@ impl MapBuildingAssets {
         let mut next = built.base(self, vision, city_bits);
         next.city_bank = bank;
         Ok((built.prepared, built.summary, next))
-    }
-
-    fn build(
-        &self,
-        frame: &DecodedFrame,
-        vision: &Vision,
-        city: &CityTerrain<'_>,
-        base: Result<&BuildingsBase, &'static str>,
-        spans: &mut viewer_runtime::profiling::BuilderSpans,
-    ) -> io::Result<incremental::Built> {
-        self.build_with_city(frame, vision, city, None, base, spans)
-    }
-
-    fn build_with_city(
-        &self,
-        frame: &DecodedFrame,
-        vision: &Vision,
-        city: &CityTerrain<'_>,
-        shared_city: Option<&map_display_data::retained::Retained<Vec<bool>>>,
-        base: Result<&BuildingsBase, &'static str>,
-        spans: &mut viewer_runtime::profiling::BuilderSpans,
-    ) -> io::Result<incremental::Built> {
-        self.build_with_input(
-            replay_frame::frame::HourInput::new(frame),
-            vision,
-            city,
-            shared_city,
-            base,
-            spans,
-        )
     }
 
     fn build_with_input(
@@ -1437,7 +1323,7 @@ impl MapBuildingAssets {
                     totals,
                 })
             }),
-            Err(reason) => spans.measure("buildings.slots", |_| {
+            Err(_) => spans.measure("buildings.slots", |_| {
                 let _cost = replay_frame::cpu::scope("buildings.slots", Some("buildings"));
                 let mut slots = incremental::ChunkBuilder::new();
                 let mut tallies = incremental::ChunkBuilder::new();
@@ -1457,7 +1343,6 @@ impl MapBuildingAssets {
                     slots,
                     tallies,
                     totals,
-                    reason,
                 })
             }),
         }?;
@@ -1486,7 +1371,7 @@ impl MapBuildingAssets {
                 rows::<tables::Provinces>(frame)?.rows().len(),
             );
         }
-        let (slots, tallies, totals, path) = {
+        let (slots, tallies, totals) = {
             let _cost = replay_frame::cpu::scope("buildings.chunks", Some("buildings"));
             ordinary.finish(&floating_output, ordinary_slots)?
         };
@@ -1504,18 +1389,11 @@ impl MapBuildingAssets {
             summary,
             tallies,
             totals,
-            path,
             damage_refused,
             available: Some(available),
             floating: Some(floating),
             floating_output: Some(floating_output),
             tokens,
-            #[cfg(test)]
-            gates: Arc::new(incremental::GateInputs {
-                ports: naval_base_provinces,
-                provinces: detection.provinces,
-                states: detection.states,
-            }),
             city: Some(city_bits),
             observation: Some(observation),
         })
@@ -1739,34 +1617,6 @@ impl SlotGates for SlotContext<'_> {
     }
 }
 
-#[cfg(test)]
-fn floating_harbor_deployed(
-    province: u32,
-    supply: Option<&ProvinceSupplyRow>,
-    supply_complete: bool,
-    deployments: &[FloatingHarborDeploymentRow],
-    deployments_complete: bool,
-) -> Option<bool> {
-    let Some(supply) = supply else {
-        return supply_complete.then_some(false);
-    };
-    if supply.flags & 1 == 0 || supply.controller_index == 0 {
-        return Some(false);
-    }
-    if !deployments_complete {
-        return None;
-    }
-    Some(
-        deployments
-            .iter()
-            .filter(|row| {
-                row.country == u32::from(supply.controller_index) && row.province == province as i32
-            })
-            .min_by_key(|row| row.ordinal)
-            .is_some_and(|row| row.status != 0),
-    )
-}
-
 struct SlotContext<'a> {
     vision: &'a Vision,
     city: &'a CityTerrain<'a>,
@@ -1782,12 +1632,6 @@ trait NavalMembership {
 impl NavalMembership for map_display_data::copy_index::CopyIndex<u32, ()> {
     fn has(&self, province: u32) -> bool {
         self.get(&province).is_some()
-    }
-}
-#[cfg(test)]
-impl NavalMembership for BTreeSet<u32> {
-    fn has(&self, province: u32) -> bool {
-        self.contains(&province)
     }
 }
 fn hub_left_to_another_layer(
@@ -1807,35 +1651,6 @@ fn hub_left_to_another_layer(
 
 use viewer_foundation::building_facts::Scope;
 
-#[cfg(test)]
-fn raid_targets(frame: &DecodedFrame) -> Option<BTreeMap<Scope, &[u8]>> {
-    frame
-        .complete::<tables::RaidTargetStatuses>()
-        .ok()
-        .map(|rows| {
-            let mut ordered: Vec<_> = rows
-                .iter()
-                .filter(|row| row.scope.building_type != 0)
-                .collect();
-            ordered.sort_by_key(|row| row.ordinal);
-            ordered
-                .into_iter()
-                .map(|row| {
-                    let scope = &row.scope;
-                    (
-                        (
-                            scope.building_type,
-                            scope.building_location,
-                            scope.building_flags,
-                            scope.building_country as u32,
-                        ),
-                        row.detected.as_slice(),
-                    )
-                })
-                .collect()
-        })
-}
-
 struct Detection {
     links: map_display_data::copy_index::CopyIndex<u32, u32>,
     ours: u32,
@@ -1845,46 +1660,6 @@ struct Detection {
 }
 
 impl Detection {
-    #[cfg(test)]
-    fn read(frame: &DecodedFrame, links: &BTreeMap<u32, u32>, ours: u32) -> io::Result<Self> {
-        fn index<K: Ord + Copy, V: Copy + PartialEq>(
-            mut rows: impl Iterator<Item = (K, V)>,
-        ) -> io::Result<map_display_data::copy_index::CopyIndex<K, V>> {
-            rows.try_fold(
-                map_display_data::copy_index::CopyIndex::default(),
-                |index, (key, value)| index.inserted(key, value),
-            )
-        }
-        let slot = ours as usize;
-        Ok(Self {
-            links: index(links.iter().map(|(key, value)| (*key, *value)))?,
-            ours,
-            provinces: index(
-                rows::<tables::Provinces>(frame)?
-                    .rows()
-                    .iter()
-                    .map(|row| (row.id, row.controller)),
-            )?,
-            states: index(
-                rows::<tables::States>(frame)?
-                    .rows()
-                    .iter()
-                    .map(|row| (row.id, row.controller)),
-            )?,
-            targets: raid_targets(frame)
-                .map(|targets| {
-                    index(targets.into_iter().map(|(scope, bits)| {
-                        (
-                            scope,
-                            bits.get(slot / 8)
-                                .is_some_and(|byte| byte & (1 << (slot % 8)) != 0),
-                        )
-                    }))
-                })
-                .transpose()?,
-        })
-    }
-
     fn detected(&self, row: &available::BuildingInput) -> Option<bool> {
         detected(
             row,
@@ -2073,37 +1848,4 @@ impl MapBuildingAssets {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-impl MapBuildingAssets {
-    pub fn stub(
-        types: &Buildings,
-        defines: Defines,
-        slots: Vec<(u32, String, BuildingPosition, Option<u32>)>,
-        entities: Vec<((String, usize), usize)>,
-        floating: Vec<(BuildingPosition, u32)>,
-        floating_mesh: Option<usize>,
-    ) -> Self {
-        let mut keyed: BTreeMap<SlotKey, Vec<(BuildingPosition, Option<u32>)>> = BTreeMap::new();
-        for (location, bucket, position, province) in slots {
-            keyed.entry((location, bucket)).or_default().push((position, province));
-        }
-        let mut assets = Self::assemble(
-            ModelLibrary::default(),
-            types,
-            defines,
-            slot_groups(std::iter::empty(), &BTreeMap::new()),
-            keyed,
-            entities.into_iter().collect(),
-            BTreeMap::new(),
-        );
-        assets.floating = floating;
-        assets.floating_mesh = floating_mesh;
-        assets
-    }
-}
 
-#[cfg(test)]
-mod tests;
-
-#[cfg(any(test, feature = "test-support"))]
-pub mod budget_fixture;

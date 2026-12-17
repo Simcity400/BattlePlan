@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Holding, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown};
 use replay_data::rows::{LocalSubunitRequirement, TableId, TemplateSettings, TemplateSubunit};
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
@@ -12,6 +12,7 @@ use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 use crate::division_log::{PlaceTables, resolve_place};
 use crate::division_name;
 use crate::template::{self, share};
+use crate::templates::keys;
 
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country training the divisions, as world.countries shows it").label("Country");
 pub const PARENT: ColumnSpec = ColumnSpec::new("parent", CellKind::Text, "Empty on a training order's row; on a division's row, the key of the order it trains under");
@@ -736,10 +737,6 @@ impl Training {
     }
 }
 
-fn keys(input: &In<'_>) -> impl Iterator<Item = u128> {
-    input.touched().into_iter().chain(input.deleted().iter().copied()).map(|(_, key)| key)
-}
-
 impl Fold for Training {
     fn hour(&mut self, at: &Hour<'_>) {
         let held = at.holders();
@@ -808,42 +805,11 @@ impl Fold for Training {
         self.refuse(why);
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
-        self.shown.take_changed(out)
-    }
-
-
-    fn settle(&mut self) -> bool {
-
-        self.shown.settle()
-
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 }

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Token, Transition};
+use crate::machine::{Event, Ignored, Machine, Mint, Outcome, Token};
 use crate::session::RecordingId;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,31 +52,12 @@ pub enum LibraryEffect {
     List { token: Token, folder: PathBuf },
 }
 
-impl Kind for LibraryEvent {
-    fn kind(&self) -> &'static str {
-        match self {
-            LibraryEvent::SetFolder(_) => "set-folder",
-            LibraryEvent::Clear => "clear",
-            LibraryEvent::Refresh => "refresh",
-            LibraryEvent::Retry => "retry",
-            LibraryEvent::Listed { .. } => "listed",
-            LibraryEvent::NotListed { .. } => "not-listed",
-        }
-    }
-}
-
 impl Event for LibraryEvent {
     fn reply(&self) -> Option<Token> {
         match self {
             LibraryEvent::Listed { token, .. } | LibraryEvent::NotListed { token, .. } => Some(*token),
             _ => None,
         }
-    }
-}
-
-impl Kind for LibraryEffect {
-    fn kind(&self) -> &'static str {
-        "list"
     }
 }
 
@@ -133,26 +114,6 @@ impl Library {
 impl Machine for Library {
     type Event = LibraryEvent;
     type Effect = LibraryEffect;
-
-    const TABLE: &'static [Transition] = table! {
-        "no-folder", "set-folder" => "reading" ["list"];
-        "reading", "set-folder" => "reading" ["list"];
-        "reading", "set-folder" => "reading";
-        "listed", "set-folder" => "reading" ["list"];
-        "failed", "set-folder" => "reading" ["list"];
-        "reading", "refresh" => "reading";
-        "listed", "refresh" => "reading" ["list"];
-        "failed", "refresh" => "reading" ["list"];
-        "failed", "retry" => "reading" ["list"];
-        "reading", "listed" => "listed";
-        "reading", "listed" => "reading" ["list"];
-        "reading", "not-listed" => "failed";
-        "reading", "not-listed" => "reading" ["list"];
-        "reading", "clear" => "no-folder";
-        "listed", "clear" => "no-folder";
-        "failed", "clear" => "no-folder";
-    };
-    const RESTING: &'static [&'static str] = &["no-folder", "reading", "listed", "failed"];
 
     fn step(&mut self, event: LibraryEvent) -> Outcome<LibraryEffect> {
         if let Some(token) = event.reply() {
@@ -291,32 +252,11 @@ pub enum EditsEffect {
     Run { token: Token, job: Job },
 }
 
-impl Kind for EditsEvent {
-    fn kind(&self) -> &'static str {
-        match self {
-            EditsEvent::Do(_) => "do",
-            EditsEvent::Done { .. } => "done",
-            EditsEvent::Retry => "retry",
-            EditsEvent::Dismiss => "dismiss",
-            EditsEvent::Loaded(_) => "loaded",
-        }
-    }
-}
-
 impl Event for EditsEvent {
     fn reply(&self) -> Option<Token> {
         match self {
             EditsEvent::Done { token, .. } => Some(*token),
             _ => None,
-        }
-    }
-}
-
-impl Kind for EditsEffect {
-    fn kind(&self) -> &'static str {
-        match self {
-            EditsEffect::Run { job: Job::Rename { .. }, .. } => "rename",
-            EditsEffect::Run { job: Job::Flag { .. }, .. } => "flag",
         }
     }
 }
@@ -350,27 +290,6 @@ impl Edits {
 impl Machine for Edits {
     type Event = EditsEvent;
     type Effect = EditsEffect;
-
-    const TABLE: &'static [Transition] = table! {
-        "idle", "do" => "running" ["rename"];
-        "idle", "do" => "running" ["flag"];
-        "failed", "do" => "running" ["rename"];
-        "failed", "do" => "running" ["flag"];
-        "warned", "do" => "running" ["rename"];
-        "warned", "do" => "running" ["flag"];
-        "running", "done" => "idle";
-        "running", "done" => "warned";
-        "running", "done" => "failed";
-        "failed", "retry" => "running" ["rename"];
-        "failed", "retry" => "running" ["flag"];
-        "failed", "dismiss" => "idle";
-        "warned", "dismiss" => "idle";
-        "idle", "loaded" => "idle";
-        "running", "loaded" => "running";
-        "failed", "loaded" => "failed";
-        "warned", "loaded" => "warned";
-    };
-    const RESTING: &'static [&'static str] = &["idle", "running", "failed", "warned"];
 
     fn step(&mut self, event: EditsEvent) -> Outcome<EditsEffect> {
         if let Some(token) = event.reply() {

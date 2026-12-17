@@ -668,7 +668,7 @@ fn air_entries(
                     if base.state.is_some() {
                         continue;
                     }
-                    let efficiency = super::naval_air_groups::display_efficiency(
+                    let efficiency = super::naval_air_groups::display_efficiency_parts(
                         plane,
                         &detail.sides[group.side as usize],
                         group.side,
@@ -677,6 +677,7 @@ fn air_entries(
                         &static_content.assets.naval_air_groups,
                         static_content.assets.naval_defines.as_ref(),
                     )
+                    .map(|(_, final_value, _)| final_value)
                     .ok_or("efficiency operands are unavailable")?;
                     if efficiency < 50_000 {
                         return Ok::<_, &'static str>(true);
@@ -1282,6 +1283,3 @@ pub(super) fn descriptions(
         country_flag(flags, owner).map(|flag| format!("{}{flag}", super::INLINE_FLAG)),
     );
 }
-
-#[cfg(test)]
-mod tests;

@@ -454,6 +454,3 @@ impl<'a> SortieSources<'a> {
         }))
     }
 }
-
-#[cfg(test)]
-mod tests;

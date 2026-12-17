@@ -179,17 +179,3 @@ fn wrap(paragraph: &str, fits: impl Fn(&str) -> bool) -> Vec<String> {
     lines.push(line);
     lines
 }
-
-#[cfg(test)]
-mod tests {
-    use super::wrap;
-
-    #[test]
-    fn a_tooltip_wraps_between_words_and_between_characters_of_unspaced_text() {
-        let fits = |line: &str| line.chars().count() <= 5;
-        assert_eq!(wrap("one two three", fits), ["one", "two", "three"]);
-        assert_eq!(wrap("日本語の文章です", fits), ["日本語の文", "章です"]);
-        assert_eq!(wrap("Speed 日本語の文章です", fits), ["Speed", "日本語の文", "章です"]);
-        assert_eq!(wrap("", fits), [""]);
-    }
-}

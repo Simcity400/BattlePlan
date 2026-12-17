@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use dataset::designs::Designs;
+use dataset::designs::{Designs, not_recorded};
 use dataset::{CellKind, ColumnSpec, Names};
 use dataset::fold::{self, Holders, Hour, In, Input};
 use dataset::rows::reason;
@@ -111,10 +111,6 @@ pub fn share(part: i64, whole: i64) -> Option<Value> {
 
 pub fn fixed5(raw: Option<i64>, why: &str) -> Value {
     raw.and_then(|raw| Fixed::from_i64(raw, STRENGTH_DECIMALS).ok()).map_or_else(|| Value::NotRecorded(reason(why)), Value::known)
-}
-
-fn not_recorded(why: &str) -> TextValue {
-    TextValue::NotRecorded(reason(why))
 }
 
 fn localised(names: &Names, key: &str, why: &str) -> TextValue {

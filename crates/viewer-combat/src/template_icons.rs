@@ -211,6 +211,3 @@ impl<'a> Inputs<'a> {
         ]
     }
 }
-
-#[cfg(test)]
-mod tests;

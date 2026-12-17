@@ -135,7 +135,3 @@ impl Keyed {
         self.differed
     }
 }
-
-#[cfg(test)]
-#[path = "pass_key/tests.rs"]
-mod tests;

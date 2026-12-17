@@ -1,4 +1,4 @@
-#[cfg(any(test, feature = "recording"))]
+#[cfg(feature = "recording")]
 use replay_columnar::leaf::Writer as Bytes;
 use replay_columnar::{envelope, leaf::Reader};
 use replay_data::{BranchId, Hour};
@@ -144,7 +144,7 @@ impl ReadAt for PooledFile {
     }
 }
 
-#[cfg(any(test, feature = "recording"))]
+#[cfg(feature = "recording")]
 pub(super) fn put_blob(out: &mut Bytes, bytes: &[u8]) -> io::Result<()> {
     out.varint(bytes.len() as u64)?;
     out.raw(bytes)
@@ -161,7 +161,7 @@ pub(super) enum Saved {
     Earlier(Revision),
 }
 
-#[cfg_attr(not(any(test, feature = "recording")), expect(dead_code, reason = "a reader decodes the whole resume entry but reads only its saved revision and campaign; the live writer reads the rest"))]
+#[cfg_attr(not(feature = "recording"), expect(dead_code, reason = "a reader decodes the whole resume entry but reads only its saved revision and campaign; the live writer reads the rest"))]
 pub(super) struct ResumeState {
     pub(super) source: Vec<u8>,
     pub(super) capture: u32,
@@ -176,7 +176,7 @@ pub(super) struct ResumeState {
 }
 
 impl ResumeState {
-    #[cfg(any(test, feature = "recording"))]
+    #[cfg(feature = "recording")]
     pub(super) fn encode(&self) -> io::Result<Vec<u8>> {
         let mut out = Bytes::new();
         out.varint(u64::from(RESUME_FORMAT))?;
@@ -249,7 +249,7 @@ impl ResumeState {
         Ok(Some(envelope::Identity::read_capture(&self.identity)?.campaign))
     }
 
-    #[cfg(any(test, feature = "recording"))]
+    #[cfg(feature = "recording")]
     pub(super) fn outside(campaign: &[u8]) -> ResumeState {
         ResumeState {
             source: Vec::new(),

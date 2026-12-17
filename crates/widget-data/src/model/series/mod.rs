@@ -1,22 +1,16 @@
 mod history;
 
-#[cfg(test)]
-mod tests;
-
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
 
 use scene_marks::Key;
 
 pub use history::{BASE_SHIFT, BLOCK_HOURS, BLOCK_SHIFT, BLOCK_SUMMARIES, Block, Exact, GapKind, History, MAX_SHIFT, Point, Prefix, PushError, Reading, Summary, flag};
 
-use crate::fixed::{Fixed, Scale};
+use crate::fixed::Fixed;
 use crate::model::{DeltaError, Model};
 use crate::model::cell::RowKey;
-use crate::model::codec::{Codec, CodecError, Reader, Writer};
 use crate::value::{Reason, Value};
-use history::{read_points, read_reading, write_points, write_reading};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
@@ -271,87 +265,9 @@ impl Series {
         let delta = SeriesDelta { hour: (hour != self.hour).then_some(hour), ..SeriesDelta::default() };
         Ok(SeriesStep { base: self, hour, delta, at: HashMap::new(), raw: Vec::new(), fresh: Vec::new(), fresh_at: HashMap::new() })
     }
-
-    pub fn encode_keyframe(&self, w: &mut Writer, sink: &mut dyn FnMut(&Arc<Block>)) {
-        self.head(w);
-        w.list(&self.lines, |w, l| {
-            l.key.encode(w);
-            w.u64(l.lineage);
-            w.bool(l.history.prefix().is_some());
-            if l.history.prefix().is_some() {
-                write_window(w, &l.history);
-                write_points(w, 0, &l.history.points());
-                return;
-            }
-            w.list(l.history.blocks(), |w, b| {
-                sink(b);
-                w.u64(b.id());
-            });
-            let (enter, points) = l.history.open_points();
-            w.opt(&enter, |w, p| write_points(w, 0, std::slice::from_ref(p)));
-            write_points(w, 0, points);
-        });
-    }
-
-    pub fn decode_keyframe(r: &mut Reader<'_>, find: &dyn Fn(u64) -> Option<Arc<Block>>) -> Result<Series, CodecError> {
-        let mut s = Series::read_head(r)?;
-        let reasons = u32::try_from(s.reasons.len()).map_err(|_| CodecError::BadNumber)?;
-        let covered = s.covered();
-        s.lines = r.list(|r| {
-            let key = RowKey::decode(r)?;
-            let lineage = r.u64()?;
-            if r.bool()? {
-                let mut history = read_window(r, reasons, covered)?.ok_or(CodecError::BadNumber)?;
-                for p in read_points(r, 0, reasons, covered)? {
-                    history.push(p).map_err(|_| CodecError::BadNumber)?;
-                }
-                history.fill(covered);
-                return Ok(Line { key, lineage, history });
-            }
-            let blocks = r.list(|r| {
-                let id = r.u64()?;
-                find(id).ok_or(CodecError::MissingBlock(id))
-            })?;
-            let enter = r.opt(|r| match read_points(r, 0, reasons, 1)?.as_slice() {
-                [p] => Ok(*p),
-                _ => Err(CodecError::BadNumber),
-            })?;
-            let points = read_points(r, 0, reasons, u64::from(BLOCK_HOURS))?;
-            let history = History::from_blocks(blocks, enter, &points, covered).map_err(|_| CodecError::BadNumber)?;
-            Ok(Line { key, lineage, history })
-        })?;
-        s.reindex();
-        if s.index.len() != s.lines.len() {
-            return Err(CodecError::BadText);
-        }
-        Ok(s)
-    }
-
-    fn head(&self, w: &mut Writer) {
-        w.i64(i64::from(self.origin));
-        w.i64(i64::from(self.hour));
-        w.list(&self.reasons, |w, r| r.encode(w));
-    }
-
-    fn read_head(r: &mut Reader<'_>) -> Result<Series, CodecError> {
-        let origin = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
-        let hour = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
-        if hour < origin {
-            return Err(CodecError::BadNumber);
-        }
-        let reasons = r.list(Reason::decode)?;
-        Ok(Series { origin, hour, reasons, ..Series::default() })
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    pub(crate) static PROBES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 fn probe<T>(found: T) -> T {
-    #[cfg(test)]
-    PROBES.with(|p| p.set(p.get() + 1));
     found
 }
 
@@ -606,150 +522,3 @@ impl Model for Series {
     }
 }
 
-const BINARY_SCALE: u8 = 0x80;
-
-fn write_scale(w: &mut Writer, scale: Scale) {
-    match scale {
-        Scale::Decimal(d) => w.u8(d),
-        Scale::Binary(b) => w.u8(b | BINARY_SCALE),
-    }
-}
-
-fn read_scale(r: &mut Reader<'_>) -> Result<Scale, CodecError> {
-    let raw = r.u8()?;
-    let (binary, n) = (raw & BINARY_SCALE != 0, raw & !BINARY_SCALE);
-    if n > crate::fixed::MAX_SCALE {
-        return Err(CodecError::BadNumber);
-    }
-    Ok(if binary { Scale::Binary(n) } else { Scale::Decimal(n) })
-}
-
-fn write_stamped(w: &mut Writer, anchor: i32, points: &[(i32, Reading)]) {
-    w.usize(points.len());
-    let mut prev = 0i128;
-    for (hour, reading) in points {
-        w.i64(i64::from(anchor) - i64::from(*hour));
-        write_reading(w, reading, &mut prev);
-    }
-}
-
-fn read_stamped(r: &mut Reader<'_>, anchor: i32, reasons: u32) -> Result<Stamped, CodecError> {
-    let n = r.usize()?;
-    let mut prev = 0i128;
-    let mut out = Vec::with_capacity(n.min(BLOCK_HOURS as usize));
-    for _ in 0..n {
-        let hour = i64::from(anchor).checked_sub(r.i64()?).and_then(|h| i32::try_from(h).ok()).ok_or(CodecError::BadNumber)?;
-        out.push((hour, read_reading(r, &mut prev, reasons)?));
-    }
-    Ok(out)
-}
-
-fn write_window(w: &mut Writer, h: &History) {
-    w.opt(&h.prefix().cloned(), |w, p| {
-        w.u64(u64::from(p.shift));
-        w.u64(p.first);
-        w.list(&p.sums, |w, s| history::write_summary(w, s));
-        w.opt(&p.exact, |w, e| {
-            write_scale(w, e.scale);
-            w.list(&e.units, |w, (lo, hi)| {
-                w.i64(*lo);
-                w.i64(*hi);
-            });
-        });
-        let (enter, _) = h.window_enter();
-        w.opt(&enter, |w, e| write_points(w, 0, std::slice::from_ref(e)));
-    });
-}
-
-fn read_window(r: &mut Reader<'_>, reasons: u32, covered: u64) -> Result<Option<History>, CodecError> {
-    r.opt(|r| {
-        let shift = u32::try_from(r.u64()?).ok().filter(|s| *s < MAX_SHIFT).ok_or(CodecError::BadNumber)?;
-        let first = r.u64()?;
-        let sums = r.list(history::read_summary)?;
-        let exact = r.opt(|r| {
-            let scale = read_scale(r)?;
-            Ok(Exact::scaled(scale, r.list(|r| Ok((r.i64()?, r.i64()?)))?))
-        })?;
-        if exact.as_ref().is_some_and(|e| e.units.len() != sums.len()) {
-            return Err(CodecError::BadNumber);
-        }
-        let enter = r.opt(|r| match read_points(r, 0, reasons, 1)?.as_slice() {
-            [p] => Ok(*p),
-            _ => Err(CodecError::BadNumber),
-        })?;
-        let edge = first.checked_add(sums.len() as u64).and_then(|n| n.checked_shl(shift)).filter(|e| *e <= covered).ok_or(CodecError::BadNumber)?;
-        Ok(History::windowed(shift, first, sums, exact, enter, edge))
-    })
-}
-
-impl Codec for Series {
-    fn encode(&self, w: &mut Writer) {
-        self.head(w);
-        w.list(&self.lines, |w, l| {
-            l.key.encode(w);
-            w.u64(l.lineage);
-            write_window(w, &l.history);
-            write_points(w, 0, &l.history.points());
-        });
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let mut s = Series::read_head(r)?;
-        let reasons = u32::try_from(s.reasons.len()).map_err(|_| CodecError::BadNumber)?;
-        let covered = s.covered();
-        s.lines = r.list(|r| {
-            let key = RowKey::decode(r)?;
-            let lineage = r.u64()?;
-            let mut line = Line::new(key, lineage);
-            if let Some(h) = read_window(r, reasons, covered)? {
-                line.history = h;
-            }
-            for p in read_points(r, 0, reasons, covered)? {
-                if u64::from(p.at) >= covered {
-                    return Err(CodecError::BadNumber);
-                }
-                line.history.push(p).map_err(|_| CodecError::BadNumber)?;
-            }
-            line.history.fill(covered);
-            Ok(line)
-        })?;
-        s.reindex();
-        if s.index.len() != s.lines.len() {
-            return Err(CodecError::BadText);
-        }
-        Ok(s)
-    }
-}
-
-impl Codec for SeriesDelta {
-    fn encode(&self, w: &mut Writer) {
-        let anchor = self.hour.unwrap_or_default();
-        w.opt(&self.hour, |w, h| w.i64(i64::from(*h)));
-        w.list(&self.reasons, |w, r| r.encode(w));
-        w.list(&self.removed, |w, k| k.encode(w));
-        w.list(&self.replaced, |w, (k, lineage, p)| {
-            k.encode(w);
-            w.u64(*lineage);
-            write_stamped(w, anchor, p);
-        });
-        w.list(&self.appended, |w, (k, p)| {
-            k.encode(w);
-            write_stamped(w, anchor, p);
-        });
-        w.opt(&self.order, |w, o| w.list(o, |w, k| k.encode(w)));
-        w.opt(&self.reset, |w, s| s.encode(w));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let hour = r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?;
-        let anchor = hour.unwrap_or_default();
-        let reasons = r.list(Reason::decode)?;
-        let limit = u32::MAX;
-        let removed = r.list(RowKey::decode)?;
-        let replaced = r.list(|r| Ok((RowKey::decode(r)?, r.u64()?, read_stamped(r, anchor, limit)?)))?;
-        let appended = r.list(|r| Ok((RowKey::decode(r)?, read_stamped(r, anchor, limit)?)))?;
-        let order = r.opt(|r| r.list(RowKey::decode))?;
-        let reset = r.opt(|r| Series::decode(r).map(Box::new))?;
-        Ok(SeriesDelta { hour, reasons, removed, replaced, appended, order, reset })
-    }
-}

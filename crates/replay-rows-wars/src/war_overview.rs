@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct WarOwnedRelationRow {
     pub owner: u32,
     pub ordinal: u32,
@@ -15,7 +15,7 @@ typed_codec!(WarOwnedRelationRow, 64, |row| (row.owner as u128) << 32 | row.ordi
  { 0 => (first_country): U32, 1 => (second_country): U32, 2 => (retired): U8, 3 => (first_goal_count): U32, 4 => (second_goal_count): U32 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct WarRelationGoalRow {
     pub owner: u32,
     pub relation_ordinal: u32,
@@ -35,7 +35,7 @@ typed_codec!(WarRelationGoalRow, 128, |row| (row.owner as u128) << 96 | (row.rel
  { 0 => (handle): U64, 1 => (resolved): U8, 2 => (type_token): U32, 3 => (actor): U32, 4 => (recipient): U32, 5 => (state_count): U32, 6 => (first_state): U32, 7 => (country_count): U32, 8 => (first_country): U32 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct WarOverviewCountryRow {
     pub country: u32,
     pub major: u8,
@@ -48,7 +48,7 @@ typed_codec!(WarOverviewCountryRow, 32, |row| row.country as u128, |key| Self { 
  { 0 => (major): U8, 1 => (divisions): I32, 2 => (factories): I32, 3 => (view_subject): U8, 4 => (score_available): U8 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct WarNameRuleRow {
     pub index: u32,
     pub prefix: Vec<u8>,
@@ -58,7 +58,7 @@ typed_codec!(WarNameRuleRow, 32, |row| row.index as u128, |key| Self { index: ke
  { 0 => (prefix): Bytes, 1 => (viewpoint): U32 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct WarParticipationRow {
     pub war_first: u32,
     pub war_second: u32,
@@ -104,7 +104,7 @@ impl WarParticipationRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct WarCapturedProvinceRow {
     pub war_first: u32,
     pub war_second: u32,
@@ -117,7 +117,7 @@ typed_codec!(WarCapturedProvinceRow, 128, |row| (row.war_first as u128) << 96 | 
  { 0 => (credited): U8 }, |row| if row.direction > 1 || row.credited != 1 { Err(invalid("invalid war captured-province membership")) } else { Ok(()) });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct WarLendLeaseHistoryRow {
     pub country: u32,
     pub target: u32,

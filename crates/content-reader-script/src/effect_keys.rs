@@ -8,8 +8,6 @@ use content_reader_parser::parser::{Item, c_string};
 mod classes;
 pub(crate) mod key_readers;
 pub use key_readers::{is_own_field, reads_scope_chain};
-#[cfg(test)]
-mod tests;
 pub(crate) mod value_readers;
 pub(crate) const READ_SCRIPT: u64 = 0x140587F40;
 pub(crate) const READ_EFFECT: u64 = 0x140588290;
@@ -270,21 +268,9 @@ pub fn shape(names: Option<&KeyNames>, field: &Field<'_>) -> Shape<()> {
     Shape::Skip
 }
 
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Clone, Copy)]
-pub struct EffectShape(u64, u64);
 
-#[cfg(any(test, feature = "test-support"))]
-impl EffectShape {
-    pub const SCALAR: Self = Self(READ_VALUE, 0);
-    pub const EFFECTS: Self = Self(READ_SCRIPT, READ_EFFECT);
 
-    pub fn register(self, game: synthetic_game::Executable, name: &str, class: u64) -> synthetic_game::Executable {
-        game.effect(name, self.0, self.1, class)
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub(crate) fn synthetic_vocabulary(game: synthetic_game::Executable) -> synthetic_game::Executable {
     let mut game = game;
     for (index, &(name, keys, class)) in key_readers::SYNTHETIC_EFFECTS.iter().enumerate() {

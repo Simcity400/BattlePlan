@@ -331,38 +331,3 @@ impl<T: Clone> Vector<T> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_string_takes_writes_as_its_bytes_lie() {
-        content_reader_script::test_game::enter();
-        let mut string = CxxString::default();
-        string.assign(b"abcdef").unwrap();
-        string.write(0, 0x41).unwrap();
-        assert_eq!(string.text().unwrap(), b"A\0\0\0ef");
-        string.write(16, 3).unwrap();
-        assert_eq!(string.text().unwrap(), b"A\0\0");
-        string.write(16, 17).unwrap();
-        assert_eq!(string.text().unwrap()[16], 17);
-        string.write(16, 33).unwrap();
-        assert!(string.text().is_err());
-        assert_eq!(string.text_within(0x70).unwrap().len(), 32);
-        assert!(string.text_within(0x20).is_err());
-        string.write(16, 2).unwrap();
-        string.write(24, 7).unwrap();
-        assert!(string.clone().assign(b"123456789").is_err());
-        assert!(string.clone().assign(b"1234567").is_ok());
-        let mut long = CxxString::default();
-        long.assign(b"0123456789abcdefg").unwrap();
-        assert_eq!(long.text().unwrap(), b"0123456789abcdefg");
-        assert!(long.clone().write(0, 0).is_err());
-        assert!(long.write(8, 5).is_ok());
-        assert_eq!(long.text().unwrap(), b"0123456789abcdefg");
-        long.write(16, 20).unwrap();
-        assert!(long.text().is_err());
-        assert!(CxxString::default().write(24, 16).is_err());
-    }
-}

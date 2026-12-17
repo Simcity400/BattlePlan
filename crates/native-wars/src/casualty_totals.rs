@@ -4,13 +4,14 @@ use std::sync::Arc;
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars};
 use dataset::rows::{Population, reason};
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Identities, NAME, PAINT, Shape, Shown, State, TAG};
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Identities, NAME, PAINT, Shape, Shown, TAG};
 
 use crate::casualty_lives::BranchLives;
 use game_model::casualties::Identity;
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
+pub use dataset::log::hour_of;
 
 const UNKNOWN_TAG: u32 = u32::MAX;
 const NO_SLOT: u32 = u32::MAX;
@@ -113,10 +114,6 @@ pub fn number_of(r: &mut Reader<'_>) -> Result<u32, CodecError> {
     u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)
 }
 
-pub fn hour_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
-    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
-}
-
 pub fn one_record<T>(records: &[(u128, Vec<u8>)], part: u8, what: &str, take: impl FnOnce(&mut Reader<'_>) -> Result<T, CodecError>) -> Result<T, String> {
     let mut found = handover::of(records, part);
     let (Some((0, bytes)), None) = (found.next(), found.next()) else {
@@ -133,11 +130,11 @@ pub fn why_of(r: &mut Reader<'_>) -> Result<Option<widget_data::missing::Missing
     dataset::take_missing(r)
 }
 
-fn put_tag(tag: &Arc<str>, w: &mut Writer) {
+pub(crate) fn put_tag(tag: &Arc<str>, w: &mut Writer) {
     w.str(tag);
 }
 
-fn tag_of(r: &mut Reader<'_>) -> Result<Arc<str>, CodecError> {
+pub(crate) fn tag_of(r: &mut Reader<'_>) -> Result<Arc<str>, CodecError> {
     r.str()
 }
 
@@ -785,28 +782,12 @@ impl Fold for CasualtyTotals {
         self.shown.settle()
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {

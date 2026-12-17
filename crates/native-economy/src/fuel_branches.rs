@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use dataset::fold::{HOLDER_TABLES, Hour, In, Input, Seed};
-use dataset::stream::{Kind, Reading, Stream, StreamDataset};
+use dataset::fold::{HOLDER_TABLES, In, Input, Seed};
+use dataset::stream::{Kind, Reading, StreamDataset};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
 use replay_data::rows::TableId;
 
@@ -38,7 +38,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     inputs: &[HOLDER_TABLES[0], HOLDER_TABLES[1], CONSUMERS],
     kind: Kind::Series,
     seed: Seed::HourBefore,
-    open: |_, _| Box::new(FuelBranches(SubSeries::new(ABSENT, &CONSUMERS, "Fuel consumers", share))),
+    open: |_, _| Box::new(SubSeries::new(ABSENT, &CONSUMERS, "Fuel consumers", share)),
 };
 
 pub fn received_share(requested: i64, received: i64) -> Result<i64, &'static str> {
@@ -54,37 +54,5 @@ fn share(rows: &In<'_>, row: u32, columns: &[usize]) -> Option<Reading> {
         Ok(share) => Some(Reading::Value(share)),
         Err(NO_REQUEST) => None,
         Err(why) => Some(Reading::Missing(Arc::from(why))),
-    }
-}
-
-pub struct FuelBranches(SubSeries);
-
-impl Stream for FuelBranches {
-    fn hour(&mut self, at: &Hour<'_>) {
-        self.0.hour(at);
-    }
-
-    fn gap(&mut self, hour: i32, reason: &str) {
-        self.0.gap(hour, reason);
-    }
-
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.0.take(out)
-    }
-
-    fn seed(&mut self, out: &mut Vec<u8>) {
-        self.0.seed(out);
-    }
-
-    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        self.0.export(out)
-    }
-
-    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        self.0.import(records)
-    }
-
-    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        self.0.changed(out)
     }
 }

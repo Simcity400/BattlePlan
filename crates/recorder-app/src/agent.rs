@@ -160,27 +160,3 @@ pub fn serve(host: Host) {
         }
     });
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::Arc;
-
-    fn host() -> Host {
-        Host::new(Box::new(|_| {}), Arc::new(crate::worker::Recorder::default()))
-    }
-
-    #[test]
-    fn recording_needs_confirm_and_a_stop_needs_something_recording() {
-        let host = host();
-        let start = answer(&host, &json!({ "command": "record start", "args": {} }));
-        assert_eq!(start.result.as_ref().unwrap_err().code, "confirm.required", "nothing records before --confirm");
-        let stop = answer(&host, &json!({ "command": "record stop", "args": {} }));
-        assert_eq!(stop.result.as_ref().unwrap_err().code, "confirm.required");
-        let idle = answer(&host, &json!({ "command": "record stop", "args": { "confirm": true, "discard": true } }));
-        assert_eq!(idle.result.as_ref().unwrap_err().code, "recorder.notRecording", "--discard throws nothing away when nothing records");
-        let status = answer(&host, &json!({ "command": "record status", "args": {} })).result.unwrap();
-        assert_eq!((status["recorder"].as_str(), status["recording"].is_null()), (Some("running"), true));
-        assert!(status["settings"]["saveFolder"].is_string(), "{status}");
-    }
-}

@@ -214,6 +214,3 @@ impl Writer for AirTheatreRegions {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

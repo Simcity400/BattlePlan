@@ -75,7 +75,7 @@ impl KeyNames {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn decoded_key_label(written: i32, out: &[u16]) -> Option<String> {
     if written == 0 {
         return None;
@@ -388,77 +388,5 @@ pub(super) fn model_label(name: &str) -> String {
     match chars.next() {
         Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
         None => "Aircraft".into(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn multipliers_format_as_integer_one_decimal_or_two_significant_figures() {
-        assert_eq!(format_multiplier(140.4), "×140");
-        assert_eq!(format_multiplier(10.0), "×10");
-        assert_eq!(format_multiplier(2.5), "×2.5");
-        assert_eq!(format_multiplier(1.0), "×1.0");
-        assert_eq!(format_multiplier(0.25), "×0.25");
-        assert_eq!(format_multiplier(0.0123), "×0.012");
-    }
-
-    #[test]
-    fn model_labels_strip_entity_and_mesh_suffixes() {
-        assert_eq!(
-            model_label("ENG_fighter_equipment_1_entity"),
-            "ENG fighter equipment 1"
-        );
-        assert_eq!(model_label("jet_mesh"), "Jet");
-        assert_eq!(model_label("_entity"), "Aircraft");
-    }
-
-    #[test]
-    fn controls_hide_even_if_the_user_never_moves() {
-        let mut hud = Hud::default();
-        let active = ActiveHud::Walk { view: walker::View::First, gait: walker::Gait::Ground, scale: 1.0, scale_limit: None, figure_missing: false };
-        hud.enter_mode();
-        hud.observe(&active, &Frame::default(), 10.0);
-        assert!(hud.card_open);
-        let capture = Frame { captured: true, ..Frame::default() };
-        hud.observe(&active, &capture, 10.0 + CARD_AUTO_HIDE);
-        assert!(!hud.card_open);
-        hud.observe(&active, &Frame::default(), 14.0);
-        assert!(!hud.card_open, "releasing the pointer does not reopen the hint");
-        hud.enter_mode();
-        assert!(hud.card_open, "a new entry shows the controls");
-    }
-
-    #[test]
-    fn decoded_key_label_handles_ordinary_and_dead_keys() {
-        assert_eq!(decoded_key_label(1, &[b'z' as u16, 0]), Some("Z".to_owned()));
-        assert_eq!(decoded_key_label(1, &[b'-' as u16, 0]), Some("−".to_owned()));
-        assert_eq!(decoded_key_label(-1, &[0x00B4, 0]), Some("´".to_owned()));
-        assert_eq!(decoded_key_label(-1, &[0, 0]), None);
-        assert_eq!(decoded_key_label(0, &[b'a' as u16]), None);
-    }
-
-    #[test]
-    fn a_walk_without_its_figure_warns_in_the_entry_hint() {
-        let mut hud = Hud::default();
-        hud.enter_mode();
-        let walk = |view| ActiveHud::Walk {
-            view,
-            gait: walker::Gait::Ground,
-            scale: 1.0,
-            scale_limit: None,
-            figure_missing: true,
-        };
-        hud.observe(&walk(walker::View::First), &Frame::default(), 10.0);
-        hud.observe(&walk(walker::View::Third), &Frame::default(), 10.0);
-        let state = HudState::Active { active: walk(walker::View::Third), captured: false };
-        let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(640.0, 360.0));
-        let marks = hud.marks(&egui::Context::default(), rect, &state, 10.2, &OverlayStyle::default()).expect("a map this large shows the HUD");
-        assert!(marks.pill.is_none(), "no separate status menu");
-        let card = marks.card.expect("the card is open on entering the mode");
-        assert!(card.warn, "the card's subtitle warns too");
-        assert_eq!(hud.marks(&egui::Context::default(), Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(79.0, 360.0)), &state, 10.2, &OverlayStyle::default()), None, "a map too small for the HUD shows none");
     }
 }

@@ -18,15 +18,7 @@ pub const DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Decimals
 
 pub const CHART: &[&str] = &[LABELS, IC_DECIMALS.name, DECIMALS.name];
 
-pub const PARTS_FORMS: &[(&str, &str)] = &[("parts", "Parts"), ("ring", "Ring"), ("mosaic", "Mosaic")];
 
-pub const fn labels_for(form: Form) -> Option<OptionSpec> {
-    match form {
-        Form::Parts => Some(LABELS_ON_BAR),
-        Form::Ring => Some(LABELS_ON_RING),
-        Form::Mosaic => None,
-    }
-}
 
 pub fn label_of(form: Form) -> &'static str {
     match form {
@@ -36,9 +28,6 @@ pub fn label_of(form: Form) -> &'static str {
     }
 }
 
-pub fn view_of(form: Form) -> &'static str {
-    form.view()
-}
 
 #[derive(Clone, Copy, Debug)]
 pub enum Scope {
@@ -154,7 +143,7 @@ fn text(t: &Table, row: usize, column: usize) -> Option<&str> {
     }
 }
 
-fn tag_of(owner: &str) -> &str {
+pub fn tag_of(owner: &str) -> &str {
     owner.split_once('#').map_or(owner, |(tag, _)| tag)
 }
 

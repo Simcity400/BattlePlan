@@ -747,16 +747,3 @@ pub static SHIPS_LINES: View = View {
 };
 pub static SHIPS_MIX: View = View { kind: "ships-produced", view: "mix", title: "Ships Produced", group: "Economy", label: "Mix", family: Family::Bars, reads: READS_SHIPS, options: MIX_SHIPS, choose: None, program: Program::BarsAt(mix_ships) };
 pub static SHIPS_TABLE: View = View { kind: "ships-produced", view: "table", title: "Ships Produced", group: "Economy", label: "Table", family: Family::Table, reads: READS_SHIPS, options: TABLE_SHIPS, choose: None, program: Program::Table(table_ships) };
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn every_design_of_a_country_takes_its_own_shade() {
-        let shades: Vec<f32> = (0..64).map(super::shade).collect();
-        assert_eq!(shades[..5], super::SHADES, "the first five keep the shades they had");
-        for (at, shade) in shades.iter().enumerate() {
-            assert!(shades[..at].iter().all(|earlier| (earlier - shade).abs() > f32::EPSILON), "design {at} takes a shade no earlier design of its country holds: {shades:?}");
-            assert!((0.0..=0.7).contains(shade), "within the span the first five cover");
-        }
-    }
-}

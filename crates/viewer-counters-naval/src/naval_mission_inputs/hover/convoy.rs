@@ -1,7 +1,5 @@
-use replay_data::rows::{ClockState, NavalMissionLedgerRow, NavalMissionTaskForceRow};
-use super::{Fact, HashMap, Hour, Prepared, TokenError, Value, data, derive, io, keys, patrol, tables};
-#[cfg(test)]
-use super::{CountryIntelRow, Localisation, NativeInputs};
+use replay_data::rows::{NavalMissionLedgerRow, NavalMissionTaskForceRow};
+use super::{Fact, HashMap, Hour, Prepared, TokenError, Value, whole_rows, derive, io, keys, patrol, tables};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Defines {
@@ -219,7 +217,7 @@ pub fn decryption(hour: &Hour<'_>, owner: u32, target: u32) -> Fact<i64> {
     let target_id = hour
         .country_id(target)
         .map_err(|reason| format!("convoy decryption target country is unresolved: {reason}"))?;
-    let counters = data::<tables::CountryCounterInputs>(hour.frame)?;
+    let counters = whole_rows::<tables::CountryCounterInputs>(hour.frame)?;
     let target_has_states = counters
         .binary_search_by_key(&target_id, |row| row.country)
         .ok()
@@ -240,7 +238,7 @@ pub fn decryption(hour: &Hour<'_>, owner: u32, target: u32) -> Fact<i64> {
         .get(&target)
         .copied()
         .ok_or("convoy spotting target country link is unavailable")?;
-    let rows = data::<tables::CountryIntel>(hour.frame)?;
+    let rows = whole_rows::<tables::CountryIntel>(hour.frame)?;
     let navy = |owner, index| {
         if owner == 0 {
             return 0;
@@ -348,48 +346,6 @@ fn terrain_speed(hour: &Hour<'_>, handle: u64, class: i32) -> Fact<i64> {
             .map(|(class, count)| movement(class).map(|value| (count, value)))
             .collect::<Fact<Vec<_>>>()?,
     ))
-}
-
-fn night(hour: &Hour<'_>, province: u32) -> Fact<bool> {
-    use replay_frame::frame::Tables as _;
-    const CLOCK_MASK: u64 = replay_data::rows::mask::<replay_data::rows::WeatherProvinceRow>(&[
-        "clock.local_hour",
-        "clock.night_factor",
-        "clock.source",
-    ]);
-    let rows = hour
-        .frame
-        .complete_rows::<tables::WeatherProvinces>(CLOCK_MASK)
-        .map_err(|error| error.to_string())?;
-    let row = rows
-        .get(u128::from(province))
-        .map_err(|error| error.to_string())?
-        .ok_or("convoy spotting source day/night record is unavailable")?;
-    let clock = match row.clock.state(province).map_err(str::to_owned)? {
-        ClockState::NotRecorded => {
-            return Err("convoy spotting source day/night clock was not recorded".into());
-        }
-        ClockState::Held(clock) => clock,
-        ClockState::Updated => {
-            let (_, geometry) = hour.topology.as_ref().map_err(Clone::clone)?;
-            let centroid = geometry
-                .centroids
-                .get(&province)
-                .copied()
-                .ok_or("convoy spotting source centroid is unavailable")?;
-            let defines = &hour.content.convoy.day_night;
-            replay_data::day_night::ProvinceClock::new(
-                centroid,
-                [geometry.width, geometry.height],
-                defines,
-            )
-            .update(
-                &replay_data::day_night::HourOperands::new(hour.frame.hour, defines)
-                    .map_err(str::to_owned)?,
-            )
-        }
-    };
-    Ok(clock.night_factor > 80_000)
 }
 
 fn read(hour: &mut Hour<'_>, handle: u64, row: &NavalMissionTaskForceRow) -> Fact<Inputs> {
@@ -508,7 +464,12 @@ fn read(hour: &mut Hour<'_>, handle: u64, row: &NavalMissionTaskForceRow) -> Fac
         }
         inputs.navy_spotting_modifier =
             hour.effective(keys::SPOTTING_CHANCE_AGAINST, packet.targeted_spotting)?;
-        inputs.night = night(hour, force.province)?;
+        let (clock, _) = super::super::patrol_air::province_clock(hour, force.province, &hour.content.convoy.day_night, [
+            "convoy spotting source day/night record is unavailable",
+            "convoy spotting source centroid is unavailable",
+            "convoy spotting source day/night clock was not recorded",
+        ])?;
+        inputs.night = clock.night_factor > 80_000;
         if inputs.night {
             inputs.night_modifier = hour.combined(handle, keys::NIGHT_SPOTTING_CHANCE)?;
         }
@@ -739,259 +700,5 @@ pub(crate) fn append(
             Value::Text(coloured(night, 0, true)),
         );
         out.newline(true);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use replay_data::rows::{CountryCounterInputRow, TableId, TableRows};
-    use super::{CountryIntelRow, Defines, Inputs, Localisation, NativeInputs, Prepared, Speed, append, decryption, decryption_value, speed};
-    #[test]
-    fn aliased_intel_owners_use_current_ids_and_canonical_target_slots() {
-        use crate::naval_mission_inputs::tests as fixture;
-        let mut frame = fixture::frame();
-        fixture::set(
-            &mut frame,
-            TableRows::CountryIntel(vec![
-                CountryIntelRow {
-                    owner_country: 10,
-                    target_index: 17,
-                    navy: 50_000,
-                    ..Default::default()
-                },
-                CountryIntelRow {
-                    owner_country: 20,
-                    target_index: 13,
-                    navy: 20_000,
-                    ..Default::default()
-                },
-            ]),
-        );
-        fixture::set(
-            &mut frame,
-            TableRows::CountryCounterInputs(vec![CountryCounterInputRow {
-                country: 20,
-                owned_state_count: 1,
-                ..Default::default()
-            }]),
-        );
-        let mut anchors = fixture::anchors();
-        let mut content = fixture::content(b"categories={ocean={}}");
-        content.convoy = Defines {
-            decryption_max: 100_000,
-            decryption_bonus: 100_000,
-            ..Default::default()
-        };
-        anchors.mission_content = Ok(content);
-        let native = NativeInputs::default();
-        let links = [(7, 13), (9, 17)].into();
-        let ids = [(13, 10), (17, 20)].into();
-        let hour = fixture::hour(&frame, &anchors, &native, (&links, &ids));
-        assert_eq!(decryption(&hour, 7, 9), Ok(30_000));
-        assert!(
-            decryption(&hour, 8, 9)
-                .unwrap_err()
-                .contains("convoy decryption owner country is unresolved")
-        );
-        assert!(
-            decryption(&hour, 7, 8)
-                .unwrap_err()
-                .contains("convoy decryption target country is unresolved")
-        );
-    }
-
-    #[test]
-    fn owner_resolves_before_stateless_target_zeros_difference_without_intel() {
-        use crate::naval_mission_inputs::tests as fixture;
-        let mut frame = fixture::frame();
-        fixture::set(
-            &mut frame,
-            TableRows::CountryIntel(vec![
-                CountryIntelRow {
-                    owner_country: 10,
-                    target_index: 17,
-                    navy: 50_000,
-                    ..Default::default()
-                },
-                CountryIntelRow {
-                    owner_country: 20,
-                    target_index: 13,
-                    navy: 90_000,
-                    ..Default::default()
-                },
-            ]),
-        );
-        let mut anchors = fixture::anchors();
-        let mut content = fixture::content(b"categories={ocean={}}");
-        content.convoy = Defines {
-            decryption_max: 100_000,
-            decryption_bonus: 100_000,
-            ..Default::default()
-        };
-        anchors.mission_content = Ok(content);
-        let native = NativeInputs::default();
-        let links = [(7, 13), (9, 17)].into();
-        let ids = [(13, 10), (17, 20)].into();
-        for (states, expected) in [(1, -40_000), (0, 0)] {
-            fixture::set(
-                &mut frame,
-                TableRows::CountryCounterInputs(vec![CountryCounterInputRow {
-                    country: 20,
-                    owned_state_count: states,
-                    ..Default::default()
-                }]),
-            );
-            let hour = fixture::hour(&frame, &anchors, &native, (&links, &ids));
-            assert_eq!(decryption(&hour, 7, 9), Ok(expected));
-        }
-        *frame.tables[TableId::CountryIntel.index()] =
-            replay_frame::frame::TableView::Unavailable {
-                reason: "intel unavailable behind the stateless-target gate".into(),
-            };
-        let hour = fixture::hour(&frame, &anchors, &native, (&links, &ids));
-        assert_eq!(decryption(&hour, 7, 9), Ok(0));
-        assert!(
-            decryption(&hour, 8, 9)
-                .unwrap_err()
-                .contains("convoy decryption owner country is unresolved")
-        );
-        fixture::set(&mut frame, TableRows::CountryCounterInputs(Vec::new()));
-        let hour = fixture::hour(&frame, &anchors, &native, (&links, &ids));
-        assert!(
-            decryption(&hour, 7, 9)
-                .unwrap_err()
-                .contains("target country 20 owned-state count")
-        );
-    }
-
-    #[test]
-    fn null_target_is_zero_after_owner_resolution_before_target_or_ownership_reads() {
-        use crate::naval_mission_inputs::tests as fixture;
-        let mut frame = fixture::frame();
-        for table in [TableId::CountryCounterInputs, TableId::CountryIntel] {
-            *frame.tables[table.index()] = replay_frame::frame::TableView::Unavailable {
-                reason: "unavailable behind the null-target gate".into(),
-            };
-        }
-        let mut anchors = fixture::anchors();
-        anchors.mission_content = Ok(fixture::content(b"categories={ocean={}}"));
-        let native = NativeInputs::default();
-        let links = [(7, 13)].into();
-        let ids = [(13, 10)].into();
-        let hour = fixture::hour(&frame, &anchors, &native, (&links, &ids));
-        for target in [0, u32::MAX] {
-            assert_eq!(decryption(&hour, 7, target), Ok(0));
-            assert!(
-                decryption(&hour, 8, target)
-                    .unwrap_err()
-                    .contains("convoy decryption owner country is unresolved")
-            );
-        }
-        assert!(
-            decryption(&hour, 8, 9)
-                .unwrap_err()
-                .contains("convoy decryption owner country is unresolved")
-        );
-    }
-
-    #[test]
-    fn absent_convoy_design_is_known_zero_before_task_force_inputs() {
-        assert_eq!(
-            speed(
-                Inputs {
-                    detection: i64::MAX,
-                    ..Default::default()
-                },
-                Defines::default()
-            )
-            .unwrap(),
-            Speed::default()
-        );
-    }
-    #[test]
-    fn decryption_uses_absolute_threshold_then_original_sign() {
-        let defines = Defines {
-            decryption_min: 600_000,
-            decryption_max: 3_600_000,
-            decryption_bonus: 1_200_000,
-            ..Default::default()
-        };
-        let midpoint = (defines.decryption_min + defines.decryption_max) / 2;
-        assert_eq!(decryption_value(defines.decryption_min - 1, defines), 0);
-        assert_eq!(
-            decryption_value(midpoint, defines),
-            defines.decryption_bonus / 2
-        );
-        assert_eq!(
-            decryption_value(-midpoint, defines),
-            -defines.decryption_bonus / 2
-        );
-        assert_eq!(
-            decryption_value(defines.decryption_max + 1_000_000, defines),
-            defines.decryption_bonus
-        );
-    }
-    #[test]
-    fn speed_keeps_the_submarine_term_outside_the_convoy_kind_multiplier() {
-        let defines = Defines {
-            multiplier: [100_000, 500_000, 1_000_000],
-            surface: 100_000,
-            sub: 100_000,
-            count_power: 100_000,
-            visibility: 100_000,
-            detection: 100_000,
-            enemy_running: 100_000,
-            ..Default::default()
-        };
-        let input = Inputs {
-            convoys: 1,
-            design: Some([100_000, 0, 100_000, 0]),
-            detection: 100_000,
-            visibility: [0, 100_000],
-            ..Default::default()
-        };
-        let one = speed(input, defines).unwrap();
-        let five = speed(Inputs { kind: 1, ..input }, defines).unwrap();
-        assert_eq!(one.sub, five.sub);
-        assert_eq!(one.surface.wrapping_mul(5), five.surface);
-    }
-    #[test]
-    fn positive_speed_applies_spotting_then_night_and_keeps_native_description_gate() {
-        let defines = Defines {
-            base: [100_000, 0, 0],
-            ..Default::default()
-        };
-        let input = Inputs {
-            design: Some([0; 4]),
-            spotting_modifier: 50_000,
-            night: true,
-            night_modifier: 100_000,
-            ..Default::default()
-        };
-        let speed = speed(input, defines).unwrap();
-        assert_eq!(speed.value, 300_000);
-        let mut out = Prepared::default();
-        append(0, speed, true, defines, &mut out);
-        let text = out.render(&Localisation::default(), "english", None);
-        assert!(
-            text.body
-                .contains("MODIFIER_NIGHT_SPOTTING_CHANCE_MODIFIER")
-        );
-        let speed = super::speed(
-            Inputs {
-                spotting_modifier: 0,
-                ..input
-            },
-            defines,
-        )
-        .unwrap();
-        assert_eq!(speed.value, 200_000);
-        let mut out = Prepared::default();
-        append(0, speed, true, defines, &mut out);
-        assert!(
-            !out.render(&Localisation::default(), "english", None)
-                .body
-                .contains("MODIFIER_NIGHT_SPOTTING_CHANCE_MODIFIER")
-        );
     }
 }

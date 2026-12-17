@@ -223,11 +223,6 @@ impl Window {
         Some(values)
     }
 
-    #[cfg(test)]
-    pub(crate) fn idle(&self) -> bool {
-        self.log.try_lock().is_ok() && self.values.try_lock().is_ok()
-    }
-
     pub fn memory(&self) -> usize {
         let log = self.log();
         let gain = |g: &Gain| match g {

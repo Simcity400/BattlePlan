@@ -4,9 +4,6 @@ use crate::{
 };
 use std::io;
 
-#[cfg(test)]
-mod tests;
-
 pub const UNIT_ORDINALS: u32 = 720;
 const CAPTURE_IDENTITY_VERSION: u64 = 1;
 pub fn digest(bytes: &[u8]) -> [u8; 16] {

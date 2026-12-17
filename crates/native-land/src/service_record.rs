@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
-use dataset::handover::{self, Kept, KeptSet};
+use dataset::handover::{self, Kept, KeptSet, unit_of};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Birth, LogOut};
 use dataset::rows::{label, reason};
@@ -350,10 +350,6 @@ const PARTICIPATED: u8 = handover::OWN + 1;
 const EMITTED_HISTORY: u8 = handover::OWN + 2;
 
 fn put_unit(_: &(), _: &mut Writer) {}
-
-fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
-    Ok(())
-}
 
 fn put_date(date: &i32, w: &mut Writer) {
     w.i64(i64::from(*date));
@@ -808,10 +804,7 @@ impl Stream for ServiceRecord {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::LOG, PARTICIPATED, EMITTED_HISTORY])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the service record's loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the service record's loose fields are not one record")?;
         self.was_dark = handover::read("service record's fields", bytes, |r| r.bool())?;
         self.told.import();
         self.out.import(handover::LOG, records)?;

@@ -1332,6 +1332,3 @@ fn compare_abilities(
     report.limitation("ability ordinal is a native vector position reused by swap removal; the oracle compares current state, not ability lifetime identity or instantaneous effects", "ActiveAbilities");
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

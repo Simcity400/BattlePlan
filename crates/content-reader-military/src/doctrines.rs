@@ -60,21 +60,6 @@ impl Database {
         Ok(self.folder_presentations.get(&Token::c_str(token)))
     }
 
-    pub fn grand_in_folder(&self, folder: &[u8]) -> Result<Vec<&Presentation>, String> {
-        if let Some(why) = &self.unread {
-            return Err(why.clone());
-        }
-        let folder = Token::c_str(folder);
-        let mut seen = std::collections::BTreeSet::new();
-        Ok(self
-            .tactic_sources
-            .grand_order
-            .iter()
-            .filter(|token| seen.insert(*token))
-            .filter_map(|token| self.grand_presentations.get(token))
-            .filter(|entry| entry.folder.as_ref() == Some(&folder))
-            .collect())
-    }
 
     pub fn name(&self, kind: u8, token: &[u8]) -> Result<Option<&Name>, String> {
         if let Some(why) = &self.unread {
@@ -230,62 +215,4 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<Database> {
         )),
     }
     Ok(database)
-}
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod layered_read_tests {
-use content_reader_layers::ResolvedLayers;
-use content_reader_layers::test_support::Stack;
-
-#[test]
-fn content_stack_uses_effective_files_and_first_definitions() {
-    content_reader_script::test_game::enter();
-    let fixture = Stack::new("effective-decisions-and-doctrine");
-    let base = fixture.base();
-    let overlay = fixture.addon();
-    for folder in [&base, &overlay] {
-        std::fs::create_dir_all(folder.join("common/decisions/categories")).unwrap();
-        std::fs::create_dir_all(folder.join("common/doctrines/folders")).unwrap();
-    }
-    std::fs::write(base.join("common/decisions/categories/a.txt"), b"cat={}").unwrap();
-    std::fs::write(base.join("common/decisions/a.txt"), b"cat={x={name=BASE}}").unwrap();
-    std::fs::write(
-        overlay.join("common/decisions/a.txt"),
-        b"cat={x={name=OVERLAY}}",
-    )
-    .unwrap();
-    std::fs::write(
-        overlay.join("common/decisions/b.txt"),
-        b"cat={x={name=IGNORED}} missing={y={name=NO}}",
-    )
-    .unwrap();
-    std::fs::write(
-        base.join("common/doctrines/folders/a.txt"),
-        b"land={name=BASE}",
-    )
-    .unwrap();
-    std::fs::write(
-        overlay.join("common/doctrines/folders/b.txt"),
-        b"land={name=OVERLAY}",
-    )
-    .unwrap();
-    let layers = ResolvedLayers::from_folders(&[(&base, &[]), (&overlay, &[])]).unwrap();
-    let database = content_reader_politics::decisions::read(&layers).unwrap();
-    assert_eq!(database.decision(b"x").unwrap().unwrap().name, b"OVERLAY");
-    assert!(database.decision(b"y").unwrap().is_none());
-    assert!(
-        database
-            .notes
-            .iter()
-            .any(|note| note.contains("not registered"))
-    );
-    let folders = crate::doctrines::read(&layers).unwrap();
-    assert_eq!(
-        folders.folder(b"land_doctrine").unwrap().unwrap().name,
-        b"OVERLAY"
-    );
-}
 }

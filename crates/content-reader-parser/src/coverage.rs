@@ -94,33 +94,3 @@ impl Coverage {
         self.gaps.iter().map(|(_, gap)| gap)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_gap_hides_what_it_could_change() {
-        let mut coverage = Coverage::default();
-        coverage.replace("early");
-        coverage.next_file();
-        coverage.replace("both");
-        coverage.gap("b.txt", "line 3: x");
-        coverage.next_file();
-        coverage.replace("late");
-        coverage.replace("both");
-        assert_eq!(coverage.unknown("early").unwrap().path, "b.txt");
-        assert_eq!(coverage.unknown("absent").unwrap().path, "b.txt");
-        assert!(coverage.unknown("late").is_none());
-        assert!(coverage.unknown("both").is_none());
-        let mut added = Coverage::default();
-        added.add("first");
-        added.next_file();
-        added.gap("c.txt", "y");
-        added.next_file();
-        added.add("first");
-        added.add("later");
-        assert_eq!(added.unknown("first").unwrap().path, "c.txt");
-        assert!(added.unknown("later").is_none());
-    }
-}

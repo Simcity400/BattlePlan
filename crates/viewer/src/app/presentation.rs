@@ -39,27 +39,3 @@ fn shown_stamp_with(
         ShownStamp { ns, branch, hour }
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shown_stamps_preserve_wall_time_and_installed_identity_only_when_enabled() {
-        assert_eq!(
-            shown_stamp_with(
-                false,
-                || panic!("a disabled stamp reads no drawn picture"),
-                || panic!("a disabled stamp reads no clock"),
-            ),
-            None
-        );
-        for (ns, branch, hour) in [(0_u128, 0, 0_i32), (7, 3, -12), (u128::MAX, replay_data::BranchId::MAX, i32::MAX)] {
-            let stamp = shown_stamp_with(true, || (branch, hour), || ns).unwrap();
-            assert_eq!(
-                stamp.to_string(),
-                format!("shown_ns={ns} shown_branch={branch} shown_hour={hour}")
-            );
-        }
-    }
-}

@@ -29,6 +29,3 @@ pub fn with_demand_parts(
     rows::assemble_demand_parts(&mut rows, parts);
     Ok(rows)
 }
-
-#[cfg(test)]
-mod tests;

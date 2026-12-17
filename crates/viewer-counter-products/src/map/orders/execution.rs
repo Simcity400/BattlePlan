@@ -477,6 +477,3 @@ fn missing_transports(demand: i64, capacity: i64) -> i32 {
 fn error(error: std::io::Error) -> String {
     error.to_string()
 }
-
-#[cfg(test)]
-mod tests;

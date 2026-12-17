@@ -13,32 +13,8 @@ const CHILD_K1: u64 = 0x082e_fa98_ec4e_6c89;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
 pub struct Key(pub u64);
 
-#[cfg(test)]
-thread_local! {
-    static KEY_REMAP: std::cell::Cell<Option<(Key, Key)>> = const { std::cell::Cell::new(None) };
-}
-
-#[cfg(test)]
-pub(crate) fn with_key_remap<R>(from: Key, to: Key, f: impl FnOnce() -> R) -> R {
-    let prev = KEY_REMAP.with(|c| c.replace(Some((from, to))));
-    struct Guard(Option<(Key, Key)>);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            KEY_REMAP.with(|c| c.set(self.0));
-        }
-    }
-    let _guard = Guard(prev);
-    f()
-}
-
 fn finish_key(raw: u64) -> Key {
     let key = Key(raw);
-    #[cfg(test)]
-    if let Some((from, to)) = KEY_REMAP.with(std::cell::Cell::get)
-        && key == from
-    {
-        return to;
-    }
     key
 }
 

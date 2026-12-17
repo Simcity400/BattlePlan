@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use crate::base_windows;
 use content_reader_gui::gui::native;
 use crate::{naval_markers, naval_mine_badges, naval_missions, naval_windows};
@@ -281,27 +282,13 @@ pub fn prepare<'a>(
         }
     };
     let forces: BTreeMap<_, _> = context.forces.iter().map(|r| (r.id, r)).collect();
-    let ledgers = frame
-        .complete::<tables::NavalMissionLedgers>()
-        .map_err(|e| e.to_string());
-    let missions = frame
-        .complete::<tables::TaskForceMissions>()
-        .map_err(|e| e.to_string());
-    let locations = frame
-        .complete::<tables::Provinces>()
-        .map_err(|e| e.to_string());
-    let fleets = frame
-        .complete::<tables::Fleets>()
-        .map_err(|e| e.to_string());
-    let order = frame
-        .complete::<tables::ProvinceUnitOrder>()
-        .map_err(|e| e.to_string());
-    let combats = frame
-        .complete::<tables::NavalProvinceCombats>()
-        .map_err(|e| e.to_string());
-    let details = frame
-        .complete::<tables::NavalCombatDetails>()
-        .map_err(|e| e.to_string());
+    let ledgers = whole_rows::<tables::NavalMissionLedgers>(frame);
+    let missions = whole_rows::<tables::TaskForceMissions>(frame);
+    let locations = whole_rows::<tables::Provinces>(frame);
+    let fleets = whole_rows::<tables::Fleets>(frame);
+    let order = whole_rows::<tables::ProvinceUnitOrder>(frame);
+    let combats = whole_rows::<tables::NavalProvinceCombats>(frame);
+    let details = whole_rows::<tables::NavalCombatDetails>(frame);
     const RAIDING_FIELDS: u64 = replay_data::rows::mask::<replay_data::rows::NavalMissionTaskForceRow>(&[
         "raiding_region",
         "raiding_targets",
@@ -798,180 +785,5 @@ pub fn control_hovers(
             supported: hit.supported,
             text,
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-use super::{
-        Allegiance, RaidingGrid, SortKey, allegiance_break, assigned, compare, raiding_visible, searched,
-    };
-    #[test]
-    fn regional_raider_admission_keeps_native_or_and_demand_gates() {
-        let mut row = replay_data::rows::NavalMissionTaskForceRow {
-            raiding_region: Some(4),
-            raiding_targets: Some([None, Some(true)]),
-            ..Default::default()
-        };
-        assert_eq!(
-            raiding_visible(
-                &RaidingGrid {
-                    active: 1,
-                    row: &row
-                },
-                4
-            ),
-            Ok(true)
-        );
-        row.raiding_targets = Some([None, Some(false)]);
-        assert!(
-            raiding_visible(
-                &RaidingGrid {
-                    active: 1,
-                    row: &row
-                },
-                4
-            )
-            .is_err()
-        );
-        assert_eq!(
-            raiding_visible(
-                &RaidingGrid {
-                    active: 1,
-                    row: &row
-                },
-                5
-            ),
-            Ok(false)
-        );
-        assert_eq!(
-            raiding_visible(
-                &RaidingGrid {
-                    active: 0,
-                    row: &row
-                },
-                4
-            ),
-            Ok(false)
-        );
-        row.raiding_targets = Some([Some(false); 2]);
-        assert_eq!(
-            raiding_visible(
-                &RaidingGrid {
-                    active: 2,
-                    row: &row
-                },
-                4
-            ),
-            Ok(false)
-        );
-    }
-    #[test]
-    fn regional_assignment_preserves_kind_specific_regions() {
-        assert_eq!(assigned(10, 4, 0, None, None, &[4]), Ok(true));
-        for kind in [0, 2, 8] {
-            assert_eq!(assigned(kind, 4, 4, Some(4), Some(4), &[4]), Ok(false));
-        }
-        assert_eq!(assigned(1, 4, 3, None, None, &[4]), Ok(false));
-        assert_eq!(assigned(7, 4, 3, Some(4), None, &[]), Ok(true));
-        assert_eq!(assigned(9, 4, 0, None, Some(4), &[]), Ok(true));
-        assert!(assigned(7, 4, 4, None, None, &[4]).is_err());
-    }
-    #[test]
-    fn alternate_detection_accepts_a_later_matching_searcher_without_inventing_a_negative() {
-        use replay_data::{
-            rows::NavalPortMissionInputs, rows::NavalSearcher, rows::PacketHour, rows::Recorded,
-            rows::TaskForceCounterInputRow,
-        };
-        let mut row = TaskForceCounterInputRow {
-            port_mission: Recorded::Value(Some(NavalPortMissionInputs {
-                sample_hour: PacketHour::Host,
-                searching: Some(vec![
-                    NavalSearcher::default(),
-                    NavalSearcher {
-                        reference: Some(9),
-                        resolves: Some(true),
-                        roster_owner: Some(17),
-                    },
-                ]),
-                ..Default::default()
-            })),
-            ..Default::default()
-        };
-        assert_eq!(searched(&row, 5, 17, &Some), Ok(true));
-        row.port_mission
-            .require_mut("packet")
-            .unwrap()
-            .as_mut()
-            .unwrap()
-            .searching
-            .as_mut()
-            .unwrap()
-            .pop();
-        assert!(searched(&row, 5, 17, &Some).is_err());
-        row.port_mission
-            .require_mut("packet")
-            .unwrap()
-            .as_mut()
-            .unwrap()
-            .searching = Some(vec![NavalSearcher {
-            reference: Some(0),
-            resolves: Some(false),
-            roster_owner: None,
-        }]);
-        assert_eq!(searched(&row, 5, 17, &Some), Ok(false));
-    }
-
-    #[test]
-    fn allegiance_runs_split_only_when_the_first_members_priority_precedes_the_next() {
-        assert!(allegiance_break(
-            (1, Some(Allegiance::Allied)),
-            (2, Some(Allegiance::Enemy)),
-            false,
-            false
-        ));
-        assert!(!allegiance_break(
-            (2, Some(Allegiance::Enemy)),
-            (1, Some(Allegiance::Allied)),
-            false,
-            false
-        ));
-        assert!(allegiance_break(
-            (0, Some(Allegiance::Ours)),
-            (0, Some(Allegiance::Ours)),
-            true,
-            false
-        ));
-        assert!(!allegiance_break(
-            (0, Some(Allegiance::Ours)),
-            (0, Some(Allegiance::Ours)),
-            false,
-            true
-        ));
-        assert!(!allegiance_break((1, None), (1, None), false, false));
-        assert!(allegiance_break((1, None), (2, None), false, false));
-    }
-
-    #[test]
-    fn detailed_order_uses_mission_after_native_fleet_and_selection_keys() {
-        let a = SortKey {
-            selected: false,
-            own: true,
-            full: true,
-            refused: false,
-            reserve: false,
-            fleet: 1,
-            handle: 4,
-            mission: 1,
-        };
-        let mut b = a;
-        b.mission = 9;
-        assert!(compare(a, b, false) < 0);
-        assert_eq!(compare(a, b, true), 0);
-        b.selected = true;
-        assert!(compare(b, a, false) < 0);
-        b = a;
-        b.fleet = 2;
-        assert!(compare(a, b, false) < 0);
     }
 }

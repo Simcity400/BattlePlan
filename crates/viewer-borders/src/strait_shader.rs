@@ -52,76 +52,66 @@ impl Compiled {
         depth: wgpu::TextureFormat,
     ) -> io::Result<Self> {
         shader_pipeline::library::with_recorded(effect, |effect| {
-            Self::build(device, effect, samples, format, depth)
-        })
-    }
-
-    fn build(
-        device: &wgpu::Device,
-        effect: &Arc<Effect>,
-        samples: u32,
-        format: wgpu::TextureFormat,
-        depth: wgpu::TextureFormat,
-    ) -> io::Result<Self> {
-        let selection = effect
-            .select("strait")
-            .map_err(refuse)?
-            .ok_or_else(|| refuse("strait technique absent; retained program unavailable"))?;
-        let program = &effect.source;
-        let technique = &program.techniques[selection.index];
-        let compiled = effect.compiled(selection.index).map_err(refuse)?;
-        let mut state = gpu::State::authored(program, technique).map_err(refuse)?;
-        state
-            .samplers
-            .retain(|slot, _| (0..3).any(|i| *slot == binding(i, Stage::Pixel)));
-        let mut pass = gpu::Pass::packed(&compiled, &state, format, samples);
-        let mut attributes = Vec::new();
-        for input in &compiled.vertex.inputs {
-            let offset = match input.semantic.as_str() {
-                "POSITION" | "POSITION0" => 0,
-                "TEXCOORD" | "TEXCOORD0" => 16,
-                other => return Err(refuse(format!("native vertex stream has no {other}"))),
-            };
-            if input.kind != ScalarKind::Float || input.components > 4 {
-                return Err(refuse(format!("unsupported native vertex input {input:?}")));
+            let selection = effect
+                .select("strait")
+                .map_err(refuse)?
+                .ok_or_else(|| refuse("strait technique absent; retained program unavailable"))?;
+            let program = &effect.source;
+            let technique = &program.techniques[selection.index];
+            let compiled = effect.compiled(selection.index).map_err(refuse)?;
+            let mut state = gpu::State::authored(program, technique).map_err(refuse)?;
+            state
+                .samplers
+                .retain(|slot, _| (0..3).any(|i| *slot == binding(i, Stage::Pixel)));
+            let mut pass = gpu::Pass::packed(&compiled, &state, format, samples);
+            let mut attributes = Vec::new();
+            for input in &compiled.vertex.inputs {
+                let offset = match input.semantic.as_str() {
+                    "POSITION" | "POSITION0" => 0,
+                    "TEXCOORD" | "TEXCOORD0" => 16,
+                    other => return Err(refuse(format!("native vertex stream has no {other}"))),
+                };
+                if input.kind != ScalarKind::Float || input.components > 4 {
+                    return Err(refuse(format!("unsupported native vertex input {input:?}")));
+                }
+                attributes.push(wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x4,
+                    offset,
+                    shader_location: input.location,
+                });
             }
-            attributes.push(wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset,
-                shader_location: input.location,
-            });
-        }
-        pass.vertices = vec![gpu::VertexLayout {
-            stride: 32,
-            step: wgpu::VertexStepMode::Vertex,
-            attributes,
-        }];
-        let rasterizer = program.rasterizer(technique);
-        pass.primitive = gpu::primitive(&rasterizer, wgpu::PrimitiveTopology::TriangleList).0;
-        let depth_state = program.depth_stencil(technique);
-        if depth_state.stencil_enable && !depth.has_stencil_aspect() {
-            return Err(refuse(
-                "authored stencil needs the native scene stencil attachment",
-            ));
-        }
-        let (depth_state, stencil_reference) = gpu::depth_stencil(&depth_state, &rasterizer, depth);
-        pass.depth_stencil = Some(depth_state);
-        let pipeline = gpu::Cache::default()
-            .get_pass(device, &selection, &state, &pass)
-            .map_err(refuse)?;
-        viewer_scene_base::shader_constants::scene(&pipeline).map_err(refuse)?;
-        let retained = viewer_scene_base::shader_scene::Program::new(
-            &selection,
-            &pass.vertices,
-            &state,
-            &rasterizer,
-            &program.depth_stencil(technique),
-        );
-        Ok(Self {
-            clock: viewer_scene_base::shader_constants::SurfaceClock::scene(&compiled),
-            retained,
-            pipeline,
-            stencil_reference,
+            pass.vertices = vec![gpu::VertexLayout {
+                stride: 32,
+                step: wgpu::VertexStepMode::Vertex,
+                attributes,
+            }];
+            let rasterizer = program.rasterizer(technique);
+            pass.primitive = gpu::primitive(&rasterizer, wgpu::PrimitiveTopology::TriangleList).0;
+            let depth_state = program.depth_stencil(technique);
+            if depth_state.stencil_enable && !depth.has_stencil_aspect() {
+                return Err(refuse(
+                    "authored stencil needs the native scene stencil attachment",
+                ));
+            }
+            let (depth_state, stencil_reference) = gpu::depth_stencil(&depth_state, &rasterizer, depth);
+            pass.depth_stencil = Some(depth_state);
+            let pipeline = gpu::Cache::default()
+                .get_pass(device, &selection, &state, &pass)
+                .map_err(refuse)?;
+            viewer_scene_base::shader_constants::scene(&pipeline).map_err(refuse)?;
+            let retained = viewer_scene_base::shader_scene::Program::new(
+                &selection,
+                &pass.vertices,
+                &state,
+                &rasterizer,
+                &program.depth_stencil(technique),
+            );
+            Ok(Self {
+                clock: viewer_scene_base::shader_constants::SurfaceClock::scene(&compiled),
+                retained,
+                pipeline,
+                stencil_reference,
+            })
         })
     }
 }

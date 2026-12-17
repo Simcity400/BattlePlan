@@ -47,8 +47,6 @@ pub use input::SceneInput;
 #[path = "scene_parts.rs"]
 pub mod parts;
 
-#[cfg(any(test, feature = "test-support"))]
-use super::scene_faults as failure_tests;
 
 use wgpu;
 
@@ -99,11 +97,6 @@ macro_rules! model_passes {
     };
 }
 
-#[cfg(any(test, feature = "test-support"))]
-#[path = "scene_proof.rs"]
-mod proof;
-#[cfg(any(test, feature = "test-support"))]
-pub use proof::SceneProof;
 
 struct FrameInputs {
     frame: FrameConstants,
@@ -234,8 +227,6 @@ struct SurfaceView {
 pub struct Scene {
     interaction_hour: Option<i32>,
     surface_view: Option<SurfaceView>,
-    #[cfg(any(test, feature = "test-support"))]
-    pub test_faults: failure_tests::Faults,
     graphics: dashboard_core::protocol::MapGraphics,
     map_size: [u32; 2],
     shadow: ShadowPass,
@@ -470,20 +461,11 @@ impl SceneTextures {
         icon_textures: impl FnOnce() -> io::Result<Arc<IconTextures>>,
     ) -> io::Result<Arc<Self>> {
         check_textures(device)?;
-        let fow_noise = Arc::new(upload(
-            device,
-            queue,
-            "FOWNoise",
-            &sources.fow_noise,
-            ColorSpace::Linear,
-        )?);
-        let water_specular = Arc::new(upload(
-            device,
-            queue,
-            "SpecularMap",
-            &sources.water_specular,
-            ColorSpace::Linear,
-        )?);
+        let uploaded = |label: &str, texture: &content_reader_image::dds::Texture, space: ColorSpace| {
+            upload(device, queue, label, texture, space).map(Arc::new)
+        };
+        let fow_noise = uploaded("FOWNoise", &sources.fow_noise, ColorSpace::Linear)?;
+        let water_specular = uploaded("SpecularMap", &sources.water_specular, ColorSpace::Linear)?;
         let height_normal = Arc::new(viewer_gpu::textures::normal_map_texture(
             device,
             queue,
@@ -527,112 +509,22 @@ impl SceneTextures {
             .map(Arc::new);
         let icon_textures = icon_textures()?;
         Ok(Arc::new(Self {
-            atlas: Arc::new(upload(
-                device,
-                queue,
-                "atlas0",
-                &sources.atlas,
-                ColorSpace::Srgb,
-            )?),
-            atlas_normal: Arc::new(upload(
-                device,
-                queue,
-                "atlas_normal0",
-                &sources.atlas_normal,
-                ColorSpace::Linear,
-            )?),
-            colormap: Arc::new(upload(
-                device,
-                queue,
-                "TerrainColorTint",
-                &sources.colormap,
-                ColorSpace::Srgb,
-            )?),
-            city_lights: Arc::new(upload(
-                device,
-                queue,
-                "CityLightsAndSnowNoise",
-                &sources.city_lights,
-                ColorSpace::Srgb,
-            )?),
-            snow: Arc::new(upload(
-                device,
-                queue,
-                "SnowTexture",
-                &sources.snow,
-                ColorSpace::Linear,
-            )?),
-            mud_diffuse: Arc::new(upload(
-                device,
-                queue,
-                "MudDiffuseGloss",
-                &sources.mud_diffuse,
-                ColorSpace::Srgb,
-            )?),
-            mud_normal: Arc::new(upload(
-                device,
-                queue,
-                "MudNormalSpec",
-                &sources.mud_normal,
-                ColorSpace::Linear,
-            )?),
-            colormap_water: Arc::new(upload(
-                device,
-                queue,
-                "colormap_water",
-                &sources.colormap_water,
-                ColorSpace::Srgb,
-            )?),
-            underwater: Arc::new(upload(
-                device,
-                queue,
-                "underwater_terrain",
-                &sources.underwater,
-                ColorSpace::Srgb,
-            )?),
-            lean1: Arc::new(upload(
-                device,
-                queue,
-                "LeanTexture1",
-                &sources.lean1,
-                ColorSpace::Linear,
-            )?),
-            lean2: Arc::new(upload(
-                device,
-                queue,
-                "LeanTexture2",
-                &sources.lean2,
-                ColorSpace::Linear,
-            )?),
+            atlas: uploaded("atlas0", &sources.atlas, ColorSpace::Srgb)?,
+            atlas_normal: uploaded("atlas_normal0", &sources.atlas_normal, ColorSpace::Linear)?,
+            colormap: uploaded("TerrainColorTint", &sources.colormap, ColorSpace::Srgb)?,
+            city_lights: uploaded("CityLightsAndSnowNoise", &sources.city_lights, ColorSpace::Srgb)?,
+            snow: uploaded("SnowTexture", &sources.snow, ColorSpace::Linear)?,
+            mud_diffuse: uploaded("MudDiffuseGloss", &sources.mud_diffuse, ColorSpace::Srgb)?,
+            mud_normal: uploaded("MudNormalSpec", &sources.mud_normal, ColorSpace::Linear)?,
+            colormap_water: uploaded("colormap_water", &sources.colormap_water, ColorSpace::Srgb)?,
+            underwater: uploaded("underwater_terrain", &sources.underwater, ColorSpace::Srgb)?,
+            lean1: uploaded("LeanTexture1", &sources.lean1, ColorSpace::Linear)?,
+            lean2: uploaded("LeanTexture2", &sources.lean2, ColorSpace::Linear)?,
             water_specular,
-            naval_dominance: Arc::new(upload(
-                device,
-                queue,
-                "naval dominance colors",
-                &sources.naval_dominance,
-                ColorSpace::Srgb,
-            )?),
-            reflection: Arc::new(upload(
-                device,
-                queue,
-                "ReflectionCubeMap",
-                &sources.reflection,
-                ColorSpace::Srgb,
-            )?),
-            ice_diffuse: Arc::new(upload(
-                device,
-                queue,
-                "IceDiffuse",
-                &sources.ice_diffuse,
-                ColorSpace::Linear,
-            )?),
-            ice_noise: Arc::new(upload(
-                device,
-                queue,
-                "IceNoise",
-                &sources.ice_noise,
-                ColorSpace::Linear,
-            )?),
+            naval_dominance: uploaded("naval dominance colors", &sources.naval_dominance, ColorSpace::Srgb)?,
+            reflection: uploaded("ReflectionCubeMap", &sources.reflection, ColorSpace::Srgb)?,
+            ice_diffuse: uploaded("IceDiffuse", &sources.ice_diffuse, ColorSpace::Linear)?,
+            ice_noise: uploaded("IceNoise", &sources.ice_noise, ColorSpace::Linear)?,
             terrain_null: Arc::new(data_texture(
                 device,
                 queue,
@@ -1147,13 +1039,6 @@ impl Scene {
         self._shared.warnings()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn offline_particle_packets(&self) -> BTreeMap<String, usize> {
-        self.weather_effects
-            .as_ref()
-            .map(|w| w.offline_packets.clone())
-            .unwrap_or_default()
-    }
 
     pub fn with_textures(
         device: &wgpu::Device,
@@ -1198,55 +1083,18 @@ impl Scene {
         let pre_shadow = prebuilt.as_mut().and_then(|p| p.shadow.take());
         let pre_frame = prebuilt.as_mut().and_then(|p| p.frame.take());
         let pre_sprite_pass = prebuilt.as_mut().and_then(|p| p.sprite_pass.take());
-        let fow = fow_size(assets.map);
-        let intel_map = data_texture(
-            device,
-            queue,
-            "IntelMap",
-            fow,
-            wgpu::TextureFormat::Rgba8Unorm,
-            &vec![0u8; (fow[0] * fow[1] * 4) as usize],
-        )?;
+        let zeroed = |label: &str, size: [u32; 2], format, texel: u32| {
+            data_texture(device, queue, label, size, format, &vec![0u8; (size[0] * size[1] * texel) as usize])
+        };
+        let intel_map = zeroed("IntelMap", fow_size(assets.map), wgpu::TextureFormat::Rgba8Unorm, 4)?;
         let point_light_maps = viewer_scene_base::pointlights::PointLightMaps::new(device, queue)?;
 
         let snow_mud_size = map_snow::grid_size(assets.map.width, assets.map.height);
-        let snow_mud = data_texture(
-            device,
-            queue,
-            "SnowMudData",
-            snow_mud_size,
-            wgpu::TextureFormat::Rgba8Unorm,
-            &vec![0u8; (snow_mud_size[0] * snow_mud_size[1] * 4) as usize],
-        )?;
-        let snow_unknown = data_texture(
-            device,
-            queue,
-            "unknown snow/mud cells",
-            snow_mud_size,
-            wgpu::TextureFormat::R8Unorm,
-            &vec![0u8; (snow_mud_size[0] * snow_mud_size[1]) as usize],
-        )?;
-        let gradient_size = [1, 1];
-        let gradient = |label| {
-            data_texture(
-                device,
-                queue,
-                label,
-                gradient_size,
-                wgpu::TextureFormat::Rgba8UnormSrgb,
-                &vec![0u8; (gradient_size[0] * gradient_size[1] * 4) as usize],
-            )
-        };
-        let gradient1 = gradient("GradientBorderChannel1")?;
-        let gradient2 = gradient("GradientBorderChannel2")?;
-        let secondary = data_texture(
-            device,
-            queue,
-            "ProvinceSecondaryColorMap",
-            [1, 1],
-            wgpu::TextureFormat::Rgba8UnormSrgb,
-            &[0, 0, 0, 0],
-        )?;
+        let snow_mud = zeroed("SnowMudData", snow_mud_size, wgpu::TextureFormat::Rgba8Unorm, 4)?;
+        let snow_unknown = zeroed("unknown snow/mud cells", snow_mud_size, wgpu::TextureFormat::R8Unorm, 1)?;
+        let gradient1 = zeroed("GradientBorderChannel1", [1, 1], wgpu::TextureFormat::Rgba8UnormSrgb, 4)?;
+        let gradient2 = zeroed("GradientBorderChannel2", [1, 1], wgpu::TextureFormat::Rgba8UnormSrgb, 4)?;
+        let secondary = zeroed("ProvinceSecondaryColorMap", [1, 1], wgpu::TextureFormat::Rgba8UnormSrgb, 4)?;
 
         let _shared = Arc::clone(&textures);
         let SceneTextures {
@@ -1299,22 +1147,9 @@ impl Scene {
                 });
                 let icon_ref = &icon_textures;
                 let h_names = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
-                    let name_pass = NamePass::new(
-                        device,
-                        samples,
-                        icon_ref,
-                        SCENE_FORMAT,
-                        &assets.name_shader,
-                        None,
-                    )?;
-                    let mut near_name_pass = NamePass::new(
-                        device,
-                        samples,
-                        icon_ref,
-                        SCENE_FORMAT,
-                        &assets.name_shader,
-                        None,
-                    )?;
+                    let names = || NamePass::new(device, samples, icon_ref, SCENE_FORMAT, &assets.name_shader, None);
+                    let name_pass = names()?;
+                    let mut near_name_pass = names()?;
                     near_name_pass.record_as("names near");
                     let label_pass = || {
                         NamePass::new(
@@ -1368,8 +1203,6 @@ impl Scene {
             None => (None, None, Default::default(), None, false),
         };
         let scene = Self {
-            #[cfg(any(test, feature = "test-support"))]
-            test_faults: Default::default(),
             graphics,
             map_size: [assets.map.width, assets.map.height],
             shadow,
@@ -1523,18 +1356,26 @@ impl Scene {
         assets: Arc<viewer_weather_effects::weather_effects::Assets>,
         field: map_display_data::WeatherField,
     ) -> io::Result<()> {
-        if self.weather_effects.is_none() {
-            self.weather_effects = Some(viewer_weather_effects::weather_effects::Pass::new(
+        self.weather(device, queue, assets)?.set(field);
+        Ok(())
+    }
+
+    fn weather(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        assets: Arc<viewer_weather_effects::weather_effects::Assets>,
+    ) -> io::Result<&mut viewer_weather_effects::weather_effects::Pass> {
+        let pass = match self.weather_effects.take() {
+            Some(pass) => pass,
+            None => viewer_weather_effects::weather_effects::Pass::new(
                 device,
                 self.graphics.samples,
                 queue,
                 assets,
-            )?);
-        }
-        if let Some(pass) = &mut self.weather_effects {
-            pass.set(field);
-        }
-        Ok(())
+            )?,
+        };
+        Ok(self.weather_effects.insert(pass))
     }
 
     pub fn set_prepared_weather_effects(
@@ -1545,19 +1386,7 @@ impl Scene {
         prepared: viewer_weather_effects::weather_effects::Prepared,
         continuity: Continuity,
     ) -> io::Result<viewer_weather_effects::weather_effects::Retired> {
-        let pass = match self.weather_effects.take() {
-            Some(pass) => pass,
-            None => viewer_weather_effects::weather_effects::Pass::new(
-                device,
-                self.graphics.samples,
-                queue,
-                assets,
-            )?,
-        };
-        Ok(self
-            .weather_effects
-            .insert(pass)
-            .set_prepared(prepared, continuity))
+        Ok(self.weather(device, queue, assets)?.set_prepared(prepared, continuity))
     }
 
     pub fn warm_trains(
@@ -1762,14 +1591,7 @@ impl Scene {
         queue: &wgpu::Queue,
         assets: Arc<viewer_weather_effects::weather_effects::Assets>,
     ) -> io::Result<()> {
-        if self.weather_effects.is_none() {
-            self.weather_effects = Some(viewer_weather_effects::weather_effects::Pass::new(
-                device,
-                self.graphics.samples,
-                queue,
-                assets,
-            )?);
-        }
+        self.weather(device, queue, assets)?;
         Ok(())
     }
 
@@ -2977,8 +2799,15 @@ impl Scene {
             orders,
         } = layers;
         let gpu = (device, queue);
-        type Job<'a> = Box<dyn FnOnce() -> io::Result<()> + Send + 'a>;
-        let mut jobs: Vec<Job<'_>> = Vec::with_capacity(6);
+        if border_plans.is_some() {
+            self.surface_view = None;
+        }
+        let mut refused = Ok(());
+        let mut keep = |result: io::Result<()>| {
+            if refused.is_ok() {
+                refused = result;
+            }
+        };
         if let Some((assets, prepared, passed)) = buildings {
             let parts = (
                 &mut self.map_buildings,
@@ -2986,9 +2815,7 @@ impl Scene {
                 &mut self.city_presentation,
                 &mut self.sprawl,
             );
-            jobs.push(Box::new(move || {
-                Self::install_map_buildings(parts, assets, prepared, passed)
-            }));
+            keep(Self::install_map_buildings(parts, assets, prepared, passed));
         }
         if let Some(regions) = political {
             let parts = (
@@ -2997,21 +2824,16 @@ impl Scene {
                 &mut self.gradient1,
                 &mut self.gradient2,
             );
-            jobs.push(Box::new(move || {
-                Self::install_political(parts, gpu, regions)
-            }));
+            keep(Self::install_political(parts, gpu, regions));
         }
         if let Some((classes, zone)) = border_plans {
-            self.surface_view = None;
             let parts = (
                 &mut self.borders,
                 &mut self.demilitarized,
                 &mut self.faction_highlight_regions,
                 &mut self.selection_outlined,
             );
-            jobs.push(Box::new(move || {
-                Self::install_border_plans(parts, device, classes, zone)
-            }));
+            keep(Self::install_border_plans(parts, device, classes, zone));
         }
         if let Some((snow, continuity)) = snow_mud {
             let parts = (
@@ -3020,9 +2842,7 @@ impl Scene {
                 &mut self.snow_unknown,
                 &mut self.post,
             );
-            jobs.push(Box::new(move || {
-                Self::install_snow_mud(parts, gpu, snow, continuity)
-            }));
+            keep(Self::install_snow_mud(parts, gpu, snow, continuity));
         }
         if let Some((texels, shown)) = fog {
             let parts = (
@@ -3031,22 +2851,19 @@ impl Scene {
                 &mut self.intel_scratch,
                 &mut self.fog,
             );
-            jobs.push(Box::new(move || {
-                Self::install_fog_of_war(parts, queue, texels, shown)
-            }));
+            keep(Self::install_fog_of_war(parts, queue, texels, shown));
         }
         if let Some((assets, mesh, prepared, bridges, field)) = rails {
             let (railways, bridge_pass, samples) =
                 (&mut self.railways, &mut self.bridges, self.graphics.samples);
-            jobs.push(Box::new(move || {
-                let geometry = viewer_rail::railways::PreparedRailGeometry::for_install(
-                    device, mesh, prepared,
-                )?;
-                drop(Self::install_railways(
-                    railways, gpu, samples, assets, geometry,
-                )?);
-                Self::install_bridges(bridge_pass, bridges, field)
-            }));
+            keep(
+                viewer_rail::railways::PreparedRailGeometry::for_install(device, mesh, prepared)
+                    .and_then(|geometry| Self::install_railways(railways, gpu, samples, assets, geometry))
+                    .and_then(|installed| {
+                        drop(installed);
+                        Self::install_bridges(bridge_pass, bridges, field)
+                    }),
+            );
         }
         if let Some(placements) = names {
             let (country, near, empty) = (
@@ -3054,13 +2871,10 @@ impl Scene {
                 &mut self.near_name_pass,
                 &self.empty_placements,
             );
-            jobs.push(Box::new(move || {
-                country.prepare_static(device, placements);
-                near.prepare_static(device, placements.near.as_deref().unwrap_or(empty));
-                country.prepared_by_install();
-                near.prepared_by_install();
-                Ok(())
-            }));
+            country.prepare_static(device, placements);
+            near.prepare_static(device, placements.near.as_deref().unwrap_or(empty));
+            country.prepared_by_install();
+            near.prepared_by_install();
         }
         if let Some((assets, base, air, highlighted)) = orders {
             let parts = OrderParts {
@@ -3075,11 +2889,8 @@ impl Scene {
                 samples: self.graphics.samples,
                 effect: &self.arrow_effect,
             };
-            jobs.push(Box::new(move || {
-                let air = air.highlighted(highlighted);
-                Self::install_orders(parts, gpu, assets, [Some(base), None, None, Some(&air)])
-                    .map(drop)
-            }));
+            let air = air.highlighted(highlighted);
+            keep(Self::install_orders(parts, gpu, assets, [Some(base), None, None, Some(&air)]).map(drop));
         }
         if let Some((assets, field, steady)) = unit_models {
             let parts = (
@@ -3088,16 +2899,7 @@ impl Scene {
                 &mut self.unit_history,
             );
             let target = (self.map_size, self.graphics.samples);
-            jobs.push(Box::new(move || {
-                Self::install_unit_models(parts, device, assets, (field, steady), target)
-            }));
-        }
-        let mut refused = Ok(());
-        for job in jobs {
-            let result = job();
-            if refused.is_ok() {
-                refused = result;
-            }
+            keep(Self::install_unit_models(parts, device, assets, (field, steady), target));
         }
         refused
     }
@@ -3185,13 +2987,6 @@ impl Scene {
         (!pages.is_empty()).then(|| (Arc::downgrade(&self.icon_textures), pages))
     }
 
-    pub fn warm_gui(
-        &mut self,
-        device: &wgpu::Device,
-        effects: impl IntoIterator<Item = Arc<shader_pipeline::library::Effect>>,
-    ) {
-        self.sprite_pass.warm(device, effects);
-    }
 
     pub fn warm_startup(
         &mut self,
@@ -3397,10 +3192,6 @@ impl Scene {
     ) -> io::Result<()> {
         let drop_tail;
         let setup = viewer_runtime::profiling::thread_span("scene_setup_before_clock");
-        #[cfg(any(test, feature = "test-support"))]
-        let faults = &self.test_faults;
-        #[cfg(any(test, feature = "test-support"))]
-        faults.begin_frame();
         let Request {
             size,
             camera,
@@ -3534,8 +3325,6 @@ impl Scene {
             if let Some(targets) = made {
                 self.targets = Some(targets);
                 self.generation += 1;
-                #[cfg(any(test, feature = "test-support"))]
-                faults.after(failure_tests::Point::Targets)?;
             }
         }
         let samples = self.targets.as_ref().map_or(1, Targets::samples);
@@ -3737,7 +3526,6 @@ impl Scene {
             if pose_tick && free && drawn {
                 pass.pose_jobs(jobs, rectangle, &pose_offsets);
             }
-            pass.judge_poses(animation_time, frame_interval);
         }
         viewer_runtime::view_record::add("poses", "asked", jobs.len() as u64);
         viewer_runtime::view_record::add(
@@ -3745,7 +3533,7 @@ impl Scene {
             "worked",
             made.iter().map(viewer_models::poses::Made::made).sum(),
         );
-        self.poses.give(animation_time, &mut self.pose_jobs);
+        self.poses.give(&mut self.pose_jobs);
         self.detail_laps.lap("poses");
         let offsets = viewer_terrain::terrain::wrap_copies(camera, size);
         let fog = self.fog && self.visibility.fog_of_war;
@@ -4107,8 +3895,6 @@ impl Scene {
                 null,
             ];
             let prepared = passes.run(passes::Pass::Underwater, || {
-                #[cfg(any(test, feature = "test-support"))]
-                faults.preflight(passes::Pass::Underwater)?;
                 self.compiled_terrain.prepare_kept(
                     arena,
                     viewer_terrain::terrain_shader::Mode::Underwater,
@@ -4407,16 +4193,12 @@ impl Scene {
             _ => self.shadow.clear_stand_in(&mut encoder),
         }
         mark(&mut encoder, "shadow");
-        #[cfg(any(test, feature = "test-support"))]
-        faults.after(failure_tests::Point::Shadow)?;
         let mut scene_cleared = false;
         let retained_scene = &self.retained_scene;
         let _native_frame = ShaderFrame::new(retained_scene);
         macro_rules! draw_world {
             ($pass:ident => $draw:expr) => {
                 passes.world(passes::Pass::$pass, retained_scene, || {
-                    #[cfg(any(test, feature = "test-support"))]
-                    faults.preflight(passes::Pass::$pass)?;
                     $draw
                 })
             };
@@ -4688,8 +4470,6 @@ impl Scene {
                         high: self.graphics.high_gfx_shaders,
                     },
                 )?;
-                #[cfg(any(test, feature = "test-support"))]
-                faults.after(failure_tests::Point::Trees)?;
             }
             mark(&mut encoder, "trees");
             if !no_water && self.graphics.water {
@@ -4866,8 +4646,6 @@ impl Scene {
             })
         };
         draw_orders(&mut encoder, ArrowMode::Main, 0)?;
-        #[cfg(any(test, feature = "test-support"))]
-        faults.after(failure_tests::Point::Arrows)?;
         mark(&mut encoder, "orders_main");
         let air = self.visibility.priorities
             == viewer_foundation::mode_visibility::PriorityTable::StrategicAir;
@@ -5072,8 +4850,6 @@ impl Scene {
                                     &mut object,
                                 )?;
                                 model_draws.push((model, draws));
-                                #[cfg(any(test, feature = "test-support"))]
-                                faults.after(failure_tests::Point::Models)?;
                             }
                         }
                         Ok(())
@@ -5142,8 +4918,6 @@ impl Scene {
                             return Err(error);
                         }
                         object.forget_pixel_snapshot();
-                        #[cfg(any(test, feature = "test-support"))]
-                        faults.after(failure_tests::Point::Weather)?;
                     }
                     mark(&mut encoder, "weather");
                 }
@@ -5199,8 +4973,6 @@ impl Scene {
             if !names {
                 return Ok(());
             }
-            #[cfg(any(test, feature = "test-support"))]
-            faults.preflight(passes::Pass::CountryNames)?;
             self.name_pass
                 .draw(arena, &native_frame_bytes, &mut encoder, targets)?;
             self.near_name_pass
@@ -5209,8 +4981,6 @@ impl Scene {
         mark(&mut encoder, "names");
         if self.graphics.sky {
             passes.run(passes::Pass::Sky, || {
-                    #[cfg(any(test, feature = "test-support"))]
-                    faults.preflight(passes::Pass::Sky)?;
                     viewer_gpu::gpu_contract::compiled(
                         self.sky.as_ref().expect("created above"),
                     )?
@@ -5236,8 +5006,6 @@ impl Scene {
             let post = self
                 .post
                 .draw(arena, &mut encoder, targets, grading, tau_delta, &mut mark);
-            #[cfg(any(test, feature = "test-support"))]
-            let post = post.and_then(|()| faults.after(failure_tests::Point::Post));
             if post.is_err() {
                 self.post.invalidate();
             }
@@ -5249,8 +5017,6 @@ impl Scene {
         self.last_animation_time = Some(animation_time);
         self.last_transition_time = Some(transition_clock);
         self.sprite_pass.draw(&mut encoder, targets);
-        #[cfg(any(test, feature = "test-support"))]
-        faults.draw_sentinel(device, &mut encoder, targets);
         targets.surface_motion.finish(&mut encoder);
         mark(&mut encoder, "overlay_sprites");
         if self.interaction_hour.is_some()
@@ -5367,8 +5133,6 @@ impl Scene {
         if stripes && let Some(colors) = &mut self.province_colors {
             colors.submitted();
         }
-        #[cfg(any(test, feature = "test-support"))]
-        faults.submissions.set(faults.submissions.get() + 1);
         if let Some(timer) = timed.borrow_mut().as_mut() {
             timer.report(device);
         }
@@ -5458,11 +5222,6 @@ impl Scene {
         self.targets.as_ref().map(Targets::output_view)
     }
 
-    pub fn release_viewport(&mut self) {
-        self.targets = None;
-        self.shadow.release();
-        self.post.release_chain();
-    }
 
     pub fn overlay_counts(&self) -> (u32, u32) {
         (
@@ -5673,10 +5432,6 @@ impl Scene {
         self.icon_textures.page_count()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn stripe_texture(&self) -> &wgpu::Texture {
-        &self.secondary.texture
-    }
 
     pub fn tree_instances(&self) -> u32 {
         self.trees.as_ref().map_or(0, TreePass::drawn)
@@ -5694,10 +5449,6 @@ impl Scene {
         self.map_buildings.as_ref().map_or(0, ModelPass::drawn)
     }
 
-    #[cfg(feature = "test-support")]
-    pub fn has_map_building_pass(&self) -> bool {
-        self.map_buildings.is_some()
-    }
 
     pub fn aircraft_drawn(&self) -> u32 {
         self.aircraft
@@ -5870,168 +5621,4 @@ fn shows_impact(
         Effect::MissileExplosion => graphics.missile_explosions,
         Effect::Nuclear | Effect::Thermonuclear => graphics.nuclear_strikes,
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn map_frame_actors_hide_by_their_own_switch_and_stay_placed() {
-        use viewer_models::strike_effects::Effect;
-        let table = [(0, 1, 1)];
-        let impacts = [
-            ((1, 2, 2), Some(Effect::Nuclear)),
-            ((1, 3, 3), Some(Effect::Thermonuclear)),
-            ((2, 4, 4), Some(Effect::CriticalBombardment)),
-            ((4, 6, 6), Some(Effect::MissileExplosion)),
-            ((3, 5, 5), None),
-        ];
-        let hidden = |graphics| hidden_map_frame_actors(&graphics, table, impacts);
-        let shown = dashboard_core::protocol::MapGraphics::default();
-        assert!(hidden(shown).is_empty());
-        assert_eq!(
-            hidden(dashboard_core::protocol::MapGraphics {
-                map_table: false,
-                ..shown
-            }),
-            BTreeSet::from([(0, 1, 1)])
-        );
-        assert_eq!(
-            hidden(dashboard_core::protocol::MapGraphics {
-                nuclear_strikes: false,
-                ..shown
-            }),
-            BTreeSet::from([(1, 2, 2), (1, 3, 3)])
-        );
-        assert_eq!(
-            hidden(dashboard_core::protocol::MapGraphics {
-                missile_explosions: false,
-                ..shown
-            }),
-            BTreeSet::from([(4, 6, 6)])
-        );
-        assert_eq!(
-            hidden(dashboard_core::protocol::MapGraphics {
-                map_table: false,
-                nuclear_strikes: false,
-                bombardment_explosions: false,
-                missile_explosions: false,
-                ..shown
-            }),
-            BTreeSet::from([(0, 1, 1), (1, 2, 2), (1, 3, 3), (2, 4, 4), (4, 6, 6)])
-        );
-    }
-
-    #[test]
-    fn zero_and_oversized_render_sizes_are_refused() {
-        assert!(validate_size([0, 100], 8192).is_err());
-        assert!(validate_size([100, 0], 8192).is_err());
-        assert!(validate_size([9000, 100], 8192).is_err());
-        assert!(validate_size([2048, 1152], 8192).is_ok());
-    }
-
-    #[test]
-    fn texture_cache_reloads_deferred_icons_on_new_device_after_device_loss() {
-        let _serial = viewer_gpu::test_support::serial();
-        let instance = shader_pipeline::gpu::instance();
-        let Some(adapter) =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-                .ok()
-        else {
-            return;
-        };
-        let descriptor = viewer_gpu::gpu_contract::device_descriptor(&adapter);
-        let (device_a, queue_a) = pollster::block_on(adapter.request_device(&descriptor)).unwrap();
-        let (device_b, queue_b) = pollster::block_on(adapter.request_device(&descriptor)).unwrap();
-
-        let root = std::env::temp_dir().join(format!(
-            "bp_texture_cache_reload_{}_{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        let base = root.join("base");
-        let mod_dir = root.join("mod");
-        std::fs::create_dir_all(base.join("gfx")).unwrap();
-        std::fs::create_dir_all(mod_dir.join("gfx")).unwrap();
-        std::fs::write(
-            base.join("gfx/icon.tga"),
-            viewer_runtime::test_support::test_tga_rgba8(4, 4),
-        )
-        .unwrap();
-        let mut modded_tga = viewer_runtime::test_support::test_tga_rgba8(4, 4);
-        modded_tga[18..22].copy_from_slice(&[10, 20, 30, 255]);
-        std::fs::write(mod_dir.join("gfx/icon.tga"), modded_tga).unwrap();
-        std::fs::write(
-            mod_dir.join("gfx/later.tga"),
-            viewer_runtime::test_support::test_tga_rgba8(2, 2),
-        )
-        .unwrap();
-
-        let layers = Arc::new(
-            content_reader_layers::ResolvedLayers::from_folders(&[
-                (base.as_path(), &[][..]),
-                (mod_dir.as_path(), &[][..]),
-            ])
-            .unwrap(),
-        );
-        let deferred = |path: &[u8]| {
-            let decode = content_reader_image::native::Decode::default();
-            let decoded = content_reader_gui::gui::native::resources::stack_texture_or_recorded(
-                &layers, None, path, decode,
-            )
-            .unwrap()
-            .unwrap();
-            viewer_gpu::textures::GuiSource::deferred_stack(
-                Arc::clone(&layers), None, path.to_vec(), decode, &decoded.image,
-            )
-        };
-        let source = deferred(b"gfx/icon.tga");
-        assert!(!source.is_held());
-        let cache = TextureCache::new(SceneSources {
-            reader: crate::scene_content::TerrainReader {
-                layers: Arc::clone(&layers),
-                terrain: "map/terrain.bmp".into(),
-                heightmap_is_default: true,
-                atlas_of_palette: [0; 256],
-                terrain_indices: None,
-                quality: 0,
-                decode: content_reader_image::native::Decode::default(),
-            },
-            icon_images: vec![source, deferred(b"gfx/later.tga")],
-        });
-
-        let icons_a = cache.icons(&device_a, &queue_a).unwrap();
-        assert_eq!(icons_a.page_count(), 2);
-        assert!(icons_a.warnings().is_empty());
-        assert!(cache.uploaded_icons(&device_a).is_some());
-        let original = icons_a.view(0).unwrap();
-
-        let icons_b = cache.icons(&device_b, &queue_b).unwrap();
-        assert_eq!(icons_b.page_count(), 2);
-        assert!(icons_b.warnings().is_empty());
-        assert!(cache.uploaded_icons(&device_b).is_some());
-
-        std::fs::remove_file(mod_dir.join("gfx/icon.tga")).unwrap();
-        std::fs::remove_file(base.join("gfx/icon.tga")).unwrap();
-        std::fs::remove_file(mod_dir.join("gfx/later.tga")).unwrap();
-        assert_eq!(icons_a.view(1).unwrap().view.texture().width(), 1);
-        assert!(icons_a.warnings()[0].contains("gfx/later.tga"));
-        let fallback = icons_b.view(0).unwrap();
-        assert_eq!(fallback.view.texture().width(), 1);
-        assert_eq!(icons_a.view(0).unwrap().view, original.view);
-        assert_eq!(original.view.texture().width(), 4);
-        assert_eq!(icons_b.view(0).unwrap().view, fallback.view);
-        let warnings = icons_b.warnings();
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("gfx/icon.tga"), "{warnings:?}");
-
-        drop(icons_a);
-        assert!(cache.uploaded_icons(&device_a).is_none());
-        assert!(cache.uploaded_icons(&device_b).is_some());
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
 }

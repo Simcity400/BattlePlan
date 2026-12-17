@@ -28,7 +28,6 @@ impl Family for TimeChart {
     type State = ChartState;
     type Layout = ChartLayout;
     type Target = ChartTarget;
-    type Hover = (Option<ChartTarget>, Option<i32>, Option<f32>, Option<f32>);
 
     const FADES_IN_PLAY: bool = false;
 
@@ -38,18 +37,9 @@ impl Family for TimeChart {
         changed
     }
 
-    fn layout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>) -> ChartLayout {
+    fn layout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, TimeChart>>) -> ChartLayout {
         let tidy = tidied(model, state);
-        layout::layout(model, next, tidy.as_ref().unwrap_or(state), body, cx)
-    }
-
-    fn relayout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, TimeChart>) -> ChartLayout {
-        let tidy = tidied(model, state);
-        layout::relayout(model, next, tidy.as_ref().unwrap_or(state), body, cx, previous)
-    }
-
-    fn says_nothing(model: &TimeChartModel, layout: &ChartLayout) -> bool {
-        Self::empty(model, layout) || marks::says_nothing(layout)
+        layout::layout(model, next, tidy.as_ref().unwrap_or(state), body, cx, previous)
     }
 
     fn natural(model: &TimeChartModel, layout: &ChartLayout, state: &ChartState) -> Option<widget_core::natural::Natural> {
@@ -85,16 +75,13 @@ impl Family for TimeChart {
         }
     }
 
-    fn hover(state: &ChartState) -> Self::Hover {
-        (state.over.clone(), state.hover, state.pointer_x, state.pointer_y)
-    }
-
-    fn hovered(state: &ChartState, (over, hover, pointer_x, pointer_y): Self::Hover) -> ChartState {
-        ChartState { over, hover, pointer_x, pointer_y, ..state.clone() }
-    }
-
-    fn rest(model: &TimeChartModel, layout: &ChartLayout, _: &Self::Hover, rest: &widget_core::Rest<ChartTarget>) -> Self::Hover {
-        hovered_at(model, layout, rest.at, rest.over.as_ref())
+    fn rest(model: &TimeChartModel, layout: &ChartLayout, state: &mut ChartState, rest: &widget_core::Rest<ChartTarget>) -> bool {
+        let hover = hovered_at(model, layout, rest.at, rest.over.as_ref());
+        let changed = hover != (state.over.clone(), state.hover, state.pointer_x, state.pointer_y);
+        if changed {
+            (state.over, state.hover, state.pointer_x, state.pointer_y) = hover;
+        }
+        changed
     }
 
     fn settle(model: &TimeChartModel, layout: &ChartLayout, state: &ChartState) -> ChartState {
@@ -170,7 +157,7 @@ impl Family for TimeChart {
     }
 }
 
-fn hovered_at(model: &TimeChartModel, l: &ChartLayout, at: Point2, over: Option<&Hit<ChartTarget>>) -> <TimeChart as Family>::Hover {
+fn hovered_at(model: &TimeChartModel, l: &ChartLayout, at: Point2, over: Option<&Hit<ChartTarget>>) -> (Option<ChartTarget>, Option<i32>, Option<f32>, Option<f32>) {
     let hour = under(model, l, at, over);
     (over.map(|h| h.target.clone()), hour, hour.map(|_| at.x), hour.map(|_| at.y))
 }

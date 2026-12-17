@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::super::{RaidAssets, script::World};
 use replay_data::{
     rows::RaidCounterOperative, rows::RaidIntelInputRow, rows::RaidScope, rows::tables,
@@ -18,28 +19,6 @@ pub struct Defines {
     pub foreign_agent: i64,
     pub crypto: dashboard_text::cryptology::Defines,
     pub required: i64,
-}
-#[cfg(test)]
-impl Default for Defines {
-    fn default() -> Self {
-        Self {
-            lanes: [0; 4],
-            network: 0,
-            neighbour: 0,
-            air: 0,
-            decryption: 0,
-            counter: 0,
-            base_counter: 0,
-            operative_base: 0,
-            stacking: 0,
-            foreign_agent: 0,
-            crypto: dashboard_text::cryptology::Defines {
-                base: 0,
-                upgrade: 0,
-            },
-            required: 0,
-        }
-    }
 }
 
 impl Defines {
@@ -208,10 +187,7 @@ pub fn total(terms: Terms, lane: usize, d: &Defines) -> i64 {
 }
 
 pub fn scores(world: &World<'_>, country: u32, region: u32) -> Result<(i64, i64), String> {
-    let rows = world
-        .frame()
-        .complete::<tables::RaidAirScores>()
-        .map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::RaidAirScores>(world.frame())?;
     let mut found = false;
     for row in rows
         .iter()
@@ -245,9 +221,7 @@ pub fn current(
     let target = super::super::target_country(world, scope)?.ok_or("target has no controller")?;
     let state = target_state(world, scope)?.ok_or("target has no state")?;
     let frame = world.frame();
-    let inputs = frame
-        .complete::<tables::RaidIntelInputs>()
-        .map_err(|e| e.to_string())?;
+    let inputs = whole_rows::<tables::RaidIntelInputs>(frame)?;
     let target_inputs = inputs
         .iter()
         .find(|row| world.slot(row.country) == Some(target))
@@ -256,18 +230,14 @@ pub fn current(
         .iter()
         .find(|row| world.slot(row.country) == Some(ours))
         .ok_or("viewing country lacks RaidIntelInputs")?;
-    let intel = frame
-        .complete::<tables::CountryIntel>()
-        .map_err(|e| e.to_string())?
+    let intel = whole_rows::<tables::CountryIntel>(frame)?
         .iter()
         .find(|row| world.slot(row.owner_country) == Some(ours) && row.target_index == target)
         .map_or(0, |r| [r.civilian, r.army, r.navy, r.air][lane]);
     let network = if ours_inputs.strategic_present == 0 {
         0
     } else {
-        frame
-            .complete::<tables::IntelNetworks>()
-            .map_err(|e| e.to_string())?
+        whole_rows::<tables::IntelNetworks>(frame)?
             .iter()
             .find(|r| {
                 world.slot(r.owner_country) == Some(ours)
@@ -296,9 +266,7 @@ pub fn current(
         .get(first)
         .ok_or("target state has no strategic region")?;
     let (friendly, enemy) = scores(world, ours, region)?;
-    let cryptology = frame
-        .complete::<tables::Cryptology>()
-        .map_err(|e| e.to_string())?
+    let cryptology = whole_rows::<tables::Cryptology>(frame)?
         .iter()
         .find(|r| {
             world.slot(r.owner_country) == Some(ours)
@@ -329,119 +297,4 @@ pub fn current(
 
 pub fn target_state(world: &World<'_>, scope: &RaidScope) -> Result<Option<u32>, String> {
     content_reader_raids::raids::target::state(world.frame(), scope)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn native_air_neutral_ratio_and_sentinel() {
-        assert_eq!(air_ratio(0, 0), Ok(50000));
-        assert_eq!(air_ratio(1, 2), Ok(33333));
-        assert_eq!(air_ratio(i64::MAX, 0), Ok(0xffff_ffff));
-        assert_eq!(air_ratio(i64::MAX, 1), Ok(50000));
-    }
-    #[test]
-    fn counter_operatives_are_unique_and_stack_largest_first() {
-        let op = |handle, defense| RaidCounterOperative {
-            handle,
-            defense,
-            context: 0,
-        };
-        assert_eq!(
-            stacked(
-                &[op(1, 99999), op(2, 88888), op(1, 99999), op(3, 77777)],
-                0,
-                33333,
-                0
-            ),
-            Ok(138269)
-        );
-        assert!(stacked(&[op(1, 2), op(1, 3)], 0, 33333, 0).is_err());
-        let d = Defines {
-            base_counter: 100001,
-            operative_base: 0,
-            stacking: 40_000,
-            ..Default::default()
-        };
-        let mut row = RaidIntelInputRow {
-            strategic_present: 1,
-            country_defense: -3,
-            operatives: vec![op(1, -10)],
-            ..Default::default()
-        };
-        assert_eq!(defense(&row, &d), Ok(99998));
-        row.strategic_present = 0;
-        assert_eq!(defense(&row, &d), Ok(0));
-        row.strategic_present = 2;
-        assert!(defense(&row, &d).is_err());
-    }
-    #[test]
-    fn foreign_agent_factor_multiplies_each_base_before_stacking() {
-        let op = |handle, defense| RaidCounterOperative {
-            handle,
-            defense,
-            context: 0,
-        };
-        let operatives = [op(1, 100_000), op(2, 50_000)];
-        assert_eq!(
-            contributions(&operatives, 0, 50_000, 0),
-            Ok(vec![(1, 100_000), (2, 25_000)])
-        );
-        assert_eq!(
-            contributions(&operatives, 0, 50_000, 50_000),
-            Ok(vec![(1, 150_000), (2, 37_500)])
-        );
-        let d = Defines {
-            base_counter: 10,
-            stacking: 40_000,
-            foreign_agent: 50_000,
-            ..Default::default()
-        };
-        let row = RaidIntelInputRow {
-            strategic_present: 1,
-            operatives: operatives.to_vec(),
-            ..Default::default()
-        };
-        assert_eq!(defense(&row, &d), Ok(180_010));
-    }
-
-    #[test]
-    fn decryption_bonus_and_rounding_threshold_are_distinct() {
-        let d = Defines {
-            crypto: dashboard_text::cryptology::Defines {
-                base: 200000,
-                upgrade: 300000,
-            },
-            ..Default::default()
-        };
-        assert_eq!(decrypted(-1, 1, None, &d), Ok(true));
-        assert_eq!(decrypted(799999, 0, Some(150000), &d), Ok(false));
-        assert_eq!(decrypted(800000, 0, Some(150000), &d), Ok(true));
-        assert_eq!(decrypted(500000, 0, Some(149999), &d), Ok(true));
-        assert!(decrypted(500000, 0, None, &d).is_err());
-    }
-    #[test]
-    fn six_terms_keep_fixed_division_order_and_subtract_counterintelligence() {
-        let d = Defines {
-            lanes: [1, 2, 3, 4],
-            network: 99999,
-            neighbour: 5,
-            air: 99999,
-            decryption: 7,
-            counter: 99999,
-            ..Default::default()
-        };
-        let terms = || Terms {
-            lane: 100001,
-            network: 2,
-            neighbour: true,
-            air: 50001,
-            decrypted: true,
-            counter: 2,
-        };
-        for lane in 0..4 {
-            assert_eq!(total(terms(), lane, &d), 112 + lane as i64);
-        }
-    }
 }

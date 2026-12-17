@@ -599,10 +599,6 @@ impl Placed {
         self.outs.iter().filter_map(|o| o.spoken.as_ref())
     }
 
-    pub fn all_marks(&self) -> impl Iterator<Item = (u16, &Mark)> {
-        let own = self.marks.iter().chain(&self.scrolled).map(|(t, m)| (*t, m));
-        own.chain(self.outs.iter().flat_map(|o| o.marks.iter().map(move |m| (u16::try_from(o.column).unwrap_or(CELL), m))))
-    }
 }
 
 impl TableLayout {
@@ -665,8 +661,6 @@ impl TableLayout {
 }
 
 fn visit<T>(_: &T) {
-    #[cfg(test)]
-    crate::work::add(&crate::work::VISITS, 1);
 }
 
 pub struct TableRows<'a> {
@@ -869,14 +863,6 @@ pub(crate) fn marker_marks(words: &str, x0: f32, x1: f32, height: f32, cx: &Ctx<
     }
 }
 
-pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>) -> TableLayout {
-    build(model, next, state, body, cx, None)
-}
-
-pub fn relayout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, TableFamily>) -> TableLayout {
-    build(model, next, state, body, cx, Some(previous))
-}
-
 fn same_frame(a: &TableModel, b: &TableModel) -> bool {
     std::ptr::eq(a, b) || (a.spec == b.spec && order::same_store(&a.rows, &b.rows) && a.columns() == b.columns())
 }
@@ -941,7 +927,7 @@ fn scaled(model: &TableModel, c: &Col) -> bool {
     c.bars || matches!(model.look(c.column).kind, Kind::Track | Kind::Share | Kind::TwoWay | Kind::Shaded)
 }
 
-fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, TableFamily>>) -> TableLayout {
+pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, TableFamily>>) -> TableLayout {
     let st = &cx.styles.table;
     let spec = model.spec();
     let (before, mut old) = match previous {
@@ -1436,11 +1422,11 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     let sortable = order::sortable(model.spec(), c.column);
     let arrow = if sortable { st.sort_arrow_width } else { 0.0 };
     for reason in look.missing.iter().chain(&look.partial) {
-        widget_core::missing::met_as(&col.label, reason.as_str(), reason.cause(), Some(model.hour));
+        widget_core::missing::met_as(&col.label, reason.as_str(), None, Some(model.hour));
     }
     if let Some(crate::model::HeadGroup::Parts(parts)) = &look.head {
         for (part, reason) in parts.iter().filter_map(|p| Some((p, p.missing.as_ref()?))) {
-            widget_core::missing::met_as(&part.label, reason.as_str(), reason.cause(), Some(model.hour));
+            widget_core::missing::met_as(&part.label, reason.as_str(), None, Some(model.hour));
         }
     }
     let first = if look.kind.text_like() { Direction::Ascending } else { Direction::Descending };

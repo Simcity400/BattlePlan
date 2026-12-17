@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use dashboard_effects::ScriptedEffects;
 use super::{
     build::*,
@@ -412,10 +413,7 @@ fn stacked<'f>(
     };
     if matches!(mission.variant, BUILD_NETWORK | ROOT_OUT) {
         let controller = if mission.variant == BUILD_NETWORK {
-            let states = hour
-                .frame
-                .complete::<tables::States>()
-                .map_err(|error| error.to_string())?;
+            let states = whole_rows::<tables::States>(hour.frame)?;
             let state = states
                 .iter()
                 .find(|state| state.id as i32 == mission.state)
@@ -582,10 +580,7 @@ fn sources(
     let effect = mission
         .effect
         .ok_or("operative modifier sources were not captured")?;
-    let definitions = hour
-        .frame
-        .complete::<tables::ModifierDefinitions>()
-        .map_err(|error| error.to_string())?;
+    let definitions = whole_rows::<tables::ModifierDefinitions>(hour.frame)?;
     for modifier in &effect.modifiers {
         let definition = definitions
             .iter()

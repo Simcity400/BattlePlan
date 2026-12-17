@@ -2,12 +2,13 @@ use dataset::rows::reason;
 use dataset::{ART, NAME, PAINT, State, TAG};
 use views::common::COUNTRIES;
 use views::{Beside, Family, OptionSpec, Options, Population, Program, Read, View};
-use widget_data::model::{Cell, Table, Valid};
+use widget_data::model::{Valid};
 use widget_data::date::format_day;
 use widget_data::{Direction, Fixed, Format, Text, TextValue, Value};
 use widget_models::table::{Figure, Kind, TableBuilder, TableModel, TipLine};
 
 use crate::exiles::EXILES;
+use views::table::text;
 
 const OPTIONS: &[OptionSpec] = &[COUNTRIES];
 const READS: &[Read] = &[Read { dataset: &EXILES, params: &[] }, views::series::HOLDERS];
@@ -15,13 +16,6 @@ const ABSENT: &str = "The recording holds no exile reading for this country at t
 const MISSING: &str = "Governments in exile were not recorded";
 const EMPTY: &str = "No Governments In Exile";
 const CAP: &str = "Cap";
-
-fn text(t: &Table, row: usize, column: Option<usize>) -> Option<TextValue> {
-    match column.map(|c| t.cell(row, c)) {
-        Some(Cell::Text(text)) => Some(text.clone()),
-        _ => None,
-    }
-}
 
 fn withheld(population: &Population) -> Option<String> {
     match (&population.refused, population.unplaced) {

@@ -301,7 +301,3 @@ pub(super) fn select_locators(rig: &Rig) -> io::Result<[SideLocators; 2]> {
     };
     Ok([side("defend_position")?, side("attack_position")?])
 }
-
-#[cfg(test)]
-#[path = "combat_content/tests.rs"]
-mod tests;

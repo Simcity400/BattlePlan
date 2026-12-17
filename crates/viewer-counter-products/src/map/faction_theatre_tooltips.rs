@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::counter_content;
 use content_reader_country_names::country_names::CountryNames;
 use content_reader_localisation::localisation::{Argument as Arg, Localisation};
@@ -62,7 +63,7 @@ pub struct Facts {
 const LINE: &str = "faction theatre";
 
 pub fn build(content: &counter_content::Content, frame: &DecodedFrame, faction: u64, ordinal: u32) -> Tooltip {
-    let row = frame.complete::<tables::FactionTheatres>().map_err(|e| e.to_string()).and_then(|rows| {
+    let row = whole_rows::<tables::FactionTheatres>(frame).and_then(|rows| {
         rows.binary_search_by_key(&(faction, ordinal), |row| (row.faction, row.ordinal))
             .map(|at| &rows[at])
             .map_err(|_| format!("FactionTheatres holds no theatre {ordinal} of faction {faction}"))
@@ -94,7 +95,7 @@ pub fn facts(
         .and_then(|bytes| String::from_utf8(bytes.to_vec()).map_err(|_| "the stored theatre name is not UTF-8".to_owned()));
     let links = std::cell::OnceCell::new();
     let slot = |raw: u32| -> Fact<u32> {
-        let links = links.get_or_init(|| frame.complete::<tables::CountryLinks>().map_err(|e| e.to_string())).as_ref().map_err(Clone::clone)?;
+        let links = links.get_or_init(|| whole_rows::<tables::CountryLinks>(frame)).as_ref().map_err(Clone::clone)?;
         links
             .binary_search_by_key(&raw, |row| row.id)
             .map(|at| links[at].canonical_slot)
@@ -138,7 +139,7 @@ pub fn facts(
 }
 
 fn leader(loc: &Localisation, recorded_language: &str, frame: &DecodedFrame, handle: u64) -> Fact<Leader> {
-    let leaders = frame.complete::<tables::UnitLeaders>().map_err(|e| e.to_string())?;
+    let leaders = whole_rows::<tables::UnitLeaders>(frame)?;
     let row = leaders
         .binary_search_by_key(&handle, |row| u64::from(row.id) << 32 | u64::from(row.reference_type))
         .map(|at| &leaders[at])
@@ -238,6 +239,3 @@ fn joined<T>(loc: &Localisation, items: &[T], empty: &str, item: impl Fn(&T) -> 
     }
     Ok((count, out))
 }
-
-#[cfg(test)]
-mod tests;

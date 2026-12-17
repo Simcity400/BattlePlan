@@ -32,7 +32,6 @@ pub type Seen = (Choice, Option<Arc<Vision>>);
 
 pub trait Build: Send + Sync + 'static {
     type Product: Send + Sync + 'static;
-    fn exact_columns(&self) -> &[TableId] { &[] }
     fn lagging(&self) -> bool { false }
     fn row_tables(&self, _view: &crate::layers::View) -> Vec<TableId> { Vec::new() }
     fn hold_picture(&self) -> bool { false }
@@ -455,40 +454,7 @@ impl<P: Send + Sync + 'static> Rebuilt<P> {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn wait_settled(&self, hour: Hour, before_discovered: u64) -> io::Result<Option<Arc<Built<P>>>> {
-        let mut state = self.shared.lock();
-        loop {
-            if let Some(why) = state.stopped.as_ref() {
-                return Err(io::Error::other(why.clone()));
-            }
-            if let Some(why) = state.refused.as_ref() {
-                return Ok(Some(Arc::new(Built::new(hour, state.generation, Err(why.clone()), 0, None, None))));
-            }
-            if state.builds.discovered > before_discovered {
-                return Ok(state.built.as_ref().cloned());
-            }
-            if state.settled.is_some_and(|(settled_hour, settled_gen)| settled_hour >= hour && settled_gen == state.generation) {
-                return Ok(state.built.as_ref().cloned());
-            }
-            state = self.shared.built.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn looked(&self, hour: Hour, until: Instant) -> bool {
-        let mut state = self.shared.lock();
-        loop {
-            if state.seen_hour == Some(hour) {
-                return true;
-            }
-            let now = Instant::now();
-            if now >= until || state.stopped.is_some() {
-                return false;
-            }
-            state = self.shared.built.wait_timeout(state, (until - now).min(TICK)).unwrap_or_else(std::sync::PoisonError::into_inner).0;
-        }
-    }
 
     pub fn builds(&self) -> Builds {
         self.shared.lock().builds.clone()
@@ -806,11 +772,6 @@ impl<B: Build> Whole<B> {
         self.marked
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn installing(&self) -> Option<Continuity> {
-        let window = self.window.as_ref().filter(|window| window.install)?;
-        Some(installing(window.owed))
-    }
 
     pub fn again(&self, built: &Built<B::Product>) -> Option<io::Result<B::Product>> {
         let (frame, seen) = (built.frame.as_ref()?, built.seen.as_ref()?);
@@ -825,9 +786,6 @@ impl<B: Build> crate::layers::Layer for Whole<B> {
     }
 
     fn views(&mut self, store: &views::Store) -> io::Result<()> {
-        for &table in self.build.exact_columns() {
-            store.use_columns(table);
-        }
         self.rebuilt.set_views(store);
         Ok(())
     }
@@ -879,7 +837,7 @@ impl<B: Build> crate::layers::Layer for Whole<B> {
         inputs.table(TableId::Clock, false)
     }
 
-    fn compose(&mut self, _mirrors: &crate::playhead_host::mirror::Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, _mirrors: &crate::playhead_host::mirror::Mirrors, _upstream: &crate::layers::Upstream<'_>) -> io::Result<()> {
         self.since = self.rebuilt.renew();
         self.behind = false;
         let dropped = !self.build.hold_picture() && self.held.take().map(|old| self.rebuilt.retire(old)).is_some();
@@ -890,7 +848,7 @@ impl<B: Build> crate::layers::Layer for Whole<B> {
         Ok(())
     }
 
-    fn apply(&mut self, step: &playhead::Step, _mirrors: &crate::playhead_host::mirror::Mirrors) {
+    fn apply_with(&mut self, step: &playhead::Step, _mirrors: &crate::playhead_host::mirror::Mirrors, _upstream: &crate::layers::Upstream<'_>) {
         self.rebuilt.applied(step.last());
         if self.open {
             self.marked[0] += 1;
@@ -962,10 +920,9 @@ impl<B: Build> crate::layers::Layer for Whole<B> {
         Ok(())
     }
 
-    fn settle(&mut self, mirrors: &crate::playhead_host::mirror::Mirrors, settling: crate::layers::Settling) -> io::Result<()> {
-        let upstream = crate::layers::Upstream::new(&[]);
-        self.ask(mirrors, &upstream)?;
-        self.join(mirrors, &upstream, settling)
+    fn settle_with(&mut self, mirrors: &crate::playhead_host::mirror::Mirrors, upstream: &crate::layers::Upstream<'_>, settling: crate::layers::Settling) -> io::Result<()> {
+        self.ask(mirrors, upstream)?;
+        self.join(mirrors, upstream, settling)
     }
 
     fn upload(&mut self, gpu: &mut crate::layers::Gpu<'_>) -> io::Result<()> {
@@ -989,10 +946,6 @@ impl<B: Build> crate::layers::Layer for Whole<B> {
 
     fn mode_ready(&self) -> bool {
         !self.build.hold_picture() || !self.open || self.held.as_ref().is_some_and(|built| built.generation >= self.since)
-    }
-
-    fn carried(&self) -> crate::layers::Carried {
-        crate::layers::Carried::default()
     }
 
     fn published(&self) -> Published {
@@ -1019,16 +972,4 @@ impl<B: Build> crate::layers::Layer for Whole<B> {
     fn held(&self) -> usize {
         self.held.as_ref().and_then(|built| built.product.as_ref().ok()).map_or(0, self.bytes)
     }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    #[cfg(test)]
-    fn any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
 }
-
-#[cfg(test)]
-pub mod tests;

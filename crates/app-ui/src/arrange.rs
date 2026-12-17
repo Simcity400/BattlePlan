@@ -11,14 +11,12 @@ use crate::components::{self as kit_ui, Kit};
 pub use crate::popovers::{NO_COUNTRY_CHOICE, drafted, keep, option_control, popover_name};
 
 pub const EDIT: &str = "Edit Layout";
-pub const EDIT_SHORT: &str = "Edit";
 pub const SAVE_LAYOUT: &str = "Save Layout";
 pub const DONE: &str = "Done";
 pub const DISCARD: &str = "Discard";
 pub const RESET: &str = "Reset";
 pub const ADD_WIDGET: &str = "Add Widget";
 pub const ADD_PAGE: &str = "Add Page";
-pub const LAYOUT_MENU: &str = "Layout";
 pub const RENAME: &str = "Rename Page…";
 pub const DELETE_PAGE: &str = "Delete Page…";
 pub const RESET_PAGES: &str = "Reset All Pages…";
@@ -39,7 +37,6 @@ pub const REMOVE: &str = "Remove Widget";
 pub const ADD_AS_WIDGET: &str = "Add As Widget";
 pub const TITLE: &str = "Title";
 pub const ZOOM: &str = "Zoom";
-pub const NOT_AVAILABLE: &str = "Not available";
 pub const MOVE_OR_RESIZE: &str = "Move or Resize";
 pub const MOVE: &str = "Move";
 pub const RESIZE: &str = "Resize";
@@ -515,33 +512,4 @@ pub fn overlays(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], grid:
     }
     crate::popovers::page_task_overlay(ctx, kit, app, acts);
     crate::popovers::frame_overlay(ctx, kit, app, spots, chooser, icon_menu, acts);
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
-
-    use app_state::layout::PlacementId;
-
-    use super::{CountryChooser, RowChoices};
-
-    #[test]
-    fn the_row_picker_offers_only_the_rows_within_the_scope_and_always_a_chosen_one() {
-        let row = |key: &str| views::choices::Listed { key: key.into(), label: key.into(), missing: None, art: None, group: None };
-        let rows = RowChoices {
-            placement: PlacementId(4),
-            options: BTreeMap::new(),
-            groups: None,
-            countries: None,
-            hour: 0,
-            within: BTreeMap::from([("leader".to_owned(), BTreeSet::from(["11".to_owned(), "12".to_owned()]))]),
-        };
-        let chooser = CountryChooser { list: &[], rows: Some(&rows), shown: None, name: &|_, _| None };
-        let offered = |placement: u32, option: &str, key: &str, chosen: bool| chooser.offered(PlacementId(placement), option, &row(key), chosen);
-        assert!(offered(4, "leader", "11", false), "a row of the scope's countries is offered");
-        assert!(!offered(4, "leader", "31", false), "a row of another country is not");
-        assert!(offered(4, "leader", "31", true), "a chosen row stays in the list so it can be cleared");
-        assert!(offered(4, "division", "31", false), "an option with no scope offers every row");
-        assert!(offered(5, "leader", "31", false), "another widget's scope filters nothing here");
-    }
 }

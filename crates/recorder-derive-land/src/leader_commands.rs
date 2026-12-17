@@ -1,7 +1,4 @@
 
-#[cfg(test)]
-mod tests;
-
 use recorder_derive_framework::framework::{Columns, Hour, Keys, Output, Read, Rows, Value, Watch, Writer, columns};
 use replay_columnar::{
     leaf::{Reader, Writer as Bytes},

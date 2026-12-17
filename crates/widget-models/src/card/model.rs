@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use widget_data::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Reader, Refusal, Row, RowKey, Scalars, ScalarsDelta, Spec, Table, TableDelta, Valid, Writer};
+use widget_data::model::{Cell, Column, DeltaError, Model, Refusal, Row, RowKey, Scalars, ScalarsDelta, Spec, Table, TableDelta, Valid};
 use widget_data::value::{Reason, Text};
 use widget_data::{Art, Format, NumberFormat, Percent, TextValue, Value};
 use crate::meter::{Figure, MeterBuilder, MeterDelta, MeterModel, MeterMut, Who};
@@ -157,8 +157,6 @@ pub enum HeroLook {
     Skill,
     Badge,
 }
-
-pub const HERO_LOOKS: &[HeroLook] = &[HeroLook::Figure, HeroLook::Skill, HeroLook::Badge];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ArtShape {
@@ -965,10 +963,6 @@ impl CardBuilder {
         self
     }
 
-    pub fn change_label(&mut self, label: &str) -> &mut Self {
-        self.spec.change = Arc::from(label);
-        self
-    }
 
     pub fn art_shape(&mut self, shape: ArtShape) -> &mut Self {
         self.spec.art = Some(shape);
@@ -996,15 +990,7 @@ impl CardBuilder {
         self
     }
 
-    pub fn meter_max_label(&mut self, label: &str) -> &mut Self {
-        self.meters.max_label(label);
-        self
-    }
 
-    pub fn meter_note_label(&mut self, label: &str) -> &mut Self {
-        self.meters.note_label(label);
-        self
-    }
 
     pub fn profile(&mut self, name: TextValue) -> ProfileMut<'_> {
         let profile = self.profile.insert(Profile { name: Some(name), ..Profile::default() });
@@ -1043,12 +1029,6 @@ impl CardBuilder {
         self.meters.meter(key, who, value, max)
     }
 
-    pub fn meter_detail(&mut self, detail: &str) -> &mut Self {
-        if let Some(Entry::Meter { detail: d, .. }) = self.entries.last_mut() {
-            *d = Text::new(detail).ok();
-        }
-        self
-    }
 
     pub fn build(self) -> Result<Valid<CardModel>, Refusal> {
         let CardBuilder { hour, mut spec, flag, profile: drawn_profile, heroes, entries, meters, tips: tip_rows } = self;
@@ -1174,97 +1154,3 @@ impl CardBuilder {
     }
 }
 
-fn tag<T: PartialEq>(all: &[T], v: &T) -> u8 {
-    all.iter().position(|x| x == v).and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX)
-}
-
-fn pick<T: Copy>(all: &[T], r: &mut Reader<'_>) -> Result<T, CodecError> {
-    let t = r.u8()?;
-    all.get(usize::from(t)).copied().ok_or(CodecError::BadTag(t))
-}
-
-impl Codec for Hero {
-    fn encode(&self, w: &mut Writer) {
-        w.str(&self.key);
-        w.str(&self.label);
-        self.format.encode(w);
-        w.opt(&self.change, |w, f| f.encode(w));
-        w.u8(tag(HERO_LOOKS, &self.look));
-        w.opt(&self.art, |w, a| a.encode(w));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Hero {
-            key: r.str()?,
-            label: r.str()?,
-            format: Format::decode(r)?,
-            change: r.opt(Format::decode)?,
-            look: pick(HERO_LOOKS, r)?,
-            art: r.opt(Art::decode)?,
-        })
-    }
-}
-
-impl Codec for CardSpec {
-    fn encode(&self, w: &mut Writer) {
-        w.list(&self.heroes, |w, h| h.encode(w));
-        w.str(&self.change);
-        w.bool(self.date);
-        w.bool(self.flag);
-        w.opt(&self.art, |w, a| w.u8(tag(SHAPES, a)));
-        w.bool(self.place);
-        w.bool(self.state);
-        w.bool(self.gutter);
-        w.bool(self.strong);
-        w.bool(self.plate);
-        w.opt(&self.empty, |w, e| e.encode(w));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(CardSpec {
-            heroes: r.list(Hero::decode)?,
-            change: r.str()?,
-            date: r.bool()?,
-            flag: r.bool()?,
-            art: r.opt(|r| pick(SHAPES, r))?,
-            place: r.bool()?,
-            state: r.bool()?,
-            gutter: r.bool()?,
-            strong: r.bool()?,
-            plate: r.bool()?,
-            empty: r.opt(widget_data::body::Empty::decode)?,
-        })
-    }
-}
-
-impl Codec for CardModel {
-    fn encode(&self, w: &mut Writer) {
-        w.i64(i64::from(self.hour));
-        self.spec.encode(w);
-        self.head.encode(w);
-        self.rows.encode(w);
-        self.meters.encode(w);
-        self.tips.encode(w);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let hour = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
-        Ok(CardModel { hour, spec: Spec::decode(r)?, head: Scalars::decode(r)?, rows: Table::decode(r)?, meters: MeterModel::decode(r)?, tips: Table::decode(r)? })
-    }
-}
-
-impl Codec for CardDelta {
-    fn encode(&self, w: &mut Writer) {
-        w.opt(&self.hour, |w, h| w.i64(i64::from(*h)));
-        w.opt(&self.spec, |w, s| s.encode(w));
-        self.head.encode(w);
-        self.rows.encode(w);
-        self.meters.encode(w);
-        self.tips.encode(w);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let hour = r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?;
-        Ok(CardDelta { hour, spec: r.opt(CardSpec::decode)?, head: ScalarsDelta::decode(r)?, rows: TableDelta::decode(r)?, meters: MeterDelta::decode(r)?, tips: TableDelta::decode(r)? })
-    }
-}

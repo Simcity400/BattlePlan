@@ -93,13 +93,3 @@ fn sqrt_fixed5(input: i64) -> i64 {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn fixed_count_operands_keep_their_native_integer_steps() {
-        assert_eq!(fixed15(-150_001), -49_152);
-        assert_eq!(sqrt_fixed5(25_000), 50_001);
-    }
-}

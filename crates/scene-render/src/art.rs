@@ -145,13 +145,7 @@ impl ArtAtlas {
         self.entries.get(id as usize).is_some_and(Option::is_some)
     }
 
-    pub fn name(&self, id: u32) -> Option<&str> {
-        self.entries.get(id as usize)?.as_ref().map(|e| e.name.as_str())
-    }
 
-    pub fn is_placeholder(&self, id: u32) -> bool {
-        self.entries.get(id as usize).is_some_and(|e| e.as_ref().is_some_and(|e| e.image.is_none()))
-    }
 
     pub fn cpu_bytes(&self) -> u64 {
         self.entries.iter().flatten().filter_map(|e| e.image.as_ref()).map(|i| i.padded.capacity() as u64).sum::<u64>() + (self.table.capacity() * size_of::<ArtGpu>()) as u64

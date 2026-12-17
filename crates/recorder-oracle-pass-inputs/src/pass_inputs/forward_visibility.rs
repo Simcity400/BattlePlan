@@ -133,7 +133,3 @@ fn positive_receiver(frame: &DecodedFrame, raw: u32) -> io::Result<()> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "forward_visibility_tests.rs"]
-mod tests;

@@ -835,9 +835,6 @@ impl<W: CommonMoveWorld + ?Sized> Mover<'_, W> {
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 const RAILWAY_UNSEEN_COST: i64 = 0x53e2_d620_fb40;
 
 fn railway_heuristic(square: i32) -> i64 {

@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use widget_data::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Paint, Reader, Refusal, Row, RowKey, Spec, Table, TableDelta, TableError, Valid, Writer};
+use widget_data::model::{Cell, Column, DeltaError, Model, Paint, Refusal, Row, RowKey, Spec, Table, TableDelta, TableError, Valid};
 use widget_data::value::{Direction, Reason, Text, compare_rows, ranks_zero};
 use widget_data::{Art, Fixed, Format, TextValue, Value};
 
@@ -17,16 +17,12 @@ pub enum Form {
     Net,
 }
 
-const FORMS: &[Form] = &[Form::Race, Form::Shares, Form::Stacked, Form::Paired, Form::StackedPair, Form::Split, Form::Net];
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AxisChoice {
     Auto,
     On,
     Off,
 }
-
-const AXES: &[AxisChoice] = &[AxisChoice::Auto, AxisChoice::On, AxisChoice::Off];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Head {
@@ -36,22 +32,10 @@ pub enum Head {
     Ratio,
 }
 
-const HEADS: &[Head] = &[Head::Name, Head::Left, Head::Right, Head::Ratio];
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RatioTone {
     Neutral,
     HigherIsBetter,
-}
-
-const TONES: &[RatioTone] = &[RatioTone::Neutral, RatioTone::HigherIsBetter];
-
-fn tag_of<T: PartialEq>(all: &[T], it: &T) -> u8 {
-    all.iter().position(|x| x == it).and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX)
-}
-
-fn of_tag<T: Copy>(all: &[T], tag: u8) -> Result<T, CodecError> {
-    all.get(usize::from(tag)).copied().ok_or(CodecError::BadTag(tag))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1081,177 +1065,5 @@ impl BarsBuilder {
             }
         }
         Ok(BarsModel { hour: self.hour, spec: Spec(self.spec), rows: self.table })
-    }
-}
-
-impl Codec for BarsSpec {
-    fn encode(&self, w: &mut Writer) {
-        w.u8(FORMS.iter().position(|f| *f == self.form).and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX));
-        w.u8(AXES.iter().position(|f| *f == self.axis).and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX));
-        w.opt(&self.scale_max, |w, f| f.encode(w));
-        self.axis_format.encode(w);
-        w.opt(&self.caption, |w, t| t.encode(w));
-        for s in [&self.unit, &self.caption_right, &self.left_header, &self.right_header, &self.readout_header] {
-            w.opt(s, |w, s| w.str(s));
-        }
-        w.bool(self.ranks);
-        w.opt(&self.top, |w, t| w.u64(u64::from(*t)));
-        w.opt(&self.followed, |w, k| k.encode(w));
-        w.bool(self.emphasis);
-        w.bool(self.cues);
-        w.opt(&self.unranked, |w, s| w.str(s));
-        w.opt(&self.unsplit, |w, s| w.str(s));
-        w.opt(&self.empty, |w, e| e.encode(w));
-        w.list(&self.warnings, |w, s| w.str(s));
-        w.list(&self.hatched, |w, s| w.str(s));
-        w.bool(self.counts);
-        w.bool(self.segment_labels);
-        w.opt(&self.name_header, |w, s| w.str(s));
-        w.opt(&self.bar_header, |w, (full, short)| {
-            w.str(full);
-            w.str(short);
-        });
-        w.opt(&self.ratio, |w, (t, decimals)| {
-            w.u8(tag_of(TONES, t));
-            w.u8(*decimals);
-        });
-        w.opt(&self.order, |w, h| w.u8(tag_of(HEADS, h)));
-        w.list(&self.foot, |w, phrase| phrase.encode(w));
-        w.bool(self.balance);
-        w.bool(self.tracks);
-        w.opt(&self.drill, |w, d| d.encode(w));
-        w.opt(&self.total, |w, t| t.encode(w));
-        self.legend.encode(w);
-        w.list(&self.hidden, |w, id| w.str(id));
-        w.list(&self.named_parts, |w, id| w.str(id));
-        w.bool(self.own_parts);
-        w.list(&self.part_art, |w, (key, art)| {
-            w.str(key);
-            art.encode(w);
-        });
-        w.opt(&self.kept, |w, k| {
-            w.list(&k.opened, |w, id| w.str(id));
-            w.list(&k.colours, |w, (id, c)| {
-                w.str(id);
-                w.u8(*c);
-            });
-        });
-        w.opt(&self.counted, |w, &(top, of)| {
-            w.u64(u64::from(top));
-            w.u64(u64::from(of));
-        });
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let tag = r.u8()?;
-        let form = *FORMS.get(usize::from(tag)).ok_or(CodecError::BadTag(tag))?;
-        let tag = r.u8()?;
-        let axis = *AXES.get(usize::from(tag)).ok_or(CodecError::BadTag(tag))?;
-        let scale_max = r.opt(Fixed::decode)?;
-        let axis_format = Format::decode(r)?;
-        let caption = r.opt(TextValue::decode)?;
-        let unit = r.opt(Reader::str)?;
-        let caption_right = r.opt(Reader::str)?;
-        let left_header = r.opt(Reader::str)?;
-        let right_header = r.opt(Reader::str)?;
-        let readout_header = r.opt(Reader::str)?;
-        let ranks = r.bool()?;
-        let top = r.opt(|r| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber))?;
-        let followed = r.opt(RowKey::decode)?;
-        let emphasis = r.bool()?;
-        let cues = r.bool()?;
-        let unranked = r.opt(Reader::str)?;
-        let unsplit = r.opt(Reader::str)?;
-        let empty = r.opt(widget_data::body::Empty::decode)?;
-        let warnings = r.list(Reader::str)?.into();
-        let hatched = r.list(Reader::str)?.into();
-        let counts = r.bool()?;
-        let segment_labels = r.bool()?;
-        let name_header = r.opt(Reader::str)?;
-        let bar_header = r.opt(|r| Ok((r.str()?, r.str()?)))?;
-        let ratio = r.opt(|r| Ok((of_tag(TONES, r.u8()?)?, r.u8()?)))?;
-        let order = r.opt(|r| of_tag(HEADS, r.u8()?))?;
-        let foot = r.list(widget_data::frame::Phrase::decode)?;
-        let balance = r.bool()?;
-        let tracks = r.bool()?;
-        let drill = r.opt(widget_data::Drillable::decode)?;
-        let total = r.opt(widget_data::frame::Total::decode)?;
-        let legend = widget_data::legend_at::LegendAt::decode(r)?;
-        let hidden = r.list(Reader::str)?.into();
-        let named_parts = r.list(Reader::str)?.into();
-        let own_parts = r.bool()?;
-        let part_art = r.list(|r| Ok((r.str()?, Art::decode(r)?)))?;
-        let kept = r.opt(|r| Ok(widget_data::drill::Kept { opened: r.list(Reader::str)?, colours: r.list(|r| Ok((r.str()?, r.u8()?)))? }))?;
-        let counted = r.opt(|r| Ok((u32::try_from(r.u64()?).unwrap_or(u32::MAX), u32::try_from(r.u64()?).unwrap_or(u32::MAX))))?;
-        Ok(BarsSpec {
-            form,
-            axis,
-            scale_max,
-            axis_format,
-            unit,
-            caption,
-            caption_right,
-            left_header,
-            right_header,
-            readout_header,
-            ranks,
-            top,
-            followed,
-            emphasis,
-            cues,
-            unranked,
-            unsplit,
-            empty,
-            warnings,
-            hatched,
-            counts,
-            segment_labels,
-            name_header,
-            bar_header,
-            ratio,
-            order,
-            foot,
-            balance,
-            tracks,
-            drill,
-            total,
-            legend,
-            hidden,
-            named_parts,
-            own_parts,
-            part_art,
-            kept,
-            counted,
-        })
-    }
-}
-
-impl Codec for BarsModel {
-    fn encode(&self, w: &mut Writer) {
-        w.i64(i64::from(self.hour));
-        self.spec.encode(w);
-        self.rows.encode(w);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let hour = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
-        let spec: Spec<BarsSpec> = Spec::decode(r)?;
-        let rows = Table::decode(r)?;
-        check(spec.0.form, &rows).map_err(|e| CodecError::Refused(e.into()))?;
-        Ok(BarsModel { hour, spec, rows })
-    }
-}
-
-impl Codec for BarsDelta {
-    fn encode(&self, w: &mut Writer) {
-        w.opt(&self.hour, |w, h| w.i64(i64::from(*h)));
-        w.opt(&self.spec, |w, s| s.encode(w));
-        self.rows.encode(w);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let hour = r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?;
-        let spec = r.opt(BarsSpec::decode)?;
-        Ok(BarsDelta { hour, spec, rows: TableDelta::decode(r)? })
     }
 }

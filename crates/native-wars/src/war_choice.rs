@@ -11,6 +11,7 @@ use widget_data::{Art, Bound, Fixed, TextValue, Value};
 
 use crate::contributions::{ACTIVE, AS_OF, ATTACKS, CONTRIBUTIONS, MEASURE_COLUMNS, OUTSIDE, PARTICIPANTS, SIDE, SLOT, WAR};
 use crate::war_history::{DEFENDER, INSTIGATOR, KIND, LABEL, VIEWPOINT, WAR_LABELS, WAR_ROW};
+pub use views::history::data_paint;
 
 pub static WAR_CHOICES: Choices = Choices {
     dataset: &WAR_LABELS,
@@ -86,13 +87,6 @@ struct GroupedWar {
     participants: usize,
     outside: usize,
     sides: [SideData; 2],
-}
-
-pub fn data_paint(paint: Option<Paint>) -> Option<Paint> {
-    match paint {
-        Some(Paint::Role(_)) | None => None,
-        Some(other) => Some(other),
-    }
 }
 
 pub fn as_of_text(as_of: i32, hour: i32) -> Option<String> {
@@ -180,9 +174,7 @@ fn read_meta(beside: &Beside<'_>) -> HashMap<String, WarMeta> {
 }
 
 pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<views::Followed<SelectedWar>, views::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let explicit = match options.row(WAR_OPTION.name) {
         Some(_) => Some(views::choices::one(options, beside, &WAR_OPTION)?),
         None => None,

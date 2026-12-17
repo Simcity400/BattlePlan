@@ -590,7 +590,7 @@ fn name_width(size: Size, cx: &Ctx<'_>) -> f32 {
 fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &Ctx<'_>) -> (Geo, legend::Placed) {
     let st = &cx.styles.heat_matrix;
     let spec = &model.spec.0;
-    let size = Size::of(body, cx);
+    let size = Size::breakdown(body, cx);
     let wide = size == Size::Wide;
     let max_lines = widget_core::paint::legend_lines(LegendAt::Top, body.height(), cx);
     let (legend_at, plot) = if legend.is_empty() {
@@ -1090,14 +1090,6 @@ fn cell_form(m: &MatrixModel, rows: (usize, usize), slots: &[(usize, f32)]) -> O
     widget_core::format::set_forms(&values, &m.spec.0.scale.format).into_iter().find(widget_core::format::Shared::compacted)
 }
 
-pub fn layout(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixState, body: Rect, cx: &Ctx<'_>) -> MatrixLayout {
-    layout_from(model, next, state, body, cx, None)
-}
-
-pub fn relayout(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, HeatMatrix>) -> MatrixLayout {
-    layout_from(model, next, state, body, cx, Some(previous))
-}
-
 fn drilled(model: &MatrixModel, state: &MatrixState, body: Rect, cx: &Ctx<'_>, previous: Option<&mut Previous<'_, HeatMatrix>>) -> Option<Box<Drilled>> {
     let m = drilled_model(model, state)?;
     let s = parts_state(state);
@@ -1106,13 +1098,13 @@ fn drilled(model: &MatrixModel, state: &MatrixState, body: Rect, cx: &Ctx<'_>, p
         Some((d, parts_state(p.state), p.body))
     });
     let layout = match prior {
-        Some((d, ps, pb)) => <Breakdown as Family>::relayout(&m, None, &s, body, cx, Previous { model: &d.model, next: None, state: &ps, body: pb, layout: d.layout }),
-        None => <Breakdown as Family>::layout(&m, None, &s, body, cx),
+        Some((d, ps, pb)) => <Breakdown as Family>::layout(&m, None, &s, body, cx, Some(Previous { model: &d.model, next: None, state: &ps, body: pb, layout: d.layout })),
+        None => <Breakdown as Family>::layout(&m, None, &s, body, cx, None),
     };
     Some(Box::new(Drilled { model: m, layout }))
 }
 
-fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, HeatMatrix>>) -> MatrixLayout {
+pub fn layout(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, HeatMatrix>>) -> MatrixLayout {
     let st = &cx.styles.heat_matrix;
     let mut previous = match previous {
         Some(p) if p.model == model && p.next == next && p.state == state && p.body == body => return p.layout,

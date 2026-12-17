@@ -99,6 +99,3 @@ impl ReceiverWars {
         self.targets.binary_search(&target_slot).is_ok()
     }
 }
-
-#[cfg(test)]
-mod tests;

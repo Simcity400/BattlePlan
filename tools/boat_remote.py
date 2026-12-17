@@ -229,7 +229,7 @@ def safe_path(name):
     return p
 
 def shared_cache():
-    """Runs this machine's Cargo through mbx, the compile cache the workstation uses (ADR 1001), installing it once. Plain Cargo when it cannot be had."""
+    """Runs this machine's Cargo through mbx, the compile cache the workstation uses, installing it once. Plain Cargo when it cannot be had."""
     plain = os.environ['PATH']
     os.environ['PATH'] = f'{MBX_SHIM}:{MBX_BIN}:{plain}'
     ready = bool(shutil.which('mbx')) or subprocess.run(['bash', '-c', MBX_INSTALL]).returncode == 0

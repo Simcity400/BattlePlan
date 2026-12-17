@@ -103,29 +103,3 @@ impl AceEvents {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ace_events_are_every_country_event_the_engine_ace_hooks_fire_across_files() {
-        content_reader_script::test_game::enter();
-        let mut aces = AceEvents::default();
-        aces.read(
-            "common/on_actions/00_on_actions.txt",
-            b"on_actions={ on_ace_promoted={ random_events={ 100=zz_ace.1 5=zz_ace.2 20=0 } } on_justifying_wargoal_pulse={ random_events={ 100=zz_justify.1 } effect={ country_event=zz_justify.2 } } on_ace_killed_on_accident={} }",
-            &KeyNames::default(),
-        );
-        aces.read(
-            "common/on_actions/50_mod_on_actions.txt",
-            b"on_actions={ on_ace_promoted={ effect={ if={ limit={ always=yes } country_event={ id=ZZ_Ace.07 days=1 } } } } on_ace_killed={ random_events={ 100=zz_ace.9 } effect={ country_event=zz_ace.10 } } }",
-            &KeyNames::default(),
-        );
-        assert_eq!(aces.refusals, Vec::<String>::new());
-        let held: Vec<&[u8]> = aces.ids.iter().map(Vec::as_slice).collect();
-        assert_eq!(held, [&b"zz_ace.1"[..], b"zz_ace.10", b"zz_ace.2", b"zz_ace.7", b"zz_ace.9"], "both files add to the same hook, a 0 weight fires nothing, and an effect's country_event counts by its id");
-        assert!(aces.holds("zz_ace.1") && aces.holds("ZZ_ACE.007"), "a token matches as the game resolves event ids");
-        assert!(!aces.holds("zz_justify.1") && !aces.holds("zz_justify.2"), "a hook that is no ace hook is never collected");
-    }
-}

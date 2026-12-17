@@ -1,7 +1,7 @@
+use viewer_models::entity_animation::Random;
+use viewer_foundation::tables::whole_rows;
 use content_reader_mesh::mesh::MeshProducts as _;
 
-#[cfg(test)]
-use viewer_models::aircraft_events::callback;
 use viewer_models::aircraft_events::scenario_side_requests;
 use dashboard_core::protocol::AirMission;
 use std::sync::Mutex;
@@ -236,37 +236,6 @@ impl FlightDefines {
         Ok(out)
     }
 
-    #[cfg(test)]
-    fn fixture() -> Self {
-        let sizing = FamilyDefines {
-            factor: 1,
-            triple: 4,
-            limit: 5,
-        };
-        let stepped = SteppedFamily { sizing, single: 1 };
-        Self {
-            fighter: stepped,
-            scout: stepped,
-            bomber: sizing,
-            bomber_single: 1,
-            dogfight: stepped,
-            transport: stepped,
-            training: stepped,
-            missile: Ok(sizing),
-            fire_threshold: 370_000,
-            carpet_threshold: 240_000,
-            clock_speed: 1.0,
-            curve_density: 2.5,
-            curve_extrapolation: 17.0,
-            curve_elevation: 5.5,
-            scale_takeoff: 0.2,
-            scale_landing: 0.8,
-            scale_min: 0.15,
-            smooth_move: 0.25,
-            smooth_turn: 0.18,
-        }
-    }
-
     fn takeoff_scale(&self, t: f32) -> f32 {
         let scale = if t <= self.scale_takeoff {
             t / self.scale_takeoff
@@ -401,8 +370,6 @@ pub struct AircraftAssets {
     layers: ResolvedLayers,
     unusable: Mutex<BTreeMap<String, String>>,
     bakes: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
-    #[cfg(test)]
-    resolve_hooks: tests::ResolveHooks,
     lazy_diagnostics: Mutex<Vec<content_reader_parser::Diagnostic>>,
     keys: TokenKeys,
     rigs: BTreeMap<String, Rig>,
@@ -415,11 +382,6 @@ pub struct AircraftAssets {
     band: Option<Band>,
     launch_content: launches::Content,
     ground: Result<GroundContact, String>,
-}
-
-#[cfg(test)]
-pub(crate) fn candidates(tag: &str, name: &str, archetype: &str, sprite: &str) -> Vec<String> {
-    aircraft_model::candidates("", tag, name, archetype, sprite)
 }
 
 const NOT_LOADED: &str = "its mesh did not load";
@@ -732,15 +694,6 @@ fn scenario_mission(kind: u8) -> AirMission {
         19 | 20 => AirMission::Supply,
         _ => AirMission::Combat,
     }
-}
-
-fn place_flights(
-    flights: &[Flight],
-    rigs: &BTreeMap<String, Rig>,
-    defines: &FlightDefines,
-    seconds: f32,
-) -> Vec<(usize, ModelInstance)> {
-    place_runs(flights, rigs, defines, seconds, &|_| None)
 }
 
 fn place_runs(
@@ -1227,8 +1180,6 @@ impl AircraftAssets {
             layers: layers.clone(),
             unusable: Mutex::new(unusable),
             bakes: Default::default(),
-            #[cfg(test)]
-            resolve_hooks: Default::default(),
             lazy_diagnostics: Default::default(),
             keys: TokenKeys::new(equipment.keys()),
             rigs,
@@ -1267,41 +1218,19 @@ impl AircraftAssets {
         if let Some(known) = self.known(entity) {
             return known;
         }
-        #[cfg(test)]
-        self.resolve_hooks.reach(entity, tests::ResolvePoint::Cold);
         let claim = self.claim(entity);
-        #[cfg(test)]
-        {
-            self.resolve_hooks
-                .reach(entity, tests::ResolvePoint::Claimed);
-            if matches!(claim.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
-                self.resolve_hooks
-                    .reach(entity, tests::ResolvePoint::Waiting);
-            }
-        }
         let _bake = claim
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        #[cfg(test)]
-        self.resolve_hooks
-            .reach(entity, tests::ResolvePoint::Acquired);
         if let Some(known) = self.known(entity) {
             self.retire(entity, &claim);
-            #[cfg(test)]
-            self.resolve_hooks
-                .reach(entity, tests::ResolvePoint::Reused);
             return known;
         }
         let name = entity.to_owned();
         let mut warnings = Vec::new();
         let decode = self.library().decode();
         let baked = (|| {
-            #[cfg(test)]
-            self.resolve_hooks.bake(entity, tests::ResolvePoint::Bake)?;
             let baked = plane_library(&self.layers, decode, &self.roster, [name.as_str()], &mut warnings)?;
-            #[cfg(test)]
-            self.resolve_hooks
-                .bake(entity, tests::ResolvePoint::Baked)?;
             Ok::<_, io::Error>(baked)
         })();
         let mut unusable = self
@@ -1317,9 +1246,6 @@ impl AircraftAssets {
             reason: error.to_string(),
         })?;
         unusable.extend(refused);
-        #[cfg(test)]
-        self.resolve_hooks
-            .reach(entity, tests::ResolvePoint::BeforeMerge);
         self.library
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1337,14 +1263,6 @@ impl AircraftAssets {
     }
 
     fn known(&self, entity: &str) -> Option<Result<usize, Unresolved>> {
-        #[cfg(test)]
-        if matches!(
-            self.unusable.try_lock(),
-            Err(std::sync::TryLockError::WouldBlock)
-        ) {
-            self.resolve_hooks
-                .reach(entity, tests::ResolvePoint::DecisionWaiting);
-        }
         if let Some(reason) = self
             .unusable
             .lock()
@@ -1423,27 +1341,6 @@ fn first_listings(provinces: &[u32]) -> Vec<u32> {
         .copied()
         .filter(|province| seen.insert(*province))
         .collect()
-}
-
-struct Random {
-    seed: u32,
-    index: u32,
-}
-impl Random {
-    fn new(seed: u32) -> Self {
-        Self { seed, index: 1 }
-    }
-    fn next(&mut self) -> u32 {
-        let mut n = self.seed.wrapping_add(self.index.wrapping_mul(0xb529_7a4d));
-        self.index = self.index.wrapping_add(1);
-        n = (n ^ (n >> 8)).wrapping_add(0x68e3_1da4);
-        n = (n ^ (n << 8)).wrapping_mul(0x1b56_c4e9);
-        n = (n ^ (n >> 8)).wrapping_mul(0x92d6_8ca2);
-        (n ^ (n >> 8)) & 0x7fff_ffff
-    }
-    fn unit(&mut self) -> f32 {
-        self.next() as f32 / 2147483648.0
-    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -1962,9 +1859,7 @@ struct LaunchRecords {
 fn launch_entity(frame: &DecodedFrame, wing: u64) -> Result<String, String> {
     let variant = aircraft_model::wing_primary(frame, wing)?
         .ok_or("its equipment identity is not recorded")?;
-    let definitions = frame
-        .complete::<tables::VariantDefinitions>()
-        .map_err(|error| error.to_string())?;
+    let definitions = whole_rows::<tables::VariantDefinitions>(frame)?;
     let row = definitions
         .iter()
         .find(|row| row.id == variant)
@@ -2476,7 +2371,7 @@ impl NavalPatrolSources {
         rng: &mut Random,
         kinds: &BTreeMap<u32, ProvinceKind>,
     ) -> (u8, u32) {
-        let start = rng.next() as usize % reached.len();
+        let start = rng.next_word() as usize % reached.len();
         let fallback = (0, reached[start]);
         let Some(combat) = self
             .combats
@@ -2610,7 +2505,7 @@ fn effective_country(wing: &AirWingRow) -> u32 {
 }
 
 fn wing_random(wing: u64, region: u32) -> Random {
-    Random::new(SEED ^ wing as u32 ^ (wing >> 32) as u32 ^ region.rotate_left(16) ^ 0xffff)
+    Random { seed: SEED ^ wing as u32 ^ (wing >> 32) as u32 ^ region.rotate_left(16) ^ 0xffff, index: 1 }
 }
 
 fn take_off(
@@ -2728,12 +2623,10 @@ struct Actor {
 
 impl Batch<'_> {
     fn random(&self, ordinal: usize) -> Random {
-        Random::new(
-            SEED ^ self.wing as u32
-                ^ (self.wing >> 32) as u32
-                ^ self.region.rotate_left(16)
-                ^ ordinal as u32,
-        )
+        Random {
+            seed: SEED ^ self.wing as u32 ^ (self.wing >> 32) as u32 ^ self.region.rotate_left(16) ^ ordinal as u32,
+            index: 1,
+        }
     }
 }
 
@@ -2809,9 +2702,9 @@ fn training_draws<'a, B>(
             uncertain += 1;
         }
         candidates.truncate(GROUP_CAPACITY);
-        let mut rng = Random::new(SEED ^ region.rotate_left(16));
+        let mut rng = Random { seed: SEED ^ region.rotate_left(16), index: 1 };
         while !candidates.is_empty() {
-            let index = rng.next() as usize % candidates.len();
+            let index = rng.next_word() as usize % candidates.len();
             let (wing, base) = candidates.swap_remove(index);
             let Some((formation, batches)) = family.batches(family.sizing.units(wing.planes))
             else {
@@ -2910,9 +2803,9 @@ impl AircraftPlan {
         let origin = [x, map.heights.native_height(x, z), z];
         let direction = sub(origin, start);
         let yaw = -direction[0].atan2(direction[2])
-            + (10.0 + 30.0 * rng.unit().sqrt()).to_radians()
-                * if rng.next() & 1 == 0 { -1.0 } else { 1.0 };
-        let phase = rng.unit();
+            + (10.0 + 30.0 * rng.fraction().sqrt()).to_radians()
+                * if rng.next_word() & 1 == 0 { -1.0 } else { 1.0 };
+        let phase = rng.fraction();
         let key = Placing::of(batch, province, yaw, phase);
         let first = self.flights.len();
         if let Some(group) = keeping.take(&key) {
@@ -3356,7 +3249,7 @@ impl AircraftPlan {
         let mut unplaced_explosions = 0usize;
         let mut unflown_missiles = 0usize;
         for (region, groups) in regional {
-            let mut rng = Random::new(SEED ^ region.rotate_left(16));
+            let mut rng = Random { seed: SEED ^ region.rotate_left(16), index: 1 };
             let history = history
                 .as_ref()
                 .map_err(|reason| *reason)
@@ -3413,7 +3306,7 @@ impl AircraftPlan {
                             ));
                             continue;
                         };
-                        provinces[rng.next() as usize % provinces.len()]
+                        provinces[rng.next_word() as usize % provinces.len()]
                     } else if reached.is_empty() {
                         out.diagnostics.push(format!(
                             "wing {} has no reached province to anchor its scenario",
@@ -3421,7 +3314,7 @@ impl AircraftPlan {
                         ));
                         continue;
                     } else {
-                        reached[rng.next() as usize % reached.len()]
+                        reached[rng.next_word() as usize % reached.len()]
                     };
                 if !per_scenario {
                     targets.insert(draw.batch, province);
@@ -3579,7 +3472,7 @@ impl AircraftPlan {
                 continue;
             };
             let province =
-                provinces[wing_random(wing.id, region).next() as usize % provinces.len()];
+                provinces[wing_random(wing.id, region).next_word() as usize % provinces.len()];
             let batch = Batch {
                 wing: wing.id,
                 region,
@@ -3866,92 +3759,11 @@ impl AircraftPlan {
             })
     }
 
-    #[cfg(test)]
-    pub(crate) fn rocket_explosions_for_tests(
-        provinces: &[(u32, [f32; 3])],
-        frames: &[f32],
-    ) -> Vec<Vec<viewer_models::strike_effects::Impact>> {
-        let route = Route {
-            points: Vec::new(),
-            arcs: Vec::new(),
-        };
-        let rig = Rig {
-            tracks: vec![vec![Transform::IDENTITY; 2]],
-            sides: vec![0],
-            fps: 1.0,
-            duration: 1.0,
-            events: Vec::new(),
-            speed: 1.0,
-            unbound: vec![Some(15.0)],
-            lands: vec![false],
-            rockets: vec![true],
-        };
-        let flat = HeightField {
-            width: 2,
-            height: 2,
-            values: &[0; 4],
-        };
-        let mut plan = Self {
-            flights: provinces
-                .iter()
-                .map(|&(province, anchor)| Flight {
-                    mission: AirMission::Missile,
-                    mesh: 0,
-                    wing: 1,
-                    region: 7,
-                    rig: rig_key(scenario_name(scenarios::MISSILE_KIND), 0),
-                    track: 0,
-                    origin: [anchor[0], f32::NEG_INFINITY, anchor[2]],
-                    yaw: 0.0,
-                    outgoing: route.clone(),
-                    incoming: route.clone(),
-                    travel: 2.0,
-                    delay: 0.0,
-                    group_travel: 2.0,
-                    phase: 0.0,
-                    requests: Arc::default(),
-                    impact: Some((province, anchor, [0.0, 0.0, 1.0, 1.0])),
-                    lands: false,
-                    explode: Explode::Absent,
-                    terrain: Some(Arc::new(Terrain::capture(&flat, (0.0, 1.0), (0.0, 1.0)))),
-                })
-                .collect(),
-            runs: (0..provinces.len())
-                .map(|index| Run {
-                    initialized: false,
-                    flights: index..index + 1,
-                    start: 0.0,
-                    cycle: 0,
-                    grounds: vec![Ground::Following],
-                })
-                .collect(),
-            ..Self::default()
-        };
-        let rigs = BTreeMap::from([(rig_key(scenario_name(scenarios::MISSILE_KIND), 0), rig)]);
-        let defines = FlightDefines::fixture();
-        frames
-            .iter()
-            .map(|&frame| {
-                plan.advance(
-                    &rigs,
-                    &defines,
-                    Some(Band {
-                        offset: 0.0,
-                        explosion_delay: 0.45,
-                    }),
-                    frame,
-                    &|_| None,
-                );
-                std::mem::take(&mut plan.finished)
-            })
-            .collect()
-    }
-
     fn placed(&self, assets: &AircraftAssets, seconds: f32) -> Vec<(usize, ModelInstance)> {
         let Ok(defines) = &assets.flight_defines else {
             return Vec::new();
         };
-        place_flights(&self.flights, &assets.rigs, defines, seconds)
+        place_runs(&self.flights, &assets.rigs, defines, seconds, &|_| None)
     }
 
     fn eased_runs(
@@ -4496,10 +4308,3 @@ impl AircraftPlan {
         lines
     }
 }
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-#[path = "aircraft/carrier_tests.rs"]
-mod carrier_tests;

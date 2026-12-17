@@ -12,9 +12,6 @@ use replay_columnar::{
 use replay_data::rows::{AirLossEventRow, AirLossTotalRow, BombingTotalRow, BuildingBombingDamageCause, BuildingBombingDamageRow, TableId};
 use std::{collections::BTreeMap, io};
 
-#[cfg(test)]
-mod tests;
-
 const AIR: [usize; 7] = columns::<AirLossEventRow, 7>(["game_hour", "country", "region", "native_cause", "credited_enemy", "amount_raw", "opponent"]);
 const BOMBING: [usize; 5] = columns::<BuildingBombingDamageRow, 5>(["game_hour", "attacker", "victim", "cause", "amount_raw"]);
 

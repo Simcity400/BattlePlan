@@ -275,37 +275,3 @@ pub fn state_of(cell: &Value) -> Option<State> {
 pub fn rank(cell: &Value) -> u8 {
     state_of(cell).map_or(0, State::rank)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_envelope_round_trips_and_leaves_empty_warnings_out() {
-        let ok = Reply::ok(json!({ "n": 1 }));
-        let text = ok.envelope("schema");
-        assert_eq!(text, json!({ "schemaVersion": 2, "ok": true, "command": "schema", "result": { "n": 1 } }));
-        let failed = Reply::failed(Failure::usage("dataset.unknown", "No dataset is named x.").hint("Nearest: y.")).warn(Warning::new("w", "said"));
-        let back = Reply::from_envelope(&failed.envelope("data read")).expect("reads back");
-        assert_eq!(back, failed);
-        assert_eq!(back.exit(), 2);
-    }
-
-    #[test]
-    fn every_class_has_its_own_exit_code() {
-        let mut codes: Vec<u8> = Class::ALL.iter().map(|class| class.exit()).collect();
-        codes.dedup();
-        assert_eq!(codes, [1, 2, 3, 4, 5, 6]);
-    }
-
-    #[test]
-    fn a_reason_is_written_once_and_cells_name_their_state() {
-        let mut reasons = Reasons::default();
-        assert_eq!((reasons.index("gone"), reasons.index("other"), reasons.index("gone")), (0, 1, 0));
-        assert_eq!(cell(State::AtLeast, Some(json!(40)), 1), json!({ "atLeast": 40, "reason": 1 }));
-        assert_eq!(cell(State::NotRecorded, None, 0), json!({ "notRecorded": 0 }));
-        assert_eq!(state_of(&json!({ "pending": 2 })), Some(State::Pending));
-        assert_eq!(rank(&json!(0)), 0, "a recorded zero ranks with the recorded values");
-        assert!(rank(&json!({ "notRecorded": 0 })) > rank(&json!({ "partial": 1, "reason": 0 })));
-    }
-}

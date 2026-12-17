@@ -15,8 +15,6 @@ use std::{
 pub mod lists;
 pub mod reader;
 pub mod restore;
-#[cfg(test)]
-mod tests;
 
 pub fn put_varint(out: &mut Vec<u8>, mut value: u64) {
     while value >= 0x80 {

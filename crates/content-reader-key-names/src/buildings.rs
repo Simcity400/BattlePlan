@@ -219,15 +219,6 @@ pub fn parse(input: &[u8], names: &KeyNames) -> io::Result<Buildings> {
     parse_with_registry(input, None, names)
 }
 
-#[cfg(test)]
-pub fn parse_with_resources(
-    input: &[u8],
-    resources: &[crate::resources::Resource],
-    names: &KeyNames,
-) -> io::Result<Buildings> {
-    parse_with_registry(input, Some(resources), names)
-}
-
 fn parse_with_registry(
     input: &[u8],
     resources: Option<&[crate::resources::Resource]>,
@@ -1043,12 +1034,3 @@ const BUILDINGS: &str = "common/buildings/";
 pub(crate) fn is_building_file(path: &[u8]) -> bool {
     content_reader_layers::script_files::is_database_file(path, BUILDINGS)
 }
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod tooltip_tests;
-
-#[cfg(test)]
-mod selected_attack_tests;

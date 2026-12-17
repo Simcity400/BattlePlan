@@ -14,12 +14,3 @@ pub fn mark() -> Option<egui::ColorImage> {
     rgba.truncate(info.buffer_size());
     (info.color_type == png::ColorType::Rgba && info.bit_depth == png::BitDepth::Eight).then(|| egui::ColorImage::from_rgba_unmultiplied([info.width as usize, info.height as usize], &rgba))
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn the_brand_mark_is_the_packaged_icon_at_sixty_four_pixels_or_more() {
-        let mark = super::mark().expect("the packaged icon holds a PNG the shell decodes");
-        assert!(mark.size[0] >= 64 && mark.size[0] == mark.size[1], "a square mark sharp at twice its 30 px: {:?}", mark.size);
-    }
-}

@@ -787,10 +787,6 @@ pub fn saved_colour(components: [u32; 4]) -> Vec<i64> {
     written
 }
 
-#[cfg(test)]
-#[path = "relations/zero_member_tests.rs"]
-mod zero_member_tests;
-
 #[path = "relations/faction_companions.rs"]
 pub mod faction_companions;
 

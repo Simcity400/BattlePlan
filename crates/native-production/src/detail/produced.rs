@@ -2,16 +2,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::banked::Banked;
-use dataset::categories;
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, categories};
 use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs, design_of_key_cached};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept};
 use dataset::keyed::{Keyed, NameKey, Named, Spelled};
 use dataset::rows::{Population, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use game_model::production_detail::{
-    CountryProducedSnapshot, DesignRow, ProducedDesignSnapshot, ProductionCoverage, RocketRow, decode_design_rows, decode_rocket_row, encode_design_rows, encode_rocket_row,
+    DesignRow, ProductionCoverage, RocketRow, encode_design_rows, encode_rocket_row,
 };
 use replay_data::rows::{ProductionCoverageRow, TableId};
 use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
@@ -1032,28 +1031,12 @@ impl Fold for ProducedModels {
         self.shown.settle()
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn takes_up_load_hour(&self) -> bool {
@@ -1089,10 +1072,7 @@ impl Fold for ProducedModels {
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         let parts: Vec<u8> = [SCALARS, handover::SHOWN, handover::KEYS, REASONS, HELD_REASONS, LOOKS].into_iter().chain(DESIGNS_BANK..UNCOUNTED + dataset::uncounted::Uncounted::PARTS).collect();
         handover::claimed(records, &parts)?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the produced models' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the produced models' loose fields are not one record")?;
         self.refused = handover::read("produced models' fields", bytes, |r| r.bool())?;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
@@ -1205,73 +1185,4 @@ impl Fold for ProducedModels {
     }
 }
 
-fn split_text_value(cell: &Cell) -> (Option<String>, Option<String>) {
-    match cell {
-        Cell::Text(TextValue::Known(t)) => (Some(t.as_str().to_owned()), None),
-        Cell::Text(TextValue::Partial { text, reason, .. }) => (Some(text.as_str().to_owned()), Some(reason.as_str().to_owned())),
-        Cell::Text(TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason)) => (None, Some(reason.as_str().to_owned())),
-        _ => (None, None),
-    }
-}
 
-pub fn read_country_snapshot(state: &State, subject: &str, hour: i32, allow_tag_fallback: bool) -> Result<Option<CountryProducedSnapshot>, String> {
-    if let Some(why) = state.missing.as_deref() {
-        return Err(why.to_owned());
-    }
-    let table = &state.table;
-    let (Some(c_name), Some(c_type), Some(c_flags), Some(c_payload)) =
-        (table.column(NAME.key), table.column(TYPE_NAME.key), table.column(FLAGS.key), table.column(PAYLOAD.key))
-    else {
-        return Err("Produced models were not read".to_owned());
-    };
-    let exact = RowKey::new(format!("C/{subject}"));
-    let holder_row = if let Some(pos) = table.position(&exact) {
-        Some((pos, subject.to_owned()))
-    } else if allow_tag_fallback {
-        let tag = subject.split_once('#').map_or(subject, |(t, _)| t);
-        let prefix = format!("C/{tag}#");
-        let matches: Vec<(usize, String)> = table
-            .rows()
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, row)| row.key.as_str().strip_prefix(&prefix).map(|slot| (idx, format!("{tag}#{slot}"))))
-            .collect();
-        if matches.len() == 1 { matches.into_iter().next() } else { None }
-    } else {
-        None
-    };
-    let Some((c_idx, holder_key)) = holder_row else {
-        return Ok(None);
-    };
-    let (country_name, _) = split_text_value(table.cell(c_idx, c_name));
-    let flags = table.cell(c_idx, c_flags).value().and_then(Value::measured).map_or(0, Fixed::units);
-    let country_recorded = flags & 1 != 0;
-    let world_rockets = flags & 2 != 0;
-    let cov_text = table.cell(c_idx, c_payload).text().and_then(TextValue::text).map_or("", Text::as_str);
-    let (lines_coverage, rocket_coverage) = decode_coverages(cov_text)?;
-
-    let model_prefix = format!("M/{holder_key}/");
-    let mut models = BTreeMap::new();
-    for (idx, row) in table.rows().iter().enumerate() {
-        let Some(rest) = row.key.as_str().strip_prefix(&model_prefix) else { continue };
-        let Some((kind_str, var_str)) = rest.split_once(':') else { continue };
-        let Ok(variant) = var_str.parse::<u64>() else { continue };
-        let rocket = kind_str == "r";
-        let (name, name_reason) = split_text_value(table.cell(idx, c_name));
-        let (type_name, type_reason) = split_text_value(table.cell(idx, c_type));
-        let m_flags = table.cell(idx, c_flags).value().and_then(Value::measured).map_or(0, Fixed::units);
-        let type_recorded = m_flags & 1 != 0;
-        let payload = table.cell(idx, c_payload).text().and_then(TextValue::text).map_or("", Text::as_str);
-        let (design_rows, rocket_row) = if rocket {
-            (Vec::new(), Some(decode_rocket_row(payload)?))
-        } else {
-            (decode_design_rows(payload)?, None)
-        };
-        models.insert(
-            (rocket, variant),
-            ProducedDesignSnapshot { variant, rocket, name, name_reason, type_name, type_reason, type_recorded, design_rows, rocket_row },
-        );
-    }
-    let missed_at_load = flags & i128::from(MISSED_AT_LOAD) != 0;
-    Ok(Some(CountryProducedSnapshot { hour, country_name, country_recorded, world_rockets, lines_coverage, rocket_coverage, models, missed_at_load }))
-}

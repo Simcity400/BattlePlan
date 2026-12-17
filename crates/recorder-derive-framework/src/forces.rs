@@ -105,7 +105,7 @@ pub fn number(view: &TableView<'_>, table: TableId, column: usize, slot: u32) ->
         .ok_or_else(|| invalid(format!("{table:?}.{} is not recorded and its row cannot say so", table.field_name(column).unwrap_or("?"))))
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub mod testing {
     use replay_columnar::{
         manifest::Status,

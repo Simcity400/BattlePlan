@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::campaign::Start;
-use dataset::categories;
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Scripted, Shape, Shown, categories};
 use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
@@ -10,7 +10,6 @@ use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::uncounted::Uncounted;
 use dataset::rows::{Population, label, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Scripted, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Format, TextValue, Value};
@@ -741,28 +740,12 @@ impl Fold for ProductionLines {
         self.shown.settle()
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn takes_up_load_hour(&self) -> bool {
@@ -794,10 +777,7 @@ impl Fold for ProductionLines {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[handover::SHOWN, handover::KEYS, HELD, BANKED, SCALARS, UNCOUNTED, UNCOUNTED + 1, START])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the production lines' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the production lines' loose fields are not one record")?;
         let (stale, missed) = handover::read("production lines' fields", bytes, |r| Ok((r.bool()?, r.bool()?)))?;
         self.stale = stale;
         self.missed = missed;
@@ -835,10 +815,7 @@ impl Fold for ProductionLines {
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, BANKED, HELD, UNCOUNTED, UNCOUNTED + 1, START])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the production lines' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the production lines' loose fields are not one record")?;
         let (stale, missed) = handover::read("production lines' fields", bytes, |r| Ok((r.bool()?, r.bool()?)))?;
         self.stale = stale;
         self.missed = missed;

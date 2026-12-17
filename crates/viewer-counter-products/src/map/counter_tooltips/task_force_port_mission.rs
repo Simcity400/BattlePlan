@@ -1,12 +1,11 @@
 
+use viewer_foundation::tables::whole_rows;
 use super::*;
 use replay_data::{
     rows::NavalPortMissionInputs, rows::ShipModelRow, rows::ShipRow,
     rows::TaskForceCounterInputRow, rows::TaskForceRow,
 };
 use viewer_unit_reads::port_mission_defines::Defines;
-#[cfg(test)]
-use viewer_unit_reads::port_mission_defines::ScoreDefines;
 use viewer_foundation::tooltip_text::ensure_newlines;
 
 const SCALE: i64 = 100_000;
@@ -280,20 +279,14 @@ fn permits_types<'a>(
 }
 
 fn force<'a>(context: &Context<'a>, id: u64) -> Result<&'a TaskForceRow, String> {
-    let rows = context
-        .frame
-        .complete::<tables::TaskForces>()
-        .map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::TaskForces>(context.frame)?;
     rows.binary_search_by_key(&id, |row| row.id)
         .map(|i| &rows[i])
         .map_err(|_| format!("TaskForces task force {id} is absent"))
 }
 
 fn input<'a>(context: &Context<'a>, id: u64) -> Result<&'a TaskForceCounterInputRow, String> {
-    let rows = context
-        .frame
-        .complete::<tables::TaskForceCounterInputs>()
-        .map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::TaskForceCounterInputs>(context.frame)?;
     rows.binary_search_by_key(&id, |row| row.task_force)
         .map(|i| &rows[i])
         .map_err(|_| format!("TaskForceCounterInputs task force {id} is absent"))
@@ -323,10 +316,7 @@ fn roster<'a>(
     context: &Context<'a>,
     target: u64,
 ) -> Result<Vec<(&'a ShipRow, &'a ShipModelRow)>, String> {
-    let ships = context
-        .frame
-        .complete::<tables::Ships>()
-        .map_err(|e| e.to_string())?;
+    let ships = whole_rows::<tables::Ships>(context.frame)?;
     let ships = ships
         .iter()
         .filter(|ship| ship.task_force == target)
@@ -334,10 +324,7 @@ fn roster<'a>(
     if ships.is_empty() {
         return Ok(Vec::new());
     }
-    let models = context
-        .frame
-        .complete::<tables::ShipModels>()
-        .map_err(|e| e.to_string())?;
+    let models = whole_rows::<tables::ShipModels>(context.frame)?;
     let mut result = ships
         .into_iter()
         .map(|ship| {
@@ -388,10 +375,7 @@ fn avoidance(
     if roster.is_empty() {
         return Ok(true);
     }
-    let tokens = context
-        .frame
-        .complete::<tables::LexicalTokens>()
-        .map_err(|e| e.to_string())?;
+    let tokens = whole_rows::<tables::LexicalTokens>(context.frame)?;
     permits_types(
         roster.into_iter().map(|(ship, _)| {
             let token = ship.class_id as u32;
@@ -497,10 +481,7 @@ fn status(
 }
 
 fn entries<'a>(context: &Context<'a>, target: u64) -> Result<Vec<&'a TaskForceRow>, String> {
-    let countries = context
-        .frame
-        .complete::<tables::Countries>()
-        .map_err(|e| e.to_string())?;
+    let countries = whole_rows::<tables::Countries>(context.frame)?;
     let viewer = countries
         .iter()
         .find(|row| row.canonical_slot == context.vision.ours())
@@ -519,10 +500,7 @@ fn entries<'a>(context: &Context<'a>, target: u64) -> Result<Vec<&'a TaskForceRo
     let Some(region) = content.region_of.get(&(target.province)).copied() else {
         return Ok(Vec::new());
     };
-    let ledgers = context
-        .frame
-        .complete::<tables::NavalMissionLedgers>()
-        .map_err(|e| e.to_string())?;
+    let ledgers = whole_rows::<tables::NavalMissionLedgers>(context.frame)?;
     let Some(ledger) = ledgers
         .iter()
         .find(|row| row.owner == viewer && row.region == region)
@@ -593,10 +571,7 @@ fn searcher(context: &Context<'_>, first: u64) -> Result<Option<u64>, String> {
     if entries.is_empty() {
         return Ok(None);
     }
-    let countries = context
-        .frame
-        .complete::<tables::Countries>()
-        .map_err(|e| e.to_string())?;
+    let countries = whole_rows::<tables::Countries>(context.frame)?;
     let viewer = countries
         .iter()
         .find(|row| row.canonical_slot == context.vision.ours())
@@ -679,661 +654,4 @@ pub(super) fn append_searching(
         })
         .map(|text| format!("{text}\n"));
     super::append(out, context, false, "port task force searching name", name);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use replay_data::{
-        rows::CountryLinkRow, rows::CountryRow, rows::NavalEngagementTarget, rows::NavalSearcher,
-        rows::ShipCounterInputs, rows::TableRows,
-    };
-    use viewer_foundation::test_support::{test_frame, test_put};
-
-    fn with_context(frame: &DecodedFrame, run: impl FnOnce(&Context<'_>)) {
-        let mut loc: Localisation = [
-            ("NAVAL_SPOTTING_LEVEL_NONE_DESC".into(), "none".into()),
-            ("NAVAL_SPOTTING_LEVEL_LOW_DESC".into(), "low".into()),
-            ("NAVAL_SPOTTING_LEVEL_MEDIUM_DESC".into(), "medium".into()),
-            (
-                "NAVAL_SPOTTING_LEVEL_DETAILED_UNITS_DESC".into(),
-                "detailed".into(),
-            ),
-            (
-                "NAVAL_SPOTTING_SEARCHED_BY".into(),
-                "searched by $NAME$".into(),
-            ),
-            (Status::InCombat.key().into(), "combat".into()),
-            (Status::NotReady.key().into(), "not ready".into()),
-            (Status::Engaging.key().into(), "engaging".into()),
-            (Status::EngagingAnother.key().into(), "other target".into()),
-            (Status::Ready.key().into(), "ready".into()),
-            (Status::NotEnoughIntel.key().into(), "no intel".into()),
-        ]
-        .into_iter()
-        .collect();
-        loc.language = "english".into();
-        super::super::task_force::tests::with_test_context(
-            frame,
-            &loc,
-            "unreached",
-            None,
-            |context| {
-                run(&context);
-            },
-        );
-    }
-
-    fn packet(entries: Vec<NavalSearcher>) -> NavalPortMissionInputs {
-        NavalPortMissionInputs {
-            sample_hour: replay_data::rows::PacketHour::Stamped(7),
-            searching: Some(entries),
-            ..Default::default()
-        }
-    }
-
-    fn task_input(packet: NavalPortMissionInputs) -> TaskForceCounterInputRow {
-        TaskForceCounterInputRow {
-            task_force: 50,
-            port_mission: Some(packet).into(),
-            ..Default::default()
-        }
-    }
-
-    fn set_searchers(frame: &mut DecodedFrame, entries: Vec<NavalSearcher>) {
-        test_put(
-            frame,
-            TableRows::TaskForceCounterInputs(vec![task_input(packet(entries))]),
-        );
-    }
-
-    #[test]
-    fn searching_preserves_first_raw_or_canonical_match_and_unknown_prefixes() {
-        let mut frame = test_frame(7);
-        test_put(
-            &mut frame,
-            TableRows::Countries(vec![CountryRow {
-                id: 1,
-                canonical_slot: 1,
-                ..Default::default()
-            }]),
-        );
-        test_put(
-            &mut frame,
-            TableRows::CountryLinks(vec![
-                CountryLinkRow {
-                    id: 2,
-                    canonical_slot: 2,
-                },
-                CountryLinkRow {
-                    id: 99,
-                    canonical_slot: 1,
-                },
-            ]),
-        );
-        let nonmatch = NavalSearcher {
-            reference: Some(100),
-            resolves: Some(true),
-            roster_owner: Some(2),
-        };
-        let alias = NavalSearcher {
-            reference: Some(101),
-            resolves: Some(true),
-            roster_owner: Some(99),
-        };
-        set_searchers(&mut frame, vec![nonmatch, alias, NavalSearcher::default()]);
-        with_context(&frame, |context| {
-            assert_eq!(searcher(context, 50).unwrap(), Some(101))
-        });
-        for (entry, fault) in [
-            (NavalSearcher::default(), "reference slot 0"),
-            (
-                NavalSearcher {
-                    reference: Some(0),
-                    ..Default::default()
-                },
-                "null or dangling",
-            ),
-            (
-                NavalSearcher {
-                    reference: Some(102),
-                    resolves: Some(false),
-                    ..Default::default()
-                },
-                "null or dangling",
-            ),
-            (
-                NavalSearcher {
-                    reference: Some(102),
-                    ..Default::default()
-                },
-                "registry lookup",
-            ),
-            (
-                NavalSearcher {
-                    reference: Some(102),
-                    resolves: Some(true),
-                    ..Default::default()
-                },
-                "roster owner",
-            ),
-        ] {
-            set_searchers(&mut frame, vec![entry, alias]);
-            with_context(&frame, |context| {
-                assert!(searcher(context, 50).unwrap_err().contains(fault))
-            });
-        }
-        let mut raw_frame = test_frame(7);
-        test_put(
-            &mut raw_frame,
-            TableRows::Countries(vec![CountryRow {
-                id: 1,
-                canonical_slot: 1,
-                ..Default::default()
-            }]),
-        );
-        set_searchers(
-            &mut raw_frame,
-            vec![
-                NavalSearcher {
-                    reference: Some(101),
-                    resolves: Some(true),
-                    roster_owner: Some(1),
-                },
-                NavalSearcher::default(),
-            ],
-        );
-        with_context(&raw_frame, |context| {
-            assert_eq!(searcher(context, 50).unwrap(), Some(101))
-        });
-    }
-
-    #[test]
-    fn searching_sample_is_current_and_empty_list_demands_no_roster() {
-        let mut frame = test_frame(7);
-        set_searchers(&mut frame, Vec::new());
-        with_context(&frame, |context| {
-            assert_eq!(searcher(context, 50).unwrap(), None)
-        });
-        let stale = task_input(NavalPortMissionInputs {
-            sample_hour: replay_data::rows::PacketHour::Stamped(6),
-            searching: Some(Vec::new()),
-            ..Default::default()
-        });
-        test_put(&mut frame, TableRows::TaskForceCounterInputs(vec![stale]));
-        with_context(&frame, |context| {
-            assert!(
-                searcher(context, 50)
-                    .unwrap_err()
-                    .contains("from hour 6, not 7")
-            )
-        });
-        test_put(
-            &mut frame,
-            TableRows::TaskForceCounterInputs(vec![TaskForceCounterInputRow {
-                task_force: 50,
-                ..Default::default()
-            }]),
-        );
-        with_context(&frame, |context| {
-            let reason = searcher(context, 50).unwrap_err();
-            assert!(reason.contains("TaskForceCounterInputs.port_mission"));
-            assert!(reason.contains("sample is unreadable"));
-        });
-        test_put(
-            &mut frame,
-            TableRows::TaskForceCounterInputs(vec![TaskForceCounterInputRow {
-                task_force: 50,
-                port_mission: replay_data::rows::Recorded::NotRecorded,
-                ..Default::default()
-            }]),
-        );
-        with_context(&frame, |context| {
-            assert_eq!(
-                searcher(context, 50).unwrap_err(),
-                "TaskForceCounterInputs.port_mission not recorded"
-            );
-        });
-    }
-
-    #[test]
-    fn searching_text_keeps_visibility_thresholds_current_name_and_unconditional_newlines() {
-        let mut frame = test_frame(7);
-        test_put(
-            &mut frame,
-            TableRows::Countries(vec![CountryRow {
-                id: 1,
-                canonical_slot: 1,
-                ..Default::default()
-            }]),
-        );
-        test_put(
-            &mut frame,
-            TableRows::TaskForceCounterInputs(vec![
-                task_input(packet(vec![NavalSearcher {
-                    reference: Some(101),
-                    resolves: Some(true),
-                    roster_owner: Some(1),
-                }])),
-                TaskForceCounterInputRow {
-                    task_force: 101,
-                    name: Some(b"patrol".to_vec()).into(),
-                    ..Default::default()
-                },
-            ]),
-        );
-        with_context(&frame, |context| {
-            for (visibility, level) in [
-                (99, "none"),
-                (100, "low"),
-                (149, "low"),
-                (150, "medium"),
-                (249, "medium"),
-                (250, "detailed"),
-            ] {
-                let mut text = Tooltip {
-                    title: "existing".into(),
-                    ..Default::default()
-                };
-                append_searching(context, 50, visibility, &mut text);
-                assert_eq!(text.title, format!("existing{level}\nsearched by patrol\n"));
-                assert!(text.body.is_empty() && text.refused.is_empty());
-            }
-        });
-    }
-
-    #[test]
-    fn native_status_early_arms_consume_only_reached_current_fields() {
-        let mut frame = test_frame(7);
-        let own = TaskForceRow {
-            id: 50,
-            mission: 2,
-            ..Default::default()
-        };
-        with_context(&frame, |context| {
-            assert_eq!(
-                status(
-                    context,
-                    &TaskForceRow {
-                        combat_references: 1,
-                        ..own.clone()
-                    },
-                    101,
-                    250
-                )
-                .unwrap(),
-                "combat"
-            )
-        });
-        for (detached, mission_kind) in [(1, 2), (0, 3)] {
-            test_put(
-                &mut frame,
-                TableRows::TaskForceCounterInputs(vec![TaskForceCounterInputRow {
-                    task_force: 50,
-                    detached_activity: detached,
-                    ..Default::default()
-                }]),
-            );
-            with_context(&frame, |context| {
-                assert_eq!(
-                    status(
-                        context,
-                        &TaskForceRow {
-                            mission: mission_kind,
-                            ..own.clone()
-                        },
-                        101,
-                        250
-                    )
-                    .unwrap(),
-                    "not ready"
-                )
-            });
-        }
-        for (target, rule, intel, expected) in [
-            (
-                NavalEngagementTarget {
-                    reference: 101,
-                    resolves: Some(true),
-                },
-                0,
-                0,
-                "engaging",
-            ),
-            (
-                NavalEngagementTarget {
-                    reference: 102,
-                    resolves: Some(true),
-                },
-                0,
-                0,
-                "other target",
-            ),
-            (
-                NavalEngagementTarget {
-                    reference: 0,
-                    resolves: None,
-                },
-                4,
-                0,
-                "ready",
-            ),
-            (
-                NavalEngagementTarget {
-                    reference: 101,
-                    resolves: Some(false),
-                },
-                4,
-                0,
-                "ready",
-            ),
-            (
-                NavalEngagementTarget {
-                    reference: 0,
-                    resolves: None,
-                },
-                0,
-                99,
-                "no intel",
-            ),
-        ] {
-            test_put(
-                &mut frame,
-                TableRows::TaskForceCounterInputs(vec![TaskForceCounterInputRow {
-                    engagement_rule: rule,
-                    ..task_input(NavalPortMissionInputs {
-                        sample_hour: replay_data::rows::PacketHour::Stamped(7),
-                        engagement_target: Some(target),
-                        ..Default::default()
-                    })
-                }]),
-            );
-            with_context(&frame, |context| {
-                assert_eq!(status(context, &own, 101, intel).unwrap(), expected)
-            });
-        }
-        test_put(
-            &mut frame,
-            TableRows::TaskForceCounterInputs(vec![TaskForceCounterInputRow {
-                engagement_rule: 4,
-                ..task_input(NavalPortMissionInputs {
-                    sample_hour: replay_data::rows::PacketHour::Stamped(7),
-                    engagement_target: Some(NavalEngagementTarget {
-                        reference: 101,
-                        resolves: None,
-                    }),
-                    ..Default::default()
-                })
-            }]),
-        );
-        with_context(&frame, |context| {
-            assert!(
-                status(context, &own, 101, 250)
-                    .unwrap_err()
-                    .contains("registry lookup")
-            )
-        });
-    }
-
-    #[test]
-    fn ship_power_refuses_without_strike_words_and_empty_rosters_stay_zero() {
-        let mut frame = test_frame(7);
-        test_put(
-            &mut frame,
-            TableRows::Ships(vec![ShipRow {
-                id: 10,
-                task_force: 50,
-                ..Default::default()
-            }]),
-        );
-        test_put(
-            &mut frame,
-            TableRows::ShipModels(vec![ShipModelRow {
-                ship: 10,
-                counter: Some(ShipCounterInputs {
-                    roster_ordinal: 0,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            }]),
-        );
-        with_context(&frame, |context| {
-            assert_eq!(super::power(context, 50), Err(STRIKE_UNRECORDED.into()));
-            assert_eq!(super::power(context, 51), Ok(Power::default()));
-        });
-        let mut empty = test_frame(7);
-        test_put(&mut empty, TableRows::Ships(Vec::new()));
-        with_context(&empty, |context| {
-            assert_eq!(super::power(context, 50), Ok(Power::default()))
-        });
-    }
-
-    fn score_defines() -> Defines {
-        Defines {
-            score: Ok(ScoreDefines {
-                screening_ratio: Ok(400_000),
-                efficiency: [SCALE, 0, SCALE, 0, SCALE, 0],
-            }),
-            ..thresholds([Ok(80_000), Ok(60_000), Ok(20_000)])
-        }
-    }
-
-    fn power() -> Power {
-        Power {
-            ships: 1,
-            light: SCALE,
-            light_piercing: 1,
-            strength: SCALE,
-            maximum_strength: SCALE,
-            organisation: SCALE,
-            maximum_organisation: SCALE,
-            ..Power::default()
-        }
-    }
-
-    fn thresholds(values: [Result<i64, String>; 3]) -> Defines {
-        Defines {
-            score: Err("unreached score".into()),
-            estimate_width: [Err("unreached low".into()), Err("unreached medium".into())],
-            likelihood: values,
-        }
-    }
-
-    #[test]
-    fn fixed5_guard_uses_unsigned32_sentinel_and_wrapping_products() {
-        for n in [i64::MIN, i64::MIN + 1, i64::MAX] {
-            assert_eq!(fraction(n, SCALE).unwrap(), 4_294_967_295);
-        }
-        assert_eq!(fraction(1, 0).unwrap(), 4_294_967_295);
-        assert_eq!(fraction(-5, 3).unwrap(), -166_666);
-        assert_eq!(multiply(i64::MAX, 2), 0);
-        assert!(fraction(1_i64 << 58, -1).is_err());
-    }
-
-    #[test]
-    fn score_preserves_carrier_precedence_health_and_capitals_over_screens() {
-        let d = score_defines();
-        let carrier = Power {
-            ships: 1,
-            carriers: 1,
-            ..Power::default()
-        };
-        assert_eq!(score(carrier, Power::default(), &d).unwrap(), 100_000_000);
-        assert_eq!(
-            score(
-                Power {
-                    light_piercing: 0,
-                    ..power()
-                },
-                carrier,
-                &d
-            )
-            .unwrap(),
-            0
-        );
-        let missing = thresholds([Ok(0), Ok(0), Ok(0)]);
-        assert_eq!(
-            score(carrier, Power::default(), &missing).unwrap(),
-            100_000_000
-        );
-        assert_eq!(
-            score(
-                Power {
-                    light_piercing: 0,
-                    ..power()
-                },
-                carrier,
-                &missing
-            )
-            .unwrap(),
-            0
-        );
-        let mut own = Power {
-            ships: 4,
-            capitals: 1,
-            light: 200_000,
-            heavy: 600_000,
-            torpedo: 100_000,
-            ..power()
-        };
-        assert_eq!(score(own, power(), &d).unwrap(), 693_747);
-        own.maximum_strength = 0;
-        own.maximum_organisation = 0;
-        assert_eq!(score(own, power(), &d).unwrap(), 173_436);
-        let mut missing_screen = d;
-        missing_screen.score.as_mut().unwrap().screening_ratio = Err("unreached screening".into());
-        assert_eq!(
-            score(
-                Power {
-                    capitals: 1,
-                    ..power()
-                },
-                power(),
-                &missing_screen
-            )
-            .unwrap(),
-            SCALE
-        );
-        assert_eq!(
-            score(power(), power(), &missing_screen).unwrap_err(),
-            "unreached screening"
-        );
-    }
-
-    #[test]
-    fn exact_readiness_is_strict_and_caps_the_enemy_ratio() {
-        let d = score_defines();
-        assert!(!exact_ready(power(), power(), SCALE, &d).unwrap());
-        assert!(exact_ready(power(), power(), SCALE + 1, &d).unwrap());
-        let powerless = Power {
-            light: 0,
-            ..power()
-        };
-        let enemy = Power {
-            light: 2_000_000,
-            ..power()
-        };
-        assert!(!exact_ready(powerless, enemy, 1_000_000, &d).unwrap());
-        assert!(exact_ready(powerless, enemy, 1_000_001, &d).unwrap());
-    }
-
-    #[test]
-    fn fuzzy_range_keeps_hash_packing_parity_and_signed_seed() {
-        assert_eq!(fuzzy_range(1_000_000, 25, 0), (763_401, 1_263_401));
-        assert_eq!(fuzzy_range(1_000_000, 25, 1), (619_796, 1_119_796));
-        assert_eq!(
-            fuzzy_range(1_000_010, 10, 0x1234_5678),
-            (930_023, 1_130_025)
-        );
-        assert_eq!(fuzzy_range(0, 0, 0), (0, 200));
-        assert_eq!(fuzzy_range(500, 33, -1), (277, 607));
-    }
-
-    #[test]
-    fn fuzzy_probability_keeps_endpoint_and99percent_rules() {
-        let range = (50_000, 150_000);
-        assert_eq!(likelihood_from_range(SCALE, range, 50_000).unwrap(), 0);
-        assert_eq!(likelihood_from_range(SCALE, range, SCALE).unwrap(), 50_000);
-        assert_eq!(
-            likelihood_from_range(SCALE, range, 150_000).unwrap(),
-            99_000
-        );
-        assert_eq!(likelihood_from_range(SCALE, range, 150_001).unwrap(), SCALE);
-        assert_eq!(likelihood_from_range(0, range, 1_000_000).unwrap(), 0);
-        assert_eq!(likelihood_from_range(0, range, 1_000_001).unwrap(), SCALE);
-    }
-
-    #[test]
-    fn status_precedence_distinguishes_dangling_target_and_exact_full_identity() {
-        assert_eq!(stable_status(1, 1, 3), Some(Status::InCombat));
-        assert_eq!(stable_status(0, 1, 2), Some(Status::NotReady));
-        assert_eq!(stable_status(0, 0, 3), Some(Status::NotReady));
-        assert_eq!(stable_status(0, 0, 2), None);
-        let target = 0x0000_007b_0000_0002;
-        assert_eq!(engagement_status(target, false, target), None);
-        assert_eq!(engagement_status(0, true, target), None);
-        assert_eq!(
-            engagement_status(target, true, target),
-            Some(Status::Engaging)
-        );
-        assert_eq!(
-            engagement_status(target ^ 1, true, target),
-            Some(Status::EngagingAnother)
-        );
-    }
-
-    #[test]
-    fn likelihood_thresholds_are_ordered_and_only_reached_values_are_demanded() {
-        let d = thresholds([
-            Ok(50_000),
-            Err("unreached likely".into()),
-            Err("unreached unlikely".into()),
-        ]);
-        assert_eq!(
-            probability_status(50_000, &d).unwrap(),
-            (Status::VeryLikely, true)
-        );
-        assert_eq!(
-            probability_status(SCALE, &d).unwrap(),
-            (Status::Ready, false)
-        );
-        assert_eq!(
-            probability_status(49_999, &d).unwrap_err(),
-            "unreached likely"
-        );
-        let d = thresholds([Ok(80_000), Ok(60_000), Ok(20_000)]);
-        for (p, expected) in [
-            (80_000, Status::VeryLikely),
-            (60_000, Status::Likely),
-            (20_000, Status::Unlikely),
-            (1, Status::VeryUnlikely),
-            (0, Status::TooStrong),
-        ] {
-            assert_eq!(probability_status(p, &d).unwrap(), (expected, true));
-        }
-    }
-
-    #[test]
-    fn avoidance_preserves_decisive_prefixes_and_empty_list_laziness() {
-        let unconsumed = std::iter::once_with(|| -> Result<&[u8], String> {
-            panic!("an empty exclusion list reads no target types")
-        });
-        assert!(permits_types(unconsumed, &[]).unwrap());
-        let types = [Ok(b"screen".as_slice()), Err("unreached later ship".into())];
-        assert!(!permits_types(types, &[Some(b"screen".to_vec()), None]).unwrap());
-        assert_eq!(
-            permits_types(
-                [Ok(b"screen".as_slice())],
-                &[None, Some(b"screen".to_vec())]
-            )
-            .unwrap_err(),
-            "avoided ship-type string is unreadable"
-        );
-    }
-
-    #[test]
-    fn avoidance_uses_raw_bytes_without_utf8_or_case_folding() {
-        assert!(permits_types([Ok(b"Screen".as_slice())], &[Some(b"screen".to_vec())]).unwrap());
-        assert!(!permits_types([Ok([0xff, 0].as_slice())], &[Some(vec![0xff, 0])]).unwrap());
-    }
 }

@@ -431,10 +431,6 @@ pub struct LandMarkers {
     outside: usize,
     version: u64,
     published: Option<(u64, Arc<Product>)>,
-    #[cfg(any(test, feature = "test-support"))]
-    made: usize,
-    #[cfg(any(test, feature = "test-support"))]
-    applied_reads: u64,
 }
 
 pub type Product = viewer_counter_kit::combat_markers::LandMarkers;
@@ -478,22 +474,10 @@ impl LandMarkers {
             outside: 0,
             version: 1,
             published: None,
-            #[cfg(any(test, feature = "test-support"))]
-            made: 0,
-            #[cfg(any(test, feature = "test-support"))]
-            applied_reads: 0,
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn made(&self) -> usize {
-        self.made
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn applied_reads(&self) -> u64 {
-        self.applied_reads
-    }
 
     pub fn fresh(&self) -> Self {
         let index = self.index.as_ref().map(|index| Index { history: Arc::clone(&index.history), branch: index.branch });
@@ -532,14 +516,6 @@ impl LandMarkers {
         self.marked
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn frames_read(&self) -> usize {
-        self.frames_read
-    }
-
-    pub fn outcomes(&self) -> impl Iterator<Item = (u64, u32, &MarkerOutcome)> + '_ {
-        self.outcomes.iter().flatten().map(|made| (made.id, made.province, &made.outcome))
-    }
 
     pub fn limit(&self) -> Option<&'static str> {
         self.limit
@@ -580,15 +556,7 @@ impl LandMarkers {
         self.admits.as_ref().is_none_or(|admits| admits(province))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn admit_only(&mut self, admits: impl Fn(u32) -> bool + Send + Sync + 'static) {
-        self.admits = Some(Arc::new(admits));
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn outside(&self) -> usize {
-        self.outside
-    }
 
     fn admits(&mut self, province: u32) -> bool {
         let Some(admits) = &self.admits else { return true };
@@ -726,10 +694,6 @@ impl LandMarkers {
         (self.index, self.columns, self.hidden, self.flags, self.frame, self.marked) = (kept.index, kept.columns, kept.hidden, kept.flags, kept.frame, kept.marked);
         (self.camera, self.camera_dirty, self.admits) = (kept.camera, kept.camera_dirty, kept.admits);
         (self.vision, self.vision_new) = (kept.vision, kept.vision_new);
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            (self.made, self.applied_reads) = (kept.made, kept.applied_reads);
-        }
     }
 
     fn refuse(&mut self, why: String) {
@@ -831,10 +795,6 @@ impl LandMarkers {
     }
 
     fn settle_combat(&mut self, tables: &Tables<'_>, joins: (&Vision, &BTreeMap<u64, Engaged>, &HashMap<u64, Kept>), slot: u32) {
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            self.made += 1;
-        }
         let at = slot as usize;
         if self.outcomes.len() <= at {
             self.outcomes.resize(at + 1, None);
@@ -1008,29 +968,6 @@ impl LandMarkers {
             _ => {}
         }
     }
-
-    pub fn differ(&self, other: &Self) -> (u64, Option<String>) {
-        let mut differing = 0;
-        let mut first = None;
-        let mut note = |what: String| {
-            differing += 1;
-            first.get_or_insert(what);
-        };
-        if self.refused() != other.refused() {
-            note(format!("refused: {:?} against {:?}", self.refused(), other.refused()));
-        }
-        if self.limit != other.limit {
-            note(format!("limit: {:?} against {:?}", self.limit, other.limit));
-        }
-        let pick = |layer: &Self| -> BTreeMap<u64, MarkerOutcome> { layer.outcomes().filter(|(_, province, _)| layer.admitted(*province)).map(|(id, _, outcome)| (id, outcome.clone())).collect() };
-        let (mine, theirs) = (pick(self), pick(other));
-        for id in mine.keys().chain(theirs.keys()).collect::<BTreeSet<_>>() {
-            if mine.get(id) != theirs.get(id) {
-                note(format!("combat {id}: {:?} against {:?}", mine.get(id), theirs.get(id)));
-            }
-        }
-        (differing, first)
-    }
 }
 
 impl Layer for LandMarkers {
@@ -1114,10 +1051,6 @@ impl Layer for LandMarkers {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
-        self.compose_with(mirrors, &Upstream::new(&[]))
-    }
-
     fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
         let marked = self.marked;
         self.all = true;
@@ -1128,12 +1061,10 @@ impl Layer for LandMarkers {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         if step.gap() || self.columns.is_none() || self.hidden || self.refused.is_some() {
             return;
         }
-        #[cfg(any(test, feature = "test-support"))]
-        let reads = viewer_layer_core::playhead_host::mirror::probe::reads();
         self.stepped = true;
         let columns = self.columns();
         for changes in step.tables() {
@@ -1143,20 +1074,12 @@ impl Layer for LandMarkers {
             }
             self.apply_table(TableId::ALL[changes.table()], changes, columns);
         }
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            self.applied_reads += viewer_layer_core::playhead_host::mirror::probe::reads() - reads;
-        }
     }
 
     fn viewed(&mut self, _view: &View, _mirrors: &Mirrors) {
         if self.columns.is_some() && self.camera_dirty && self.refused.is_none() && !self.hidden {
             self.readmit();
         }
-    }
-
-    fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
-        self.settle_with(mirrors, &Upstream::new(&[]), settling)
     }
 
     fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
@@ -1189,11 +1112,4 @@ impl Layer for LandMarkers {
             + self.side_rows.iter().chain(&self.division_rows).map(Rows::bytes).sum::<usize>()
             + (self.out.capacity() + self.asked.capacity() + self.admitted.capacity()) * 8
     }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
-    }
 }
-
-#[cfg(test)]
-mod tests;

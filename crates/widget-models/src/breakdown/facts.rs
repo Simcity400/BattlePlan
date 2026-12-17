@@ -70,17 +70,3 @@ pub struct NameFigure {
     pub drawn: String,
     pub spoken: String,
 }
-
-#[cfg(test)]
-mod tests {
-    use widget_data::{Bound, Fixed, Format, Reason, Value};
-
-    #[test]
-    fn a_compact_lower_bound_keeps_its_plus_and_says_it_in_words() {
-        let bounded = Value::partial(Fixed::integer(1_200), Reason::new("Two days unread").unwrap(), Bound::AtLeast);
-        let f = super::figure(&bounded, &Format::Integer, true);
-        assert_eq!((f.drawn.as_str(), f.spoken.as_str()), ("1.2K+", "1,200 or more"));
-        let part = Value::partial(Fixed::integer(1_200), Reason::new("Two days unread").unwrap(), Bound::Partial);
-        assert_eq!(super::figure(&part, &Format::Integer, true).drawn, "1.2K", "a figure read in part stays plain");
-    }
-}

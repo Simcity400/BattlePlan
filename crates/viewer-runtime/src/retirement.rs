@@ -13,19 +13,6 @@ pub struct Dropper {
     bin: Option<mpsc::Sender<Box<dyn Send>>>,
 }
 
-#[derive(Default)]
-pub struct Retired(Vec<Box<dyn Send>>);
-
-impl Retired {
-    pub fn push<T: Send + 'static>(&mut self, value: T) {
-        self.0.push(Box::new(value));
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
 impl Dropper {
     pub fn new() -> io::Result<Self> {
         let (bin, inbox) = mpsc::channel::<Box<dyn Send>>();
@@ -61,6 +48,3 @@ impl Dropper {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

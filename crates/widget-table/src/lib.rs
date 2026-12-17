@@ -8,27 +8,6 @@ mod marks;
 
 pub(crate) use widget_models::table::{facts, model, order};
 
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-pub(crate) mod work {
-    use std::cell::Cell;
-    use std::thread::LocalKey;
-
-    thread_local! {
-        pub static VISITS: Cell<usize> = const { Cell::new(0) };
-    }
-
-    pub fn add(counter: &'static LocalKey<Cell<usize>>, n: usize) {
-        counter.with(|c| c.set(c.get() + n));
-    }
-
-    pub fn take(counter: &'static LocalKey<Cell<usize>>) -> usize {
-        counter.with(|c| c.replace(0))
-    }
-}
-
 pub use scene_style::Density;
 pub use cells::{date_of, formatted, name_of, text_of};
 pub use choices::{Arranged, Choices, ColumnChoice, Menu, Saved, country_column, menu_laid, menu_of};

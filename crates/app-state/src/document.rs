@@ -5,7 +5,7 @@ use serde::de::{self, DeserializeOwned, MapAccess, Visitor};
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Refusal, Token, Transition};
+use crate::machine::{Event, Ignored, Machine, Mint, Outcome, Refusal, Token};
 
 pub trait Document: Serialize + DeserializeOwned + Clone + PartialEq + fmt::Debug {
     const NAME: &'static str;
@@ -127,29 +127,12 @@ pub enum SaveEffect<T> {
     Write { token: Token, document: Box<Stored<T>> },
 }
 
-impl<T> Kind for SaveEvent<T> {
-    fn kind(&self) -> &'static str {
-        match self {
-            SaveEvent::Change(_) => "change",
-            SaveEvent::Retry => "retry",
-            SaveEvent::Written(_) => "written",
-            SaveEvent::NotWritten(..) => "not-written",
-        }
-    }
-}
-
 impl<T> Event for SaveEvent<T> {
     fn reply(&self) -> Option<Token> {
         match self {
             SaveEvent::Written(token) | SaveEvent::NotWritten(token, _) => Some(*token),
             _ => None,
         }
-    }
-}
-
-impl<T> Kind for SaveEffect<T> {
-    fn kind(&self) -> &'static str {
-        "write"
     }
 }
 
@@ -223,20 +206,6 @@ impl<T: Document> Persisted<T> {
 impl<T: Document> Machine for Persisted<T> {
     type Event = SaveEvent<T>;
     type Effect = SaveEffect<T>;
-
-    const TABLE: &'static [Transition] = table! {
-        "saved", "change" => "saving" ["write"];
-        "saving", "change" => "saving";
-        "failed", "change" => "saving" ["write"];
-        "failed", "change" => "saved";
-        "failed", "retry" => "saving" ["write"];
-        "saving", "written" => "saved";
-        "saving", "written" => "saving" ["write"];
-        "saving", "not-written" => "failed";
-        "saving", "not-written" => "saved";
-        "saving", "not-written" => "saving" ["write"];
-    };
-    const RESTING: &'static [&'static str] = &["saved", "saving", "failed"];
 
     fn step(&mut self, event: SaveEvent<T>) -> Outcome<SaveEffect<T>> {
         let awaited = self.awaiting();

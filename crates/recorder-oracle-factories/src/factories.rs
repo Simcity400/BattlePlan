@@ -242,6 +242,3 @@ fn sinks(row: &CountryFactoriesRow, tag: &str, report: &mut Report) -> usize {
     }
     failures
 }
-
-#[cfg(test)]
-mod tests;

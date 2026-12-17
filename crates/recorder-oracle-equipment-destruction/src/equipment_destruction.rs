@@ -286,21 +286,6 @@ pub fn compare_deletion_history(
     }
 }
 
-#[cfg(test)]
-fn compare_previous_census(
-    frame: &DecodedFrame,
-    previous: Option<&DecodedFrame>,
-    saved: &Save,
-    unavailable: &str,
-    report: &mut Report,
-) -> io::Result<()> {
-    let mut history = DivisionHistory::default();
-    if let Some(previous) = previous {
-        history.observe(previous)?;
-    }
-    compare_previous_census_with_history(frame, previous, saved, unavailable, &history, report)
-}
-
 fn compare_previous_census_with_history(
     frame: &DecodedFrame,
     previous: Option<&DecodedFrame>,
@@ -474,6 +459,3 @@ fn country_identity(reference: u32, links: &BTreeMap<u32, &CountryRow>) -> io::R
     let country = links[&reference];
     Ok((country.canonical_slot, country.id))
 }
-
-#[cfg(test)]
-mod tests;

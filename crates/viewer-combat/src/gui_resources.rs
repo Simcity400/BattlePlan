@@ -270,7 +270,7 @@ impl Resources for GuiResources<'_> {
     }
 
     fn session_text_sprite(&self, name: &[u8]) -> bool {
-        self.windows.text_box_named(name)
+        self.windows.guis().text_box_named(name)
     }
 
     fn texture_file(&self, path: &[u8]) -> Option<native_gui::TextureFile> {

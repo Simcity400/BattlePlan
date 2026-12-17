@@ -1340,60 +1340,8 @@ pub(crate) fn body_scope(
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-impl crate::effect_keys::EffectShape {
-    pub const DECLARED_WAR: Self = Self(SCRIPT_VALUE, DECLARE_WAR_KEYS);
-    pub const CONFERENCE_TERMS: Self = Self(PEACE_CONFERENCE, 0);
-    pub const PEACE_TERMS: Self = Self(WHITE_PEACE, 0);
-    pub const END_RESISTANCE: Self = Self(RESISTANCE_VALUE, REMOVE_RESISTANCE_KEYS);
-    pub const RESISTANCE_ACTIVITY: Self = Self(RESISTANCE_VALUE, REMOVE_RESISTANCE_KEYS);
-    pub const RESISTANCE_TARGET: Self = Self(RESISTANCE_VALUE, RESISTANCE_KEYS);
-    pub const FINISH_FOCUS: Self = Self(FOCUS_VALUE, COMPLETE_FOCUS_KEYS);
-    pub const POPULARITY_SHIFT: Self = Self(ASSIGNMENT_VALUE, POPULARITY_KEYS);
-    pub const FREE_GENERALS: Self = Self(ASSIGNMENT_VALUE, RELEASE_GENERAL_KEYS);
-    pub const FOUND_AGENCY: Self = Self(AGENCY_VALUE, AGENCY_KEYS);
-    pub const FOCUS_TREE: Self = Self(FOCUS_TREE_VALUE, FOCUS_TREE_KEYS);
-    pub const ALLIANCE_TEMPLATE: Self = Self(ASSIGNMENT_VALUE, FACTION_COLOR_KEYS);
-    pub const REVOKE_OBJECTIVE: Self = Self(SCRIPT_VALUE, REMOVE_WARGOAL_KEYS);
-    pub const SUBJECT_LEVEL: Self = Self(SCRIPT_VALUE, AUTONOMY_KEYS);
-    pub const SUBJECT_RELEASE: Self = Self(SCRIPT_VALUE, RELEASE_COUNTRY_KEYS);
-    pub const MAKE_SUBJECT: Self = Self(PUPPET, 0);
-    pub const WAR_OBJECTIVE: Self = Self(SCRIPT_VALUE, CREATE_WARGOAL_KEYS);
-    pub const EQUIPMENT_DELIVERY: Self = Self(SCRIPT_VALUE, EQUIPMENT_AMOUNT_KEYS);
-    pub const TEMPLATE_MEMBERS: Self = Self(SCRIPT_VALUE, ADD_TEMPLATE_UNITS_KEYS);
-    pub const SEND_SHARE: Self = Self(SCRIPT_VALUE, EQUIPMENT_AMOUNT_KEYS);
-    pub const TARGET_VALUE: Self = Self(SCRIPT_VALUE, TARGET_VALUE_KEYS);
-    pub const MOVE_SHARE: Self = Self(SCRIPT_VALUE, TRANSFER_LEADERS_KEYS);
-    pub const LOCK_COUNTRY_TEMPLATES: Self = Self(ASSIGNMENT_VALUE, TEMPLATE_LOCK_KEYS);
-    pub const IDEA_EXCHANGE: Self = Self(SWAP_IDEAS, 0);
-    pub const IDEA_DETAILS: Self = Self(IDEAS_TOOLTIP_VALUE, 0);
-    pub const IDEAS: Self = Self(IDEAS_VALUE, 0);
-    pub const PROJECT: Self = Self(ASSIGNMENT_VALUE, PROJECT_COMPLETION_KEYS);
-    pub const DOCTRINE: Self = Self(FOCUS_VALUE, DOCTRINE_KEYS);
-    pub const DECISION_DETAILS: Self = Self(DECISION_TOOLTIP, 0);
-    pub const DECISION_CATEGORY: Self = Self(DECISION_CATEGORY_VALUE, 0);
-    pub const CAPTURED_GENERAL: Self = Self(ASSIGNMENT_VALUE, CAPTURE_GENERAL_KEYS);
-    pub const CHARACTER_NATIONALITY: Self = Self(CHARACTER_NATIONALITY, 0);
-    pub const CHARACTER_PROMOTION: Self = Self(PROMOTION, 0);
-    pub const COUNTRY_TRAIT: Self = Self(COUNTRY_TRAIT, 0);
-    pub const EVENT: Self = Self(EVENT_VALUE, EVENT_KEYS);
-    pub const HIGHEST_TEMP_COUNTRY: Self = Self(HIGHEST_TEMP_VALUE, SCORED_VARIABLE_KEYS);
-    pub const LEADER_TOOLTIP: Self = Self(LEADERS_TOOLTIP_VALUE, 0);
-    pub const LOCALISATION: Self = Self(LOCALIZATION_VALUE, 0);
-    pub const OPERATIVE: Self = Self(CREATE_OPERATIVE_VALUE, CREATE_OPERATIVE_KEYS);
-    pub const OPERATIVE_CAPTURE: Self = Self(OPERATIVE_VALUE, CAPTURE_OPERATIVE_KEYS);
-    pub const OPERATIVE_EVENT: Self = Self(EVENT_VALUE, OPERATIVE_EVENT_KEYS);
-    pub const ORGANISATION_POLICY: Self = Self(ASSIGNMENT_VALUE, POLICY_TOOLTIP_KEYS);
-    pub const ORGANISATION_TRAIT: Self = Self(ASSIGNMENT_VALUE, TRAIT_TOOLTIP_KEYS);
-    pub const REMOVE_COMMANDER_ROLE: Self = Self(REMOVE_ROLE, 0);
-    pub const SCIENTIST_CHARACTER: Self = Self(ASSIGNMENT_VALUE, SCIENTIST_ROLE_KEYS);
-    pub const SORTED_TEMP_COUNTRIES: Self = Self(SORTED_TEMP_VALUE, SCORED_ARRAY_KEYS);
-    pub const TRAIT_CHOICE: Self = Self(RANDOM_TRAIT_VALUE, 0);
-    pub const TRAIT_EXCHANGE: Self = Self(SWAP_RULER_TRAITS, 0);
-    pub const UNIT_LEADER: Self = Self(REMOVE_UNIT_LEADER_VALUE, 0);
-}
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub(super) const SYNTHETIC_EFFECTS: &[(&str, u64, u64)] = &[
     ("show_ideas_tooltip", IDEAS_TOOLTIP_VALUE, 0),
     ("unlock_decision_category_tooltip", DECISION_CATEGORY_VALUE, 0),
@@ -1493,6 +1441,3 @@ pub(super) const SYNTHETIC_EFFECTS: &[(&str, u64, u64)] = &[
     ("force_enable_resistance", RESISTANCE_VALUE, REMOVE_RESISTANCE_KEYS),
     ("swap_country_leader_traits", SWAP_COUNTRY_TRAITS, 0),
 ];
-
-#[cfg(test)]
-mod tests;

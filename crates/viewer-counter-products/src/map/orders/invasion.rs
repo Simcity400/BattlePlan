@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use replay_data::{rows::ArmyOrderPlanRow, rows::ArmyOrderRow, rows::OrdersGroupRow, rows::tables};
 use replay_frame::frame::DecodedFrame;
 use std::{collections::BTreeMap, sync::OnceLock};
@@ -62,10 +63,7 @@ impl<'a> Routes<'a> {
             })
             .as_ref()
             .map_err(Clone::clone)?;
-        let theatre = self
-            .frame
-            .complete::<tables::LandTheatres>()
-            .map_err(|e| e.to_string())?
+        let theatre = whole_rows::<tables::LandTheatres>(self.frame)?
             .iter()
             .find(|t| t.id == group.theatre)
             .ok_or_else(|| format!("invasion theatre {:#x} is not recorded", group.theatre))?;
@@ -87,10 +85,7 @@ impl<'a> Routes<'a> {
             .copied()
             .filter(|&id| id != 0);
         if unit.is_none() {
-            unit = self
-                .frame
-                .complete::<tables::OrdersGroupMembers>()
-                .map_err(|e| e.to_string())?
+            unit = whole_rows::<tables::OrdersGroupMembers>(self.frame)?
                 .iter()
                 .find(|m| m.group == group.handle && m.ordinal == 0)
                 .map(|m| m.unit)
@@ -100,10 +95,7 @@ impl<'a> Routes<'a> {
             let own = world
                 .raw_country(country)
                 .ok_or_else(|| format!("invasion request country {raw} has no country row"))?;
-            unit = self
-                .frame
-                .complete::<tables::CountryCounterInputs>()
-                .map_err(|e| e.to_string())?
+            unit = whole_rows::<tables::CountryCounterInputs>(self.frame)?
                 .iter()
                 .find(|row| row.country == own)
                 .ok_or_else(|| format!("invasion request country {raw} has no recorded roster"))?

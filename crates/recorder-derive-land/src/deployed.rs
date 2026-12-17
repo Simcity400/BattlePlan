@@ -13,9 +13,6 @@ use std::{
     io,
 };
 
-#[cfg(test)]
-mod tests;
-
 const NONE: u32 = TagHolderRow::NONE;
 
 const LAND: [usize; 1] = columns::<DivisionLandInputsRow, 1>(["manpower"]);

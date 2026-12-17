@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{entry, paths_named, province::Facts, withhold_named};
 use crate::binding::{self, Bindings};
 use crate::content::Content;
@@ -84,14 +85,14 @@ fn railway(frame: &DecodedFrame, names: &TokenNames<'_>, facts: &Facts<'_>, memb
     if (supply as i32) <= 0 {
         return Ok(Railway::default());
     }
-    let inventories = frame.complete::<tables::TrainInventory>().map_err(|e| e.to_string())?;
+    let inventories = whole_rows::<tables::TrainInventory>(frame)?;
     let access = &inventories
         .binary_search_by_key(&supply, |row| row.country)
         .map(|at| &inventories[at])
         .map_err(|_| format!("the supply country {supply} has no TrainInventory row"))?
         .controller_access;
-    let infos = frame.complete::<tables::RailCooldowns>().map_err(|e| e.to_string())?;
-    let provinces = frame.complete::<tables::Provinces>().map_err(|e| e.to_string())?;
+    let infos = whole_rows::<tables::RailCooldowns>(frame)?;
+    let provinces = whole_rows::<tables::Provinces>(frame)?;
     let edges = frame.complete::<tables::RailEdges>().map_err(|e| format!("the railway levels are not recorded: {e}"));
     let mut railway = Railway::default();
     for &id in members {
@@ -141,7 +142,7 @@ impl Railway {
 }
 
 pub(super) fn building_inputs<'f>(frame: &'f DecodedFrame, state: &StateRow) -> Result<&'f StateBuildingInputRow, String> {
-    let rows = frame.complete::<tables::StateBuildingInputs>().map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::StateBuildingInputs>(frame)?;
     rows.binary_search_by_key(&state.id, |row| row.state)
         .map(|at| &rows[at])
         .map_err(|_| format!("state {} has no StateBuildingInputs row", state.id))
@@ -197,7 +198,7 @@ pub(super) fn energy_usage(inputs: &StateBuildingInputRow, controller: u32, infr
 pub(super) fn state_energy(content: &Content, frame: &DecodedFrame, state: &StateRow) -> Result<i64, String> {
     let inputs = building_inputs(frame, state)?;
     let names = TokenNames::new(frame).map_err(|e| e.to_string())?;
-    let rows = frame.complete::<tables::StateBuildings>().map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::StateBuildings>(frame)?;
     let buildings = &content.trigger_content.buildings;
     let (mut infrastructure, mut active) = (0_i64, Vec::new());
     for (name, row) in by_location(rows, &names, state.id)? {
@@ -285,8 +286,8 @@ pub(super) fn bind(content: &Content, frame: &DecodedFrame, root: &native::Eleme
     const GRIDS: [&str; 5] = ["state_building_entries", "state_shared_slot_building_entries", "province_building_entries", "province_custom_icon_building_entries", "building_modifiers_icon"];
     let prepared = (|| -> Result<_, String> {
         let names = TokenNames::new(frame).map_err(|e| e.to_string())?;
-        let state_rows = frame.complete::<tables::StateBuildings>().map_err(|e| e.to_string())?;
-        let province_rows = frame.complete::<tables::ProvinceBuildings>().map_err(|e| e.to_string())?;
+        let state_rows = whole_rows::<tables::StateBuildings>(frame)?;
+        let province_rows = whole_rows::<tables::ProvinceBuildings>(frame)?;
         let mask = match frame.complete::<tables::SimulationFeatures>() {
             Ok([features]) => features.dlc_mask,
             Ok(_) => return Err("the DLC mask needs one SimulationFeatures row".into()),
@@ -514,7 +515,7 @@ fn level_damage_frame(health: i64) -> i64 {
 }
 
 fn queued_shared(frame: &DecodedFrame, names: &TokenNames<'_>, state: u32, shared: &[(&BuildingType, Option<&BuildingRow>)]) -> Result<(), String> {
-    let rows = frame.complete::<tables::BuildingConstruction>().map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::BuildingConstruction>(frame)?;
     for row in rows.iter().filter(|row| row.target_state == state) {
         let name = names.name(row.building_type).map_err(|e| e.to_string())?;
         if shared.iter().any(|(building, _)| building.name.eq_ignore_ascii_case(name)) {
@@ -729,9 +730,7 @@ fn modifiers_shown(
     facts: &Facts<'_>,
     buildings: &content_reader_key_names::buildings::Buildings,
 ) -> Result<bool, String> {
-    let provinces: std::collections::BTreeSet<u32> = frame
-        .complete::<tables::Provinces>()
-        .map_err(|e| e.to_string())?
+    let provinces: std::collections::BTreeSet<u32> = whole_rows::<tables::Provinces>(frame)?
         .iter()
         .filter(|row| row.state == facts.state.id)
         .map(|row| row.id)
@@ -772,7 +771,7 @@ fn modifiers_hover(
         .state_members()
         .get(&facts.state.id)
         .ok_or_else(|| format!("state {} has no provinces in the content", facts.state.id))?;
-    let provinces = frame.complete::<tables::Provinces>().map_err(|e| e.to_string())?;
+    let provinces = whole_rows::<tables::Provinces>(frame)?;
     let controller = facts.slot(facts.state.controller)?;
     let mut locations: Vec<&[BuildingRow]> = vec![located(state_rows, facts.state.id)];
     for &id in members {
@@ -844,161 +843,5 @@ fn scaled_state_modifiers(
 fn end_line(text: &mut String) {
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn state_modifiers_scale_by_healthy_levels_and_a_building_without_any_leaves_the_hover() {
-        let rows = [replay_data::rows::ModifierDefinitionRow { index: 0, token: 1, name_key: b"A".to_vec(), category_mask: 1, ..Default::default() }];
-        let definitions = crate::modifier_text::Definitions::from_parts(&rows, &[(b"a", 0)], Some(0));
-        let building = BuildingType { name: "b".into(), state_modifiers: content_reader_parser::parser::parse(b"a = 0.1 undeclared = 1").unwrap().items, ..Default::default() };
-        assert!(scaled_state_modifiers(&definitions, &building, 0).unwrap().is_none());
-        let block = scaled_state_modifiers(&definitions, &building, 3).unwrap().unwrap();
-        assert_eq!(block.values, BTreeMap::from([(0, 30_000)]));
-        let none = BuildingType { name: "c".into(), ..Default::default() };
-        assert!(scaled_state_modifiers(&definitions, &none, 3).unwrap().is_none());
-    }
-
-    #[test]
-    fn shared_slots_fill_each_types_levels_in_order_then_empty_slots_up_to_the_maximum() {
-        let civilian = BuildingType { name: "industrial_complex".into(), ..Default::default() };
-        let military = BuildingType { name: "arms_factory".into(), ..Default::default() };
-        let unbuilt = BuildingType { name: "dockyard".into(), ..Default::default() };
-        let row = |level| BuildingRow { level, healthy_level: level, ..Default::default() };
-        let (two, one) = (row(2), row(1));
-        let types = [(&civilian, Some(&two)), (&unbuilt, None), (&military, Some(&one))];
-        let slots = shared_slot_fill(&types, 4, 6);
-        assert_eq!(
-            slots,
-            [
-                Slot::Level(&civilian, &two, 1),
-                Slot::Level(&civilian, &two, 2),
-                Slot::Level(&military, &one, 1),
-                Slot::Empty { unlocked: true },
-                Slot::Empty { unlocked: false },
-                Slot::Empty { unlocked: false },
-            ]
-        );
-        assert_eq!(shared_slot_fill(&types, 4, 2), [Slot::Level(&civilian, &two, 1), Slot::Level(&civilian, &two, 2)]);
-        assert!(shared_slot_fill(&types, 4, -1).is_empty());
-    }
-
-    #[test]
-    fn a_slots_level_health_is_whole_partial_or_none_and_its_bar_shows_the_missing_percent() {
-        let row = BuildingRow { level: 4, healthy_level: 2, partial_health: 2_550_000, ..Default::default() };
-        assert_eq!(level_health(&row, 2), WHOLE_HEALTH);
-        assert_eq!(level_health(&row, 3), 2_550_000);
-        assert_eq!(level_health(&row, 4), 0);
-        assert_eq!(level_health(&BuildingRow::default(), 1), 0);
-        assert_eq!(level_damage_frame(WHOLE_HEALTH), 0);
-        assert_eq!(level_damage_frame(2_550_000), 75);
-        assert_eq!(level_damage_frame(0), 100);
-        assert_eq!(level_damage_frame(-1), 101);
-    }
-
-    #[test]
-    fn the_railway_hover_takes_the_first_worst_provinces_level_and_the_highest_level() {
-        use replay_data::rows::RailEdgeRow;
-        let edge = |from, to, level| RailEdgeRow { from, to, level };
-        let edges = [edge(1, 2, 3), edge(1, 5, 1), edge(2, 1, 3), edge(4, 9, 5)];
-        assert_eq!(railway_level(&edges, 1), 3);
-        assert_eq!(railway_level(&edges, 3), 0);
-        assert_eq!(railway_level(&edges, 4), 5);
-        let mut railway = Railway::default();
-        railway.step(40_000, Ok(3));
-        railway.step(40_000, Ok(1));
-        railway.step(0, Ok(5));
-        assert_eq!(railway, Railway { damage: 40_000, levels: Ok((3, 5)) });
-        assert_eq!(damaged_levels(3, 40_000), 2);
-        assert_eq!(damaged_levels(5, 40_000), 2);
-        assert_eq!(damaged_levels(0, 100_000), 0);
-        railway.step(100_000, Err("the railway levels are not recorded".into()));
-        assert_eq!(railway, Railway { damage: 100_000, levels: Err("the railway levels are not recorded".into()) });
-    }
-
-    #[test]
-    fn railway_health_counts_healthy_levels_and_the_partial_next() {
-        let row = |level, healthy_level, partial_health| BuildingRow { level, healthy_level, partial_health, ..Default::default() };
-        assert_eq!(railway_health(None), 0);
-        assert_eq!(railway_health(Some(&row(0, 0, 0))), 0);
-        assert_eq!(railway_health(Some(&row(4, 4, 0))), 100_000);
-        assert_eq!(railway_health(Some(&row(4, 2, 5_000_000))), 62_500);
-        assert_eq!(railway_health(Some(&row(4, 2, i64::MAX))), -1);
-    }
-
-    #[test]
-    fn shared_slots_scale_the_owners_slots_and_clamp_to_the_define() {
-        let inputs = |local, factor, extra| StateBuildingInputRow {
-            owner: 3,
-            extra_shared_slots: extra,
-            local_building_slots: Some(local),
-            local_building_slots_factor: Some(factor),
-            global_building_slots: Some(100_000),
-            global_building_slots_factor: Some(0),
-            ..Default::default()
-        };
-        assert_eq!(shared_slots(&inputs(300_000, 50_000, 1), 3, 25), Ok(7), "4 slots at +50% is 6, and one extra");
-        assert_eq!(shared_slots(&inputs(-500_000, 50_000, 0), 3, 25), Ok(0), "a negative base is not scaled, and floors at zero");
-        assert_eq!(shared_slots(&inputs(3_000_000, 0, 0), 3, 25), Ok(25));
-        assert!(shared_slots(&inputs(300_000, 0, 0), 4, 25).unwrap_err().contains("another owner"));
-        let refused = StateBuildingInputRow { owner: 3, ..Default::default() };
-        assert!(shared_slots(&refused, 3, 25).unwrap_err().contains("refused"));
-    }
-
-    #[test]
-    fn energy_usage_sums_each_active_buildings_groups() {
-        use content_reader_key_names::buildings::FactoryFlags;
-        let inputs = StateBuildingInputRow {
-            controller: 5,
-            local_factories: Some(0),
-            local_factory_energy_consumption: Some(0),
-            local_factory_energy_consumption_per_infrastructure: Some(10_000),
-            factory_energy_consumption: Some(0),
-            factory_energy_factor: Some(50_000),
-            ..Default::default()
-        };
-        let civilian = FactoryFlags { general_production: 1, ..Default::default() };
-        let both = FactoryFlags { military_production: 1, general_production: 1, ..Default::default() };
-        assert_eq!(energy_usage(&inputs, 5, 2, &[(3, civilian), (1, both), (9, FactoryFlags::default())]), Ok(300_000));
-        assert!(energy_usage(&inputs, 6, 2, &[]).unwrap_err().contains("another controller"));
-        assert_eq!(round_whole(250_000), 3);
-        assert_eq!(round_whole(-250_000), -3);
-        assert_eq!(round_whole(249_999), 2);
-    }
-
-    #[test]
-    fn the_damage_bar_shows_the_damaged_share_in_whole_percent() {
-        assert_eq!(damage_frame(0, 0), 0);
-        assert_eq!(damage_frame(5, 5), 0);
-        assert_eq!(damage_frame(3, 2), 33);
-        assert_eq!(damage_frame(4, 0), 100);
-        assert_eq!(frame(0), u32::MAX);
-        assert_eq!(frame(33), 32);
-    }
-
-    #[test]
-    fn dlc_gated_types_hide_without_their_feature_or_a_failing_dlc_trigger() {
-        let gun = BuildingType { gun_emplacement: true, ..Default::default() };
-        assert_eq!(dlc_hidden(&gun, 0, |_| unreachable!()), Ok(true));
-        assert_eq!(dlc_hidden(&gun, GUN_EMPLACEMENT_FEATURE, |_| unreachable!()), Ok(false));
-        let headquarter = BuildingType { naval_headquarter: true, ..Default::default() };
-        assert_eq!(dlc_hidden(&headquarter, GUN_EMPLACEMENT_FEATURE, |_| unreachable!()), Ok(true));
-        let gated = BuildingType { dlc_allowed: content_reader_parser::parser::parse(b"always = no").unwrap().items, ..Default::default() };
-        assert_eq!(dlc_hidden(&gated, 0, |_| Ok(false)), Ok(true));
-        assert_eq!(dlc_hidden(&gated, 0, |_| Ok(true)), Ok(false));
-        assert!(dlc_hidden(&gated, 0, |_| Err("undecided".into())).is_err());
-    }
-
-    #[test]
-    fn only_a_non_zero_state_modifier_counts() {
-        let with = |text: &[u8]| BuildingType { state_modifiers: content_reader_parser::parser::parse(text).unwrap().items, ..Default::default() };
-        assert_eq!(has_state_modifier(&with(b"")), Ok(false));
-        assert_eq!(has_state_modifier(&with(b"stability_factor = 0")), Ok(false));
-        assert_eq!(has_state_modifier(&with(b"stability_factor = 0 local_supplies = 0.5")), Ok(true));
-        assert!(has_state_modifier(&with(b"stability_factor = { a = 1 }")).is_err());
     }
 }

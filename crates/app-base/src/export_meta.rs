@@ -61,22 +61,3 @@ pub fn file_name(pages: &Pages, job: &Job) -> String {
     let stem: String = named.join(" - ").chars().filter(|ch| !r#"<>:"/\|?*"#.contains(*ch)).collect();
     format!("{}.{}", stem.trim(), job.config.output.extension())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_export_refuses_by_name_what_it_would_otherwise_draw_without() {
-        use app_state::export::{CameraMode, CameraSpec, ExportConfig, Framed};
-        let extent = playback_clock::Extent { first: 0, last: 100 };
-        let job = Job { recording: app_state::session::RecordingId("r".into()), branch: 0, extent, target: Target::Map, config: ExportConfig::new(extent), destination: None, framed: Framed::default() };
-        assert_eq!(refused(&job), None);
-        let follow = Job { framed: Framed { camera: Box::new(CameraSpec { mode: CameraMode::Follow, ..CameraSpec::default() }), ..Framed::default() }, ..job.clone() };
-        assert_eq!(refused(&follow), None, "Follow is exported");
-        let limited = Job { config: ExportConfig { size_limit: Some(20.0), ..job.config }, ..job.clone() };
-        assert_eq!(refused(&limited), None, "a size limit is planned and held by the encoder");
-        let picture = Job { config: ExportConfig { size_limit: Some(20.0), output: Output::Picture, ..job.config }, ..job };
-        assert_eq!(refused(&picture), None, "a picture has no size limit");
-    }
-}

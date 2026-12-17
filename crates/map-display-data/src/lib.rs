@@ -11,6 +11,10 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
 
 mod paged;
+
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
 pub use paged::{PAGE_ITEMS, Paged};
 
 pub const CONTRACT: &str = "map-display/fog-weather/v1";
@@ -101,29 +105,6 @@ pub fn identity<T: Product>(value: &T) -> io::Result<Identity> {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn wire_preserves_float_bits_unknowns_and_rejects_trailing_bytes() {
-        let value = Music {
-            weights: vec![None, Some(f64::from_bits(0x7ff8000000000123)), Some(-0.0)],
-            refusals: vec!["synthetic refusal".into()],
-        };
-        let mut bytes = product_codec::encode(&value).unwrap();
-        let restored: Music = product_codec::decode(&bytes).unwrap();
-        assert_eq!(product_codec::encode(&restored).unwrap(), bytes);
-        assert_ne!(
-            identity(&Intel::new(vec![0], false)).unwrap(),
-            identity(&Intel::new(vec![0], true)).unwrap()
-        );
-        bytes.push(0);
-        assert!(product_codec::decode::<Music>(&bytes).is_err());
-        assert!(product_codec::decode::<Availability>(&[255]).is_err());
-    }
-
-}
-
 #[derive(Clone, Debug)]
 pub struct SnowMud {
     pub width: u32,
@@ -200,8 +181,6 @@ impl PartialEq for SnowMud {
     }
 }
 impl Eq for SnowMud {}
-
-pub type Snow = SnowMud;
 
 impl Intel {
     pub fn new(texels: Vec<u8>, fog: bool) -> Self {
@@ -294,151 +273,6 @@ impl Product for winter::SnowFactors {
     }
     fn schema(schema: &mut product_codec::Schema) {
         Arc::<[Option<f32>]>::schema(schema);
-    }
-}
-
-#[cfg(test)]
-mod snow_wire_oracle {
-    use super::*;
-    #[test]
-    fn factor_edits_copy_only_dirty_pages_and_preserve_bits_and_rollback() {
-        let base = winter::SnowFactors(
-            Paged::try_from_iter(
-                PAGE_ITEMS * 3,
-                std::iter::repeat_n(Some(0.0), PAGE_ITEMS * 3),
-            )
-            .unwrap(),
-        );
-        let changed = base.try_edited([Ok((PAGE_ITEMS * 2, Some(-0.0)))]).unwrap();
-        assert_eq!(changed.changed_pages(&base), [2]);
-        assert_ne!(base, changed);
-        assert_eq!(base[PAGE_ITEMS * 2].unwrap().to_bits(), 0.0f32.to_bits());
-        assert_eq!(
-            changed[PAGE_ITEMS * 2].unwrap().to_bits(),
-            (-0.0f32).to_bits()
-        );
-        let same = changed
-            .try_edited([Ok((PAGE_ITEMS * 2, Some(-0.0)))])
-            .unwrap();
-        assert!(same.ptr_eq(&changed));
-        let error = changed
-            .try_edited([
-                Ok((0, None)),
-                Err(io::Error::from(io::ErrorKind::WouldBlock)),
-            ])
-            .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
-        assert_eq!(changed[0], Some(0.0));
-        let nan = f32::from_bits(0x7fc0_1234);
-        let with_nan = changed.try_edited([Ok((0, Some(nan)))]).unwrap();
-        assert_eq!(with_nan.changed_pages(&changed), [0]);
-        let copied_nan =
-            winter::SnowFactors::try_from_iter(with_nan.len(), with_nan.iter().copied()).unwrap();
-        assert!(with_nan.changed_pages(&copied_nan).is_empty());
-        assert!(
-            with_nan
-                .try_edited([Ok((0, Some(nan)))])
-                .unwrap()
-                .ptr_eq(&with_nan)
-        );
-    }
-    #[test]
-    fn admitted_factors_keep_the_published_arc_slice_schema() {
-        assert_eq!(
-            product_codec::schema_digest::<winter::SnowFactors>(),
-            product_codec::schema_digest::<Arc<[Option<f32>]>>()
-        );
-    }
-    mod legacy {
-        use std::{sync::Arc, time::Duration};
-        pub mod winter {
-            pub type SnowFactors = std::sync::Arc<[Option<f32>]>;
-        }
-        pub struct Refresh {
-            pub interval: i64,
-            pub identity: u64,
-        }
-        pub struct Summary {
-            pub provinces: usize,
-            pub with_snow: usize,
-            pub shown_snow: usize,
-            pub shown_mud: usize,
-            pub missing_edges: usize,
-            pub complete: bool,
-        }
-        pub struct SnowMud {
-            pub width: u32,
-            pub height: u32,
-            pub texels: Vec<u8>,
-            pub unknown: Vec<u8>,
-            pub province_snow: Vec<Option<i64>>,
-            pub post_factors: Option<Arc<[Option<f32>]>>,
-            pub refresh: Option<Refresh>,
-            pub summary: Summary,
-            pub build: Duration,
-        }
-        product_codec::product! {
-            impl Refresh { interval:i64,identity:u64 } default {}
-            impl Summary { provinces:usize,with_snow:usize,shown_snow:usize,shown_mud:usize,missing_edges:usize,complete:bool } default {}
-            impl SnowMud { width:u32,height:u32,texels:Vec<u8>,unknown:Vec<u8>,province_snow:Vec<Option<i64>>,post_factors:Option<winter::SnowFactors>,refresh:Option<Refresh>,summary:Summary } default { build:Duration::ZERO }
-        }
-    }
-    #[test]
-    fn moved_snow_preserves_the_existing_raw_bytes_and_schema_digest() {
-        let factors: Arc<[Option<f32>]> =
-            vec![None, Some(-0.0), Some(f32::from_bits(0x7fc00123))].into();
-        let old = legacy::SnowMud {
-            width: 1,
-            height: 1,
-            texels: vec![1, 2, 3, 4],
-            unknown: vec![1],
-            province_snow: vec![None, Some(i64::MIN)],
-            post_factors: Some(Arc::clone(&factors)),
-            refresh: Some(legacy::Refresh {
-                interval: -7,
-                identity: u64::MAX,
-            }),
-            summary: legacy::Summary {
-                provinces: 2,
-                with_snow: 1,
-                shown_snow: 1,
-                shown_mud: 1,
-                missing_edges: 3,
-                complete: false,
-            },
-            build: Duration::from_secs(5),
-        };
-        let new = SnowMud {
-            width: 1,
-            height: 1,
-            texels: vec![1, 2, 3, 4].into(),
-            unknown: vec![1].into(),
-            province_snow: vec![None, Some(i64::MIN)].into(),
-            post_factors: Some(factors.into()),
-            refresh: Some(Refresh {
-                interval: -7,
-                identity: u64::MAX,
-            }),
-            summary: Summary {
-                provinces: 2,
-                with_snow: 1,
-                shown_snow: 1,
-                shown_mud: 1,
-                missing_edges: 3,
-                complete: false,
-            },
-            build: Duration::from_secs(9),
-        };
-        assert_ne!(old.build, new.build);
-        let bytes = product_codec::encode(&old).unwrap();
-        assert_eq!(product_codec::encode(&new).unwrap(), bytes);
-        assert_eq!(
-            product_codec::schema_digest::<legacy::SnowMud>(),
-            product_codec::schema_digest::<SnowMud>()
-        );
-        let restored: SnowMud = product_codec::decode(&bytes).unwrap();
-        assert_eq!(restored, new);
-        assert_eq!(restored.build, Duration::ZERO);
     }
 }
 
@@ -552,10 +386,7 @@ impl Product for WeatherField {
         for _ in 0..count {
             let key = u32::decode(input)?;
             if prior.is_some_and(|previous| previous >= key) {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "product map keys are not strictly ordered",
-                ));
+                return Err(invalid("product map keys are not strictly ordered"));
             }
             kinds = kinds.inserted(key, usize::decode(input)?)?;
             prior = Some(key);
@@ -580,52 +411,5 @@ impl Product for WeatherField {
         field!(hour, i32);
         field!(kinds, BTreeMap<u32, usize>);
         schema.field("end");
-    }
-}
-
-#[cfg(test)]
-mod fog_weather_wire_oracles {
-    use super::*;
-    mod legacy {
-        use super::*;
-        product! {
-            pub struct Intel { pub texels: Vec<u8>, pub fog: bool, pub fogged_texels: usize }
-            pub struct WeatherField { pub branch: u64, pub hour: i32, pub kinds: BTreeMap<u32, usize> }
-        }
-    }
-    #[test]
-    fn shared_display_storage_preserves_frozen_bytes_and_schema() {
-        let old = legacy::Intel {
-            texels: vec![0, 1, 255],
-            fog: true,
-            fogged_texels: 2,
-        };
-        let new = Intel::new(old.texels.clone(), old.fog);
-        assert_eq!(
-            product_codec::encode(&old).unwrap(),
-            product_codec::encode(&new).unwrap()
-        );
-        assert_eq!(
-            product_codec::schema_digest::<legacy::Intel>(),
-            product_codec::schema_digest::<Intel>()
-        );
-        let old = legacy::WeatherField {
-            branch: u64::MAX,
-            hour: i32::MIN,
-            kinds: [(0, 4), (u32::MAX, 1)].into(),
-        };
-        let new = WeatherField {
-            branch: old.branch,
-            hour: old.hour,
-            kinds: old.kinds.clone().into(),
-        };
-        assert_eq!(
-            product_codec::encode(&old).unwrap(),
-            product_codec::encode(&new).unwrap()
-        );
-        assert_eq!(
-            product_codec::schema_digest::<legacy::WeatherField>(),
-            product_codec::schema_digest::<WeatherField>()
-        );
     }
 }

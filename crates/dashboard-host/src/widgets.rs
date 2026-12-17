@@ -2,9 +2,9 @@ use std::any::Any;
 use std::sync::Arc;
 
 use dashboard_engine::core::{Content, SourceId};
-use dashboard_engine::hosted::{Carried, Detached, Hosted, Presentation};
+use dashboard_engine::hosted::{Carried, Detached, Hosted, PanelControls, Presentation};
 use dashboard_engine::page::Placement;
-use dashboard_host::hosted::{At as PerHour, Model, NOT_A_WINDOW, NOT_RESTAMPED, PanelControls, Projection, Stamped as StampedProj, Steps, Widget, gain_rows, table};
+use dashboard_host::hosted::{At as PerHour, Model, NOT_A_WINDOW, NOT_RESTAMPED, Projection, Stamped as StampedProj, Steps, Widget, gain_rows, table};
 use dataset::State;
 use dataset::log_read::Page;
 use dataset::rows::Population;
@@ -19,33 +19,34 @@ use widget_time_chart::{ChartState, TimeChart, Zoom};
 use widget_timeline::Timeline;
 
 pub fn install() {
-    dashboard_engine::hosted::register_host(host);
+    dashboard_engine::hosted::register_host(host, &Controls);
 }
 
 pub fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
     match placement.view.program {
-        Program::Bars(_) | Program::BarsAt(_) => Widget::boxed(BuiltProgram::of(placement.view, &placement.options), placement, source, &Controls),
-        Program::Table(program) => Widget::boxed(PerHour::<TableFamily>(program), placement, source, &Controls),
-        Program::Meter(program) => Widget::boxed(PerHour::<Meters>(program), placement, source, &Controls),
-        Program::Breakdown(program) => Widget::boxed(PerHour::<Breakdown>(program), placement, source, &Controls),
-        Program::Card(program) => Widget::boxed(PerHour::<Card>(program), placement, source, &Controls),
-        Program::Flow(program) => Widget::boxed(PerHour::<Flow>(program), placement, source, &Controls),
-        Program::HeatMatrix(program) => Widget::boxed(PerHour::<HeatMatrix>(program), placement, source, &Controls),
-        Program::Upgrades(program) => Widget::boxed(PerHour::<Upgrades>(program), placement, source, &Controls),
-        Program::TimeChart(program) => Widget::boxed(Steps::<TimeChart> { stepping: program, zoom: chart_zoom, hover: |model, state| state.wanted(model), exact: |state, hour, read| Some(state.read(hour, read)) }, placement, source, &Controls),
-        Program::Timeline(program) => Widget::boxed(Steps::<Timeline>::new(program), placement, source, &Controls),
-        Program::HistoryTable(program) => Widget::boxed(Steps::<TableFamily>::new(program), placement, source, &Controls),
-        Program::HeatLanes(program) => Widget::boxed(Steps::<HeatLanes>::new(program), placement, source, &Controls),
-        Program::Log(program) => Widget::boxed(Logs::new(program, placement.view.options), placement, source, &Controls),
-        Program::Stamped(Stamped::Bars(_)) => Widget::boxed(BuiltProgram::of(placement.view, &placement.options), placement, source, &Controls),
-        Program::Stamped(Stamped::Table(program)) => Widget::boxed(StampedProj::<TableFamily>(program), placement, source, &Controls),
-        Program::Stamped(Stamped::Meter(program)) => Widget::boxed(StampedProj::<Meters>(program), placement, source, &Controls),
-        Program::Stamped(Stamped::Breakdown(program)) => Widget::boxed(StampedProj::<Breakdown>(program), placement, source, &Controls),
-        Program::Stamped(Stamped::Card(program)) => Widget::boxed(StampedProj::<Card>(program), placement, source, &Controls),
-        Program::Stamped(Stamped::Flow(program)) => Widget::boxed(StampedProj::<Flow>(program), placement, source, &Controls),
-        Program::Stamped(Stamped::HeatMatrix(program)) => Widget::boxed(StampedProj::<HeatMatrix>(program), placement, source, &Controls),
-        Program::Stamped(Stamped::Upgrades(program)) => Widget::boxed(StampedProj::<Upgrades>(program), placement, source, &Controls),
-        Program::Stamped(Stamped::Log(program)) => Widget::boxed(Logs::stamped(program, placement.view.options), placement, source, &Controls),
+        Program::Bars(bind) => Widget::boxed(BuiltProgram::of(bind, &placement.options), placement, source),
+        Program::BarsAt(program) => Widget::boxed(PerHour::<Bars>(program), placement, source),
+        Program::Table(program) => Widget::boxed(PerHour::<TableFamily>(program), placement, source),
+        Program::Meter(program) => Widget::boxed(PerHour::<Meters>(program), placement, source),
+        Program::Breakdown(program) => Widget::boxed(PerHour::<Breakdown>(program), placement, source),
+        Program::Card(program) => Widget::boxed(PerHour::<Card>(program), placement, source),
+        Program::Flow(program) => Widget::boxed(PerHour::<Flow>(program), placement, source),
+        Program::HeatMatrix(program) => Widget::boxed(PerHour::<HeatMatrix>(program), placement, source),
+        Program::Upgrades(program) => Widget::boxed(PerHour::<Upgrades>(program), placement, source),
+        Program::TimeChart(program) => Widget::boxed(Steps::<TimeChart> { stepping: program, zoom: chart_zoom, hover: |model, state| state.wanted(model), exact: |state, hour, read| Some(state.read(hour, read)) }, placement, source),
+        Program::Timeline(program) => Widget::boxed(Steps::<Timeline>::new(program), placement, source),
+        Program::HistoryTable(program) => Widget::boxed(Steps::<TableFamily>::new(program), placement, source),
+        Program::HeatLanes(program) => Widget::boxed(Steps::<HeatLanes>::new(program), placement, source),
+        Program::Log(program) => Widget::boxed(Logs::new(program, placement.view.options), placement, source),
+        Program::Stamped(Stamped::Bars(program)) => Widget::boxed(StampedProj::<Bars>(program), placement, source),
+        Program::Stamped(Stamped::Table(program)) => Widget::boxed(StampedProj::<TableFamily>(program), placement, source),
+        Program::Stamped(Stamped::Meter(program)) => Widget::boxed(StampedProj::<Meters>(program), placement, source),
+        Program::Stamped(Stamped::Breakdown(program)) => Widget::boxed(StampedProj::<Breakdown>(program), placement, source),
+        Program::Stamped(Stamped::Card(program)) => Widget::boxed(StampedProj::<Card>(program), placement, source),
+        Program::Stamped(Stamped::Flow(program)) => Widget::boxed(StampedProj::<Flow>(program), placement, source),
+        Program::Stamped(Stamped::HeatMatrix(program)) => Widget::boxed(StampedProj::<HeatMatrix>(program), placement, source),
+        Program::Stamped(Stamped::Upgrades(program)) => Widget::boxed(StampedProj::<Upgrades>(program), placement, source),
+        Program::Stamped(Stamped::Log(program)) => Widget::boxed(Logs::stamped(program, placement.view.options), placement, source),
     }
 }
 
@@ -237,52 +238,37 @@ impl Projection for Logs {
 
 pub(crate) use views::log::offset_for;
 
-#[derive(Clone)]
-pub enum BuiltProgram {
-    Bind(Box<Bind>),
-    PerHour(views::PerHour<BarsModel>),
-    Stamped(views::PerHour<BarsModel>),
+pub struct BuiltProgram {
+    bind: fn(&Options) -> Bind,
+    built: Box<Bind>,
 }
 
 impl BuiltProgram {
-    pub fn of(view: &View, options: &Options) -> Self {
-        match view.program {
-            Program::Bars(bind) => BuiltProgram::Bind(Box::new(bind(options))),
-            Program::BarsAt(program) => BuiltProgram::PerHour(program),
-            Program::Stamped(views::Stamped::Bars(program)) => BuiltProgram::Stamped(program),
-            _ => BuiltProgram::PerHour(|_, _, _, _, _| Err(views::not_recorded(NOT_BARS))),
-        }
+    pub fn of(bind: fn(&Options) -> Bind, options: &Options) -> Self {
+        BuiltProgram { bind, built: Box::new(bind(options)) }
     }
 }
 
-const NOT_BARS: &str = "This view is not a bars view";
-
-pub(crate) fn projected(built: &BuiltProgram, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, Blocked> {
-    match built {
-        BuiltProgram::Bind(bind) => {
-            let Population { refused, unplaced, breakdown } = population.clone();
-            let followed = bind.followed.is_some().then(|| views::common::followed((**bind).clone(), options, beside));
-            widget_bars::project_population(followed.as_ref().unwrap_or(&**bind), &state.table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(views::not_built)
-        }
-        BuiltProgram::PerHour(program) => program(options, state, population, beside, hour),
-        BuiltProgram::Stamped(program) => views::stamp::project(*program, options, state, population, beside, hour),
-    }
+pub(crate) fn projected(bind: &Bind, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, Blocked> {
+    let Population { refused, unplaced, breakdown } = population.clone();
+    let followed = bind.followed.is_some().then(|| views::common::followed(bind.clone(), options, beside));
+    widget_bars::project_population(followed.as_ref().unwrap_or(bind), &state.table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(views::not_built)
 }
 
 impl Projection for BuiltProgram {
     type Family = Bars;
 
-    fn retuned(&mut self, view: &'static View, options: &Options) {
-        *self = BuiltProgram::of(view, options);
+    fn retuned(&mut self, _: &'static View, options: &Options) {
+        *self.built = (self.bind)(options);
     }
 
     fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, Blocked> {
         let state = table(content).map_err(views::not_recorded)?;
-        projected(self, options, state, &dataset::rows::population(state), beside, hour)
+        projected(&self.built, options, state, &dataset::rows::population(state), beside, hour)
     }
 
     fn stamps(&self) -> bool {
-        matches!(self, BuiltProgram::Bind(_) | BuiltProgram::Stamped(_))
+        true
     }
 
     fn stamp(&self, model: &mut Valid<BarsModel>, hour: i32) -> Result<(), String> {
@@ -290,7 +276,7 @@ impl Projection for BuiltProgram {
     }
 
     fn detached(&self) -> Option<Detached<Valid<BarsModel>>> {
-        let built = self.clone();
+        let built = self.built.clone();
         Some(Arc::new(move |options, content, beside, hour| {
             let state = table(content).map_err(views::not_recorded)?;
             projected(&built, options, state, &dataset::rows::population(state), beside, hour).map(|model| (model, None))

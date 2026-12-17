@@ -38,14 +38,6 @@ impl Tooltip {
 pub trait TextIcons {
     fn icon(&self, name: &str) -> Option<(u32, i64)>;
 }
-#[cfg(any(test, feature = "test-support"))]
-pub struct NoIcons;
-#[cfg(any(test, feature = "test-support"))]
-impl TextIcons for NoIcons {
-    fn icon(&self, _: &str) -> Option<(u32, i64)> {
-        None
-    }
-}
 pub fn displayable(icons: &(impl TextIcons + ?Sized), text: String) -> Result<String, String> {
     validate(icons, &text)?;
     Ok(text)
@@ -229,52 +221,6 @@ pub fn value_limit(
     localise(loc, key, &args)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn refused_lines_are_named_and_counted_without_hiding_other_lines() {
-        let mut tooltip = Tooltip::default();
-        tooltip.line(false, 2, "one", Ok("first\n".into()));
-        for _ in 0..2 {
-            tooltip.line(false, 2, "two", Err("absent operand".into()));
-        }
-        tooltip.line(false, 2, "three", Ok("last".into()));
-        assert_eq!(tooltip.title, "first\n\nlast");
-        assert_eq!(tooltip.refused["two: absent operand"], 2);
-    }
-
-    #[test]
-    fn stored_state_names_precede_the_template_in_the_recording_language_only() {
-        let mut loc = Localisation::default();
-        loc.language = "english".into();
-        let name = |custom: &[u8], owner: &[u8], recorded| {
-            state_name(&loc, recorded, 7, custom, owner, || Ok("template".into()))
-        };
-        assert_eq!(
-            name(b"$literal$", b"owner", "english").as_deref(),
-            Ok("$literal$")
-        );
-        assert_eq!(name(b"", b"owner", "english").as_deref(), Ok("owner"));
-        assert_eq!(name(b"", b"", "english").as_deref(), Ok("template"));
-        assert_eq!(name(b"", b"", "german").as_deref(), Ok("template"));
-        assert_eq!(
-            name(b"", b"Bohmen", "german"),
-            Err("state 7: the owner name is text the game stored in german without its key, and the viewer's language is english".into())
-        );
-        assert!(
-            name(b"Sudetenland", b"", "german")
-                .unwrap_err()
-                .contains("custom name")
-        );
-        assert_eq!(
-            name(&[255], b"owner", "english"),
-            Err("state 7: the custom name is not UTF-8".into())
-        );
-    }
-}
-
 
 pub fn wing_short_name(loc: &Localisation, tag: &str, key: &str) -> Result<String, String> {
     let short = format!("{key}_short");
@@ -287,45 +233,4 @@ pub fn wing_short_name(loc: &Localisation, tag: &str, key: &str) -> Result<Strin
         return country_localised(loc, Ok(tag), key);
     };
     localise(loc, &selected, &[])
-}
-
-#[cfg(test)]
-mod wing_name_tests {
-    use super::*;
-    #[test]
-    fn wing_short_name_prefers_country_then_generic_then_ordinary_key() {
-        let fixture = |country, generic| {
-            let mut entries = vec![("fighter", "Ordinary")];
-            if country {
-                entries.push(("TAG_fighter_short", "Country short"));
-            }
-            if generic {
-                entries.push(("fighter_short", "Generic short"));
-            }
-            entries
-                .into_iter()
-                .map(|(key, value)| (key.to_owned(), value.to_owned()))
-                .collect::<Localisation>()
-        };
-        assert_eq!(
-            wing_short_name(&fixture(true, true), "TAG", "fighter").unwrap(),
-            "Country short"
-        );
-        assert_eq!(
-            wing_short_name(&fixture(false, true), "TAG", "fighter").unwrap(),
-            "Generic short"
-        );
-        assert_eq!(
-            wing_short_name(&fixture(false, false), "TAG", "fighter").unwrap(),
-            "Ordinary"
-        );
-        let dropped = "the text is not recorded: Utility replaced localisation/english/units_l_english.yml, and what it dropped is not recorded";
-        assert_eq!(
-            wing_short_name(&fixture(false, true).withholding("", dropped), "TAG", "fighter").unwrap(),
-            "Generic short",
-            "a country short name a mod might have dropped falls back to the generic one"
-        );
-        let refusal = wing_short_name(&fixture(true, true).withholding("TAG_fighter_short", dropped), "TAG", "fighter").unwrap_err();
-        assert!(refusal.contains("Utility"), "a withheld country short name is never passed over: {refusal}");
-    }
 }

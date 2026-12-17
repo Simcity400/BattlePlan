@@ -20,7 +20,7 @@ The grid uses complete four-pixel cells and includes provenance from defined pro
 
 Winter factors retain content volume order and use bitwise identity, including signed zero. Their parser finishes an unclosed block at end of file as the game does. Raster bounds convert to world coordinates before outward rounding to even pixels. The calculation retains epsilon and NaN-to-zero behavior for a degenerate band, and counts each province once per region. Values present with the wrong shape are refused.
 
-[Weather product](../../crates/map-display-data/src/lib.rs) · [Snow rasterizer](../../crates/map-snow/src/lib.rs) · [Incremental fold](../../crates/map-snow/src/fold.rs) · [Winter factors](../../crates/map-snow/src/winter.rs) · [Hatch rendering](0005-viewer-shader-interfaces.md)
+[Weather product](../../crates/map-display-data/src/lib.rs) · [Snow rasterizer](../../crates/map-snow/src/lib.rs) · [Winter factors](../../crates/map-snow/src/winter.rs) · [Hatch rendering](0005-viewer-shader-interfaces.md)
 
 ## Test weather against the saved writer and recorded weather content
 

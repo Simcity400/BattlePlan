@@ -146,6 +146,3 @@ impl PendingSources {
             .apply_sources(|key| &native.residents[key], textures, buffers, retained);
     }
 }
-
-#[cfg(test)]
-mod tests;

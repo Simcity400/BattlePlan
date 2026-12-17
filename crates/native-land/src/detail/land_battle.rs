@@ -1,14 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
-use dataset::chart_read::Source;
 use dataset::definitions::{Definitions, province_terrain_name};
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, HOLDER_TABLES, Holders, Hour, In, Input, Seed};
-use dataset::handover::{self, Kept};
+use dataset::handover::{self, Kept, i32_of, put_i32, put_u32, unit_of};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, Child, Filter, LogOut, Occurrence};
-use dataset::log_read::{self, Ask, Page};
+use dataset::log_read::{Ask, Page};
 use dataset::rows::{label, reason};
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Identities, Instance, Kind, Names, Shape, Stream, StreamDataset};
@@ -19,14 +18,16 @@ use game_model::land_battle::{
     TERRAIN_PROVINCE_MISSING, decode_equipment_entries, design_ic_fixed5, encode_equipment_entries, total_ic_fixed5,
 };
 use game_model::land_combat_progress::land_progress;
-use replay_data::rows::{DivisionManpowerContributor, LandBattleEndRow, LandEquipmentLoss, TableId, TagHolderRow};
+use replay_data::rows::{DivisionManpowerContributor, LandBattleEndRow, LandEquipmentLoss, TableId};
 use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_data::{Bound, Text, TextValue};
 
-use crate::battles_log::{ATTACKER_WON, DEFENDER_WON, ONGOING};
+use crate::battles_log::{ATTACKER_WON, DEFENDER_WON, ONGOING, decode_end_key, dedup_slots};
 use crate::combat_edges::{self, Count, Owners, Rosters};
 use crate::division_log::{PlaceQuery, PlaceTables, place_key, place_name, place_of_key, place_query};
 use crate::template;
+use crate::battle_link::{cells_of, string_of};
+use dataset::source::u32_of;
 
 pub const COL_KEY: usize = 0;
 pub const COL_COMBAT: usize = 1;
@@ -169,10 +170,6 @@ fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
     Box::new(LandBattleDetailsFold::new(facts))
 }
 
-fn decode_end_key(key: u128) -> (u64, bool, i32) {
-    ((key >> 33) as u64, ((key >> 32) & 1) == 1, key as u32 as i32)
-}
-
 fn read_side(cell: &Cell) -> bool {
     matches!(cell, Cell::Text(TextValue::Known(_) | TextValue::Partial { .. }))
 }
@@ -204,22 +201,6 @@ fn parse_slots_cell(cell: &Cell) -> (Vec<u32>, bool) {
         }
         _ => (Vec::new(), true),
     }
-}
-
-fn dedup_slots(raw: impl IntoIterator<Item = u32>, mut map_slot: impl FnMut(u32) -> Option<u32>) -> (Vec<u32>, bool) {
-    let mut out = Vec::new();
-    let mut unknown = false;
-    for id in raw {
-        match map_slot(id).filter(|&s| s != TagHolderRow::NONE) {
-            Some(slot) => {
-                if !out.contains(&slot) {
-                    out.push(slot);
-                }
-            }
-            None => unknown = true,
-        }
-    }
-    (out, unknown)
 }
 
 fn distinct_handles(list: Option<&[u64]>) -> Option<Vec<u64>> {
@@ -618,32 +599,8 @@ const SEEN_ENDS: u8 = handover::OWN + 3;
 const ACTIVE_RESULT_ONLY: u8 = handover::OWN + 4;
 const ROSTERS: u8 = handover::OWN + 5;
 
-fn put_i32(w: &mut Writer, value: &i32) {
-    w.i64(i64::from(*value));
-}
-
-fn i32_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
-    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
-}
-
-fn put_u32(w: &mut Writer, value: &u32) {
-    w.u64(u64::from(*value));
-}
-
-fn u32_of(r: &mut Reader<'_>) -> Result<u32, CodecError> {
-    u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)
-}
-
-fn string_of(r: &mut Reader<'_>) -> Result<String, CodecError> {
-    Ok(r.str()?.to_string())
-}
-
 fn put_cells(w: &mut Writer, cells: &[Cell]) {
     w.list(cells, |w, cell| cell.encode(w));
-}
-
-fn cells_of(r: &mut Reader<'_>) -> Result<Vec<Cell>, CodecError> {
-    r.list(Cell::decode)
 }
 
 fn put_read<T>(w: &mut Writer, read: &Result<T, String>, put: impl FnOnce(&mut Writer, &T)) {
@@ -796,10 +753,6 @@ fn detail_of(r: &mut Reader<'_>) -> Result<TrackedDetail, CodecError> {
 }
 
 fn put_unit(_: &(), _: &mut Writer) {}
-
-fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
-    Ok(())
-}
 
 struct LandBattleDetailsFold {
     out: LogOut,
@@ -1458,10 +1411,7 @@ impl Stream for LandBattleDetailsFold {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::LOG, TRACKED, LIVE_KEYS, SEEN_ENDS, ACTIVE_RESULT_ONLY, ROSTERS])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the land battle details' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the land battle details' loose fields are not one record")?;
         let (next_id, last_lit_hour) = handover::read("land battle details' fields", bytes, |r| Ok((r.u64()?, r.opt(i32_of)?)))?;
         self.next_id = next_id;
         self.last_lit_hour = last_lit_hour;
@@ -1719,283 +1669,4 @@ where
 {
     let (matched, gaps) = collect_matching(read, key, as_of_hour)?;
     Ok(decode_course(&matched, key, as_of_hour, &gaps))
-}
-
-pub fn read_course(source: &mut dyn Source, key: LandBattleKey, as_of_hour: i32) -> Result<Option<LandBattleCourse>, String> {
-    read_course_with(&mut |hour, ask| log_read::page(source, hour, ask), key, as_of_hour)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use dataset::definitions::{DefinitionSource, Definitions};
-    use dataset::testing::{Campaign, holder, recording, snapshot};
-    use dataset::{Facts, Names, Registration};
-    use game_model::battle_link::HourSpan;
-    use game_model::land_battle::{BattleResult, Figure, NOT_AT_THIS_HOUR, ResultAt};
-    use replay_data::rows::{
-        CountryAppearanceRow, CountryLinkRow, DivisionLandInputsRow, DivisionManpowerContributor, DivisionRow, LandBattleEndRow, LandBattleRow,
-        LandCombatProgressRow, LandCombatRow, LandCombatSideRow, LandEquipmentLoss, LexicalTokenRow, Recorded, TableId, TagNameRow,
-        VariantDefinitionRow, VariantStatsRow,
-    };
-    use timeline::Span;
-
-    use super::*;
-
-    struct TestDefs;
-
-    impl DefinitionSource for TestDefs {
-        fn idea(&self, _: &str) -> Result<Option<dataset::definitions::Idea>, String> { Ok(None) }
-        fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
-        fn decision(&self, _: &str) -> Result<Option<dataset::definitions::Decision>, String> { Ok(None) }
-        fn focus(&self, _: &str) -> Result<Option<dataset::definitions::Focus>, String> { Ok(None) }
-        fn faction_template(&self, _: &str, _: &mut dataset::definitions::TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
-        fn faction_goal(&self, _: &str, _: &mut dataset::definitions::TokenOf<'_>) -> Result<Option<dataset::definitions::Goal>, String> { Ok(None) }
-        fn leader_trait(&self, _: u32) -> Result<Option<dataset::definitions::LeaderTrait>, String> { Ok(None) }
-        fn operation(&self, _: &str) -> Result<Option<dataset::definitions::Operation>, String> { Ok(None) }
-        fn province_terrain(&self, province: u32) -> Result<Option<String>, String> {
-            match province {
-                10 => Ok(Some("mod_hills".to_owned())),
-                _ => Ok(None),
-            }
-        }
-        fn digest(&self, hash: &mut dataset::definitions::Hasher) {
-            hash.update(b"test-land-battle-defs");
-        }
-    }
-
-    fn land_detail_campaign() -> Campaign {
-        let mut names = Names::default();
-        names.insert("mod_hills", "Mod Hills");
-        names.insert("zq_rifle", "Zeqq Rifle");
-        names.insert("KRR_zq_rifle", "Korr Pattern Rifle");
-        let facts = Facts {
-            names: Arc::new(names),
-            definitions: Arc::new(Definitions::with_source(Arc::new(TestDefs))),
-            ..Facts::default()
-        };
-        let rec = recording(1, |s, h| {
-            if h > 16 {
-                return;
-            }
-            snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
-            snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
-            snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }]);
-            snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: 100, ..Default::default() }, CountryAppearanceRow { country: 101, ..Default::default() }]);
-            snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 7, literal: b"zq_rifle".to_vec() }]);
-            snapshot(s, TableId::VariantDefinitions, &[VariantDefinitionRow { id: 500, equipment_token: 7, creator_link: 100, ..Default::default() }]);
-            let mut stats = VariantStatsRow { variant: 500, ..VariantStatsRow::default() };
-            stats.values[VariantStatsRow::BUILD_COST_IC] = Some(50_000);
-            snapshot(s, TableId::VariantStats, &[stats]);
-            snapshot(
-                s,
-                TableId::DivisionLandInputs,
-                &[
-                    DivisionLandInputsRow { division: 10, manpower: vec![DivisionManpowerContributor { country: 100, amount: 10_000 }], ..Default::default() },
-                    DivisionLandInputsRow { division: 11, manpower: vec![DivisionManpowerContributor { country: 100, amount: 9_500 }], ..Default::default() },
-                    DivisionLandInputsRow { division: 20, manpower: vec![DivisionManpowerContributor { country: 101, amount: 8_000 }], ..Default::default() },
-                ],
-            );
-
-            if h != 11 {
-                let defender = if h >= 10 { 200_000 } else { 600_000 };
-                let divisions: Vec<DivisionRow> = [(10, 300_000), (11, 100_000), (20, defender)]
-                    .into_iter()
-                    .filter(|&(id, _)| !(h == 5 && id == 11))
-                    .map(|(id, organisation)| DivisionRow { id, organisation, ..DivisionRow::default() })
-                    .collect();
-                snapshot(s, TableId::Divisions, &divisions);
-            }
-
-            let mut battles = Vec::new();
-            let mut ends = Vec::new();
-            let mut combats = Vec::new();
-            let mut sides = Vec::new();
-            let mut progress = Vec::new();
-
-            if (2..=5).contains(&h) || (10..=11).contains(&h) {
-                battles.push(LandBattleRow {
-                    combat: 1,
-                    start_hour: 2,
-                    start_exact: true,
-                    peak_attackers: Recorded::Value(2),
-                    peak_defenders: Recorded::Value(1),
-                    ..LandBattleRow::default()
-                });
-                let att_divs = if h >= 4 { vec![10, 11] } else { vec![10] };
-                combats.push(LandCombatRow { id: 1, province: 10, attackers: att_divs, defenders: vec![20], ..LandCombatRow::default() });
-                sides.push(LandCombatSideRow { combat: 1, attacker_primary: vec![100], defender_primary: vec![101], ..LandCombatSideRow::default() });
-                progress.push(LandCombatProgressRow {
-                    combat: 1,
-                    attacker_manpower_loss: Recorded::Value(if h >= 10 { 450 } else { 150 }),
-                    defender_manpower_loss: Recorded::Value(if h >= 10 { 900 } else { 300 }),
-                    attacker_equipment_losses: Recorded::Value(vec![LandEquipmentLoss { variant: 500, amount_raw: 200_000 }]),
-                    defender_equipment_losses: Recorded::Value(vec![LandEquipmentLoss { variant: 500, amount_raw: 400_000 }]),
-                    ..LandCombatProgressRow::default()
-                });
-            }
-            if h == 12 {
-                ends.push(LandBattleEndRow {
-                    combat: 1,
-                    start_hour: 2,
-                    result_only: false,
-                    kind: LandBattleEndRow::FINALIZED,
-                    end_hour: 12,
-                    start_exact: true,
-                    province: 10,
-                    peak_attackers: Recorded::Value(2),
-                    peak_defenders: Recorded::Value(1),
-                    attackers: Recorded::Value(vec![0]),
-                    defenders: Recorded::Value(vec![1]),
-                    result_read: true,
-                    winners: Recorded::Value(1),
-                    attacker_terminal: Recorded::Value(600),
-                    defender_terminal: Recorded::Value(1_200),
-                    result_attackers: Recorded::Value(vec![0]),
-                    result_defenders: Recorded::Value(vec![1]),
-                    result_unknown: 0,
-                    attacker_terminal_equipment: Recorded::Value(vec![LandEquipmentLoss { variant: 500, amount_raw: 500_000 }]),
-                    defender_terminal_equipment: Recorded::Value(vec![LandEquipmentLoss { variant: 500, amount_raw: 800_000 }]),
-                    ..LandBattleEndRow::default()
-                });
-            }
-
-            if h != 3 {
-                snapshot(s, TableId::LandBattles, &battles);
-                snapshot(s, TableId::LandBattleEnds, &ends);
-            }
-            snapshot(s, TableId::LandCombats, &combats);
-            snapshot(s, TableId::LandCombatSides, &sides);
-            snapshot(s, TableId::LandCombatProgress, &progress);
-        });
-        Campaign {
-            facts,
-            recording: rec,
-            stretches: vec![(0, 0, 5), (0, 10, 16)],
-            span: Span::new(0, 16).unwrap(),
-            witnessed: BTreeMap::new(),
-        }
-    }
-
-    #[test]
-    fn land_battle_details_tracks_crossed_gaps_terminal_losses_men_terrain_and_progress() {
-        let campaign = land_detail_campaign();
-        let reg = Registration::Stream(&DATASET);
-        let inst = BATTLE_DETAILS.instance(BATTLE_DETAILS.defaults());
-        let mut baked = dataset_fixtures::log(&campaign, reg, &inst);
-
-        let key = LandBattleKey { combat: 1, start_hour: 2, result_only_hour: None };
-        let course = read_course_with(&mut |h, a| Ok(baked.page(h, a)), key, 16).unwrap().expect("course exists");
-
-        assert_eq!(course.terrain.as_deref(), Some("Mod Hills"));
-        assert_eq!(course.result, BattleResult::AttackerWon);
-        assert_eq!(course.end_hour, Some(12));
-        assert!(course.start_exact);
-
-        let span = HourSpan::new(2, 12);
-        let at_2 = course.figures_at(2, false, 16, |h| format!("h{h}"));
-        assert_eq!(at_2[0].divisions, Figure::Known { value: 1, so_far: false });
-        assert_eq!(at_2[0].men, Figure::Known { value: 10_000, so_far: false });
-        assert_eq!(at_2[0].casualties, Figure::Known { value: 150, so_far: true });
-        assert_eq!(at_2[0].ic_fixed5, Figure::Known { value: 100_000, so_far: true });
-
-        let at_3 = course.figures_at(3, false, 16, |h| format!("h{h}"));
-        assert_eq!(at_3[0].divisions, Figure::Missing(NOT_AT_THIS_HOUR.to_owned()));
-        assert_eq!(course.result_at(3, false), ResultAt::Gap { reason: game_model::land_battle::GAP_RESULT_REASON.to_owned() });
-
-        let at_4 = course.figures_at(4, false, 16, |h| format!("h{h}"));
-        assert_eq!(at_4[0].divisions, Figure::Known { value: 2, so_far: false });
-        assert_eq!(at_4[0].men, Figure::Known { value: 19_500, so_far: false });
-
-        let at_7 = course.figures_at(7, false, 16, |h| format!("h{h}"));
-        assert_eq!(at_7[0].divisions, Figure::Missing(NOT_AT_THIS_HOUR.to_owned()));
-
-        assert!(course.settled(12, span, 16));
-        let at_12 = course.figures_at(12, true, 16, |h| format!("h{h}"));
-        assert_eq!(at_12[0].casualties, Figure::Known { value: 600, so_far: false });
-        assert_eq!(at_12[0].ic_fixed5, Figure::Known { value: 250_000, so_far: false });
-        assert_eq!(at_12[1].casualties, Figure::Known { value: 1_200, so_far: false });
-        assert_eq!(at_12[1].ic_fixed5, Figure::Known { value: 400_000, so_far: false });
-        assert_eq!(course.result_at(12, true), ResultAt::AttackerWon);
-
-        let eq = course.equipment_at(12, true, 16).unwrap();
-        assert!(eq.terminal);
-        let atk_eq = eq.sides[0].as_ref().unwrap();
-        assert_eq!(atk_eq.len(), 1);
-        assert_eq!(atk_eq[0].name, "Korr Pattern Rifle");
-        assert_eq!(atk_eq[0].amount_raw, 500_000);
-        assert_eq!(atk_eq[0].ic_fixed5, Some(250_000));
-
-        assert_eq!(course.progress_at(2, 16), Figure::Known { value: 33_333, so_far: false });
-        assert_eq!(course.progress_at(3, 16), Figure::Missing(NOT_AT_THIS_HOUR.to_owned()));
-        assert_eq!(course.progress_at(4, 16), Figure::Known { value: 40_000, so_far: false });
-        assert_eq!(
-            course.progress_at(5, 16),
-            Figure::Missing("Progress not recorded: participant 11 has no recorded organisation in Divisions at this hour".to_owned())
-        );
-        assert_eq!(course.progress_at(10, 16), Figure::Known { value: 66_666, so_far: false });
-        let Figure::Missing(unrecorded) = course.progress_at(11, 16) else { panic!("hour 11 has no Divisions") };
-        assert!(unrecorded.starts_with("Progress not recorded: ") && unrecorded.ends_with("at this hour"), "{unrecorded}");
-        let progress: Vec<_> = course.progress_series(16).into_iter().map(|run| (run.first_hour, run.last_hour, run.value, run.break_before)).collect();
-        assert_eq!(progress, [(2, 2, 33_333, false), (4, 4, 40_000, true), (10, 10, 66_666, true)]);
-
-        let course_early = read_course_with(&mut |h, a| Ok(baked.page(h, a)), key, 5).unwrap().expect("course at hour 5");
-        assert_eq!(course_early.result, BattleResult::Ongoing);
-        assert!(!course_early.has_terminal_by(5));
-        assert_eq!(course_early.end_hour, None);
-
-        dataset_fixtures::shapes::property(&campaign, reg, &inst, 16).unwrap();
-    }
-
-    #[test]
-    fn a_battle_seen_only_by_its_result_names_its_sides_from_its_opening_and_exits() {
-        use replay_data::rows::LandCombatEdgesRow;
-        let (opened, exited) = (LandCombatEdgesRow::OPENED, LandCombatEdgesRow::EXITED);
-        let edge = |combat: u64, id: u64, kind: u8, division: u64, side: u8| LandCombatEdgesRow { id, kind, combat, division: Some(division), side, ..LandCombatEdgesRow::default() };
-        let end = |combat: u64, hour: i32| LandBattleEndRow {
-            combat,
-            start_hour: hour,
-            result_only: true,
-            kind: LandBattleEndRow::RESULT_ONLY,
-            end_hour: hour,
-            province: 10,
-            peak_attackers: Recorded::NotRecorded,
-            peak_defenders: Recorded::NotRecorded,
-            result_read: true,
-            winners: Recorded::Value(2),
-            result_attackers: Recorded::Value(Vec::new()),
-            result_defenders: Recorded::Value(Vec::new()),
-            result_unknown: LandBattleEndRow::ATTACKERS_UNKNOWN | LandBattleEndRow::DEFENDERS_UNKNOWN,
-            ..LandBattleEndRow::default()
-        };
-        let rec = recording(1, |s, h| {
-            snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
-            snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
-            snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }]);
-            snapshot(s, TableId::Divisions, &[10, 11, 20].map(|id| DivisionRow { id, roster_owner: if id < 20 { 100 } else { 101 }, ..DivisionRow::default() }));
-            snapshot(s, TableId::LandBattles, &[] as &[LandBattleRow]);
-            let (edges, ends) = match h {
-                1 => (vec![edge(7, 1, opened, 10, 0), edge(7, 2, opened, 20, 1), edge(7, 3, exited, 20, 1), edge(7, 4, exited, 10, 0)], vec![end(7, 1)]),
-                2 => (vec![edge(8, 1, opened, 10, 0), edge(8, 2, opened, 20, 1), edge(8, 3, exited, 11, 0), edge(8, 4, exited, 10, 0), edge(8, 5, exited, 20, 1)], vec![end(8, 2)]),
-                _ => (Vec::new(), Vec::new()),
-            };
-            snapshot(s, TableId::LandCombatEdges, &edges);
-            snapshot(s, TableId::LandBattleEnds, &ends);
-        });
-        let campaign = Campaign { facts: Facts::default(), recording: rec, stretches: vec![(0, 0, 3)], span: Span::new(0, 3).unwrap(), witnessed: BTreeMap::new() };
-        let reg = Registration::Stream(&DATASET);
-        let inst = BATTLE_DETAILS.instance(BATTLE_DETAILS.defaults());
-        let mut baked = dataset_fixtures::log(&campaign, reg, &inst);
-        let mut course = |combat: u64, hour: i32| {
-            let key = LandBattleKey { combat, start_hour: hour, result_only_hour: Some(hour) };
-            read_course_with(&mut |h, a| Ok(baked.page(h, a)), key, 3).unwrap().expect("the battle is in the details")
-        };
-        let whole = course(7, 1);
-        assert_eq!((whole.final_countries.clone(), whole.final_countries_unknown), ([vec![0], vec![1]], [false, false]), "each side is named by its divisions' owners");
-        assert_eq!(whole.peak_divisions, [Some(1), Some(1)], "no division joined after the opening, so the opening is the peak");
-        let joined = course(8, 2);
-        assert_eq!(joined.final_countries, [vec![0], vec![1]]);
-        assert_eq!(joined.peak_divisions, [None, Some(1)], "a division joined the attackers after the opening, so their peak is not known");
-    }
 }

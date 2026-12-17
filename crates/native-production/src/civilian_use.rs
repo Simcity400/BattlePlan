@@ -475,24 +475,33 @@ impl Fold for CivilianUse {
         Some(&mut self.keyed)
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        dataset::ShownView::full(Fold::shown(self))
     }
 
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn state(&self) -> Arc<State> {
-        self.shown.state()
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        let mut bytes = Vec::new();
+        if !Fold::take(self, &mut bytes) {
+            return false;
+        }
+        match dataset::changed(&bytes, Fold::shown_view(self).columns().len()) {
+            Ok(changed) => {
+                *out = changed;
+                true
+            }
+            Err(_) => {
+                *out = dataset::Changed { reset: true, ..dataset::Changed::default() };
+                true
+            }
+        }
     }
 }
 

@@ -570,11 +570,6 @@ fn desired_content(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
     }
 }
 
-#[cfg(test)]
-pub fn natural(model: &TableModel, column: usize, sorted: Option<usize>, cx: &Ctx<'_>) -> f32 {
-    natural_with(model, column, sorted, true, Measure::AtRest, 0.0, cx)
-}
-
 fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named: bool, measure: Measure, lanes: f32, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let look = model.look(column);
@@ -874,7 +869,7 @@ pub(crate) fn kept(model: &TableModel, choices: &Choices) -> (Vec<usize>, Vec<us
             }
             let Some(reasons) = model.unheld(c) else { return true };
             for reason in &reasons {
-                widget_core::missing::met_as(&model.columns()[c].label, reason.as_str(), reason.cause(), Some(model.hour));
+                widget_core::missing::met_as(&model.columns()[c].label, reason.as_str(), None, Some(model.hour));
             }
             folded.push(c);
             false

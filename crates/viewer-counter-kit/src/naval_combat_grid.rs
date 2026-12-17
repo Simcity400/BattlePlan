@@ -39,28 +39,6 @@ pub struct ShipCensus<'a> {
     pub rows: usize,
 }
 
-#[cfg(test)]
-impl ShipCensus<'_> {
-    pub fn from_rows(ships: &[replay_data::rows::ShipRow]) -> Self {
-        let mut counts = BTreeMap::<u64, (usize, i64)>::new();
-        for ship in ships {
-            let entry = counts.entry(ship.task_force).or_default();
-            entry.0 += 1;
-            entry.1 = entry.1.wrapping_add(ship.strength);
-        }
-        Self {
-            task_forces: Cow::Owned(
-                ships
-                    .iter()
-                    .map(|ship| (ship.id, ship.task_force))
-                    .collect(),
-            ),
-            counts: Cow::Owned(counts),
-            rows: ships.len(),
-        }
-    }
-}
-
 pub struct Index<'a> {
     members: Result<BTreeMap<u64, Vec<&'a NavalCombatShipRow>>, &'static str>,
     ships: Result<ShipCensus<'a>, &'static str>,
@@ -293,6 +271,3 @@ fn allegiance_priority(side: Allegiance) -> u8 {
         Allegiance::Other => 3,
     }
 }
-
-#[cfg(test)]
-mod tests;

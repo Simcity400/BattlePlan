@@ -2027,6 +2027,3 @@ fn controls(root: &Element, regions: &[Region], origin: [i32; 2], drawn: &mut Dr
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

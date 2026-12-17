@@ -167,35 +167,3 @@ impl<'t> SeriesColours<'t> {
         Dealt(series.into_iter().zip(own).map(|((_, k), got)| (k, got.or_else(|| self.first()))).collect())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use scene_style::{Mode, Scale, Theme, Tokens};
-
-    use super::*;
-
-    #[test]
-    fn a_series_takes_one_slot_in_both_schemes() {
-        let (dark, light) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), Tokens::resolve(Theme::built_in(Mode::Light), Scale::ONE));
-        let near = |i: usize, j: usize| [&dark, &light].map(|t| t.series.apart(i, j));
-        let (a, b) = (0..scene_style::SERIES_SLOTS).flat_map(|i| (0..scene_style::SERIES_SLOTS).map(move |j| (i, j))).find(|&(i, j)| i < j && near(i, j)[0] != near(i, j)[1]).expect("two slots one scheme holds apart and the other does not");
-        let recorded = scene_marks::Color::rgba(0xcf, 0x5a, 0x7f, 0xff);
-        let wanted = |t| SeriesColours::new(t).deal([("a", Paint::Series(a as u8)), ("b", Paint::Series(b as u8)), ("c", Paint::Series(12)), ("ger", Paint::Recorded(recorded))]);
-        assert_eq!(wanted(&dark), wanted(&light), "a deal gives each series the same slot in dark and light, so a series keeps its hue (DC36)");
-    }
-
-    #[test]
-    fn a_faction_keeps_its_colour_beside_any_other_series() {
-        assert_eq!(faction_paint(9_000_000_001), faction_paint(9_000_000_001), "a faction's colour is a function of its identity alone");
-        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
-        let room = SeriesColours::room(&tokens) as u64;
-        let colours: std::collections::BTreeSet<u32> = (0..room).filter_map(|id| match faction_paint(id) {
-            Paint::Recorded(c) => Some(c.0),
-            _ => None,
-        }).collect();
-        assert_eq!(colours.len() as u64, room, "consecutive factions take distinct colours, each held like a recorded one");
-        let recorded = scene_marks::Color::rgba(0xcf, 0x5a, 0x7f, 0xff);
-        let dealt = SeriesColours::new(&tokens).deal([("axis", faction_paint(4)), ("ger", Paint::Recorded(recorded)), ("line", Paint::Series(0))]);
-        assert_eq!(dealt.paint(&"axis", faction_paint(4)), Some(faction_paint(4)), "no country or series drawn beside a faction moves it, so every view draws it alike");
-    }
-}

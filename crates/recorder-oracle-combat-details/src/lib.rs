@@ -1,8 +1,6 @@
 use content_reader_save as save;
 use content_reader_save::Decimal;
 use content_reader_save::Save;
-#[cfg(test)]
-use recorder_oracle_support::fixtures;
 use recorder_oracle_support::report::Report;
 use recorder_oracle_support::support::*;
 use replay_data::rows::CountryRow;

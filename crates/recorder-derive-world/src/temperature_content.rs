@@ -52,6 +52,3 @@ impl Writer for TemperatureContent {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

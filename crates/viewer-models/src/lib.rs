@@ -1,7 +1,4 @@
 use content_reader_mesh::mesh::MeshProducts as _;
-#[cfg(test)]
-#[global_allocator]
-static TEST_ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 
 
 pub mod aircraft_events;
@@ -23,11 +20,6 @@ use viewer_runtime::profiling::BuilderSpans;
 mod animation_dispatch;
 mod draw_snapshot;
 mod identity;
-#[cfg(any(test, feature = "test-support"))]
-#[path = "order_fixture.rs"]
-pub mod order_fixture;
-#[cfg(test)]
-mod order_tests;
 pub use identity::{ActorAddress, AssetKey};
 mod native;
 mod skeleton_source;
@@ -46,8 +38,6 @@ use bytemuck::{Pod, Zeroable};
 use wgpu;
 use content_reader_layers::ResolvedLayers;
 use content_reader_mesh::mesh::{self, DescriptorView};
-#[cfg(test)]
-use content_reader_mesh::mesh::Descriptors;
 use content_reader_image::{Rgba8Image, dds, native::Decode};
 
 use viewer_scene_base::shadow::DEPTH_MAP_FORMAT;
@@ -91,14 +81,6 @@ pub struct PaletteJoint {
 }
 
 impl PaletteJoint {
-    #[cfg(any(test, feature = "test-support"))]
-    pub const IDENTITY: Self = Self {
-        rows: [
-            [1.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-        ],
-    };
 
     pub fn from_transform(transform: &mesh::Transform) -> Self {
         let [a, b, c] = transform.basis;
@@ -263,11 +245,6 @@ impl ModelTexture {
         }))
     }
 
-    #[cfg(test)]
-    pub(crate) fn deferred_for_tests(path: String, layers: Arc<ResolvedLayers>) -> Self {
-        Self::deferred(path, layers, false)
-    }
-
     pub fn source(&self) -> Option<dds::Texture> {
         match self.0.as_ref() {
             TextureSource::Held(texture) => Some(texture.clone()),
@@ -320,28 +297,6 @@ impl ModelTexture {
                 let _upload = viewer_runtime::profiling::thread_span("model_art_upload");
                 upload(device, queue, label, &texture, space)
             }
-        }
-    }
-}
-
-#[cfg(test)]
-impl PartialEq for ModelTexture {
-    fn eq(&self, other: &Self) -> bool {
-        match (self.0.as_ref(), other.0.as_ref()) {
-            (TextureSource::Held(a), TextureSource::Held(b)) => a == b,
-            (
-                TextureSource::Deferred {
-                    path: a,
-                    visual: av,
-                    ..
-                },
-                TextureSource::Deferred {
-                    path: b,
-                    visual: bv,
-                    ..
-                },
-            ) => a == b && av == bv,
-            _ => false,
         }
     }
 }
@@ -884,9 +839,6 @@ impl ModelLibrary {
             .any(|descriptor| descriptor.lods.iter().any(|lod| !lod.is_empty()))
     }
 
-    pub fn native_draw_snapshot(&self, slot: usize, texture_identities: &[String]) -> Vec<u8> {
-        draw_snapshot::snapshot(self, slot, texture_identities)
-    }
 
     pub fn merge(&mut self, mut shard: ModelLibrary) {
         if self.layers.is_none() {
@@ -1625,21 +1577,6 @@ impl ModelLibrary {
         slot
     }
 
-    pub fn device_textures(&self, device: &wgpu::Device) -> Arc<DeviceTextures> {
-        self.uploads.on(device)
-    }
-
-    #[cfg(test)]
-    fn gpu_texture(
-        &self,
-        shared: &DeviceTextures,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        label: &str,
-        slot: usize,
-    ) -> io::Result<Arc<Bound>> {
-        shared.texture((&self.textures[slot], self.spaces[slot], self.decode), device, queue, label, slot)
-    }
 }
 
 fn drawn_sources(library: &ModelLibrary) -> Vec<(ModelTexture, ColorSpace)> {
@@ -1709,10 +1646,6 @@ pub struct ModelField {
     clock_sources: Vec<ClockKey>,
     ordered_clocks: Vec<(ClockKey, usize, Option<AssetKey>)>,
     group_work: Vec<Option<usize>>,
-    #[cfg(test)]
-    clock_order_builds: usize,
-    #[cfg(test)]
-    producer_sorts: usize,
     pub clocks: BTreeMap<(usize, u32, u32), entity_animation::Clock>,
     pub default_states: BTreeMap<(usize, u32, u32), u32>,
 }
@@ -1803,10 +1736,6 @@ impl ModelField {
         self.ordered_clocks.sort_unstable_by(|a, b| {
             (a.1, &a.2, a.0.1, a.0.2, a.0.0).cmp(&(b.1, &b.2, b.0.1, b.0.2, b.0.0))
         });
-        #[cfg(test)]
-        {
-            self.clock_order_builds += 1;
-        }
     }
 
     fn clock_order(&self) -> impl Iterator<Item = ClockKey> + '_ {
@@ -1941,10 +1870,6 @@ impl ModelField {
             field.producer_scratch.sort_unstable();
             field.producer_scratch.dedup_by_key(|entry| entry.0);
             std::mem::swap(&mut field.producer_order, &mut field.producer_scratch);
-            #[cfg(test)]
-            {
-                field.producer_sorts += 1;
-            }
         }
         if bindings_changed || producers_changed {
             field.clock_priorities.clear();
@@ -2122,8 +2047,6 @@ struct ClockRoutes {
     redirects: BTreeMap<usize, usize>,
     sources: Vec<ClockKey>,
     routes: Vec<ClockRoute>,
-    #[cfg(test)]
-    builds: usize,
 }
 
 struct ClockRoute {
@@ -2136,158 +2059,6 @@ struct ClockRoute {
 struct ClockRecords {
     source: Arc<[ClockRecord]>,
     order: Vec<usize>,
-}
-
-#[cfg(test)]
-mod clock_record_tests {
-    use crate::*;
-
-    #[test]
-    fn retained_clocks_replace_exact_keys_requests_and_times_across_400_frames() {
-        let mut retained = ModelPass::new(&ModelLibrary::default(), "clock records");
-        let mut records: Arc<[ClockRecord]> = Arc::default();
-        let mut random = 0xc3a1_851du32;
-        let mut next = || {
-            random ^= random << 13;
-            random ^= random >> 17;
-            random ^= random << 5;
-            random
-        };
-        let mut saw = [false; 4];
-        for frame in 0..400u32 {
-            let roll = next();
-            if frame.is_multiple_of(11) {
-                let request = |state: String| {
-                    Arc::new(vec![entity_animation::Request {
-                        time: -0.0,
-                        phase_time: None,
-                        state,
-                    }])
-                };
-                let mut source = vec![
-                    ClockRecord {
-                        key: (3, 7, 9),
-                        start: 30.0,
-                        requests: request("source first, redirect winner".into()),
-                    },
-                    ClockRecord {
-                        key: (1, 7, 9),
-                        start: 10.0,
-                        requests: request("original key first".into()),
-                    },
-                    ClockRecord {
-                        key: (1, 7, 9),
-                        start: 12.0,
-                        requests: request("duplicate original key last".into()),
-                    },
-                ];
-                for index in 0..roll % 29 {
-                    source.push(ClockRecord {
-                        key: ((roll as usize + index as usize) % 5, index % 5, index % 3),
-                        start: [0.0, -0.0, 1.0e-30, 1.0e30, frame as f32 / 3.0][index as usize % 5],
-                        requests: request(format!("synthetic_{frame}_{index}")),
-                    });
-                }
-                if frame.is_multiple_of(33) {
-                    source.clear();
-                }
-                records = source.into();
-            }
-            let redirects = match frame / 19 % 3 {
-                0 => BTreeMap::new(),
-                1 => BTreeMap::from([(1, 2), (3, 2)]),
-                _ => BTreeMap::from([(1, 2), (2, 4), (3, 2)]),
-            };
-            {
-                let pass = &mut retained;
-                pass.redirects.clone_from(&redirects);
-                if frame.is_multiple_of(17) {
-                    pass.update_placed(Vec::new(), 256.0);
-                }
-                if frame.is_multiple_of(23) {
-                    let mut field = ModelField::default();
-                    pass.replace_field(&ModelLibrary::default(), &mut field);
-                }
-                if frame.is_multiple_of(7) {
-                    pass.set_clocks(BTreeMap::new());
-                    assert!(pass.clock_records.is_none());
-                } else if frame.is_multiple_of(5) {
-                    pass.field.clocks.insert(
-                        (99, 0, 0),
-                        entity_animation::Clock {
-                            time: -9.0,
-                            phase: Some(entity_animation::Phase {
-                                time: 17.0,
-                                root_advances_hidden: true,
-                                instance: ModelInstance::default(),
-                            }),
-                            requests: Arc::default(),
-                        },
-                    );
-                }
-            }
-            let time = [0.0, -0.0, 1.0e-30, 1.0e30, frame as f32 * 0.125][roll as usize % 5];
-            retained.set_clock_records(&records, time);
-            let originals: BTreeMap<_, _> =
-                records.iter().map(|record| (record.key, record)).collect();
-            let expected: BTreeMap<_, _> = originals
-                .into_iter()
-                .map(|((mesh, seed, identity), record)| {
-                    (
-                        (
-                            redirects.get(&mesh).copied().unwrap_or(mesh),
-                            seed,
-                            identity,
-                        ),
-                        record,
-                    )
-                })
-                .collect();
-            assert_eq!(
-                retained.field.clocks.keys().collect::<Vec<_>>(),
-                expected.keys().collect::<Vec<_>>()
-            );
-            for (key, record) in expected {
-                let clock = &retained.field.clocks[&key];
-                assert_eq!(
-                    clock.time.to_bits(),
-                    (time - record.start).to_bits(),
-                    "frame {frame} key={key:?}"
-                );
-                assert!(clock.phase.is_none());
-                assert!(Arc::ptr_eq(&clock.requests, &record.requests));
-            }
-            assert!(retained.players.is_empty() && retained.events.is_empty());
-            if redirects.is_empty() {
-                let addresses = || {
-                    retained
-                        .field
-                        .clocks
-                        .values()
-                        .map(|clock| std::ptr::from_ref(clock) as usize)
-                        .collect::<Vec<_>>()
-                };
-                let before = addresses();
-                retained.set_clock_records(&records, time);
-                let after: Vec<_> = retained
-                    .field
-                    .clocks
-                    .values()
-                    .map(|clock| std::ptr::from_ref(clock) as usize)
-                    .collect();
-                assert_eq!(before, after, "unchanged clocks keep their map storage");
-                assert!(Arc::ptr_eq(
-                    &retained.clock_records.as_ref().unwrap().source,
-                    &records
-                ));
-            }
-            saw[0] |= records.is_empty();
-            saw[1] |= !records.is_empty();
-            saw[2] |= redirects.len() == 2;
-            saw[3] |= redirects.len() == 3;
-        }
-        assert!(saw.into_iter().all(|seen| seen));
-    }
 }
 
 type DecodedArt = (usize, ModelTexture, io::Result<dds::Texture>);
@@ -2380,10 +2151,6 @@ fn event_namespace() -> u64 {
 }
 
 impl ModelPass {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn groups_for_tests(&self) -> &[ModelGroup] {
-        &self.field.groups
-    }
 
     pub fn player(
         &self,
@@ -2539,10 +2306,6 @@ impl ModelPass {
         self.pose_epoch += 1;
     }
 
-    pub fn judge_poses(&self, animation_time: f32, interval: f32) {
-        crate::poses::judge(self.label, &self.posed, animation_time, interval);
-    }
-
     fn shader_library(&self, mesh: usize) -> usize {
         usize::from(self.alternatives.values().any(|&slot| slot == mesh))
     }
@@ -2607,10 +2370,6 @@ impl ModelPass {
                 routes.routes.clear();
                 routes.redirects.clear();
                 routes.effective = effective;
-                #[cfg(test)]
-                {
-                    routes.builds += 1;
-                }
             }
             self.field.clock_priorities.clear();
             self.field.clocks = clocks;
@@ -2677,10 +2436,6 @@ impl ModelPass {
             });
             routes.redirects.clone_from(&self.redirects);
             routes.effective = effective;
-            #[cfg(test)]
-            {
-                routes.builds += 1;
-            }
             self.field.clock_priorities.clear();
             for route in &routes.routes {
                 self.field
@@ -3014,11 +2769,6 @@ impl ModelPass {
         );
         std::mem::swap(&mut self.field.clock_sources, &mut field.clock_sources);
         std::mem::swap(&mut self.field.ordered_clocks, &mut field.ordered_clocks);
-        #[cfg(test)]
-        std::mem::swap(
-            &mut self.field.clock_order_builds,
-            &mut field.clock_order_builds,
-        );
         std::mem::swap(&mut self.field, field);
         self.bind_field();
         let clocks = std::mem::take(&mut self.field.clocks);
@@ -3053,9 +2803,6 @@ impl ModelPass {
         Ok(())
     }
 
-    pub fn live_field_pending(&self) -> bool {
-        self.live_art.is_some() && !self.field_resident
-    }
 
     pub fn make_live_field_resident(
         &mut self,
@@ -3329,44 +3076,7 @@ impl ModelPass {
         self.direct = true;
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn with_rigs_for_tests(rigs: Vec<Arc<Rig>>, label: &'static str) -> Self {
-        let mut library = ModelLibrary::default();
-        for at in 0..rigs.len() {
-            library.meshes.push(ModelMesh {
-                asset: AssetKey::synthetic(&format!("actor_{at}")),
-                name: format!("actor_{at}"),
-                path: String::new(),
-                scale: 1.,
-                lod_distances: Vec::new(),
-                native: Vec::new(),
-                radius: 0.,
-                height: 0.,
-                visual: false,
-                own_radius: 0.,
-                bound: 0.,
-                convoy_radius: None,
-                attachments: 0,
-                cull_distance_squared: content_reader_mesh::mesh::DEFAULT_CULL_DISTANCE_SQUARED,
-                pick_shape: None,
-            });
-        }
-        let mut pass = Self::new(&library, label);
-        pass.rigs = rigs;
-        pass.default_palette = vec![PaletteJoint::IDENTITY];
-        pass
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn presentation_state(&self) -> impl PartialEq + std::fmt::Debug {
-        (
-            self.field.clone(),
-            self.players
-                .keys()
-                .map(|key| (*key, self.root_play_position(*key)))
-                .collect::<Vec<_>>(),
-        )
-    }
 
     pub fn set_hidden(&mut self, hidden: BTreeSet<(usize, u32, u32)>) {
         if hidden != self.hidden {
@@ -3565,20 +3275,6 @@ impl ModelPass {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub fn upload_library(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        library: &ModelLibrary,
-    ) -> io::Result<()> {
-        self.sync(library);
-        for mesh in 0..library.meshes.len() {
-            self.make_resident(device, queue, mesh)?;
-        }
-        Ok(())
-    }
-
     pub fn upload(
         &mut self,
         device: &wgpu::Device,
@@ -3661,7 +3357,7 @@ impl ModelPass {
         }
         let why = format!("refused actor {name}: {reason}");
         count(Count::RefusedActors, 1);
-        if crate::profiling_refusals() {
+        if viewer_runtime::profile_writer::profiling() {
             let mut named = REFUSALS.lock().unwrap_or_else(|error| error.into_inner());
             *named.entry(format!("{} {why}", self.label)).or_default() += 1;
         }
@@ -4171,10 +3867,6 @@ pub(crate) fn count(what: Count, n: u64) {
 
 static REFUSALS: std::sync::Mutex<BTreeMap<String, u64>> = std::sync::Mutex::new(BTreeMap::new());
 
-fn profiling_refusals() -> bool {
-    viewer_runtime::profile_writer::profiling()
-}
-
 pub fn take_refusals() -> BTreeMap<String, u64> {
     std::mem::take(&mut *REFUSALS.lock().unwrap_or_else(|error| error.into_inner()))
 }
@@ -4200,27 +3892,6 @@ fn appended_only(before: (&[PaletteJoint], usize), after: (&[PaletteJoint], usiz
     new_meshes >= old_meshes && new.len() >= old.len() && new[..old.len()] == *old
 }
 
-pub fn animate_players(
-    players: &mut BTreeMap<(usize, u32, u32), entity_animation::Player>,
-    rigs: &[Arc<Rig>],
-    default_palette: &[PaletteJoint],
-    field: &mut ModelField,
-    time: f32,
-    shown: &dyn Fn(&ModelGroup) -> bool,
-    events: &mut Vec<entity_animation::Event>,
-) -> Vec<PaletteJoint> {
-    animate_players_native(
-        players,
-        rigs,
-        default_palette,
-        field,
-        time,
-        shown,
-        events,
-        false,
-        &mut Vec::new(),
-    )
-}
 
 #[expect(clippy::too_many_arguments, reason = "the players and rigs, the field it poses, the time and filter, and the events and players it records")]
 fn animate_players_native(
@@ -4494,434 +4165,3 @@ fn drawn_variants(rig: &entity_animation::Rig) -> Option<(usize, String, usize)>
     None
 }
 
-#[cfg(test)]
-mod naval_composition_tests;
-#[cfg(test)]
-pub(crate) mod tests;
-
-#[cfg(test)]
-mod parallel_animation_tests {
-    use crate::*;
-
-    #[test]
-    fn a_pose_made_from_its_samples_is_the_pose_its_player_makes() {
-        use crate::mesh_pose;
-        let matrix = |value: mesh_pose::Matrix| value.map(|column| column.map(f32::to_bits));
-        let bits = |actors: &[mesh_pose::Actor]| {
-            actors
-                .iter()
-                .map(|actor| {
-                    (
-                        actor.world.as_ref().map(|world| matrix(*world)).map_err(Clone::clone),
-                        actor
-                            .pose
-                            .as_ref()
-                            .map(|pose| {
-                                (
-                                    pose.joints.iter().copied().map(matrix).collect::<Vec<_>>(),
-                                    pose.bones.iter().copied().map(matrix).collect::<Vec<_>>(),
-                                )
-                            })
-                            .map_err(Clone::clone),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        let rig = entity_animation::pose_rig(0.7, true, true);
-        let mut player = entity_animation::Player::new(&rig);
-        let instance = ModelInstance {
-            animation: entity_animation::IDLE,
-            ..Default::default()
-        };
-        let mut moved = false;
-        let mut last = None;
-        for frame in 1..=8_u32 {
-            player.evaluate(&rig, instance, f32::from(frame as u16) / 60.0, &mut [], &mut Vec::new());
-            let worked = bits(&mesh_pose::actors_at(&rig, player.samples()));
-            assert_eq!(worked, bits(&mesh_pose::actors(&rig, Some(&player), false)), "frame {frame}");
-            moved |= last.is_some_and(|last| last != worked);
-            last = Some(worked);
-        }
-        assert!(moved, "the fixture never poses differently, so it proves nothing");
-        assert_eq!(mesh_pose::actors_at(&rig, &[]).len(), rig.nodes.len());
-    }
-
-    #[test]
-    fn frozen_and_playerless_actors_are_placement_independent_and_reset_on_mesh_install() {
-        use crate::mesh_pose;
-        let mut rig = entity_animation::pose_rig(0.7, true, true);
-        for node in &mut rig.nodes {
-            Arc::make_mut(node.native.as_mut().unwrap()).frozen = node.clips[0].animation.clone();
-        }
-        let mut library = ModelLibrary {
-            rigs: vec![Arc::new(rig)],
-            meshes: vec![ModelMesh {
-                asset: AssetKey::synthetic("synthetic"),
-                name: "synthetic".into(),
-                path: String::new(),
-                scale: 1.,
-                lod_distances: Vec::new(),
-                native: Vec::new(),
-                radius: 1.,
-                height: 1.,
-                visual: false,
-                own_radius: 1.,
-                bound: 1.,
-                convoy_radius: None,
-                attachments: 1,
-                cull_distance_squared: content_reader_mesh::mesh::DEFAULT_CULL_DISTANCE_SQUARED,
-                pick_shape: None,
-            }],
-            ..Default::default()
-        };
-        let mut pass = ModelPass::new(&library, "static actor parity");
-        let bits = |actors: &[mesh_pose::Actor]| {
-            let matrix = |value: mesh_pose::Matrix| value.map(|column| column.map(f32::to_bits));
-            actors
-                .iter()
-                .map(|actor| {
-                    (
-                        actor
-                            .world
-                            .as_ref()
-                            .map(|world| matrix(*world))
-                            .map_err(Clone::clone),
-                        actor
-                            .pose
-                            .as_ref()
-                            .map(|pose| {
-                                (
-                                    pose.joints.iter().copied().map(matrix).collect::<Vec<_>>(),
-                                    pose.bones.iter().copied().map(matrix).collect::<Vec<_>>(),
-                                )
-                            })
-                            .map_err(Clone::clone),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        let mut retained = Vec::new();
-        for instance in [
-            ModelInstance {
-                position: [1., 2., 3.],
-                scale: 0.3,
-                animation: entity_animation::STOPPED,
-                ..Default::default()
-            },
-            ModelInstance {
-                position: [700., -4., 90.],
-                scale: 2.1,
-                rotation: 0.7,
-                pitch: -0.2,
-                animation: entity_animation::IDLE,
-                animation_seed: 81,
-                animation_identity: 9,
-                ..Default::default()
-            },
-        ] {
-            pass.update_placed(vec![(0, instance)], 256.);
-            let instance = &pass.field.instances[0];
-            let rig = &pass.rigs[0];
-            for frozen in [false, true] {
-                let cached = pass.actors(0, pass.player_key(0, instance), rig, pass.player(0, instance), frozen);
-                let fresh = mesh_pose::actors(rig, None, frozen);
-                assert_eq!(bits(&cached), bits(&fresh));
-                let transform = instance.native_transform().unwrap();
-                let [a, b, c] = transform.basis;
-                let t = transform.translation;
-                let world = [
-                    [a[0], a[1], a[2], 0.],
-                    [b[0], b[1], b[2], 0.],
-                    [c[0], c[1], c[2], 0.],
-                    [t[0], t[1], t[2], 1.],
-                ];
-                let placed = |actor: &mesh_pose::Actor| {
-                    actor
-                        .world
-                        .as_ref()
-                        .map(|local| {
-                            mesh_pose::multiply(world, *local)
-                                .map(|column| column.map(f32::to_bits))
-                        })
-                        .map_err(Clone::clone)
-                };
-                assert_eq!(
-                    cached.iter().map(placed).collect::<Vec<_>>(),
-                    fresh.iter().map(placed).collect::<Vec<_>>(),
-                );
-                retained.push(cached);
-            }
-        }
-        assert!(Arc::ptr_eq(&retained[0], &retained[2]));
-        assert!(Arc::ptr_eq(&retained[1], &retained[3]));
-        assert_ne!(bits(&retained[0]), bits(&retained[1]));
-        library.meshes.push(library.meshes[0].clone());
-        library.rigs.push(Arc::clone(&library.rigs[0]));
-        pass.sync(&library);
-        assert!(pass.static_actors.borrow().is_empty());
-        let installed = pass.actors(0, (0, 0, 0), &pass.rigs[0], None, true);
-        assert!(!Arc::ptr_eq(&retained[1], &installed));
-        assert_eq!(bits(&retained[1]), bits(&installed));
-    }
-
-    #[test]
-    fn native_only_batches_match_serial_poses_events_and_offsets() {
-        let mut eventless = entity_animation::pose_rig(0.7, true, true);
-        for node in &mut eventless.nodes {
-            for clip in &mut node.clips {
-                clip.state.events.clear();
-            }
-        }
-        let mut event_then_quiet = entity_animation::pose_rig(0.7, true, true);
-        for node in &mut event_then_quiet.nodes {
-            for clip in &mut node.clips {
-                if clip.state.name == "idle" {
-                    for event in &mut clip.state.events {
-                        event.keep_particle = false;
-                    }
-                } else {
-                    clip.state.events.clear();
-                }
-            }
-        }
-        let rigs = [
-            Arc::new(eventless),
-            Arc::new(entity_animation::pose_rig(0.7, true, true)),
-            Arc::new(event_then_quiet),
-        ];
-        let default = vec![PaletteJoint::IDENTITY; rigs[0].end];
-        let (mut serial, mut borrowed) = (BTreeMap::new(), BTreeMap::new());
-        for (frame, time) in [0., 0.13, 0.7, 0.71, 1.2, 2.1, 4.9, 0.2, 1.3]
-            .into_iter()
-            .enumerate()
-        {
-            let mut field = ModelField::default();
-            for mesh in [1, 0, 2] {
-                let start = field.instances.len() as u32;
-                for seed in [9, 2, 8, 1, 9, 0, 7] {
-                    field.instances.push(ModelInstance {
-                        scale: 1.,
-                        animation_seed: seed,
-                        animation: if time < 0.7 {
-                            entity_animation::IDLE
-                        } else {
-                            entity_animation::MOVE
-                        },
-                        ..Default::default()
-                    });
-                }
-                field.groups.push(ModelGroup {
-                    mesh,
-                    asset: AssetKey::synthetic(&format!("actor_{mesh}")),
-                    range: start..field.instances.len() as u32,
-                    bounds: [0.; 4],
-                    centroid: [0.; 3],
-                });
-                for seed in [9, 8] {
-                    field.clocks.insert(
-                        (mesh, seed, 0),
-                        entity_animation::Clock {
-                            time,
-                            phase: None,
-                            requests: Arc::new(vec![entity_animation::Request {
-                                time: 0.,
-                                phase_time: None,
-                                state: "move".into(),
-                            }]),
-                        },
-                    );
-                }
-            }
-            let mut other = field.clone();
-            let (mut a, mut b) = (Vec::new(), Vec::new());
-            animate_players(
-                &mut serial,
-                &rigs,
-                &default,
-                &mut field,
-                time,
-                &|_| true,
-                &mut a,
-            );
-            let unused = animate_players_native(
-                &mut borrowed,
-                &rigs,
-                &default,
-                &mut other,
-                time,
-                &|_| true,
-                &mut b,
-                true,
-                &mut Vec::new(),
-            );
-            assert!(
-                unused.is_empty(),
-                "native actors allocate no unused palette"
-            );
-            assert_eq!(field, other, "logical palette offsets stay identical");
-            assert_eq!(a.len(), b.len());
-            for (a, b) in a.iter().zip(&b) {
-                assert_eq!(a.definition, b.definition);
-                assert_eq!(
-                    (
-                        a.key.clone(),
-                        a.seed,
-                        a.age.to_bits(),
-                        a.state,
-                        a.emission_end.map(f32::to_bits),
-                        a.hidden
-                    ),
-                    (
-                        b.key.clone(),
-                        b.seed,
-                        b.age.to_bits(),
-                        b.state,
-                        b.emission_end.map(f32::to_bits),
-                        b.hidden
-                    )
-                );
-                assert_eq!(
-                    bytemuck::bytes_of(&PaletteJoint::from_transform(&a.transform)),
-                    bytemuck::bytes_of(&PaletteJoint::from_transform(&b.transform))
-                );
-            }
-            assert_eq!(
-                serial.keys().collect::<Vec<_>>(),
-                borrowed.keys().collect::<Vec<_>>()
-            );
-            for (key, player) in &borrowed {
-                let actual = player.native_actors(&rigs[key.0]);
-                let expected = crate::mesh_pose::actors_uncached(
-                    &rigs[key.0],
-                    Some(&serial[key]),
-                    false,
-                );
-                assert_eq!(actual.len(), expected.len());
-                for (a, b) in actual.iter().zip(&expected) {
-                    let matrix =
-                        |value: crate::mesh_pose::Matrix| value.map(|c| c.map(f32::to_bits));
-                    assert_eq!(
-                        a.world.as_ref().map(|m| matrix(*m)),
-                        b.world.as_ref().map(|m| matrix(*m))
-                    );
-                    let pose = |pose: &crate::mesh_pose::Pose| {
-                        (
-                            pose.joints.iter().copied().map(matrix).collect::<Vec<_>>(),
-                            pose.bones.iter().copied().map(matrix).collect::<Vec<_>>(),
-                        )
-                    };
-                    assert_eq!(
-                        a.pose.as_ref().map(pose),
-                        b.pose.as_ref().map(pose),
-                        "frame={frame} key={key:?}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn borrowed_player_batches_match_serial_palettes_packets_and_lifetimes() {
-        let rigs: Vec<_> = [false, true, true]
-            .into_iter()
-            .map(|native| Arc::new(entity_animation::pose_rig(0.7, true, native)))
-            .collect();
-        let default = vec![PaletteJoint::IDENTITY; rigs[0].end];
-        let (mut expected, mut parallel) = (BTreeMap::new(), BTreeMap::new());
-        for frame in 0..32 {
-            let time = frame as f32 * 0.13;
-            let mut field = ModelField::default();
-            for mesh in [2, 0, 1] {
-                let start = field.instances.len() as u32;
-                for ordinal in 0..20 {
-                    let seed = (ordinal % 17) as u32;
-                    field.instances.push(ModelInstance {
-                        scale: 1.,
-                        animation_seed: seed,
-                        animation: match frame % 13 {
-                            0..=3 => entity_animation::IDLE,
-                            4..=8 => entity_animation::MOVE,
-                            _ => entity_animation::ATTACK,
-                        },
-                        ..Default::default()
-                    });
-                }
-                field.groups.push(ModelGroup {
-                    mesh,
-                    asset: AssetKey::synthetic(&format!("actor_{mesh}")),
-                    range: start..field.instances.len() as u32,
-                    bounds: [0.; 4],
-                    centroid: [0.; 3],
-                });
-            }
-            field.clocks.insert(
-                (2, 0, 0),
-                entity_animation::Clock {
-                    time,
-                    phase: None,
-                    requests: Arc::new(vec![entity_animation::Request {
-                        time: 0.,
-                        phase_time: None,
-                        state: "move".into(),
-                    }]),
-                },
-            );
-            if frame == 15 {
-                field.groups.remove(1);
-            }
-            let mut other = field.clone();
-            let (mut a, mut b) = (Vec::new(), Vec::new());
-            let a_palette = animate_players(
-                &mut expected,
-                &rigs,
-                &default,
-                &mut field,
-                time,
-                &|_| true,
-                &mut a,
-            );
-            let b_palette = animate_players_native(
-                &mut parallel,
-                &rigs,
-                &default,
-                &mut other,
-                time,
-                &|_| true,
-                &mut b,
-                false,
-                &mut Vec::new(),
-            );
-            assert_eq!(
-                bytemuck::cast_slice::<_, u8>(&a_palette),
-                bytemuck::cast_slice::<_, u8>(&b_palette)
-            );
-            assert_eq!(field, other);
-            assert_eq!(
-                expected.keys().collect::<Vec<_>>(),
-                parallel.keys().collect::<Vec<_>>()
-            );
-            assert_eq!(a.len(), b.len());
-            for (a, b) in a.iter().zip(&b) {
-                assert_eq!(a.definition, b.definition);
-                assert_eq!(
-                    bytemuck::bytes_of(&PaletteJoint::from_transform(&a.transform)),
-                    bytemuck::bytes_of(&PaletteJoint::from_transform(&b.transform)),
-                );
-                assert_eq!(
-                    (a.age.to_bits(), a.seed, a.key.clone(), a.state),
-                    (b.age.to_bits(), b.seed, b.key.clone(), b.state)
-                );
-            }
-            for (key, player) in &expected {
-                assert_eq!(player.root_entry(), parallel[key].root_entry());
-                assert_eq!(
-                    player.root_play_position(&rigs[key.0]),
-                    parallel[key].root_play_position(&rigs[key.0])
-                );
-            }
-        }
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support;

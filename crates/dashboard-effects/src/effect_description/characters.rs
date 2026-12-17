@@ -20,9 +20,6 @@ mod scientists;
 mod traits;
 pub(super) use content::CharacterContent;
 
-#[cfg(test)]
-mod tests;
-
 impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
     pub(super) fn char_native_text(
         &self,

@@ -446,7 +446,7 @@ fn advance_table_with(
 pub const NOT_SELECTED: &str = "Table not selected for reconstruction";
 
 pub fn not_selected() -> SharedView {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     UNSELECTED_SHARES.with(|count| count.set(count.get() + 1));
     thread_local! {
         static VIEW: SharedView = TableView::Unavailable {
@@ -457,12 +457,12 @@ pub fn not_selected() -> SharedView {
     VIEW.with(SharedView::clone)
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 thread_local! {
     static UNSELECTED_SHARES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub fn count_unselected<T>(read: impl FnOnce() -> T) -> (T, usize) {
     let before = UNSELECTED_SHARES.with(std::cell::Cell::get);
     let result = read();

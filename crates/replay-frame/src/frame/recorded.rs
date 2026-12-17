@@ -56,7 +56,7 @@ impl Updates {
 }
 
 #[derive(Clone, Debug)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct RecordedFrame {
     pub branch: BranchId,
     pub hour: Hour,
@@ -65,10 +65,10 @@ pub struct RecordedFrame {
     pub tables: RecordedTables,
 }
 #[derive(Clone, Debug)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct RecordedTables(Backing);
 #[derive(Clone, Debug)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 enum Backing {
     Frame(Arc<Frame>),
     Tables {
@@ -102,7 +102,7 @@ impl RecordedTables {
     }
 }
 impl RecordedFrame {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     pub fn inline_identity(&self) -> Option<std::sync::Weak<Frame>> {
         match &self.tables.0 {
             Backing::Frame(frame) => Some(Arc::downgrade(frame)),
@@ -168,7 +168,7 @@ impl RecordedFrame {
             }),
         })
     }
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     pub fn to_owned_frame(&self) -> io::Result<Frame> {
         Ok(Frame {
             branch: self.branch,
@@ -516,6 +516,3 @@ impl PartialEq for RecordedFrame {
     }
 }
 impl Eq for RecordedFrame {}
-
-#[cfg(test)]
-mod tests;

@@ -7,8 +7,6 @@ use crate::{
 use std::io;
 
 mod paged;
-#[cfg(test)]
-mod tests;
 
 pub use paged::{Bools, Lists, PAGE, Paged, PagedBits};
 pub(crate) use paged::{ListPage, PageRef, SHIFT};

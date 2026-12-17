@@ -10,14 +10,7 @@ pub struct Visions {
     fold: Mutex<Option<viewer_foundation::perspective::incremental::Fold>>,
 }
 impl Visions {
-    pub fn take(&self) -> Option<viewer_foundation::perspective::incremental::Fold> {
-        self.fold.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
-    }
 
-    #[cfg(test)]
-    pub fn stats(&self) -> Option<viewer_foundation::perspective::incremental::WorkStats> {
-        self.fold.lock().unwrap().as_ref().map(|fold| fold.last)
-    }
     pub fn get(&self, hour: &ProductHour<'_>, choice: &Choice) -> io::Result<Arc<Vision>> {
         for table in perspective::VISION_TABLES {
             let _ = &*hour.frame.tables[table.index()];

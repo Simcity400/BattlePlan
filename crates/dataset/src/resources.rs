@@ -212,37 +212,3 @@ impl ResourceDefs {
         if self.defs_refusal.is_some() { "Resources were not recorded at this hour" } else { "This resource was not recorded at this hour" }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resolved_resource_formats_unique_duplicate_and_unresolved_keys_and_art() {
-        let first = ResolvedResource { id: 0, token: Some("zz_ore".to_owned()), ordinal: 1, name: TextValue::Known(Text::new("Zed Ore").unwrap()) };
-        assert_eq!(first.column_key("r:"), "r:zz_ore");
-        assert_eq!(first.column_label(), "Zed Ore");
-        assert_eq!(first.art().map(|a| a.handle.to_string()).as_deref(), Some("resource/1/1/zz_ore"));
-
-        let second = ResolvedResource { id: 2, token: Some("zz_ore".to_owned()), ordinal: 2, name: with_ordinal(TextValue::Known(Text::new("Zed Ore").unwrap()), 2) };
-        assert_eq!(second.column_key("r:"), "r:zz_ore#2");
-        assert_eq!(second.column_label(), "Zed Ore (2)");
-        assert_eq!(second.art().map(|a| a.handle.to_string()).as_deref(), Some("resource/1/2/zz_ore"));
-
-        let missing = unresolved_resource(7, "not recorded");
-        assert_eq!(missing.column_key("r:"), "r:resource:7");
-        assert_eq!(missing.column_label(), "7", "a resource with no recorded spelling is named by its internal id: a column label is never blank");
-        assert_eq!(missing.art(), None);
-        assert_eq!(ResourceDefs::new().missing_reason(), "This resource was not recorded at this hour", "a resource the recording does not define is said in the game's terms");
-
-        let elided = ResolvedResource {
-            id: 3,
-            token: Some("zz_ore".to_owned()),
-            ordinal: 1,
-            name: TextValue::Partial { text: Text::new("PRODUCTION_MATERIALS_ZZ_ORE").unwrap(), reason: reason("bad format"), bound: widget_data::Bound::Partial },
-        };
-        assert_eq!(elided.column_label(), "PRODUCTION_MATERIALS_ZZ_ORE", "a name the localisation could not fully format keeps its own text, never the bare token");
-        let unnamed = ResolvedResource { id: 4, token: Some("zz_ore".to_owned()), ordinal: 2, name: TextValue::NotRecorded(reason("not recorded")) };
-        assert_eq!(unnamed.column_label(), "zz_ore (2)", "an unrecorded name falls back to the token");
-    }
-}

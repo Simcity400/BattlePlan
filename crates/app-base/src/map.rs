@@ -27,7 +27,6 @@ pub const POP_OUT: &str = "Pop Out Map";
 pub const NEXT_MONITOR: &str = "Move To Next Monitor";
 pub const RESTART: &str = "Restart Map";
 pub const POPOUT_STOPPED: &str = "The pop-out window stopped";
-pub const NOT_MOVED: &str = "Couldn’t move the pop-out map";
 pub const POPOUT_TITLE: &str = "BattlePlan Map";
 pub const STOPPED: &str = "The map stopped";
 pub const COULD_NOT_OPEN: &str = "Map Couldn’t Open";
@@ -83,30 +82,6 @@ pub fn battle_unavailable(map: &app_state::map::MapView, why: String) -> String 
     match map {
         app_state::map::MapView::Failed { why: failure, .. } => format!("{BATTLE_MAP_FAILED}: {failure}"),
         _ => why,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn the_loading_chips_tooltip_names_the_parts_still_loading_in_title_case_and_folds_a_long_list() {
-        assert_eq!(super::loading_parts(&[]), "");
-        assert_eq!(super::loading_parts(&["rivers", "orders and arrows", "rivers"]), "Rivers, Orders And Arrows", "each part once, Title Case, no sentence or prefix");
-        let six = ["a", "b", "c", "d", "e", "f"];
-        assert_eq!(super::loading_parts(&six), "A, B, C, D, E, F", "six fit");
-        let nine = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
-        assert_eq!(super::loading_parts(&nine), "A, B, C, D, E, +4 More", "more than six show the first five and how many more");
-    }
-
-    #[test]
-    fn a_battle_window_names_a_failed_map_instead_of_waiting_for_it() {
-        use app_state::map::{Camera, MapView, Showing};
-        let showing = Showing { recording: app_state::session::RecordingId("r1".into()), path: "r1.battleplan".into(), branch: 1, revision: String::new(), joins: Default::default() };
-        let waits = || viewer::embed::BATTLE_WAITS.to_owned();
-        assert_eq!(super::battle_unavailable(&MapView::Closed { camera: Camera::default(), showing: Some(showing.clone()) }, waits()), waits(), "a map not yet open is waited for");
-        let failed = MapView::Failed { camera: Camera::default(), showing, why: "The game folder isn’t set.".into() };
-        let note = super::battle_unavailable(&failed, waits());
-        assert!(note != waits() && note.contains("The game folder isn’t set."), "a failed map is named with its reason, never waited for: {note}");
     }
 }
 

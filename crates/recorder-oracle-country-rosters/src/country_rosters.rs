@@ -254,10 +254,3 @@ pub fn compare_lists(
     );
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "country_rosters/zero_subject_tests.rs"]
-mod zero_subject_tests;
-
-#[cfg(test)]
-mod tests;

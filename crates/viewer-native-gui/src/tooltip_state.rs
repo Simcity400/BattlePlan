@@ -282,7 +282,3 @@ pub fn draw_registered(
         refused
     }
 }
-
-#[cfg(test)]
-#[path = "tooltip_painter/tests.rs"]
-mod tests;

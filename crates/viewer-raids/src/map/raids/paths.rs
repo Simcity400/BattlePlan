@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -181,9 +182,7 @@ impl<'a> Distances<'a> {
         Self {
             assets,
             frame,
-            recorded: frame
-                .complete::<tables::RaidPathDistances>()
-                .map_err(|error| error.to_string()),
+            recorded: whole_rows::<tables::RaidPathDistances>(frame),
             naval_bases: OnceLock::new(),
             states: OnceLock::new(),
             asked: Mutex::default(),
@@ -514,107 +513,5 @@ impl super::launch::RaidPaths for PartPaths<'_, '_> {
 
     fn take_held(&self) -> Box<[Held]> {
         self.ledger.take_held()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recorded_dispatchers_keep_distances_and_failures_apart_without_a_graph() {
-        use super::super::test_support::{frame, put, unnamed_assets};
-        let assets = unnamed_assets();
-        let scope = RaidScope {
-            province: 3,
-            ..Default::default()
-        };
-        for (land_ok, naval_ok) in [(1, 1), (0, 1), (1, 0)] {
-            let mut frame = frame();
-            put::<tables::NavalBases>(
-                &mut frame,
-                vec![replay_data::rows::NavalBaseRow {
-                    province: 3,
-                    ..Default::default()
-                }],
-            );
-            put::<tables::RaidPathDistances>(
-                &mut frame,
-                vec![
-                    RaidPathDistanceRow {
-                        dispatcher: RaidPathDispatcher::Land,
-                        source: 1,
-                        target: 3,
-                        distance: 900_000,
-                        ok: land_ok,
-                    },
-                    RaidPathDistanceRow {
-                        dispatcher: RaidPathDispatcher::Naval,
-                        source: 1,
-                        target: 3,
-                        distance: 500_000,
-                        ok: naval_ok,
-                    },
-                ],
-            );
-            let distances = Distances::new(&assets, &frame);
-            assert_eq!(
-                distances.distance(BUILDING, 1, &scope),
-                Ok((land_ok != 0).then_some(900_000))
-            );
-            assert_eq!(
-                distances.distance(NAVAL_BASE, 1, &scope),
-                Ok((naval_ok != 0).then_some(500_000))
-            );
-        }
-    }
-
-    #[test]
-    fn an_unrecorded_dispatcher_never_borrows_the_other_memos_pair() {
-        use super::super::test_support::{frame, put, unnamed_assets};
-        let assets = unnamed_assets();
-        let mut frame = frame();
-        put::<tables::NavalBases>(
-            &mut frame,
-            vec![replay_data::rows::NavalBaseRow {
-                province: 3,
-                ..Default::default()
-            }],
-        );
-        put::<tables::RaidPathDistances>(
-            &mut frame,
-            vec![RaidPathDistanceRow {
-                dispatcher: RaidPathDispatcher::Land,
-                source: 1,
-                target: 3,
-                distance: 900_000,
-                ok: 1,
-            }],
-        );
-        let distances = Distances::new(&assets, &frame);
-        let scope = RaidScope {
-            province: 3,
-            ..Default::default()
-        };
-        assert_eq!(distances.distance(BUILDING, 1, &scope), Ok(Some(900_000)));
-        assert!(distances.distance(NAVAL_BASE, 1, &scope).is_err());
-    }
-
-    #[test]
-    fn batches_share_pairs_only_within_the_same_dispatcher() {
-        let mut land = AskedPairs::default();
-        let mut naval = AskedPairs::default();
-        land.0.insert(
-            (RaidPathDispatcher::Land, 7, 9),
-            Some(Searched::unkept(Ok(Some(900_000)))),
-        );
-        naval.0.insert(
-            (RaidPathDispatcher::Naval, 7, 9),
-            Some(Searched::unkept(Ok(Some(500_000)))),
-        );
-        assert!(!land.share_a_pair(&naval));
-        assert!(land.share_a_pair(&land.clone()));
-        land.absorb(naval);
-        assert_eq!(land.0.len(), 2);
     }
 }

@@ -162,8 +162,6 @@ struct Inner {
     tabular: HashMap<(char, u16), Option<(u32, f32)>>,
     tick: AtomicU64,
     buffer: Option<UnicodeBuffer>,
-    #[cfg(test)]
-    laid_bytes: usize,
 }
 
 struct AtomicStats {
@@ -223,17 +221,12 @@ impl TextSystem {
                 tabular: HashMap::new(),
                 tick: AtomicU64::new(0),
                 buffer: Some(UnicodeBuffer::new()),
-                #[cfg(test)]
-                laid_bytes: 0,
             }),
             stats: AtomicStats::new(),
             darkening: STEM_DARKENING,
         }
     }
 
-    pub fn with_stem_darkening(self, dark_ink: f32, light_ink: f32) -> Self {
-        Self { darkening: [dark_ink, light_ink], ..self }
-    }
 
     pub fn choose(&self, families: Families) -> bool {
         let mut inner = self.write();
@@ -269,9 +262,6 @@ impl TextSystem {
         self.stats.snapshot()
     }
 
-    pub fn face_names(&self) -> Vec<String> {
-        self.read().fonts.faces.iter().map(|f| f.name.clone()).collect()
-    }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, Inner> {
         self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -279,11 +269,6 @@ impl TextSystem {
 
     fn write(&self) -> std::sync::RwLockWriteGuard<'_, Inner> {
         self.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    #[cfg(test)]
-    fn lock(&self) -> std::sync::RwLockWriteGuard<'_, Inner> {
-        self.write()
     }
 
     fn raster_with(
@@ -494,8 +479,6 @@ struct RawLaid {
     glyphs: Vec<(u16, u32, i32, i32, Option<GlyphId>)>,
     pen: f32,
     advances: Vec<(usize, f32)>,
-    #[cfg(test)]
-    laid_bytes: usize,
 }
 
 impl RawLaid {
@@ -612,10 +595,6 @@ impl Inner {
             used.store(tick, Ordering::Relaxed);
             stats.cached.fetch_add(1, Ordering::Relaxed);
             return read(shaped);
-        }
-        #[cfg(test)]
-        {
-            self.laid_bytes += parallel.laid.laid_bytes;
         }
         stats.shaped.fetch_add(1, Ordering::Relaxed);
         let mut glyphs = Vec::with_capacity(parallel.laid.glyphs.len());
@@ -779,10 +758,6 @@ impl Inner {
 
     fn lay_read(&self, text: &str, style: &Style, levels: Option<&[Level]>, first: Option<u16>, measure: bool) -> Option<RawLaid> {
         let mut laid = RawLaid::default();
-        #[cfg(test)]
-        {
-            laid.laid_bytes = text.len();
-        }
         let face_idx = first.unwrap_or(0);
         if is_printable_ascii(text) && self.fonts.faces[usize::from(face_idx)].covers_ascii {
             let segment = Segment { rtl: false, script: ascii_script(text), measure_from: measure.then_some(0) };
@@ -842,8 +817,6 @@ impl Inner {
         let truncated = max_width.is_some_and(|max| laid.pen > max + 0.01);
         if let Some(max) = max_width.filter(|_| truncated) {
             let last = laid.last_cut(max, text.len());
-            #[cfg(test)]
-            let mut total_bytes = laid.laid_bytes;
             let mut kept = String::with_capacity(last + 3);
             let mut result = None;
             if ascii_fast && self.fonts.faces[usize::from(face_idx)].covers_ellipsis {
@@ -852,10 +825,6 @@ impl Inner {
                     kept.push_str(&text[..end]);
                     kept.push('\u{2026}');
                     let mut candidate = RawLaid::default();
-                    #[cfg(test)]
-                    {
-                        total_bytes += kept.len();
-                    }
                     let segment = Segment { rtl: false, script: ascii_script(&kept), measure_from: None };
                     self.shape_run_read(
                         face_idx,
@@ -877,10 +846,6 @@ impl Inner {
                     kept.push_str(&text[..end]);
                     kept.push('\u{2026}');
                     let candidate = self.lay_read(&kept, style, levels.as_deref(), first, false)?;
-                    #[cfg(test)]
-                    {
-                        total_bytes += candidate.laid_bytes;
-                    }
                     if candidate.pen <= max {
                         result = Some(candidate);
                         break;
@@ -888,10 +853,6 @@ impl Inner {
                 }
             }
             laid = result.unwrap_or_default();
-            #[cfg(test)]
-            {
-                laid.laid_bytes = total_bytes;
-            }
         }
         let primary = self.fonts.face(first);
         let ascent = primary.ascent * style.size / primary.upem;
@@ -1163,10 +1124,6 @@ impl Inner {
     }
 
     fn lay(&mut self, text: &str, style: &Style, levels: &[Level], first: Option<u16>, measure: bool) -> Laid {
-        #[cfg(test)]
-        {
-            self.laid_bytes += text.len();
-        }
         let mut laid = Laid::default();
         let face_idx = first.unwrap_or(0);
         if is_printable_ascii(text) && self.fonts.faces[usize::from(face_idx)].covers_ascii {
@@ -1217,6 +1174,3 @@ impl TextMeasure for TextSystem {
         self.width_style(text, &Style::of(style))
     }
 }
-
-#[cfg(test)]
-mod tests;

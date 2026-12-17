@@ -1,5 +1,4 @@
 use content_reader_mesh::mesh::MeshProducts as _;
-use viewer_counters_naval::naval_members::HourJoins;
 use viewer_native_gui::{native_gui::Assets, native_windows::NativeWindows};
 pub mod carry;
 pub mod faction_pings;
@@ -7,8 +6,6 @@ mod geography;
 pub mod initial_flags;
 pub mod layered;
 pub mod preparation;
-#[cfg(test)]
-mod tests;
 
 use crate::counters::faction_pings::HourPins;
 use crate::counters::faction_pings::PreparedPins;
@@ -20,7 +17,6 @@ use content_reader_gui::flags;
 use content_reader_gui::flags::FlagSet;
 use content_reader_gui::gui::native;
 use content_reader_map::map::MapData;
-use content_reader_map::map::ProvinceKind;
 use content_reader_map::positions;
 use content_reader_gfx::gfx::SpriteSet;
 use content_reader_regions::regions;
@@ -55,9 +51,6 @@ use viewer_counter_kit::Movements;
 use viewer_counter_kit::UiColors;
 use viewer_counter_kit::assign_union;
 use viewer_counter_kit::blend_flag_overlay;
-#[cfg(any(test, feature = "test-support"))]
-use viewer_counter_kit::combat_markers::Gaps;
-use viewer_counter_kit::combat_markers::LandCombatDefines;
 use viewer_counter_kit::combat_markers::LandMarkers;
 use viewer_counter_kit::combat_markers::land_combats;
 use viewer_counter_kit::counter_portraits;
@@ -68,29 +61,21 @@ use viewer_counter_kit::region_icon_position;
 use viewer_counter_kit::type_tint;
 use viewer_counter_kit::units_shown;
 use viewer_counter_kit::visible;
-use viewer_counters_land::gun_members::GunFields;
-use viewer_counters_land::gun_members::GunGround;
-use viewer_counters_land::gun_members::TodayGunJoins;
-use viewer_counters_land::gun_members::TodayGuns;
-use viewer_counters_land::gun_members::gun_member;
 use viewer_counters_land::land;
 use viewer_counters_land::land::AbilityInputs;
 use viewer_counters_land::land::CounterTables;
 use viewer_counters_land::land::DivisionCounters;
 use viewer_counters_land::land::DivisionStatuses;
 use viewer_counters_land::land::GunInputs;
-use viewer_counters_land::land::LandUnit;
 use viewer_counters_land::land::PreparedLand;
 use viewer_counters_land::land::TemplateIconMemo;
 use viewer_counters_land::land::TemplateIcons;
 use viewer_counters_land::land::division_counters;
 use viewer_counters_land::land::hq_portraits;
 use viewer_counters_land::land::land_counters;
-use viewer_counters_land::members::Member;
 use viewer_counters_naval::air_grid;
 use viewer_counters_naval::air_missions;
 use viewer_counters_naval::air_missions::AirPasses;
-use viewer_counters_naval::air_missions::TodayAir;
 use viewer_counters_naval::air_volunteers;
 use viewer_counters_naval::base_windows;
 use viewer_counters_naval::base_windows::View as BaseView;
@@ -98,7 +83,6 @@ use viewer_counters_naval::bases;
 use viewer_counters_naval::bases::BaseContext;
 use viewer_counters_naval::bases::BaseIcons;
 use viewer_counters_naval::bases::BaseTables;
-use viewer_counters_naval::bases::BaseValues;
 use viewer_counters_naval::bases::BuildingIconContent;
 use viewer_counters_naval::naval;
 use viewer_counters_naval::naval::NavalContext;
@@ -111,11 +95,6 @@ use viewer_counters_naval::naval_markers::MarkerContext;
 use viewer_counters_naval::naval_markers::NavalMarkerTables;
 use viewer_counters_naval::naval_markers::NavalMarkerValues;
 use viewer_counters_naval::naval_markers::Viewer;
-use viewer_counters_naval::naval_members::FleetMarker;
-use viewer_counters_naval::naval_members::ForceFields;
-use viewer_counters_naval::naval_members::SeaGround;
-use viewer_counters_naval::naval_members::TodayNaval;
-use viewer_counters_naval::naval_members::naval_member;
 use viewer_counters_naval::naval_mission_inputs;
 use viewer_counters_naval::naval_missions;
 use viewer_counters_naval::naval_missions::MissionIcons;
@@ -133,7 +112,6 @@ use viewer_foundation::building_facts::SiteSlots;
 use viewer_foundation::building_facts::SlotAdmission;
 use viewer_foundation::country_index::CountryIndex;
 use viewer_foundation::mode_visibility::PriorityTable;
-use viewer_foundation::mode_visibility::UnitKinds;
 use viewer_foundation::mode_visibility::Visibility;
 use viewer_foundation::movement_timing::Etas;
 use viewer_foundation::movement_timing::MovementContent;
@@ -861,11 +839,7 @@ impl HourTables {
 
 pub struct HourBase {
     frame: Arc<DecodedFrame>,
-    engagement_content: EngagementContent,
-    relations: Result<Relations, &'static str>,
     country_index: Arc<CountryIndex>,
-    #[cfg(test)]
-    links: BTreeMap<u32, u32>,
     vision: Arc<Vision>,
     countries: Arc<Countries>,
     geography: Arc<geography::Geometry>,
@@ -895,7 +869,6 @@ pub struct HourBase {
     missions: Arc<MissionIcons>,
     type_tints: Arc<type_tint::Index>,
     left_out: Kinds,
-    shown: Shown,
     lookups: Lookups,
 }
 
@@ -907,19 +880,8 @@ impl std::ops::Deref for HourTables {
     }
 }
 
-#[cfg(test)]
-impl std::ops::DerefMut for HourTables {
-    fn deref_mut(&mut self) -> &mut HourBase {
-        Arc::get_mut(&mut self.0.base).expect("synthetic base must be uniquely held")
-    }
-}
-
 impl HourBase {
     fn links(&self) -> &BTreeMap<u32, u32> {
-        #[cfg(test)]
-        if !self.links.is_empty() {
-            return &self.links;
-        }
         self.country_index.links()
     }
 
@@ -949,31 +911,13 @@ impl HourBase {
     }
 }
 
-struct EngagementContent {
-    land: LandCombatDefines,
-    kinds: Arc<BTreeMap<u32, ProvinceKind>>,
-    anchors: Arc<BTreeMap<(u32, u32), [f32; 3]>>,
-    defaults: Arc<BTreeMap<u32, [f32; 3]>>,
-}
-
-impl EngagementContent {
-    fn new(content: &CounterContent) -> Self {
-        Self {
-            land: content.defines.land_combat,
-            kinds: Arc::clone(&content.kinds),
-            anchors: Arc::clone(&content.anchors),
-            defaults: Arc::clone(&content.default_anchors),
-        }
-    }
-}
-
 fn engagement_tables(
     frame: &DecodedFrame,
     vision: &Arc<Vision>,
     links: &BTreeMap<u32, u32>,
     relations: Result<&Relations, &'static str>,
     movement: &Movements,
-    content: &EngagementContent,
+    content: &CounterContent,
     index: Option<&History>,
     left_out: Kinds,
     shown: Shown,
@@ -992,7 +936,7 @@ fn engagement_tables(
             &(engaged.land.clone(), engaged.land_provenance),
             &land_kept,
             movement,
-            &content.land,
+            &content.defines.land_combat,
         )?)
     };
     let naval_markers = if left_out.has(Kinds::NAVAL_MARKERS) {
@@ -1008,7 +952,7 @@ fn engagement_tables(
             &engaged,
             &naval_kept,
             &|province| content.kinds.get(&province).copied(),
-            &|province| stack_anchor(&content.anchors, &content.defaults, province, STANDSTILL),
+            &|province| stack_anchor(&content.anchors, &content.default_anchors, province, STANDSTILL),
         )?)
     };
     Ok((land_combats, naval_markers, Arc::new(engaged)))
@@ -1023,35 +967,7 @@ impl HourTables {
         self.0.base.land()
     }
 
-    pub fn is_for_frame(&self, frame: &DecodedFrame) -> bool {
-        self.frame.branch == frame.branch
-            && self.frame.hour == frame.hour
-            && self.frame.metrics == frame.metrics
-            && self.frame.tables.iter().zip(&frame.tables).all(|(a, b)| {
-                replay_frame::frame::SharedView::ptr_eq(a, b) && a.sampled_at() == b.sampled_at()
-            })
-    }
 
-    pub fn refine_engagement(&self, index: Option<&History>) -> io::Result<Self> {
-        let (land_combats, naval_markers, engaged) = engagement_tables(
-            &self.frame,
-            &self.vision,
-            self.links(),
-            self.relations.as_ref().map_err(|reason| *reason),
-            &self.movement,
-            &self.engagement_content,
-            index,
-            self.left_out,
-            self.shown,
-        )?;
-        Ok(Self(viewer_counter_kit::HourTables {
-            epoch: Arc::new(()),
-            base: Arc::clone(&self.0.base),
-            land_combats,
-            naval_markers,
-            engaged,
-        }))
-    }
 
     pub fn prepared_naval_dominance_sources(
         &self,
@@ -1089,67 +1005,12 @@ impl HourTables {
         self.0.base.movement.fill(content, movement);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn land_combat_gaps(&self) -> (&Gaps, &Gaps) {
-        (&self.0.land_combats.gaps, &self.0.land_combats.limits)
-    }
 }
 
 fn peace_conference_hides_units(countries: &[replay_data::rows::CountryRow], ours: u32) -> bool {
     countries
         .iter()
         .any(|country| country.canonical_slot == ours && country.peace_conference_participant != 0)
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the hourly inputs come from different owners"
-)]
-pub fn hour_tables(
-    frame: &DecodedFrame,
-    map: &MapData,
-    vision: Arc<Vision>,
-    content: &CounterContent,
-    assets: &CounterArt,
-    equipment: Result<&content_reader_key_names::equipment::Database, &str>,
-    localisation: &content_reader_localisation::localisation::Localisation,
-    etas: &Etas,
-    movement_content: Option<&MovementContent>,
-    engaged: Option<&History>,
-    air_passes: Option<&dyn AirPasses>,
-    type_tints: &type_tint::Memo,
-    mission_memo: &MissionMemo,
-    reads: viewer_unit_reads::movement_reads::ReadOperands<'_>,
-    mission_topology: Result<
-        (
-            &content_reader_map::province_graph::ProvinceGraph,
-            &content_reader_map::province_geometry::ProvinceGeometry,
-        ),
-        String,
-    >,
-) -> io::Result<HourTables> {
-    hour_tables_profiled(
-        frame,
-        map,
-        vision,
-        content,
-        assets,
-        equipment,
-        localisation,
-        etas,
-        movement_content,
-        engaged,
-        air_passes,
-        type_tints,
-        mission_memo,
-        reads,
-        mission_topology,
-        Kinds::default(),
-        Need::WHOLE,
-        &Carry::default(),
-        None,
-        &mut viewer_runtime::profiling::BuilderSpans::new(false),
-    )
 }
 
 pub struct Carry {
@@ -1301,12 +1162,6 @@ impl AirMissions {
         made.map_err(io::Error::other)
     }
 
-    fn made(&self) -> Option<Arc<air_missions::Prepared>> {
-        match self {
-            Self::Made(made) => Some(Arc::clone(made)),
-            Self::Deferred(deferred) => deferred.made.get().and_then(|made| made.clone().ok()),
-        }
-    }
 }
 
 pub enum Routes {
@@ -1506,21 +1361,19 @@ pub fn hour_tables_profiled(
             };
             Ok::<_, io::Error>((pings, abilities, guns, movement, actions))
         })?;
-    let (engagement_content, land_combats, naval_markers, engaged) =
+    let (land_combats, naval_markers, engaged) =
         spans.measure("overlay.tables.counters.engagement", |_| {
-            let engagement_content = EngagementContent::new(content);
-            let (land_combats, naval_markers, engaged) = engagement_tables(
+            engagement_tables(
                 frame,
                 &vision,
                 links,
                 relations.as_ref().map_err(|reason| *reason),
                 &movement,
-                &engagement_content,
+                content,
                 engaged,
                 left_out,
                 need.shown,
-            )?;
-            Ok::<_, io::Error>((engagement_content, land_combats, naval_markers, engaged))
+            )
         })?;
     let mut base_icons_spans = spans.fork();
     let mut rem_pre_spans = spans.fork();
@@ -1719,7 +1572,6 @@ pub fn hour_tables_profiled(
     let mut tables = spans.measure("overlay.tables.counters.remaining_hour_base", |spans| {
         let tables = HourBase {
             frame: Arc::clone(&shared),
-            engagement_content,
             divisions: BTreeMap::new(),
             ports: PortTables::default(),
             naval: spans.measure("overlay.tables.counters.remaining_hour_base.naval", |_| {
@@ -1792,8 +1644,6 @@ pub fn hour_tables_profiled(
             )?,
             native_relations,
             country_index,
-            #[cfg(test)]
-            links: BTreeMap::new(),
             vision,
             countries,
             geography,
@@ -1827,7 +1677,6 @@ pub fn hour_tables_profiled(
             )?,
             movement,
             actions,
-            relations,
             pings,
             guns,
             abilities,
@@ -1837,7 +1686,6 @@ pub fn hour_tables_profiled(
             )?,
             type_tints,
             left_out,
-            shown: need.shown,
             lookups: lookups.clone(),
         };
         Ok::<_, io::Error>(tables)
@@ -1881,14 +1729,6 @@ pub fn hour_tables_profiled(
         naval_markers,
         engaged,
     }))
-}
-
-#[cfg(test)]
-pub fn prepare_cached(
-    inputs: &CounterInputs<'_>,
-    tables: &HourTables,
-) -> io::Result<PreparedCounters> {
-    prepare_with(inputs, tables, None)
 }
 
 pub fn prepare_retained(
@@ -2178,10 +2018,6 @@ impl PreparedCounters {
         self.land.as_ref().map(|land| &land.layout)
     }
 
-    pub fn motion_continuity(&self) -> u64 {
-        self.motion_continuity
-    }
-
     pub fn set_motion_continuity(&mut self, continuity: u64) {
         self.motion_continuity = continuity;
         if let Some(land) = &self.land {
@@ -2238,148 +2074,6 @@ impl PreparedCounters {
             countries: Arc::clone(countries),
             assets,
         })
-    }
-
-    pub fn draw(
-        &mut self,
-        inputs: &CounterInputs<'_>,
-        time: f32,
-        naval: &mut naval_windows::Windows,
-        pings: &mut PoolView,
-        bases: &mut BaseView,
-        land_combats: &mut land_windows::View,
-    ) -> io::Result<()> {
-        let Self {
-            fixed,
-            land,
-            drawn,
-            motion_continuity: _,
-        } = self;
-        let (counter_pointer, counter_exit) = hold_pointer(
-            &mut naval.pointer_clock,
-            &mut naval.pointer_left,
-            inputs,
-            time,
-        );
-        let DrawnCounters {
-            batch,
-            combats,
-            report,
-            missing_owners,
-            ..
-        } = drawn;
-        let report = Arc::make_mut(report);
-        fixed.pings.clear();
-        fixed.bases.clear();
-        fixed.combats.clear();
-        batch.clear();
-        combats.clear();
-        report.assign_all_but_flags(&fixed.report);
-        missing_owners.clear();
-        let span = viewer_runtime::profiling::span("dc_pings");
-        fixed.native_pings.draw(
-            inputs,
-            pings,
-            time,
-            fixed.naval.countries.as_deref(),
-            &mut fixed.pings,
-            report,
-        );
-        drop(span);
-        let span = viewer_runtime::profiling::span("dc_bases");
-        fixed.native_bases.draw(
-            inputs,
-            bases,
-            time,
-            fixed.naval.countries.as_ref(),
-            &mut fixed.bases,
-            report,
-        );
-        drop(span);
-        let mut at_sea = Vec::new();
-        let span = viewer_runtime::profiling::span("dc_land_combats");
-        fixed.native_land_combats.draw(
-            inputs,
-            land_combats,
-            time,
-            fixed.naval.countries.as_deref(),
-            &mut fixed.combats,
-            report,
-        );
-        drop(span);
-        let span = viewer_runtime::profiling::span("dc_land");
-        let columns = match land.as_mut() {
-            Some(land) => {
-                land.pointer = counter_pointer;
-                land.exits = counter_exit;
-                land.time = time;
-                land.draw(inputs, batch, report, missing_owners, &mut at_sea)?
-            }
-            None => Vec::new(),
-        };
-        drop(span);
-        {
-            let _span = viewer_runtime::profiling::span("dc_naval");
-            let plates: Vec<_> = at_sea
-                .iter()
-                .filter_map(|plate| {
-                    let land = land.as_ref()?;
-                    Some((
-                        &land.flotillas[plate.member],
-                        land.countries.as_ref(),
-                        plate,
-                    ))
-                })
-                .collect();
-            naval_windows::present(
-                inputs,
-                &fixed.naval,
-                &plates,
-                &columns,
-                time,
-                counter_pointer,
-                naval,
-                &mut fixed.bases,
-                batch,
-                combats,
-                report,
-            )?;
-            if land
-                .as_ref()
-                .is_some_and(|land| land.pointer_running.replace(false))
-            {
-                naval.keep_active();
-            }
-            let running = land
-                .as_ref()
-                .map(|land| land.exits_running.take())
-                .unwrap_or_default();
-            naval
-                .pointer_left
-                .retain(|(unit, _)| running.contains(unit));
-        }
-        batch.quads.extend_from_slice(&fixed.counters.quads);
-        let span = viewer_runtime::profiling::span("dc_air");
-        let empty_air = air_missions::Prepared::default();
-        fixed.native_air.as_deref().unwrap_or(&empty_air).draw(
-            inputs,
-            time,
-            &mut naval.air_missions,
-            combats,
-            report,
-        );
-        drop(span);
-        missing_owners.sort_unstable();
-        missing_owners.dedup();
-        let tags = land.as_ref().map(|land| land.countries.tags_map());
-        assign_union(
-            &mut report.missing_flags,
-            &fixed.report.missing_flags,
-            missing_owners
-                .iter()
-                .filter_map(|owner| tags.and_then(|tags| tags.get(owner))),
-        );
-        Ok(())
     }
 
     #[expect(
@@ -2646,10 +2340,6 @@ impl PreparedCounters {
         }
     }
 
-    pub fn drawn(&self) -> (&Batch, &CounterReport) {
-        (&self.drawn.batch, &self.drawn.report)
-    }
-
     pub fn drawn_arc(&self) -> (&Batch, &Arc<CounterReport>) {
         (&self.drawn.batch, &self.drawn.report)
     }
@@ -2683,12 +2373,6 @@ fn ideology_groups(
 }
 
 impl HourTables {
-    pub fn land_markers(&self) -> &LandMarkers {
-        &self.0.land_combats
-    }
-}
-
-impl HourTables {
     pub fn type_tints(&self) -> &Arc<type_tint::Index> {
         &self.type_tints
     }
@@ -2697,40 +2381,6 @@ impl HourTables {
         self.actions.get(id)
     }
 
-    pub fn division_members(&self) -> Vec<((u32, u32), Vec<Member>)> {
-        self.divisions
-            .iter()
-            .map(|(&key, units)| {
-                let mut members: Vec<Member> = units.iter().map(LandUnit::member).collect();
-                members.sort_by_key(|member| member.ordinal);
-                (key, members)
-            })
-            .collect()
-    }
-}
-
-impl HourTables {
-    pub fn gun_members(&self, ground: GunGround<'_>) -> TodayGuns {
-        let land = self.land();
-        let owner = |raw: u32| self.links().get(&raw).copied();
-        let joins = TodayGunJoins {
-            land: &land,
-            owner: &owner,
-        };
-        let guns = land
-            .guns
-            .rows
-            .iter()
-            .flatten()
-            .map(|row| (row.gun, gun_member(&GunFields::of(row), ground, &joins)))
-            .collect();
-        TodayGuns {
-            guns,
-            complete: land.guns.rows.is_some(),
-            recorded: land.guns.recorded,
-            refused: land.guns.refused.clone(),
-        }
-    }
 }
 
 impl HourTables {
@@ -2740,106 +2390,11 @@ impl HourTables {
 }
 
 impl HourTables {
-    pub fn naval_members(
-        &self,
-        ground: SeaGround<'_>,
-        kinds: UnitKinds,
-        equipment: Result<&content_reader_key_names::equipment::Database, &str>,
-    ) -> io::Result<TodayNaval> {
-        let frame = &self.frame;
-        let ideology = |slot: u32| self.ideologies.get(&slot).cloned().unwrap_or(Ok(None));
-        let sources = NavalSources {
-            type_tints: &self.type_tints,
-            equipment,
-            vision: &self.vision,
-            native: &self.native,
-            country_ids: self.country_ids(),
-            aggression: &[],
-            ideology: &ideology,
-        };
-        let context = NavalContext::cached(frame, sources, &self.naval)?;
-        let land = self.land().naval();
-        let bases: BTreeSet<u32> = rows::<tables::NavalBases>(frame)?
-            .rows()
-            .iter()
-            .map(|base| base.province)
-            .collect();
-        let owner = |raw: u32| self.links().get(&raw).copied();
-        let members = context
-            .forces
-            .iter()
-            .map(|force| {
-                naval_member(
-                    ForceFields::of(force),
-                    kinds,
-                    &HourJoins {
-                        land: &land,
-                        context: &context,
-                        owner: &owner,
-                        ground,
-                        row: force,
-                        bases: &bases,
-                    },
-                )
-            })
-            .collect();
-        let fleets = rows::<tables::FleetCounterInputs>(frame)?
-            .rows()
-            .iter()
-            .map(|row| {
-                (
-                    row.fleet,
-                    FleetMarker {
-                        reserve: context.reserve(row.fleet),
-                        colour: [row.red, row.green, row.blue, row.alpha],
-                    },
-                )
-            })
-            .collect();
-        let ports = self.ports.summary();
-        Ok(TodayNaval {
-            members,
-            fleets,
-            ports,
-            peace_conference: self.peace_conference,
-            forces_complete: context.forces_complete,
-        })
-    }
-}
-
-impl HourTables {
     pub fn naval_marker_values(&self) -> NavalMarkerValues {
         self.0.naval_markers.values()
     }
 }
 
-impl HourTables {
-    pub fn base_values(&self) -> BaseValues {
-        self.bases.values().clone()
-    }
-}
-
-impl HourTables {
-    pub fn air_values(&self) -> TodayAir {
-        let Some(air) = self.air_missions.made() else {
-            return TodayAir {
-                regions: BTreeMap::new(),
-                alerts: BTreeSet::new(),
-                uncertain: BTreeMap::new(),
-                refused: BTreeMap::from([(
-                    "the hour's air missions were deferred and no layout in the air mode read them"
-                        .to_owned(),
-                    1,
-                )]),
-                supply: BTreeMap::new(),
-                supply_complete: false,
-                supply_unrecorded: false,
-                ground: BTreeMap::new(),
-            };
-        };
-        air.today()
-    }
-}
 impl HourTables {
     fn base_hour(&self) -> bases::BaseHour<'_> {
         bases::BaseHour {

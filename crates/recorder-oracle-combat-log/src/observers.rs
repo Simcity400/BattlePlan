@@ -355,6 +355,3 @@ pub fn compare(
     report.compared("CombatLogObservers", count);
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

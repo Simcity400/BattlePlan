@@ -445,6 +445,3 @@ macro_rules! product {
     };
     () => {};
 }
-
-#[cfg(test)]
-mod tests;

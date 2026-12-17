@@ -325,36 +325,7 @@ impl TimelineLayout {
         hour_at(self.window, self.geo.plot, x)
     }
 
-    pub fn to_panel(&self, p: &Placed, r: Rect, data: bool) -> Rect {
-        let y = self.geo.rows_top + p.top - self.scroll;
-        if !data {
-            return Rect::new(r.x0, r.y0 + y, r.x1, r.y1 + y);
-        }
-        let per = crate::window::hours_px(self.window, self.geo.plot);
-        let origin = i64::from(self.window.start) - i64::from(self.origin);
-        let x = |d: f32| self.geo.plot.0 + ((f64::from(d) - origin as f64) * per) as f32;
-        Rect::new(x(r.x0), r.y0 + y, x(r.x1), r.y1 + y)
-    }
 
-    pub fn hit_rects(&self) -> Vec<(TimelineTarget, Rect)> {
-        let mut out = Vec::new();
-        for p in &self.placed {
-            for (marks, data) in [(&p.head, false), (&p.runs, true), (&p.live, true)] {
-                out.extend(owned_boxes(marks).into_iter().map(|(t, r)| (t, self.to_panel(p, r, data))));
-            }
-            for point in &p.points {
-                let x = self.to_panel(p, Rect::new(point.at, 0.0, point.at, 0.0), true).x0;
-                out.extend(owned_boxes(&point.marks).into_iter().map(|(t, r)| (t, self.to_panel(p, Rect::new(r.x0 + x, r.y0, r.x1 + x, r.y1), false))));
-            }
-        }
-        out.extend(owned_boxes(&self.gaps.marks).into_iter().map(|(t, r)| {
-            let per = crate::window::hours_px(self.window, self.geo.plot);
-            let start = i64::from(self.window.start) - i64::from(self.origin);
-            let x = |d: f32| self.geo.plot.0 + ((f64::from(d) - start as f64) * per) as f32;
-            (t, Rect::new(x(r.x0), r.y0, x(r.x1), r.y1))
-        }));
-        out
-    }
 
     pub fn drawn(&self) -> Vec<Drawn> {
         let groups = self.placed.iter().flat_map(|p| p.head.iter().chain(&p.runs).chain(&p.live));
@@ -369,34 +340,6 @@ impl TimelineLayout {
     }
 }
 
-fn owned_boxes(marks: &[Mark]) -> Vec<(TimelineTarget, Rect)> {
-    let mut owner = None;
-    let mut out = Vec::new();
-    for m in marks {
-        let drawn = match m {
-            Mark::Own(t) => {
-                owner.clone_from(t);
-                continue;
-            }
-            Mark::Area { target, rect } => {
-                out.push((target.clone(), *rect));
-                continue;
-            }
-            Mark::Rect { rect, .. } | Mark::Outline { rect, .. } | Mark::Hatch { rect, .. } | Mark::Stripes { rect, .. } => rect.from,
-            Mark::Chip(_) => continue,
-            Mark::Diamond { centre, half, .. } => Rect::new(centre.x - half, centre.y - half, centre.x + half, centre.y + half),
-            Mark::Line { ends, width, .. } => {
-                let (a, b) = ends.from;
-                Rect::new(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)).inset(-f32::midpoint(0.0, *width))
-            }
-            _ => continue,
-        };
-        if let Some(t) = &owner {
-            out.push((t.clone(), drawn));
-        }
-    }
-    out
-}
 
 pub struct RowsOf<'a> {
     model: &'a TimelineModel,
@@ -835,20 +778,12 @@ fn inline_groups(model: &TimelineModel, lines: &mut [Line], cx: &Ctx<'_>) -> f32
     y
 }
 
-pub fn layout(model: &TimelineModel, next: Option<&TimelineModel>, state: &TimelineState, body: Rect, cx: &Ctx<'_>) -> TimelineLayout {
-    layout_from(model, next, state, body, cx, None)
-}
-
-pub fn relayout(model: &TimelineModel, next: Option<&TimelineModel>, state: &TimelineState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, Timeline>) -> TimelineLayout {
-    layout_from(model, next, state, body, cx, Some(previous))
-}
-
 struct Prior<'a> {
     model: &'a TimelineModel,
     layout: TimelineLayout,
 }
 
-fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &TimelineState, body: Rect, cx: &Ctx<'_>, mut previous: Option<Previous<'_, Timeline>>) -> TimelineLayout {
+pub fn layout(model: &TimelineModel, next: Option<&TimelineModel>, state: &TimelineState, body: Rect, cx: &Ctx<'_>, mut previous: Option<Previous<'_, Timeline>>) -> TimelineLayout {
     let next = next.filter(|n| facts::tweens(model, n));
     let compact = compact(model, body, cx);
     let series = series_of(model, cx.tokens);

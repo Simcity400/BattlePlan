@@ -40,8 +40,6 @@ pub(super) struct Archive {
 
 impl Archive {
     pub(super) fn open(path: &Path) -> io::Result<Self> {
-        #[cfg(test)]
-        super::tests::ARCHIVE_OPENS.with(|count| count.set(count.get() + 1));
         let file = File::open(path)?;
         let len = file.metadata()?.len();
         Ok(Self {
@@ -60,8 +58,6 @@ impl Archive {
     }
 
     pub(super) fn mount(&mut self) -> io::Result<Mounted> {
-        #[cfg(test)]
-        super::tests::ARCHIVE_MOUNTS.with(|count| count.set(count.get() + 1));
         let directory = self.end_of_central_directory()?;
         let mut tree = Tree::default();
         let mut entries = Vec::new();
@@ -201,13 +197,6 @@ impl Archive {
         io.seek(entry.local);
         let header = io.bytes(30)?;
         Ok(parse_local_header(entry, &header).map(|offset| entry.local.wrapping_add(offset)))
-    }
-
-    #[cfg(test)]
-    pub(super) fn stored(&mut self, entry: &Entry) -> io::Result<Vec<u8>> {
-        let mut stored = self.stored_record(entry)?;
-        stored.bytes.truncate(stored.digest_len);
-        Ok(stored.bytes)
     }
 
     fn stored_record(&mut self, entry: &Entry) -> io::Result<Stored> {
@@ -771,18 +760,6 @@ impl Mounted {
         let index = (*self.nodes.get(name)?)?;
         Some((&self.entries[index], password))
     }
-}
-
-#[cfg(test)]
-pub(super) fn encrypt_zipcrypto(password: &[u8], plain: &[u8]) -> Vec<u8> {
-    let mut keys = Keys::new(password);
-    let mut out = Vec::with_capacity(plain.len());
-    for &byte in plain {
-        let key = (keys.0[2] & 0xFFFF) | 2;
-        out.push(byte ^ ((key * (key ^ 1)) >> 8) as u8);
-        keys.update(byte);
-    }
-    out
 }
 
 #[derive(Clone)]

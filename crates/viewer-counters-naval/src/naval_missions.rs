@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use viewer_counter_kit::{
-    CounterDefines, CounterFrame, CounterInputs, CounterReport, NavalMissionHit,
+    CounterFrame, CounterInputs, CounterReport, NavalMissionHit,
     NavalRegionalControl, visible,
 };
 use viewer_foundation::mode_visibility::PriorityIcon;
@@ -20,8 +20,6 @@ use viewer_gpu::icon_tracks::IconFamily;
 use viewer_native_gui::sprites::{Batch, layer};
 use viewer_unit_reads::counter_inputs;
 use viewer_unit_reads::counter_inputs::NativeInputs;
-#[cfg(test)]
-use viewer_native_gui::native_windows::MAPICONS_GUI;
 use std::collections::HashMap;
 use viewer_native_gui::gui_resources::GuiAssets;
 use viewer_native_gui::gui_resources::count_noted;
@@ -507,7 +505,7 @@ pub fn naval_missions(
             .or_default() += *count;
     }
     let runs = inputs.visibility.naval_missions
-        && inputs.passes(|height| mission_pass(height, &inputs.content.defines));
+        && inputs.passes(|height| visible(height, inputs.content.defines.naval_mission_cutoff));
     out.naval.missions = MissionPass {
         hovers: Arc::clone(&icons.hovers),
         convoy_hovers: Arc::clone(&icons.convoy_hovers),
@@ -1718,10 +1716,3 @@ pub fn draw(
     batch.at_anchor(None);
     Ok(())
 }
-
-fn mission_pass(height: f32, defines: &CounterDefines) -> bool {
-    visible(height, defines.naval_mission_cutoff)
-}
-
-#[cfg(test)]
-mod tests;

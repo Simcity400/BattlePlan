@@ -299,6 +299,3 @@ fn army_width(committed: &[u64], side: u8, divisions: &Divisions<'_>) -> Result<
         Ok(sum.wrapping_add(width))
     })
 }
-
-#[cfg(test)]
-mod tests;

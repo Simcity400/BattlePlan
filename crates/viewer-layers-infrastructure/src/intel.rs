@@ -1,5 +1,5 @@
 
-use viewer_layer_core::{layers::{Carried, Change, Settling, Dirty, Gpu, Inputs, Layer, Upstream, UploadReceipt, View}, vision::Vision};
+use viewer_layer_core::{layers::{Carried, Change, Settling, Dirty, Gpu, Inputs, Layer, Upstream, View}, vision::Vision};
 use viewer_layer_core::playhead_host::mirror::Mirrors;
 use playhead::Step;
 use std::{io, sync::Arc};
@@ -197,10 +197,6 @@ impl Layer for Intel {
         Ok(())
     }
 
-    fn compose(&mut self, _mirrors: &Mirrors) -> io::Result<()> {
-        Ok(())
-    }
-
     fn compose_with(&mut self, _mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
         let (Ok(content), Some(vision)) = (&self.content, upstream.get::<Vision>()) else { return Ok(()) };
         let content = Arc::clone(content);
@@ -263,14 +259,8 @@ impl Layer for Intel {
         Ok(())
     }
 
-    fn apply(&mut self, _step: &Step, _mirrors: &Mirrors) {}
-
     fn apply_with(&mut self, _step: &Step, _mirrors: &Mirrors, upstream: &Upstream<'_>) {
         self.take_vision(upstream);
-    }
-
-    fn settle(&mut self, _mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
-        Ok(())
     }
 
     fn settle_with(&mut self, _mirrors: &Mirrors, upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
@@ -295,24 +285,6 @@ impl Layer for Intel {
         Ok(())
     }
 
-    fn upload_counted(&mut self) -> io::Result<UploadReceipt> {
-        if self.uploaded() || self.texels.is_empty() {
-            return Ok(UploadReceipt { carried: !self.uploaded(), ..UploadReceipt::default() });
-        }
-        let (texels, count) = self.take_pending()?;
-        let (bytes, instances) = (count, count);
-        self.shown = Some(texels);
-        self.shown_drawn = self.drawn;
-        self.upload_cells.clear();
-        Ok(UploadReceipt {
-            uploads: 1,
-            bytes,
-            draws: 1,
-            instances,
-            carried: !self.uploaded(),
-        })
-    }
-
     fn uploaded(&self) -> bool {
         self.shown.is_some() && self.staged.is_none() && self.upload_cells.is_empty() && self.shown_drawn == self.drawn
     }
@@ -323,9 +295,5 @@ impl Layer for Intel {
 
     fn held(&self) -> usize {
         self.texels.capacity() + self.bytes.capacity() + self.cells.bytes()
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }

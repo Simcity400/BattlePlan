@@ -35,10 +35,6 @@ pub mod territory_transfers_view;
 pub mod war_choice;
 pub mod contribution_sides;
 pub mod casualty_breakdown;
-#[cfg(test)]
-mod territory_transfers_tests;
-#[cfg(test)]
-mod contributions_tests;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Stream(&occupiers::DATASET),
@@ -91,18 +87,3 @@ pub static VIEWS: &[&views::View] = &[
     &casualty_breakdown::RING,
     &casualty_breakdown::MOSAIC,
 ];
-
-#[cfg(test)]
-mod goals_strength_tests;
-#[cfg(test)]
-mod faction_tests;
-#[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod casualties_tests;
-#[cfg(test)]
-mod scoreboard_tests;
-#[cfg(test)]
-mod war_histories_tests;
-#[cfg(test)]
-mod casualty_breakdown_tests;

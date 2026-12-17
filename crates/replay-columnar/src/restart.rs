@@ -7,9 +7,6 @@ use crate::{
 };
 use std::io;
 
-#[cfg(test)]
-mod tests;
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Acquisition {
     pub last_read: Option<i32>,

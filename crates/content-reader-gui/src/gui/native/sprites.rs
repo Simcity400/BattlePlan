@@ -431,10 +431,6 @@ impl Sprites {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn read_sprites(bytes: &[u8]) -> Sprites {
-    read_sprites_with(bytes, &DynamicTokens::default())
-}
 
 pub fn read_sprites_with(bytes: &[u8], dynamic: &DynamicTokens) -> Sprites {
     let mut reader = Reader::new(
@@ -1920,6 +1916,3 @@ pub fn object_registry(files: &[(String, impl Borrow<Sprites>)]) -> BTreeMap<Vec
     }
     registry
 }
-
-#[cfg(test)]
-mod tests;

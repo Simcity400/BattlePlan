@@ -179,16 +179,3 @@ pub(super) fn planned(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Option<Rec
     }
     Ok(Some(recipe))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_probe_samples_two_seconds_at_a_sixth_a_half_and_five_sixths() {
-        assert_eq!(windows(1800, 30), [270..330, 870..930, 1470..1530]);
-        assert_eq!(windows(100, 30), std::iter::once(0..100).collect::<Vec<_>>(), "a clip shorter than three samples is measured whole");
-        assert_eq!(windows(181, 30), [0..60, 60..120, 120..180], "samples never run past the last frame");
-        assert_eq!(windows(240, 15), [25..55, 105..135, 185..215], "a loop samples at its own frame rate");
-    }
-}

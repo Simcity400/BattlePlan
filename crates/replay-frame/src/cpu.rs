@@ -33,7 +33,7 @@ thread_local! {
     static CYCLE_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 thread_local! {
     static DELTA_COPIES: RefCell<[[u64; 2]; TABLE_COUNT]> =
         const { RefCell::new([[0; 2]; TABLE_COUNT]) };
@@ -42,13 +42,13 @@ thread_local! {
     static FRAME_LOG: RefCell<HashMap<&'static str, [u64; 2]>> = RefCell::new(HashMap::new());
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub fn frame_log_counts() -> HashMap<&'static str, [u64; 2]> {
     FRAME_LOG.with(|counts| counts.borrow().clone())
 }
 
 pub(crate) fn logged(kind: &'static str, rows: usize) {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     FRAME_LOG.with(|counts| {
         let mut counts = counts.borrow_mut();
         let value = counts.entry(kind).or_default();
@@ -68,13 +68,13 @@ pub(crate) fn logged(kind: &'static str, rows: usize) {
     value[1] += rows as u64;
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub fn delta_copies() -> [[u64; 2]; TABLE_COUNT] {
     DELTA_COPIES.with(|counts| *counts.borrow())
 }
 
 pub(crate) fn copied(table: TableId, rows: usize, started: u64) {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     DELTA_COPIES.with(|counts| {
         let mut values = counts.borrow_mut();
         values[table.index()][0] += 1;
@@ -83,13 +83,13 @@ pub(crate) fn copied(table: TableId, rows: usize, started: u64) {
     charge(&COPIES, table, rows, started);
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub fn delta_reuses() -> [[u64; 2]; TABLE_COUNT] {
     DELTA_REUSES.with(|counts| *counts.borrow())
 }
 
 pub(crate) fn reused(table: TableId, rows: usize, started: u64) {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     DELTA_REUSES.with(|counts| {
         let mut values = counts.borrow_mut();
         values[table.index()][0] += 1;
@@ -313,7 +313,7 @@ impl Drop for ReaderScope {
 
 #[inline]
 pub fn reader(phase: &'static str, table: TableId) -> ReaderScope {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     READER_CALLS.with(|calls| {
         if let Some(calls) = &mut *calls.borrow_mut() {
             *calls.entry((phase, table)).or_default() += 1;
@@ -1184,66 +1184,13 @@ fn process_ns() -> Option<u64> {
     None
 }
 
-#[cfg(test)]
-mod reader_tests {
-    use super::*;
-
-    #[test]
-    fn reader_phases_are_exclusive_across_nested_tables_but_keep_nested_grammar_categories() {
-        let family = ("thread", "observer");
-        let grammar = ("reader_raw_grammar", "DivisionStatus");
-        let apply = ("reader_raw_apply", "DivisionPanelStats");
-        let mut acc = ThreadAcc {
-            handle: Handle::current(),
-            name: "synthetic".into(),
-            role: "synthetic",
-            stack: vec![family],
-            reader_stack: Vec::new(),
-            last: Some(0),
-            totals: HashMap::new(),
-            block: None,
-            blocks: HashMap::new(),
-            tables: Vec::new(),
-            reader_phases: HashMap::new(),
-            walls: HashMap::new(),
-            last_wall: Instant::now(),
-        };
-        acc.charge(Some(10));
-        assert!(acc.walls.contains_key(&family), "wall time is charged to the label on top, beside its cycles");
-        acc.reader_stack.push(grammar);
-        acc.stack.push(("reader_raw_grammar", "observer"));
-        acc.charge(Some(30));
-        acc.stack.push(("decode_wire", "observer"));
-        acc.charge(Some(40));
-        acc.reader_stack.push(apply);
-        acc.stack.push(("reader_raw_apply", "observer"));
-        acc.charge(Some(70));
-        acc.reader_stack.pop();
-        acc.stack.pop();
-        acc.charge(Some(90));
-        assert_eq!(acc.reader_phases[&grammar][0], 50);
-        assert_eq!(acc.reader_phases[&apply][0], 30);
-        assert_eq!(acc.totals.values().map(|value| value[0]).sum::<u64>(), 90);
-        assert_eq!(acc.stack.last().unwrap().1, "observer");
-        acc.charge(Some(100));
-        let entered = ("label_b", "observer");
-        acc.charge(None);
-        acc.stack.push(entered);
-        acc.charge(Some(180));
-        assert_eq!(acc.totals.get(&entered).map_or(0, |value| value[0]), 0, "a failed sample at a label change charges neither label");
-        assert_eq!(acc.totals.values().map(|value| value[0]).sum::<u64>(), 100);
-        acc.charge(Some(200));
-        assert_eq!(acc.totals[&entered][0], 20, "charging resumes at the next valid boundary");
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 thread_local! {
     static READER_CALLS: RefCell<Option<HashMap<(&'static str, TableId), u64>>> =
         const { RefCell::new(None) };
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn capture_reader_calls<T>(
     work: impl FnOnce() -> T,
@@ -1257,148 +1204,4 @@ pub fn capture_reader_calls<T>(
     let _restore = Restore(READER_CALLS.replace(Some(HashMap::new())));
     let result = work();
     (result, READER_CALLS.take().unwrap())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_span_whose_start_sample_failed_charges_no_cpu() {
-        enable();
-        note("a span whose start failed", "test", None);
-        assert!(notes().iter().all(|(category, ..)| *category != "a span whose start failed"), "{:?}", notes());
-    }
-
-    #[test]
-    fn a_threads_own_clock_counts_the_work_it_does() {
-        let handle = Handle::current();
-        let (times, cycles) = (handle.times_ns().unwrap(), handle.cycles().unwrap());
-        let mut spun = 0u64;
-        while handle.times_ns().unwrap() == times {
-            spun = std::hint::black_box(spun.wrapping_add(1));
-        }
-        assert!(handle.cycles().unwrap() > cycles);
-        assert!(current_cycles() > 0);
-    }
-
-    #[test]
-    fn helper_context_keeps_parent_ownership_and_restores_the_worker_on_unwind() {
-        std::thread::spawn(|| {
-            let original = with_local(|acc| (acc.stack.clone(), acc.block)).unwrap();
-            for (stack, block, owner, phase) in [
-                (vec![("harness", "shared")], None, "shared", "shared"),
-                (
-                    vec![("fold", "family"), ("extract", "family:part")],
-                    Some(3),
-                    "family",
-                    "extract",
-                ),
-                (
-                    vec![("fold", "family"), ("commit", "family")],
-                    Some(8),
-                    "family",
-                    "publication",
-                ),
-                (
-                    vec![("commit", "family"), ("shared commit", "shared commit")],
-                    Some(8),
-                    "shared commit",
-                    "shared commit",
-                ),
-            ] {
-                let context = Context(Some((stack, block)));
-                let result = std::panic::catch_unwind(|| {
-                    let _helper = context.enter("helper");
-                    with_local(|acc| {
-                        assert_eq!(acc.block, block);
-                        assert_eq!(
-                            block_label(acc.block, &acc.stack),
-                            Some((
-                                if owner == "shared commit" {
-                                    None
-                                } else {
-                                    block
-                                },
-                                "helper",
-                                owner,
-                                phase,
-                            ))
-                        );
-                        assert_eq!(acc.totals[acc.stack.last().unwrap()][1], 1);
-                    });
-                    panic!("synthetic helper failure");
-                });
-                assert!(result.is_err());
-                assert_eq!(
-                    with_local(|acc| (acc.stack.clone(), acc.block)).unwrap(),
-                    original
-                );
-            }
-        })
-        .join()
-        .unwrap();
-    }
-
-    #[test]
-    fn group_publication_attribution_is_independent_of_leader_and_block() {
-        for (leader, block) in [("family-a", Some(3)), ("family-b", Some(8))] {
-            let mut stack = vec![("fold", leader), ("commit", leader)];
-            let mut totals = HashMap::<BlockLabel, u64>::new();
-            *totals
-                .entry(block_label(block, &stack).unwrap())
-                .or_default() += 11;
-            stack.push(("fold save", leader));
-            assert_eq!(
-                block_label(block, &stack),
-                Some((block, "fold save", leader, "publication"))
-            );
-            *totals
-                .entry(block_label(block, &stack).unwrap())
-                .or_default() += 17;
-            stack.pop();
-            stack.push(("shared commit", "shared commit"));
-            assert_eq!(
-                block_label(block, &stack),
-                Some((None, "shared commit", "shared commit", "shared commit"))
-            );
-            *totals
-                .entry(block_label(block, &stack).unwrap())
-                .or_default() += 29;
-            stack.push(("commit", leader));
-            assert_eq!(
-                block_label(block, &stack),
-                Some((None, "commit", "shared commit", "shared commit"))
-            );
-            *totals
-                .entry(block_label(block, &stack).unwrap())
-                .or_default() += 31;
-            stack.pop();
-            stack.pop();
-            assert_eq!(
-                block_label(block, &stack),
-                Some((block, "commit", leader, "publication"))
-            );
-            *totals
-                .entry(block_label(block, &stack).unwrap())
-                .or_default() += 13;
-            assert_eq!(totals.values().sum::<u64>(), 101);
-            assert_eq!(
-                totals
-                    .iter()
-                    .filter(|(label, _)| label.2 == "shared commit")
-                    .map(|(_, cpu)| *cpu)
-                    .sum::<u64>(),
-                60
-            );
-            assert_eq!(
-                totals
-                    .iter()
-                    .filter(|(label, _)| label.2 == leader)
-                    .map(|(_, cpu)| *cpu)
-                    .sum::<u64>(),
-                41
-            );
-        }
-    }
 }

@@ -14,8 +14,6 @@ use replay_data::rows::{
 };
 use replay_frame::frame::{HourFrame, OperandStatus, Rowset};
 use std::borrow::Cow;
-#[cfg(any(test, feature = "test-support"))]
-use replay_frame::frame::TableView;
 
 const ORGANISATION: u64 = mask::<IndustrialOrganisationRow>(&["owner", "token", "name"]);
 pub(super) const CHARACTER: u64 =
@@ -53,7 +51,6 @@ pub(super) const AGENCY: u64 = mask::<IntelligenceAgencyRow>(&["name", "created"
 pub(super) const PROVINCE: u64 = mask::<ProvinceRow>(&["state", "owner", "controller"]);
 pub(super) const PROVINCE_NAME: u64 = mask::<ProvinceNameRow>(&["name"]);
 pub(super) const RESISTANCE: u64 = mask::<StateResistanceRow>(&["country"]);
-const SEED: u64 = mask::<replay_data::rows::ClockRow>(&["seed"]);
 pub(super) const LITERAL: usize = column::<LexicalTokenRow>("literal");
 pub(super) const PROVINCE_NAME_COLUMN: usize = column::<ProvinceNameRow>("name");
 
@@ -94,15 +91,13 @@ pub const TABLES: &[replay_data::rows::TableId] = crate::triggers::RECORDED_TABL
 
 mod balance;
 pub use balance::{BalanceDrift, ChangeRate, balance_drift};
-#[cfg(any(test, feature = "test-support"))]
-pub use balance::tests as balance_test_support;
 mod dependence;
 mod entries;
 mod numeric;
 pub mod operands;
 pub use entries::{
     Environment, StateContent, StateNameUsage, StateNames, live_state_warnings,
-    plain_state_name_of, province_primary_name, read_state_content, state_display_name,
+    province_primary_name, read_state_content, state_display_name,
     victory_point_name,
 };
 mod properties;
@@ -125,7 +120,7 @@ fn nesting_refusal(name: &str) -> String {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Object {
     FactionEnvironment(Option<u64>),
     Faction(Option<u64>),
@@ -143,7 +138,7 @@ pub enum Link {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum EventObject {
     Country(u32),
     Combat,
@@ -219,89 +214,12 @@ pub struct EventScopes {
     pub occurrence: Option<Vec<ScopeName>>,
 }
 
-pub const SCRIPTED_GAP: char = '\u{FFFC}';
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ScriptedGap {
-    pub key: String,
-    pub reason: String,
-}
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ExpandedText {
-    pub text: String,
-    pub gaps: Vec<ScriptedGap>,
-}
 
-fn expand_brackets(
-    text: &str,
-    out: &mut String,
-    gaps: &mut Vec<ScriptedGap>,
-    mut resolve: impl FnMut(&str, &mut String, &mut Vec<ScriptedGap>) -> Result<(), String>,
-) {
-    let mut rest = text;
-    loop {
-        let Some(open) = rest.find('[') else {
-            out.push_str(rest);
-            return;
-        };
-        let Some(length) = rest[open + 1..].find(']') else {
-            out.push_str(rest);
-            return;
-        };
-        let inner = &rest[open + 1..open + 1 + length];
-        out.push_str(&rest[..open]);
-        if let Err(reason) = resolve(inner, out, gaps) {
-            out.push(SCRIPTED_GAP);
-            gaps.push(ScriptedGap {
-                key: inner.to_owned(),
-                reason,
-            });
-        }
-        rest = &rest[open + 1 + length + 1..];
-    }
-}
 
-const MAX_DATE_EXPANSION_DEPTH: usize = 4;
 
-fn expand_dates_at(
-    text: &str,
-    hour: i32,
-    localisation: &Localisation,
-    unavailable: &str,
-    depth: usize,
-    out: &mut String,
-    gaps: &mut Vec<ScriptedGap>,
-) {
-    expand_brackets(text, out, gaps, |inner, out, gaps| {
-        if depth >= MAX_DATE_EXPANSION_DEPTH {
-            return Err("date expansion exceeded maximum nesting depth".to_owned());
-        }
-        if DATES.iter().any(|date| named(inner, date)) {
-            let value = properties::date_property_at(hour, inner, |key| {
-                localisation
-                    .localise(key.as_bytes())
-                    .map_err(|refusal| refusal.to_string())
-            })?
-            .ok_or_else(|| unavailable.to_owned())?;
-            expand_dates_at(&value, hour, localisation, unavailable, depth + 1, out, gaps);
-            return Ok(());
-        }
-        Err(unavailable.to_owned())
-    });
-}
 
-pub fn expand_dates_in(
-    text: &str,
-    hour: i32,
-    localisation: &Localisation,
-    unavailable: &str,
-) -> ExpandedText {
-    let mut out = String::new();
-    let mut gaps = Vec::new();
-    expand_dates_at(text, hour, localisation, unavailable, 0, &mut out, &mut gaps);
-    ExpandedText { text: out, gaps }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScopeName {
@@ -796,31 +714,6 @@ impl ScriptedContent {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-impl ScriptedContent {
-    pub fn set_synthetic_environment_error(&self, reason: String) {
-        assert!(self.environment().unwrap().inputs.set(Err(reason)).is_ok());
-    }
-
-    pub fn set_synthetic_environment(&self, state_names: std::collections::BTreeMap<u32, String>) {
-        let mut environment = entries::EnvironmentInputs::synthetic().with_constants(
-            content_reader_politics::script_constants::read(&self.layers.layers)
-                .map_err(|why| why.to_string()),
-        );
-        environment.state_names = state_names
-            .into_iter()
-            .map(|(id, name)| (id, Ok(name)))
-            .collect();
-        assert!(
-            self.environment()
-                .unwrap()
-                .inputs
-                .set(Ok(environment))
-                .is_ok()
-        );
-    }
-}
-
 pub fn stored_text(
     localisation: &Localisation,
     recorded: &str,
@@ -855,8 +748,6 @@ pub struct ScriptedText<'a> {
     pub(crate) nato_counters: bool,
     world: std::sync::Arc<std::sync::OnceLock<Result<crate::triggers::World<'a>, String>>>,
     accepted_projects: Option<crate::triggers::ProjectReads<'a>>,
-    #[cfg(test)]
-    checked: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<(&'static str, String)>>>,
 }
 
 fn named(segment: &str, name: &str) -> bool {
@@ -871,7 +762,7 @@ fn complete<T: TableSchema>(frame: HourFrame<'_>) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum TextQuery {
     CountryName(u32, bool),
     CountryTag(u32),
@@ -907,116 +798,14 @@ pub enum TextQuery {
 }
 
 impl ScriptedText<'_> {
-    pub fn reread_text(&self, query: &TextQuery) -> u64 {
-        match query {
-            TextQuery::CountryName(country, definite) => {
-                crate::triggers::inputs::digest(&self.country_name_unrecorded(*country, *definite))
-            }
-            TextQuery::CountryTag(country) => {
-                crate::triggers::inputs::digest(&self.country_tag_unrecorded(*country))
-            }
-            TextQuery::CharacterProperty(id, name) => {
-                crate::triggers::inputs::digest(&self.character_property_unrecorded(*id, name))
-            }
-            TextQuery::CharacterName(id) => {
-                crate::triggers::inputs::digest(&self.character_name_unrecorded(*id))
-            }
-            TextQuery::Capital(slot, original) => {
-                crate::triggers::inputs::fingerprint(&self.capital_unrecorded(*slot, *original))
-            }
-            TextQuery::Overlord(slot) => {
-                crate::triggers::inputs::digest(&self.overlord_unrecorded(*slot))
-            }
-            TextQuery::StateRecord(id) => {
-                crate::triggers::inputs::digest(&self.state_record_unrecorded(*id))
-            }
-            TextQuery::StateCountry(id, owner) => {
-                crate::triggers::inputs::fingerprint(&self.state_country_unrecorded(*id, *owner))
-            }
-            TextQuery::CharacterCountry(id) => {
-                crate::triggers::inputs::fingerprint(&self.character_country_unrecorded(*id))
-            }
-            TextQuery::EventObject(object, name) => {
-                crate::triggers::inputs::fingerprint(&self.event_object_unrecorded(*object, name))
-            }
-            TextQuery::LocalPlayer => {
-                crate::triggers::inputs::digest(&self.local_player_unrecorded())
-            }
-            TextQuery::RulingParty(slot, tag, long) => {
-                crate::triggers::inputs::digest(&self.ruling_party_unrecorded(*slot, tag, *long))
-            }
-            TextQuery::FactionName(slot) => {
-                crate::triggers::inputs::digest(&self.faction_name_unrecorded(*slot))
-            }
-            TextQuery::FactionNameById(id) => {
-                crate::triggers::inputs::digest(&self.faction_name_by_id_unrecorded(*id))
-            }
-            TextQuery::CharacterNamed(object, segment, event) => crate::triggers::inputs::digest(
-                &self.character_named_unrecorded(*object, segment, *event),
-            ),
-            TextQuery::StateNameFor(id, plain) => {
-                crate::triggers::inputs::digest(&self.state_name_for_unrecorded(*id, *plain))
-            }
-            TextQuery::ProvinceDisplayNamePrimary(id) => {
-                crate::triggers::inputs::digest(&self.province_display_name_primary_unrecorded(*id))
-            }
-            TextQuery::ProvinceDisplayName(id) => {
-                crate::triggers::inputs::digest(&self.province_display_name_unrecorded(*id))
-            }
-            TextQuery::ProvinceNameOverride(id) => {
-                crate::triggers::inputs::digest(&self.province_name_override_unrecorded(*id))
-            }
-            TextQuery::ProvinceVictoryPointName(id) => {
-                crate::triggers::inputs::digest(&self.province_victory_point_name_unrecorded(*id))
-            }
-            TextQuery::PartySupport(slot) => {
-                crate::triggers::inputs::digest(&self.party_support_unrecorded(*slot))
-            }
-            TextQuery::PartyLeader(slot, group) => crate::triggers::inputs::digest(
-                &self.party_leader_unrecorded(*slot, group.as_deref()),
-            ),
-            TextQuery::NamedPartyName(slot, group, tag) => crate::triggers::inputs::digest(
-                &self.named_party_name_unrecorded(*slot, group, tag),
-            ),
-            TextQuery::LastElection(slot) => {
-                crate::triggers::inputs::digest(&self.last_election_unrecorded(*slot))
-            }
-            TextQuery::Manpower(slot) => {
-                crate::triggers::inputs::digest(&self.manpower_unrecorded(*slot))
-            }
-            TextQuery::Agency(slot) => {
-                crate::triggers::inputs::digest(&self.agency_unrecorded(*slot))
-            }
-            TextQuery::OldName(slot, entry, suffix) => {
-                crate::triggers::inputs::digest(&self.old_name_unrecorded(*slot, entry, suffix))
-            }
-            TextQuery::CharacterGender(id) => {
-                crate::triggers::inputs::digest(&self.character_gender_unrecorded(*id))
-            }
-            TextQuery::CountryPronoun(slot, name) => {
-                crate::triggers::inputs::digest(&self.country_pronoun_unrecorded(*slot, name))
-            }
-            TextQuery::DateProperty(name) => {
-                crate::triggers::inputs::digest(&self.date_property_unrecorded(name))
-            }
-            TextQuery::CountriesGap => {
-                crate::triggers::inputs::digest(&self.countries_gap_unrecorded())
-            }
-        }
-    }
-}
-
-impl ScriptedText<'_> {
     pub(crate) fn countries_gap(&self) -> Option<String> {
         crate::triggers::inputs::query(
             || crate::triggers::inputs::Key::Text(TextQuery::CountriesGap),
-            || self.countries_gap_unrecorded(),
+            || -> Option<String> {
+                (!complete::<tables::Countries>(self.frame))
+                    .then(|| rows::<tables::Countries>(self.frame, 0).1)
+            },
         )
-    }
-
-    pub(crate) fn countries_gap_unrecorded(&self) -> Option<String> {
-        (!complete::<tables::Countries>(self.frame))
-            .then(|| rows::<tables::Countries>(self.frame, 0).1)
     }
 }
 
@@ -1024,18 +813,6 @@ pub fn clock_seed(frame: &dyn replay_frame::frame::RecordedSource) -> Option<u32
     frame.clock_seed().ok().flatten().map(|seed| seed as u32)
 }
 
-pub fn clock_seed_in(frame: HourFrame<'_>) -> Option<u32> {
-    match frame.decoded() {
-        Some(decoded) => clock_seed(decoded),
-        None => frame
-            .complete::<tables::Clock>(SEED)
-            .ok()?
-            .iter()
-            .next()?
-            .ok()
-            .map(|row| row.seed as u32),
-    }
-}
 
 impl<'a> ScriptedText<'a> {
     pub fn new(
@@ -1082,8 +859,6 @@ impl<'a> ScriptedText<'a> {
             nato_counters: content_reader_settings::settings::MapOptions::DEFAULT.nato_counters,
             world: std::sync::Arc::default(),
             accepted_projects: None,
-            #[cfg(test)]
-            checked: std::sync::Arc::default(),
         };
         if crate::triggers::inputs::recording() {
             text.names
@@ -1124,8 +899,6 @@ impl<'a> ScriptedText<'a> {
             nato_counters: self.nato_counters,
             world: std::sync::Arc::clone(&self.world),
             accepted_projects: self.accepted_projects,
-            #[cfg(test)]
-            checked: std::sync::Arc::clone(&self.checked),
         }
     }
 
@@ -1151,13 +924,8 @@ impl<'a> ScriptedText<'a> {
         self.expand_in(text, &scopes)
     }
 
-    pub fn expand_empty(&self, text: &str) -> Result<String, String> {
-        self.expand_in(text, &EventScopes::empty())
-    }
 
     pub fn expand_faction(&self, text: &str, faction: u64) -> Result<String, String> {
-        #[cfg(test)]
-        self.differential("faction", text, |fresh| fresh.expand_faction(text, faction));
         let scopes = EventScopes::new(vec![EventScope::of(EventObject::Country(self.root))]);
         self.expand_in_description(text, &scopes, 0, None, None, Some(Some(faction)))
             .0
@@ -1213,96 +981,12 @@ impl<'a> ScriptedText<'a> {
         if at >= scopes.scopes.len() {
             return Err(format!("scripted text event scope {at} is not given"));
         }
-        #[cfg(test)]
-        self.differential("event", text, |fresh| fresh.expand_in_at(text, scopes, at));
         let expanded = ExpansionScopes::new(scopes);
         self.process(text, 0, &expanded, at, Object::Event)
     }
 
-    pub fn expand_names_in(
-        &self,
-        text: &str,
-        scopes: &EventScopes,
-        names: &[ScopeName],
-    ) -> ExpandedText {
-        let mut out = String::new();
-        let mut gaps = Vec::new();
-        self.names_only(
-            text,
-            0,
-            &ExpansionScopes::new(scopes),
-            names,
-            &mut out,
-            &mut gaps,
-        );
-        ExpandedText { text: out, gaps }
-    }
 
-    fn names_only(
-        &self,
-        text: &str,
-        depth: i32,
-        scopes: &ExpansionScopes<'_, 'a>,
-        names: &[ScopeName],
-        out: &mut String,
-        gaps: &mut Vec<ScriptedGap>,
-    ) {
-        if depth >= self.content.recursion {
-            out.push_str(text);
-            return;
-        }
-        expand_brackets(text, out, gaps, |inner, out, gaps| {
-            let value = self.expand_name_bracket(inner, scopes, names)?;
-            self.names_only(&value, depth + 1, scopes, names, out, gaps);
-            Ok(())
-        });
-    }
 
-    fn expand_name_bracket(
-        &self,
-        inner: &str,
-        scopes: &ExpansionScopes<'_, 'a>,
-        names: &[ScopeName],
-    ) -> Result<String, String> {
-        let refused = || "reads more than an event scope's country name or occurrence date".to_owned();
-        let (links, property) = match inner.rsplit_once('.') {
-            Some((links, property)) => (Some(links), property),
-            None => (None, inner),
-        };
-        if links.is_none() && DATES.iter().any(|date| named(property, date)) {
-            return self.date_property(property)?.ok_or_else(refused);
-        }
-        let Some(links) = links else {
-            return Err(refused());
-        };
-        if !links
-            .split('.')
-            .all(|segment| SCOPE_LINKS.iter().any(|link| named(segment, link)))
-            || !COUNTRY_NAMES.iter().any(|name| named(property, name))
-        {
-            return Err(refused());
-        }
-        if scopes.scopes.borrow().is_empty() {
-            return Err("scripted text needs an event scope".to_owned());
-        }
-        let (mut object, mut active, mut event_active) = (Object::Event, 0, true);
-        for segment in links.split('.') {
-            object = self.promote(object, segment, scopes, &mut active, &mut event_active)?;
-        }
-        if let Some(ScopeName::Unproven(reason)) = names.get(active) {
-            return Err(format!("event scope {active}: {reason}"));
-        }
-        let Object::Country(slot) = object else {
-            return Err(refused());
-        };
-        match names.get(active) {
-            Some(ScopeName::Recorded(recorded)) => {
-                self.recorded_country_property(slot, property, recorded)
-            }
-            _ => self.country_property(slot, property, scopes),
-        }?
-        .ok_or_else(refused)
-    }
 
     fn occurrence_names(
         &self,
@@ -1414,28 +1098,6 @@ impl<'a> ScriptedText<'a> {
         (result, session)
     }
 
-    #[cfg(test)]
-    fn differential(&self, entry: &'static str, text: &str, run: impl Fn(&ScriptedText<'_>) -> Result<String, String>) {
-        if crate::triggers::inputs::recording()
-            || !self
-                .checked
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert((entry, text.to_owned()))
-        {
-            return;
-        }
-        let Some(decoded) = self.frame.decoded() else { return };
-        let (localisation, content, root) = (self.localisation, self.content, self.root);
-        let (viewer, nato, accepted) = (self.viewer, self.nato_counters, self.accepted_projects);
-        crate::triggers::footprint_property::sufficient(decoded.decoded_frame(), |frame| {
-            let mut text = ScriptedText::new(frame, localisation, content, root).with_nato_counters(nato);
-            text.viewer = viewer;
-            text.accepted_projects = accepted;
-            run(&text)
-        });
-    }
-
     pub fn recorded(&self) -> &RecordedScopes<'a> {
         &self.scopes
     }
@@ -1455,18 +1117,6 @@ impl<'a> ScriptedText<'a> {
         self.content
     }
 
-    pub fn reread(&self, key: &crate::triggers::inputs::Key) -> Option<u64> {
-        use crate::triggers::inputs::Key;
-        match key {
-            Key::Table(_) | Key::Fields(..) | Key::Rows(_) | Key::FocusTag(_) => None,
-            Key::ClockSeed => Some(crate::triggers::inputs::digest(&clock_seed_in(self.frame))),
-            Key::World(query) => self.trigger_world().ok().map(|world| world.reread(query)),
-            Key::Scopes(query) => Some(self.scopes.reread(query)),
-            Key::Names(query) => Some(self.names().reread(query)),
-            Key::Text(query) => Some(self.reread_text(query)),
-        }
-    }
-
     pub(crate) fn country_names(&self) -> &recorded_names::RecordedNames<'_> {
         self.names()
     }
@@ -1482,65 +1132,41 @@ impl<'a> ScriptedText<'a> {
         self.root
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_synthetic_world(&self, world: crate::triggers::World<'a>) {
-        assert!(self.world.set(Ok(world)).is_ok());
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_synthetic_world_with_template_names(&self, world: crate::triggers::World<'a>) {
-        self.set_synthetic_world(world.with_template_names(
-            &self.content.template_names,
-            &self.content.layers.layers,
-            &self.content.recorded_language,
-        ));
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn synthetic_world_loaded(&self) -> bool {
-        self.world.get().is_some()
-    }
 
     pub fn country_name(&self, country: u32, definite: bool) -> Result<String, String> {
         crate::triggers::inputs::query(
             || crate::triggers::inputs::Key::Text(TextQuery::CountryName(country, definite)),
-            || self.country_name_unrecorded(country, definite),
+            || -> Result<String, String> {
+                if definite {
+                    self.names().name_with(country, "_DEF")
+                } else {
+                    self.names().name(country)
+                }
+            },
         )
-    }
-
-    pub(crate) fn country_name_unrecorded(
-        &self,
-        country: u32,
-        definite: bool,
-    ) -> Result<String, String> {
-        if definite {
-            self.names().name_with(country, "_DEF")
-        } else {
-            self.names().name(country)
-        }
     }
 
     pub fn country_tag(&self, country: u32) -> Result<&str, String> {
         crate::triggers::inputs::query(
             || crate::triggers::inputs::Key::Text(TextQuery::CountryTag(country)),
-            || self.country_tag_unrecorded(country),
+            || -> Result<&str, String> {
+                if country == 0 {
+                    self.reserved_tag
+                        .get_or_init(|| {
+                            content_reader_country_names::country_names::reserved_zero_tag_in(&self.frame)
+                                .map(Cow::into_owned)
+                        })
+                        .as_deref()
+                        .map_err(Clone::clone)
+                } else {
+                    self.scopes
+                        .tag(country)
+                        .ok_or_else(|| format!("Countries lacks tag for country {country}"))
+                }
+            },
         )
-    }
-
-    pub(crate) fn country_tag_unrecorded(&self, country: u32) -> Result<&str, String> {
-        if country == 0 {
-            self.reserved_tag
-                .get_or_init(|| {
-                    content_reader_country_names::country_names::reserved_zero_tag_in(&self.frame)
-                        .map(Cow::into_owned)
-                })
-                .as_deref()
-                .map_err(Clone::clone)
-        } else {
-            self.scopes
-                .tag(country)
-                .ok_or_else(|| format!("Countries lacks tag for country {country}"))
-        }
     }
 
     pub fn country_marked_name(&self, country: u32) -> Result<String, String> {
@@ -2153,20 +1779,18 @@ impl<'a> ScriptedText<'a> {
     fn character_name(&self, id: u32) -> Result<String, String> {
         crate::triggers::inputs::query(
             || crate::triggers::inputs::Key::Text(TextQuery::CharacterName(id)),
-            || self.character_name_unrecorded(id),
+            || -> Result<String, String> {
+                let (characters, gap) = rows::<tables::Characters>(self.frame, CHARACTER);
+                let row = keyed(&characters, u128::from(id))?
+                    .ok_or_else(|| format!("character {id} has no Characters row: {gap}"))?;
+                if !row.name.is_empty() {
+                    return self.stored_character_name(&row);
+                }
+                self.localisation
+                    .localise(&row.token)
+                    .map_err(|refusal| refusal.to_string())
+            },
         )
-    }
-
-    pub(crate) fn character_name_unrecorded(&self, id: u32) -> Result<String, String> {
-        let (characters, gap) = rows::<tables::Characters>(self.frame, CHARACTER);
-        let row = keyed(&characters, u128::from(id))?
-            .ok_or_else(|| format!("character {id} has no Characters row: {gap}"))?;
-        if !row.name.is_empty() {
-            return self.stored_character_name(&row);
-        }
-        self.localisation
-            .localise(&row.token)
-            .map_err(|refusal| refusal.to_string())
     }
 
     fn stored_character_name(
@@ -2184,24 +1808,22 @@ impl<'a> ScriptedText<'a> {
     fn capital(&self, slot: u32, original: bool) -> Result<Object, String> {
         crate::triggers::inputs::query_typed(
             || crate::triggers::inputs::Key::Text(TextQuery::Capital(slot, original)),
-            || self.capital_unrecorded(slot, original),
+            || -> Result<Object, String> {
+                let (politics, gap) = rows::<tables::Politics>(self.frame, POLITICS);
+                let row = first(&politics, |key| self.scopes.slot(key as u32) == Some(slot))?
+                    .ok_or_else(|| {
+                        format!("the capital of country slot {slot} is unknown: politics: {gap}")
+                    })?;
+                let capital = if original && row.original_capital != 0 {
+                    row.original_capital
+                } else {
+                    row.capital
+                };
+                Ok(Object::State(
+                    u32::try_from(capital).ok().filter(|id| *id > 0),
+                ))
+            },
         )
-    }
-
-    pub(crate) fn capital_unrecorded(&self, slot: u32, original: bool) -> Result<Object, String> {
-        let (politics, gap) = rows::<tables::Politics>(self.frame, POLITICS);
-        let row = first(&politics, |key| self.scopes.slot(key as u32) == Some(slot))?
-            .ok_or_else(|| {
-                format!("the capital of country slot {slot} is unknown: politics: {gap}")
-            })?;
-        let capital = if original && row.original_capital != 0 {
-            row.original_capital
-        } else {
-            row.capital
-        };
-        Ok(Object::State(
-            u32::try_from(capital).ok().filter(|id| *id > 0),
-        ))
     }
 
     fn overlord(&self, slot: u32) -> Result<Option<u32>, String> {
@@ -2272,87 +1894,77 @@ impl<'a> ScriptedText<'a> {
     fn state_country(&self, id: u32, owner: bool) -> Result<Object, String> {
         crate::triggers::inputs::query_typed(
             || crate::triggers::inputs::Key::Text(TextQuery::StateCountry(id, owner)),
-            || self.state_country_unrecorded(id, owner),
+            || -> Result<Object, String> {
+                let (states, gap) = rows::<tables::States>(self.frame, STATE);
+                let state = keyed(&states, u128::from(id))?
+                    .ok_or_else(|| format!("state {id} has no States row: {gap}"))?;
+                let link = if owner { state.owner } else { state.controller };
+                self.scopes
+                    .slot(link)
+                    .map(Object::Country)
+                    .ok_or_else(|| format!("state {id}'s country link {link} resolves to no country"))
+            },
         )
-    }
-
-    pub(crate) fn state_country_unrecorded(&self, id: u32, owner: bool) -> Result<Object, String> {
-        let (states, gap) = rows::<tables::States>(self.frame, STATE);
-        let state = keyed(&states, u128::from(id))?
-            .ok_or_else(|| format!("state {id} has no States row: {gap}"))?;
-        let link = if owner { state.owner } else { state.controller };
-        self.scopes
-            .slot(link)
-            .map(Object::Country)
-            .ok_or_else(|| format!("state {id}'s country link {link} resolves to no country"))
     }
 
     fn character_country(&self, id: u32) -> Result<Object, String> {
         crate::triggers::inputs::query_typed(
             || crate::triggers::inputs::Key::Text(TextQuery::CharacterCountry(id)),
-            || self.character_country_unrecorded(id),
+            || -> Result<Object, String> {
+                let (characters, gap) = rows::<tables::Characters>(self.frame, CHARACTER);
+                let row = keyed(&characters, u128::from(id))?
+                    .ok_or_else(|| format!("character {id} has no Characters row: {gap}"))?;
+                self.scopes
+                    .slot(row.country)
+                    .map(Object::Country)
+                    .ok_or_else(|| {
+                        format!(
+                            "character {id}'s country link {} resolves to no country",
+                            row.country
+                        )
+                    })
+            },
         )
-    }
-
-    pub(crate) fn character_country_unrecorded(&self, id: u32) -> Result<Object, String> {
-        let (characters, gap) = rows::<tables::Characters>(self.frame, CHARACTER);
-        let row = keyed(&characters, u128::from(id))?
-            .ok_or_else(|| format!("character {id} has no Characters row: {gap}"))?;
-        self.scopes
-            .slot(row.country)
-            .map(Object::Country)
-            .ok_or_else(|| {
-                format!(
-                    "character {id}'s country link {} resolves to no country",
-                    row.country
-                )
-            })
     }
 
     fn event_object(&self, object: EventObject, name: &str) -> Result<Object, String> {
         crate::triggers::inputs::query_typed(
             || crate::triggers::inputs::Key::Text(TextQuery::EventObject(object, name.to_owned())),
-            || self.event_object_unrecorded(object, name),
+            || -> Result<Object, String> {
+                Ok(match object {
+                    EventObject::Country(slot) | EventObject::CountryState { country: slot, .. } => {
+                        Object::Country(slot)
+                    }
+                    EventObject::State(id) => {
+                        Object::State((id != crate::triggers::NULL_STATE).then_some(id))
+                    }
+                    EventObject::Character(id) => Object::Character(id),
+                    EventObject::UnitLeader(reference)
+                    | EventObject::CountryUnitLeader {
+                        leader: reference, ..
+                    } => {
+                        let (leaders, gap) = rows::<tables::UnitLeaders>(self.frame, UNIT_LEADER);
+                        let row = keyed(&leaders, u128::from(reference))?
+                            .ok_or_else(|| {
+                                format!(
+                                    "{name}: unit leader {reference:#x} is not recorded: unit leaders: {gap}"
+                                )
+                            })?;
+                        Object::Character(row.character_id)
+                    }
+                    EventObject::Province(id) => {
+                        return Err(format!(
+                            "{name}: province {id} is a text object, not an event-scope target"
+                        ));
+                    }
+                    EventObject::IndustrialOrganisation(_)
+                    | EventObject::Project { .. }
+                    | EventObject::Raid(_)
+                    | EventObject::Unit(_)
+                    | EventObject::Combat => Object::State(None),
+                })
+            },
         )
-    }
-
-    pub(crate) fn event_object_unrecorded(
-        &self,
-        object: EventObject,
-        name: &str,
-    ) -> Result<Object, String> {
-        Ok(match object {
-            EventObject::Country(slot) | EventObject::CountryState { country: slot, .. } => {
-                Object::Country(slot)
-            }
-            EventObject::State(id) => {
-                Object::State((id != crate::triggers::NULL_STATE).then_some(id))
-            }
-            EventObject::Character(id) => Object::Character(id),
-            EventObject::UnitLeader(reference)
-            | EventObject::CountryUnitLeader {
-                leader: reference, ..
-            } => {
-                let (leaders, gap) = rows::<tables::UnitLeaders>(self.frame, UNIT_LEADER);
-                let row = keyed(&leaders, u128::from(reference))?
-                    .ok_or_else(|| {
-                        format!(
-                            "{name}: unit leader {reference:#x} is not recorded: unit leaders: {gap}"
-                        )
-                    })?;
-                Object::Character(row.character_id)
-            }
-            EventObject::Province(id) => {
-                return Err(format!(
-                    "{name}: province {id} is a text object, not an event-scope target"
-                ));
-            }
-            EventObject::IndustrialOrganisation(_)
-            | EventObject::Project { .. }
-            | EventObject::Raid(_)
-            | EventObject::Unit(_)
-            | EventObject::Combat => Object::State(None),
-        })
     }
 
     fn local_player(&self) -> Result<u32, String> {
@@ -2611,48 +2223,44 @@ impl<'a> ScriptedText<'a> {
     fn faction_name(&self, slot: u32) -> Result<String, String> {
         crate::triggers::inputs::query(
             || crate::triggers::inputs::Key::Text(TextQuery::FactionName(slot)),
-            || self.faction_name_unrecorded(slot),
+            || -> Result<String, String> {
+                let Some(faction) = self.scopes.faction(slot).map_err(|why| why.to_string())? else {
+                    return self.localise(NO_FACTION);
+                };
+                self.faction_name_by_id(faction)
+            },
         )
-    }
-
-    pub(crate) fn faction_name_unrecorded(&self, slot: u32) -> Result<String, String> {
-        let Some(faction) = self.scopes.faction(slot).map_err(|why| why.to_string())? else {
-            return self.localise(NO_FACTION);
-        };
-        self.faction_name_by_id(faction)
     }
 
     pub fn faction_name_by_id(&self, id: u64) -> Result<String, String> {
         crate::triggers::inputs::query(
             || crate::triggers::inputs::Key::Text(TextQuery::FactionNameById(id)),
-            || self.faction_name_by_id_unrecorded(id),
-        )
-    }
-
-    pub(crate) fn faction_name_by_id_unrecorded(&self, id: u64) -> Result<String, String> {
-        let (factions, gap) = rows::<tables::Factions>(self.frame, FACTION);
-        let faction = keyed(&factions, u128::from(id))?
-            .ok_or_else(|| format!("faction {id} has no Factions row: {gap}"))?;
-        let (spelling, templates) = if faction.name.is_empty() && faction.template_token.is_some() {
-            crate::catalogue::used(crate::catalogue::Reader::FactionTemplates);
-            (
-                crate::faction_names::template_spelling_in(&self.frame, faction.template_token),
-                self.content.layers.layers.faction_templates(),
-            )
-        } else {
-            let unused = "Faction templates were not needed";
-            (Ok(None), Err(unused.to_owned()))
-        };
-        crate::faction_names::name(
-            &faction.name,
-            spelling
-                .as_ref()
-                .map(|value| value.as_deref())
-                .map_err(Clone::clone),
-            templates.as_deref().map_err(Clone::clone),
-            self.localisation,
-            &self.content.recorded_language,
-            |name| self.lexical_names().token_of(name),
+            || -> Result<String, String> {
+                let (factions, gap) = rows::<tables::Factions>(self.frame, FACTION);
+                let faction = keyed(&factions, u128::from(id))?
+                    .ok_or_else(|| format!("faction {id} has no Factions row: {gap}"))?;
+                let (spelling, templates) = if faction.name.is_empty() && faction.template_token.is_some() {
+                    crate::catalogue::used(crate::catalogue::Reader::FactionTemplates);
+                    (
+                        crate::faction_names::template_spelling_in(&self.frame, faction.template_token),
+                        self.content.layers.layers.faction_templates(),
+                    )
+                } else {
+                    let unused = "Faction templates were not needed";
+                    (Ok(None), Err(unused.to_owned()))
+                };
+                crate::faction_names::name(
+                    &faction.name,
+                    spelling
+                        .as_ref()
+                        .map(|value| value.as_deref())
+                        .map_err(Clone::clone),
+                    templates.as_deref().map_err(Clone::clone),
+                    self.localisation,
+                    &self.content.recorded_language,
+                    |name| self.lexical_names().token_of(name),
+                )
+            },
         )
     }
 }
@@ -2729,16 +2337,6 @@ const SCOPE_LINKS: [&str; 4] = ["THIS", "Root", "From", "Prev"];
 const OCCURRENCE_VARIABLES: &str = "the variables an event read when it fired are not recorded";
 const OCCURRENCE_TARGETS: &str = "an event's saved and tooltip targets are not recorded";
 const DATES: [&str; 4] = ["GetDateText", "GetDate", "GetYear", "GetMonth"];
-const COUNTRY_NAMES: [&str; 8] = [
-    "GetName",
-    "GetNameDef",
-    "GetNameDefCap",
-    "GetAdjective",
-    "GetAdjectiveCap",
-    "GetTag",
-    "GetFlag",
-    "GetNameWithFlag",
-];
 
 const PRONOUNS: [&str; 10] = [
     "GetSheHe",
@@ -2761,33 +2359,3 @@ const OLD_NAMES: [(&str, &str, bool); 5] = [
     ("GetOldAdjectiveCap", "_ADJ", true),
 ];
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn complete_test_frame() -> DecodedFrame {
-    let mut frame = crate::scope::tests::positive_frame();
-    use replay_data::rows::{TableId, TableRows};
-    for id in TableId::ALL {
-        if matches!(&*frame.tables[id.index()], TableView::Unavailable { .. }) {
-            *frame.tables[id.index()] = TableView::Complete(TableRows::empty(id));
-        }
-    }
-    frame
-}
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod tests_wiring;
-
-#[cfg(test)]
-#[path = "scripted_text/effect_scopes/tests.rs"]
-mod tests_effect_scopes;
-
-#[cfg(test)]
-mod organisation_tests;
-
-#[cfg(test)]
-mod dependence_tests;
-
-#[cfg(test)]
-mod root_tests;

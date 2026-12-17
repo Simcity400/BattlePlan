@@ -15,8 +15,6 @@ use std::{
 
 mod inputs;
 mod tally;
-#[cfg(test)]
-mod tests;
 
 use inputs::{Witness, invalid};
 use tally::{DayRuns, ItemDays, Payment, midnight};

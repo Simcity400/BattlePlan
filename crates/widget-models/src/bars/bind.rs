@@ -7,6 +7,7 @@ use widget_data::value::{Direction, Place, Reason, compare_shown, keep_places, r
 use widget_data::{Fixed, Format, TextValue, Value};
 
 use widget_data::legend_at::LegendAt;
+use widget_data::missing::Population;
 
 use super::model::{AxisChoice, BarsBuilder, BarsModel, BuildError, Head, PartSpec, RatioTone, Readout, Who};
 use super::parts;
@@ -373,13 +374,6 @@ fn placed(bind: &Bind, table: &Table, (measure, beside, signed): (usize, &[usize
         });
     }
     (order, held)
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Population {
-    pub refused: Option<Reason>,
-    pub unplaced: u32,
-    pub breakdown: Option<Reason>,
 }
 
 const NO_PARTS: &str = "This breakdown was not recorded.";

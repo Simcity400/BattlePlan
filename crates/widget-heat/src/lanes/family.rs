@@ -43,14 +43,9 @@ impl Family for HeatLanes {
     type State = LanesState;
     type Layout = LanesLayout;
     type Target = LaneTarget;
-    type Hover = Option<LaneTarget>;
 
-    fn layout(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState, body: Rect, cx: &Ctx<'_>) -> LanesLayout {
-        layout::layout(model, next, state, body, cx)
-    }
-
-    fn relayout(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, HeatLanes>) -> LanesLayout {
-        layout::relayout(model, next, state, body, cx, previous)
+    fn layout(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, HeatLanes>>) -> LanesLayout {
+        layout::layout(model, next, state, body, cx, previous)
     }
 
     fn marks(model: &LanesModel, layout: &LanesLayout, state: &LanesState, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
@@ -76,7 +71,7 @@ impl Family for HeatLanes {
             Input::Press { .. } => s.drag = pressed_lane(input, model, layout),
             Input::Release { .. } => {
                 if let Some(d) = s.drag.take().filter(|d| d.moved) {
-                    let dropped = layout::layout(model, None, &LanesState { drag: Some(d), ..state.clone() }, layout.geo.body, cx);
+                    let dropped = layout::layout(model, None, &LanesState { drag: Some(d), ..state.clone() }, layout.geo.body, cx, None);
                     let order = layout::dropped_order(model, &dropped);
                     intents.push(Intent::Rows { option: ORDER.into(), keys: arcs(order.iter().cloned()) });
                     s.order = Some(order);
@@ -112,18 +107,8 @@ impl Family for HeatLanes {
         model.spec.0.drill.as_ref()
     }
 
-    fn hover(state: &LanesState) -> Option<LaneTarget> {
-        state.list.hover.clone()
-    }
-
-    fn hovered(state: &LanesState, hover: Option<LaneTarget>) -> LanesState {
-        let mut state = state.clone();
-        state.list.hover = hover;
-        state
-    }
-
-    fn rest(_: &LanesModel, _: &LanesLayout, _: &Option<LaneTarget>, rest: &widget_core::Rest<LaneTarget>) -> Option<LaneTarget> {
-        rest.over.as_ref().map(|h| h.target.clone())
+    fn list(state: &mut LanesState) -> Option<&mut widget_core::ListState<LaneTarget>> {
+        Some(&mut state.list)
     }
 
     fn pointed(model: &LanesModel, state: &LanesState, layout: &LanesLayout) -> Option<LaneTarget> {
@@ -133,20 +118,12 @@ impl Family for HeatLanes {
         state.list.pointed(&layout.rows(model))
     }
 
-    fn scroll(state: &mut LanesState) -> Option<&mut widget_core::Scroll> {
-        Some(&mut state.list.scroll)
-    }
-
     fn settle(model: &LanesModel, layout: &LanesLayout, state: &LanesState) -> LanesState {
         let order = state.order.clone().filter(|keys| {
             let now: Vec<&RowKey> = model.lanes.rows().iter().map(|r| &r.key).collect();
             keys.len() == now.len() && keys.iter().zip(&now).any(|(a, b)| a != *b) && keys.iter().all(|k| model.lanes.position(k).is_some())
         });
         LanesState { list: state.list.settled(&layout.rows(model)), order, ..state.clone() }
-    }
-
-    fn says_nothing(model: &LanesModel, layout: &LanesLayout) -> bool {
-        crate::lanes::marks::says_nothing(model, layout)
     }
 
     fn natural(model: &LanesModel, layout: &LanesLayout, _: &LanesState) -> Option<widget_core::natural::Natural> {

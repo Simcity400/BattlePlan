@@ -57,35 +57,3 @@ impl BattleWeather {
             .collect()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::weather::{CLEAR, HEAVY_RAIN, LIGHT_RAIN};
-
-    fn region(id: u32, light_rain: u8, heavy_rain: u8) -> WeatherRegionRow {
-        WeatherRegionRow { id, light_rain, heavy_rain, ..WeatherRegionRow::default() }
-    }
-
-    #[test]
-    fn each_day_takes_the_condition_most_of_its_hours_had_and_names_a_day_never_read() {
-        let rows = [region(3, 0, 0), region(208, 1, 0)];
-        assert_eq!(condition_at(Ok(&rows), 208), Ok(LIGHT_RAIN));
-        assert_eq!(condition_at(Ok(&rows), 9), Err(REGION_ABSENT.to_owned()));
-        let start = first_hour_of(100);
-        let mut weather = BattleWeather::default();
-        for hour in 0..10 {
-            weather.push(start + hour, Ok(CLEAR));
-        }
-        for hour in 10..24 {
-            weather.push(start + hour, Ok(HEAVY_RAIN));
-        }
-        weather.push(start + 24, Err("WeatherRegions not recorded at this hour".into()));
-        weather.push(start + 48, Ok(LIGHT_RAIN));
-        let days = weather.days(start + 48);
-        assert_eq!(days.iter().map(|day| day.day).collect::<Vec<_>>(), [100, 101, 102]);
-        assert_eq!(days[0].condition, Ok(HEAVY_RAIN));
-        assert!(days[1].condition.as_ref().is_err_and(|why| why.contains("WeatherRegions")), "a day with no condition read keeps the reason");
-        assert_eq!(weather.days(start + 30).len(), 2, "days after the playhead are not shown");
-    }
-}

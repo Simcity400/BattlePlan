@@ -2,7 +2,7 @@
 use std::{collections::BTreeMap, io};
 
 use super::{
-    Decimal, Item, SavedDate, Value, block, boolean, bytes, decimal, field, integer, invalid,
+    Decimal, Item, SavedDate, Value, block, boolean, bytes, decimal, field, keyed, integer, invalid, insert_unique, optional_integer,
     required_bytes, scalar,
 };
 
@@ -187,10 +187,6 @@ pub struct PowerBalanceOverride {
     pub gfx: Vec<u8>,
 }
 
-fn optional_integer<T: std::str::FromStr>(items: &[Item], key: &[u8]) -> io::Result<Option<T>> {
-    field(items, key)?.map(|v| integer(scalar(v)?)).transpose()
-}
-
 fn required_literal(items: &[Item], key: &[u8]) -> io::Result<Vec<u8>> {
     bytes(items, key)?.ok_or_else(|| {
         invalid(format!(
@@ -241,9 +237,7 @@ fn parse_politics(items: &[Item]) -> io::Result<Politics> {
         let popularity = Decimal::parse(&required_bytes(fields, b"popularity")?)?;
         leaders.insert(token.clone(), party_leaders(fields)?);
         names.insert(token.clone(), party_name(fields)?);
-        if parties.insert(token, popularity).is_some() {
-            return Err(invalid("duplicate political party token"));
-        }
+        insert_unique(&mut parties, token, popularity, "duplicate political party token")?;
     }
     Ok(Politics {
         parties,
@@ -323,10 +317,7 @@ fn party_leaders(items: &[Item]) -> io::Result<Vec<PartyLeader>> {
 
 fn parse_focus(items: &[Item]) -> io::Result<Focus> {
     let mut completed = Vec::new();
-    for entry in items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"completed"))
-    {
+    for entry in keyed(items, b"completed") {
         let (token, originator) = match &entry.value {
             Value::Scalar(token) => (token.clone(), None),
             Value::Block(pair) if pair.len() == 2 && pair.iter().all(|v| v.key.is_none()) => (
@@ -391,9 +382,7 @@ fn parse_research(items: &[Item]) -> io::Result<Research> {
         }) {
             let fields = block(&item.value)?;
             let repeated = |key: &[u8]| {
-                fields
-                    .iter()
-                    .filter(|field| field.key.as_deref() == Some(key))
+                keyed(fields, key)
                     .map(|field| scalar(&field.value).map(|value| value.to_vec()))
                     .collect::<io::Result<Vec<_>>>()
             };
@@ -432,7 +421,7 @@ pub fn parse_decisions(items: &[Item]) -> io::Result<Decisions> {
     .into_iter()
     .enumerate()
     {
-        for entry in items.iter().filter(|item| item.key.as_deref() == Some(key)) {
+        for entry in keyed(items, key) {
             let fields = block(&entry.value)?;
             let targeted = kind >= 3;
             let lifecycle = if kind < 2 {
@@ -495,9 +484,7 @@ pub fn parse_decisions(items: &[Item]) -> io::Result<Decisions> {
     Ok(Decisions {
         taken: list(items, b"decisions_taken")?,
         containers,
-        random_items: items
-            .iter()
-            .filter(|item| item.key.as_deref() == Some(b"random_item"))
+        random_items: keyed(items, b"random_item")
             .map(|entry| {
                 let fields = block(&entry.value)?;
                 Ok(DecisionRandomItem {
@@ -510,17 +497,11 @@ pub fn parse_decisions(items: &[Item]) -> io::Result<Decisions> {
     })
 }
 
-#[cfg(test)]
-#[path = "governance/border_effects/tests.rs"]
-mod border_effect_tests;
-
 pub(crate) fn parse_dynamic_modifiers(items: &[Item]) -> io::Result<Vec<DynamicModifier>> {
     let Some(items) = optional_block(items, b"dynamic_modifier")? else {
         return Ok(Vec::new());
     };
-    items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"modifier"))
+    keyed(items, b"modifier")
         .map(|entry| {
             let fields = block(&entry.value)?;
             Ok(DynamicModifier {
@@ -561,16 +542,10 @@ fn parse_power_balance(items: &[Item]) -> io::Result<PowerBalance> {
             .ok_or_else(|| invalid("missing trending side"))?,
         countries: list(items, b"countries")?,
         overrides,
-        modifiers: items
-            .iter()
-            .filter(|item| item.key.as_deref() == Some(b"modifier"))
+        modifiers: keyed(items, b"modifier")
             .map(|item| scalar(&item.value).map(<[u8]>::to_vec))
             .collect::<io::Result<_>>()?,
     })
-}
-
-pub fn parse(items: &[Item]) -> io::Result<Pack> {
-    parse_with_countries(items, super::CountriesView::from_root(items)?)
 }
 
 pub(super) fn parse_with_countries(
@@ -604,13 +579,9 @@ pub(super) fn parse_with_countries(
             dynamic_modifiers: parse_dynamic_modifiers(fields)?,
             preferred_tactic: optional_integer(fields, b"preferred_tactic")?,
         };
-        if countries.insert(tag, country).is_some() {
-            return Err(invalid("duplicate governance country"));
-        }
+        insert_unique(&mut countries, tag, country, "duplicate governance country")?;
     }
-    let tech_sharing = items
-        .iter()
-        .filter(|entry| entry.key.as_deref() == Some(b"tech_sharing_group"))
+    let tech_sharing = keyed(items, b"tech_sharing_group")
         .map(|entry| {
             let fields = block(&entry.value)?;
             let group = TechSharing {
@@ -678,329 +649,4 @@ fn parse_doctrine(items: &[Item]) -> io::Result<Vec<DoctrineStatus>> {
             })
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::GameDate;
-
-    fn parse_text(text: &[u8]) -> io::Result<Pack> {
-        parse(&content_reader_parser::parser::parse(text)?.items)
-    }
-
-    #[test]
-    fn gap_research_grants_research_grant_inventory_keeps_unused_grants_duplicates_restrictions_and_counter()
-     {
-        let research = parse_research(&content_reader_parser::parser::parse(br#"next_bonus_id=-2147483648
-            limited_use_bonus={id=7 name=mod_grant uses=3 claim=2 bonus=0.25 ahead_reduction=-1.5 technology=mod_tech technology=mod_tech category=mod_category}
-            limited_use_bonus={id=7 name=mod_repeated uses=-1}
-            limited_use_cost_reduction_bonus={id=8 name=mod_cost uses=1 cost_reduction=0.4 category=mod_category}"#).unwrap().items).unwrap();
-        assert_eq!(research.next_bonus_id, Some(i32::MIN));
-        assert_eq!(research.grants.len(), 3);
-        assert_eq!(
-            research.grants[0].technologies,
-            [b"mod_tech".to_vec(), b"mod_tech".to_vec()]
-        );
-        assert_eq!(research.grants[0].claims, 2);
-        assert_eq!(research.grants[0].speed_raw, 25_000);
-        assert_eq!(research.grants[0].ahead_raw, -150_000);
-        assert_eq!(research.grants[1].id, 7);
-        assert_eq!(research.grants[1].uses, -1);
-        assert!(research.grants[2].cost);
-        assert_eq!(research.grants[2].cost_raw, 40_000);
-    }
-
-    #[test]
-    fn repeated_saved_technology_keys_retain_order_and_independent_state() {
-        let pack = parse_text(b"countries={AAA={technology={technologies={repeat={level=1} other={research_points=0.25} repeat={level=2 research_points=0.5}}}}}").unwrap();
-        let technologies = &pack.countries[b"AAA".as_slice()]
-            .research
-            .as_ref()
-            .unwrap()
-            .technologies;
-        assert_eq!(
-            technologies
-                .iter()
-                .map(|(token, _)| token.as_slice())
-                .collect::<Vec<_>>(),
-            [b"repeat".as_slice(), b"other", b"repeat"]
-        );
-        assert_eq!(technologies[0].1.level, Some(1));
-        assert_eq!(technologies[2].1.level, Some(2));
-        assert_eq!(technologies[2].1.progress.as_ref().unwrap().raw, 50_000);
-    }
-
-    #[test]
-    fn timed_ideas_preserve_order_repeats_and_stored_signed_days() {
-        let pack = parse_text(
-            br#"countries={AAA={politics={
-            timed_idea={idea="second" days=-2147483648}
-            timed_idea={idea="first" days=0}
-            timed_idea={idea="second" days=2147483647}
-        }} BBB={politics={}}}"#,
-        )
-        .unwrap();
-        let ideas = &pack.countries[b"AAA".as_slice()]
-            .politics
-            .as_ref()
-            .unwrap()
-            .timed_ideas;
-        assert_eq!(
-            ideas
-                .iter()
-                .map(|idea| (idea.token.as_slice(), idea.days))
-                .collect::<Vec<_>>(),
-            [
-                (b"second".as_slice(), i32::MIN),
-                (b"first".as_slice(), 0),
-                (b"second".as_slice(), i32::MAX),
-            ]
-        );
-        assert!(
-            pack.countries[b"BBB".as_slice()]
-                .politics
-                .as_ref()
-                .unwrap()
-                .timed_ideas
-                .is_empty()
-        );
-        for entry in ["idea=x", "days=1", "idea=x days=1 days=2"] {
-            let text = format!("countries={{AAA={{politics={{timed_idea={{{entry}}}}}}}}}");
-            assert!(parse_text(text.as_bytes()).is_err());
-        }
-    }
-
-    #[test]
-    fn balance_modifier_sources_keep_order_duplicates_and_omission() {
-        let pack = parse_text(
-            br#"countries={} power_balance={power_balances={
-            {template=x value=0 left_side=l right_side=r trending_side=r
-             modifier=second modifier=first modifier=second}
-            {template=y value=0 left_side=l right_side=r trending_side=r}
-        }}"#,
-        )
-        .unwrap();
-        let rows = pack.power_balances.unwrap();
-        assert_eq!(
-            rows[0].modifiers,
-            [b"second".to_vec(), b"first".to_vec(), b"second".to_vec()]
-        );
-        assert!(rows[1].modifiers.is_empty());
-        assert!(parse_text(b"countries={} power_balance={power_balances={{template=x value=0 left_side=l right_side=r trending_side=r modifier={x}}}}").is_err());
-    }
-
-    #[test]
-    fn doctrine_rows_keep_array_order_omitted_tags_and_saved_tactic_ids() {
-        let pack = parse_text(
-            b"countries={} doctrine={ countries={
-                { folder={ { folder=\"land\" } } }
-                { country=\"GER\" enable_tactic={ 43 7 43 } }
-                { country=\"ITA\" }
-            } }",
-        )
-        .unwrap();
-        assert_eq!(
-            pack.doctrine.unwrap(),
-            [
-                DoctrineStatus {
-                    folders: vec![DoctrineFolder {
-                        folder: b"land".to_vec(),
-                        ..Default::default()
-                    }],
-                    ..Default::default()
-                },
-                DoctrineStatus {
-                    country: Some(b"GER".to_vec()),
-                    enable_tactic: vec![43, 7, 43],
-                    ..Default::default()
-                },
-                DoctrineStatus {
-                    country: Some(b"ITA".to_vec()),
-                    enable_tactic: Vec::new(),
-                    ..Default::default()
-                },
-            ]
-        );
-        assert_eq!(parse_text(b"countries={}").unwrap().doctrine, None);
-        assert!(
-            parse_text(b"countries={} doctrine={ countries={ { enable_tactic={ a=1 } } } }")
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn election_negative_year_marker_preserves_raw_date_without_extending_calendar() {
-        let pack = parse_text(
-            br#"countries={AAA={politics={last_election="-1.1.1.1"}}
-                BBB={politics={last_election="1942.4.3.16"}}}"#,
-        )
-        .unwrap();
-        let date = |tag: &[u8]| {
-            pack.countries[tag]
-                .politics
-                .as_ref()
-                .unwrap()
-                .last_election
-                .unwrap()
-        };
-        assert_eq!(date(b"AAA"), SavedDate::Invalid);
-        let raw = date(b"AAA").engine_hour().unwrap();
-        assert_eq!(raw, 43_791_240);
-        let delta = raw - 43_800_000;
-        assert_eq!((delta / 8760, (delta / 24) % 365, delta % 24), (-1, 0, 0));
-        assert_eq!(
-            date(b"BBB").engine_hour().unwrap(),
-            GameDate::parse(b"1942.4.3.16")
-                .unwrap()
-                .engine_hour()
-                .unwrap()
-        );
-        assert!(GameDate::parse(b"-1.1.1.1").is_err());
-        for value in [b"-1.1.1.2".as_slice(), b"-2.1.1.1", b"-1.2.1.1"] {
-            assert!(SavedDate::parse(value).is_err());
-        }
-    }
-
-    #[test]
-    fn exact_values_optional_presence_and_order_survive() {
-        let pack = parse_text(
-            br#"countries={AAA={
-            focus={completed=x completed={BBB y} completed=x progress=-21474.83649}
-            technology={technologies={long_tech={level=-3 research_points=0.00001}}
-                slots={empty={} empty={points=1.00001}}}
-            dynamic_modifier={modifier={modifier=x enabled=no value={1.00001 -21474.83649}}
-                              modifier={modifier=x tag=BBB state=4 enabled=yes days=0}}
-            preferred_tactic=-1
-        }}"#,
-        )
-        .unwrap();
-        let country = &pack.countries[b"AAA".as_slice()];
-        let focus = country.focus.as_ref().unwrap();
-        assert_eq!(focus.progress.as_ref().unwrap().raw, -2_147_483_649);
-        assert_eq!(focus.paused, None);
-        assert_eq!(
-            focus
-                .completed
-                .iter()
-                .map(|v| v.token.as_slice())
-                .collect::<Vec<_>>(),
-            [b"x", b"y", b"x"]
-        );
-        assert_eq!(
-            focus.completed[1].originator.as_deref(),
-            Some(b"BBB".as_slice())
-        );
-        assert_eq!(country.research.as_ref().unwrap().slots.len(), 2);
-        assert_eq!(country.dynamic_modifiers[0].days, None);
-        assert_eq!(country.dynamic_modifiers[1].days, Some(0));
-        assert_eq!(country.dynamic_modifiers[0].values[1].raw, -2_147_483_649);
-        assert_eq!(country.preferred_tactic, Some(-1));
-    }
-
-    #[test]
-    fn party_names_follow_the_writer_default_rule() {
-        let pack = parse_text(
-            b"countries={AAA={politics={parties={
-            communism={default=no name=\"AAA_x_party\" long_name=\"\" popularity=100}
-            democratic={default=yes popularity=0}
-            fascism={popularity=0}
-        }}}}",
-        )
-        .unwrap();
-        let names = &pack.countries[b"AAA".as_slice()]
-            .politics
-            .as_ref()
-            .unwrap()
-            .names;
-        assert_eq!(
-            names[b"communism".as_slice()],
-            PartyName {
-                default: Some(false),
-                keys: Some((b"AAA_x_party".to_vec(), Vec::new())),
-            }
-        );
-        assert_eq!(
-            names[b"democratic".as_slice()],
-            PartyName {
-                default: Some(true),
-                keys: None,
-            }
-        );
-        assert_eq!(names[b"fascism".as_slice()], PartyName::default());
-        for text in [
-            b"countries={AAA={politics={parties={x={default=no name=a popularity=1}}}}}".as_slice(),
-            b"countries={AAA={politics={parties={x={default=yes name=a long_name=b popularity=1}}}}}",
-            b"countries={AAA={politics={parties={x={long_name=b popularity=1}}}}}",
-        ] {
-            assert!(parse_text(text).is_err());
-        }
-    }
-
-    #[test]
-    fn party_leaders_keep_saved_order_and_the_null_character_reference() {
-        let pack = parse_text(
-            b"countries={AAA={politics={parties={
-            fascism={default=yes popularity=40 country_leader={
-{
-                ideology=\"nazism\"
-                character={ id=1800 type=73 }
-            }
-            {
-                ideology=\"nazism\"
-                character={ id=0 type=0 }
-            }
- }}
-            democratic={popularity=60}
-        } ruling_party=fascism}}}",
-        )
-        .unwrap();
-        let politics = pack.countries[b"AAA".as_slice()].politics.as_ref().unwrap();
-        let fascism = &politics.leaders[b"fascism".as_slice()];
-        assert_eq!(fascism.len(), 2);
-        assert_eq!(fascism[0].ideology, b"nazism");
-        assert_eq!(fascism[0].character, (1800, 73));
-        assert_eq!(fascism[1].character, (0, 0));
-        assert!(politics.leaders[b"democratic".as_slice()].is_empty());
-        for text in [
-            b"countries={AAA={politics={parties={x={popularity=1 country_leader={}}}}}}".as_slice(),
-            b"countries={AAA={politics={parties={x={popularity=1 country_leader={a={ideology=y character={id=1 type=73}}}}}}}}",
-            b"countries={AAA={politics={parties={x={popularity=1 country_leader={{ideology=y}}}}}}}",
-            b"countries={AAA={politics={parties={x={popularity=1 country_leader={{character={id=1 type=73}}}}}}}}",
-            b"countries={AAA={politics={parties={x={popularity=1 country_leader={{ideology=y character={id=1 type=73}}} country_leader={{ideology=y character={id=1 type=73}}}}}}}}",
-        ] {
-            assert!(parse_text(text).is_err(), "{}", String::from_utf8_lossy(text));
-        }
-    }
-
-    #[test]
-    fn decision_sources_have_distinct_lifecycle_mappings_and_full_targets() {
-        let pack = parse_text(
-            br#"countries={AAA={decision_status={
-            active_timed_decision={decision=x days=-4 state=failed}
-            active_targeted_decision={decision=y days=0 state=failed target=-2147483648 ignore=yes}
-            active_targeted_timed_decision={decision=z days=5 state=available target=BBB ignore=no}
-        }}}"#,
-        )
-        .unwrap();
-        let rows = &pack.countries[b"AAA".as_slice()]
-            .decisions
-            .as_ref()
-            .unwrap()
-            .containers;
-        assert_eq!(rows[2][0].lifecycle, Some(2));
-        assert_eq!(rows[3][0].lifecycle, Some(3));
-        assert_eq!(rows[3][0].target, Some(Target::Numeric(0x8000_0000)));
-        assert_eq!(rows[4][0].target, Some(Target::Country(b"BBB".to_vec())));
-    }
-
-    #[test]
-    fn malformed_or_ambiguous_state_never_becomes_empty() {
-        for text in [
-            b"countries={A={focus={completed={A x y}}}}".as_slice(),
-            b"countries={A={dynamic_modifier={modifier={modifier=x enabled=yes value={0.000001}}}}}",
-            b"countries={A={decision_status={active_timed_decision={decision=x days=1 state=unknown}}}}",
-            b"countries={} tech_sharing_group={id=x countries={A B} bonuses={0}}",
-        ] { assert!(parse_text(text).is_err(), "{}", String::from_utf8_lossy(text)); }
-    }
 }

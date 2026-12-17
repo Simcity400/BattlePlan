@@ -5,7 +5,6 @@ use crate::fixed::{Fixed, Ratio};
 use crate::missing::{BUSY, BLANK_VALUE};
 use crate::value::{Reason, TextValue, Value};
 
-pub const LOADING_LABEL: &str = "Loading…";
 pub const PENDING_SPOKEN: &str = "Loading";
 pub const AT_LEAST: &str = "+";
 pub const MINUS: char = '\u{2212}';
@@ -530,10 +529,6 @@ pub fn format_exact_rational(
     ))
 }
 
-pub fn format_scaled_percent(raw: i128, scale: i128, signed: bool) -> Result<String, FormatError> {
-    let options = RationalOptions { max_decimals: MAX_DISPLAY_DECIMALS, signed, percent: true, unit: None };
-    format_rational(raw, scale, options)
-}
 
 pub fn format_share_ratio(numerator: i128, denominator: i128) -> Result<String, FormatError> {
     if denominator <= 0 {
@@ -610,56 +605,6 @@ pub fn narrow_count(value: Fixed) -> Option<String> {
     compact_of(&Decimal::of(value), false, "", 2)
 }
 
-pub fn format_compact_rational(
-    numerator: i128,
-    denominator: i128,
-    options: RationalOptions<'_>,
-) -> Result<Compact, FormatError> {
-    let shown = format_rational(
-        numerator,
-        denominator,
-        RationalOptions {
-            percent: false,
-            ..options
-        },
-    )?;
-    let exact = format_exact_rational(numerator, denominator, options.signed, false, options.unit)?;
-    let whole = numerator.unsigned_abs() / denominator.unsigned_abs();
-    let digits = whole.to_string().len();
-    let Some((exp, _, letter)) = COMPACT_TIERS
-        .into_iter()
-        .find(|(_, least, _)| whole >= 1000 && digits >= *least)
-    else {
-        return Ok(Compact {
-            text: shown,
-            exact,
-            compacted: false,
-        });
-    };
-    let in_tier = digits - exp as usize;
-    let decimals = match in_tier {
-        3.. => 0,
-        2 => 1,
-        _ => 2,
-    };
-    let tier = 10_i128.pow(exp as u32);
-    let scaled = denominator.checked_mul(tier).ok_or(FormatError::Overflow)?;
-    let suffix = format!("{letter}{}", unit_suffix(options.unit));
-    let text = render(
-        rational_cut(numerator, scaled, decimals)?,
-        Style {
-            decimals,
-            signed: options.signed,
-            percent: false,
-            suffix: &suffix,
-        },
-    );
-    Ok(Compact {
-        text,
-        exact,
-        compacted: true,
-    })
-}
 
 fn clock(value: Fixed) -> String {
     hours_minutes_seconds(value.trunc().max(0).unsigned_abs())
@@ -703,9 +648,6 @@ pub fn format_whole_percent(fraction: f64) -> String {
     percent_text(format_args!("{:.0}", (fraction * 100.0).clamp(0.0, 999.0)))
 }
 
-pub fn format_progress(fraction: Fixed) -> String {
-    progress_points(&Decimal::of(fraction).shifted(2))
-}
 
 fn progress_points(points: &Decimal) -> String {
     if points.negative || points.digits == "0" {
@@ -714,9 +656,6 @@ fn progress_points(points: &Decimal) -> String {
     percent_text(points.cut(0).whole)
 }
 
-pub fn format_recorded_percent(value: Fixed, decimals: u8, signed: bool) -> String {
-    percent_cut(&Decimal::of(value), decimals, signed)
-}
 
 fn percent_cut(decimal: &Decimal, requested: u8, signed: bool) -> String {
     let decimals = decimal.display_decimals(requested);
@@ -1003,7 +942,7 @@ pub fn listed(names: &[String]) -> Option<String> {
 fn met(reason: &Reason, options: &FormatOptions<'_>) {
     crate::missing::met_reason(reason, None);
     if let Some(figure) = options.figure {
-        crate::missing::met_as(figure, reason.as_str(), reason.cause(), None);
+        crate::missing::met_as(figure, reason.as_str(), None, None);
     }
 }
 
@@ -1183,9 +1122,3 @@ pub fn widest_sample(format: &Format) -> String {
     }
 }
 
-pub fn clamp_decimals(chosen: Option<i64>, scale: u8) -> u8 {
-    chosen.map_or(0, |chosen| chosen.clamp(0, i64::from(scale.min(MAX_DISPLAY_DECIMALS))) as u8)
-}
-
-#[cfg(test)]
-mod tests;

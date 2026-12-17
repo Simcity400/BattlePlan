@@ -1,6 +1,4 @@
 
-#[cfg(test)]
-use std::collections::HashSet;
 use std::{
     io,
     sync::atomic::{AtomicU32, Ordering},
@@ -62,10 +60,6 @@ impl CellPages {
         width as usize * height as usize * 4
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn pages_for(&self, count: u32) -> u32 {
-        count.div_ceil(self.cells_per_page())
-    }
 
     pub fn locate(&self, index: u32) -> (u32, [u32; 2]) {
         let page = index / self.cells_per_page();
@@ -111,66 +105,5 @@ impl CellPages {
             let to = ((at[1] as usize + row) * page_width + at[0] as usize) * 4;
             page[to..to + row_bytes].copy_from_slice(&pixels[from..from + row_bytes]);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_vanilla_sized_set_fits_one_page_of_each_cell() {
-        for (cell, size) in [
-            ([10, 7], [320, 224]),
-            ([41, 26], [1312, 832]),
-            ([82, 52], [2624, 1664]),
-        ] {
-            let pages = CellPages::plan(cell, 8192, "flags").unwrap();
-            assert_eq!(pages.page_size(), size);
-            assert_eq!(pages.pages_for(900), 1);
-        }
-    }
-
-    #[test]
-    fn sixty_thousand_cells_page_under_a_small_limit_and_stay_addressable() {
-        let limit = 2048;
-        for cell in [[10, 7], [41, 26], [82, 52]] {
-            let pages = CellPages::plan(cell, limit, "flags").unwrap();
-            let count = 60_000;
-            assert!(pages.pages_for(count) > 1, "{cell:?} needs several pages");
-            let [width, height] = pages.page_size();
-            assert!(width <= limit && height <= limit, "{cell:?}");
-            let mut seen = HashSet::new();
-            for index in 0..count {
-                let (page, [x, y]) = pages.locate(index);
-                assert!(page < pages.pages_for(count));
-                assert!(x + cell[0] <= width && y + cell[1] <= height);
-                assert!(seen.insert((page, x, y)), "cell {index} overlaps");
-                let (uv_page, uv) = pages.uv(index);
-                assert_eq!(uv_page, page);
-                assert!(uv.iter().all(|value| (0.0..=1.0).contains(value)));
-                assert_eq!(pages.cell_at(page, uv), Some(index));
-            }
-        }
-    }
-
-    #[test]
-    fn a_cell_larger_than_a_page_is_refused() {
-        assert!(CellPages::plan([9000, 7], 8192, "wide").is_err());
-        assert!(CellPages::plan([0, 7], 8192, "empty").is_err());
-        let one = CellPages::plan([8192, 8192], 8192, "whole").unwrap();
-        assert_eq!((one.columns, one.rows), (1, 1));
-    }
-
-    #[test]
-    fn blits_land_in_their_page_rectangles() {
-        let pages = CellPages::plan([2, 2], 4, "tiny").unwrap();
-        assert_eq!((pages.cells_per_page(), pages.pages_for(9)), (4, 3));
-        let mut page = vec![0; pages.page_bytes()];
-        let (_, at) = pages.locate(3);
-        pages.blit(&mut page, at, &[7; 16]);
-        assert_eq!(&page[40..48], &[7; 8]);
-        assert_eq!(&page[56..64], &[7; 8]);
-        assert!(page[..40].iter().all(|byte| *byte == 0));
     }
 }

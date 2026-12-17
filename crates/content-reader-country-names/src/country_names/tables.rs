@@ -1,35 +1,14 @@
 
-use super::{CountryNames, NamingAppearance, NamingRows, Operands, naming_operands, text, underscore};
-use crate::localisation::Localisation;
+use super::{CountryNames, };
 use replay_data::rows::{
-    AutonomyRow, CountryAppearanceRow, CountryLinkRow, CountryRow, PoliticalPartyRow, PoliticsRow,
+    CountryAppearanceRow, CountryRow, 
     ReservedCountryNamingRow, TableSchema, mask, tables,
 };
 use replay_frame::frame::{Rowset, Tables};
-use std::{borrow::Cow, collections::BTreeMap};
+use std::{borrow::Cow};
 
 const SLOT: u64 = mask::<CountryRow>(&["canonical_slot"]);
 const COUNTRY: u64 = mask::<CountryRow>(&["canonical_slot", "tag"]);
-const LINK: u64 = mask::<CountryLinkRow>(&["canonical_slot"]);
-const APPEARANCE: u64 = mask::<CountryAppearanceRow>(&[
-    "cosmetic_tag",
-    "name_tag",
-    "leader_ideology",
-    "overlord",
-]);
-const POLITICS: u64 = mask::<PoliticsRow>(&["ruling_party"]);
-const PARTY: u64 = mask::<PoliticalPartyRow>(&["token"]);
-const AUTONOMY: u64 = mask::<AutonomyRow>(&["state"]);
-const RESERVED: u64 = mask::<ReservedCountryNamingRow>(&[
-    "tag",
-    "name_tag",
-    "cosmetic_tag",
-    "leader_ideology",
-    "group",
-    "overlord",
-    "autonomy",
-    "built",
-]);
 
 const ORIGINAL: u64 = mask::<CountryAppearanceRow>(&["original_tag", "original_tag_reference"]);
 const RESERVED_ORIGINAL: u64 =
@@ -127,185 +106,11 @@ fn by_slot<'f>(
     }
 }
 
-fn reserved_row<F: Tables + ?Sized>(frame: &F) -> Result<Cow<'_, ReservedCountryNamingRow>, String> {
-    let rows = frame
-        .complete_rows::<tables::ReservedCountryNaming>(RESERVED)
-        .map_err(|why| format!("reserved country naming is unavailable this hour: {why}"))?;
-    if rows.len() != 1 {
-        return Err("reserved country naming has no singleton row for country zero".into());
-    }
-    rows.iter()
-        .next()
-        .ok_or("reserved country naming has no singleton row for country zero")?
-        .map_err(|why| why.to_string())
-}
 
-fn links<F: Tables + ?Sized>(frame: &F) -> Result<Rowset<'_, CountryLinkRow>, String> {
-    frame
-        .complete_rows::<tables::CountryLinks>(LINK)
-        .map_err(|why| format!("country links is unavailable this hour: {why}"))
-}
 
-fn reserved_zero<F: Tables + ?Sized>(frame: &F) -> Result<Operands, String> {
-    let row = reserved_row(frame)?;
-    let tag = if row.name_tag.is_empty() {
-        &row.tag
-    } else {
-        &row.name_tag
-    };
-    let overlord = if row.overlord > 0 {
-        let links = frame
-            .complete_rows::<tables::CountryLinks>(LINK)
-            .map_err(|why| format!("country links is unavailable this hour: {why}"))?;
-        Some(
-            get(Some(links), u128::from(row.overlord as u32))?
-                .ok_or_else(|| "the overlord has no recorded country link".to_owned())?
-                .canonical_slot,
-        )
-    } else {
-        None
-    };
-    let (overlord_suffix, autonomy_suffix) = match (overlord, row.autonomy.as_deref()) {
-        (Some(slot), Some(autonomy)) => {
-            if autonomy.is_empty() {
-                return Err("reserved current autonomy has no definition".into());
-            }
-            let countries = frame
-                .complete_rows::<tables::Countries>(COUNTRY)
-                .map_err(|why| format!("Countries is unavailable this hour: {why}"))?;
-            let overlord = by_slot(countries, slot)?
-                .ok_or_else(|| format!("overlord slot {slot} has no country"))?;
-            (
-                underscore(text(&overlord.tag, "overlord tag")?),
-                underscore(text(autonomy, "autonomy")?),
-            )
-        }
-        _ => (String::new(), String::new()),
-    };
-    Ok(Operands {
-        tag: text(tag, "reserved naming tag")?,
-        cosmetic: text(&row.cosmetic_tag, "reserved cosmetic tag")?,
-        overlord,
-        overlord_suffix,
-        subtype_suffix: underscore(text(&row.leader_ideology, "reserved leader ideology")?),
-        group_suffix: underscore(
-            row.group
-                .as_deref()
-                .map(|group| text(group, "reserved ideology group"))
-                .transpose()?
-                .unwrap_or_default(),
-        ),
-        autonomy_suffix,
-    })
-}
 
-fn country_operands<F: Tables + ?Sized>(
-    frame: &F,
-    countries: Rowset<'_, CountryRow>,
-    links: &Result<Rowset<'_, CountryLinkRow>, String>,
-    country: &CountryRow,
-) -> Result<Operands, String> {
-    let rows = FrameRows {
-        countries,
-        links,
-        appearance: partial::<tables::CountryAppearance, F>(frame, APPEARANCE),
-        politics: partial::<tables::Politics, F>(frame, POLITICS),
-        parties: partial::<tables::PoliticalParties, F>(frame, PARTY),
-        autonomy: partial::<tables::Autonomy, F>(frame, AUTONOMY),
-    };
-    naming_operands(&rows, country.id, &country.tag)
-}
 
-struct FrameRows<'f, 'l> {
-    countries: Rowset<'f, CountryRow>,
-    links: &'l Result<Rowset<'f, CountryLinkRow>, String>,
-    appearance: (Option<Rowset<'f, CountryAppearanceRow>>, bool),
-    politics: (Option<Rowset<'f, PoliticsRow>>, bool),
-    parties: (Option<Rowset<'f, PoliticalPartyRow>>, bool),
-    autonomy: (Option<Rowset<'f, AutonomyRow>>, bool),
-}
 
-impl NamingRows for FrameRows<'_, '_> {
-    fn appearance(&self, id: u32) -> Result<Option<NamingAppearance>, String> {
-        Ok(get(self.appearance.0, u128::from(id))?.map(|row| NamingAppearance::of(&row)))
-    }
-
-    fn ruling_party(&self, id: u32) -> Result<Option<Option<u32>>, String> {
-        Ok(get(self.politics.0, u128::from(id))?.map(|row| row.ruling_party))
-    }
-
-    fn party_token(&self, id: u32, party: u32) -> Result<Option<Vec<u8>>, String> {
-        Ok(get(self.parties.0, u128::from(id) << 32 | u128::from(party))?.map(|row| row.token.clone()))
-    }
-
-    fn link(&self, raw: u32) -> Result<Option<u32>, String> {
-        let links = *self.links.as_ref().map_err(String::clone)?;
-        Ok(get(Some(links), u128::from(raw))?.map(|row| row.canonical_slot))
-    }
-
-    fn autonomy(&self, id: u32) -> Result<Option<Vec<u8>>, String> {
-        Ok(get(self.autonomy.0, u128::from(id))?.map(|row| row.state.clone()))
-    }
-
-    fn slot_tag(&self, slot: u32) -> Result<Option<Vec<u8>>, String> {
-        Ok(by_slot(self.countries, slot)?.map(|country| country.tag.clone()))
-    }
-
-    fn complete(&self, table: replay_data::rows::TableId) -> bool {
-        use replay_data::rows::TableId;
-        match table {
-            TableId::CountryAppearance => self.appearance.1,
-            TableId::Politics => self.politics.1,
-            TableId::PoliticalParties => self.parties.1,
-            TableId::Autonomy => self.autonomy.1,
-            _ => true,
-        }
-    }
-}
 
 impl<'a> CountryNames<'a> {
-    pub fn read_selected_tables<F: Tables + ?Sized>(
-        frame: &F,
-        localisation: &'a Localisation,
-        slots: impl IntoIterator<Item = u32>,
-    ) -> Self {
-        let mut operands = BTreeMap::new();
-        let mut pending: Vec<_> = slots.into_iter().collect();
-        let reserved_built = if pending.contains(&0) {
-            let input = reserved_zero(frame);
-            if let Some(overlord) = input.as_ref().ok().and_then(|input| input.overlord) {
-                pending.push(overlord);
-            }
-            operands.insert(0, input);
-            reserved_row(frame).ok().map(|row| row.built)
-        } else {
-            None
-        };
-        if let Ok(countries) = frame.complete_rows::<tables::Countries>(COUNTRY) {
-            let links = links(frame);
-            while let Some(slot) = pending.pop() {
-                if operands.contains_key(&slot) {
-                    continue;
-                }
-                let country = match by_slot(countries, slot) {
-                    Ok(Some(country)) => country,
-                    Ok(None) => continue,
-                    Err(why) => {
-                        operands.insert(slot, Err(why));
-                        continue;
-                    }
-                };
-                let input = country_operands(frame, countries, &links, &country);
-                if let Some(overlord) = input.as_ref().ok().and_then(|input| input.overlord) {
-                    pending.push(overlord);
-                }
-                operands.insert(slot, input);
-            }
-        }
-        Self {
-            localisation,
-            operands,
-            reserved_built,
-        }
-    }
 }

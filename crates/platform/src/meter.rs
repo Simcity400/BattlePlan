@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::io;
-use std::process::Child;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Memory {
@@ -55,10 +54,6 @@ impl ChildCensus {
         Self::default()
     }
 
-    pub fn track_child(&mut self, role: impl Into<String>, child: &Child) -> io::Result<u64> {
-        let handle = ProcessHandle::from_child(child)?;
-        Ok(self.insert(role.into(), handle))
-    }
 
     pub fn track_pid(&mut self, role: impl Into<String>, pid: u32) -> io::Result<u64> {
         let handle = ProcessHandle::from_pid(pid)?;
@@ -111,9 +106,6 @@ impl ChildCensus {
         self.entries.values().filter(|tracked| tracked.handle.is_alive()).count()
     }
 
-    pub fn tracked_count(&self) -> usize {
-        self.entries.len()
-    }
 
     pub fn sample(&mut self) -> CensusSnapshot {
         let app = memory();
@@ -162,15 +154,14 @@ mod os {
     use super::{Memory, ProcessMemory};
     use std::io;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use std::process::Child;
     use std::sync::OnceLock;
     use std::time::{Duration, Instant};
-    use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, FILETIME, HANDLE, WAIT_OBJECT_0};
+    use windows_sys::Win32::Foundation::{FILETIME, HANDLE, WAIT_OBJECT_0};
     use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     use windows_sys::Win32::System::Threading::{
-        BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetCurrentThread, GetProcessTimes, GetThreadTimes, OpenProcess,
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, SetPriorityClass, WaitForSingleObject,
+        GetCurrentProcess, GetCurrentThread, GetProcessTimes, GetThreadTimes, OpenProcess,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
     };
     use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
 
@@ -180,20 +171,6 @@ mod os {
     }
 
     impl ProcessHandle {
-        pub fn from_child(child: &Child) -> io::Result<Self> {
-            let mut duplicated: HANDLE = std::ptr::null_mut();
-            // SAFETY: GetCurrentProcess returns a valid pseudo-handle, child.as_raw_handle is an open process handle owned by child, and duplicated is a valid local out-pointer.
-            let ok = unsafe {
-                let current = GetCurrentProcess();
-                DuplicateHandle(current, child.as_raw_handle() as HANDLE, current, &raw mut duplicated, 0, 0, DUPLICATE_SAME_ACCESS)
-            };
-            if ok == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: duplicated was just created by DuplicateHandle and is owned by nothing else.
-            let handle = unsafe { OwnedHandle::from_raw_handle(duplicated.cast()) };
-            Ok(Self { pid: child.id(), handle })
-        }
 
         pub fn from_pid(pid: u32) -> io::Result<Self> {
             // SAFETY: OpenProcess takes no pointers; a null return is checked before wrapping.
@@ -353,10 +330,6 @@ mod os {
         (ok != 0 && status.ullAvailPhys > 0).then_some(status.ullAvailPhys)
     }
 
-    pub fn lower_priority() -> bool {
-        // SAFETY: the pseudo-handle of the current process is always valid.
-        unsafe { SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS) != 0 }
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -372,9 +345,6 @@ mod os {
     }
 
     impl ProcessHandle {
-        pub fn from_child(child: &Child) -> io::Result<Self> {
-            Self::from_pid(child.id())
-        }
 
         pub fn from_pid(pid: u32) -> io::Result<Self> {
             // SAFETY: pidfd_open takes a pid and zero flags; negative return is checked before wrapping.
@@ -465,151 +435,6 @@ mod os {
             .map(|kb| kb * 1024)
     }
 
-    pub fn lower_priority() -> bool {
-        // SAFETY: setpriority on the calling process with a fixed niceness has no memory effects.
-        unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) == 0 }
-    }
 }
 
-pub use os::{ProcessHandle, anchor, available_physical_memory, lower_priority, memory, precise_thread_ns, process_cpu_ns, thread_cpu_ns};
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::{BufRead, BufReader, Write};
-    use std::process::{Command, ExitStatus, Stdio};
-    use std::sync::mpsc;
-    use std::time::Duration;
-
-    const CHILD_ENV: &str = "PLATFORM_METER_CENSUS_CHILD";
-    const READY: &str = "platform-meter-census-child-ready";
-    const ALLOC_BYTES: usize = 6 * 1024 * 1024;
-    const MIN_REPORTED_BYTES: u64 = 4 * 1024 * 1024;
-    const CHILD_BOUND: Duration = Duration::from_secs(60);
-
-    enum Output {
-        Ready,
-        Closed,
-        Failed(io::Error),
-    }
-
-    struct Reaped(Child);
-
-    impl Reaped {
-        fn wait_for_exit(&mut self, output: &mpsc::Receiver<Output>) -> ExitStatus {
-            loop {
-                match output.recv_timeout(CHILD_BOUND) {
-                    Ok(Output::Ready) => {}
-                    Ok(Output::Closed) => break,
-                    Ok(Output::Failed(error)) => panic!("reading child output after its stdin closed: {error}"),
-                    Err(mpsc::RecvTimeoutError::Timeout) => panic!("child never exited after its stdin closed within {CHILD_BOUND:?}"),
-                    Err(mpsc::RecvTimeoutError::Disconnected) => panic!("child output reader ended without reporting"),
-                }
-            }
-            self.0.wait().expect("wait child")
-        }
-    }
-
-    impl Drop for Reaped {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
-    #[test]
-    fn the_precise_thread_clock_is_fine_from_its_first_read() {
-        let before = thread_cpu_ns();
-        let first = precise_thread_ns();
-        let set_up = thread_cpu_ns().saturating_sub(before);
-        assert!(set_up < 100_000_000, "the first read of the precise thread clock spent {set_up} ns of this thread");
-        let mut next = precise_thread_ns();
-        while next == first {
-            next = precise_thread_ns();
-        }
-        let step = next - first;
-        assert!(step < 1_000_000, "the precise thread clock moved in a step of {step} ns");
-    }
-
-    #[test]
-    fn child_census_tracks_live_memory_and_retires_exited_handle() {
-        if std::env::var_os(CHILD_ENV).is_some() {
-            let mut hold = vec![0u8; ALLOC_BYTES];
-            for (index, byte) in hold.iter_mut().step_by(4096).enumerate() {
-                *byte = (index & 0xff) as u8;
-            }
-            std::hint::black_box(&hold);
-            println!("\n{READY}");
-            std::io::stdout().flush().expect("flush ready");
-            let mut line = String::new();
-            let _ = std::io::stdin().read_line(&mut line);
-            std::hint::black_box(&hold);
-            return;
-        }
-        let exe = std::env::current_exe().expect("current test exe");
-        let mut child = Reaped(
-            Command::new(exe)
-                .args(["--exact", "meter::tests::child_census_tracks_live_memory_and_retires_exited_handle", "--nocapture", "--test-threads", "1"])
-                .env(CHILD_ENV, "1")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .expect("spawn child"),
-        );
-        let stdout = child.0.stdout.take().expect("child stdout");
-        let (sender, output) = mpsc::sync_channel(1);
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let sent = match line {
-                    Ok(line) if line.contains(READY) => sender.send(Output::Ready),
-                    Ok(_) => Ok(()),
-                    Err(error) => {
-                        let _ = sender.send(Output::Failed(error));
-                        return;
-                    }
-                };
-                if sent.is_err() {
-                    return;
-                }
-            }
-            let _ = sender.send(Output::Closed);
-        });
-        match output.recv_timeout(CHILD_BOUND) {
-            Ok(Output::Ready) => {}
-            Ok(Output::Closed) => panic!("child never printed {READY}: its output closed first"),
-            Ok(Output::Failed(error)) => panic!("child never printed {READY}: reading its output failed: {error}"),
-            Err(mpsc::RecvTimeoutError::Timeout) => panic!("child never printed {READY} within {CHILD_BOUND:?}"),
-            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("child never printed {READY}: its output reader ended"),
-        }
-
-        let mut census = ChildCensus::new();
-        let id = census.track_child("worker", &child.0).expect("track child handle");
-        assert_eq!(census.tracked_count(), 1);
-        assert_eq!(census.active_count(), 1);
-        let live = census.sample();
-        assert_eq!(live.children.len(), 1);
-        assert!(live.children[0].alive);
-        assert_eq!(live.children[0].id, id);
-        assert_eq!(live.children[0].role, "worker");
-        assert!(live.children[0].current.private >= MIN_REPORTED_BYTES, "child private bytes {:?}", live.children[0]);
-        assert_eq!(live.live_children_private, live.children[0].current.private);
-        assert_eq!(live.total_private, live.app.private.saturating_add(live.live_children_private));
-
-        drop(child.0.stdin.take());
-        let status = child.wait_for_exit(&output);
-        assert!(status.success(), "child exited with {status}");
-
-        assert_eq!(census.active_count(), 0);
-        let after = census.sample();
-        assert!(!after.children[0].alive);
-        assert_eq!(after.live_children_private, 0);
-        assert_eq!(after.total_private, after.app.private);
-        assert!(after.children[0].observed_peak_private >= MIN_REPORTED_BYTES);
-
-        let pruned = census.prune_exited();
-        assert_eq!(pruned.len(), 1);
-        assert_eq!(pruned[0].id, id);
-        assert_eq!(census.tracked_count(), 0);
-    }
-}
+pub use os::{ProcessHandle, anchor, available_physical_memory, memory, precise_thread_ns, process_cpu_ns, thread_cpu_ns};

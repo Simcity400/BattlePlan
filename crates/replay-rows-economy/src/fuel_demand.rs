@@ -2,7 +2,7 @@ use super::*;
 use game_base::fuel_demand::AirInputs;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct FuelDemandUnit {
     pub reference: u64,
     pub parent: u64,
@@ -20,7 +20,7 @@ value_struct!(FuelDemandUnit { reference: u64, parent: u64, ordinal: u32,
     name: Option<Vec<u8>>, name_reason: Vec<u8>, group: Option<u64>, group_reason: Vec<u8> });
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct FuelDemandGroup {
     pub reference: u64,
     pub country: u32,
@@ -35,7 +35,7 @@ value_struct!(FuelDemandGroup { reference: u64, country: u32, parent: u64,
     army_group: u8, name: Option<Vec<u8>>, name_reason: Vec<u8>, members: Vec<u64>, children: Vec<u64> });
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct FuelDemandFleet {
     pub reference: u64,
     pub name: Option<Vec<u8>>,
@@ -44,7 +44,7 @@ pub struct FuelDemandFleet {
 value_struct!(FuelDemandFleet { reference: u64, name: Option<Vec<u8>>, name_reason: Vec<u8> });
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct FuelDemandWing {
     pub reference: u64,
     pub owner: Option<u32>,
@@ -63,7 +63,7 @@ value_struct!(FuelDemandWing { reference: u64, owner: Option<u32>, country_overr
     context: Option<u32>, reason: Vec<u8> });
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct FuelDemandSite {
     pub list: u8,
     pub ordinal: u32,
@@ -78,7 +78,7 @@ value_struct!(FuelDemandSite { list: u8, ordinal: u32, base: u64, container_owne
     capacity_raw: Option<i64>, demilitarized: Option<u8>, wings: Vec<FuelDemandWing>, reason: Vec<u8> });
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct FuelDemandContext {
     pub region: u32,
     pub sums: [i64; 24],
@@ -89,7 +89,7 @@ value_struct!(FuelDemandContext {
 });
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum FuelDemandHour {
     #[default]
     Host,
@@ -147,7 +147,7 @@ impl Value for FuelDemandHour {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct FuelDemandRead {
     pub hour: FuelDemandHour,
     pub country_instance: Option<u32>,
@@ -170,7 +170,7 @@ value_struct!(FuelDemandRead { hour: FuelDemandHour, country_instance: Option<u3
 opaque_value!(FuelDemandRead);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum FuelDemandPart {
     Division(FuelDemandUnit),
     Group(FuelDemandGroup),
@@ -269,7 +269,7 @@ impl Value for FuelDemandPart {
 opaque_value!(FuelDemandPart);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct FuelDemandPartRow {
     pub country: u32,
     pub kind: u8,
@@ -496,118 +496,6 @@ pub fn assemble_demand_parts(
                 ..Default::default()
             };
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn missing_surrender_metadata_keeps_exact_rates_and_family_refusals_independent() {
-        let mut pack = FuelDemandRead {
-            country_instance: None,
-            divisions: vec![FuelDemandUnit {
-                rate_raw: Some(17),
-                ..Default::default()
-            }],
-            task_forces: vec![FuelDemandUnit {
-                rate_raw: Some(23),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        assert_eq!(pack.native_rates(), [Ok(17), Ok(23), Ok(0)]);
-        pack.army_reason = b"synthetic army acquisition failure".to_vec();
-        assert!(pack.native_rates()[0].is_err());
-        assert_eq!(&pack.native_rates()[1..], &[Ok(23), Ok(0)]);
-        pack.reason = b"synthetic country acquisition failure".to_vec();
-        assert!(pack.native_rates().iter().all(Result::is_err));
-    }
-    #[test]
-    fn supplying_read_roundtrip_retains_repeated_wing_occurrences_one_context_and_signed_known_values()
-     {
-        let input = AirInputs {
-            reached: true,
-            mission_first: 1,
-            mission_selected: 1,
-            active_count: -1,
-            base_fuel: 100_000,
-            air_weight: 100_000,
-            mission_cost: 100_000,
-            period: 1,
-            region: Some(7001),
-            context_counts: [2; 24],
-            context_thresholds: [50_000; 24],
-            ..Default::default()
-        };
-        let mut pack = FuelDemandRead {
-            hour: FuelDemandHour::Stamped(77),
-            country_instance: Some(9),
-            divisions: vec![FuelDemandUnit {
-                reference: 1 << 32 | 29,
-                rate_raw: Some(i64::MAX),
-                name: None,
-                name_reason: b"synthetic retained name failure".to_vec(),
-                ..Default::default()
-            }],
-            contexts: vec![FuelDemandContext {
-                region: 7001,
-                sums: [150_000; 24],
-            }],
-            ..Default::default()
-        };
-        for list in 0..2 {
-            pack.sites.push(FuelDemandSite {
-                list,
-                ordinal: 0,
-                base: 1 << 32 | 62,
-                wings: (0..25)
-                    .map(|ordinal| FuelDemandWing {
-                        reference: 1 << 32 | 30,
-                        owner: Some(7),
-                        pool_ordinal: ordinal / 10,
-                        wing_ordinal: ordinal % 10,
-                        inputs: Some(AirInputs {
-                            active_count: if list == 0 && ordinal == 0 { 0 } else { -1 },
-                            ..input
-                        }),
-                        context: Some(0),
-                        ..Default::default()
-                    })
-                    .collect(),
-                ..Default::default()
-            });
-        }
-        assert_eq!(pack.native_rates(), [Ok(i64::MAX), Ok(0), Ok(-4_900_000)]);
-        let row = CountryFuelRow {
-            country: 7,
-            country_instance: Recorded::Value(Some(9)),
-            demand: Recorded::Value(pack),
-            ..Default::default()
-        };
-        let restored = row
-            .delta(None)
-            .unwrap()
-            .unwrap()
-            .apply::<CountryFuelRow>(None)
-            .unwrap();
-        assert_eq!(restored, row);
-        let mut changed = restored.clone();
-        let Recorded::Value(pack) = &mut changed.demand else {
-            panic!()
-        };
-        pack.sites[1].wings[24].context = Some(1);
-        assert_eq!(pack.native_rates()[0], Ok(i64::MAX));
-        assert!(pack.native_rates()[2].is_err());
-        assert_eq!(
-            changed
-                .delta(Some(&restored))
-                .unwrap()
-                .unwrap()
-                .apply(Some(restored))
-                .unwrap(),
-            changed
-        );
     }
 }
 

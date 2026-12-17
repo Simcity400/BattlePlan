@@ -1,6 +1,3 @@
-#[cfg(test)]
-#[path = "peace_tests.rs"]
-mod tests;
 use super::*;
 use content_reader_save::projects;
 use replay_data::{rows::PeaceSettlementRow, rows::SettledPeaceAction};
@@ -276,11 +273,6 @@ pub fn compare_recorded_settlements(
 fn drain_busy(frame: &DecodedFrame) -> bool {
     matches!(&*frame.tables[TableId::PeaceSettlements.index()], TableView::Unavailable { reason }
         if reason == replay_data::rows::PEACE_DRAIN_BUSY)
-}
-
-#[cfg(test)]
-fn compare_settlements(frame: &DecodedFrame, save: &Save, report: &mut Report) -> io::Result<()> {
-    compare_settlements_after(frame, |_| Ok(None::<&DecodedFrame>), save, report)
 }
 
 fn preceding_finalizations<F: std::borrow::Borrow<DecodedFrame>>(
