@@ -505,6 +505,24 @@ struct WorkSample {
     viewed: Option<ViewedFlag>,
     line_output_receipt: collector_output::line_tables::Receipt,
     construction_ic_receipt: collector_output::construction_tables::Receipt,
+    truncated: TruncatedTables,
+}
+
+#[derive(Clone, Copy)]
+struct TruncatedTables([bool; TABLE_COUNT]);
+
+impl Default for TruncatedTables {
+    fn default() -> Self {
+        Self([false; TABLE_COUNT])
+    }
+}
+
+impl TruncatedTables {
+    fn of(tables: &[TableInput; TABLE_COUNT]) -> Self {
+        Self(tables.each_ref().map(|input| {
+            matches!(input, TableInput::Sampled(TableView::Truncated { .. }))
+        }))
+    }
 }
 
 enum CachedTable {
@@ -1972,6 +1990,7 @@ impl<B: SegmentBackend, S: Schedule> Campaign<B, S> {
                 })
         };
         let mut prepared = frame?;
+        work.truncated = TruncatedTables::of(&prepared.input().tables);
         let span = span.switch(collector_workers::spool_phases::Phase::Columnar);
         let lanes = crate::columnar::Lanes::new(helpers);
         let row = replay_journal::native_frame::RowFrame {
@@ -2375,6 +2394,7 @@ struct Statistics {
     conversion: collector_capture::pack_conversion::Conversion,
     dropped_frames: u64,
     truncated_hours: u64,
+    truncated_table_hours: [u64; TABLE_COUNT],
     pool_bytes: u64,
     previous: Option<(String, BranchId, i32, i64)>,
     interval_hours: u64,
@@ -2399,6 +2419,7 @@ impl Default for Statistics {
             conversion: collector_capture::pack_conversion::Conversion::default(),
             dropped_frames: 0,
             truncated_hours: 0,
+            truncated_table_hours: [0; TABLE_COUNT],
             pool_bytes: 0,
             previous: None,
             interval_hours: 0,
@@ -2449,33 +2470,11 @@ struct CapturedStatistics {
     tables: Option<[(TableId, u64); 4]>,
     pool_bytes: u64,
     dropped_frames: u64,
-    truncated: bool,
+    truncated: TruncatedTables,
 }
 
 impl CapturedStatistics {
     fn capture(captured: &Captured) -> io::Result<Self> {
-        let extended_outcomes = captured.extended.outcomes();
-        let truncated = [
-            captured.countries_result,
-            captured.links_result,
-            captured.provinces_result,
-            captured.provinces.conflict_walk.outcome,
-            captured.states_result,
-            captured.divisions_result,
-            captured.wars_result,
-            captured.factions_result,
-            captured.faction_members_result,
-        ]
-        .into_iter()
-        .chain(captured.map.outcomes())
-        .chain(collector_capture::extended::PACK_TABLES.map(|table| {
-            if table == TableId::StateResistance {
-                captured.state_inputs.occupation.outcome()
-            } else {
-                extended_outcomes[table.index()]
-            }
-        }))
-        .any(|outcome| matches!(outcome, Outcome::Truncated { .. }));
         #[cfg(feature = "phase_cpu")]
         // SAFETY: The sole spool publishes timing for the completed frame.
         unsafe {
@@ -2490,7 +2489,7 @@ impl CapturedStatistics {
                 .then(|| crate::slow_hours::top_tables(&captured.table_ns)),
             pool_bytes: captured.pool_bytes,
             dropped_frames: captured.dropped_frames,
-            truncated,
+            truncated: TruncatedTables::default(),
         })
     }
 
@@ -2506,7 +2505,10 @@ impl CapturedStatistics {
         )?;
         stats.pool_bytes = self.pool_bytes;
         stats.dropped_frames = self.dropped_frames;
-        stats.truncated_hours += u64::from(self.truncated);
+        stats.truncated_hours += u64::from(self.truncated.0.contains(&true));
+        for (hours, truncated) in stats.truncated_table_hours.iter_mut().zip(self.truncated.0) {
+            *hours += u64::from(truncated);
+        }
         Ok(())
     }
 }
@@ -3736,7 +3738,10 @@ impl<S: Schedule> Processor<S> {
             branch,
             clock,
             qpc,
-            sampled,
+            sampled: CapturedStatistics {
+                truncated: work.truncated,
+                ..sampled
+            },
             operation_publication,
             map_event_publication,
             event_feed_publication,
@@ -4726,6 +4731,13 @@ impl<S: Schedule> Processor<S> {
                 stats.interval_hours as f64 * self.session.qpc_frequency as f64 / stats.interval_qpc as f64
             },
             "truncated_hours": stats.truncated_hours,
+            "truncated_table_hours": collector_status::status::map(
+                TableId::ALL
+                    .into_iter()
+                    .zip(&stats.truncated_table_hours)
+                    .filter(|(_, hours)| **hours != 0)
+                    .map(|(table, hours)| (collector_status::status::DebugValue(table), *hours)),
+            ),
             "dropped_frames": stats.dropped_frames, "pool_bytes": stats.pool_bytes,
             "write_errors": stats.errors, "last_error": &stats.last_error,
             "build": collector_primitives::build_gate::status(),
@@ -7389,21 +7401,53 @@ mod tests {
     }
 
     #[test]
-    fn hours_with_a_truncated_table_are_counted_for_the_whole_session() {
-        let whole = captured(10);
-        let mut cut = captured(11);
-        cut.links_result = Outcome::Truncated {
-            len: 0,
-            unread_rows: 442,
-        };
+    fn truncated_hours_are_counted_by_table_including_hours_that_carry_a_daily_read() {
+        let (mut campaign, _) = campaign();
         let mut stats = Statistics::default();
-        for frame in [&whole, &cut, &whole] {
-            CapturedStatistics::capture(frame)
-                .unwrap()
-                .record(&mut stats)
+        for hour in 0..5 {
+            let branch = campaign.observe(None, hour, Some(1)).unwrap();
+            let mut input: FrameInput = staggered_frame(branch, hour, matches!(hour, 2 | 3)).into();
+            match hour {
+                1 => {
+                    input.tables[DAILY.index()] = TableInput::Sampled(TableView::Truncated {
+                        rows: daily_rows(9),
+                        missing: 4,
+                    })
+                }
+                4 => {
+                    input.tables[DAILY.index()] =
+                        TableInput::Sampled(TableView::Complete(daily_rows(10)))
+                }
+                _ => {}
+            }
+            campaign.apply_staggered_inputs(&mut input);
+            let mut work = WorkSample::default();
+            campaign
+                .write(input, 1000 + i64::from(hour), Some(1), 0, &mut work)
                 .unwrap();
+            CapturedStatistics {
+                truncated: work.truncated,
+                ..CapturedStatistics::capture(&captured(hour)).unwrap()
+            }
+            .record(&mut stats)
+            .unwrap();
         }
-        assert_eq!(stats.truncated_hours, 1);
+        assert_eq!(stats.truncated_table_hours[DAILY.index()], 3);
+        assert_eq!(stats.truncated_table_hours.iter().sum::<u64>(), 3);
+        assert_eq!(stats.truncated_hours, 3);
+
+        let directory =
+            std::env::temp_dir().join(format!("hoi4-truncated-tables-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        let mut processor =
+            // SAFETY: The caller owns the isolated fixture directory for this test.
+            unsafe { Processor::new(&directory, PreparedCampaigns::default(), session()) }.unwrap();
+        processor.stats = stats;
+        let status = processor.json();
+        assert_eq!(status["truncated_hours"], 3);
+        assert_eq!(status["truncated_table_hours"], json!({ "AirAces": 3 }));
+        drop(processor);
+        let _ = fs::remove_dir_all(&directory);
     }
 
     #[test]
