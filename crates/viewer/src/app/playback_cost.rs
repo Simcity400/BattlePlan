@@ -1111,8 +1111,9 @@ pub(crate) fn measure(
         if shown_branch != branch || !crate::playhead_host::whole_picture_drawn(viewer.drew_frame, Some(shown_hour), hour..=hour) {
             let map = viewer.playhead_map.as_ref().map_or_else(|| "no playhead map".to_owned(), |side| side.with_side(crate::playhead_host::MapSide::shown_states));
             return Err(io::Error::other(format!(
-                "Hour {hour} was not submitted; no missing hour is counted as played (drew a frame {}, on screen {:?}; {map})",
+                "Hour {hour} was not submitted; no missing hour is counted as played (drew a frame {}, the first picture whole {}, on screen {:?}; {map})",
                 viewer.drew_frame,
+                viewer.shown_whole,
                 (shown_branch, shown_hour),
             )));
         }

@@ -242,6 +242,16 @@ impl Relations {
         self.all = true;
     }
 
+    fn decide_nothing(&mut self, why: String) {
+        let index = Index::unavailable_for(why);
+        for raw in index.changed_from(&self.index) {
+            self.changed.mark("country", u64::from(raw));
+        }
+        (self.index, self.facts) = (Arc::new(index), None);
+        self.owed.clear();
+        self.all = false;
+    }
+
     fn mark_all(&mut self, links: &BTreeMap<u32, u32>) {
         self.all = false;
         let frame = self.recomputes;
@@ -294,16 +304,7 @@ impl Relations {
         let links = match (&old, parts & LINKS) {
             (Some(old), 0) => Arc::clone(&old.links),
             _ => match complete(mirrors, TableId::CountryLinks) {
-                Err(why) => {
-                    let index = Index::unavailable_for(why);
-                    for raw in index.changed_from(&self.index) {
-                        self.changed.mark("country", u64::from(raw));
-                    }
-                    (self.index, self.facts) = (Arc::new(index), None);
-                    self.owed.clear();
-                    self.all = false;
-                    return;
-                }
+                Err(why) => return self.decide_nothing(why),
                 Ok(links) => Arc::new(links.rows().filter_map(|slot| Some((links.key(slot)? as u32, links.number(columns.link_slot, slot).value()?))).collect()),
             },
         };
@@ -604,14 +605,7 @@ impl Layer for Relations {
         self.dirty = false;
         match ours {
             Some(ours) => self.recompute(mirrors, ours),
-            None => {
-                let index = Index::unavailable_for("the viewing country is not known: the vision layer draws nothing".into());
-                for raw in index.changed_from(&self.index) {
-                    self.changed.mark("country", u64::from(raw));
-                }
-                self.index = Arc::new(index);
-                self.owed.clear();
-            }
+            None => self.decide_nothing("the viewing country is not known: the vision layer draws nothing".into()),
         }
         Ok(())
     }
