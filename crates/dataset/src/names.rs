@@ -38,7 +38,7 @@ pub trait NameSource: Send + Sync {
     }
 
     fn holds(&self, key: &str) -> bool {
-        self.present(key).unwrap_or(false) || self.withheld(key).is_some()
+        self.withheld(key).is_some() || self.present(key).unwrap_or_else(|| matches!(self.lookup(key), Ok(Some(_))))
     }
 
     fn requires_argument(&self, _key: &str, _name: &str, _args: &[(&str, Arg<'_>)]) -> Option<bool> {
@@ -641,6 +641,9 @@ mod tests {
         assert!(names.has("GER"), "a withheld key is chosen over a generic one");
         assert_eq!(names.label("GER"), WITHHELD_LABEL);
         assert!(matches!(names.text("ENG"), TextValue::Known(_)));
+        assert!(names.holds("ENG"), "a source that only looks texts up holds every text it finds, so a country variant that is there wins");
+        assert!(names.holds("GER"), "a withheld key is held, so it is never passed over");
+        assert!(!names.holds("FRA"), "a key the source lacks is not held");
     }
 
     #[test]
