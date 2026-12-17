@@ -3456,7 +3456,7 @@ fn classify_terminal(
                 format!(": {}", named.join(", "))
             };
             outcome.warnings.push(format!(
-                "{truncated} of {} recorded hours have a table the collector could not read whole{named}; the recording marks those tables as truncated at those hours",
+                "{truncated} of {} recorded hours have a table the collector could not read whole{named}; the recording marks those tables as truncated, or at a keyframe unavailable, at those hours",
                 status["hours"].as_u64().unwrap_or(0)
             ));
         }
