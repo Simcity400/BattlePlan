@@ -160,12 +160,13 @@ def local_env(args, environ=None):
 def shader_compiler(args, environ=None):
     """The folder holding the pinned shader compiler for a local test run, fetched as CI fetches it, so
     a test's app compiles the same shaders here as there. None when the command runs no tests or the
-    caller already named a folder."""
+    caller already named a folder. `main` exports it before any hand-off, so an installed scheduler of
+    an older version passes it on too."""
     import ci
     base = os.environ if environ is None else environ
     if args[:1] != ["test"] or ci.SHADER_COMPILER_ENV in base:
         return None
-    cache = ci.cargo_target_dir(ci.ROOT, base) / "shader-compiler"
+    cache = (ci.cargo_target_dir(ci.ROOT, base) / "shader-compiler").resolve()
     with tempfile.TemporaryDirectory(prefix="dxc-") as folder:
         log = Path(folder) / "fetch.log"
         code = ci.fetch_shader_compiler(cache, log, root=ci.ROOT)
@@ -182,10 +183,6 @@ def run_local(args, slot):
     if program is None:
         raise FileNotFoundError("cargo is not on PATH")
     env = local_env(args)
-    staged = shader_compiler(args)
-    if staged is not None:
-        import ci
-        env = {**(os.environ if env is None else env), ci.SHADER_COMPILER_ENV: str(staged)}
     if slot is None:
         return subprocess.call([program, *args], env=env)
     slots = slot if isinstance(slot, tuple) else (slot,)
@@ -365,6 +362,10 @@ def main(args):
             print(f"Local Cargo cap {config['cap']}, Boat {'on' if config['boat'] else 'off'}, "
                   f"up to {config['boat_heavy']} heavy and {config['boat_light']} light Boat machines")
         return 0
+    staged = shader_compiler(args[1:] if args[:1] in (["--local"], ["--portable"]) else args)
+    if staged is not None:
+        import ci
+        os.environ[ci.SHADER_COMPILER_ENV] = str(staged)
     installed = load_installed(root)
     if installed is not None:
         return installed.main(args)
