@@ -277,13 +277,13 @@ pub fn open(path: &Path, joins: &app_state::session::Joins) -> Result<(Recording
 }
 
 pub fn open_watched(path: &Path, joins: &app_state::session::Joins, between: impl FnOnce() -> Result<(), String>) -> Result<(Recording, Reader), String> {
-    open_watched_with(path, joins, &replay::campaign::recorded::OpenControl::default(), between)
+    open_watched_with(path, joins, &recorder_forms::recorded::OpenControl::default(), between)
 }
 
 pub fn open_watched_with(
     path: &Path,
     joins: &app_state::session::Joins,
-    control: &replay::campaign::recorded::OpenControl,
+    control: &recorder_forms::recorded::OpenControl,
     between: impl FnOnce() -> Result<(), String>,
 ) -> Result<(Recording, Reader), String> {
     open_checked(path, between, |id| open_native_with(path, id, joins, control))
@@ -311,10 +311,10 @@ fn open_checked(path: &Path, between: impl FnOnce() -> Result<(), String>, open:
 }
 
 pub fn reopen(path: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
-    reopen_with(path, joins, &replay::campaign::recorded::OpenControl::default())
+    reopen_with(path, joins, &recorder_forms::recorded::OpenControl::default())
 }
 
-pub fn reopen_with(path: &Path, joins: &app_state::session::Joins, control: &replay::campaign::recorded::OpenControl) -> Result<(Recording, Reader), String> {
+pub fn reopen_with(path: &Path, joins: &app_state::session::Joins, control: &recorder_forms::recorded::OpenControl) -> Result<(Recording, Reader), String> {
     reopen_by(path, |id| open_native_with(path, id, joins, control).map(|(opened, _)| opened))
 }
 
@@ -355,9 +355,9 @@ pub fn refresh_analytics(
     path: &Path,
     reader: &Reader,
     joins: &app_state::session::Joins,
-    control: &replay::campaign::recorded::OpenControl,
+    control: &recorder_forms::recorded::OpenControl,
     on_waiting: impl Fn(),
-) -> io::Result<Result<(Recording, Reader), replay::campaign::recorded::Views>> {
+) -> io::Result<Result<(Recording, Reader), recorder_forms::recorded::Views>> {
     off_frame();
     match reader.native().refresh_analytics(path, reader.id.clone(), joins, control, on_waiting)? {
         Ok((opened, _)) => {
@@ -430,7 +430,7 @@ fn open_native_with(
     path: &Path,
     id: RecordingId,
     joins: &app_state::session::Joins,
-    control: &replay::campaign::recorded::OpenControl,
+    control: &recorder_forms::recorded::OpenControl,
 ) -> Result<((Recording, Reader), bool), String> {
     let (opened, replaced_in_place) = crate::native::Native::open_with(path, id, joins, control)?;
     Ok((wrap_opened(path, opened), replaced_in_place))

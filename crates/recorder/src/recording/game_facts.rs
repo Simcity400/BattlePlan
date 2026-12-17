@@ -164,7 +164,7 @@ fn facts_cache_path(
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     FACTS_CACHE_VERSION.hash(&mut hasher);
-    replay::campaign::live::SESSION_FACTS_FORMAT.hash(&mut hasher);
+    replay::campaign::file::SESSION_FACTS_FORMAT.hash(&mut hasher);
     identity.vanilla_hash.hash(&mut hasher);
     identity.language.hash(&mut hasher);
     for dlc in &identity.dlc {

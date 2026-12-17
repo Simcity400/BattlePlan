@@ -1,9 +1,7 @@
-use super::{CampaignHistory, SeekResult, build_history, file, validate_records};
-use recording::{At, Choices, Generation, Limits, Line, Reader, Refusal, RunId};
+use super::{CampaignHistory, SeekResult, build_history, file::{self, Newest}, validate_records};
+use recording::{At, Choices, Generation, Limits, Line, Reader, RecordingSource, Refusal, RunId};
 pub use recording::Threads;
-use recording_format::ReadAt;
-use recording_format::Revision;
-use widget_data::format::grouped;
+use recording_format::{ReadAt, RecordingFile, Revision};
 use replay_data::{
     BranchId, Hour,
     codec::invalid_static,
@@ -21,15 +19,10 @@ use replay_recording::{
     records::{CaptureStop, Cursor, RecoveryNote},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs::File,
+    collections::BTreeMap,
     io,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
+    sync::Arc,
 };
 
 pub use recording::{Changed, Field, release_scratch};
@@ -75,153 +68,11 @@ pub fn is_not_saved(error: &io::Error) -> bool {
     error.get_ref().is_some_and(|inner| inner.is::<NotSaved>())
 }
 
-pub const UPDATING_RECORDING: &str = "Updating Recording";
-#[cfg(feature = "recording")]
-const DAMAGED_SAVE: &str = "The recording has a damaged revision. Its saved analytics were left in place.";
-
-#[derive(Debug)]
-struct Cancelled;
-
-impl std::fmt::Display for Cancelled {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("recording update cancelled")
-    }
-}
-
-impl std::error::Error for Cancelled {}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UpdateProgress {
-    pub forms_done: usize,
-    pub forms_total: usize,
-    pub hours_done: usize,
-    pub hours_total: usize,
-    pub elapsed: Duration,
-    pub stale_names: Vec<String>,
-}
-
-fn format_eta(remaining: Duration) -> String {
-    let secs = remaining.as_secs().max(1);
-    if secs >= 60 {
-        format!("about {} min left", secs.div_ceil(60))
-    } else {
-        format!("about {secs} s left")
-    }
-}
-
-impl UpdateProgress {
-    pub fn estimate_remaining(&self) -> Option<Duration> {
-        if self.hours_done == 0 || self.hours_done >= self.hours_total {
-            return None;
-        }
-        let elapsed_ms = self.elapsed.as_millis();
-        if elapsed_ms < 250 {
-            return None;
-        }
-        let remaining_hours = (self.hours_total - self.hours_done) as u128;
-        let est_ms = elapsed_ms.saturating_mul(remaining_hours) / (self.hours_done as u128);
-        u64::try_from(est_ms).ok().map(Duration::from_millis)
-    }
-
-    pub fn fraction(&self) -> Option<f32> {
-        if self.hours_total > 0 {
-            Some((self.hours_done.min(self.hours_total) as f32) / (self.hours_total as f32))
-        } else if self.forms_total > 0 {
-            Some((self.forms_done.min(self.forms_total) as f32) / (self.forms_total as f32))
-        } else {
-            None
-        }
-    }
-
-    pub fn quantity(&self) -> String {
-        let base = if self.hours_total > 0 {
-            format!("{} Of {} Hours", grouped(self.hours_done.min(self.hours_total) as u128), grouped(self.hours_total as u128))
-        } else {
-            format!("{} Of {} Forms", grouped(self.forms_done.min(self.forms_total) as u128), grouped(self.forms_total as u128))
-        };
-        match self.estimate_remaining() {
-            Some(rem) => format!("{base} · {}", format_eta(rem)),
-            None => base,
-        }
-    }
-
-    pub fn hover_stale_names(&self) -> Option<String> {
-        if self.stale_names.is_empty() {
-            return None;
-        }
-        if self.stale_names.len() <= 12 {
-            Some(self.stale_names.join("\n"))
-        } else {
-            Some(format!("{}\n+ {} More", self.stale_names[..10].join("\n"), self.stale_names.len() - 10))
-        }
-    }
-}
-
-pub type CanWriteIn = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
-
-pub type ShardReady = Arc<dyn Fn(PathBuf, Vec<String>) + Send + Sync>;
-
-#[derive(Clone, Default)]
-pub struct OpenControl {
-    pub cancel: Option<Arc<AtomicBool>>,
-    pub progress: Option<Arc<dyn Fn(UpdateProgress) + Send + Sync>>,
-    pub can_write_in: Option<CanWriteIn>,
-    pub replaced_in_place: Option<Arc<AtomicBool>>,
-    pub wanted_groups: Option<BTreeSet<String>>,
-    pub priority_groups: BTreeSet<String>,
-    pub on_shard_ready: Option<ShardReady>,
-    pub cache_root: Option<PathBuf>,
-}
-
-pub fn is_cancelled(error: &io::Error) -> bool {
-    #[cfg(feature = "recording")]
-    if recorder_forms::rebuild::is_cancelled(error) {
-        return true;
-    }
-    error.get_ref().is_some_and(|inner| inner.is::<Cancelled>())
-}
-
-fn check_cancelled(cancel: Option<&AtomicBool>) -> io::Result<()> {
-    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-        return Err(io::Error::new(io::ErrorKind::Interrupted, Cancelled));
-    }
-    Ok(())
-}
-
 pub fn is_development_build(error: &io::Error) -> bool {
     error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<recording_format::Refused>())
         .is_some_and(|refused| matches!(refused, recording_format::Refused::DevelopmentBuild))
-}
-
-struct TempReadFile {
-    file: Option<file::PooledFile>,
-    path: PathBuf,
-}
-
-impl TempReadFile {
-    fn open(path: PathBuf) -> io::Result<Self> {
-        let file = file::PooledFile::from_file(File::open(&path)?)?;
-        Ok(Self { file: Some(file), path })
-    }
-}
-
-impl ReadAt for TempReadFile {
-    fn len(&self) -> io::Result<u64> {
-        self.file.as_ref().ok_or_else(|| io::Error::other("closed"))?.len()
-    }
-
-    fn read_at(&self, at: u64, out: &mut [u8]) -> io::Result<()> {
-        self.file.as_ref().ok_or_else(|| io::Error::other("closed"))?.read_at(at, out)
-    }
-}
-
-impl Drop for TempReadFile {
-    fn drop(&mut self) {
-        self.file.take();
-        let _ = std::fs::remove_file(&self.path);
-    }
 }
 
 struct Upto {
@@ -272,25 +123,8 @@ pub struct Recorded {
     pub warnings: Vec<String>,
     pub damaged_parts: usize,
     pub index: Vec<Span>,
-    pub views: Views,
     revision: Revision,
     saved: Option<Revision>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum Views {
-    #[default]
-    Current,
-    Updating,
-    Stale { stale_groups: usize, total_groups: usize },
-    ThisSession,
-    StillRecording,
-    NotUpdated(String),
-}
-
-pub enum Refreshed {
-    Updated { recorded: Box<Recorded>, replaced_in_place: bool },
-    Kept(Views),
 }
 
 impl Recorded {
@@ -298,119 +132,81 @@ impl Recorded {
         Self::open_as(path, Which::Saved)
     }
 
-    pub fn open_path_with(path: &Path, control: &OpenControl) -> io::Result<Self> {
-        Self::open_with_control(path, Which::Saved, Threads::Global, control).map(|(recorded, _)| recorded)
-    }
-
-    pub fn open_path_reporting(path: &Path, control: &OpenControl) -> io::Result<(Self, bool)> {
-        Self::open_with_control(path, Which::Saved, Threads::bounded(), control)
-    }
-
     pub fn open_path_immediate(path: &Path, threads: Threads) -> io::Result<Self> {
-        Self::open_saved_from(path, None, threads, None)
+        Self::open_revision(path, Which::Saved, threads, |_| Vec::new()).map(|(recorded, _)| recorded)
     }
 
-    pub fn open_path_immediate_in(path: &Path, threads: Threads, cache_root: Option<&Path>) -> io::Result<Self> {
-        Self::open_saved_from(path, None, threads, cache_root)
-    }
-
-    pub fn is_refresh_active(path: &Path) -> bool {
-        refresh_lock::is_active(path)
-    }
-
-    #[cfg(feature = "recording")]
-    pub fn refresh_in_background(
-        path: &Path,
-        threads: Threads,
-        control: &OpenControl,
-        on_waiting: impl Fn(),
-    ) -> io::Result<Refreshed> {
-        Self::refresh_from_reader(path, threads, control, on_waiting, None)
-    }
-
-    #[cfg(feature = "recording")]
-    pub fn refresh_from_reader(
-        path: &Path,
-        threads: Threads,
-        control: &OpenControl,
-        on_waiting: impl Fn(),
-        opened: Option<&Self>,
-    ) -> io::Result<Refreshed> {
-        check_cancelled(control.cancel.as_deref())?;
-        let _guard = refresh_lock::acquire(path, control.cancel.as_deref(), on_waiting)?;
-        match refresh_locked(path, control, opened)? {
-            RefreshOutcome::Unchanged => {
-                let recorded = Self::open_saved_from(path, None, threads, control.cache_root.as_deref())?;
-                Ok(Refreshed::Updated { recorded: Box::new(recorded), replaced_in_place: false })
-            }
-            RefreshOutcome::Kept(views) => Ok(Refreshed::Kept(views)),
+    pub fn open_path_cli(path: &Path) -> io::Result<Self> {
+        use std::io::Write;
+        let recorded = Self::open_path(path)?;
+        for warning in &recorded.warnings {
+            let _ = writeln!(io::stderr(), "{warning}");
         }
+        Ok(recorded)
     }
 
-    #[cfg(not(feature = "recording"))]
-    pub fn refresh_in_background(
+    pub fn open_newest(path: &Path) -> io::Result<Self> {
+        Self::open_as(path, Which::Newest)
+    }
+
+    pub fn open_newest_with(path: &Path, threads: Threads) -> io::Result<Self> {
+        Self::open_revision(path, Which::Newest, threads, |_| Vec::new()).map(|(recorded, _)| recorded)
+    }
+
+    pub fn open_as(path: &Path, which: Which) -> io::Result<Self> {
+        Self::open_revision(path, which, Threads::Global, |_| Vec::new()).map(|(recorded, _)| recorded)
+    }
+
+    pub fn open_revision(
         path: &Path,
+        which: Which,
         threads: Threads,
-        control: &OpenControl,
-        _on_waiting: impl Fn(),
-    ) -> io::Result<Refreshed> {
-        check_cancelled(control.cancel.as_deref())?;
-        let recorded = Self::open_saved_from(path, None, threads, control.cache_root.as_deref())?;
-        Ok(Refreshed::Updated { recorded: Box::new(recorded), replaced_in_place: false })
-    }
-
-    #[cfg(feature = "recording")]
-    pub fn attach_overlay_paths(&self, paths: &[PathBuf]) -> Option<Self> {
-        let primary = self.reader.primary_file()?;
-        let mut added = Vec::new();
-        for path in paths {
-            if let Some(ov) = recorder_forms::local_cache::open_valid_overlay(primary.recording_file(), path) {
-                added.push(ov);
-            }
+        overlays: impl FnOnce(&RecordingFile) -> Vec<Arc<RecordingSource>>,
+    ) -> io::Result<(Self, Newest)> {
+        let file: Arc<dyn ReadAt + Send + Sync> = Arc::new(file::PooledFile::open(path)?);
+        let recording = RecordingFile::open(Arc::clone(&file))?;
+        if which == Which::IntactNewest {
+            file::require_intact(&recording)?;
         }
-        self.attach_overlays(added)
+        let newest = file::newest_in(&recording)?;
+        drop(recording);
+        let revision = match which {
+            Which::Newest | Which::IntactNewest => newest.revision,
+            Which::Saved => newest.saved.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, NotSaved))?,
+        };
+        let held: Arc<dyn ReadAt + Send + Sync> = Arc::new(Upto { file, length: revision.length });
+        let mut recorded = Self::read_in(held, newest.campaign.clone().unwrap_or_default(), threads, newest.damaged_roots, overlays)?;
+        if recorded.revision != revision {
+            return Err(invalid_static("the recording changed while it was opened"));
+        }
+        recorded.path = Some(path.to_path_buf());
+        Ok((recorded, newest))
     }
 
-    #[cfg(feature = "recording")]
-    pub fn attach_overlay_path_for_groups(&self, path: &Path, groups: &[String]) -> Option<Self> {
-        let primary = self.reader.primary_file()?;
-        let ov = recorder_forms::local_cache::open_valid_overlay_for_groups(primary.recording_file(), path, groups)?;
-        self.attach_overlays(vec![ov])
-    }
-
-    #[cfg(feature = "recording")]
-    pub fn attach_overlays(&self, added: Vec<Arc<recording::RecordingSource>>) -> Option<Self> {
+    pub fn with_overlays(&self, added: Vec<Arc<RecordingSource>>) -> Option<Self> {
         if added.is_empty() {
             return None;
         }
         let primary = self.reader.primary_file()?;
         let stable_cache = primary.recording_file().root().forms.iter().all(|decl| !decl.derived);
-        let new_reader = self.reader.attach_overlays(added)?;
+        let reader = self.reader.attach_overlays(added)?;
         let lines = if stable_cache {
             self.lines.clone()
         } else {
             let mut rebuilt = BTreeMap::new();
-            for run in &new_reader.branches().runs {
+            for run in &reader.branches().runs {
                 if run.last < run.first {
                     continue;
                 }
                 let alone = Choices { parents: BTreeMap::from([(run.id, None)]) };
-                if let Ok(line) = new_reader.line(BranchId::from(run.id.0), &alone) {
+                if let Ok(line) = reader.line(BranchId::from(run.id.0), &alone) {
                     rebuilt.insert(run.id.0, line);
                 }
             }
             rebuilt
         };
-        let missing = recorder_forms::local_cache::missing_groups(&new_reader);
-        let views = if missing.is_empty() {
-            Views::Current
-        } else if self.path.as_deref().is_some_and(refresh_lock::is_active) {
-            Views::Updating
-        } else {
-            Views::Stale { stale_groups: missing.len(), total_groups: recorder_forms::cache::expected_groups().len() }
-        };
         Some(Self {
-            reader: new_reader,
+            reader,
             path: self.path.clone(),
             lines,
             generation: Generation::new(0),
@@ -428,180 +224,24 @@ impl Recorded {
             warnings: self.warnings.clone(),
             damaged_parts: self.damaged_parts,
             index: self.index.clone(),
-            views,
             revision: self.revision,
             saved: self.saved,
         })
     }
 
-    fn classify_views(path: &Path, recorded: &Self, newest: Revision, damaged_roots: usize) -> Views {
-        #[cfg(feature = "recording")]
-        {
-            let Some(file) = recorded.reader.file() else {
-                return Views::Current;
-            };
-            if file.runs().is_empty() {
-                return Views::Current;
-            }
-            let missing = recorder_forms::local_cache::missing_groups(&recorded.reader);
-            if missing.is_empty() {
-                return Views::Current;
-            }
-            if damaged_roots > 0 {
-                return Views::NotUpdated(DAMAGED_SAVE.to_owned());
-            }
-            if !file.root().open.is_empty() || recorded.revision != newest {
-                return Views::StillRecording;
-            }
-            if refresh_lock::is_active(path) {
-                return Views::Updating;
-            }
-            Views::Stale { stale_groups: missing.len(), total_groups: recorder_forms::cache::expected_groups().len() }
-        }
-        #[cfg(not(feature = "recording"))]
-        {
-            let _ = (path, recorded, newest, damaged_roots);
-            Views::Current
-        }
-    }
-
-    fn open_saved_from(path: &Path, fallback: Option<PathBuf>, threads: Threads, cache_root: Option<&Path>) -> io::Result<Self> {
-        let views = fallback.is_some().then_some(Views::ThisSession);
-        Self::open_revision(path, fallback, Which::Saved, threads, views, cache_root)
-    }
-
-    pub fn open_path_cli(path: &Path) -> io::Result<Self> {
-        let (tx, rx) = std::sync::mpsc::channel::<UpdateProgress>();
-        let printer = std::thread::Builder::new()
-            .name("recording-update-progress".into())
-            .spawn(move || {
-                use std::io::{IsTerminal, Write};
-                let tty = io::stderr().is_terminal();
-                let mut shown = false;
-                let mut last_bucket = None;
-                while let Ok(mut update) = rx.recv() {
-                    while let Ok(newer) = rx.try_recv() {
-                        update = newer;
-                    }
-                    if tty {
-                        let _ = write!(io::stderr(), "\r\x1b[2K{UPDATING_RECORDING} · {}", update.quantity());
-                        let _ = io::stderr().flush();
-                        shown = true;
-                    } else {
-                        let bucket = if update.hours_total > 0 {
-                            (update.hours_done * 10) / update.hours_total
-                        } else {
-                            update.forms_done
-                        };
-                        if !shown || last_bucket != Some(bucket) {
-                            let _ = writeln!(io::stderr(), "{UPDATING_RECORDING} · {}", update.quantity());
-                            last_bucket = Some(bucket);
-                            shown = true;
-                        }
-                    }
-                }
-                if tty && shown {
-                    let _ = write!(io::stderr(), "\r\x1b[2K");
-                    let _ = io::stderr().flush();
-                }
-            })
-            .ok();
-        let control = OpenControl {
-            cancel: None,
-            progress: Some(Arc::new(move |update| {
-                let _ = tx.send(update);
-            })),
-            ..OpenControl::default()
-        };
-        let result = Self::open_path_with(path, &control);
-        drop(control);
-        if let Some(handle) = printer {
-            let _ = handle.join();
-        }
-        if let Ok(recorded) = &result {
-            use std::io::Write;
-            for warning in &recorded.warnings {
-                let _ = writeln!(io::stderr(), "{warning}");
-            }
-        }
-        result
-    }
-
-    pub fn open_newest(path: &Path) -> io::Result<Self> {
-        Self::open_as(path, Which::Newest)
-    }
-
-    pub fn open_newest_with(path: &Path, threads: Threads) -> io::Result<Self> {
-        Self::open_with(path, Which::Newest, threads)
-    }
-
-    pub fn open_as(path: &Path, which: Which) -> io::Result<Self> {
-        Self::open_with(path, which, Threads::Global)
-    }
-
-    fn open_with(path: &Path, which: Which, threads: Threads) -> io::Result<Self> {
-        Self::open_with_control(path, which, threads, &OpenControl::default()).map(|(recorded, _)| recorded)
-    }
-
-    fn open_with_control(path: &Path, which: Which, threads: Threads, control: &OpenControl) -> io::Result<(Self, bool)> {
-        check_cancelled(control.cancel.as_deref())?;
-        #[cfg(feature = "recording")]
-        let (fallback, replaced_in_place, views) = if which == Which::Saved {
-            match refresh_for_open(path, control)? {
-                RefreshOutcome::Unchanged => (None, false, None),
-                RefreshOutcome::Kept(views) => (None, false, Some(views)),
-            }
-        } else {
-            (None, false, Some(Views::Current))
-        };
-        #[cfg(not(feature = "recording"))]
-        let (fallback, replaced_in_place, views): (Option<PathBuf>, bool, Option<Views>) = (None, false, Some(Views::Current));
-
-        let recorded = Self::open_revision(path, fallback, which, threads, views, control.cache_root.as_deref())?;
-        Ok((recorded, replaced_in_place))
-    }
-
-    fn open_revision(path: &Path, fallback: Option<PathBuf>, which: Which, threads: Threads, views: Option<Views>, cache_root: Option<&Path>) -> io::Result<Self> {
-        let file: Arc<dyn ReadAt + Send + Sync> = match fallback {
-            Some(temp) => Arc::new(TempReadFile::open(temp)?),
-            None => Arc::new(file::PooledFile::open(path)?),
-        };
-        let recording = recording_format::RecordingFile::open(Arc::clone(&file))?;
-        if which == Which::IntactNewest {
-            file::require_intact(&recording)?;
-        }
-        let newest = file::newest_in(&recording)?;
-        drop(recording);
-        let revision = match which {
-            Which::Newest | Which::IntactNewest => newest.revision,
-            Which::Saved => newest.saved.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, NotSaved))?,
-        };
-        let held: Arc<dyn ReadAt + Send + Sync> = Arc::new(Upto { file, length: revision.length });
-        let mut recorded = Self::read_in(held, newest.campaign.unwrap_or_default(), threads, newest.damaged_roots, cache_root)?;
-        if recorded.revision != revision {
-            return Err(invalid_static("the recording changed while it was opened"));
-        }
-        recorded.path = Some(path.to_path_buf());
-        recorded.views = views.unwrap_or_else(|| Self::classify_views(path, &recorded, newest.revision, newest.damaged_roots));
-        Ok(recorded)
-    }
-
     pub fn from_bytes(bytes: Vec<u8>, campaign_id: Vec<u8>) -> io::Result<Self> {
-        Self::read_in(Arc::new(bytes), campaign_id, Threads::Global, 0, None)
+        Self::read_in(Arc::new(bytes), campaign_id, Threads::Global, 0, |_| Vec::new())
     }
 
-    fn read_in(held: Arc<dyn ReadAt + Send + Sync>, campaign_id: Vec<u8>, threads: Threads, damaged_roots: usize, cache_root: Option<&Path>) -> io::Result<Self> {
+    fn read_in(
+        held: Arc<dyn ReadAt + Send + Sync>,
+        campaign_id: Vec<u8>,
+        threads: Threads,
+        damaged_roots: usize,
+        overlays: impl FnOnce(&RecordingFile) -> Vec<Arc<RecordingSource>>,
+    ) -> io::Result<Self> {
         let primary = Reader::open_source(held).map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused))?;
-        #[cfg(feature = "recording")]
-        let overlays = match cache_root {
-            Some(root) => recorder_forms::local_cache::load_overlays_in(root, primary.recording_file()),
-            None => recorder_forms::local_cache::load_overlays(primary.recording_file()),
-        };
-        #[cfg(not(feature = "recording"))]
-        let overlays = {
-            let _ = cache_root;
-            Vec::new()
-        };
+        let overlays = overlays(primary.recording_file());
         let reader = Reader::open_with_overlays(primary, overlays, Limits::ASSIGNED, threads);
         let file = reader.file().ok_or_else(|| invalid_static("the reader opened no recording file"))?;
         let revision = file.revision();
@@ -660,7 +300,6 @@ impl Recorded {
             warnings,
             damaged_parts,
             index,
-            views: Views::Current,
             revision,
             saved,
         })
@@ -849,490 +488,5 @@ impl Recorded {
             spans.push((span.branch, span.first_hour, span.last_hour, super::clock_signal(&frame)));
         }
         build_history(self.campaign_id, self.identity, self.sessions, &self.branches, &self.gaps, &self.controls, &spans)
-    }
-}
-
-#[cfg(feature = "recording")]
-fn refresh_path(folder: &Path) -> PathBuf {
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-    folder.join(format!(".battleplan.{}.{seq}.refresh.tmp", std::process::id()))
-}
-
-#[cfg(feature = "recording")]
-fn facts_for_rebuild(src: &recording_format::RecordingFile, opened: Option<&Recorded>) -> io::Result<recorder_forms::rebuild::Facts> {
-    let name = recording_facts::SESSION_FACTS;
-    let pack = if let Some(current) = opened.filter(|current| current.revision() == src.revision()) {
-        current.reader().facts().slice(name)
-    } else if let Some((format, read, offset, length)) = src.fact_extent(name)? {
-        Some((format, recording::FactSlice::File { read, offset, length }))
-    } else {
-        src.fact(name)?.map(|(format, bytes)| (format, recording::FactSlice::Bytes(Arc::new(bytes))))
-    };
-    let sessions = file::read_records(src)?.0.sessions;
-    let identity = sessions.first().map(|first| first.identity.with_sessions_loaded(sessions.iter().map(|session| &session.identity)));
-    let withheld = identity.as_ref().and_then(|first| recording_facts::unverified(first, sessions.iter().map(|session| &session.identity)));
-    Ok(recording_facts::facts_from_slice(pack, identity.as_ref(), withheld.as_deref()))
-}
-
-#[cfg(feature = "recording")]
-fn rebuild_temporary(
-    src: &recording_format::RecordingFile,
-    folder: &Path,
-    options: &recorder_forms::rebuild::RebuildOptions,
-    opened: Option<&Recorded>,
-) -> io::Result<(PathBuf, recorder_forms::rebuild::RebuildReport)> {
-    let facts = facts_for_rebuild(src, opened)?;
-    let mut opts = options.clone();
-    if opts.resume_caller.is_none() {
-        opts.resume_caller = recording_writer::caller_state(src)?;
-    }
-    loop {
-        let path = refresh_path(folder);
-        match recorder_forms::rebuild::rebuild_to_path(src, &path, &facts, &opts) {
-            Ok(report) => return Ok((path, report)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-#[cfg(feature = "recording")]
-struct RefreshSource {
-    original: same_file::Handle,
-    file: recording_format::RecordingFile,
-}
-
-#[cfg(feature = "recording")]
-impl RefreshSource {
-    fn open(path: &Path) -> io::Result<Self> {
-        let read = file::reading(path)?;
-        let original = same_file::Handle::from_file(read.try_clone()?)?;
-        let file = recording_format::RecordingFile::open(Arc::new(read))?;
-        Ok(Self { original, file })
-    }
-
-    fn still_recording(&self, path: &Path) -> io::Result<bool> {
-        if !self.file.root().open.is_empty() || file::saved_revision(&self.file)? != Some(self.file.revision()) {
-            return Ok(true);
-        }
-        if std::fs::metadata(path).is_ok_and(|meta| meta.permissions().readonly()) {
-            return Ok(false);
-        }
-        match super::live::open_for_writing(File::options().read(true), path) {
-            Ok(_) => Ok(false),
-            Err(error) if error.kind() == io::ErrorKind::ResourceBusy => Ok(true),
-            Err(_) => Ok(false),
-        }
-    }
-
-    fn still_same(&self, path: &Path) -> bool {
-        let Ok(read) = file::reading(path) else { return false };
-        let Ok(now) = same_file::Handle::from_file(read) else { return false };
-        let Ok(meta) = now.as_file().metadata() else { return false };
-        now == self.original && meta.len() == self.file.revision().length && self.file.still_holds()
-    }
-}
-
-#[cfg(feature = "recording")]
-enum RefreshOutcome {
-    Unchanged,
-    Kept(Views),
-}
-
-#[cfg(feature = "recording")]
-fn cache_options_from(control: &OpenControl, wanted_groups: BTreeSet<String>) -> recorder_forms::rebuild::CacheBuildOptions {
-    let progress = control.progress.as_ref().map(|sink| {
-        let sink = Arc::clone(sink);
-        Arc::new(move |p: recorder_forms::rebuild::RebuildProgress| {
-            sink(UpdateProgress {
-                forms_done: p.forms_done,
-                forms_total: p.forms_total,
-                hours_done: p.hours_done,
-                hours_total: p.hours_total,
-                elapsed: p.elapsed,
-                stale_names: p.stale_names,
-            });
-        }) as recorder_forms::rebuild::ProgressSink
-    });
-    recorder_forms::rebuild::CacheBuildOptions {
-        wanted_groups,
-        priority_groups: control.priority_groups.clone(),
-        codec: None,
-        cancel: control.cancel.clone(),
-        progress,
-        on_shard_ready: control.on_shard_ready.clone(),
-        cache_root: control.cache_root.clone(),
-    }
-}
-
-#[cfg(feature = "recording")]
-fn refresh_for_open(path: &Path, control: &OpenControl) -> io::Result<RefreshOutcome> {
-    check_cancelled(control.cancel.as_deref())?;
-    let _guard = refresh_lock::acquire(path, control.cancel.as_deref(), || {})?;
-    refresh_locked(path, control, None)
-}
-
-#[cfg(feature = "recording")]
-fn refresh_locked(path: &Path, control: &OpenControl, opened: Option<&Recorded>) -> io::Result<RefreshOutcome> {
-    check_cancelled(control.cancel.as_deref())?;
-    let source = match RefreshSource::open(path) {
-        Ok(src) => src,
-        Err(error) => return Ok(RefreshOutcome::Kept(Views::NotUpdated(error.to_string()))),
-    };
-    let src = &source.file;
-    if let Some(opened) = opened
-        && src.revision() != opened.revision
-    {
-        return Ok(RefreshOutcome::Kept(Views::NotUpdated("The recording changed while its analytics were updating".to_owned())));
-    }
-    if src.runs().is_empty() {
-        return Ok(RefreshOutcome::Unchanged);
-    }
-    let wanted = control.wanted_groups.clone().unwrap_or_else(recorder_forms::cache::all_group_names);
-    let already = match control.cache_root.as_deref() {
-        Some(root) => recorder_forms::local_cache::cached_groups_on_disk_in(root, src),
-        None => recorder_forms::local_cache::cached_groups_on_disk(src),
-    };
-    if wanted.is_subset(&already) {
-        return Ok(RefreshOutcome::Unchanged);
-    }
-    if src.damaged_roots() > 0 {
-        return Ok(RefreshOutcome::Kept(Views::NotUpdated(DAMAGED_SAVE.to_owned())));
-    }
-    match source.still_recording(path) {
-        Ok(true) => return Ok(RefreshOutcome::Kept(Views::StillRecording)),
-        Ok(false) => {}
-        Err(error) => return Ok(RefreshOutcome::Kept(Views::NotUpdated(error.to_string()))),
-    }
-    let facts = match facts_for_rebuild(src, opened) {
-        Ok(facts) => facts,
-        Err(error) => return Ok(RefreshOutcome::Kept(Views::NotUpdated(error.to_string()))),
-    };
-    let options = cache_options_from(control, wanted);
-    let result = recorder_forms::rebuild::build_groups_to_cache(src, &facts, &options);
-    recording_format::codec::release_encoder();
-    engine_allocation::collect();
-    match result {
-        Ok(_) => {
-            check_cancelled(control.cancel.as_deref())?;
-            if !source.still_same(path) {
-                return Ok(RefreshOutcome::Kept(Views::NotUpdated("The recording changed while its analytics were updating".to_owned())));
-            }
-            Ok(RefreshOutcome::Unchanged)
-        }
-        Err(error) if is_cancelled(&error) => Err(error),
-        Err(error) => Ok(RefreshOutcome::Kept(Views::NotUpdated(error.to_string()))),
-    }
-}
-
-#[cfg(feature = "recording")]
-pub fn refresh_if_stale(path: &Path) -> io::Result<Option<recorder_forms::rebuild::RebuildReport>> {
-    let _guard = refresh_lock::acquire(path, None, || {})?;
-    let source = RefreshSource::open(path)?;
-    let src = &source.file;
-    if src.runs().is_empty() {
-        return Ok(None);
-    }
-    if src.damaged_roots() > 0 || source.still_recording(path)? {
-        return Ok(None);
-    }
-    let wanted = recorder_forms::cache::all_group_names();
-    let already = recorder_forms::local_cache::cached_groups_on_disk(src);
-    if wanted.is_subset(&already) {
-        return Ok(None);
-    }
-    let facts = facts_for_rebuild(src, None)?;
-    let options = recorder_forms::rebuild::CacheBuildOptions {
-        wanted_groups: wanted,
-        ..recorder_forms::rebuild::CacheBuildOptions::default()
-    };
-    let report = recorder_forms::rebuild::build_groups_to_cache(src, &facts, &options)?;
-    if report.built_groups == 0 {
-        return Ok(None);
-    }
-    Ok(Some(recorder_forms::rebuild::RebuildReport {
-        rebuilt_groups: report.built_groups,
-        fresh_groups: report.cached_groups,
-        dropped_orphans: 0,
-        runs: report.runs,
-        total_hours: report.total_hours,
-    }))
-}
-
-#[cfg(feature = "recording")]
-pub fn rebuild_forms_file(src_path: &Path, dst_path: &Path, options: &recorder_forms::rebuild::RebuildOptions) -> io::Result<recorder_forms::rebuild::RebuildReport> {
-    let src = file::open_reading(src_path)?;
-    if dst_path.try_exists()? && same_file::is_same_file(src_path, dst_path)? {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "A rebuild needs a different output file from its input recording"));
-    }
-    if src.damaged_roots() > 0 {
-        return Err(invalid_static(DAMAGED_SAVE));
-    }
-    if file::saved_revision(&src)?.is_some_and(|saved| saved != src.revision()) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "The recording has unsaved changes"));
-    }
-    let (tmp, report) = rebuild_temporary(&src, dst_path.parent().unwrap_or(Path::new(".")), options, None)?;
-    if let Err(error) = std::fs::rename(&tmp, dst_path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(error);
-    }
-    Ok(report)
-}
-
-mod refresh_lock {
-    use std::collections::HashSet;
-    use std::io;
-    use std::marker::PhantomData;
-    use std::path::Path;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::{Condvar, LazyLock, Mutex, PoisonError};
-    use std::time::Duration;
-
-    use super::check_cancelled;
-
-    static ACTIVE: LazyLock<(Mutex<HashSet<String>>, Condvar)> = LazyLock::new(|| (Mutex::new(HashSet::new()), Condvar::new()));
-
-    fn fnv1a_128(bytes: &[u8]) -> u128 {
-        const OFFSET: u128 = 0x6c62272e07bb0142_62b821756295c58d;
-        const PRIME: u128 = 0x0000000001000000_000000000000013b;
-        let mut hash = OFFSET;
-        for &byte in bytes {
-            hash ^= u128::from(byte);
-            hash = hash.wrapping_mul(PRIME);
-        }
-        hash
-    }
-
-    fn key_of(path: &Path) -> String {
-        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        let text = canonical.to_string_lossy();
-        let normalised = if cfg!(windows) { text.to_lowercase() } else { text.into_owned() };
-        format!("{:032x}", fnv1a_128(normalised.as_bytes()))
-    }
-
-    pub(super) struct Guard {
-        key: String,
-        #[cfg(windows)]
-        os: windows::OsGuard,
-        #[cfg(not(windows))]
-        _os: std::fs::File,
-        _not_send: PhantomData<*mut ()>,
-    }
-
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            #[cfg(windows)]
-            self.os.release();
-            let (lock, cv) = &*ACTIVE;
-            lock.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.key);
-            cv.notify_all();
-        }
-    }
-
-    pub(super) fn is_active(path: &Path) -> bool {
-        let key = key_of(path);
-        let (lock, _) = &*ACTIVE;
-        if lock.lock().unwrap_or_else(PoisonError::into_inner).contains(&key) {
-            return true;
-        }
-        #[cfg(windows)]
-        {
-            windows::is_locked(&key)
-        }
-        #[cfg(not(windows))]
-        {
-            unix::is_locked(&key)
-        }
-    }
-
-    pub(super) fn acquire(path: &Path, cancel: Option<&AtomicBool>, on_waiting: impl Fn()) -> io::Result<Guard> {
-        let key = key_of(path);
-        let mut notified = false;
-        let mut notify = || {
-            if !notified {
-                notified = true;
-                on_waiting();
-            }
-        };
-
-        let (lock, cv) = &*ACTIVE;
-        loop {
-            check_cancelled(cancel)?;
-            let mut active = lock.lock().unwrap_or_else(PoisonError::into_inner);
-            if active.insert(key.clone()) {
-                drop(active);
-                break;
-            }
-            notify();
-            let _ = cv.wait_timeout(active, Duration::from_millis(50));
-        }
-
-        let release_local = || {
-            let mut active = lock.lock().unwrap_or_else(PoisonError::into_inner);
-            active.remove(&key);
-            cv.notify_all();
-        };
-
-        #[cfg(windows)]
-        let os = match windows::acquire(&key, cancel, &mut notify) {
-            Ok(guard) => guard,
-            Err(err) => {
-                release_local();
-                return Err(err);
-            }
-        };
-
-        #[cfg(not(windows))]
-        let _os = match unix::acquire(&key, cancel, &mut notify) {
-            Ok(file) => file,
-            Err(err) => {
-                release_local();
-                return Err(err);
-            }
-        };
-
-        Ok(Guard {
-            key,
-            #[cfg(windows)]
-            os,
-            #[cfg(not(windows))]
-            _os,
-            _not_send: PhantomData,
-        })
-    }
-
-    #[cfg(windows)]
-    mod windows {
-        use std::io;
-        use std::sync::atomic::AtomicBool;
-        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT};
-        use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
-        use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW, ReleaseMutex, WaitForSingleObject};
-
-        use super::super::check_cancelled;
-
-        pub(super) struct OsGuard {
-            handle: HANDLE,
-            released: bool,
-        }
-
-        impl OsGuard {
-            pub(super) fn release(&mut self) {
-                if !self.released && !self.handle.is_null() {
-                    self.released = true;
-                    // SAFETY: `self.handle` is a valid mutex handle owned and held by this thread.
-                    unsafe {
-                        ReleaseMutex(self.handle);
-                        CloseHandle(self.handle);
-                    }
-                }
-            }
-        }
-
-        impl Drop for OsGuard {
-            fn drop(&mut self) {
-                self.release();
-            }
-        }
-
-        fn mutex_name(key: &str) -> Vec<u16> {
-            format!("Local\\BattlePlan.Refresh.{key}").encode_utf16().chain([0]).collect()
-        }
-
-        pub(super) fn is_locked(key: &str) -> bool {
-            let name = mutex_name(key);
-            // SAFETY: `name` is a NUL-terminated UTF-16 string; the returned handle is closed below when non-null.
-            let handle = unsafe { OpenMutexW(SYNCHRONIZE, 0, name.as_ptr()) };
-            if handle.is_null() {
-                return false;
-            }
-            // SAFETY: `handle` is a valid mutex handle opened with `SYNCHRONIZE`; zero-timeout wait only probes ownership.
-            let wait = unsafe { WaitForSingleObject(handle, 0) };
-            if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
-                // SAFETY: this thread acquired the mutex above and immediately releases and closes it.
-                unsafe {
-                    ReleaseMutex(handle);
-                    CloseHandle(handle);
-                }
-                false
-            } else {
-                // SAFETY: `handle` is not owned by this thread and is closed here.
-                unsafe { CloseHandle(handle) };
-                wait == WAIT_TIMEOUT
-            }
-        }
-
-        pub(super) fn acquire(key: &str, cancel: Option<&AtomicBool>, notify: &mut impl FnMut()) -> io::Result<OsGuard> {
-            let name = mutex_name(key);
-            // SAFETY: `name` is a NUL-terminated UTF-16 string; `bInitialOwner` is 0 so ownership is acquired via wait below.
-            let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-            if handle.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: `handle` is a valid mutex handle created above.
-            let first = unsafe { WaitForSingleObject(handle, 0) };
-            if first == WAIT_OBJECT_0 || first == WAIT_ABANDONED {
-                return Ok(OsGuard { handle, released: false });
-            }
-            notify();
-            loop {
-                if let Err(err) = check_cancelled(cancel) {
-                    // SAFETY: this thread does not own the mutex and closes the handle before returning.
-                    unsafe { CloseHandle(handle) };
-                    return Err(err);
-                }
-                // SAFETY: `handle` is a valid mutex handle created above.
-                let wait = unsafe { WaitForSingleObject(handle, 50) };
-                if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
-                    return Ok(OsGuard { handle, released: false });
-                }
-                if wait != WAIT_TIMEOUT {
-                    let err = io::Error::last_os_error();
-                    // SAFETY: this thread does not own the mutex and closes the handle before returning.
-                    unsafe { CloseHandle(handle) };
-                    return Err(err);
-                }
-            }
-        }
-    }
-
-    #[cfg(not(windows))]
-    mod unix {
-        use std::fs::{File, OpenOptions};
-        use std::io;
-        use std::path::PathBuf;
-        use std::sync::atomic::AtomicBool;
-        use std::time::Duration;
-
-        use super::super::check_cancelled;
-
-        fn lock_path(key: &str) -> PathBuf {
-            std::env::temp_dir().join(format!("battleplan-refresh-{key}.lock"))
-        }
-
-        pub(super) fn is_locked(key: &str) -> bool {
-            let path = lock_path(key);
-            let Ok(file) = OpenOptions::new().read(true).write(true).open(&path) else {
-                return false;
-            };
-            matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
-        }
-
-        pub(super) fn acquire(key: &str, cancel: Option<&AtomicBool>, notify: &mut impl FnMut()) -> io::Result<File> {
-            let path = lock_path(key);
-            let file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path)?;
-            loop {
-                check_cancelled(cancel)?;
-                match file.try_lock() {
-                    Ok(()) => return Ok(file),
-                    Err(std::fs::TryLockError::WouldBlock) => {
-                        notify();
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
-                    Err(std::fs::TryLockError::Error(err)) => return Err(err),
-                }
-            }
-        }
     }
 }

@@ -12,7 +12,8 @@ use dataset::{CellKind, Descriptor, Identities, Instance, State};
 use recorder_forms::back::{self, Route};
 use recording::{Candidate, Choices, Evidence, Line, Run, RunId};
 use recording_facts::session::NO_IDENTITIES;
-use replay::campaign::recorded::{OpenControl, Recorded};
+use recorder_forms::recorded::{OpenControl, Viewed};
+use replay::campaign::recorded::Recorded;
 use views::{Base, Gain, Scope};
 use widget_core::model::Cell;
 use widget_core::TextValue;
@@ -270,11 +271,12 @@ fn history(reader: &recording::Reader, branch: Option<u64>, joins: &BTreeMap<u64
 }
 
 pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool, request: Option<(&Instance, [i32; 2])>, control: &OpenControl, on_waiting: &dyn Fn()) -> Result<Opened, Unread> {
-    use replay::campaign::recorded::{Refreshed, Threads, Views};
-    let immediate = Recorded::open_path_immediate_in(path, Threads::Global, control.cache_root.as_deref()).map_err(Unread::opening)?;
+    use recorder_forms::recorded::{Refreshed, Views, open_immediate};
+    use replay::campaign::recorded::Threads;
+    let Viewed { recorded: immediate, views } = open_immediate(path, Threads::Global, control.cache_root.as_deref()).map_err(Unread::opening)?;
     let (mut number, mut line, mut span) = history(immediate.reader(), branch, joins)?;
     let stale_before = recorder_forms::local_cache::missing_groups(immediate.reader());
-    let should_refresh = matches!(immediate.views, Views::Stale { .. } | Views::Updating)
+    let should_refresh = matches!(views, Views::Stale { .. } | Views::Updating)
         && request.is_none_or(|(inst, [from, to])| from >= span.first() && to <= span.last() && needs_group(&stale_before, inst));
     let recorded = if should_refresh {
         let mut narrow_control = control.clone();
@@ -287,9 +289,9 @@ pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, sh
             }
         }
         drop(immediate);
-        let current = match Recorded::refresh_in_background(path, Threads::Global, &narrow_control, on_waiting).map_err(Unread::opening)? {
-            Refreshed::Updated { recorded, .. } => *recorded,
-            Refreshed::Kept(_) => Recorded::open_path_immediate_in(path, Threads::Global, control.cache_root.as_deref()).map_err(Unread::opening)?,
+        let current = match recorder_forms::recorded::refresh(path, Threads::Global, &narrow_control, on_waiting, None).map_err(Unread::opening)? {
+            Refreshed::Updated { viewed, .. } => viewed.recorded,
+            Refreshed::Kept(_) => open_immediate(path, Threads::Global, control.cache_root.as_deref()).map_err(Unread::opening)?.recorded,
         };
         (number, line, span) = history(current.reader(), branch, joins)?;
         current

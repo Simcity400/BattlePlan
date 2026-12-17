@@ -1,4 +1,3 @@
-#[cfg(feature = "recording")]
 use replay_columnar::leaf::Writer as Bytes;
 use replay_columnar::{envelope, leaf::Reader};
 use replay_data::{BranchId, Hour};
@@ -23,9 +22,9 @@ pub const SESSION_FACTS_FORMAT: u32 = 1;
 const RESUME_FORMAT: u32 = 1;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Position {
-    pub(super) segment: u32,
-    pub(super) read: u64,
+pub struct Position {
+    pub segment: u32,
+    pub read: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,7 +59,7 @@ pub fn read_records(file: &RecordingFile) -> io::Result<(Records, Vec<RunEntry>)
     Ok((held, runs))
 }
 
-pub(super) fn reading(path: &Path) -> io::Result<File> {
+pub fn reading(path: &Path) -> io::Result<File> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
@@ -144,40 +143,37 @@ impl ReadAt for PooledFile {
     }
 }
 
-#[cfg(feature = "recording")]
-pub(super) fn put_blob(out: &mut Bytes, bytes: &[u8]) -> io::Result<()> {
+pub fn put_blob(out: &mut Bytes, bytes: &[u8]) -> io::Result<()> {
     out.varint(bytes.len() as u64)?;
     out.raw(bytes)
 }
 
-pub(super) fn blob(reader: &mut Reader<'_>) -> io::Result<Vec<u8>> {
+pub fn blob(reader: &mut Reader<'_>) -> io::Result<Vec<u8>> {
     let length = reader.count()?;
     Ok(reader.raw(length)?.to_vec())
 }
 
-pub(super) enum Saved {
+pub enum Saved {
     No,
     This,
     Earlier(Revision),
 }
 
-#[cfg_attr(not(feature = "recording"), expect(dead_code, reason = "a reader decodes the whole resume entry but reads only its saved revision and campaign; the live writer reads the rest"))]
-pub(super) struct ResumeState {
-    pub(super) source: Vec<u8>,
-    pub(super) capture: u32,
-    pub(super) at: Position,
-    pub(super) saved: Saved,
-    pub(super) identity: Vec<u8>,
-    pub(super) campaign: Vec<u8>,
-    pub(super) records: Vec<u8>,
-    pub(super) run: Option<RunEntry>,
-    pub(super) adapter: Vec<u8>,
-    pub(super) writers: Vec<u8>,
+pub struct ResumeState {
+    pub source: Vec<u8>,
+    pub capture: u32,
+    pub at: Position,
+    pub saved: Saved,
+    pub identity: Vec<u8>,
+    pub campaign: Vec<u8>,
+    pub records: Vec<u8>,
+    pub run: Option<RunEntry>,
+    pub adapter: Vec<u8>,
+    pub writers: Vec<u8>,
 }
 
 impl ResumeState {
-    #[cfg(feature = "recording")]
-    pub(super) fn encode(&self) -> io::Result<Vec<u8>> {
+    pub fn encode(&self) -> io::Result<Vec<u8>> {
         let mut out = Bytes::new();
         out.varint(u64::from(RESUME_FORMAT))?;
         put_blob(&mut out, &self.source)?;
@@ -212,7 +208,7 @@ impl ResumeState {
         Ok(out.into_bytes())
     }
 
-    pub(super) fn decode(raw: &[u8]) -> io::Result<ResumeState> {
+    pub fn decode(raw: &[u8]) -> io::Result<ResumeState> {
         let mut reader = Reader::new(raw);
         let format = reader.varint_u32()?;
         if format != RESUME_FORMAT {
@@ -239,7 +235,7 @@ impl ResumeState {
         Ok(ResumeState { source, capture, at, saved, identity, campaign, records, run, adapter, writers })
     }
 
-    pub(super) fn campaign_named(&self) -> io::Result<Option<Vec<u8>>> {
+    pub fn campaign_named(&self) -> io::Result<Option<Vec<u8>>> {
         if !self.campaign.is_empty() {
             return Ok(Some(self.campaign.clone()));
         }
@@ -249,8 +245,7 @@ impl ResumeState {
         Ok(Some(envelope::Identity::read_capture(&self.identity)?.campaign))
     }
 
-    #[cfg(feature = "recording")]
-    pub(super) fn outside(campaign: &[u8]) -> ResumeState {
+    pub fn outside(campaign: &[u8]) -> ResumeState {
         ResumeState {
             source: Vec::new(),
             capture: 0,
@@ -275,11 +270,42 @@ pub fn saved_revision(file: &RecordingFile) -> io::Result<Option<Revision>> {
     })
 }
 
+pub fn open_for_writing(options: &fs::OpenOptions, path: &Path) -> io::Result<File> {
+    let busy = || io::Error::new(io::ErrorKind::ResourceBusy, format!("{}: another writer has this recording open", path.display()));
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::{Foundation::ERROR_SHARING_VIOLATION, Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ}};
+        let mut options = options.clone();
+        match options.share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE).open(path) {
+            Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => return Err(busy()),
+            opened => opened?,
+        }
+    };
+    #[cfg(not(windows))]
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Err(busy()),
+            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+        }
+        let held = file.metadata()?;
+        let named = fs::metadata(path)?;
+        if (held.dev(), held.ino()) != (named.dev(), named.ino()) {
+            return Err(busy());
+        }
+    }
+    Ok(file)
+}
+
 pub fn holds_no_revision(path: &Path) -> bool {
     reading(path).is_ok_and(|file| matches!(RecordingFile::open(Arc::new(file)), Err(recording_format::Refused::NoRevision)))
 }
 
-pub(super) fn open_reading(path: &Path) -> io::Result<RecordingFile> {
+pub fn open_reading(path: &Path) -> io::Result<RecordingFile> {
     let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(reading(path)?);
     Ok(RecordingFile::open(read)?)
 }
@@ -306,7 +332,7 @@ pub fn holds_revision(path: &Path, revision: Revision) -> io::Result<bool> {
     Ok(prefix(reading(path)?, revision)?.is_some())
 }
 
-pub(super) fn prefix(file: File, revision: Revision) -> io::Result<Option<RecordingFile>> {
+pub fn prefix(file: File, revision: Revision) -> io::Result<Option<RecordingFile>> {
     if file.metadata()?.len() < revision.length {
         return Ok(None);
     }
@@ -326,7 +352,7 @@ pub fn newest(path: &Path) -> io::Result<Newest> {
     newest_in(&open_reading(path)?)
 }
 
-pub(super) fn require_intact(recording: &RecordingFile) -> Result<(), recording_format::Refused> {
+pub fn require_intact(recording: &RecordingFile) -> Result<(), recording_format::Refused> {
     if recording.damaged_roots() > 0 {
         return Err(recording_format::Refused::Damaged { what: "the latest revision", detail: "failed its integrity check. Start a new file to continue recording.".into() });
     }

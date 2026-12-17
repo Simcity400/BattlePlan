@@ -757,7 +757,7 @@ struct Progressing {
 struct OpeningProgress {
     token: Token,
     cancel: Arc<std::sync::atomic::AtomicBool>,
-    rx: std::sync::mpsc::Receiver<replay::campaign::recorded::UpdateProgress>,
+    rx: std::sync::mpsc::Receiver<recorder_forms::rebuild::RebuildProgress>,
     latest: Option<app_base::ui_types::SaveUpgrade>,
 }
 
@@ -775,9 +775,9 @@ fn next_refresh_signal(rx: &std::sync::mpsc::Receiver<RefreshSignal>) -> Option<
 
 enum RefreshSignal {
     Waiting,
-    Progress(replay::campaign::recorded::UpdateProgress),
+    Progress(recorder_forms::rebuild::RebuildProgress),
     ShardReady { reader: Arc<Reader>, groups: Vec<String> },
-    Done(Box<std::io::Result<Result<(Recording, Reader), replay::campaign::recorded::Views>>>),
+    Done(Box<std::io::Result<Result<(Recording, Reader), recorder_forms::recorded::Views>>>),
 }
 
 enum RefreshWork {
@@ -1210,7 +1210,7 @@ pub struct Shell {
     pub(crate) full_screen: Option<FullScreen>,
     pub agent: Option<String>,
     pub agent_stop: bool,
-    agent_refresh: BTreeMap<PathBuf, replay::campaign::recorded::CanWriteIn>,
+    agent_refresh: BTreeMap<PathBuf, recorder_forms::recorded::CanWriteIn>,
     overlaying: Option<Overlaying>,
     popout_central: egui::Rect,
     popout_menu_scene: Option<(scene_render::WidgetId, scene_marks::Scene)>,
@@ -1362,17 +1362,17 @@ fn unit_grid() -> Result<app_state::layout::GridMetrics, String> {
     Ok(app_state::layout::GridMetrics { row: unit.grid.row, gap: unit.grid.gap, least: unit.grid.least })
 }
 
-fn make_opening(token: Token, wake: &Arc<dyn Fn() + Send + Sync>) -> (OpeningProgress, replay::campaign::recorded::OpenControl) {
+fn make_opening(token: Token, wake: &Arc<dyn Fn() + Send + Sync>) -> (OpeningProgress, recorder_forms::recorded::OpenControl) {
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (tx, rx) = std::sync::mpsc::channel();
     let wake = Arc::clone(wake);
-    let progress = Arc::new(move |update: replay::campaign::recorded::UpdateProgress| {
+    let progress = Arc::new(move |update: recorder_forms::rebuild::RebuildProgress| {
         let _ = tx.send(update);
         (wake)();
     });
     (
         OpeningProgress { token, cancel: Arc::clone(&cancel), rx, latest: None },
-        replay::campaign::recorded::OpenControl { cancel: Some(cancel), progress: Some(progress), ..Default::default() },
+        recorder_forms::recorded::OpenControl { cancel: Some(cancel), progress: Some(progress), ..Default::default() },
     )
 }
 
@@ -8236,7 +8236,7 @@ impl Shell {
         self.opening.clear();
     }
 
-    fn begin_opening(&mut self, role: Role, token: Token) -> replay::campaign::recorded::OpenControl {
+    fn begin_opening(&mut self, role: Role, token: Token) -> recorder_forms::recorded::OpenControl {
         self.tab_prewarm.cancel();
         let (entry, control) = make_opening(token, &self.wake);
         if let Some(previous) = self.opening.insert(role, entry) {
@@ -8283,7 +8283,7 @@ impl Shell {
         }
     }
 
-    pub(crate) fn guard_agent_open(&mut self, path: PathBuf, guard: replay::campaign::recorded::CanWriteIn) {
+    pub(crate) fn guard_agent_open(&mut self, path: PathBuf, guard: recorder_forms::recorded::CanWriteIn) {
         self.agent_refresh.retain(|held, _| self.app.campaigns().holding(held).is_some());
         self.agent_refresh.insert(path, guard);
     }
@@ -8408,7 +8408,7 @@ impl Shell {
         let (tx, rx) = std::sync::mpsc::channel();
         let wake_progress = Arc::clone(&self.wake);
         let tx_progress = tx.clone();
-        let progress = Arc::new(move |update: replay::campaign::recorded::UpdateProgress| {
+        let progress = Arc::new(move |update: recorder_forms::rebuild::RebuildProgress| {
             let _ = tx_progress.send(RefreshSignal::Progress(update));
             (wake_progress)();
         });
@@ -8443,7 +8443,7 @@ impl Shell {
         };
         let published = Arc::clone(&self.published);
         let caller = self.agent_refresh.get(&path).cloned();
-        let control = replay::campaign::recorded::OpenControl {
+        let control = recorder_forms::recorded::OpenControl {
             cancel: Some(Arc::clone(&cancel)),
             progress: Some(progress),
             can_write_in: Some(Arc::new(move |folder| {
@@ -8523,14 +8523,14 @@ impl Shell {
         &mut self,
         role: Role,
         from_revision: String,
-        result: std::io::Result<Result<(Recording, Reader), replay::campaign::recorded::Views>>,
+        result: std::io::Result<Result<(Recording, Reader), recorder_forms::recorded::Views>>,
     ) {
         let current = match self.app.campaigns().slot(role).map(app_state::session::Slot::state) {
             Some(Campaign::Open { recording, following: None, .. }) if recording.revision == from_revision => recording.clone(),
             _ => return,
         };
         let result = match result {
-            Ok(Ok((updated, _))) if updated.origin != current.origin => Ok(Err(replay::campaign::recorded::Views::NotUpdated(io::CHANGED_WHILE_OPENING.to_owned()))),
+            Ok(Ok((updated, _))) if updated.origin != current.origin => Ok(Err(recorder_forms::recorded::Views::NotUpdated(io::CHANGED_WHILE_OPENING.to_owned()))),
             result => result,
         };
         match result {
@@ -8567,7 +8567,7 @@ impl Shell {
                 self.dashboard.set_analytics_updating(role, None);
             }
             Err(error) => {
-                let views = replay::campaign::recorded::Views::NotUpdated(error.to_string());
+                let views = recorder_forms::recorded::Views::NotUpdated(error.to_string());
                 let mut updated = current;
                 updated.notices.retain(|notice| !matches!(notice, app_state::session::Notice::Analytics { .. }));
                 if let Some(detail) = app_details::native::analytics_notice(&views) {
@@ -8612,9 +8612,9 @@ impl Shell {
                 self.paused_analytics_for_export = false;
                 let readers: Vec<(Role, Arc<Reader>)> = self.readers.iter().map(|(&role, reader)| (role, Arc::clone(reader))).collect();
                 for (role, reader) in readers {
-                    match reader.native().recorded().views {
-                        replay::campaign::recorded::Views::Stale { .. } => self.queue_analytics_refresh(role, &reader, false),
-                        replay::campaign::recorded::Views::Updating => self.queue_analytics_refresh(role, &reader, true),
+                    match reader.native().views() {
+                        recorder_forms::recorded::Views::Stale { .. } => self.queue_analytics_refresh(role, &reader, false),
+                        recorder_forms::recorded::Views::Updating => self.queue_analytics_refresh(role, &reader, true),
                         _ => {}
                     }
                 }
@@ -9381,9 +9381,9 @@ impl Shell {
                     if self.keep_shared_caches {
                         self.cancel_analytics_refresh(role);
                     } else {
-                        match reader.native().recorded().views {
-                            replay::campaign::recorded::Views::Stale { .. } => self.queue_analytics_refresh(role, &reader, false),
-                            replay::campaign::recorded::Views::Updating => self.queue_analytics_refresh(role, &reader, true),
+                        match reader.native().views() {
+                            recorder_forms::recorded::Views::Stale { .. } => self.queue_analytics_refresh(role, &reader, false),
+                            recorder_forms::recorded::Views::Updating => self.queue_analytics_refresh(role, &reader, true),
                             _ => self.cancel_analytics_refresh(role),
                         }
                     }

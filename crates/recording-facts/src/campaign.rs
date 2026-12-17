@@ -1,5 +1,5 @@
 use dataset::definitions::Definitions;
-use dataset::live::{At, Generation};
+use recording_line::{At, Generation};
 use recording::{Cell, ColumnId, Field, Keys, Line, Reader, TableId};
 use replay_data::rows::TableId as Recorded;
 

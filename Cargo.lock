@@ -321,9 +321,11 @@ dependencies = [
  "native-world",
  "platform",
  "playback-clock",
+ "recorder-forms",
  "recording",
  "recording-facts",
  "recording-format",
+ "recording-line",
  "replay",
  "replay-data",
  "replay-files",
@@ -531,6 +533,7 @@ dependencies = [
  "replay-data",
  "replay-files",
  "replay-frame",
+ "replay-live",
  "replay-recording",
  "replay-settings",
  "rfd",
@@ -1254,7 +1257,6 @@ dependencies = [
  "engine-executable",
  "engine-native-land",
  "recorder-derive-framework",
- "replay",
  "replay-derive",
  "replay-identity",
  "smallvec",
@@ -3779,6 +3781,7 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "replay-journal",
+ "replay-live",
  "replay-recording",
  "replay-settings",
  "serde",
@@ -4702,10 +4705,10 @@ dependencies = [
  "platform",
  "recorder-derive",
  "recording-facts",
- "replay",
  "replay-capture-spool",
  "replay-data",
  "replay-frame",
+ "replay-live",
  "replay-spool",
  "serde",
  "uuid",
@@ -4814,6 +4817,7 @@ dependencies = [
  "recording",
  "recording-facts",
  "recording-identities",
+ "recording-line",
  "replay-columnar",
  "replay-data",
  "scene-marks",
@@ -7282,6 +7286,7 @@ version = "0.1.0"
 dependencies = [
  "dataset",
  "game-model",
+ "recording-line",
  "replay-data",
  "views",
  "widget-data",
@@ -8425,6 +8430,7 @@ dependencies = [
  "replay-files",
  "replay-frame",
  "replay-journal",
+ "replay-live",
  "replay-recording",
  "replay-settings",
  "serde",
@@ -8633,12 +8639,17 @@ dependencies = [
  "platform",
  "rayon",
  "recording",
+ "recording-facts",
  "recording-format",
+ "recording-line",
  "recording-writer",
+ "replay",
  "replay-columnar",
  "replay-data",
  "replay-frame",
+ "same-file",
  "widget-data",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9358,6 +9369,7 @@ dependencies = [
  "replay-files",
  "replay-frame",
  "replay-journal",
+ "replay-live",
  "replay-recording",
  "replay-settings",
  "serde_json",
@@ -9377,11 +9389,11 @@ dependencies = [
 name = "recording"
 version = "0.1.0"
 dependencies = [
- "dataset",
  "engine-allocation",
  "job-priority",
  "rayon",
  "recording-format",
+ "recording-line",
  "replay-columnar",
  "replay-data",
  "replay-frame",
@@ -9414,6 +9426,7 @@ dependencies = [
  "dataset",
  "engine-executable",
  "recording",
+ "recording-line",
  "replay-capture-spool",
  "replay-data",
  "replay-frame",
@@ -9443,12 +9456,20 @@ dependencies = [
  "engine-executable",
  "recording",
  "recording-facts",
+ "recording-line",
  "replay-data",
  "replay-frame",
  "replay-looks",
  "scene-marks",
  "scene-style",
  "widget-data",
+]
+
+[[package]]
+name = "recording-line"
+version = "0.1.0"
+dependencies = [
+ "blake3",
 ]
 
 [[package]]
@@ -9523,21 +9544,14 @@ name = "replay"
 version = "0.1.0"
 dependencies = [
  "engine-allocation",
- "recorder-derive-framework",
- "recorder-forms",
  "recording",
- "recording-facts",
  "recording-format",
  "recording-writer",
  "replay-capture-spool",
  "replay-columnar",
  "replay-data",
  "replay-frame",
- "replay-journal",
  "replay-recording",
- "same-file",
- "serde_json",
- "widget-data",
  "windows-sys 0.61.2",
 ]
 
@@ -9662,6 +9676,27 @@ dependencies = [
  "replay-frame",
  "replay-recording",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "replay-live"
+version = "0.1.0"
+dependencies = [
+ "engagement-fold",
+ "engine-allocation",
+ "recorder-derive-framework",
+ "recording",
+ "recording-facts",
+ "recording-format",
+ "recording-writer",
+ "replay",
+ "replay-capture-spool",
+ "replay-columnar",
+ "replay-data",
+ "replay-frame",
+ "replay-journal",
+ "replay-recording",
+ "serde_json",
 ]
 
 [[package]]
@@ -11257,7 +11292,6 @@ dependencies = [
  "png",
  "pollster",
  "recording",
- "replay",
  "replay-columnar",
  "replay-data",
  "replay-files",

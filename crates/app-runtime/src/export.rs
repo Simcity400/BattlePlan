@@ -2027,7 +2027,7 @@ fn run_export_with_profile(
     } else {
         Some(cache.join("viewer").join("form-cache"))
     };
-    let opening = replay::campaign::recorded::OpenControl {
+    let opening = recorder_forms::recorded::OpenControl {
         cancel: Some(Arc::clone(&control.stop)),
         can_write_in: Some(Arc::new(move |folder| guarded.can_refresh_in(folder))),
         replaced_in_place,

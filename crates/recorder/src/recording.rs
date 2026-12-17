@@ -376,7 +376,7 @@ struct IdlePace {
     step: std::sync::atomic::AtomicU32,
 }
 
-impl replay::campaign::live::Pace for IdlePace {
+impl replay_live::Pace for IdlePace {
     fn background(&self) {
         if let Err(error) = job_priority::worker(true) {
             eprintln!("Compaction while recording keeps normal priority: {error}");

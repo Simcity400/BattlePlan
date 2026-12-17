@@ -13,6 +13,7 @@ bench = false
 
 [dependencies]
 dataset.workspace = true
+recording-line.workspace = true
 game-model.workspace = true
 replay-data.workspace = true
 views.workspace = true

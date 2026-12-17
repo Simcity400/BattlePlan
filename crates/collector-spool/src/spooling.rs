@@ -5714,7 +5714,8 @@ pub(crate) fn session() -> SessionStart {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use replay::{campaign::SeekResult, campaign::fixtures::Written, campaign::recorded::Recorded as Recording};
+    use replay::{campaign::SeekResult, campaign::recorded::Recorded as Recording};
+    use replay_live::fixtures::Written;
     use replay_data::{rows::Recorded, rows::TableId};
     use replay_frame::frame::DecodedFrame;
 
@@ -5969,7 +5970,7 @@ mod tests {
                     )
                 })
                 .collect();
-            let replay = replay::campaign::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &segments).unwrap();
+            let replay = replay_live::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &segments).unwrap();
             let row_path = directory.join("paused.battleplan");
             replay.write_atomic(&row_path).unwrap();
             let history = replay.into_history().unwrap();
@@ -6058,7 +6059,7 @@ mod tests {
                 )
             })
             .collect();
-        let replay = replay::campaign::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &segments).unwrap();
+        let replay = replay_live::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &segments).unwrap();
         let row_path = directory.join("reactivated.battleplan");
         replay.write_atomic(&row_path).unwrap();
         for path in [row_path] {
@@ -6199,7 +6200,7 @@ mod tests {
                 )
             })
             .collect();
-        let replay = replay::campaign::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &segments).unwrap();
+        let replay = replay_live::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &segments).unwrap();
         let row_path = directory.join("submit-retry.battleplan");
         replay.write_atomic(&row_path).unwrap();
         let recording = replay::campaign::recorded::Recorded::open_path(&row_path).unwrap();
@@ -6307,7 +6308,7 @@ mod tests {
                     )
                 })
                 .collect();
-            let row = replay::campaign::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &segments).unwrap();
+            let row = replay_live::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &segments).unwrap();
             assert_eq!(row.branches.len(), 2);
             assert_eq!(
                 row.recorded_hours(current).unwrap().len(),
@@ -6449,7 +6450,7 @@ mod tests {
             summary(&records(&after)),
             ["session", "branch", "hour 30", "detach"]
         );
-        let replay = replay::campaign::fixtures::written_recovered(
+        let replay = replay_live::fixtures::written_recovered(
             recorder_derive::writers(),
             ID.to_vec(),
             &[
@@ -8147,7 +8148,7 @@ mod tests {
             .iter()
             .map(|(&index, bytes)| (index, recover_prefix(bytes)))
             .collect();
-        let replay = replay::campaign::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &recovered).unwrap();
+        let replay = replay_live::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &recovered).unwrap();
         assert_eq!(replay.recorded_hours(first).unwrap(), vec![10, 11]);
         assert!(matches!(
             replay.seek(first, 11).unwrap(),
@@ -8210,7 +8211,7 @@ mod tests {
             .iter()
             .map(|(&index, bytes)| (index, recover_prefix(bytes)))
             .collect();
-        let replay = replay::campaign::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &recovered).unwrap();
+        let replay = replay_live::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &recovered).unwrap();
         assert_eq!(replay.recorded_hours(first).unwrap(), vec![10, 11, 12]);
         assert_eq!(replay.recorded_hours(reloaded).unwrap(), vec![11]);
         assert_eq!(
@@ -8274,7 +8275,7 @@ mod tests {
             .iter()
             .map(|(&index, bytes)| (index, recover_prefix(bytes)))
             .collect();
-        let replay = replay::campaign::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &recovered).unwrap();
+        let replay = replay_live::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &recovered).unwrap();
         assert_eq!(replay.recorded_hours(branch).unwrap(), vec![10]);
         assert!(replay.gaps.is_empty());
         assert!(replay.controls.iter().any(|record| matches!(record,
@@ -8288,7 +8289,7 @@ mod tests {
             .iter()
             .map(|(&index, bytes)| (index, recover_prefix(bytes)))
             .collect();
-        replay::campaign::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &recovered).unwrap()
+        replay_live::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &recovered).unwrap()
     }
 
     fn event_losses(replay: &Recording) -> Vec<(BranchId, i32, i32)> {

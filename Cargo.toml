@@ -65,6 +65,7 @@ timeline = { path = "crates/timeline" }
 dataset = { path = "crates/dataset" }
 fold-shapes = { path = "crates/fold-shapes" }
 recording-format = { path = "crates/recording-format" }
+recording-line = { path = "crates/recording-line" }
 recording-writer = { path = "crates/recording-writer" }
 recorder = { path = "crates/recorder" }
 recorder-forms = { path = "crates/recorder-forms" }
@@ -378,7 +379,8 @@ proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 taffy = "0.16.1"
 job-priority = { path = "crates/job-priority" }
 platform = { path = "crates/platform" }
-replay = { path = "crates/replay", default-features = false }
+replay = { path = "crates/replay" }
+replay-live = { path = "crates/replay-live" }
 replay-settings = { path = "crates/replay-settings" }
 replay-recording = { path = "crates/replay-recording" }
 replay-journal = { path = "crates/replay-journal" }

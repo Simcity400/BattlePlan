@@ -10,6 +10,7 @@ pub mod local_cache;
 pub mod logs;
 pub mod named;
 pub mod rebuild;
+pub mod recorded;
 mod save;
 pub mod streams;
 pub mod windows;
@@ -48,10 +49,6 @@ pub fn input_tables() -> Vec<RecordedTable> {
     tables.sort_unstable();
     tables.dedup();
     tables
-}
-
-pub fn inline_input_tables() -> Vec<RecordedTable> {
-    engagement_fold::fold::tables()
 }
 
 pub fn registrations() -> impl Iterator<Item = Registration> {

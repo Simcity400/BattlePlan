@@ -37,7 +37,7 @@ The crate `recording` is the one reader every part of the app reads through, one
 
 ## The recorder
 
-The recorder writes the format through the crate `recording-writer`; the live writer (`replay::campaign::live`) drives it from the collector's journal.
+The recorder writes the format through the crate `recording-writer`; the live writer (crate `replay-live`) drives it from the collector's journal.
 
 26. **An hour costs its changes.** The recorder keeps every table's current rows in its store; each hour the transposer reads the store's record of the hour (rows born, rows that died, cells written, standing changed, log rows appended) and describes only those to the file, so the hour's cost is its changes. Only a run's first hour is read whole. Every recorded table is declared at the run's start; every state table can be truncated; a column's class follows its table's refresh. The derived forms plug in at one call per hour after the transposer (`Forms`).
 27. **A key born or dead this hour is born or dead for this hour's calls.** `StateTable::is_alive` answers for the hour being written; `was_alive` gives the committed state. A key born and dead in one hour is never alive; dead and born again in one hour is a rebirth.

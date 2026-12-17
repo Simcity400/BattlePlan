@@ -2,6 +2,8 @@ use std::sync::Arc;
 
 pub type Reason = Arc<str>;
 
+pub const GAP: &str = "This hour was not recorded";
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Revision {
     pub number: u64,
@@ -11,8 +13,18 @@ pub struct Revision {
 
 impl Revision {
     pub fn identity(self) -> Vec<u8> {
-        crate::revision_identity(self)
+        revision_identity(self)
     }
+}
+
+pub fn revision_identity(revision: Revision) -> Vec<u8> {
+    const IDENTITY_DOMAIN: &[u8] = b"battleplan-recording-revision/v3";
+    let mut out = Vec::with_capacity(IDENTITY_DOMAIN.len() + 32);
+    out.extend_from_slice(IDENTITY_DOMAIN);
+    out.extend_from_slice(&revision.number.to_le_bytes());
+    out.extend_from_slice(&revision.length.to_le_bytes());
+    out.extend_from_slice(&revision.root);
+    out
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -92,5 +104,3 @@ pub fn line_of(branch: u64, tip: u32, stretches: &[(u32, i32, i32)]) -> LineId {
     bytes.copy_from_slice(&digest.as_bytes()[..8]);
     LineId(u64::from_le_bytes(bytes))
 }
-
-pub const GAP: &str = widget_data::missing::HOUR_NOT_RECORDED;

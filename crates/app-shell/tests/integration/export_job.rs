@@ -522,7 +522,7 @@ fn a_saved_revision_appended_mid_job_leaves_the_frozen_run_unchanged_on_one_read
     let grown = std::thread::scope(|scope| {
         let job = scope.spawn(|| {
             let then: Box<dyn FnOnce() + Send> = Box::new(move || {
-                replay::campaign::live::revise(&appended, None, None, true).expect("a later saved revision is appended to the file");
+                replay_live::revise(&appended, None, None, true).expect("a later saved revision is appended to the file");
             });
             let mut hold = Hold { stage: Stage::Read, frame: 0, held: held_tx, release: release_rx, then: Some(then), hashes: Hashes::default() };
             let run = Run { recipe: &recipe, reader: &reader, device: &gpu_device, text: text(), art: None, published: &shared, worker: None, control: &control, work: Work { job: 7, generation: 1 } };

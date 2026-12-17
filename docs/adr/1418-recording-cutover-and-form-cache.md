@@ -97,8 +97,8 @@ Rebuilding 210 stale forms over 65,107 hours takes several hundred CPU-seconds. 
 - **Command-line and tray-app reads**:
   - `recording info`, `recording branches`, and the tray app's library listing open immediately without rewriting the file; `recording info` reports `analytics.state` honestly as `"current"`, `"updating"`, `"stale"` (with `staleGroups` / `totalGroups`), `"thisSessionOnly"`, `"stillRecording"`, or `"notUpdated"`.
   - `data read` and `data export` open immediately; if the requested dataset (and `world.holders` when needed) requires no stale form, they read immediately without rewriting. If it requires a stale form on a finished recording, they coordinate on the per-file refresh lock (waiting for an in-flight desktop refresh or running the refresh synchronously) so they never print a stale reading as current; on a recording still being recorded they refuse by name (`data.notUpToDate`).
-  - `render`, `export`, and any command needing full derived views refresh through the same serialized `Recorded::open_path` path.
-- **Every app binary refreshes**: The refresh lives behind `replay`'s `recording` feature, so `battleplan.exe`, `battleplan-dev` (including `dev-app`, which inherits `release` optimization for all fold crates), and `battleplan-cli` share the exact same rebuild and locking engine.
+  - `render`, `export`, and any command needing full derived views refresh through the same serialized forms-aware open (`recorder_forms::recorded::open`).
+- **Every app binary refreshes**: The refresh lives in `recorder-forms` (`recorder_forms::recorded`), which every app binary links, so `battleplan.exe`, `battleplan-dev` (including `dev-app`, which inherits `release` optimization for all fold crates), and `battleplan-cli` share the exact same rebuild and locking engine. The plain reader in `replay` never refreshes or loads the form cache, so the collector, the recorder and the map's own reader open recordings the same way whatever else is built alongside them.
 
 ## Measured results on Spain after changes
 

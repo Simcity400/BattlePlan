@@ -48,7 +48,7 @@ map-snow = { workspace = true }
 png = { workspace = true }
 pollster = { workspace = true }
 recording.workspace = true
-replay = { workspace = true, features = ["recorded"] }
+replay.workspace = true
 replay-settings.workspace = true
 replay-recording.workspace = true
 replay-columnar = { workspace = true }

@@ -67,7 +67,7 @@ tap-foreign-probe = ["collector-observers/tap-foreign-probe", "collector-map-cap
 technology_changes = ["country_input_changes", "collector-observers/technology_changes", "collector-map-capture/technology_changes", "collector-capture/technology_changes"]
 template_changes = ["collector-capture/template_changes"]
 territory_changes = ["collector-observers/territory_changes", "collector-map-capture/territory_changes", "collector-capture/territory_changes"]
-test-support = ["replay/test-support", "replay-capture-spool/test-support", "replay-journal/test-support", "collector-capture/test-support", "collector-certificates/test-support", "collector-characters/test-support", "collector-extended-support/test-support", "collector-factions/test-support", "collector-fuel-awards/test-support", "collector-governance/test-support", "collector-hook-failures/test-support", "collector-intel/test-support", "collector-lexical/test-support", "collector-map-capture/test-support", "collector-map-events/test-support", "collector-memory/test-support", "collector-metadata/test-support", "collector-naval-management/test-support", "collector-observers/test-support", "collector-operation-outcomes/test-support", "collector-output/test-support", "collector-player-commands/test-support", "collector-politics/test-support", "collector-primitives/test-support", "collector-projects/test-support", "collector-stability/test-support", "collector-workers/test-support", "dep:collector-test-support"]
+test-support = ["replay-capture-spool/test-support", "replay-journal/test-support", "collector-capture/test-support", "collector-certificates/test-support", "collector-characters/test-support", "collector-extended-support/test-support", "collector-factions/test-support", "collector-fuel-awards/test-support", "collector-governance/test-support", "collector-hook-failures/test-support", "collector-intel/test-support", "collector-lexical/test-support", "collector-map-capture/test-support", "collector-map-events/test-support", "collector-memory/test-support", "collector-metadata/test-support", "collector-naval-management/test-support", "collector-observers/test-support", "collector-operation-outcomes/test-support", "collector-output/test-support", "collector-player-commands/test-support", "collector-politics/test-support", "collector-primitives/test-support", "collector-projects/test-support", "collector-stability/test-support", "collector-workers/test-support", "dep:collector-test-support"]
 unit_leader_changes = ["roster_changes", "naval_tree_changes", "collector-observers/unit_leader_changes", "collector-map-capture/unit_leader_changes", "collector-capture/unit_leader_changes"]
 unit_leader_trait_changes = ["naval_tree_changes", "collector-observers/unit_leader_trait_changes", "collector-map-capture/unit_leader_trait_changes", "collector-capture/unit_leader_trait_changes"]
 variable_changes = ["collector-intel/variable_changes", "collector-capture/variable_changes"]
@@ -82,7 +82,7 @@ world_input_changes = ["collector-observers/world_input_changes", "collector-map
 engine-native-memory.workspace = true
 engine-native-politics.workspace = true
 engine-native-air.workspace = true
-replay = { workspace = true, default-features = false, features = ["recorded"] }
+replay.workspace = true
 replay-capture-spool = { workspace = true, features = ["journal"] }
 replay-files = { workspace = true, features = ["recording"] }
 replay-journal = { workspace = true, features = ["journal"] }
@@ -131,7 +131,7 @@ collector-test-support = { workspace = true, optional = true }
 [dev-dependencies]
 engine-native-parts = { workspace = true, features = ["test-support"] }
 recording-format.workspace = true
-replay = { workspace = true, features = ["test-support"] }
+replay-live = { workspace = true, features = ["test-support"] }
 replay-capture-spool = { workspace = true, features = ["test-support"] }
 replay-journal = { workspace = true, features = ["test-support"] }
 replay-settings.workspace = true
@@ -227,9 +227,9 @@ dataset = { workspace = true, features = ["test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive-framework = { workspace = true, features = ["test-support"] }
-replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
+replay-live = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-either = { workspace = true }
 unify-smallvec = { workspace = true }
@@ -292,9 +292,9 @@ dataset = { workspace = true, features = ["test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive-framework = { workspace = true, features = ["test-support"] }
-replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
+replay-live = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-either = { workspace = true }
 unify-smallvec = { workspace = true }

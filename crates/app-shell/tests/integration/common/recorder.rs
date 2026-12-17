@@ -82,13 +82,13 @@ impl Campaign {
     }
 
     pub fn uninterrupted(&self, path: &Path, hours: Range<i32>) {
-        replay::campaign::fixtures::record_with_facts(path, recorder_derive::writers(), CAMPAIGN.as_bytes(), &[self.records(hours)], self.pack.clone()).expect("the uninterrupted recording is written with its game facts in hand, as the recorder writes it");
+        replay_live::fixtures::record_with_facts(path, recorder_derive::writers(), CAMPAIGN.as_bytes(), &[self.records(hours)], self.pack.clone()).expect("the uninterrupted recording is written with its game facts in hand, as the recorder writes it");
     }
 
     #[cfg(windows)]
     pub fn spool(&self, output: &Path, hours: Range<i32>, finished: bool) -> std::path::PathBuf {
         let session = output.join("sessions").join("session-1");
-        replay::campaign::fixtures::write_journal(&session.join(CAMPAIGN), 0, CAMPAIGN.as_bytes(), &[self.records(hours)], finished).expect("the collector's journal is written");
+        replay_live::fixtures::write_journal(&session.join(CAMPAIGN), 0, CAMPAIGN.as_bytes(), &[self.records(hours)], finished).expect("the collector's journal is written");
         let facts = replay::campaign::encode_session_facts(&self.identity, &self.pack).expect("the session's game facts encode");
         std::fs::write(session.join(replay::campaign::SESSION_FACTS_FILE), facts).unwrap();
         let mut start = dashboard_core::test_fixtures::session(1);
