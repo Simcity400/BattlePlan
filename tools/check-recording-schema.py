@@ -2,12 +2,12 @@
 
 usage: python tools/check-recording-schema.py --against REF
 
-crates/recording-format/schema-v1.json is written from the table registry by the app-shell
-end-to-end test recording_schema, which also refuses any change to a table or column the file
-already lists. A pull request can still edit the file and the registry together, so this check
+crates/recording-format/schema-v1.json is written from the table registry by recording-format's
+schema_tests, which also refuse any change to a table or column the file already lists. A pull request can still edit the file and the registry together, so this check
 compares the file with its copy at the merge base with REF: no table removed, renamed, re-shaped
-or given another key width, and no column removed, renamed, reordered or retyped. Only new tables
-and new trailing columns may appear. Exits 1 on any failure.
+or given another key width, and no column removed or reordered, and no column fact the base
+records (name, kind, storage, the step its numbers are stored in) changed or no longer recorded.
+Only new tables, new trailing columns and newly recorded facts may appear. Exits 1 on any failure.
 """
 import argparse
 import json
@@ -18,10 +18,21 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_REL = "crates/recording-format/schema-v1.json"
 SCHEMA = ROOT / SCHEMA_REL
+FIRST_FACTS = ["kind", "name", "stored"]
 
 
 def tables_by_id(data: dict) -> dict[int, dict]:
     return {entry["id"]: entry for entry in data.get("tables", [])}
+
+
+def facts(data: dict) -> list[str]:
+    return data.get("facts", FIRST_FACTS)
+
+
+def fact(column: dict, name: str):
+    if name == "step":
+        return column.get("step"), column.get("stepElements")
+    return column.get(name)
 
 
 def base_schema(against: str) -> dict | None:
@@ -45,9 +56,15 @@ def base_schema(against: str) -> dict | None:
     return json.loads(show.stdout)
 
 
-def check_monotonic(old_tables: dict[int, dict], new_tables: dict[int, dict]) -> list[str]:
+def check_monotonic(old_schema: dict, new_schema: dict) -> list[str]:
     errors: list[str] = []
-    for tid, old in sorted(old_tables.items()):
+    old_facts, new_facts = facts(old_schema), facts(new_schema)
+    for name in old_facts:
+        if name not in new_facts:
+            errors.append(f"breaking schema change: {SCHEMA_REL} no longer records each column's {name}")
+    kept = [name for name in old_facts if name in new_facts]
+    new_tables = tables_by_id(new_schema)
+    for tid, old in sorted(tables_by_id(old_schema).items()):
         new = new_tables.get(tid)
         if new is None:
             errors.append(f"breaking schema change: table {old['name']} (id {tid}) was removed from {SCHEMA_REL}")
@@ -64,16 +81,12 @@ def check_monotonic(old_tables: dict[int, dict], new_tables: dict[int, dict]) ->
             errors.append(f"breaking schema change: table {old['name']} (id {tid}) shrank from {len(old_cols)} to {len(new_cols)} columns")
             continue
         for idx, (oc, nc) in enumerate(zip(old_cols, new_cols)):
-            if oc.get("name") != nc.get("name"):
-                errors.append(
-                    f"breaking schema change: table {old['name']} column {idx} "
-                    f"changed from {oc.get('name')} to {nc.get('name')}"
-                )
-            if oc["kind"] != nc["kind"] or oc["stored"] != nc["stored"]:
-                errors.append(
-                    f"breaking schema change: table {old['name']} (id {tid}) column {idx} ({oc.get('name', '')}) "
-                    f"changed from {oc['kind']}/{oc['stored']} to {nc['kind']}/{nc['stored']}"
-                )
+            for name in kept:
+                if fact(oc, name) != fact(nc, name):
+                    errors.append(
+                        f"breaking schema change: table {old['name']} (id {tid}) column {idx} ({oc.get('name', '')}) "
+                        f"{name} changed from {fact(oc, name)} to {fact(nc, name)}"
+                    )
     return errors
 
 
@@ -84,10 +97,10 @@ def main() -> int:
     try:
         current = json.loads(SCHEMA.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        print(f"{SCHEMA_REL}: {exc}", file=sys.stderr)
+        print(f"{SCHEMA_REL}: {exc}; restore it from git", file=sys.stderr)
         return 1
     previous = base_schema(args.against)
-    errors = [] if previous is None else check_monotonic(tables_by_id(previous), tables_by_id(current))
+    errors = [] if previous is None else check_monotonic(previous, current)
     for err in errors:
         print(err, file=sys.stderr)
     return 1 if errors else 0

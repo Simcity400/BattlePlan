@@ -439,6 +439,9 @@ fn place(view: &views::View) -> Place {
 pub fn unplaced() -> Vec<String> {
     let all: Vec<&'static views::View> = catalogue::views().collect();
     let mut found: Vec<String> = all.iter().filter(|view| row(view.kind).is_none()).map(|view| format!("{}/{} has no row", view.kind, view.view)).collect();
+    if row(MAP_KIND).is_none() {
+        found.push(format!("{MAP_TITLE} ({MAP_KIND}/default) has no row"));
+    }
     for entry in CATEGORIES.iter().flat_map(|category| category.kinds) {
         let kin: Vec<&str> = all.iter().filter(|view| view.kind == entry.kind).map(|view| view.view).collect();
         let rows = CATEGORIES.iter().flat_map(|category| category.kinds).filter(|other| other.kind == entry.kind).count();

@@ -20,7 +20,7 @@ Present combat hover inputs follow the retired side parts and store detail at di
 
 ## Keep table identity, framing and admission independent
 
-The table registry binds a table's wire ID, row type and operation descriptor. Wire IDs are positions in the original registry. Append new tables after the entire registry, including the derived entries, and keep retired IDs as tombstones. Playback indexes the tables densely without relying on a key's wire width. `crates/recording-format/schema-v1.json` records every table's ID, name, key width, shape and ordered fields as the registry builds them, and the `recording_schema` end-to-end test refuses any change to a table or field it already lists.
+The table registry binds a table's wire ID, row type and operation descriptor. Wire IDs are positions in the original registry. Append new tables after the entire registry, including the derived entries, and keep retired IDs as tombstones. Playback indexes the tables densely without relying on a key's wire width. `crates/recording-format/schema-v1.json` records every table's ID, name, key width, shape and ordered fields, with the display step each stepped field is stored in, as the registry builds them, and the `schema_tests` unit test in `recording-format` refuses any change to a table or field it already lists.
 
 The compatibility catalogue lists the retired tables, which are refused by name, and the retired fields whose positions the current layout keeps. Retired fields stay in place as tombstones that current writers fill with their zero or empty value. File-level framing failure withholds the entire affected block.
 

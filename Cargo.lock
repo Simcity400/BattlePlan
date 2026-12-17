@@ -9436,6 +9436,7 @@ dependencies = [
  "lz4_flex",
  "proptest",
  "replay-data",
+ "serde_json",
 ]
 
 [[package]]

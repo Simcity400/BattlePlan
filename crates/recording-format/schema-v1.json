@@ -1,4 +1,10 @@
 {
+  "facts": [
+    "kind",
+    "name",
+    "step",
+    "stored"
+  ],
   "format": 1,
   "tables": [
     {
@@ -374,11 +380,13 @@
         {
           "kind": "I64",
           "name": "hit_points",
+          "step": 10000,
           "stored": "number"
         },
         {
           "kind": "I64",
           "name": "organisation",
+          "step": 10000,
           "stored": "number"
         },
         {
@@ -696,6 +704,7 @@
         {
           "kind": "I64",
           "name": "experience",
+          "step": 1000,
           "stored": "number"
         },
         {
@@ -6144,6 +6153,7 @@
         {
           "kind": "OptionalI64",
           "name": "supply_ratio",
+          "step": 1000,
           "stored": "number"
         },
         {
@@ -6214,6 +6224,7 @@
         {
           "kind": "I64",
           "name": "supply_grace_remaining",
+          "step": 1000,
           "stored": "number"
         },
         {
@@ -14957,11 +14968,13 @@
         {
           "kind": "OptionalI64",
           "name": "status_maxima[0]",
+          "step": 10000,
           "stored": "number"
         },
         {
           "kind": "OptionalI64",
           "name": "status_maxima[1]",
+          "step": 10000,
           "stored": "number"
         }
       ],

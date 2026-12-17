@@ -301,6 +301,17 @@ command = ["{python}", "tools/design_test.py"]
 warm = ["cargo", "test", "-p", "scene-style", "--lib", "--no-run"]
 
 [[job]]
+name = "recording-schema-test"
+group = "rust"
+tier = "check"
+toolchain = "rust"
+inputs = ["crates/recording-format/schema-v1.json"]
+package = "recording-format"
+ci-only = true
+command = ["cargo", "test", "-p", "recording-format", "--lib", "schema_tests"]
+warm = ["cargo", "test", "-p", "recording-format", "--lib", "--no-run"]
+
+[[job]]
 name = "release-signer"
 group = "rust"
 tier = "check"
