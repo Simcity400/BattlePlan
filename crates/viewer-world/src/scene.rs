@@ -4958,6 +4958,9 @@ impl Scene {
         mark(&mut encoder, "orders_seethrough");
         passes.world(passes::Pass::Orders, retained_scene, || draw_orders(&mut encoder, ArrowMode::Late, 2));
         mark(&mut encoder, "orders_late");
+        self.name_pass.validate_draw(&native_frame_bytes, None)?;
+        self.near_name_pass
+            .validate_draw(&native_frame_bytes, None)?;
         let names = overlay.country_names && self.graphics.country_names;
         if self.graphics.sky && self.sky.is_none() {
             self.sky = Some(sky_pipeline(

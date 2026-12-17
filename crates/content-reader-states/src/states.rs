@@ -300,7 +300,10 @@ fn parse_states_attributed(input: &[u8], context: &Context<'_>) -> io::Result<Pa
             Node::History | Node::Entry => command(field, context.names),
             Node::Buildings if decimal_i32(&field.key.text) > 0 => Shape::Object(Node::Province),
             Node::Buildings | Node::Province => building(),
-            Node::Building if field.keyword_is("allowed") => Shape::Trigger,
+            Node::Building if field.keyword_is("allowed") => match content_reader_script::registries() {
+                Ok(_) => Shape::Trigger,
+                Err(why) => withheld(field, why),
+            },
             Node::Building if field.keyword_is("level") => Shape::One,
             Node::Building => Shape::Skip,
         },

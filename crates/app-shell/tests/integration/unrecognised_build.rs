@@ -1,6 +1,8 @@
 use crate::common;
 use crate::common::map::{PANIC, Session, Variant};
 
+use std::path::Path;
+
 use serde_json::Value;
 use synthetic_game::Part;
 
@@ -17,6 +19,7 @@ const UNDRAWN: &str = "The map is not drawn: its settings, counters and map icon
 
 const STATE: &str = "state = {
 \tid = 1
+\tname = \"STATE_1\"
 \tprovinces = { 1 2 }
 \thistory = {
 \t\towner = ZZA
@@ -24,6 +27,14 @@ const STATE: &str = "state = {
 \t\tvictory_points = { 1 5 }
 \t\tbuildings = {
 \t\t\tzz_works = 2
+\t\t\t1 = {
+\t\t\t\tzz_works = {
+\t\t\t\t\tlevel = 1
+\t\t\t\t\tallowed = {
+\t\t\t\t\t\tOR = { has_dlc = zz_pack }
+\t\t\t\t\t}
+\t\t\t\t}
+\t\t\t}
 \t\t}
 \t\t1937.1.1 = {
 \t\t\tadd_core_of = ZZB
@@ -34,7 +45,80 @@ const STATE: &str = "state = {
 \t}
 }
 ";
-const SCREENING: &str = "screening_bonus = {\n\tnaval_retreat_speed = 0.1\n}\n";
+const STATE_NAMES: &str = "\u{feff}l_english:\n STATE_1:0 \"Zed Uplands\"\n";
+const RAID_CATEGORIES: &str = "categories = {
+\tzz_raids = {
+\t\tintel_source = army
+\t\tavailable = {
+\t\t\tOR = {
+\t\t\t\thas_tech = zz_tech
+\t\t\t\thas_dlc = zz_pack
+\t\t\t}
+\t\t}
+\t}
+}
+";
+const RAIDS: &str = "types = {
+\tzz_raid = {
+\t\tcategory = zz_raids
+\t\tsuccess_levels = {
+\t\t\tsuccess = {
+\t\t\t\tactor_effects = {
+\t\t\t\t\tadd_political_power = 1
+\t\t\t\t}
+\t\t\t}
+\t\t}
+\t}
+}
+";
+const DEPOT: &str = "buildings = {
+\tzz_depot = {
+\t\tbase_cost = 1
+\t\tdlc_allowed = {
+\t\t\tOR = { has_dlc = zz_pack }
+\t\t}
+\t}
+}
+";
+const DIVISION_NAMES: &str = "ZZA_FOOT_01 = {
+\tname = \"Zed Foot\"
+\tfor_countries = { ZZA }
+\tcan_use = {
+\t\tOR = { has_dlc = zz_pack }
+\t}
+\tdivision_types = { \"zz_walkers\" }
+\tfallback_name = \"%d. Zed Foot\"
+\tordered = {
+\t\t1 = { \"1. Zed Foot\" }
+\t}
+}
+";
+const TAG_ALIASES: &str = "ZZX = {
+\toriginal_tag = ZZA
+\tOR = {
+\t\thas_country_flag = zz_flag
+\t\thas_dlc = zz_pack
+\t}
+}
+";
+const LEADER_TRAITS: &str = "leader_traits = {
+\tzz_bold = {
+\t\ttype = corps_commander
+\t\tallowed = {
+\t\t\tOR = { has_dlc = zz_pack }
+\t\t}
+\t\ton_add = {
+\t\t\tadd_xp = 1
+\t\t}
+\t}
+}
+";
+
+struct Shown {
+    mode: &'static str,
+    named: Vec<String>,
+    unnamed: Vec<String>,
+}
 
 struct Case {
     session: &'static str,
@@ -42,6 +126,7 @@ struct Case {
     refusals: &'static [(&'static str, &'static str)],
     named: Vec<String>,
     unnamed: Vec<String>,
+    shown: Option<Shown>,
 }
 
 fn withheld(part: &str, reason: &str) -> String {
@@ -62,6 +147,21 @@ fn unpanicked(session: &Session) {
     assert!(panics.is_empty(), "The app panicked while the map opened; {} says:\n{}\nIt ends:\n{}", path.display(), panics.join("\n"), session.log_tail());
 }
 
+fn roster() -> Vec<String> {
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("integration").join("golden").join("map.txt");
+    let text = std::fs::read_to_string(&golden).unwrap_or_else(|why| panic!("the map's golden file {} holds the baseline layer roster and cannot be read: {why}", golden.display()));
+    let line = text.lines().map(str::trim_end).skip_while(|line| *line != "## layers").nth(1);
+    line.unwrap_or_else(|| panic!("the map's golden file {} has no layer roster", golden.display())).split(", ").map(str::to_owned).collect()
+}
+
+fn names(report: &Value, named: &[String], unnamed: &[String], what: &str) {
+    let warnings: Vec<String> = report["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    let missing: Vec<&String> = named.iter().filter(|named| !warnings.iter().any(|warning| warning.contains(named.as_str()))).collect();
+    assert!(missing.is_empty(), "The map's warnings {what} do not say:\n{}\nThe warnings are:\n{}", missing.iter().map(|named| format!("  {named}")).collect::<Vec<_>>().join("\n"), listed(&warnings));
+    let stray: Vec<&String> = warnings.iter().filter(|warning| unnamed.iter().any(|unnamed| warning.contains(unnamed.as_str()))).collect();
+    assert!(stray.is_empty(), "The map's warnings {what} say what this case keeps:\n{}\nThe warnings are:\n{}", stray.iter().map(|warning| format!("  {warning}")).collect::<Vec<_>>().join("\n"), listed(&warnings));
+}
+
 fn opened(case: &Case) {
     let session = Session::new(case.session);
     let recording = session.folder.join("map.battleplan");
@@ -71,6 +171,8 @@ fn opened(case: &Case) {
     let state = session.ok(&["app", "state", "--fields", "map"]);
     assert!(state["map"]["failed"].is_null(), "The map loaded and then failed: {:#}\nThe session's log ends:\n{}", state["map"], session.log_tail());
     unpanicked(&session);
+    let layers: Vec<String> = report["layers"].as_array().into_iter().flatten().filter_map(|layer| layer["name"].as_str()).map(str::to_owned).collect();
+    assert_eq!(layers, roster(), "The map's layers differ from the baseline roster in the map's golden file");
     let unready: Vec<String> = report["layers"]
         .as_array()
         .into_iter()
@@ -79,11 +181,13 @@ fn opened(case: &Case) {
         .map(|layer| format!("  {layer}"))
         .collect();
     assert!(unready.is_empty(), "Layers this case does not concern are not ready at hour 0:\n{}", unready.join("\n"));
-    let warnings: Vec<String> = report["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-    let missing: Vec<&String> = case.named.iter().filter(|named| !warnings.iter().any(|warning| warning.contains(named.as_str()))).collect();
-    assert!(missing.is_empty(), "The map's warnings do not name what this case withholds:\n{}\nThe warnings are:\n{}", missing.iter().map(|named| format!("  {named}")).collect::<Vec<_>>().join("\n"), listed(&warnings));
-    let stray: Vec<&String> = warnings.iter().filter(|warning| case.unnamed.iter().any(|unnamed| warning.contains(unnamed.as_str()))).collect();
-    assert!(stray.is_empty(), "The map's warnings name what this case keeps:\n{}\nThe warnings are:\n{}", stray.iter().map(|warning| format!("  {warning}")).collect::<Vec<_>>().join("\n"), listed(&warnings));
+    names(&report, &case.named, &case.unnamed, "as the map opens");
+    if let Some(shown) = &case.shown {
+        let switched = session.ok(&["app", "map", "--mode", shown.mode, "--report", "--timeout", "120"]);
+        assert!(switched["report"]["loaded"] == true, "The map mode {} settled before the map finished showing it:\n{:#}", shown.mode, switched["report"]["waiting"]);
+        names(&switched["report"], &shown.named, &shown.unnamed, &format!("in the map mode {}", shown.mode));
+        unpanicked(&session);
+    }
 }
 
 fn refused_by_name(name: &'static str, variant: &Variant<'_>, expected: &str) {
@@ -104,10 +208,23 @@ fn refused_by_name(name: &'static str, variant: &Variant<'_>, expected: &str) {
 }
 
 #[test]
-fn a_build_whose_registries_and_cursors_do_not_verify_loads_the_map_and_skips_only_the_state_scripts() {
+fn a_build_whose_registries_and_cursors_do_not_verify_loads_the_map_with_its_state_templates_and_without_scripts_or_raids() {
     opened(&Case {
         session: "unrecognised-registries",
-        variant: Variant { files: &[("history/states/1-zz_state.txt", STATE)], withheld: &[(Part::Registries, REGISTRIES), (Part::Cursors, CURSORS)], unrecorded: None },
+        variant: Variant {
+            files: &[
+                ("history/states/1-zz_state.txt", STATE),
+                ("localisation/english/zz_states_l_english.yml", STATE_NAMES),
+                ("common/raids/categories/zz_raid_categories.txt", RAID_CATEGORIES),
+                ("common/raids/zz_raids.txt", RAIDS),
+                ("common/buildings/zz_depot.txt", DEPOT),
+                ("common/units/names_divisions/zz_names_divisions.txt", DIVISION_NAMES),
+                ("common/unit_leader/zz_traits.txt", LEADER_TRAITS),
+                ("common/country_tag_aliases/zz_aliases.txt", TAG_ALIASES),
+            ],
+            withheld: &[(Part::Registries, REGISTRIES), (Part::Cursors, CURSORS)],
+            unrecorded: None,
+        },
         refusals: &[],
         named: vec![
             UNRECOGNISED.to_owned(),
@@ -116,12 +233,22 @@ fn a_build_whose_registries_and_cursors_do_not_verify_loads_the_map_and_skips_on
             format!("Cursor: not shown: normal: {}", withheld("map cursor registry", CURSORS)),
             skipped("add_core_of", 2),
             skipped("state_startup_effect", 1),
+            skipped("allowed", 1),
+            format!(
+                "Raids: no raid category, raid type or raid offer is shown, because the raid categories and raid types are not read: {NO_REGISTRIES}: {}",
+                withheld("trigger and effect registries", REGISTRIES)
+            ),
         ],
-        unnamed: ["owner", "victory_points", "buildings", "zz_works", "1937.1.1"]
+        unnamed: ["owner", "victory_points", "buildings", "zz_works", "1937.1.1", "level"]
             .iter()
             .map(|script| format!("state script `{script}`"))
             .chain(["the state inventory is unavailable".to_owned()])
             .collect(),
+        shown: Some(Shown {
+            mode: "states",
+            named: vec!["group names are not drawn (state 2: state content name absent)".to_owned()],
+            unnamed: vec!["state 1: state content name absent".to_owned(), "the state inventory is unavailable".to_owned()],
+        }),
     });
 }
 
@@ -146,6 +273,7 @@ fn a_build_whose_auxiliary_tables_do_not_verify_loads_the_map_without_its_equipm
             format!("its start, because it is not read: {}", withheld("equipment, strategy and rule tables", AUXILIARY)),
         ],
         unnamed: Vec::new(),
+        shown: None,
     });
 }
 
@@ -157,17 +285,19 @@ fn a_build_whose_variable_names_do_not_verify_loads_the_map() {
         refusals: &[],
         named: vec![UNRECOGNISED.to_owned(), withheld("built-in variable names", VARIABLES)],
         unnamed: Vec::new(),
+        shown: None,
     });
 }
 
 #[test]
-fn a_build_that_verifies_every_part_but_pins_no_modifier_list_loads_the_map() {
+fn an_unrecognised_build_that_verifies_every_part_loads_the_map_and_withholds_nothing() {
     opened(&Case {
         session: "unrecognised-baseline",
-        variant: Variant { files: &[("common/modifiers/zz_screening.txt", SCREENING)], ..Variant::default() },
+        variant: Variant::default(),
         refusals: &[],
         named: vec![UNRECOGNISED.to_owned()],
         unnamed: vec![" withheld: ".to_owned()],
+        shown: None,
     });
 }
 

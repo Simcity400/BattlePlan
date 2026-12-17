@@ -213,6 +213,7 @@ pub struct Catalog {
     pub unsupported: Vec<(String, String)>,
     pub misreads: Vec<crate::Diagnostic>,
     pub uncertain: Vec<UncertainType>,
+    pub withheld: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -232,6 +233,9 @@ impl Catalog {
         &self,
         equipment: &crate::equipment::Database,
     ) -> Result<BTreeMap<Vec<u8>, i32>, String> {
+        if let Some(why) = &self.withheld {
+            return Err(why.clone());
+        }
         if let Some(name) = self.refused.first() {
             return Err(format!("raid type {name} is declared twice"));
         }
@@ -878,7 +882,7 @@ pub fn parse(
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Catalog> {
     let cached = layers.retained_product("raids-catalog-v1", 1, &[], |layers| {
-        layers.cached_content("raids", "catalog", 1, |layers| {
+        layers.cached_content("raids", "catalog", 2, |layers| {
             read_uncached(layers)
         })
     })?;
@@ -886,6 +890,9 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<Catalog> {
 }
 
 fn read_uncached(layers: &ResolvedLayers) -> io::Result<Catalog> {
+    if let Err(why) = content_reader_script::registries() {
+        return Ok(Catalog { withheld: Some(format!("the raid categories and raid types are not read: {why}")), ..Catalog::default() });
+    }
     let database = crate::equipment::Database::shared(layers)?;
     let types: std::collections::BTreeSet<Vec<u8>> = database
         .equipment

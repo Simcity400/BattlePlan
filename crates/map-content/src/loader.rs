@@ -470,10 +470,8 @@ pub struct CombatInputs {
 impl CombatInputs {
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
         if let Err(why) = content_reader_script::registries() {
-            let mut traits = content_reader_key_names::unit_leader::Traits::default();
-            traits.unsupported.push(format!("leader traits are not read: {why}"));
             return Ok(Self {
-                traits,
+                traits: content_reader_key_names::unit_leader::Traits::registered(layers)?,
                 sub_units: content_reader_key_names::unit_leader::sub_units(layers)
                     .map_err(|error| error.to_string()),
                 country_traits: Err(format!("country leader traits are not read: {why}")),

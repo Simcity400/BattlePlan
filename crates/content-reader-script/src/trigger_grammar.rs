@@ -212,11 +212,16 @@ impl<'n> Shaper<'n> {
             Load::Scope => Shape::Body(Node::Trigger),
             Load::OneValue => Shape::One,
             Load::Invalid => Shape::Skip,
-            Load::Unknown(why) if field.opens() || field.skips_block() => {
-                Shape::Unsettled(format!(
+            Load::Unknown(why) if field.opens() || field.skips_block() => match crate::registries() {
+                Err(withheld) => Shape::Reported {
+                    kind: content_reader_parser::DiagnosticKind::Refused,
+                    report: format!("a trigger is read without its trigger readers, so what it decides is not known: {withheld}"),
+                    read: Box::new(crate::native::untraced(field)),
+                },
+                Ok(_) => Shape::Unsettled(format!(
                     "trigger dispatch reads it as a scope's body, one value or an invalid key's skip, and which is not known here: {why}"
-                ))
-            }
+                )),
+            },
             Load::Unknown(_) => Shape::One,
         }
     }

@@ -387,7 +387,7 @@ impl PreloadedCombat {
                 layers.cached_content(
                     "combat",
                     "direct_portraits",
-                    2,
+                    3,
                     |layers| {
                         let mut warnings = Vec::new();
                         let names = layers.key_names()?;
@@ -396,24 +396,25 @@ impl PreloadedCombat {
                             .filter(|p| p.starts_with(b"common/characters/") && p.ends_with(b".txt"))
                             .map(|p| p.to_vec())
                             .collect();
-                        let per_file: Vec<io::Result<BTreeSet<String>>> =
+                        let per_file: Vec<io::Result<(BTreeSet<String>, Option<String>)>> =
                             content_reader_layers::parallel::map(&paths, |file| {
                                 let mut set = BTreeSet::new();
-                                portrait_paths(
-                                    &content_reader_key_names::characters::read_file(
-                                        &layers.read_path(file)?,
-                                        &names,
-                                    )
-                                    .0
-                                    .items,
-                                    &mut set,
-                                );
-                                Ok(set)
+                                let (read, stop) = content_reader_key_names::characters::read_file(&layers.read_path(file)?, &names);
+                                portrait_paths(&read.items, &mut set);
+                                Ok((set, stop.map(|(_, why)| why)))
                             });
                         let mut out = BTreeSet::new();
                         for (file, item) in paths.iter().zip(per_file) {
                             match item {
-                                Ok(set) => out.extend(set),
+                                Ok((set, stop)) => {
+                                    out.extend(set);
+                                    if let Some(why) = stop {
+                                        warnings.push(format!(
+                                            "Combat portraits: {} stops early, so the leader portraits after that point are not preloaded: {why}.",
+                                            String::from_utf8_lossy(file)
+                                        ));
+                                    }
+                                }
                                 Err(why) => warnings.push(format!(
                                     "Combat portraits: {} is unreadable, so its leader portraits are not preloaded: {why}.",
                                     String::from_utf8_lossy(file)

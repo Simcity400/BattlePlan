@@ -248,7 +248,11 @@ fn class_shape(readers: (u64, u64), field: &Field<'_>) -> Shape<()> {
     }
 }
 pub fn shape(names: Option<&KeyNames>, field: &Field<'_>) -> Shape<()> {
-    shaped(names, field).unwrap_or_else(Shape::Unsettled)
+    shaped(names, field).unwrap_or_else(|withheld| Shape::Reported {
+        kind: content_reader_parser::DiagnosticKind::Refused,
+        report: format!("an effect is read without its effect readers, so what it does is not known: {withheld}"),
+        read: Box::new(crate::native::untraced(field)),
+    })
 }
 
 pub fn shaped(names: Option<&KeyNames>, field: &Field<'_>) -> Result<Shape<()>, String> {
