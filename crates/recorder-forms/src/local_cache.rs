@@ -24,6 +24,11 @@ pub fn cache_root() -> PathBuf {
     {
         return PathBuf::from(dir);
     }
+    if let Some(dir) = std::env::var_os("BATTLEPLAN_CACHE")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir).join("form-cache");
+    }
     #[cfg(windows)]
     {
         if let Some(local) = std::env::var_os("LOCALAPPDATA")

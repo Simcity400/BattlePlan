@@ -234,10 +234,17 @@ fn a_jump_forward_past_a_trailing_gap_goes_on_from_the_last_recorded_run_and_kee
     let (folder, reader) = recorded_new("join-trailing-gap", &[trailing, jump(2, 20..=30)]);
     assert_eq!(parent(&reader, 1), Some((0, 15, PROCESS, true)), "the first hour past the branch's extent, seeded at its last recorded hour");
     assert_eq!(line(&reader, 1, &Choices::default()), [(0, 0, 10), (1, 20, 30)]);
-    let file = opened(&folder.recording());
-    let dir = file.run_dir(RunId(1)).unwrap();
-    let carried: Vec<_> = dir.tables.iter().filter(|held| matches!(held.spec.table, recording_format::TableId::Carry(_))).collect();
-    let standings: Vec<_> = carried.iter().map(|held| (held.spec.table, held.standings.at(20))).collect();
+    let recorded = crate::campaign::recorded::Recorded::open_path(&folder.recording()).unwrap();
+    let mut standings = Vec::new();
+    for overlay in recorded.reader().overlay_files() {
+        let file = overlay.recording_file();
+        let Ok(dir) = file.run_dir(RunId(1)) else { continue };
+        for held in &dir.tables {
+            if matches!(held.spec.table, recording_format::TableId::Carry(_)) {
+                standings.push((held.spec.table, held.standings.at(20)));
+            }
+        }
+    }
     assert!(standings.iter().any(|(_, standing)| *standing == Some(recording_format::Standing::Complete)), "{standings:?}");
     assert!(standings.iter().all(|(_, standing)| !matches!(standing, Some(recording_format::Standing::NotRecorded(_)))), "no carried form failed its seed from the parent's last recorded hour: {standings:?}");
 }

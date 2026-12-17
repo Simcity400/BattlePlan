@@ -1124,7 +1124,6 @@ pub struct Shell {
     live_walked: Arc<LiveLane>,
     live_windows: Arc<LiveLane>,
     tab_prewarm: TabPrewarm,
-    refresh_idle_since: Option<std::time::Instant>,
     art_held: Option<(RecordingId, f64)>,
     art_told: Option<u64>,
     unconfirmed: BTreeMap<Doc, String>,
@@ -1863,7 +1862,6 @@ impl Shell {
             live_walked: Arc::default(),
             live_windows: Arc::default(),
             tab_prewarm: TabPrewarm::default(),
-            refresh_idle_since: None,
             art_held: None,
             art_told: None,
             unconfirmed: BTreeMap::new(),
@@ -2082,6 +2080,30 @@ impl Shell {
     }
 
     pub fn settle(&mut self) {
+        for handle in self.cancelled_refreshes.drain(..) {
+            let _ = handle.join();
+        }
+        while !self.analytics_refreshes.is_empty() {
+            self.start_next_refresh();
+            let Some((&role, entry)) = self.analytics_refreshes.iter().next() else {
+                break;
+            };
+            let mut done = None;
+            while let Ok(signal) = entry.rx.recv() {
+                if let RefreshSignal::Done(result) = signal {
+                    done = Some(*result);
+                    break;
+                }
+            }
+            let Some(entry) = self.analytics_refreshes.remove(&role) else {
+                break;
+            };
+            if let RefreshWork::Running(handle) = entry.work {
+                let _ = handle.join();
+            }
+            let result = done.unwrap_or_else(|| Err(std::io::Error::other("analytics refresh worker stopped")));
+            self.finish_analytics_refresh(role, entry.from_revision, result);
+        }
         while self.pool.in_flight() > 0 {
             match self.pool.wait_one() {
                 Some(done) => self.held.push(done),
@@ -2758,9 +2780,6 @@ impl Shell {
     }
 
     fn frame(&mut self, input: FrameInput, target: Option<&wgpu::Texture>) -> FrameOutput {
-        if !input.events.is_empty() {
-            self.refresh_idle_since = None;
-        }
         self.passes.begin();
         let _in = InFrame::enter();
         let _unheld = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| reader.unheld.enter());
@@ -2938,18 +2957,8 @@ impl Shell {
                 && self.live_windows.state.lock().unwrap_or_else(PoisonError::into_inner).active == 0
                 && self.live_walked.state.lock().unwrap_or_else(PoisonError::into_inner).active == 0;
             if idle_for_refresh {
-                let now = std::time::Instant::now();
-                let since = *self.refresh_idle_since.get_or_insert(now);
-                if now.saturating_duration_since(since) >= std::time::Duration::from_secs(4) {
-                    self.start_next_refresh();
-                } else {
-                    self.due_for("updating recording", 0.5);
-                }
-            } else {
-                self.refresh_idle_since = None;
+                self.start_next_refresh();
             }
-        } else {
-            self.refresh_idle_since = None;
         }
         if self.opening.values().any(|entry| entry.latest.is_some()) || !self.analytics_refreshes.is_empty() {
             self.due_for("updating recording", 0.05);

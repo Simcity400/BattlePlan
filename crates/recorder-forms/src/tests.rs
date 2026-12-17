@@ -2919,7 +2919,7 @@ fn parallel_chunked_rebuild_matches_sequential_recorded_forms_across_loads_and_g
     let ready_shards_cb = Arc::clone(&ready_shards);
     let cache_opts = crate::rebuild::CacheBuildOptions {
         wanted_groups: all_groups.clone(),
-        priority_groups: priority.clone(),
+        priority_groups: priority,
         on_shard_ready: Some(Arc::new(move |path, _groups| {
             ready_shards_cb.lock().unwrap().push(path);
         })),

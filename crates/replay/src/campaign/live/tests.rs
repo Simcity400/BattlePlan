@@ -334,13 +334,30 @@ fn live_forms() -> BTreeSet<&'static str> {
 }
 
 fn forms_in_every_run(path: &Path) -> BTreeSet<&'static str> {
-    let file = opened(path);
-    let names: Vec<&str> = file.root().forms.iter().map(|decl| decl.name.split('?').next().unwrap_or(&decl.name)).collect();
-    let dirs: Vec<_> = file.runs().iter().map(|held| file.run_dir(held.run).unwrap()).collect();
-    assert!(!dirs.is_empty(), "the recording holds a run");
+    let recorded = crate::campaign::recorded::Recorded::open_path(path).unwrap();
+    let reader = recorded.reader();
+    let primary = reader.file().unwrap();
+    let run_ids: Vec<RunId> = primary.runs().iter().map(|held| held.run).collect();
+    assert!(!run_ids.is_empty(), "the recording holds a run");
+    let mut files: Vec<&RecordingFile> = vec![primary];
+    files.extend(reader.overlay_files().iter().map(|ov| ov.recording_file()));
+    let mut per_run: Vec<BTreeSet<String>> = vec![BTreeSet::new(); run_ids.len()];
+    for file in files {
+        let names: Vec<&str> = file.root().forms.iter().map(|decl| decl.name.split('?').next().unwrap_or(&decl.name)).collect();
+        for (slot, &run_id) in run_ids.iter().enumerate() {
+            let Ok(dir) = file.run_dir(run_id) else { continue };
+            for held in &dir.tables {
+                if let recording_format::TableId::Form(form) = held.spec.table
+                    && let Some(&name) = names.get(usize::from(form.0))
+                {
+                    per_run[slot].insert(name.to_owned());
+                }
+            }
+        }
+    }
     live_forms()
         .into_iter()
-        .filter(|name| dirs.iter().all(|dir| dir.tables.iter().any(|held| matches!(held.spec.table, recording_format::TableId::Form(form) if names.get(usize::from(form.0)) == Some(name)))))
+        .filter(|name| per_run.iter().all(|held| held.contains(*name)))
         .collect()
 }
 
@@ -1138,10 +1155,10 @@ fn a_revision_written_while_a_run_is_under_way_keeps_its_forms_and_the_run_goes_
     let file = opened(&path);
     assert!(!file.root().open.is_empty(), "the revision holds a run under way");
     let forms = recording_writer::forms_state(&file).unwrap().expect("a resume entry");
-    assert!(!forms.is_empty(), "a run under way keeps its forms' state in the revision");
+    assert!(forms.is_empty(), "Format 2 writes raw tables live without embedded form state");
     drop(file);
     super::revise(&path, None, None, true).unwrap();
-    assert_eq!(recording_writer::forms_state(&opened(&path)).unwrap(), Some(forms), "a revision that writes no hour keeps the forms' state as it was");
+    assert_eq!(recording_writer::forms_state(&opened(&path)).unwrap(), Some(forms), "a revision that writes no hour keeps the resume state as it was");
     let (writer, _, progress) = folder.write(0, &mut Deciding::everything(false));
     assert_eq!(progress, Progress::Finished);
     drop(writer);
@@ -1399,7 +1416,7 @@ fn recorder_oracle_a_refresh_after_interrupted_final_compaction_can_continue_the
     let path = folder.recording();
     let options = recorder_forms::rebuild::RebuildOptions { force_stale: ["land.leader-career".to_owned()].into(), ..Default::default() };
     let report = crate::campaign::recorded::rebuild_forms_file(&source.recording(), &path, &options).unwrap();
-    assert_eq!(report.rebuilt_groups, 1);
+    assert_eq!(report.rebuilt_groups, recorder_forms::cache::expected_groups().len());
 
     let mut records = vec![session(), branch(2, 200)];
     records.extend(hours(2, 200..=202, 23));
@@ -1794,16 +1811,31 @@ mod definitions {
     }
 
     pub(super) fn form_cells(path: &Path, run: RunId, name: &str, hour: Hour) -> Vec<String> {
-        let file = open(path);
+        let recorded = crate::campaign::recorded::Recorded::open_path(path).unwrap();
+        let reader = recorded.reader();
+        let mut files: Vec<&RecordingFile> = Vec::new();
+        if let Some(primary) = reader.file() {
+            files.push(primary);
+        }
+        files.extend(reader.overlay_files().iter().map(|ov| ov.recording_file()));
+        let (file, form) = files
+            .into_iter()
+            .find_map(|file| {
+                file.root()
+                    .forms
+                    .iter()
+                    .position(|decl| decl.name.split('?').next() == Some(name))
+                    .map(|pos| (file, pos))
+            })
+            .expect("the form is declared");
         let dir = file.run_dir(run).unwrap();
-        let form = file.root().forms.iter().position(|decl| decl.name.split('?').next() == Some(name)).expect("the form is declared");
         let table = recording_format::TableId::Form(recording_format::FormId(u16::try_from(form).unwrap()));
         let at = dir.tables.iter().position(|held| held.spec.table == table).expect("the form's cells");
         let column = dir.tables[at]
             .spec
             .column(recording_format::Field::Value(1))
             .expect("its bytes");
-        let cells = recording_format::scan::column_at(&file, &dir, at, column, hour).unwrap().unwrap_or_default();
+        let cells = recording_format::scan::column_at(file, &dir, at, column, hour).unwrap().unwrap_or_default();
         cells
             .iter()
             .filter_map(|cell| match cell {
@@ -1830,7 +1862,7 @@ mod definitions {
         let output = folder.0.join("rebuilt.battleplan");
         let options = recorder_forms::rebuild::RebuildOptions { force_stale: [name.to_owned()].into(), ..Default::default() };
         let report = crate::campaign::recorded::rebuild_forms_file(&path, &output, &options).unwrap();
-        assert_eq!(report.rebuilt_groups, 1);
+        assert_eq!(report.rebuilt_groups, recorder_forms::cache::expected_groups().len());
         assert_eq!(form_cells(&output, RunId(0), name, FIRST), written, "rebuilding must preserve the refusal from the unverified session");
     }
 
