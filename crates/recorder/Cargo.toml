@@ -29,6 +29,7 @@ replay.workspace = true
 replay-capture-spool.workspace = true
 replay-files.workspace = true
 replay-journal.workspace = true
+replay-live.workspace = true
 replay-recording.workspace = true
 replay-settings.workspace = true
 engine-sites.workspace = true

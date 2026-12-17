@@ -29,7 +29,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 pub use facts::{FactPack, FactSlice, Facts, Pack};
-pub use dataset::live::{At, Frontier, Gap, Generation, LineId, Place, Reason, Revision, Standing};
+pub use recording_line::{At, Frontier, Gap, Generation, LineId, Place, Reason, Revision, Standing};
 pub use recording_format::{ReadAt, RecordingFile, census};
 pub use replay_columnar::state::Kind;
 

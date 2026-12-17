@@ -1,5 +1,4 @@
 use timeline::Span;
-use crate::live::Revision;
 
 pub const CHUNK_HOURS: i32 = 4320;
 
@@ -22,14 +21,4 @@ pub fn chunks(branch: Span) -> Vec<Span> {
 pub fn chunk_of(chunks: &[Span], hour: i32) -> Option<usize> {
     let at = chunks.partition_point(|span| span.last() < hour);
     chunks.get(at).filter(|span| span.contains(hour)).map(|_| at)
-}
-
-pub fn revision_identity(revision: Revision) -> Vec<u8> {
-    const IDENTITY_DOMAIN: &[u8] = b"battleplan-recording-revision/v3";
-    let mut out = Vec::with_capacity(IDENTITY_DOMAIN.len() + 32);
-    out.extend_from_slice(IDENTITY_DOMAIN);
-    out.extend_from_slice(&revision.number.to_le_bytes());
-    out.extend_from_slice(&revision.length.to_le_bytes());
-    out.extend_from_slice(&revision.root);
-    out
 }

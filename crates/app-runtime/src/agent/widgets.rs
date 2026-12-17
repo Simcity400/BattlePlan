@@ -625,8 +625,8 @@ struct History {
 }
 
 fn history(path: &Path, branch: Option<u64>, cache_root: Option<&Path>) -> Result<History, Failure> {
-    use replay::campaign::recorded::{Recorded, Threads, Views};
-    let recorded = Recorded::open_path_immediate_in(path, Threads::Global, cache_root).map_err(|error| data::open_failure(path, &error.to_string(), data::Unopened::of(&error)))?;
+    use recorder_forms::recorded::{Viewed, Views};
+    let Viewed { recorded, views } = recorder_forms::recorded::open_immediate(path, replay::campaign::recorded::Threads::Global, cache_root).map_err(|error| data::open_failure(path, &error.to_string(), data::Unopened::of(&error)))?;
     let reader = recorded.reader();
     let choices = data::reader::chosen(&reader.branches().runs, &BTreeMap::new()).unwrap_or_default();
     let lines = data::reader::lines(reader, &choices).map_err(|why| data::open_failure(path, &why, data::Unopened::Unreadable))?;
@@ -639,7 +639,7 @@ fn history(path: &Path, branch: Option<u64>, cache_root: Option<&Path>) -> Resul
         (Some(first), Some(last)) => (first.first, last.last),
         _ => return Err(data::open_failure(path, "its history holds no hours", data::Unopened::Unreadable)),
     };
-    Ok(History { branch: id, first, last, stale: matches!(recorded.views, Views::Stale { .. }) })
+    Ok(History { branch: id, first, last, stale: matches!(views, Views::Stale { .. }) })
 }
 
 fn pages_of(only_pages: &[String], only_widgets: &[String]) -> Result<Vec<(PageInfo, Vec<u32>)>, Failure> {
@@ -1308,7 +1308,7 @@ fn run_inner(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
         let copy = folder.join(asked.recording.file_name().unwrap_or_else(|| "recording.battleplan".as_ref()));
         (ctx.progress)(json!({ "what": "rebuilding", "reason": "the recording's analytics are stale for this build" }));
         let options = recorder_forms::rebuild::RebuildOptions { cancel: Some(Arc::clone(ctx.cancel)), ..Default::default() };
-        replay::campaign::recorded::rebuild_forms_file(&asked.recording, &copy, &options).map_err(|error| if ctx.cancel.load(Ordering::Acquire) { super::cancelled() } else { data::open_failure(&asked.recording, &error.to_string(), data::Unopened::of(&error)) })?;
+        recorder_forms::recorded::rebuild_forms_file(&asked.recording, &copy, &options).map_err(|error| if ctx.cancel.load(Ordering::Acquire) { super::cancelled() } else { data::open_failure(&asked.recording, &error.to_string(), data::Unopened::of(&error)) })?;
         warnings.push(Warning::new("widgets.rebuiltCopy", "The recording's analytics were stale for this build, so a rebuilt copy in the agent folder was pictured; the recording itself is untouched."));
         guard.push(folder.clone());
         copy

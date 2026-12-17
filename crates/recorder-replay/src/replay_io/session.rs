@@ -5,7 +5,8 @@ use super::{
 };
 use crate::recording_name::{self, Contents};
 use replay_recording::records::RecoveryNote;
-use replay::campaign::{Revision, live::{self, Admit, Applied, Asked, Committed, Compaction, FactsFile, Host, LiveWriter, Progress}, recorded::{Recorded, Threads, Which}};
+use replay::campaign::{Revision, file, recorded::{Recorded, Threads, Which}};
+use replay_live::{self as live, Admit, Applied, Asked, Committed, Compaction, FactsFile, Host, LiveWriter, Progress};
 use replay_journal::columnar_journal::{Journal, Source};
 use replay_settings::{packing::{Packing, Phase}, publication, recorder_settings::RecorderSettings};
 use replay_files::recording_files::{self, NamesLock};
@@ -1019,7 +1020,7 @@ fn waiting_bytes(path: Option<&Path>) -> u64 {
     let Some(path) = path else {
         return 0;
     };
-    let Ok(newest) = live::newest(path) else {
+    let Ok(newest) = file::newest(path) else {
         return 0;
     };
     newest.revision.length - newest.saved.map_or(0, |saved| saved.length)
@@ -1357,7 +1358,7 @@ fn cut(path: &Path, campaign: &str, keep: Keep<'_>) -> Result<()> {
         return publication::discard_recording(path, || no_revision(path).then_some(()).ok_or_else(changed))
             .map_err(|error| failure(path, error));
     }
-    let newest = live::intact_newest(path).map_err(|error| failure(path, error))?;
+    let newest = file::intact_newest(path).map_err(|error| failure(path, error))?;
     if newest.campaign.as_ref().is_some_and(|held| !held.eq_ignore_ascii_case(campaign.as_bytes())) {
         return Err(failure(
             path,
@@ -1370,7 +1371,7 @@ fn cut(path: &Path, campaign: &str, keep: Keep<'_>) -> Result<()> {
     };
     match kept {
         None => publication::discard_recording(path, || {
-            let held = live::intact_newest(path)?;
+            let held = file::intact_newest(path)?;
             if held.revision != newest.revision {
                 return Err(changed());
             }
@@ -1403,9 +1404,9 @@ fn note_discard_locked(
     campaign: &str,
     dropped: Discarded,
 ) -> Result<()> {
-    let newest = || -> Result<Option<live::Newest>> {
+    let newest = || -> Result<Option<file::Newest>> {
         locate(replay_dir, campaign)?
-            .map(|path| live::intact_newest(&path).map_err(|error| failure(&path, error)))
+            .map(|path| file::intact_newest(&path).map_err(|error| failure(&path, error)))
             .transpose()
     };
     let writing = match read_writing(campaign_dir)? {
@@ -1455,7 +1456,7 @@ fn note_saved(campaign_dir: &Path, path: &Path) -> Result<()> {
     let Some(writing) = read_writing(campaign_dir)? else {
         return Ok(());
     };
-    let saved = live::intact_newest(path).map_err(|error| failure(path, error))?.revision;
+    let saved = file::intact_newest(path).map_err(|error| failure(path, error))?.revision;
     write_writing(
         campaign_dir,
         Writing {
@@ -1559,7 +1560,7 @@ pub fn unsaved_bytes(session_dir: &Path, replay_dir: &Path, campaign: &str) -> O
         bytes += fs::metadata(&path).ok()?.len();
     }
     if let Some(path) = locate(replay_dir, campaign).ok()? {
-        let newest = live::newest(&path).ok()?;
+        let newest = file::newest(&path).ok()?;
         bytes += newest.revision.length - newest.saved.map_or(0, |saved| saved.length);
     }
     Some(bytes)
@@ -1640,7 +1641,7 @@ pub(super) fn end_campaign(
     };
     if let Some(path) = created.as_ref().or(located.as_ref()) {
         let revision = |path: &Path| {
-            live::intact_newest(path)
+            file::intact_newest(path)
                 .map(|newest| (newest.revision, newest.saved == Some(newest.revision)))
                 .map_err(|error| failure(path, error))
         };
@@ -1678,9 +1679,9 @@ pub(super) fn attach_facts(session_dir: &Path, path: &Path) -> Result<bool> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(failure(&facts, format!("{error}; the game facts are kept"))),
     };
-    replay::campaign::live::attach_facts(path, &bytes).map_err(|error| failure(path, error))
+    replay_live::attach_facts(path, &bytes).map_err(|error| failure(path, error))
 }
 
 fn no_revision(path: &Path) -> bool {
-    replay::campaign::live::holds_no_revision(path)
+    file::holds_no_revision(path)
 }

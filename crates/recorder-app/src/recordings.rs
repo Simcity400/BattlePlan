@@ -1,6 +1,6 @@
 use crate::flags::{BackgroundPriority, FlagImage};
 use recorder::controller::{self, Waiting, WaitingCampaign, WaitingName, WaitingNames};
-use replay::campaign::recorded::{Recorded, is_cancelled};
+use replay::campaign::recorded::Recorded;
 use replay_settings::{
     recorder_settings::{self, RecorderSettings},
     shared_folders::{SharedFolders, Store},
@@ -624,7 +624,6 @@ impl Library {
                         cache.spans.insert(path.clone(), (updated.0, updated.1, span));
                         span
                     }
-                    Err(error) if is_cancelled(&error) => None,
                     Err(_) => {
                         cache.spans.insert(path.clone(), (version.0, version.1, None));
                         None

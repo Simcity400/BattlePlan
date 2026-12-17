@@ -18,7 +18,7 @@ recording = []
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dependencies]
-replay = { workspace = true, default-features = false, features = ["recorded"] }
+replay.workspace = true
 replay-data.workspace = true
 replay-settings.workspace = true
 

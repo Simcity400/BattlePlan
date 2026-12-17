@@ -7,7 +7,7 @@ use dashboard_text::scripted_text::scoped::{self, Evaluation, Scope};
 use dashboard_text::scripted_text::{EventObject, EventScope, EventScopes, Link, ScopeName, ScriptedContent, TextQuery};
 use dashboard_text::triggers::inputs::{Inputs, Key, Since, TableChange, TableChanges, TableRead};
 use dataset::ScriptedSource;
-use dataset::live::{At, Generation};
+use recording_line::{At, Generation};
 use engine_executable::executable_tables;
 use recording::{Line, Reader, TableId, TableMaskChanges};
 use recording_facts::{Localised, Scripting, refused};

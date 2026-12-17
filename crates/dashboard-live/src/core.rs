@@ -73,16 +73,16 @@ pub struct Request {
 #[derive(Clone, Debug)]
 pub struct Wanted {
     serials: Arc<Mutex<HashSet<u64>>>,
-    generation: dataset::live::Generation,
-    lifetime: dataset::live::Generation,
+    generation: recording_line::Generation,
+    lifetime: recording_line::Generation,
 }
 
 impl Default for Wanted {
     fn default() -> Self {
         Self {
             serials: Arc::new(Mutex::new(HashSet::new())),
-            generation: dataset::live::Generation::new(0),
-            lifetime: dataset::live::Generation::new(0),
+            generation: recording_line::Generation::new(0),
+            lifetime: recording_line::Generation::new(0),
         }
     }
 }
@@ -97,8 +97,8 @@ impl Wanted {
     pub fn with_generation(serials: impl IntoIterator<Item = u64>, generation: u64) -> Self {
         let wanted = Self {
             serials: Arc::new(Mutex::new(HashSet::new())),
-            generation: dataset::live::Generation::new(generation),
-            lifetime: dataset::live::Generation::new(0),
+            generation: recording_line::Generation::new(generation),
+            lifetime: recording_line::Generation::new(0),
         };
         wanted.set(serials);
         wanted
@@ -108,11 +108,11 @@ impl Wanted {
         self.serials.lock().unwrap_or_else(PoisonError::into_inner).contains(&request.serial)
     }
 
-    pub fn generation(&self) -> &dataset::live::Generation {
+    pub fn generation(&self) -> &recording_line::Generation {
         &self.generation
     }
 
-    pub fn lifetime(&self) -> &dataset::live::Generation {
+    pub fn lifetime(&self) -> &recording_line::Generation {
         &self.lifetime
     }
 

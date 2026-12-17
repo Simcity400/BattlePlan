@@ -13,6 +13,7 @@ bench = false
 
 [dependencies]
 dataset.workspace = true
+recording-line.workspace = true
 job-priority.workspace = true
 platform.workspace = true
 rayon.workspace = true

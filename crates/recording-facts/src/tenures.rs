@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use dataset::live::{At, Generation};
+use recording_line::{At, Generation};
 use dataset::tenures::{Pieces, Tenure, Tenures, holder, merged, unnamed};
 use recording::{Cell, ColumnId, Field, Hour, Key, Keys, Line, Reader, Refusal, RunId, Scalar, TableId};
 use replay_data::rows::TableId as Recorded;

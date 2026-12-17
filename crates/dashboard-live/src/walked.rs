@@ -8,7 +8,7 @@ use dataset::{Dataset, Facts, Fold, Hour, Instance, State};
 
 pub const EVERY: i32 = 1024;
 pub const KEPT_BYTES: usize = 4 << 20;
-pub const GAP: &str = dataset::live::GAP;
+pub const GAP: &str = recording_line::GAP;
 
 type Records = Vec<(u128, Vec<u8>)>;
 

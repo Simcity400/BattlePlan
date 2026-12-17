@@ -593,7 +593,7 @@ fn load_catalogue_builds_off_frame_from_synthetic_recording_without_parsing_mesh
             .collect()
     };
     let path = dashboard_base::test_fixtures::native_recording_with_facts_frames(&root, &files, frames());
-    let recorded = Arc::new(replay::campaign::recorded::Recorded::open_path(&path).unwrap());
+    let recorded = Arc::new(recorder_forms::recorded::open(&path, replay::campaign::recorded::Threads::Global, &recorder_forms::recorded::OpenControl::default()).unwrap().recorded);
     let game_dir = root.clone();
     let user_dir = root.join("user");
     let cache_dir = root.join("cache");

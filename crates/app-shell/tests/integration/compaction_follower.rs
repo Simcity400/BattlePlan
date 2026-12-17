@@ -9,7 +9,7 @@ use app_state::session::{Campaign, CampaignEffect, CampaignEvent, Joins, Recordi
 use dashboard_engine::{Content, Decision, Delivery, Found, Page, Placement, Request};
 use dataset::Instance;
 use playback_clock::Extent;
-use replay::campaign::live::Compaction;
+use replay_live::Compaction;
 use viewer::embed::reader_frames::{Framed, Frames};
 use widget_core::Body;
 
