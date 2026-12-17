@@ -17,7 +17,8 @@ use std::{
 const SITES: usize = MUTATIONS.len();
 const PATCHED_SITES: usize = SITES - COUNTRY_SITES;
 static WATCHES: WatchRegistry = WatchRegistry::new();
-static CALLS: [AtomicU64; SITES] = [const { AtomicU64::new(0) }; SITES];
+static CALLS: collector_primitives::asymmetric::CallCounters<SITES> =
+    collector_primitives::asymmetric::CallCounters::new();
 static ORIGINAL: [AtomicUsize; SITES] = [const { AtomicUsize::new(0) }; SITES];
 static READS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 static RECEIVERS: AtomicUsize = AtomicUsize::new(0);
@@ -294,7 +295,7 @@ fn notify(
 ) -> (Notification<'static>, [Option<Notification<'static>>; 3]) {
     use crate::unit_leader_changes::Lifetime;
     use crate::unit_leader_trait_changes::Site as Traits;
-    CALLS[site].fetch_add(1, Ordering::Relaxed);
+    CALLS.bump(site);
     let (lifetime, traits) = match site.checked_sub(COUNTRY_SITES) {
         Some(0) => (None, Some(Traits::RecalculateModifiers)),
         Some(2) => (Some(Lifetime::Construct), Some(Traits::Construct)),

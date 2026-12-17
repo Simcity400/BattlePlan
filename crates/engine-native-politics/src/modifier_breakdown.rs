@@ -78,6 +78,138 @@ pub fn source_nodes(
     }
 }
 
+pub fn source_nodes_filtered(
+    memory: &impl Memory,
+    root: usize,
+    mut keep_key: impl FnMut(u32) -> bool,
+    mut visit: impl FnMut(u32, SourceNode) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    struct Frame {
+        address: usize,
+        children: Array,
+        next: u32,
+        node_index: usize,
+        original_children: u32,
+        kept_children: u32,
+        has_values: bool,
+    }
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut nodes: Vec<SourceNode> = Vec::new();
+    let mut address = root;
+    loop {
+        if address == 0 || stack.iter().any(|frame| frame.address == address) {
+            return Err("division modifier source null node or ancestor cycle");
+        }
+        let children = Array::read(
+            memory,
+            address
+                .checked_add(CHILDREN)
+                .ok_or("division modifier source address overflow")?,
+            8,
+        )
+        .ok_or("division modifier source children unreadable")?;
+        let mut values = Vec::new();
+        let mut failure = false;
+        modifier_accumulator::entries_at(memory, address, &mut |key, raw| {
+            if !keep_key(key) {
+                return;
+            }
+            if engine_allocation::reserve(&mut values, 1).is_err() {
+                failure = true;
+            } else {
+                values.push(SourceValue { key, raw });
+            }
+        })?;
+        if failure {
+            return Err("division modifier source values allocation failed");
+        }
+        values.sort_unstable_by_key(|value| value.key);
+        let has_values = !values.is_empty();
+        let name = if has_values {
+            text(
+                memory,
+                address
+                    .checked_add(DISPLAY)
+                    .ok_or("division modifier source display overflow")?,
+            )?
+        } else {
+            Vec::new()
+        };
+        let node_index = nodes.len();
+        engine_allocation::reserve(&mut nodes, 1)
+            .map_err(|_| "division modifier source nodes allocation failed")?;
+        nodes.push(SourceNode {
+            children: 0,
+            name,
+            values,
+        });
+        engine_allocation::reserve(&mut stack, 1)
+            .map_err(|_| "division modifier source stack allocation failed")?;
+        stack.push(Frame {
+            address,
+            children,
+            next: 0,
+            node_index,
+            original_children: children.count,
+            kept_children: 0,
+            has_values,
+        });
+        loop {
+            let Some(frame) = stack.last_mut() else {
+                for (ordinal, node) in nodes.into_iter().enumerate() {
+                    let ordinal = u32::try_from(ordinal)
+                        .map_err(|_| "division modifier source ordinal overflow")?;
+                    visit(ordinal, node)?;
+                }
+                return Ok(());
+            };
+            if frame.next == frame.children.count {
+                let frame = stack.pop().unwrap();
+                if let Some(parent) = stack.last_mut() {
+                    if frame.kept_children == 0 && !frame.has_values {
+                        nodes.truncate(frame.node_index);
+                    } else {
+                        if frame.original_children > 0
+                            && frame.kept_children == 0
+                            && frame.has_values
+                        {
+                            engine_allocation::reserve(&mut nodes, 1)
+                                .map_err(|_| "division modifier source nodes allocation failed")?;
+                            nodes.push(SourceNode::default());
+                            nodes[frame.node_index].children = 1;
+                        } else {
+                            nodes[frame.node_index].children = frame.kept_children;
+                        }
+                        parent.kept_children += 1;
+                    }
+                } else if frame.original_children > 0
+                    && frame.kept_children == 0
+                    && frame.has_values
+                {
+                    engine_allocation::reserve(&mut nodes, 1)
+                        .map_err(|_| "division modifier source nodes allocation failed")?;
+                    nodes.push(SourceNode::default());
+                    nodes[frame.node_index].children = 1;
+                } else {
+                    nodes[frame.node_index].children = frame.kept_children;
+                }
+                continue;
+            }
+            let pointer = frame
+                .children
+                .element(frame.next, 8)
+                .and_then(|slot| read::<u64>(memory, slot))
+                .filter(|&pointer| pointer != 0)
+                .ok_or("division modifier source child unreadable")?;
+            frame.next += 1;
+            address = (pointer as usize)
+                .checked_add(CHILD_ACCUMULATOR)
+                .ok_or("division modifier source child overflow")?;
+            break;
+        }
+    }
+}
+
 const CHILDREN: usize = 0x18;
 const DISPLAY: usize = 0x48;
 
@@ -597,6 +729,92 @@ mod tests {
                 SourceValue { key: 79, raw: -31 }
             ]
         );
+    }
+    #[test]
+    fn filtered_source_nodes_prune_empty_subtrees_and_preserve_internal_node_semantics() {
+        let mut f = Fixture::new();
+        let root = f.alloc(0x200);
+        let dropped_branch = f.alloc(0x200);
+        let dropped_leaf = f.alloc(0x200);
+        let internal_kept = f.alloc(0x200);
+        let dropped_under_internal = f.alloc(0x200);
+        let kept_branch = f.alloc(0x200);
+        let kept_leaf = f.alloc(0x200);
+        f.node(dropped_leaf, b"drop_leaf", &[(99, 5)], &[]);
+        f.node(dropped_branch, b"drop_branch", &[(99, 5)], &[dropped_leaf]);
+        f.node(dropped_under_internal, b"drop_under", &[(99, 1)], &[]);
+        f.node(
+            internal_kept,
+            b"internal_kept",
+            &[(57, 11), (99, 1)],
+            &[dropped_under_internal],
+        );
+        f.node(kept_leaf, b"kept_leaf", &[(57, 7), (99, 3)], &[]);
+        f.node(kept_branch, b"kept_branch", &[(99, 3)], &[kept_leaf]);
+        f.node(
+            root,
+            b"root",
+            &[(57, 18), (99, 9)],
+            &[dropped_branch, internal_kept, kept_branch],
+        );
+        let mut nodes = Vec::new();
+        source_nodes_filtered(
+            &f,
+            root,
+            |key| key == 57,
+            |ordinal, node| {
+                assert_eq!(ordinal as usize, nodes.len());
+                nodes.push(node);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(nodes.len(), 5);
+        assert_eq!(nodes[0].children, 2);
+        assert_eq!(nodes[0].name, b"root");
+        assert_eq!(nodes[0].values, [SourceValue { key: 57, raw: 18 }]);
+        assert_eq!(nodes[1].children, 1);
+        assert_eq!(nodes[1].name, b"internal_kept");
+        assert_eq!(nodes[1].values, [SourceValue { key: 57, raw: 11 }]);
+        assert_eq!(nodes[2], SourceNode::default());
+        assert_eq!(nodes[3].children, 1);
+        assert!(nodes[3].name.is_empty());
+        assert!(nodes[3].values.is_empty());
+        assert_eq!(nodes[4].children, 0);
+        assert_eq!(nodes[4].name, b"kept_leaf");
+        assert_eq!(nodes[4].values, [SourceValue { key: 57, raw: 7 }]);
+
+        let mut all_dropped = Vec::new();
+        source_nodes_filtered(
+            &f,
+            root,
+            |_| false,
+            |ordinal, node| {
+                assert_eq!(ordinal as usize, all_dropped.len());
+                all_dropped.push(node);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(all_dropped, [SourceNode::default()]);
+
+        let mut root_only = Vec::new();
+        source_nodes_filtered(
+            &f,
+            internal_kept,
+            |key| key == 57,
+            |ordinal, node| {
+                assert_eq!(ordinal as usize, root_only.len());
+                root_only.push(node);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(root_only.len(), 2);
+        assert_eq!(root_only[0].children, 1);
+        assert_eq!(root_only[0].name, b"internal_kept");
+        assert_eq!(root_only[0].values, [SourceValue { key: 57, raw: 11 }]);
+        assert_eq!(root_only[1], SourceNode::default());
     }
     #[test]
     fn country_and_selected_commander_trees_keep_order_labels_and_getter_values() {

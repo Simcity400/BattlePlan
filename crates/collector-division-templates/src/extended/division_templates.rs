@@ -214,6 +214,7 @@ struct CleanState {
     required: [usize; 8],
     country_slots: engine_allocation::SharedBox<Vec<countries::CleanCountry>>,
     pointer_index: engine_allocation::SharedBox<Vec<(usize, u32)>>,
+    owner_index: engine_allocation::SharedBox<Vec<(u32, u32)>>,
     clean: engine_allocation::SharedBox<LazyClean>,
 }
 
@@ -1060,17 +1061,21 @@ impl Captured {
                     }
                     self.dirty_country_indices.push(c_idx);
                     if by_id {
-                        for (row_idx, row) in raw.icon_rows.iter().enumerate() {
-                            if row.owner == cc.id {
-                                if engine_allocation::advisory(|| {
-                                    engine_allocation::reserve(&mut self.dirty_template_indices, 1)
-                                })
-                                .is_err()
-                                {
-                                    return None;
-                                }
-                                self.dirty_template_indices.push(row_idx);
+                        let start = clean
+                            .owner_index
+                            .partition_point(|&(owner, _)| owner < cc.id);
+                        for &(owner, row_idx) in &clean.owner_index[start..] {
+                            if owner != cc.id {
+                                break;
                             }
+                            if engine_allocation::advisory(|| {
+                                engine_allocation::reserve(&mut self.dirty_template_indices, 1)
+                            })
+                            .is_err()
+                            {
+                                return None;
+                            }
+                            self.dirty_template_indices.push(row_idx as usize);
                         }
                     }
                 }
@@ -1667,6 +1672,7 @@ impl Captured {
                     (
                         engine_allocation::SharedBox::clone(&prev.country_slots),
                         engine_allocation::SharedBox::clone(&prev.pointer_index),
+                        engine_allocation::SharedBox::clone(&prev.owner_index),
                     )
                 });
             let dead_bytes = if self.dirty_patched {
@@ -1677,7 +1683,13 @@ impl Captured {
             let clean_and_indices = match prev
                 .filter(|prev| prev.generation == self.generation && prev.digest == digest)
             {
-                Some(prev) => Some((prev.clean, prev.country_slots, prev.pointer_index, prev.dead_bytes)),
+                Some(prev) => Some((
+                    prev.clean,
+                    prev.country_slots,
+                    prev.pointer_index,
+                    prev.owner_index,
+                    prev.dead_bytes,
+                )),
                 None => engine_allocation::advisory(|| {
                     let country = self.country_snapshot.clone()?;
                     let dict_rows = self.rows.rows.get(..self.rows.outcome.len())?;
@@ -1696,18 +1708,23 @@ impl Captured {
                     {
                         return None;
                     }
-                    let (country_slots, pointer_index) = match reused_indices {
+                    let (country_slots, pointer_index, owner_index) = match reused_indices {
                         Some(indices) => indices,
                         None => {
                             let slots = self.country_cache.clean_countries()?;
                             let mut index = engine_allocation::vec(icon_rows.len()).ok()?;
+                            let mut owners = engine_allocation::vec(icon_rows.len()).ok()?;
                             for (at, row) in icon_rows.iter().enumerate() {
-                                index.push((row.pointer, u32::try_from(at).ok()?));
+                                let at = u32::try_from(at).ok()?;
+                                index.push((row.pointer, at));
+                                owners.push((row.owner, at));
                             }
                             index.sort_unstable_by_key(|&(pointer, _)| pointer);
+                            owners.sort_unstable_by_key(|&(owner, _)| owner);
                             (
                                 engine_allocation::shared(slots).ok()?,
                                 engine_allocation::shared(index).ok()?,
+                                engine_allocation::shared(owners).ok()?,
                             )
                         }
                     };
@@ -1735,34 +1752,38 @@ impl Captured {
                         engine_allocation::shared(LazyClean { raw, country }).ok()?,
                         country_slots,
                         pointer_index,
+                        owner_index,
                         dead_bytes,
                     ))
                 }),
             };
-            clean_and_indices.map(|(clean, country_slots, pointer_index, dead_bytes)| CleanState {
-                tokens: clean_tokens,
-                log_cursor,
-                dead_bytes,
-                base,
-                state,
-                digest,
-                witness,
-                generation: self.generation,
-                model_failures: self.model_failures,
-                required: [
-                    self.bytes.required,
-                    self.icon_bytes.required,
-                    self.name_bytes.required,
-                    self.counts.required,
-                    self.variants.required,
-                    self.database.required,
-                    self.globals.required,
-                    self.locals.required,
-                ],
-                country_slots,
-                pointer_index,
-                clean,
-            })
+            clean_and_indices.map(
+                |(clean, country_slots, pointer_index, owner_index, dead_bytes)| CleanState {
+                    tokens: clean_tokens,
+                    log_cursor,
+                    dead_bytes,
+                    base,
+                    state,
+                    digest,
+                    witness,
+                    generation: self.generation,
+                    model_failures: self.model_failures,
+                    required: [
+                        self.bytes.required,
+                        self.icon_bytes.required,
+                        self.name_bytes.required,
+                        self.counts.required,
+                        self.variants.required,
+                        self.database.required,
+                        self.globals.required,
+                        self.locals.required,
+                    ],
+                    country_slots,
+                    pointer_index,
+                    owner_index,
+                    clean,
+                },
+            )
         } else {
             self.clean_log_cursor = None;
             self.prev_clean = None;
