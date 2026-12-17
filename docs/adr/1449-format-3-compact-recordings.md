@@ -30,7 +30,7 @@ Format 2 ([ADR 1448](1448-format-2-compact-recordings-and-local-form-cache.md)) 
 - During compaction (`writer/cycle.rs`), closed `Role::Final` numeric full epochs in the same `Shape::State` table sharing `(first, through, keys)` are packed in batches of up to 64 columns and 2 MiB raw into a single `SectionKind::Bundle` section.
 - A bundle stores each column's snapshot, one shared 1,024-key chunked `(key, hour, u64_mask)` coordinate stream, and per-column length-prefixed state and `D1`/`D2` value planes.
 - `EpochPart` carries an optional `slot: Option<u16>`. `RecordingFile` caches decompressed bundle sections in an 8-entry / 8 MiB LRU (`BundleCache`) and extracts requested slots on demand into standard `SectionKind::Epoch` buffers by copying snapshot, state, and value slices verbatim.
-- Compaction copy (`Laying::work`), `copy_table_dir_buf`, and `write_rebuilt_run` deduplicate shared bundle extents by source offset so recompaction or copying never duplicates bundled bytes.
+- Compaction copy (`Laying::work`), `copy_table_dir_buf`, and `write_rebuilt_run` deduplicate shared bundle extents by full `Extent` metadata (`offset`, `stored`, `raw`, `codec`, `crc`) so recompaction or copying never duplicates bundled bytes.
 
 ### 4. Multi-year epochs, split keys, adaptive logs, settled single-part recompression, and `H4FP` cleanup
 

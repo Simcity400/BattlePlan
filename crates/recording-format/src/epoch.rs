@@ -284,11 +284,13 @@ impl Epoch {
         }
     }
 
-    fn push_bytes(&mut self, value: &[u8]) -> i64 {
-        let start = self.heap.len() as u32;
+    fn push_bytes(&mut self, value: &[u8]) -> Result<i64, Refused> {
+        let start = u32::try_from(self.heap.len()).map_err(|_| Refused::damaged("an epoch", "byte heap exceeds 4 GiB"))?;
+        let len = u32::try_from(value.len()).map_err(|_| Refused::damaged("an epoch", "byte cell exceeds 4 GiB"))?;
+        let _end = self.heap.len().checked_add(value.len()).and_then(|end| u32::try_from(end).ok()).ok_or_else(|| Refused::damaged("an epoch", "byte heap exceeds 4 GiB"))?;
         self.heap.extend_from_slice(value);
-        self.spans.push((start, value.len() as u32));
-        (self.spans.len() - 1) as i64
+        self.spans.push((start, len));
+        Ok((self.spans.len() - 1) as i64)
     }
 }
 
@@ -2106,14 +2108,14 @@ impl Default for EpochBuild {
 }
 
 impl EpochBuild {
-    fn number(&mut self, cell: Cell<'_>) -> (u8, i64) {
-        match cell {
+    fn number(&mut self, cell: Cell<'_>) -> Result<(u8, i64), Refused> {
+        Ok(match cell {
             Cell::Value(Value::Number(number)) => (VALUE, number),
-            Cell::Value(Value::Bytes(bytes)) => (VALUE, self.epoch.push_bytes(bytes)),
+            Cell::Value(Value::Bytes(bytes)) => (VALUE, self.epoch.push_bytes(bytes)?),
             Cell::Missing(reason) => (State::Missing as u8, reason_slot(reason)),
             Cell::Unrecorded => (State::Unrecorded as u8, 0),
             Cell::Absent => (ABSENT, 0),
-        }
+        })
     }
 
     pub(crate) fn finish(self) -> Epoch {
@@ -2142,7 +2144,7 @@ impl EpochSink for EpochBuild {
     }
 
     fn snapshot(&mut self, _ordinal: Ordinal, cell: Cell<'_>) -> Result<(), Refused> {
-        let (state, number) = self.number(cell);
+        let (state, number) = self.number(cell)?;
         self.epoch.snapshot.numbers.push(number);
         self.snapshot.push(state);
         Ok(())
@@ -2155,7 +2157,7 @@ impl EpochSink for EpochBuild {
     }
 
     fn change(&mut self, hour: Hour, ordinal: Ordinal, cell: Cell<'_>) -> Result<(), Refused> {
-        let (state, number) = self.number(cell);
+        let (state, number) = self.number(cell)?;
         let changes = &mut self.epoch.changes;
         changes.hours.push(hour);
         changes.keys.push(ordinal);
@@ -2250,7 +2252,7 @@ fn encode_sparse_patch(prev: &[u8], next: &[u8], fbm_slice: &[u8], out: &mut Out
             }
             return;
         }
-    } else if prev.len() >= 24 && next.len() >= 24 && fbm_slice.len() >= 32 {
+    } else if prev.len() >= 24 && next.len() >= 24 && next.len() <= MAX_VDICT_BYTES && fbm_slice.len() >= 32 {
         let front = prev.iter().zip(next).take_while(|(a, b)| a == b).count();
         let mut ops: Vec<(bool, usize, usize)> = Vec::new();
         let mut p_cur = front;

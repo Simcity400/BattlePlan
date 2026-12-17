@@ -425,7 +425,8 @@ impl Operator<'_> {
             self.turn(0.0, Vec::new(), Vec::new())?;
             return Ok(Settled { settled: false, pictured: false, waiting: Vec::new() });
         }
-        let timeout = Duration::from_secs_f64(request.number("timeout").unwrap_or(10.0).clamp(0.0, 600.0));
+        let default_timeout = if self.frames.view().analytics_updating() { 60.0 } else { 10.0 };
+        let timeout = Duration::from_secs_f64(request.number("timeout").unwrap_or(default_timeout).clamp(0.0, 600.0));
         let deadline = Instant::now() + timeout;
         self.turn(0.0, Vec::new(), Vec::new())?;
         loop {
