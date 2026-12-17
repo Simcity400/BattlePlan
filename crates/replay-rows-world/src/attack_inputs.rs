@@ -595,7 +595,7 @@ replay_rows::structure!(DivisionAttackInputs {
 impl Value for DivisionAttackInputs {
     #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 5;
-    const MINIMUM_ENCODED_BYTES: usize = 2;
+    const MINIMUM_ENCODED_BYTES: usize = 1 + PacketHour::MINIMUM_ENCODED_BYTES;
 
     fn heap_bytes(&self) -> usize {
         Value::heap_bytes(&self.terrain)
@@ -908,5 +908,21 @@ mod tests {
         assert!(attack_terrain(&domain, 2).is_err());
         let unsorted = [domain[1], domain[0]];
         assert!(attack_terrain(&unsorted, 1).is_err());
+    }
+
+    #[test]
+    fn default_division_attack_inputs_collection_round_trips() {
+        let items = vec![
+            DivisionAttackInputs {
+                sample_hour: PacketHour::Host,
+                template: None,
+                stats: AttackStats::default(),
+                terrain: None,
+                acclimatization: None,
+            };
+            4
+        ];
+        let encoded = round_trip(&items);
+        assert_eq!(encoded.len(), 1 + 4);
     }
 }

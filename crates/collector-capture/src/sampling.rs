@@ -1868,7 +1868,7 @@ impl Shared {
             return None;
         }
         use crate::frame_pool::HourFrame;
-        let finish_free = |index: usize, grow_ns: &mut u64| -> Option<usize> {
+        let finish_free = |index: usize| -> Option<usize> {
             self.frames.taken(index);
             self.frame_priority.claim();
             // SAFETY: This stage owns the installed frame slot.
@@ -1883,14 +1883,9 @@ impl Shared {
                 self.return_frame(index, Return::Idle);
                 return None;
             }
-            let was_parked = self.frames.is_parked(index);
-            let started = if was_parked { qpc() } else { 0 };
             if !self.ensure_parked_packs(index) {
                 self.return_frame(index, Return::Idle);
                 return None;
-            }
-            if was_parked {
-                *grow_ns = self.ns(qpc() - started);
             }
             Some(index)
         };
@@ -1925,9 +1920,9 @@ impl Shared {
                 {
                     let restored = self.frames.restore(index);
                     debug_assert!(restored.is_ok());
-                    return finish_free(hot, grow_ns);
+                    return finish_free(hot);
                 }
-                return finish_free(index, grow_ns);
+                return finish_free(index);
             }
             HourFrame::DropStalled => {
                 self.frames.drop_stalled();
@@ -1935,7 +1930,7 @@ impl Shared {
             }
             HourFrame::DropLimit => {
                 if let Some(index) = wait_for_pipeline() {
-                    return finish_free(index, grow_ns);
+                    return finish_free(index);
                 }
                 if self.frames.spool_stalled() {
                     self.frames.drop_stalled();
@@ -1948,7 +1943,7 @@ impl Shared {
         }
         let Some(claim) = self.try_claim_frame_growth() else {
             if let Some(index) = wait_for_pipeline() {
-                return finish_free(index, grow_ns);
+                return finish_free(index);
             }
             if self.frames.spool_stalled() {
                 self.frames.drop_stalled();

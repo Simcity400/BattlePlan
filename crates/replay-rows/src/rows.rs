@@ -1386,15 +1386,15 @@ pub enum Kind {
 impl Kind {
     pub fn minimum_row_bytes(self) -> usize {
         match self {
-            Self::U8 => 1,
-            Self::I8 => 1,
-            Self::U16 => 2,
-            Self::I16 => 2,
-            Self::U32 => 4,
-            Self::I32 => 4,
-            Self::U64 => 8,
-            Self::I64 => 8,
-            Self::Bool => 1,
+            Self::U8 => <u8 as Value>::MINIMUM_ENCODED_BYTES,
+            Self::I8 => <i8 as Value>::MINIMUM_ENCODED_BYTES,
+            Self::U16 => <u16 as Value>::MINIMUM_ENCODED_BYTES,
+            Self::I16 => <i16 as Value>::MINIMUM_ENCODED_BYTES,
+            Self::U32 => <u32 as Value>::MINIMUM_ENCODED_BYTES,
+            Self::I32 => <i32 as Value>::MINIMUM_ENCODED_BYTES,
+            Self::U64 => <u64 as Value>::MINIMUM_ENCODED_BYTES,
+            Self::I64 => <i64 as Value>::MINIMUM_ENCODED_BYTES,
+            Self::Bool => <bool as Value>::MINIMUM_ENCODED_BYTES,
             Self::OptionalI32 | Self::OptionalU32 | Self::OptionalI64 | Self::OptionalU64 => 1,
             Self::Bytes | Self::U32List | Self::U64List | Self::Opaque => 4,
         }

@@ -301,10 +301,20 @@ pub fn put_u32_delta_list(out: &mut Vec<u8>, values: &[u32]) -> io::Result<()> {
     Ok(())
 }
 
+pub const MAX_SPARSE_I64_VEC_LEN: usize = 1_048_576;
+
 pub fn sparse_i64_vec_len(values: &[i64]) -> io::Result<usize> {
     let len = u32::try_from(values.len()).map_err(|_| invalid_static("nested collection count exceeds u32"))?;
     let mut size = varint_u32_len(len);
     if len == 0 {
+        return Ok(size);
+    }
+    if values.len() > MAX_SPARSE_I64_VEC_LEN {
+        let dense_marker = u64::from(len) + 1;
+        size = engine_allocation::add(size, varint_u64_len(dense_marker))?;
+        for &value in values {
+            size = engine_allocation::add(size, zigzag_i64_len(value))?;
+        }
         return Ok(size);
     }
     let nonzero = values.iter().filter(|&&v| v != 0).count() as u32;
@@ -327,6 +337,13 @@ pub fn put_sparse_i64_vec(out: &mut Vec<u8>, values: &[i64]) -> io::Result<()> {
     let len = u32::try_from(values.len()).map_err(|_| invalid_static("nested collection count exceeds u32"))?;
     put_varint_u32(out, len);
     if len == 0 {
+        return Ok(());
+    }
+    if values.len() > MAX_SPARSE_I64_VEC_LEN {
+        put_varint_u64(out, u64::from(len) + 1);
+        for &value in values {
+            put_zigzag_i64(out, value);
+        }
         return Ok(());
     }
     let nonzero = values.iter().filter(|&&v| v != 0).count() as u32;
@@ -520,8 +537,19 @@ impl<'a> Decoder<'a> {
         if len == 0 {
             return Ok(Vec::new());
         }
-        let nonzero = self.varint_count(2)?;
-        if nonzero > len || len > 1_048_576 {
+        let nonzero = self.varint_u64()?;
+        if nonzero == (len as u64).saturating_add(1) {
+            if len <= MAX_SPARSE_I64_VEC_LEN || len > self.bytes.len() {
+                return Err(invalid_static("sparse i64 vector length out of range"));
+            }
+            let mut out = engine_allocation::vec(len)?;
+            for _ in 0..len {
+                out.push(self.zigzag_i64()?);
+            }
+            return Ok(out);
+        }
+        let nonzero = usize::try_from(nonzero).map_err(|_| invalid_static("sparse i64 vector length out of range"))?;
+        if nonzero > len || len > MAX_SPARSE_I64_VEC_LEN || nonzero.saturating_mul(2) > self.bytes.len() {
             return Err(invalid_static("sparse i64 vector length out of range"));
         }
         let mut out = engine_allocation::default_vec(len)?;

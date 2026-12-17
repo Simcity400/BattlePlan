@@ -119,3 +119,87 @@ fn a_collector_that_died_mid_hour_leaves_a_torn_spool_that_dev_finalize_recovers
 
     answers_as_never_interrupted(&root.0, &campaign, &recovered);
 }
+
+#[test]
+fn dictionary_backed_bytes_snapshots_keep_independent_rows_across_edits_and_seeks() {
+    use recording::{At, Cell, Choices, ColumnId, Field, Generation, Keys, Limits, Reader, Scalar, TableId};
+    use recording_format::{
+        Cell as FormatCell, Class, ColumnKind, FileWriter, Refresh, RunId, RunStart,
+        Standing, StartReason, TableId as FormatTableId, TableSpec, Value as FormatValue,
+    };
+
+    let mut writer = FileWriter::create(Vec::new()).unwrap();
+    let raw_id = replay_data::rows::TableId::LexicalTokens as u16;
+    let table_id = FormatTableId::Recorded(raw_id);
+    let run = RunId(1);
+    let tidx = writer
+        .begin_run(
+            run,
+            RunStart {
+                first: 0,
+                reason: StartReason::Start,
+                join: None,
+                candidates: Vec::new(),
+                branch: Some(1),
+                loaded: None,
+            },
+        )
+        .unwrap()
+        .declare(TableSpec::state(table_id, Refresh::Hourly, false, &[(ColumnKind::Bytes, Class::Hourly)]));
+    let mut ords = Vec::new();
+    {
+        let table = writer.run(run).unwrap().state(tidx).unwrap();
+        let seed: &[u8] = b"aaaaaaaa";
+        for k in 0..8u128 {
+            let ord = table.born(k);
+            ords.push(ord);
+            table.set(ord, 0, FormatCell::Value(FormatValue::Bytes(seed)));
+        }
+        table.standing(Standing::Complete);
+    }
+    writer.end_hour(run, 0).unwrap();
+
+    let edits: &[(i32, &[(usize, &[u8])])] = &[
+        (1, &[(1, b"bbbbbbbb")]),
+        (2, &[(1, b"ccc"), (2, b"")]),
+        (3, &[(1, b"dddddddddd"), (0, b"eeeeaaaa")]),
+        (4, &[(3, b"ffffffff"), (1, b"gggg")]),
+    ];
+    for &(hour, pairs) in edits {
+        let table = writer.run(run).unwrap().state(tidx).unwrap();
+        for &(idx, val) in pairs {
+            table.set(ords[idx], 0, FormatCell::Value(FormatValue::Bytes(val)));
+        }
+        table.standing(Standing::Complete);
+        writer.end_hour(run, hour).unwrap();
+    }
+    writer.finish_run(run).unwrap();
+
+    let expected: [&[&[u8]]; 5] = [
+        &[b"aaaaaaaa", b"aaaaaaaa", b"aaaaaaaa", b"aaaaaaaa", b"aaaaaaaa", b"aaaaaaaa", b"aaaaaaaa", b"aaaaaaaa"],
+        &[b"aaaaaaaa", b"bbbbbbbb", b"aaaaaaaa", b"aaaaaaaa", b"aaaaaaaa", b"aaaaaaaa", b"aaaaaaaa", b"aaaaaaaa"],
+        &[b"aaaaaaaa", b"ccc", b"", b"aaaaaaaa", b"aaaaaaaa", b"aaaaaaaa", b"aaaaaaaa", b"aaaaaaaa"],
+        &[b"eeeeaaaa", b"dddddddddd", b"", b"aaaaaaaa", b"aaaaaaaa", b"aaaaaaaa", b"aaaaaaaa", b"aaaaaaaa"],
+        &[b"eeeeaaaa", b"gggg", b"", b"ffffffff", b"aaaaaaaa", b"aaaaaaaa", b"aaaaaaaa", b"aaaaaaaa"],
+    ];
+
+    let read_file: std::sync::Arc<dyn recording::ReadAt + Send + Sync> = std::sync::Arc::new(writer.into_sink());
+    let reader = Reader::open(read_file, Limits::ASSIGNED).unwrap();
+    let line = reader.line(1, &Choices::default()).unwrap();
+    let col = ColumnId { table: TableId::Recorded(raw_id), field: Field::Value(0) };
+    let gen_id = Generation::new(1);
+
+    for &hour in &[0, 1, 2, 3, 4, 2, 0, 4, 1, 3, 0] {
+        let at = At { revision: reader.revision(), line: line.id, hour };
+        let mut batch = reader.batch(&gen_id);
+        let slot = batch.column(&at, col, Keys::All);
+        let mut answers = batch.run(None);
+        let col_at = answers.take(slot).unwrap();
+        for (ord, &want) in expected[hour as usize].iter().enumerate() {
+            match col_at.values.at(ord as u32) {
+                Cell::Value(Scalar::Bytes(got)) => assert_eq!(&*got, want, "hour {hour} ordinal {ord}"),
+                other => panic!("hour {hour} ordinal {ord}: expected Bytes({want:?}), got {other:?}"),
+            }
+        }
+    }
+}

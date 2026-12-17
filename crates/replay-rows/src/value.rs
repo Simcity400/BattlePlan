@@ -1146,4 +1146,36 @@ mod fleet_membership_tests {
             assert_eq!(decoded, values);
         }
     }
+
+    #[test]
+    fn sparse_i64_vec_round_trips_sparse_and_dense_fallback() {
+        use crate::codec::{MAX_SPARSE_I64_VEC_LEN, put_sparse_i64_vec, sparse_i64_vec_len};
+
+        let sparse = vec![0, -5, 0, 0, 42, 0];
+        let mut bytes = Vec::new();
+        put_sparse_i64_vec(&mut bytes, &sparse).unwrap();
+        assert_eq!(bytes.len(), sparse_i64_vec_len(&sparse).unwrap());
+        let mut dec = Decoder::new(&bytes);
+        assert_eq!(dec.sparse_i64_vec().unwrap(), sparse);
+        dec.finish().unwrap();
+
+        let mut huge = vec![0i64; MAX_SPARSE_I64_VEC_LEN + 2];
+        huge[0] = 7;
+        huge[MAX_SPARSE_I64_VEC_LEN + 1] = -9;
+        let mut dense_bytes = Vec::new();
+        put_sparse_i64_vec(&mut dense_bytes, &huge).unwrap();
+        assert_eq!(dense_bytes.len(), sparse_i64_vec_len(&huge).unwrap());
+        let mut dec = Decoder::new(&dense_bytes);
+        let got = dec.sparse_i64_vec().unwrap();
+        dec.finish().unwrap();
+        assert_eq!(got.len(), huge.len());
+        assert_eq!(got[0], 7);
+        assert_eq!(got[MAX_SPARSE_I64_VEC_LEN + 1], -9);
+
+        let mut bad = Vec::new();
+        crate::codec::put_varint_u32(&mut bad, (MAX_SPARSE_I64_VEC_LEN + 10) as u32);
+        crate::codec::put_varint_u32(&mut bad, 0);
+        let mut dec = Decoder::new(&bad);
+        assert!(dec.sparse_i64_vec().is_err());
+    }
 }

@@ -330,7 +330,8 @@ impl<S: Sink> HourWriter<S> {
             if (branch, start.first) != (retiring.at.branch, retiring.at.next) {
                 return Err(invalid(format!("run {} retires at hour {}, so the run after it continues its branch from there", retiring.at.run.0, retiring.at.next)));
             }
-            self.file.close_run(retiring.at.run)?;
+            let drop_tables = self.file.find_carry_tables(retiring.at.run, &[STRINGS, TEXTS]);
+            self.file.close_run_dropping(retiring.at.run, &drop_tables)?;
             self.retiring = None;
         }
         let first = start.first;

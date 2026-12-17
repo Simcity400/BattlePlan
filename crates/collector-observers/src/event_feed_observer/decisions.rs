@@ -423,7 +423,7 @@ fn pass_quiet(status: usize, container: u8, ordinal: u32) {
     if let Some((gen_id, country, identity, hour)) = prefetched
         && !retained()
         && !has_pending_pass()
-        && crate::event_feed_history::decisions::quiet_passes_pending() < 3072
+        && crate::event_feed_history::decisions::quiet_pending() < 3072
     {
         let busy = owner.busy.load(Ordering::Acquire);
         let holder = busy & HOLDER;

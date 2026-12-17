@@ -207,38 +207,42 @@ fn write_snapshot_bytes_chunk(part: &mut Out, flag_pos: usize, nums: &[i64], val
     if vals.len() >= 4 && total_raw >= 32 {
         let mut seen: HashMap<&[u8], u32> = HashMap::with_capacity(vals.len());
         let mut unique: Vec<&[u8]> = Vec::with_capacity(vals.len());
+        let mut dict_expanded = 0usize;
         for &(slice, _) in vals {
             if !seen.contains_key(slice) {
+                dict_expanded = dict_expanded.saturating_add(slice.len());
                 seen.insert(slice, 0);
                 unique.push(slice);
             }
         }
-        unique.sort_unstable();
-        for (i, &slice) in unique.iter().enumerate() {
-            seen.insert(slice, i as u32);
-        }
-        let mut dict_out = Out::new();
-        dict_out.varint(unique.len() as u64);
-        let mut prev: &[u8] = &[];
-        for &entry in &unique {
-            let shared = prev.iter().zip(entry).take_while(|(a, b)| a == b).count();
-            let suffix = &entry[shared..];
-            dict_out.varint(shared as u64);
-            dict_out.varint(suffix.len() as u64);
-            dict_out.raw(suffix);
-            prev = entry;
-        }
-        let mut dict_nums = nums.to_vec();
-        for &(slice, num_idx) in vals {
-            dict_nums[num_idx] = i64::from(seen[slice]);
-        }
-        let vdict_cost = snapshot_nums_size(&dict_nums) + dict_out.len();
-        let raw_cost = snapshot_nums_size(nums) + total_raw;
-        if vdict_cost < raw_cost {
-            let num_flag = write_snapshot_nums(part, &dict_nums);
-            part.raw(&dict_out.bytes);
-            part.bytes[flag_pos] |= num_flag | BYTES_SNAP_VDICT;
-            return;
+        if dict_expanded <= MAX_VDICT_BYTES {
+            unique.sort_unstable();
+            for (i, &slice) in unique.iter().enumerate() {
+                seen.insert(slice, i as u32);
+            }
+            let mut dict_out = Out::new();
+            dict_out.varint(unique.len() as u64);
+            let mut prev: &[u8] = &[];
+            for &entry in &unique {
+                let shared = prev.iter().zip(entry).take_while(|(a, b)| a == b).count();
+                let suffix = &entry[shared..];
+                dict_out.varint(shared as u64);
+                dict_out.varint(suffix.len() as u64);
+                dict_out.raw(suffix);
+                prev = entry;
+            }
+            let mut dict_nums = nums.to_vec();
+            for &(slice, num_idx) in vals {
+                dict_nums[num_idx] = i64::from(seen[slice]);
+            }
+            let vdict_cost = snapshot_nums_size(&dict_nums) + dict_out.len();
+            let raw_cost = snapshot_nums_size(nums) + total_raw;
+            if vdict_cost < raw_cost {
+                let num_flag = write_snapshot_nums(part, &dict_nums);
+                part.raw(&dict_out.bytes);
+                part.bytes[flag_pos] |= num_flag | BYTES_SNAP_VDICT;
+                return;
+            }
         }
     }
     let num_flag = write_snapshot_nums(part, nums);
@@ -751,6 +755,7 @@ impl Prior {
                     let span_base = self.spans.len();
                     self.spans.reserve(dict_count);
                     let mut prev_span = (0u32, 0u32);
+                    let mut dict_expanded = 0usize;
                     for _ in 0..dict_count {
                         let shared = part.count()?;
                         let suffix_len = part.count()?;
@@ -761,6 +766,12 @@ impl Prior {
                         let entry_len = shared
                             .checked_add(suffix_len)
                             .ok_or_else(|| Refused::damaged("an epoch's snapshot", "vdict entry length overflow"))?;
+                        dict_expanded = dict_expanded
+                            .checked_add(entry_len)
+                            .ok_or_else(|| Refused::damaged("an epoch's snapshot", "vdict decoded size overflow"))?;
+                        if dict_expanded > MAX_VDICT_BYTES {
+                            return Err(Refused::damaged("an epoch's snapshot", "vdict exceeds decoded size budget"));
+                        }
                         let next_heap = self
                             .heap
                             .len()

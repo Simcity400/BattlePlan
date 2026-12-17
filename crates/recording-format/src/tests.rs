@@ -2050,3 +2050,39 @@ fn hour_delta_codec_round_trips_standalone_and_bundled_runs() {
     let _ = writer.settle(&[], 0).expect("settle");
     verify(writer.into_sink());
 }
+
+#[test]
+fn snapshot_vdict_refuses_prefix_expansion_past_budget() {
+    use crate::bits::Out;
+    use crate::cell::ColumnKind;
+    use crate::epoch::{ChangeRun, Epoch, encode_epoch_parts};
+
+    let dict_count = 600usize;
+    let prefix_len = 256 << 10;
+    let mut part = Out::new();
+    part.u8(64);
+    let indices = vec![0i64; dict_count];
+    part.pack_signed(&indices);
+    part.varint(dict_count as u64);
+    part.varint(0);
+    part.varint(prefix_len as u64);
+    part.raw(&vec![b'x'; prefix_len]);
+    for i in 1..dict_count {
+        part.varint(prefix_len as u64);
+        part.varint(1);
+        part.u8((i & 0xff) as u8);
+    }
+
+    let mut snap = Out::new();
+    snap.varint(1);
+    snap.varint(part.len() as u64);
+    snap.raw(&part.bytes);
+
+    let (header, run_bytes) = encode_epoch_parts(ColumnKind::Bytes, 0, 0, dict_count, &snap.bytes, &ChangeRun::new(0));
+    let mut raw = Vec::with_capacity(header.len() + snap.bytes.len() + run_bytes.len());
+    raw.extend_from_slice(&header);
+    raw.extend_from_slice(&snap.bytes);
+    raw.extend_from_slice(&run_bytes);
+    let err = Epoch::decode(&raw).expect_err("oversized vdict must be refused");
+    assert!(err.to_string().contains("vdict exceeds decoded size budget"), "unexpected error: {err}");
+}
