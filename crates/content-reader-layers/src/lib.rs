@@ -18,5 +18,5 @@ pub use content::{
     NATIVE_EXECUTABLE_UNPROVEN, ResolveOptions, WINDOWS_EXECUTABLE,
     ResolvedContent, ResolvedLayer, ResolvedLayers, gather, gather_cancellable, install_dirs,
     playback, playback_shared, release_playback_caches, resolve, resolve_cancellable,
-    set_install_dirs,
+    set_install_dirs, with_install_dirs,
 };

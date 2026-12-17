@@ -2969,8 +2969,9 @@ mod tests {
             dlc_order: None,
         })
         .unwrap();
+        let exe_hash: [u8; 32] = Sha256::digest(b"synthetic").into();
         let identity = gathered
-            .identity("build".into(), [1; 32], 9, "test".into(), [2; 32])
+            .identity("build".into(), exe_hash, 9, "test".into(), [2; 32])
             .unwrap();
         let source = Source {
             layers: &gathered.layers,
@@ -3011,8 +3012,96 @@ mod tests {
             played.layers.read("common/ideas/only_vanilla.txt").unwrap(),
             b"ideas = { vanilla = {} }"
         );
+        assert!(played.changed.is_empty(), "unchanged install reports no mismatch: {:?}", played.changed);
+        let original_context = played.layers.context_digest();
         let listed = played.layers.listed_layer_paths(b"common/ideas").unwrap();
         assert_eq!(listed.len(), 2);
+
+        let same_size_edit = "ideas = { edited = {} }";
+        assert_eq!(same_size_edit.len(), "ideas = { modded = {} }".len());
+        let mod_file = user.join("overhaul/common/ideas/base.txt");
+        let previous = std::fs::metadata(&mod_file).unwrap().modified().unwrap();
+        write_file(mod_file.clone(), same_size_edit);
+        let bumped = previous + std::time::Duration::from_secs(2);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&mod_file)
+            .unwrap()
+            .set_modified(bumped)
+            .unwrap();
+        let edited = super::super::playback(
+            &identity,
+            Ok(Arc::clone(&pack)),
+            &super::super::ResolveOptions {
+                game_dir: game.clone(),
+                user_dir: user.clone(),
+                cache_dir: cache.clone(),
+            },
+        )
+        .unwrap();
+        assert_ne!(
+            edited.layers.context_digest(),
+            original_context,
+            "same-size edit on install-backed mod must invalidate context_digest"
+        );
+        assert!(
+            edited.changed.iter().any(|c| c.kind == "Mod" && c.id == "overhaul.mod"),
+            "changed mod must be reported in changed: {:?}",
+            edited.changed
+        );
+        assert!(
+            edited.notes.iter().any(|n| n.contains("overhaul.mod")),
+            "changed mod must be surfaced in notes: {:?}",
+            edited.notes
+        );
+        let mut unproven_identity = identity.clone();
+        let mod_roster = replay_identity::Roster { dlc: Vec::new(), mods: vec!["overhaul.mod".into()] };
+        unproven_identity.verification = replay_identity::Verification::Partial {
+            reason: "order unproven".into(),
+            launcher: identity.roster(),
+            memory: identity.roster(),
+            loaded: replay_identity::Loaded { unproven: mod_roster, ..Default::default() },
+        };
+        let unproven_played = super::super::playback(
+            &unproven_identity,
+            Ok(Arc::clone(&pack)),
+            &super::super::ResolveOptions {
+                game_dir: game.clone(),
+                user_dir: user.clone(),
+                cache_dir: cache.clone(),
+            },
+        )
+        .unwrap();
+        let unproven_idx = unproven_played
+            .layers
+            .layers
+            .iter()
+            .position(|l| l.role == LayerRole::Mod)
+            .unwrap();
+        assert_eq!(
+            unproven_played
+                .layers
+                .read_unproven(unproven_idx, b"common/ideas/base.txt")
+                .unwrap(),
+            same_size_edit.as_bytes()
+        );
+        write_file(user.join("overhaul/common/ideas/base.txt"), "ideas = { modded = {} }");
+        let scoped = super::super::with_install_dirs(game.clone(), user.clone(), || {
+            super::super::playback(
+                &identity,
+                Ok(Arc::clone(&pack)),
+                &super::super::ResolveOptions {
+                    game_dir: PathBuf::new(),
+                    user_dir: PathBuf::new(),
+                    cache_dir: cache.clone(),
+                },
+            )
+            .unwrap()
+        });
+        assert_eq!(
+            scoped.layers.read("common/ideas/base.txt").unwrap(),
+            b"ideas = { modded = {} }"
+        );
 
         let missing_mod = super::super::playback(
             &identity,

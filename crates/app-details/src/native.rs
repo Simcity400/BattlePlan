@@ -383,6 +383,13 @@ impl Native {
         self.reader().release_inactive_caches();
     }
 
+    pub fn reload_content(&self) {
+        self.release_all_caches();
+        self.lives.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.memberships.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        *self.map.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     pub fn memory(&self) -> (recording::ReaderMemory, usize) {
         let lives = self.lives.lock().unwrap_or_else(PoisonError::into_inner);
         let kept = lives.values().filter_map(|held| held.as_ref().ok()).map(|(live, _)| live.reader()).map(|on| on.kept_bytes()).sum();

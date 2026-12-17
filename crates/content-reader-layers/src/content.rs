@@ -113,16 +113,38 @@ pub struct ResolveOptions {
 static INSTALL_DIRS: std::sync::RwLock<(PathBuf, PathBuf)> =
     std::sync::RwLock::new((PathBuf::new(), PathBuf::new()));
 
+thread_local! {
+    static SCOPED_INSTALL_DIRS: std::cell::RefCell<Option<(PathBuf, PathBuf)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 pub fn set_install_dirs(game_dir: PathBuf, user_dir: PathBuf) {
     let mut guard = INSTALL_DIRS.write().unwrap_or_else(|error| error.into_inner());
     *guard = (game_dir, user_dir);
 }
 
+pub fn with_install_dirs<T>(game_dir: PathBuf, user_dir: PathBuf, body: impl FnOnce() -> T) -> T {
+    struct Reset(Option<(PathBuf, PathBuf)>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            SCOPED_INSTALL_DIRS.with(|slot| *slot.borrow_mut() = previous);
+        }
+    }
+    let previous = SCOPED_INSTALL_DIRS.with(|slot| slot.borrow_mut().replace((game_dir, user_dir)));
+    let _reset = Reset(previous);
+    body()
+}
+
 pub fn install_dirs() -> (PathBuf, PathBuf) {
-    let (mut game, mut user) = INSTALL_DIRS
-        .read()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone();
+    let (mut game, mut user) = SCOPED_INSTALL_DIRS.with(|slot| {
+        slot.borrow().clone().unwrap_or_else(|| {
+            INSTALL_DIRS
+                .read()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone()
+        })
+    });
     if game.as_os_str().is_empty()
         && let Some(env_game) = std::env::var_os("BATTLEPLAN_GAME_DIR").filter(|v| !v.is_empty())
     {
@@ -3106,11 +3128,11 @@ impl ResolvedLayers {
 
     fn read_in(layer: &ResolvedLayer, relative: &[u8]) -> io::Result<Vec<u8>> {
         match &layer.facts {
-            Some(facts) => {
+            Some(facts) if !facts.pack.is_install_backed() => {
                 let (_, file) = facts.layer().find(relative)?.ok_or_else(|| not_found(relative))?;
                 facts.pack.read_payload(file).map(|(bytes, _)| bytes)
             }
-            None => facts::read_layer_file(layer, relative),
+            _ => facts::read_layer_file(layer, relative),
         }
     }
 
@@ -7062,6 +7084,101 @@ pub fn playback(
             notes.push(format!("{} was not loaded by the game, so its files are left out, as the game left them out", layer_name(recorded, identity)));
         }
     }
+    let mut stats = HashStats::default();
+    let mut changed = Vec::new();
+    if pack.is_install_backed() {
+        let cache_path = (!options.cache_dir.as_os_str().is_empty()).then(|| {
+            let _ = fs::create_dir_all(&options.cache_dir);
+            options.cache_dir.join(HASH_CACHE)
+        });
+        let mut cache: HashCache = cache_path
+            .as_deref()
+            .and_then(|path| fs::read(path).ok())
+            .and_then(|bytes| HashCache::decode(&bytes))
+            .unwrap_or_else(|| HashCache {
+                dirty: true,
+                ..HashCache::default()
+            });
+        if let Some(GameExecutable::Windows(executable)) = game_dir.as_deref().and_then(GameExecutable::find)
+            && let Ok(actual) = cache.file(&executable, &mut stats)
+        {
+            check_hash(&mut changed, "Game", WINDOWS_EXECUTABLE, actual, identity.exe_hash);
+        }
+        let mut vanilla_files: BTreeMap<LayerPath, [u8; 32]> = BTreeMap::new();
+        let mut vanilla_complete = false;
+        let mut vanilla_broken = false;
+        for layer in &mut layers.layers {
+            if layer.art_unmounted.is_some() {
+                if matches!(layer.role, LayerRole::Vanilla | LayerRole::Builtin | LayerRole::AboveMods) {
+                    vanilla_broken = true;
+                }
+                continue;
+            }
+            if let Some(descriptor) = &layer.descriptor
+                && layer.descriptor_hash.is_none()
+                && let Ok(bytes) = generation::metadata(descriptor)
+            {
+                let portable = if layer.role == LayerRole::Mod {
+                    parser::parse(&bytes)
+                        .ok()
+                        .and_then(|document| portable_descriptor(&document, &layer.replace_paths).ok())
+                } else {
+                    None
+                };
+                layer.descriptor_hash = Some(DescriptorHash {
+                    bytes: bytes.digest(),
+                    portable,
+                });
+            }
+            if let Ok(actual) = layer.hash(&mut cache, &mut stats) {
+                match layer.role {
+                    LayerRole::Vanilla => {
+                        vanilla_complete = true;
+                        for (path, digest) in layer.hashes.iter() {
+                            vanilla_files.insert(path.clone(), *digest);
+                        }
+                    }
+                    LayerRole::Builtin | LayerRole::AboveMods => {
+                        let prefix = layer.id.as_bytes();
+                        for (path, digest) in layer.hashes.iter() {
+                            vanilla_files.insert([prefix, b"/", path].concat(), *digest);
+                        }
+                        if let Some(descriptor) = &layer.descriptor
+                            && let Some(name) = descriptor.file_name().and_then(|name| name.to_str())
+                            && let Some(desc_hash) = layer.descriptor_hash
+                        {
+                            vanilla_files.insert(
+                                format!("{}/{name}", layer.id).into_bytes(),
+                                desc_hash.bytes,
+                            );
+                        }
+                    }
+                    LayerRole::Dlc => {
+                        if let Some(expected) = identity.dlc.iter().find(|dlc| dlc.id == layer.id) {
+                            check_hash(&mut changed, "DLC", &layer.id, actual, expected.hash);
+                        }
+                    }
+                    LayerRole::Mod => {
+                        if let Some(expected) = identity.mods.iter().find(|m| same_mod_id(&m.id, &layer.id)) {
+                            check_hash(&mut changed, "Mod", &layer.id, actual, expected.hash);
+                        }
+                    }
+                    LayerRole::UserDirectory | LayerRole::Visual => {}
+                }
+            } else if matches!(layer.role, LayerRole::Vanilla | LayerRole::Builtin | LayerRole::AboveMods) {
+                vanilla_broken = true;
+            }
+        }
+        if vanilla_complete && !vanilla_broken && let Ok(actual) = layer_hash(&vanilla_files) {
+            check_hash(&mut changed, "Game", "vanilla", actual, identity.vanilla_hash);
+        }
+        if cache.dirty
+            && let Some(path) = cache_path
+            && let Err(error) = publish_hash_cache(&path, cache)
+        {
+            stats.cache_unsaved = Some(error.to_string());
+        }
+    }
     notes.extend(layers.follow(&loaded)?);
     layers.finish()?;
     if !options.cache_dir.as_os_str().is_empty() {
@@ -7075,6 +7192,9 @@ pub fn playback(
             "Game and mod files (definitions, localisation, the map and artwork) come from the game installed now, matched against the recording's recorded mod stack."
                 .to_owned(),
         );
+        for item in &changed {
+            notes.push(item.to_string());
+        }
         if !unshown.is_empty() {
             notes.push(format!(
                 "Game and mod files of {} are not installed, so definitions, names, the map and artwork from them cannot be read.",
@@ -7100,8 +7220,8 @@ pub fn playback(
     }
     Ok(ResolvedContent {
         layers,
-        stats: HashStats::default(),
-        changed: Vec::new(),
+        stats,
+        changed,
         notes,
     })
 }
@@ -7237,7 +7357,10 @@ pub fn playback_shared(
         };
         match existing {
             Lookup::Exact(shared) => {
-                if shared.layers.generation_is_current() && shared.layers.admit_generation().is_ok() {
+                if shared.layers.layers.iter().all(|l| l.art_unmounted.is_none())
+                    && shared.layers.generation_is_current()
+                    && shared.layers.admit_generation().is_ok()
+                {
                     return Ok(shared);
                 }
                 let mut map = cache.lock().unwrap_or_else(|error| error.into_inner());
@@ -7472,7 +7595,13 @@ fn installed_source(
         LayerRole::Builtin | LayerRole::AboveMods => {
             let path = game_dir.join(&layer.id);
             return if path.is_dir() {
-                Ok((LayerSource::Folder(path), None))
+                let descriptor = (layer.role == LayerRole::Builtin).then(|| {
+                    let mut found = Vec::new();
+                    let _ = find_descriptors(&path, &mut found);
+                    let _ = sort_descriptors(&mut found);
+                    found.into_iter().next()
+                }).flatten();
+                Ok((LayerSource::Folder(path), descriptor))
             } else if path.is_file() {
                 Ok((LayerSource::Archive(path), None))
             } else {

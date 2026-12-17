@@ -87,16 +87,39 @@ impl Heavy {
     }
 }
 
+struct Mounted {
+    dirs: (PathBuf, PathBuf),
+    install_backed: AtomicBool,
+    opened: OnceLock<Result<Arc<Opened>, String>>,
+    localisation: OnceLock<Result<Arc<Localisation>, String>>,
+    idea_tags: OnceLock<Result<Arc<IdeaTags>, String>>,
+    heavy: RwLock<Arc<Heavy>>,
+}
+
+impl Mounted {
+    fn new(dirs: (PathBuf, PathBuf)) -> Self {
+        Self {
+            dirs,
+            install_backed: AtomicBool::new(false),
+            opened: OnceLock::new(),
+            localisation: OnceLock::new(),
+            idea_tags: OnceLock::new(),
+            heavy: RwLock::default(),
+        }
+    }
+
+    fn heavy(&self) -> Arc<Heavy> {
+        Arc::clone(&self.heavy.read().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
 pub(crate) struct Content {
     pack: FactSlice,
     pack_digest: OnceLock<[u8; 32]>,
     identity: Identity,
     cache_hold: Mutex<CacheHold>,
     holding: AtomicBool,
-    opened: OnceLock<Result<Opened, String>>,
-    localisation: OnceLock<Result<Arc<Localisation>, String>>,
-    idea_tags: OnceLock<Result<Arc<IdeaTags>, String>>,
-    heavy: RwLock<Arc<Heavy>>,
+    mounted: RwLock<Arc<Mounted>>,
 }
 
 impl Content {
@@ -107,15 +130,52 @@ impl Content {
             identity,
             cache_hold: Mutex::new(CacheHold { hold: false, initialized: false, loading: None }),
             holding: AtomicBool::new(false),
-            opened: OnceLock::new(),
-            localisation: OnceLock::new(),
-            idea_tags: OnceLock::new(),
-            heavy: RwLock::default(),
+            mounted: RwLock::new(Arc::new(Mounted::new(content_reader_layers::install_dirs()))),
         }
     }
 
+    fn mounted(&self) -> Arc<Mounted> {
+        let current = content_reader_layers::install_dirs();
+        {
+            let guard = self.mounted.read().unwrap_or_else(PoisonError::into_inner);
+            if guard.dirs == current
+                || (!guard.install_backed.load(Ordering::Acquire)
+                    && guard.opened.get().is_some_and(Result::is_ok))
+            {
+                return Arc::clone(&guard);
+            }
+        }
+        let fresh = {
+            let mut guard = self.mounted.write().unwrap_or_else(PoisonError::into_inner);
+            if guard.dirs == current
+                || (!guard.install_backed.load(Ordering::Acquire)
+                    && guard.opened.get().is_some_and(Result::is_ok))
+            {
+                return Arc::clone(&guard);
+            }
+            let next = Arc::new(Mounted::new(current));
+            *guard = Arc::clone(&next);
+            next
+        };
+        let loading = {
+            let mut state = self.cache_hold.lock().unwrap_or_else(PoisonError::into_inner);
+            state.initialized = false;
+            let loading = state.loading.take();
+            self.holding.store(false, Ordering::Release);
+            loading
+        };
+        if let Some(loading) = loading {
+            loading.finish();
+        }
+        fresh
+    }
+
+    fn current_mounted(&self) -> Arc<Mounted> {
+        Arc::clone(&self.mounted.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
     fn heavy(&self) -> Arc<Heavy> {
-        Arc::clone(&self.heavy.read().unwrap_or_else(PoisonError::into_inner))
+        self.mounted().heavy()
     }
 
     pub(crate) fn shed_caches(&self) {
@@ -129,8 +189,9 @@ impl Content {
         if let Some(loading) = loading {
             loading.finish();
         }
+        let mounted = self.current_mounted();
         {
-            let mut heavy = self.heavy.write().unwrap_or_else(PoisonError::into_inner);
+            let mut heavy = mounted.heavy.write().unwrap_or_else(PoisonError::into_inner);
             *heavy = Arc::new(Heavy {
                 static_ideas: heavy.static_ideas.clone(),
                 static_characters: heavy.static_characters.clone(),
@@ -139,38 +200,41 @@ impl Content {
                 ..Heavy::default()
             });
         }
-        if let Some(Ok(opened)) = self.opened.get() {
+        if let Some(Ok(opened)) = mounted.opened.get() {
             opened.content.layers.release_caches();
         }
         self.pack.release();
     }
 
     pub(crate) fn shed_heavy_caches(&self) {
-        if let Some(Ok(opened)) = self.opened.get() {
+        if let Some(Ok(opened)) = self.current_mounted().opened.get() {
             self.release_if_unheld(&opened.content.layers);
         }
         self.pack.release();
     }
 
-    fn opened(&self) -> Result<&Opened, String> {
-        let opened = self.opened.get_or_init(|| {
+    fn opened_in(&self, mounted: &Mounted) -> Result<Arc<Opened>, String> {
+        let opened = mounted.opened.get_or_init(|| {
             let key = self.pack.identity_key();
             let length = self.pack.len();
             let source: Arc<dyn PackSource> = Arc::new(SlicePackSource(self.pack.clone()));
             let pack = Pack::open_shared(key, source, 0, length).map_err(|error| format!("the recording's game facts cannot be read: {error}"))?;
+            if pack.is_install_backed() {
+                mounted.install_backed.store(true, Ordering::Release);
+            }
             if let Some(why) = pack.binding_differs(&self.identity) {
                 return Err(why);
             }
             let tables = pack.tables().ok();
-            let (game_dir, user_dir) = content_reader_layers::install_dirs();
+            let (game_dir, user_dir) = mounted.dirs.clone();
             let options = ResolveOptions {
                 game_dir,
                 user_dir,
                 cache_dir: cache_dir(),
             };
             let content = playback_shared(&self.identity, Ok(pack), &options).map_err(|error| format!("The recording's content stack is unreadable: {error}"))?;
-            Ok(Opened { content, tables })
-        }).as_ref().map_err(Clone::clone)?;
+            Ok(Arc::new(Opened { content, tables }))
+        }).clone()?;
         let should_release = {
             let mut state = self.cache_hold.lock().unwrap_or_else(PoisonError::into_inner);
             if state.initialized {
@@ -193,6 +257,11 @@ impl Content {
             self.pack.release();
         }
         Ok(opened)
+    }
+
+    fn opened(&self) -> Result<Arc<Opened>, String> {
+        let mounted = self.mounted();
+        self.opened_in(&mounted)
     }
 
     pub(crate) fn language(&self) -> &str {
@@ -220,8 +289,9 @@ impl Content {
     }
 
     fn localised(&self) -> Result<Arc<Localisation>, String> {
-        self.localisation.get_or_init(|| {
-            let opened = self.opened()?;
+        let mounted = self.mounted();
+        mounted.localisation.get_or_init(|| {
+            let opened = self.opened_in(&mounted)?;
             let result = executable_tables::scope(opened.tables, || {
                 localisation::read_shared(&opened.content.layers, self.language(), localisation::read_packed)
             })
@@ -271,10 +341,11 @@ impl Content {
     }
 
     pub(crate) fn hold_caches(&self) {
+        let mounted = self.current_mounted();
         let mut state = self.cache_hold.lock().unwrap_or_else(PoisonError::into_inner);
         state.hold = true;
         if state.loading.is_none()
-            && let Some(Ok(opened)) = self.opened.get()
+            && let Some(Ok(opened)) = mounted.opened.get()
         {
             state.loading = Some(opened.content.layers.loading());
             self.holding.store(true, Ordering::Release);
@@ -282,11 +353,11 @@ impl Content {
     }
 
     pub(crate) fn has_caches(&self) -> bool {
-        self.holding.load(Ordering::Acquire) || self.heavy().any_loaded()
+        self.holding.load(Ordering::Acquire) || self.current_mounted().heavy().any_loaded()
     }
 
     pub(crate) fn has_sheddable_caches(&self) -> bool {
-        self.holding.load(Ordering::Acquire) || self.heavy().any_sheddable()
+        self.holding.load(Ordering::Acquire) || self.current_mounted().heavy().any_sheddable()
     }
 
     pub(crate) fn release_caches(&self) {
@@ -300,8 +371,9 @@ impl Content {
         if let Some(loading) = loading {
             loading.finish();
         }
-        *self.heavy.write().unwrap_or_else(PoisonError::into_inner) = Arc::default();
-        if let Some(Ok(opened)) = self.opened.get() {
+        let mounted = self.current_mounted();
+        *mounted.heavy.write().unwrap_or_else(PoisonError::into_inner) = Arc::default();
+        if let Some(Ok(opened)) = mounted.opened.get() {
             opened.content.layers.release_caches();
         }
         self.pack.release();
@@ -322,15 +394,16 @@ impl Holder for Content {
     }
 
     fn idea_tags(&self) -> Result<HeldTags, String> {
-        let heavy = self.heavy();
+        let mounted = self.mounted();
+        let heavy = mounted.heavy();
         if let Some(Ok(ideas)) = heavy.static_ideas.get() {
             return Ok(HeldTags::FromStaticIdeas(Arc::clone(ideas)));
         }
         if let Some(Ok(ideas)) = heavy.ideas.get() {
             return Ok(HeldTags::FromIdeas(Arc::clone(&ideas.ideas)));
         }
-        let tags = self.idea_tags.get_or_init(|| {
-            let opened = self.opened()?;
+        let tags = mounted.idea_tags.get_or_init(|| {
+            let opened = self.opened_in(&mounted)?;
             let layers = &opened.content.layers;
             let result = executable_tables::scope(opened.tables, || {
                 crate::definitions::registries().map_err(std::io::Error::other)?;
@@ -447,7 +520,7 @@ impl Holder for Content {
     }
 
     fn release_if_unheld(&self) {
-        if let Some(Ok(opened)) = self.opened.get() {
+        if let Some(Ok(opened)) = self.current_mounted().opened.get() {
             Content::release_if_unheld(self, &opened.content.layers);
         }
     }

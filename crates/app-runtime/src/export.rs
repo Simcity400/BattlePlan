@@ -1993,16 +1993,30 @@ fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch
         return Err(why.into());
     }
     let standalone = profile.is_none();
-    let SessionProfile { pages, notes, header, settings, mode, grid, map, backdrop, cache, mut protection } = match profile {
+    let profile = match profile {
         Some(profile) => profile,
         None => SessionProfile::saved(args)?,
     };
-    if settings.folders.game.is_some() || settings.folders.user.is_some() {
-        content_reader_layers::set_install_dirs(
-            settings.folders.game.clone().unwrap_or_default(),
-            settings.folders.user.clone().unwrap_or_default(),
-        );
-    }
+    let game_dir = profile.settings.folders.game.clone().unwrap_or_default();
+    let user_dir = profile.settings.folders.user.clone().unwrap_or_default();
+    content_reader_layers::with_install_dirs(game_dir, user_dir, || {
+        run_export_with_profile(args, setup, watch, control, standalone, profile, caller_folders, replaced_in_place)
+    })
+}
+
+#[expect(clippy::too_many_arguments, reason = "internal helper scoping install dirs around the export pipeline")]
+fn run_export_with_profile(
+    args: &crate::args::Export,
+    setup: &mut dyn Setup,
+    watch: &mut dyn Watch,
+    control: &Control,
+    standalone: bool,
+    profile: SessionProfile,
+    caller_folders: Vec<PathBuf>,
+    replaced_in_place: Option<Arc<AtomicBool>>,
+) -> Result<Finished, Unfinished> {
+    let active = || control.check().map_err(|stopped| stopped.why());
+    let SessionProfile { pages, notes, header, settings, mode, grid, map, backdrop, cache, mut protection } = profile;
     protection.folders.extend(caller_folders);
     let guarded = protection.clone();
     let form_cache = if standalone

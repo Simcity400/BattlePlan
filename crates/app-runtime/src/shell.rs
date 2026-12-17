@@ -9282,10 +9282,28 @@ impl Shell {
             AppEffect::Settings(SaveEffect::Write { token, document }) => {
                 self.share_folders(&document.0.folders);
                 let effective = self.app.folders();
-                content_reader_layers::set_install_dirs(
+                let next_dirs = (
                     effective.game.unwrap_or_default(),
                     effective.user.unwrap_or_default(),
                 );
+                if content_reader_layers::install_dirs() != next_dirs {
+                    content_reader_layers::set_install_dirs(next_dirs.0, next_dirs.1);
+                    content_reader_layers::release_playback_caches();
+                    for reader in self.readers.values() {
+                        reader.native().reload_content();
+                    }
+                    self.countries.clear();
+                    self.countries_failed.clear();
+                    self.picker_countries = None;
+                    self.groups.clear();
+                    self.presets_loaded = None;
+                    self.dashboard.forget();
+                    self.details.forget();
+                    self.battles.forget();
+                    self.games.forget();
+                    self.art.retry();
+                    self.redraw = true;
+                }
                 self.write(Doc::Settings, token, *document);
             }
             AppEffect::RetryArt => {

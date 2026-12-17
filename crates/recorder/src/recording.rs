@@ -2191,6 +2191,12 @@ pub(crate) fn capture(
         &build,
         recorder_alive,
     )?;
+    let game_dir = process
+        .path
+        .parent()
+        .ok_or("game executable has no folder")?
+        .to_owned();
+    content_reader_layers::set_install_dirs(game_dir.clone(), user.to_owned());
     let mut armed = None;
     let taken = match inherited {
         Inherited::Nothing => None,
@@ -2226,11 +2232,6 @@ pub(crate) fn capture(
         recover_before_attachment(output, target)?;
     }
     prepare_destination(target, taken.as_ref().map(|(orphan, _)| orphan.directory.as_path()))?;
-    let game_dir = process
-        .path
-        .parent()
-        .ok_or("game executable has no folder")?
-        .to_owned();
     let gather_options = GatherOptions {
         game_dir,
         user_dir: user.to_owned(),
