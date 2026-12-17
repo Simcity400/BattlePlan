@@ -499,6 +499,9 @@ pub fn with_design(raw: &mut RawVariant, modules: &[&VariantModuleRow], upgrades
 
 pub trait Texts {
     fn has(&self, key: &str) -> bool;
+    fn holds(&self, key: &str) -> bool {
+        self.has(key)
+    }
     fn text(&self, key: &str) -> Option<String>;
     fn stored_text(&self, _text: &str, what: &str) -> Result<String, String> {
         Err(format!("{what} has no recorded/viewer language context"))
@@ -511,7 +514,13 @@ impl Texts for content_reader_localisation::localisation::Localisation {
     fn has(&self, key: &str) -> bool {
         self.get(key).is_some()
     }
+    fn holds(&self, key: &str) -> bool {
+        self.defines(key)
+    }
     fn text(&self, key: &str) -> Option<String> {
+        if self.withheld(key).is_some() {
+            return Some(content_reader_localisation::localisation::WITHHELD_TEXT.to_owned());
+        }
         self.has(key)
             .then(|| crate::catalogue::localised(self, key, View::Plain).ok())
             .flatten()
@@ -525,7 +534,13 @@ impl Texts for Catalogue {
     fn has(&self, key: &str) -> bool {
         self.localisation.get(key).is_some()
     }
+    fn holds(&self, key: &str) -> bool {
+        self.localisation.defines(key)
+    }
     fn text(&self, key: &str) -> Option<String> {
+        if self.localisation.withheld(key).is_some() {
+            return Some(content_reader_localisation::localisation::WITHHELD_TEXT.to_owned());
+        }
         self.has(key)
             .then(|| self.localised(key, View::Plain))
             .flatten()
@@ -553,7 +568,7 @@ pub fn localise_for(texts: &dyn Texts, tag: Option<&str>, key: &str) -> Option<S
     let prefixed = tag.map(|tag| format!("{tag}_{key}"));
     let key = prefixed
         .as_deref()
-        .filter(|prefixed| texts.has(prefixed))
+        .filter(|prefixed| texts.holds(prefixed))
         .unwrap_or(key);
     texts.text(key)
 }
@@ -608,6 +623,15 @@ pub fn variant_names(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_country_variant_a_mod_might_have_dropped_falls_back_to_the_generic_name() {
+        use content_reader_localisation::localisation::{Localisation, WITHHELD_TEXT};
+        let held: Localisation = [("infantry", "Infantry")].iter().map(|(key, text)| (key.to_string(), text.to_string())).collect();
+        let held = held.withholding("", "the text is not recorded: Utility replaced localisation/english/units_l_english.yml, and what it dropped is not recorded");
+        assert_eq!(localise_for(&held, Some("GER"), "infantry").as_deref(), Some("Infantry"), "the missing GER_infantry falls back to the generic name");
+        assert_eq!(localise_for(&held, Some("GER"), "cavalry").as_deref(), Some(WITHHELD_TEXT), "with no generic text either, the name stays withheld");
+    }
 
     struct Keys(&'static [(&'static str, &'static str)]);
     impl Texts for Keys {

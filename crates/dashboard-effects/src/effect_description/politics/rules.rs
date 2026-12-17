@@ -364,7 +364,7 @@ impl Renderer<'_, '_, '_> {
                 })?;
             let prefixed = format!("{}_{continent}", self.tag(self.context.perspective)?);
             let name = self.localised(
-                if self.context.localisation.get(&prefixed).is_some() {
+                if self.context.localisation.defines(&prefixed) {
                     prefixed.as_bytes()
                 } else {
                     continent.as_bytes()

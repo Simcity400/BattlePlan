@@ -562,11 +562,19 @@ fn a_definition_a_mod_unproven_after_packing_could_have_dropped_never_reads_as_m
         ("common/units/equipment/gear.txt", b"equipments = { kept_gear = { is_archetype = yes type = infantry } dropped_gear = { is_archetype = yes type = infantry } }"),
         ("common/technologies/tech.txt", b"technologies = { gear_tech = { enable_equipments = { dropped_gear } } }"),
         ("common/terrain/terrain.txt", b"categories = { plains = { } }"),
+        ("common/ideas/base.txt", b"ideas = { country = { kept_spirit = { } dropped_spirit = { } } }"),
+        ("common/defines/test.lua", b"NDefines={NCharacter={OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU={}}}"),
+        ("common/decisions/base.txt", b"raids_category = { anti_democratic_raids = { } }"),
+        ("common/decisions/categories/base.txt", b"raids_category = { }"),
+        ("localisation/english/decisions_l_english.yml", "\u{feff}l_english:\n anti_democratic_raids:0 \"Anti-Democratic Raids\"\n".as_bytes()),
+        ("localisation/english/ideas_l_english.yml", "\u{feff}l_english:\n dropped_spirit_desc:0 \"A description that survived\"\n".as_bytes()),
     ]);
     vanilla.role = LayerRole::Vanilla;
     let mut utility = folder_of("utility", &root.join("utility"), &[
         ("interface/base.gfx", b"spriteTypes = { spriteType = { name = \"GFX_kept\" texturefile = \"gfx/kept.dds\" } }"),
         ("common/units/equipment/gear.txt", b"equipments = { kept_gear = { is_archetype = yes type = infantry } }"),
+        ("common/ideas/base.txt", b"ideas = { country = { kept_spirit = { } } }"),
+        ("localisation/english/utility_l_english.yml", "\u{feff}l_english:\n utility_text:0 \"Utility\"\n".as_bytes()),
     ]);
     utility.role = LayerRole::Mod;
     let mut identity = Identity {
@@ -605,6 +613,10 @@ fn a_definition_a_mod_unproven_after_packing_could_have_dropped_never_reads_as_m
         "a technology named by an equipment the mod's copy may have dropped is not named by its template: {:?}",
         named.as_ref().map(|details| details.as_ref().map(|details| details.name_key.clone()))
     );
+    let described = after_packing.definitions.idea_description_key("dropped_spirit");
+    assert!(described.as_ref().is_err_and(|why| why.contains("not recorded")), "a spirit whose definition the mod's copy may have dropped has no authoritative description: {described:?}");
+    let titled = after_packing.definitions.decision_name_key("anti_democratic_raids", "GER", "", "fascism");
+    assert_eq!(titled, Ok(Some("anti_democratic_raids".to_owned())), "an ideology-specific title the mod might have dropped falls back to the generic title");
     let other = after_packing.definitions.sprite("GFX_other");
     assert!(matches!(other, Ok(Some(_))), "a definition from a file the mod did not replace still shows: {other:?}");
     identity.verification = Verification::Unchecked;

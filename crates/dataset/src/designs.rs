@@ -2238,6 +2238,9 @@ pub enum Picked {
 fn localised(names: &Names, tag: Option<&str>, token: &str) -> TextValue {
     if let Some(tag) = tag {
         let qualified = format!("{tag}_{token}");
+        if !names.holds(&qualified) {
+            return names.text(token);
+        }
         if names.is_withheld(&qualified) {
             return names.text(&qualified);
         }

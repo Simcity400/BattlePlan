@@ -583,7 +583,9 @@ fn build_index(
                     aircraft::Reference::Ladder { key, prefix } => add_title(
                         prefix
                             .as_ref()
-                            .and_then(|prefix| title(&format!("{prefix}_{key}")))
+                            .map(|prefix| format!("{prefix}_{key}"))
+                            .filter(|prefixed| localisation.is_some_and(|localisation| localisation.defines(prefixed)))
+                            .and_then(|prefixed| title(&prefixed))
                             .or_else(|| title(key)),
                     ),
                     aircraft::Reference::Design { equipment } => add_title(title(equipment)),

@@ -517,7 +517,7 @@ impl Context<'_> {
             [NameKey::Code(words::WEAPON), NameKey::Spelling(spelled)] => (names.text(spelled), Cell::Empty),
             [NameKey::Code(words::FACTION), NameKey::Id(faction), named] => (dataset::faction_names::of_key(definitions, *faction, named)?, Cell::Empty),
             [NameKey::Code(words::PROJECT), NameKey::Spelling(token), tag] => {
-                let prefixed = optional_of(tag)?.map(|tag| format!("{tag}_{token}"));
+                let prefixed = optional_of(tag)?.map(|tag| format!("{tag}_{token}")).filter(|prefixed| names.holds(prefixed));
                 if let Some(prefixed) = prefixed.as_deref().filter(|prefixed| names.is_withheld(prefixed)) {
                     return Some((names.text(prefixed), Cell::Empty));
                 }

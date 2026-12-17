@@ -909,6 +909,14 @@ impl Decoded {
     pub fn idea_description_key(&self, from: &dyn Holder, token: &str) -> Result<Option<String>, String> {
         let ideas = from.static_ideas()?;
         let idea = idea_of(from, &ideas, token)?;
+        if idea.is_none()
+            && let Ok(layers) = from.layers()
+        {
+            let reach = layers.unproven_reach();
+            if !reach.is_empty() {
+                reach.catalogue(IDEAS).miss()?;
+            }
+        }
         let localisation = from.localisation()?;
         let base = idea.map_or(token, |idea| idea.token.as_ref());
         let own = format!("{base}_desc");
@@ -994,7 +1002,7 @@ impl Decoded {
         let country_key = |base: &str| -> String {
             if let Some(tag) = tag {
                 let prefixed = format!("{tag}_{base}");
-                if localisation.get(&prefixed).is_some() {
+                if localisation.defines(&prefixed) {
                     return prefixed;
                 }
             }
@@ -1309,7 +1317,7 @@ impl Decoded {
     pub fn leader_trait_name_key(&self, from: &dyn Holder, token: &str, tag: &str) -> Result<Option<String>, String> {
         let traits = self.leader_traits(from)?;
         let localisation = from.localisation()?;
-        traits.name_key(token, tag, |key| localisation.get(key).is_some()).map_err(str::to_owned)
+        traits.name_key(token, tag, |key| localisation.defines(key)).map_err(str::to_owned)
     }
 
     pub fn operation(&self, from: &dyn Holder, token: &str) -> Result<Option<Operation>, String> {
@@ -1621,7 +1629,7 @@ impl Decoded {
     pub fn decision_name_key(&self, from: &dyn Holder, token: &str, tag: &str, cosmetic: &str, ruling_group: &str) -> Result<Option<String>, String> {
         let Some(decision) = self.decisions(from)?.decision(token.as_bytes())? else { return Ok(None) };
         let localisation = from.localisation()?;
-        decision.name_key(tag, cosmetic, ruling_group, |key| localisation.get(key).is_some()).map(Some)
+        decision.name_key(tag, cosmetic, ruling_group, |key| localisation.defines(key)).map(Some)
     }
 
     pub fn decision_icon(&self, from: &dyn Holder, token: &str) -> Result<Option<String>, String> {

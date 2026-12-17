@@ -2186,6 +2186,8 @@ fn units_equipment_a_mod_the_game_did_not_prove_could_define_is_withheld() {
         render(&fixture, body, C(1), content, &[])
     };
     let refused = |out: &Description| out.text.is_empty() && out.refusals.keys().any(|why| why.contains("equipment: ") && why.contains("Utility could change it"));
+    let produced = shown("fixture_equipment_order={equipment={type=syn_arch creator=ROOT}}", &["syn_arch"]);
+    assert!(refused(&produced), "a production order of equipment the mod could redefine is withheld: {produced:?}");
     let alias = shown("fixture_warehouse_delivery={type=syn_alias amount=1}", &["syn_alias"]);
     assert!(refused(&alias), "an alias the mod could redefine is withheld though its canonical name is not: {alias:?}");
     let superseded = shown("fixture_warehouse_delivery={type=var:syn_type type=syn_hull amount=1}", &["syn_hull"]);

@@ -4882,7 +4882,7 @@ impl<'a> World<'a> {
                 let prefixed = tag.map(|tag| format!("{tag}_{key}"));
                 let key = prefixed
                     .as_deref()
-                    .filter(|key| names.get(key).is_some())
+                    .filter(|key| names.defines(key))
                     .unwrap_or(key);
                 names
                     .localise(key.as_bytes())

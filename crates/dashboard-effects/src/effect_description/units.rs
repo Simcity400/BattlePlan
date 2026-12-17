@@ -273,7 +273,7 @@ impl Renderer<'_, '_, '_> {
         let name = parser::text(parser::c_string(name)).map_err(|why| why.to_string())?;
         let prefixed = format!("{tag}_{name}");
         self.localised(
-            if self.context.localisation.get(&prefixed).is_some() {
+            if self.context.localisation.defines(&prefixed) {
                 prefixed.as_bytes()
             } else {
                 name.as_bytes()
@@ -306,9 +306,11 @@ impl Renderer<'_, '_, '_> {
         }
         let name = if version.is_empty() {
             let database = self.units_equipment()?;
+            self.withheld("equipment", kind)?;
             let found = database.named(kind);
-            if found.is_none() {
-                self.absent("equipment")?;
+            match found {
+                Some(found) => self.withheld("equipment", &found.name)?,
+                None => self.absent("equipment")?,
             }
             let name = found.map_or(b"".as_slice(), |kind| kind.name.as_slice());
             let creator = parser::text(parser::c_string(creator)).map_err(|why| why.to_string())?;
@@ -598,7 +600,7 @@ impl Renderer<'_, '_, '_> {
         let name = parser::text(name).map_err(|why| why.to_string())?;
         let short = format!("{name}_short");
         let country_short = format!("{tag}_{short}");
-        if self.context.localisation.get(&country_short).is_some() {
+        if self.context.localisation.defines(&country_short) {
             self.localised(country_short.as_bytes(), &[], scopes, false)
         } else if self.context.localisation.get(&short).is_some() {
             self.localised(short.as_bytes(), &[], scopes, false)

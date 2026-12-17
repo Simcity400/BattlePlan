@@ -628,19 +628,33 @@ pub fn compose(parts: &Parts<'_>) -> Result<Composed, String> {
 }
 
 fn text(localisation: &Localisation, key: &str, args: &[(&str, Argument<'_>)]) -> Option<String> {
+    if localisation.withheld(key).is_some() {
+        return Some(content_reader_localisation::localisation::WITHHELD_TEXT.to_owned());
+    }
     localisation.get(key)?;
-    let (text, _) = localisation.localise_with_fallbacks(key.as_bytes(), args);
-    text.ok().filter(|text| !text.is_empty())
+    match localisation.localise_with_fallbacks(key.as_bytes(), args).0 {
+        Ok(text) => Some(text).filter(|text| !text.is_empty()),
+        Err(content_reader_localisation::localisation::Unlocalised { cause: content_reader_localisation::localisation::Cause::Withheld(_), .. }) => {
+            Some(content_reader_localisation::localisation::WITHHELD_TEXT.to_owned())
+        }
+        Err(_) => None,
+    }
+}
+
+fn variant(localisation: &Localisation, key: &str) -> Option<String> {
+    localisation.defines(key).then(|| text(localisation, key, &[])).flatten()
 }
 
 pub fn short_name(localisation: &Localisation, tag: &str, module: &str) -> String {
-    let keys = [format!("{}_{module}_short", tag.to_ascii_uppercase()), format!("{module}_short"), module.to_owned()];
-    keys.iter().find_map(|key| text(localisation, key, &[])).unwrap_or_else(|| module.to_owned())
+    variant(localisation, &format!("{}_{module}_short", tag.to_ascii_uppercase()))
+        .or_else(|| [format!("{module}_short"), module.to_owned()].iter().find_map(|key| text(localisation, key, &[])))
+        .unwrap_or_else(|| module.to_owned())
 }
 
 pub fn full_name(localisation: &Localisation, tag: &str, module: &str) -> String {
-    let keys = [format!("{}_{module}", tag.to_ascii_uppercase()), module.to_owned()];
-    keys.iter().find_map(|key| text(localisation, key, &[])).unwrap_or_else(|| module.to_owned())
+    variant(localisation, &format!("{}_{module}", tag.to_ascii_uppercase()))
+        .or_else(|| text(localisation, module, &[]))
+        .unwrap_or_else(|| module.to_owned())
 }
 
 pub fn slot_name(localisation: &Localisation, slot: &str) -> String {
@@ -1081,6 +1095,17 @@ pub fn joined(first: Vec<String>, then: impl IntoIterator<Item = String>) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_module_name_variant_falls_back_when_dropped_and_is_never_passed_over_when_withheld() {
+        let held: Localisation = [("tank_small_cannon", "Small Cannon"), ("tank_small_cannon_short", "Cannon")].iter().map(|(key, text)| (key.to_string(), text.to_string())).collect();
+        let dropped = held.clone().withholding("", "the text is not recorded: Utility replaced localisation/english/units_l_english.yml, and what it dropped is not recorded");
+        assert_eq!(full_name(&dropped, "GER", "tank_small_cannon"), "Small Cannon", "a dropped country variant falls back to the generic name");
+        assert_eq!(short_name(&dropped, "GER", "tank_small_cannon"), "Cannon");
+        assert_eq!(full_name(&dropped, "GER", "tank_radio_1"), content_reader_localisation::localisation::WITHHELD_TEXT, "a module with no text at all is withheld, never its raw token");
+        let defined = held.withholding("GER_tank_small_cannon", "the text GER_tank_small_cannon is withheld: Utility defines it");
+        assert_eq!(full_name(&defined, "GER", "tank_small_cannon"), content_reader_localisation::localisation::WITHHELD_TEXT, "a variant the unproven mod defines is never passed over for the generic name");
+    }
 
     #[test]
     fn an_edit_reads_back_from_its_view_and_a_fit_of_the_recorded_module_is_no_edit() {

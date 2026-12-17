@@ -651,8 +651,13 @@ impl Renderer<'_, '_, '_> {
                             refused.extend(self.absent("equipment").err());
                             continue;
                         };
-                        if !self.technology_module_allowed(equipment, token, country)? {
-                            continue;
+                        match self.technology_module_allowed(equipment, token, country) {
+                            Ok(true) => {}
+                            Ok(false) => continue,
+                            Err(why) => {
+                                refused.push(why);
+                                continue;
+                            }
                         }
                         name
                     }

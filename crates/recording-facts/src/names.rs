@@ -45,6 +45,10 @@ impl NameSource for Recorded {
         Some(self.0.get(key).is_some())
     }
 
+    fn holds(&self, key: &str) -> bool {
+        self.0.defines(key)
+    }
+
     fn requires_argument(&self, key: &str, name: &str, args: &[(&str, Arg<'_>)]) -> Option<bool> {
         let supplied: Vec<_> = arguments(args).into_iter().filter(|(supplied, _)| *supplied != name).collect();
         Some(self.0.localise_with_deferred(key.as_bytes(), &supplied, &[name]).is_err())

@@ -37,6 +37,10 @@ pub trait NameSource: Send + Sync {
         None
     }
 
+    fn holds(&self, key: &str) -> bool {
+        self.present(key).unwrap_or(false) || self.withheld(key).is_some()
+    }
+
     fn requires_argument(&self, _key: &str, _name: &str, _args: &[(&str, Arg<'_>)]) -> Option<bool> {
         None
     }
@@ -377,6 +381,14 @@ impl Names {
 
     pub fn is_withheld(&self, key: &str) -> bool {
         self.withheld(key).is_some()
+    }
+
+    pub fn holds(&self, key: &str) -> bool {
+        match &self.held().backing {
+            Backing::Map(entries) => entries.contains_key(key),
+            Backing::Source(source) => source.holds(key),
+            _ => false,
+        }
     }
 
     pub fn has(&self, key: &str) -> bool {

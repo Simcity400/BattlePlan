@@ -323,9 +323,10 @@ impl TypeAtlas {
             .collect();
         let mut refused = Vec::new();
         for (name, reason) in sprites.refused_names() {
-            if Self::wanted(name) {
-                declared.insert(name.clone());
+            let name = name.strip_prefix("gfx_").map_or_else(|| name.clone(), |rest| format!("GFX_{rest}"));
+            if Self::wanted(&name) {
                 refused.push(format!("sprite {name} is refused: {reason}"));
+                declared.insert(name);
             }
         }
         if let Some(why) = sprites.misses() {
@@ -1053,6 +1054,11 @@ mod tests {
         assert_eq!(icon.sprite, "GFX_div_templ_9_small", "the custom icon is chosen as the game would, then drawn as withheld");
         assert_eq!(atlas.cell(&icon), None);
         assert!(atlas.declares("GFX_unit_infantry_icon_medium_white") && !atlas.declares("GFX_unit_cavalry_icon_medium_white"), "unit icons keep their own declarations");
+        let mut explicit = SpriteSet::new(&[("interface/counters.gfx".to_owned(), content_reader_gui::gui::native::sprites::read_sprites(b""))]);
+        explicit.withhold(&content_reader_layers::content::reach::Catalogue::withholding(["GFX_div_templ_9_small"], "Utility could change it"));
+        let (declared, refused) = TypeAtlas::declared(&explicit);
+        assert!(declared.contains("GFX_div_templ_9_small"), "a custom icon the mod defines is declared in its own spelling: {declared:?}");
+        assert!(refused.iter().any(|why| why.contains("GFX_div_templ_9_small")), "{refused:?}");
     }
 
     #[test]

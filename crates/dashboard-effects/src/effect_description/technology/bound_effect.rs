@@ -237,9 +237,16 @@ impl Renderer<'_, '_, '_> {
             }
             let mut shown = Vec::new();
             for token in &modules {
-                if !self.technology_module_allowed(&catalog.equipment, token, country)? {
-                    shown.push(None);
-                    continue;
+                match self.technology_module_allowed(&catalog.equipment, token, country) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        shown.push(None);
+                        continue;
+                    }
+                    Err(why) => {
+                        refused.push(why);
+                        continue;
+                    }
                 }
                 match self.technology_country_name(token, 0, false, scopes).and_then(|name| self.technology_entity(EntityKind::Module, token, name)) {
                     Ok(name) => shown.push(Some(name)),
@@ -283,7 +290,13 @@ impl Renderer<'_, '_, '_> {
                         refused.push(why);
                         continue;
                     }
-                    let found = database.by_token(token).map_err(|why| why.to_string())?;
+                    let found = match database.by_token(token) {
+                        Ok(found) => found,
+                        Err(why) => {
+                            refused.push(why.to_string());
+                            continue;
+                        }
+                    };
                     if found.is_none() {
                         refused.extend(self.absent("buildings").err());
                     }
@@ -443,7 +456,10 @@ impl Renderer<'_, '_, '_> {
                         refused.extend(self.absent("sub units").err());
                         continue;
                     }
-                    content_reader_script::sub_units::SubUnit::Uncertain(why) => return Err(why.into()),
+                    content_reader_script::sub_units::SubUnit::Uncertain(why) => {
+                        refused.push(why.into());
+                        continue;
+                    }
                 };
                 let name = database
                     .name(index)

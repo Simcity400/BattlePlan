@@ -111,7 +111,7 @@ pub(crate) fn localise_for(names: &Names, held: (&Scripted, i32), owner: Option<
     let (scripted, hour) = held;
     let Some(tag) = owner else { return (names.text(key), false) };
     let own = format!("{tag}_{key}");
-    if names.has(&own) || names.is_scripted(&own) {
+    if names.holds(&own) || names.is_scripted(&own) {
         return (names.text_in(&own, scripted, Scope::Tag(tag), hour), names.is_scripted(&own));
     }
     (names.text_in(key, scripted, Scope::Tag(tag), hour), names.is_scripted(key))

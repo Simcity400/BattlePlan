@@ -671,6 +671,8 @@ fn an_uncertain_unlock_is_withheld_by_name_and_its_proven_siblings_still_show() 
     assert!(!output.text.contains("Subunits:"), "a withheld sub-unit unlock is not listed: {:?}", output.text);
     assert!(output.text.contains("Equipment:\u{11}HAlpha equipment\u{11}!"), "{:?}", output.text);
     assert!(output.refusals.keys().any(|why| why.contains("sub-unit unlocks") && why.contains("mod_unit is withheld")), "{:?}", output.refusals);
+    assert!(!output.text.contains("Soft:0.17"), "a bonus to a withheld sub-unit is not shown as known: {:?}", output.text);
+    assert!(output.refusals.keys().any(|why| why.contains("unit bonus mod_unit") && why.contains("mod_unit is withheld")), "{:?}", output.refusals);
 }
 
 #[test]

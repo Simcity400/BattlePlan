@@ -201,17 +201,9 @@ impl Localisation {
             return Some(self.withheld[at].1.as_str());
         }
         match self.withheld.first() {
-            Some((missed, why)) if missed.is_empty() && self.entries.get(key).is_none() && !self.falls_back(key) => Some(why.as_str()),
+            Some((missed, why)) if missed.is_empty() && self.entries.get(key).is_none() => Some(why.as_str()),
             _ => None,
         }
-    }
-
-    fn falls_back(&self, key: &str) -> bool {
-        let bytes = key.as_bytes();
-        bytes.len() > 4
-            && bytes[3] == b'_'
-            && bytes[..3].iter().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
-            && self.entries.get(&key[4..]).is_some()
     }
 
     pub fn len(&self) -> usize {
@@ -1676,7 +1668,7 @@ fn read_map(
                 let this_language = layers.read_unproven(layer, path).map_or(true, |bytes| {
                     let mut headers = Vec::new();
                     scan_file(&bytes, language, &mut headers);
-                    headers.iter().any(|header| header.strip_prefix("l_") == Some(language))
+                    headers.is_empty() || headers.iter().any(|header| header.strip_prefix("l_") == Some(language))
                 });
                 if !this_language {
                     continue;
@@ -2071,18 +2063,18 @@ mod tests {
     }
 
     #[test]
-    fn a_country_specific_variant_a_mod_might_have_dropped_falls_back_to_its_generic_text() {
+    fn a_table_missing_what_a_mod_dropped_holds_only_its_own_texts_and_reads_every_other_text_as_withheld() {
         let dropped = "the text is not recorded: Utility replaced localisation/english/units_l_english.yml, and what it dropped is not recorded";
         let mut entries = std::collections::BTreeMap::new();
         entries.insert("infantry".to_owned(), "Infantry".to_owned());
+        entries.insert("guerilla_warfare_desc".to_owned(), "Generic".to_owned());
         let localisation = super::Localisation { entries: super::Entries::Read(entries), ..super::Localisation::default() }.withholding("", dropped);
-        assert_eq!(localisation.get("GER_infantry"), None, "a missing country-specific variant reads as absent, so the caller falls back to the generic name");
-        assert_eq!(localisation.withheld("GER_infantry"), None);
-        assert_eq!(localisation.get("infantry"), Some("Infantry"));
-        assert_eq!(localisation.get("GER_cavalry"), Some(super::WITHHELD_TEXT), "a variant whose generic text is missing too stays withheld");
-        assert_eq!(localisation.get("infantry_desc"), Some(super::WITHHELD_TEXT), "a plain text the mod might have dropped stays withheld");
+        assert!(!localisation.defines("GER_infantry"), "a variant probe sees the variant is not held, so it falls back to the generic name");
+        assert!(localisation.defines("infantry"));
+        assert_eq!(localisation.get("GER_infantry"), Some(super::WITHHELD_TEXT), "an ordinary lookup of a missing text stays withheld");
+        assert_eq!(localisation.get("PRC_guerilla_warfare_desc"), Some(super::WITHHELD_TEXT), "a description is never exempted because a generic one exists");
         let kept = localisation.withholding("GER_infantry", "the text GER_infantry is withheld: Utility defines it");
-        assert_eq!(kept.get("GER_infantry"), Some(super::WITHHELD_TEXT), "a variant the unproven mod defines is still never passed over");
+        assert!(kept.defines("GER_infantry"), "a variant the unproven mod defines is held, so it is never passed over");
     }
 
     #[test]
@@ -2122,6 +2114,8 @@ mod tests {
         };
         let header_only = after_packing("header", &[("localisation/english/base_l_english.yml", "\u{feff}l_english:\n".as_bytes())]);
         assert_eq!(header_only.get("DROPPED"), Some(super::WITHHELD_TEXT), "a copy holding only the English header can still have dropped English texts");
+        let headerless = after_packing("headerless", &[("localisation/english/base_l_english.yml", "\u{feff}".as_bytes())]);
+        assert_eq!(headerless.get("DROPPED"), Some(super::WITHHELD_TEXT), "a blanked copy with no header could have held any language");
         let readme = after_packing("readme", &[("localisation/README.txt", b"notes")]);
         assert_eq!(readme.get("NEVER"), None, "a file that holds no texts withholds nothing");
         let mut vanilla = folder_of("vanilla", &root.join("german_vanilla"), &[("localisation/english/base_l_english.yml", "\u{feff}l_english:\n DROPPED:0 \"Dropped\"\n".as_bytes())]);
