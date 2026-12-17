@@ -2591,8 +2591,13 @@ fn resolve_blueprint_window(data: &EquipmentDesignData, guis: &native::Guis) -> 
 }
 
 fn expand_loc_refs(localisation: &Localisation, text: &str, depth: usize) -> String {
+    expand_held_refs(localisation, text, depth)
+        .unwrap_or_else(|| content_reader_localisation::localisation::WITHHELD_TEXT.to_owned())
+}
+
+fn expand_held_refs(localisation: &Localisation, text: &str, depth: usize) -> Option<String> {
     if depth == 0 || !text.contains('$') {
-        return text.to_owned();
+        return Some(text.to_owned());
     }
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -2605,7 +2610,10 @@ fn expand_loc_refs(localisation: &Localisation, text: &str, depth: usize) -> Str
             if !key.is_empty()
                 && let Some(resolved) = localisation.get(key)
             {
-                out.push_str(&expand_loc_refs(localisation, resolved, depth - 1));
+                if localisation.withheld(key).is_some() {
+                    return None;
+                }
+                out.push_str(&expand_held_refs(localisation, resolved, depth - 1)?);
             } else {
                 out.push('$');
                 out.push_str(token);
@@ -2619,18 +2627,13 @@ fn expand_loc_refs(localisation: &Localisation, text: &str, depth: usize) -> Str
         }
     }
     out.push_str(rest);
-    out
+    Some(out)
 }
 
 pub(super) fn loc_or<'a>(localisation: &'a Localisation, key: &'a str) -> String {
     localisation
         .get(key)
-        .map(|raw| {
-            if raw.contains('$') && localisation.reaches_withheld(key) {
-                return content_reader_localisation::localisation::WITHHELD_TEXT.to_owned();
-            }
-            expand_loc_refs(localisation, raw, 4)
-        })
+        .map(|raw| expand_loc_refs(localisation, raw, 4))
         .filter(|text| !text.is_empty())
         .unwrap_or_else(|| key.to_owned())
 }
@@ -4093,8 +4096,13 @@ fn ensure_trailing_newlines(text: &mut String, count: usize) {
     text.extend(std::iter::repeat_n('\n', count - held));
 }
 
-fn game_text(localisation: &Localisation, key: &str) -> String {
-    localisation.localise_with_fallbacks(key.as_bytes(), &[]).0.unwrap_or_else(|_| key.to_owned())
+fn game_text(localisation: &Localisation, key: &str) -> Result<String, String> {
+    use content_reader_localisation::localisation::{Cause, Unlocalised};
+    match localisation.localise_with_fallbacks(key.as_bytes(), &[]).0 {
+        Ok(text) => Ok(text),
+        Err(Unlocalised { cause: Cause::Withheld(why), .. }) => Err(format!("{key}, whose text is withheld ({why})")),
+        Err(_) => Ok(key.to_owned()),
+    }
 }
 
 fn source_name(name: &SourceName, data: &EquipmentDesignData, localisation: &Localisation) -> Result<String, String> {
@@ -4102,11 +4110,11 @@ fn source_name(name: &SourceName, data: &EquipmentDesignData, localisation: &Loc
         SourceName::Content(key) => Ok(edit::full_name(localisation, &data.tag, key)),
         SourceName::Named { name, prefix } => {
             let text = |bytes: &[u8]| game_text(localisation, &String::from_utf8_lossy(c_string(bytes)));
-            let prefix = if c_string(prefix).is_empty() { String::new() } else { text(prefix) };
-            Ok(format!("{prefix}{}", text(name)))
+            let prefix = if c_string(prefix).is_empty() { String::new() } else { text(prefix)? };
+            Ok(format!("{prefix}{}", text(name)?))
         }
         SourceName::Idea(Ok(IdeaText::Key(key))) => {
-            let text = game_text(localisation, key);
+            let text = game_text(localisation, key)?;
             if text.contains('[') {
                 Err(format!("the idea {key}, whose name the game writes through scripted text"))
             } else {
@@ -4118,13 +4126,13 @@ fn source_name(name: &SourceName, data: &EquipmentDesignData, localisation: &Loc
         SourceName::Trait(name) => Ok(String::from_utf8_lossy(c_string(name)).into_owned()),
         SourceName::Team => match &data.mio {
             RecordedMio::Resolved(mio) => Ok(loc_or(localisation, &mio.name)),
-            RecordedMio::None => Ok(game_text(localisation, "INDUSTRIAL_ORG_DESIGN_TEAM")),
+            RecordedMio::None => game_text(localisation, "INDUSTRIAL_ORG_DESIGN_TEAM"),
             RecordedMio::Unresolved { reason, .. } => Err(format!("the design team, whose name is missing ({reason})")),
         },
         SourceName::Reliability => stat_metadata()
             .get(content_reader_script::equipment_stats::RELIABILITY_STAT)
-            .map(|&(_, label, _)| game_text(localisation, label))
-            .ok_or_else(|| "reliability, which the build's stat table does not name".to_owned()),
+            .ok_or_else(|| "reliability, which the build's stat table does not name".to_owned())
+            .and_then(|&(_, label, _)| game_text(localisation, label)),
         SourceName::Unnamed(why) => Err(why.clone()),
     }
 }
@@ -4510,9 +4518,9 @@ fn subunit_lines(data: &EquipmentDesignData, index: usize, parts: &[content_read
     let line = |bonus: &SubunitBonus| -> Result<(String, i64), String> {
         let value = part.stat(index, Some(bonus))?.unwrap_or(shown).wrapping_sub(shown);
         match &bonus.name {
-            BonusName::Key(key) => Ok((game_text(localisation, key), value)),
+            BonusName::Key(key) => Ok((game_text(localisation, key)?, value)),
             BonusName::Country(key) => Ok((edit::full_name(localisation, &data.tag, key), value)),
-            BonusName::Doctrine(key) => Ok((format!("{}{}", game_text(localisation, "MODIFIER_DOCTRINE_PREFIX"), game_text(localisation, key)), value)),
+            BonusName::Doctrine(key) => Ok((format!("{}{}", game_text(localisation, "MODIFIER_DOCTRINE_PREFIX")?, game_text(localisation, key)?), value)),
             BonusName::Empty => Ok((String::new(), value)),
             BonusName::Unknown(why) if value != 0 => Err(why.clone()),
             BonusName::Unknown(_) => Ok((String::new(), 0)),

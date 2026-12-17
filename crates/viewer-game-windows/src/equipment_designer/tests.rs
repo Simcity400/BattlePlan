@@ -411,6 +411,17 @@ fn a_stat_hover_lists_each_source_of_the_stat_as_the_game_writes_it() {
         "a line per source, named for the design's country and kept in the game's colours: an idea by the name the game gives it, a trait's bonus by its own recorded name; its multiplier taken against the additive sum, largest first for a stat where more is better, a zero part left out"
     );
     assert!(warnings.iter().any(|warning| warning.contains("the idea synthetic_unnamed")), "a source the window cannot name is left out and named in the warnings, never guessed: {warnings:?}");
+    let dropped = localisation(&[
+        ("AAA_light_tank_chassis_1", "§YLight Tank§!"),
+        ("BONUS_PREFIX", "Spirit: "),
+        ("BONUS_NAME", "Steel"),
+        ("STAT_SYNTHETIC_SOFT_ATTACK_DIFF", "§G+$VALUE|1$§!"),
+    ])
+    .withholding("SYN_spirit", "the text is not recorded: Utility replaced localisation/english/ideas_l_english.yml");
+    let mut warnings = Vec::new();
+    let shown = stat_breakdown(&data, soft, false, &dropped, &mut warnings);
+    assert!(!shown.contains("SYN_spirit"), "a withheld idea name is never shown as its key: {shown}");
+    assert!(warnings.iter().any(|warning| warning.contains("SYN_spirit") && warning.contains("Utility")), "{warnings:?}");
     let mut stats = vec![0; content_reader_script::equipment_stats::STAT_COUNT];
     stats[soft] = 200_000;
     let bonus = |name: BonusName, scale: i64, steps: Vec<BTreeMap<usize, i64>>| SubunitBonus { name, scale, steps };
@@ -524,7 +535,7 @@ fn loc_refs_expand_nested_tokens_and_preserve_unknown_tokens() {
         expand_loc_refs(&loc, "$UNKNOWN_TOKEN$ + $ARMOR_ENGINE_LABEL$", 4),
         "$UNKNOWN_TOKEN$ + \u{11}YEngine\u{11}!"
     );
-    let tagged = [("GER_tank_chassis", "$ARMOR_PLATE_LABEL$ Panzer"), ("tank_chassis", "Chassis"), ("tank_turret", "$ARMOR_PLATE_LABEL$ Turret")]
+    let tagged = [("GER_tank_chassis", "$ARMOR_PLATE_LABEL$ Panzer"), ("tank_chassis", "Chassis"), ("tank_turret", "$ARMOR_PLATE_LABEL$ Turret"), ("tank_hull", "$ARMOR_PLATE_LABEL|Y$ Hull")]
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect::<Localisation>()
@@ -538,6 +549,11 @@ fn loc_refs_expand_nested_tokens_and_preserve_unknown_tokens() {
         loc_for_tag(&tagged, "ger", "tank_turret"),
         content_reader_localisation::localisation::WITHHELD_TEXT,
         "a generic name built on a withheld text is withheld whole, never partly filled in"
+    );
+    assert_eq!(
+        loc_or(&tagged, "tank_hull"),
+        content_reader_localisation::localisation::WITHHELD_TEXT,
+        "a reference with a format still reaches the withheld text"
     );
 }
 

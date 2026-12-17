@@ -881,6 +881,7 @@ fn assigned(
     let mut ignored: BTreeMap<String, usize> = BTreeMap::new();
     let mut advisor: BTreeMap<String, usize> = BTreeMap::new();
     let mut absent: BTreeMap<String, usize> = BTreeMap::new();
+    let mut undescribed: BTreeMap<String, usize> = BTreeMap::new();
     let shown: Vec<_> = commander
         .traits
         .iter()
@@ -1017,7 +1018,7 @@ fn assigned(
         let result = match result {
             Ok((text, description)) => {
                 let description = description.unwrap_or_else(|reason| {
-                    *absent
+                    *undescribed
                         .entry(format!("trait {label}: {reason}"))
                         .or_default() += 1;
                     String::new()
@@ -1096,6 +1097,13 @@ fn assigned(
         for _ in 0..count {
             out.refuse(format!(
                 "Combat trait hover {key}: the hover of {what} is omitted"
+            ));
+        }
+    }
+    for (what, count) in undescribed {
+        for _ in 0..count {
+            out.refuse(format!(
+                "Combat trait hover {key}: the description of {what} is omitted; its name and values still show"
             ));
         }
     }

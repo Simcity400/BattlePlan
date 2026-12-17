@@ -481,7 +481,9 @@ fn exile_badge_hover_uses_mod_values_and_counts_named_refusals() {
     assert!(text.starts_with("\u{11}HExiled Leader\u{11}!\n\n"), "a missing country name falls back to the generic one: {text}");
     assert!(text.contains("Exile Fixture Attack: \u{11}G+17.50%\u{11}!"), "{text}");
     assert!(
-        out.refused().iter().any(|(reason, _)| reason.contains("Utility")),
+        out.refused()
+            .iter()
+            .any(|(reason, _)| reason.contains("Utility") && reason.contains("the description of") && !reason.contains("the hover of")),
         "{:?}",
         out.refused()
     );
