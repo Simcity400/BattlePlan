@@ -286,7 +286,7 @@ fn kept_as_before(file: &str, now: &str) {
     let new: Vec<&str> = is.difference(&was).copied().collect();
     assert!(
         expected == now,
-        "The dataset forms differ from {}.\nNo longer there:\n  {}\nNew:\n  {}\nWhen both lists are empty, the same lines stand in another order or under another group.\nEvery user's form cache is keyed by these forms, groups and versions, so a change here rebuilds the analytics of every recording they open. If the change is meant (a form now holds something else and its dataset's version was raised), run with BATTLEPLAN_BLESS=1 and commit the file.",
+        "The dataset forms differ from {}.\nNo longer there:\n  {}\nNew:\n  {}\nWhen both lists are empty, the same lines stand in another order or under another group.\nEvery user's form cache is keyed by form name, group and version. A new group or version rebuilds the analytics of every recording they open; a form that now holds something else under the same name and version is read from their old cache as if nothing changed, so raise its dataset's version. If the change is meant, run with BATTLEPLAN_BLESS=1 and commit the file.",
         golden.display(),
         gone.join("\n  "),
         new.join("\n  ")
