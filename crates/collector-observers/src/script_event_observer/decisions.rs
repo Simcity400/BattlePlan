@@ -157,12 +157,12 @@ pass_entry!(targeted, 1, rows::TARGETED);
 pass_entry!(targeted_timed, 2, rows::TARGETED_TIMED);
 pass_entry!(removal, 3, rows::REMOVAL);
 unsafe extern "system-unwind" fn taken(status: usize, arg: usize) -> usize {
-    let timing = crate::hook_timing::enter(crate::hook_timing::Family::EventFeedProvenance);
     type Original = unsafe extern "system-unwind" fn(usize, usize) -> usize;
     let original: Original = unsafe { std::mem::transmute(ORIGINAL[4].load(Ordering::Acquire)) };
     if REENABLE.get() != status {
-        return timing.original(|| unsafe { original(status, arg) });
+        return unsafe { original(status, arg) };
     }
+    let timing = crate::hook_timing::enter(crate::hook_timing::Family::EventFeedProvenance);
     let mut flight = Flight::enter();
     close_reenable(status);
     let result = timing.original(|| unsafe { original(status, arg) });
@@ -248,14 +248,35 @@ unsafe extern "system-unwind" fn random(status: usize, definition: usize, target
     flight.returned();
     result
 }
+std::thread_local! {
+    static CANDIDATE_OWNER_CACHE: std::cell::RefCell<[(u64, usize, usize, u8); 64]> =
+        const { std::cell::RefCell::new([(0, 0, 0, 0); 64]) };
+}
+
 fn candidate_owner(memory: &impl Memory, header: usize) -> Result<(usize, u8), &'static str> {
+    let gen_id = crate::world_lifetime::token().unwrap_or(0);
+    let slot = ((header >> 4).wrapping_mul(0x9e37_79b9_7f4a_7c15_usize)) & 63;
+    if gen_id != 0
+        && let Some(cached) = CANDIDATE_OWNER_CACHE.with(|cache| {
+            let entry = cache.borrow()[slot];
+            (entry.0 == gen_id && entry.1 == header).then_some((entry.2, entry.3))
+        })
+    {
+        return Ok(cached);
+    }
     let base = BASE.load(Ordering::Acquire);
+    let vtable = engine_sites::at(base, engine_decisions::cdecision_status::VTABLE_RVA);
     for (kind, offset) in runtime::CANDIDATE_HEADERS.into_iter().enumerate() {
         if let Some(status) = header.checked_sub(offset)
-            && engine_sites::at(base, engine_decisions::cdecision_status::VTABLE_RVA).is_some_and(
-                |vtable| engine_native_memory::read::<u64>(memory, status) == Some(vtable as u64),
-            )
+            && vtable.is_some_and(|vtable| {
+                engine_native_memory::read::<u64>(memory, status) == Some(vtable as u64)
+            })
         {
+            if gen_id != 0 {
+                CANDIDATE_OWNER_CACHE.with(|cache| {
+                    cache.borrow_mut()[slot] = (gen_id, header, status, kind as u8);
+                });
+            }
             return Ok((status, kind as u8));
         }
     }
@@ -507,6 +528,7 @@ unsafe extern "system-unwind" fn unignore(a: usize, b: usize) -> usize {
 unsafe fn update(status: usize, b: usize, index: usize) -> usize {
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::EventFeedProvenance);
     let mut flight = Flight::enter();
+    let _hourly_quiet = feed::decisions::enter_hourly_quiet();
     let previous = REENABLE.get();
     type Original = unsafe extern "system-unwind" fn(usize, usize) -> usize;
     let original: Original =

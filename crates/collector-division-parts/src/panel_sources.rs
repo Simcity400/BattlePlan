@@ -541,6 +541,7 @@ struct Held {
     receiver: usize,
     accumulator: usize,
     certificate: Option<(u64, u64)>,
+    filter_epoch: u64,
     count: u32,
     seen: u64,
 }
@@ -573,7 +574,7 @@ pub struct Store {
     boundary: owned::Boundary,
     settling_owned: bool,
     settling_availability: Option<u64>,
-    key_filter_table: Option<(usize, engine_native_memory::cpdx_array::Array)>,
+    key_filter_table: Option<(u64, usize, engine_native_memory::cpdx_array::Array)>,
     key_filter: Option<engine_native_parts::modifier_definition::CategoryFilter>,
     key_filter_epoch: u64,
 }
@@ -663,12 +664,22 @@ impl Store {
         &self,
         base: usize,
     ) -> Option<&engine_native_parts::modifier_definition::CategoryFilter> {
+        let world_epoch = operands::world_epoch();
         self.key_filter_table
-            .filter(|&(cached_base, _)| cached_base == base)
+            .filter(|&(cached_world, cached_base, _)| {
+                cached_world == world_epoch && cached_base == base
+            })
             .and(self.key_filter.as_ref())
     }
     pub(super) fn refresh_key_filter(&mut self, memory: &impl Memory, base: usize) {
-        let Ok(current) = engine_native_parts::modifier_definition::table(memory, base) else {
+        let world_epoch = operands::world_epoch();
+        let current = engine_sites::resolve(
+            base,
+            engine_native_parts::modifier_definition::TABLE_RVA,
+        )
+        .ok()
+        .and_then(|_| engine_native_parts::modifier_definition::table(memory, base).ok());
+        let Some(current) = current else {
             self.key_filter_table = None;
             if self.key_filter.take().is_some() {
                 self.key_filter_epoch = self.key_filter_epoch.wrapping_add(1);
@@ -678,11 +689,11 @@ impl Store {
             }
             return;
         };
-        if self.key_filter_table == Some((base, current)) {
+        if self.key_filter_table == Some((world_epoch, base, current)) {
             return;
         }
         let (next_table, next_filter) = if current.count == 0 {
-            (Some((base, current)), None)
+            (Some((world_epoch, base, current)), None)
         } else {
             match engine_allocation::advisory(|| {
                 engine_native_parts::modifier_definition::CategoryFilter::read(
@@ -692,7 +703,7 @@ impl Store {
                     &PANEL_CONTEXT_KEYS,
                 )
             }) {
-                Ok(filter) => (Some((base, current)), Some(filter)),
+                Ok(filter) => (Some((world_epoch, base, current)), Some(filter)),
                 Err(_) => (None, None),
             }
         };
@@ -814,6 +825,7 @@ impl Store {
         }
         if let Some(held) = self.roots.get_mut(&(kind, owner))
             && held.certificate == certificate
+            && held.filter_epoch == self.key_filter_epoch
             && held.receiver == receiver
             && held.accumulator == accumulator
         {
@@ -822,9 +834,12 @@ impl Store {
         }
         let old_count = self.roots.get(&(kind, owner)).map_or(0, |held| held.count);
         let mut count = 0;
+        let world_epoch = operands::world_epoch();
         let filter = self
             .key_filter_table
-            .filter(|&(cached_base, _)| cached_base == base)
+            .filter(|&(cached_world, cached_base, _)| {
+                cached_world == world_epoch && cached_base == base
+            })
             .and(self.key_filter.as_ref());
         let filter_epoch = self.key_filter_epoch;
         let rows = &mut self.rows;
@@ -888,6 +903,7 @@ impl Store {
                 receiver,
                 accumulator,
                 certificate,
+                filter_epoch,
                 count,
                 seen: self.turn,
             },

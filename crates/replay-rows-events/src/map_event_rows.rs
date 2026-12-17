@@ -141,7 +141,7 @@ impl Value for MapEventFaults {
     fn heap_bytes(&self) -> usize {
         0
     }
-    const MINIMUM_ENCODED_BYTES: usize = 2;
+    const MINIMUM_ENCODED_BYTES: usize = <u16 as Value>::MINIMUM_ENCODED_BYTES;
     fn encoded_bytes(&self) -> io::Result<usize> {
         self.0.encoded_bytes()
     }
@@ -181,9 +181,9 @@ impl Value for MapEventFamilyHealth {
     fn heap_bytes(&self) -> usize {
         0
     }
-    const MINIMUM_ENCODED_BYTES: usize = 13;
+    const MINIMUM_ENCODED_BYTES: usize = 6;
     fn encoded_bytes(&self) -> io::Result<usize> {
-        Ok(Self::MINIMUM_ENCODED_BYTES)
+        Ok(3 + self.faults.encoded_bytes()? + self.missed.encoded_bytes()?)
     }
     fn try_clone(&self) -> io::Result<Self> {
         self.validate()?;
@@ -397,7 +397,7 @@ impl Value for MapEventPayload {
             Self::ScriptedMapRefresh(value) => Value::heap_bytes(value),
         }
     }
-    const MINIMUM_ENCODED_BYTES: usize = 5;
+    const MINIMUM_ENCODED_BYTES: usize = 2;
     fn encoded_bytes(&self) -> io::Result<usize> {
         let bytes = match self {
             Self::FakeDivisionRevealed(value) | Self::RailwayGunOverrun(value) => {

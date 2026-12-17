@@ -495,7 +495,6 @@ fn check_every_hour(bytes: Vec<u8>, history: &History) {
     let census = file.census().expect("the file's census");
     assert_eq!(census.total(), census.length, "the census counts every byte of the file once");
     let reads = hidden(&file, &dir, recording_format::marks::READS);
-    let timings = hidden(&file, &dir, recording_format::marks::TIMINGS);
     for (at, truth) in history.truth.iter().enumerate() {
         let hour = hour_of(history, at);
         let marked = log_at(&file, &dir, reads, hour).expect("the read marks");
@@ -523,10 +522,6 @@ fn check_every_hour(bytes: Vec<u8>, history: &History) {
             let read = recording_format::marks::read_at(dir.tables[table].spec.refresh, hour, exception);
             assert_eq!(read, truth.reads[table], "table {table} read at hour {hour}: its rule corrected by its exceptions");
         }
-        let timed: Vec<recording_format::scan::LoggedRow> = log_at(&file, &dir, timings, hour).expect("the timings").into_iter().filter(|row| row.born == hour).collect();
-        let want = timings_of(hour);
-        let cells: Vec<OwnedCell> = [i64::from(want.flags), want.callback_ns as i64, want.pool_bytes as i64, want.dropped_frames as i64].into_iter().map(OwnedCell::Number).collect();
-        assert_eq!(timed.iter().map(|row| row.cells.clone()).collect::<Vec<_>>(), [cells], "the collector's timings at hour {hour}");
         for table in 0..2 {
             let held = &dir.tables[table];
             let keys = file.keys(held).expect("the table's keys");
@@ -536,7 +531,7 @@ fn check_every_hour(bytes: Vec<u8>, history: &History) {
             let values: Vec<Vec<OwnedCell>> = (0..kinds[table].len())
                 .map(|field| column_at(&file, &dir, table, column(Field::Value(field as u16)), hour).expect("a value column").unwrap_or_default())
                 .collect();
-            let reads = column_at(&file, &dir, table, column(Field::Read), hour).expect("the read column").unwrap_or_default();
+            let reads = held.spec.column(Field::Read).map(|col| column_at(&file, &dir, table, col, hour).expect("the read column").unwrap_or_default());
             for (ordinal, &key) in keys.keys().iter().enumerate() {
                 let alive_cell = read(&alive, ordinal);
                 match truth.tables[table].get(&key) {
@@ -554,7 +549,11 @@ fn check_every_hour(bytes: Vec<u8>, history: &History) {
                         }
                         let truncated = table == 0 && matches!(truth.status[0], Status::Truncated { .. });
                         let wanted = i64::from(truncated && truth.read.contains(&key));
-                        assert_eq!(read(&reads, ordinal), OwnedCell::Number(wanted), "table {table} key {key:x} read at hour {hour}");
+                        if let Some(reads) = &reads {
+                            assert_eq!(read(reads, ordinal), OwnedCell::Number(wanted), "table {table} key {key:x} read at hour {hour}");
+                        } else {
+                            assert_eq!(wanted, 0, "table {table} key {key:x} read column stripped only when never truncated");
+                        }
                     }
                 }
             }

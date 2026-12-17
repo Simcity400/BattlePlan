@@ -11,7 +11,128 @@ pub struct NameOperands {
     pub custom: Vec<u8>,
     pub group: Vec<u8>,
 }
-value_struct!(NameOperands { kind: i32, order: i32, ordered: u8, programmatic: u8, custom: Vec<u8>, group: Vec<u8> });
+crate::checkpoint::values::structure!(NameOperands {
+    kind: i32,
+    order: i32,
+    ordered: u8,
+    programmatic: u8,
+    custom: Vec<u8>,
+    group: Vec<u8>
+});
+impl crate::value::Value for NameOperands {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 6;
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+
+    fn heap_bytes(&self) -> usize {
+        crate::value::Value::heap_bytes(&self.custom) + crate::value::Value::heap_bytes(&self.group)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mut size = 1;
+        if self.kind != 0 { size += crate::codec::zigzag_i32_len(self.kind); }
+        if self.order != 0 { size += crate::codec::zigzag_i32_len(self.order); }
+        if self.ordered > 1 { size += 1; }
+        if self.programmatic > 1 { size += 1; }
+        if !self.custom.is_empty() {
+            size = engine_allocation::add(size, crate::codec::compact_bytes_len(&self.custom)?)?;
+        }
+        if !self.group.is_empty() {
+            size = engine_allocation::add(size, crate::codec::compact_bytes_len(&self.group)?)?;
+        }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            kind: self.kind,
+            order: self.order,
+            ordered: self.ordered,
+            programmatic: self.programmatic,
+            custom: crate::value::Value::try_clone(&self.custom)?,
+            group: crate::value::Value::try_clone(&self.group)?,
+        })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        let ord_bits = match self.ordered { 0 => 0_u8, 1 => 1_u8, _ => 2_u8 };
+        let prog_bits = match self.programmatic { 0 => 0_u8, 1 => 1_u8, _ => 2_u8 };
+        let flags = ord_bits
+            | (prog_bits << 2)
+            | (u8::from(self.kind != 0) << 4)
+            | (u8::from(self.order != 0) << 5)
+            | (u8::from(!self.custom.is_empty()) << 6)
+            | (u8::from(!self.group.is_empty()) << 7);
+        output.push(flags);
+        if self.kind != 0 { crate::codec::put_zigzag_i32(output, self.kind); }
+        if self.order != 0 { crate::codec::put_zigzag_i32(output, self.order); }
+        if self.ordered > 1 { output.push(self.ordered); }
+        if self.programmatic > 1 { output.push(self.programmatic); }
+        if !self.custom.is_empty() {
+            crate::codec::put_compact_bytes(output, &self.custom)?;
+        }
+        if !self.group.is_empty() {
+            crate::codec::put_compact_bytes(output, &self.group)?;
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut crate::codec::Decoder<'_>) -> io::Result<Self> {
+        let flags = input.u8()?;
+        if (flags & 3 == 3) || ((flags >> 2) & 3 == 3) {
+            return Err(crate::codec::invalid_static("invalid name operands flags"));
+        }
+        let kind = if flags & 16 != 0 {
+            let value = input.zigzag_i32()?;
+            if value == 0 { return Err(crate::codec::invalid_static("noncanonical zero name kind")); }
+            value
+        } else {
+            0
+        };
+        let order = if flags & 32 != 0 {
+            let value = input.zigzag_i32()?;
+            if value == 0 { return Err(crate::codec::invalid_static("noncanonical zero name order")); }
+            value
+        } else {
+            0
+        };
+        let ordered = match flags & 3 {
+            0 => 0,
+            1 => 1,
+            2 => {
+                let value = input.u8()?;
+                if value <= 1 { return Err(crate::codec::invalid_static("noncanonical name ordered")); }
+                value
+            }
+            _ => unreachable!(),
+        };
+        let programmatic = match (flags >> 2) & 3 {
+            0 => 0,
+            1 => 1,
+            2 => {
+                let value = input.u8()?;
+                if value <= 1 { return Err(crate::codec::invalid_static("noncanonical name programmatic")); }
+                value
+            }
+            _ => unreachable!(),
+        };
+        let custom = if flags & 64 != 0 {
+            let bytes = input.compact_bytes()?;
+            if bytes.is_empty() { return Err(crate::codec::invalid_static("noncanonical empty custom name")); }
+            bytes
+        } else {
+            Vec::new()
+        };
+        let group = if flags & 128 != 0 {
+            let bytes = input.compact_bytes()?;
+            if bytes.is_empty() { return Err(crate::codec::invalid_static("noncanonical empty group name")); }
+            bytes
+        } else {
+            Vec::new()
+        };
+        Ok(Self { kind, order, ordered, programmatic, custom, group })
+    }
+}
 opaque_value!(Option<NameOperands>);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -29,10 +150,40 @@ pub struct LandEquipmentLoss {
     pub variant: u64,
     pub amount_raw: i64,
 }
-value_struct!(LandEquipmentLoss {
+crate::checkpoint::values::structure!(LandEquipmentLoss {
     variant: u64,
     amount_raw: i64
 });
+impl crate::value::Value for LandEquipmentLoss {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 2;
+    const MINIMUM_ENCODED_BYTES: usize = 3;
+
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        Ok(crate::codec::handle_u64_len(self.variant) + crate::codec::zigzag_i64_len(self.amount_raw))
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(self.clone())
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        crate::codec::put_handle_u64(output, self.variant);
+        crate::codec::put_zigzag_i64(output, self.amount_raw);
+        Ok(())
+    }
+
+    fn decode(input: &mut crate::codec::Decoder<'_>) -> io::Result<Self> {
+        Ok(Self {
+            variant: input.handle_u64()?,
+            amount_raw: input.zigzag_i64()?,
+        })
+    }
+}
 impl OpaqueValue for LandEquipmentLoss {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]

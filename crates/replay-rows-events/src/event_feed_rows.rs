@@ -1073,17 +1073,24 @@ impl Value for EventFeedHistoryRow {
             + Value::heap_bytes(&self.script_scopes)
             + Value::heap_bytes(&self.windows)
     }
-    const MINIMUM_ENCODED_BYTES: usize = 36;
+    const MINIMUM_ENCODED_BYTES: usize = 15;
     fn encoded_bytes(&self) -> io::Result<usize> {
         self.validate()?;
-        let size = allocation::add(22, self.counts.encoded_bytes()?)?;
-        let size = allocation::add(size, self.failure.encoded_bytes()?)?;
-        let size = allocation::add(
+        let mut size = allocation::add(
+            self.generation.encoded_bytes()?
+                + self.read_hour.encoded_bytes()?
+                + self.coverage.encoded_bytes()?
+                + self.outstanding.encoded_bytes()?
+                + self.script_refusals.encoded_bytes()?,
+            self.counts.encoded_bytes()?,
+        )?;
+        size = allocation::add(size, self.failure.encoded_bytes()?)?;
+        size = allocation::add(
             size,
             replay_rows::value::EncodeValue::encoded_bytes(&columns::Batch(self))?,
         )?;
-        let size = allocation::add(size, self.script_tokens.encoded_bytes()?)?;
-        let size = allocation::add(size, self.script_scopes.encoded_bytes()?)?;
+        size = allocation::add(size, self.script_tokens.encoded_bytes()?)?;
+        size = allocation::add(size, self.script_scopes.encoded_bytes()?)?;
         allocation::add(
             size,
             1 + match &self.windows {
@@ -1601,16 +1608,17 @@ pub mod tests {
         let scope = EventFeedScope::default();
         let mut bytes = Vec::new();
         scope.encode(&mut bytes).unwrap();
-        assert_eq!(bytes.len(), 16);
+        assert_eq!(bytes.len(), 9);
         assert_eq!(scope.encoded_bytes().unwrap(), bytes.len());
         assert_eq!(
             EventFeedScope::decode(&mut Decoder::new(&bytes)).unwrap(),
             scope
         );
-        bytes[14] = 2;
-        assert!(EventFeedScope::decode(&mut Decoder::new(&bytes)).is_err());
-        bytes[14] = 0;
-        bytes[15] = 0x80;
+        let mut bad_mask = bytes[..7].to_vec();
+        replay_rows::codec::put_varint_u32(&mut bad_mask, 1 << 9);
+        bad_mask.push(0);
+        assert!(EventFeedScope::decode(&mut Decoder::new(&bad_mask)).is_err());
+        bytes[8] = 0x80;
         assert!(EventFeedScope::decode(&mut Decoder::new(&bytes)).is_err());
         let attempted = EventFeedScope {
             country: 7,

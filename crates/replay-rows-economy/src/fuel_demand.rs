@@ -15,9 +15,191 @@ pub struct FuelDemandUnit {
     pub group: Option<u64>,
     pub group_reason: Vec<u8>,
 }
-value_struct!(FuelDemandUnit { reference: u64, parent: u64, ordinal: u32,
-    owners: Option<[u32; 3]>, rate_raw: Option<i64>, reason: Vec<u8>,
-    name: Option<Vec<u8>>, name_reason: Vec<u8>, group: Option<u64>, group_reason: Vec<u8> });
+replay_rows::structure!(FuelDemandUnit {
+    reference: u64,
+    parent: u64,
+    ordinal: u32,
+    owners: Option<[u32; 3]>,
+    rate_raw: Option<i64>,
+    reason: Vec<u8>,
+    name: Option<Vec<u8>>,
+    name_reason: Vec<u8>,
+    group: Option<u64>,
+    group_reason: Vec<u8>,
+});
+impl FuelDemandUnit {
+    fn flags(&self) -> u16 {
+        u16::from(self.parent != 0)
+            | (u16::from(self.ordinal != 0) << 1)
+            | (u16::from(self.owners.is_some()) << 2)
+            | (u16::from(self.rate_raw.is_some()) << 3)
+            | (u16::from(!self.reason.is_empty()) << 4)
+            | (u16::from(self.name.is_some()) << 5)
+            | (u16::from(!self.name_reason.is_empty()) << 6)
+            | (u16::from(self.group.is_some()) << 7)
+            | (u16::from(!self.group_reason.is_empty()) << 8)
+    }
+}
+impl Value for FuelDemandUnit {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 10;
+    const MINIMUM_ENCODED_BYTES: usize = 3;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.reason)
+            + Value::heap_bytes(&self.name)
+            + Value::heap_bytes(&self.name_reason)
+            + Value::heap_bytes(&self.group_reason)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let flags = self.flags();
+        let mut size = replay_rows::codec::varint_u32_len(u32::from(flags))
+            + replay_rows::codec::handle_u64_len(self.reference);
+        if self.parent != 0 {
+            size += replay_rows::codec::handle_u64_len(self.parent);
+        }
+        if self.ordinal != 0 {
+            size += replay_rows::codec::varint_u32_len(self.ordinal);
+        }
+        if let Some(owners) = self.owners {
+            size += replay_rows::codec::varint_u32_len(owners[0])
+                + replay_rows::codec::varint_u32_len(owners[1])
+                + replay_rows::codec::varint_u32_len(owners[2]);
+        }
+        if let Some(rate) = self.rate_raw {
+            size += replay_rows::codec::zigzag_i64_len(rate);
+        }
+        if !self.reason.is_empty() {
+            size = allocation::add(size, replay_rows::codec::compact_bytes_len(&self.reason)?)?;
+        }
+        if let Some(name) = &self.name {
+            size = allocation::add(size, replay_rows::codec::compact_bytes_len(name)?)?;
+        }
+        if !self.name_reason.is_empty() {
+            size = allocation::add(size, replay_rows::codec::compact_bytes_len(&self.name_reason)?)?;
+        }
+        if let Some(group) = self.group {
+            size += replay_rows::codec::handle_u64_len(group);
+        }
+        if !self.group_reason.is_empty() {
+            size = allocation::add(size, replay_rows::codec::compact_bytes_len(&self.group_reason)?)?;
+        }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            reference: self.reference,
+            parent: self.parent,
+            ordinal: self.ordinal,
+            owners: self.owners,
+            rate_raw: self.rate_raw,
+            reason: Value::try_clone(&self.reason)?,
+            name: Value::try_clone(&self.name)?,
+            name_reason: Value::try_clone(&self.name_reason)?,
+            group: self.group,
+            group_reason: Value::try_clone(&self.group_reason)?,
+        })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        replay_rows::codec::put_varint_u32(output, u32::from(self.flags()));
+        replay_rows::codec::put_handle_u64(output, self.reference);
+        if self.parent != 0 {
+            replay_rows::codec::put_handle_u64(output, self.parent);
+        }
+        if self.ordinal != 0 {
+            replay_rows::codec::put_varint_u32(output, self.ordinal);
+        }
+        if let Some(owners) = self.owners {
+            for owner in owners {
+                replay_rows::codec::put_varint_u32(output, owner);
+            }
+        }
+        if let Some(rate) = self.rate_raw {
+            replay_rows::codec::put_zigzag_i64(output, rate);
+        }
+        if !self.reason.is_empty() {
+            replay_rows::codec::put_compact_bytes(output, &self.reason)?;
+        }
+        if let Some(name) = &self.name {
+            replay_rows::codec::put_compact_bytes(output, name)?;
+        }
+        if !self.name_reason.is_empty() {
+            replay_rows::codec::put_compact_bytes(output, &self.name_reason)?;
+        }
+        if let Some(group) = self.group {
+            replay_rows::codec::put_handle_u64(output, group);
+        }
+        if !self.group_reason.is_empty() {
+            replay_rows::codec::put_compact_bytes(output, &self.group_reason)?;
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let flags = input.varint_u32()?;
+        if flags >> 9 != 0 {
+            return Err(invalid("invalid fuel demand unit flags"));
+        }
+        let reference = input.handle_u64()?;
+        let parent = if flags & 1 != 0 {
+            let value = input.handle_u64()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero fuel demand unit parent"));
+            }
+            value
+        } else {
+            0
+        };
+        let ordinal = if flags & 2 != 0 {
+            let value = input.varint_u32()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero fuel demand unit ordinal"));
+            }
+            value
+        } else {
+            0
+        };
+        let owners = if flags & 4 != 0 {
+            Some([input.varint_u32()?, input.varint_u32()?, input.varint_u32()?])
+        } else {
+            None
+        };
+        let rate_raw = if flags & 8 != 0 { Some(input.zigzag_i64()?) } else { None };
+        let reason = if flags & 16 != 0 {
+            let bytes = input.compact_bytes()?;
+            if bytes.is_empty() {
+                return Err(invalid("noncanonical empty fuel demand unit reason"));
+            }
+            bytes
+        } else {
+            Vec::new()
+        };
+        let name = if flags & 32 != 0 { Some(input.compact_bytes()?) } else { None };
+        let name_reason = if flags & 64 != 0 {
+            let bytes = input.compact_bytes()?;
+            if bytes.is_empty() {
+                return Err(invalid("noncanonical empty fuel demand unit name reason"));
+            }
+            bytes
+        } else {
+            Vec::new()
+        };
+        let group = if flags & 128 != 0 { Some(input.handle_u64()?) } else { None };
+        let group_reason = if flags & 256 != 0 {
+            let bytes = input.compact_bytes()?;
+            if bytes.is_empty() {
+                return Err(invalid("noncanonical empty fuel demand unit group reason"));
+            }
+            bytes
+        } else {
+            Vec::new()
+        };
+        Ok(Self { reference, parent, ordinal, owners, rate_raw, reason, name, name_reason, group, group_reason })
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -31,8 +213,161 @@ pub struct FuelDemandGroup {
     pub members: Vec<u64>,
     pub children: Vec<u64>,
 }
-value_struct!(FuelDemandGroup { reference: u64, country: u32, parent: u64,
-    army_group: u8, name: Option<Vec<u8>>, name_reason: Vec<u8>, members: Vec<u64>, children: Vec<u64> });
+replay_rows::structure!(FuelDemandGroup {
+    reference: u64,
+    country: u32,
+    parent: u64,
+    army_group: u8,
+    name: Option<Vec<u8>>,
+    name_reason: Vec<u8>,
+    members: Vec<u64>,
+    children: Vec<u64>,
+});
+impl Value for FuelDemandGroup {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 8;
+    const MINIMUM_ENCODED_BYTES: usize = 4;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.name)
+            + Value::heap_bytes(&self.name_reason)
+            + Value::heap_bytes(&self.members)
+            + Value::heap_bytes(&self.children)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mut size = 1
+            + replay_rows::codec::handle_u64_len(self.reference)
+            + replay_rows::codec::varint_u32_len(self.country);
+        if self.parent != 0 {
+            size += replay_rows::codec::handle_u64_len(self.parent);
+        }
+        if self.army_group > 1 {
+            size += 1;
+        }
+        if let Some(name) = &self.name {
+            size = allocation::add(size, replay_rows::codec::compact_bytes_len(name)?)?;
+        }
+        if !self.name_reason.is_empty() {
+            size = allocation::add(size, replay_rows::codec::compact_bytes_len(&self.name_reason)?)?;
+        }
+        if !self.members.is_empty() {
+            size = allocation::add(size, replay_rows::codec::handle_list_len(&self.members)?)?;
+        }
+        if !self.children.is_empty() {
+            size = allocation::add(size, replay_rows::codec::handle_list_len(&self.children)?)?;
+        }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            reference: self.reference,
+            country: self.country,
+            parent: self.parent,
+            army_group: self.army_group,
+            name: Value::try_clone(&self.name)?,
+            name_reason: Value::try_clone(&self.name_reason)?,
+            members: Value::try_clone(&self.members)?,
+            children: Value::try_clone(&self.children)?,
+        })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        let ag_bits = match self.army_group {
+            0 => 0_u8,
+            1 => 1_u8,
+            _ => 2_u8,
+        };
+        let flags = ag_bits
+            | (u8::from(self.parent != 0) << 2)
+            | (u8::from(self.name.is_some()) << 3)
+            | (u8::from(!self.name_reason.is_empty()) << 4)
+            | (u8::from(!self.members.is_empty()) << 5)
+            | (u8::from(!self.children.is_empty()) << 6);
+        output.push(flags);
+        replay_rows::codec::put_handle_u64(output, self.reference);
+        replay_rows::codec::put_varint_u32(output, self.country);
+        if self.parent != 0 {
+            replay_rows::codec::put_handle_u64(output, self.parent);
+        }
+        if self.army_group > 1 {
+            output.push(self.army_group);
+        }
+        if let Some(name) = &self.name {
+            replay_rows::codec::put_compact_bytes(output, name)?;
+        }
+        if !self.name_reason.is_empty() {
+            replay_rows::codec::put_compact_bytes(output, &self.name_reason)?;
+        }
+        if !self.members.is_empty() {
+            replay_rows::codec::put_handle_list(output, &self.members)?;
+        }
+        if !self.children.is_empty() {
+            replay_rows::codec::put_handle_list(output, &self.children)?;
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let flags = input.u8()?;
+        if flags & !127 != 0 || flags & 3 == 3 {
+            return Err(invalid("invalid fuel demand group flags"));
+        }
+        let reference = input.handle_u64()?;
+        let country = input.varint_u32()?;
+        let parent = if flags & 4 != 0 {
+            let value = input.handle_u64()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero fuel demand group parent"));
+            }
+            value
+        } else {
+            0
+        };
+        let army_group = match flags & 3 {
+            0 => 0,
+            1 => 1,
+            2 => {
+                let value = input.u8()?;
+                if value <= 1 {
+                    return Err(invalid("noncanonical fuel demand army_group"));
+                }
+                value
+            }
+            _ => unreachable!(),
+        };
+        let name = if flags & 8 != 0 { Some(input.compact_bytes()?) } else { None };
+        let name_reason = if flags & 16 != 0 {
+            let bytes = input.compact_bytes()?;
+            if bytes.is_empty() {
+                return Err(invalid("noncanonical empty fuel demand group name reason"));
+            }
+            bytes
+        } else {
+            Vec::new()
+        };
+        let members = if flags & 32 != 0 {
+            let list = input.handle_list()?;
+            if list.is_empty() {
+                return Err(invalid("noncanonical empty fuel demand group members"));
+            }
+            list
+        } else {
+            Vec::new()
+        };
+        let children = if flags & 64 != 0 {
+            let list = input.handle_list()?;
+            if list.is_empty() {
+                return Err(invalid("noncanonical empty fuel demand group children"));
+            }
+            list
+        } else {
+            Vec::new()
+        };
+        Ok(Self { reference, country, parent, army_group, name, name_reason, members, children })
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -41,7 +376,71 @@ pub struct FuelDemandFleet {
     pub name: Option<Vec<u8>>,
     pub name_reason: Vec<u8>,
 }
-value_struct!(FuelDemandFleet { reference: u64, name: Option<Vec<u8>>, name_reason: Vec<u8> });
+replay_rows::structure!(FuelDemandFleet {
+    reference: u64,
+    name: Option<Vec<u8>>,
+    name_reason: Vec<u8>,
+});
+impl Value for FuelDemandFleet {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 3;
+    const MINIMUM_ENCODED_BYTES: usize = 3;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.name) + Value::heap_bytes(&self.name_reason)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mut size = 1 + replay_rows::codec::handle_u64_len(self.reference);
+        if let Some(name) = &self.name {
+            size = allocation::add(size, replay_rows::codec::compact_bytes_len(name)?)?;
+        }
+        if !self.name_reason.is_empty() {
+            size = allocation::add(size, replay_rows::codec::compact_bytes_len(&self.name_reason)?)?;
+        }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            reference: self.reference,
+            name: Value::try_clone(&self.name)?,
+            name_reason: Value::try_clone(&self.name_reason)?,
+        })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        let flags = u8::from(self.name.is_some()) | (u8::from(!self.name_reason.is_empty()) << 1);
+        output.push(flags);
+        replay_rows::codec::put_handle_u64(output, self.reference);
+        if let Some(name) = &self.name {
+            replay_rows::codec::put_compact_bytes(output, name)?;
+        }
+        if !self.name_reason.is_empty() {
+            replay_rows::codec::put_compact_bytes(output, &self.name_reason)?;
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let flags = input.u8()?;
+        if flags & !3 != 0 {
+            return Err(invalid("invalid fuel demand fleet flags"));
+        }
+        let reference = input.handle_u64()?;
+        let name = if flags & 1 != 0 { Some(input.compact_bytes()?) } else { None };
+        let name_reason = if flags & 2 != 0 {
+            let bytes = input.compact_bytes()?;
+            if bytes.is_empty() {
+                return Err(invalid("noncanonical empty fuel demand fleet name reason"));
+            }
+            bytes
+        } else {
+            Vec::new()
+        };
+        Ok(Self { reference, name, name_reason })
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -58,9 +457,204 @@ pub struct FuelDemandWing {
     pub context: Option<u32>,
     pub reason: Vec<u8>,
 }
-value_struct!(FuelDemandWing { reference: u64, owner: Option<u32>, country_override: Option<i32>, owner_reason: Vec<u8>, pool_ordinal: u32,
-    wing_ordinal: u32, name: Option<Vec<u8>>, name_reason: Vec<u8>, inputs: Option<AirInputs>,
-    context: Option<u32>, reason: Vec<u8> });
+replay_rows::structure!(FuelDemandWing {
+    reference: u64,
+    owner: Option<u32>,
+    country_override: Option<i32>,
+    owner_reason: Vec<u8>,
+    pool_ordinal: u32,
+    wing_ordinal: u32,
+    name: Option<Vec<u8>>,
+    name_reason: Vec<u8>,
+    inputs: Option<AirInputs>,
+    context: Option<u32>,
+    reason: Vec<u8>,
+});
+impl FuelDemandWing {
+    fn flags(&self) -> u16 {
+        u16::from(self.owner.is_some())
+            | (u16::from(self.country_override.is_some()) << 1)
+            | (u16::from(!self.owner_reason.is_empty()) << 2)
+            | (u16::from(self.pool_ordinal != 0) << 3)
+            | (u16::from(self.wing_ordinal != 0) << 4)
+            | (u16::from(self.name.is_some()) << 5)
+            | (u16::from(!self.name_reason.is_empty()) << 6)
+            | (u16::from(self.inputs.is_some()) << 7)
+            | (u16::from(self.context.is_some()) << 8)
+            | (u16::from(!self.reason.is_empty()) << 9)
+    }
+}
+impl Value for FuelDemandWing {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 11;
+    const MINIMUM_ENCODED_BYTES: usize = 3;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.owner_reason)
+            + Value::heap_bytes(&self.name)
+            + Value::heap_bytes(&self.name_reason)
+            + Value::heap_bytes(&self.reason)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mut size = replay_rows::codec::varint_u32_len(u32::from(self.flags()))
+            + replay_rows::codec::handle_u64_len(self.reference);
+        if let Some(owner) = self.owner {
+            size += replay_rows::codec::varint_u32_len(owner);
+        }
+        if let Some(country_override) = self.country_override {
+            size += replay_rows::codec::zigzag_i32_len(country_override);
+        }
+        if !self.owner_reason.is_empty() {
+            size = allocation::add(size, replay_rows::codec::compact_bytes_len(&self.owner_reason)?)?;
+        }
+        if self.pool_ordinal != 0 {
+            size += replay_rows::codec::varint_u32_len(self.pool_ordinal);
+        }
+        if self.wing_ordinal != 0 {
+            size += replay_rows::codec::varint_u32_len(self.wing_ordinal);
+        }
+        if let Some(name) = &self.name {
+            size = allocation::add(size, replay_rows::codec::compact_bytes_len(name)?)?;
+        }
+        if !self.name_reason.is_empty() {
+            size = allocation::add(size, replay_rows::codec::compact_bytes_len(&self.name_reason)?)?;
+        }
+        if let Some(inputs) = &self.inputs {
+            size = allocation::add(size, Value::encoded_bytes(inputs)?)?;
+        }
+        if let Some(context) = self.context {
+            size += replay_rows::codec::varint_u32_len(context);
+        }
+        if !self.reason.is_empty() {
+            size = allocation::add(size, replay_rows::codec::compact_bytes_len(&self.reason)?)?;
+        }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            reference: self.reference,
+            owner: self.owner,
+            country_override: self.country_override,
+            owner_reason: Value::try_clone(&self.owner_reason)?,
+            pool_ordinal: self.pool_ordinal,
+            wing_ordinal: self.wing_ordinal,
+            name: Value::try_clone(&self.name)?,
+            name_reason: Value::try_clone(&self.name_reason)?,
+            inputs: self.inputs,
+            context: self.context,
+            reason: Value::try_clone(&self.reason)?,
+        })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        replay_rows::codec::put_varint_u32(output, u32::from(self.flags()));
+        replay_rows::codec::put_handle_u64(output, self.reference);
+        if let Some(owner) = self.owner {
+            replay_rows::codec::put_varint_u32(output, owner);
+        }
+        if let Some(country_override) = self.country_override {
+            replay_rows::codec::put_zigzag_i32(output, country_override);
+        }
+        if !self.owner_reason.is_empty() {
+            replay_rows::codec::put_compact_bytes(output, &self.owner_reason)?;
+        }
+        if self.pool_ordinal != 0 {
+            replay_rows::codec::put_varint_u32(output, self.pool_ordinal);
+        }
+        if self.wing_ordinal != 0 {
+            replay_rows::codec::put_varint_u32(output, self.wing_ordinal);
+        }
+        if let Some(name) = &self.name {
+            replay_rows::codec::put_compact_bytes(output, name)?;
+        }
+        if !self.name_reason.is_empty() {
+            replay_rows::codec::put_compact_bytes(output, &self.name_reason)?;
+        }
+        if let Some(inputs) = &self.inputs {
+            inputs.encode_reserved(output)?;
+        }
+        if let Some(context) = self.context {
+            replay_rows::codec::put_varint_u32(output, context);
+        }
+        if !self.reason.is_empty() {
+            replay_rows::codec::put_compact_bytes(output, &self.reason)?;
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let flags = input.varint_u32()?;
+        if flags >> 10 != 0 {
+            return Err(invalid("invalid fuel demand wing flags"));
+        }
+        let reference = input.handle_u64()?;
+        let owner = if flags & 1 != 0 { Some(input.varint_u32()?) } else { None };
+        let country_override = if flags & 2 != 0 { Some(input.zigzag_i32()?) } else { None };
+        let owner_reason = if flags & 4 != 0 {
+            let bytes = input.compact_bytes()?;
+            if bytes.is_empty() {
+                return Err(invalid("noncanonical empty fuel demand wing owner reason"));
+            }
+            bytes
+        } else {
+            Vec::new()
+        };
+        let pool_ordinal = if flags & 8 != 0 {
+            let value = input.varint_u32()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero fuel demand wing pool ordinal"));
+            }
+            value
+        } else {
+            0
+        };
+        let wing_ordinal = if flags & 16 != 0 {
+            let value = input.varint_u32()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero fuel demand wing ordinal"));
+            }
+            value
+        } else {
+            0
+        };
+        let name = if flags & 32 != 0 { Some(input.compact_bytes()?) } else { None };
+        let name_reason = if flags & 64 != 0 {
+            let bytes = input.compact_bytes()?;
+            if bytes.is_empty() {
+                return Err(invalid("noncanonical empty fuel demand wing name reason"));
+            }
+            bytes
+        } else {
+            Vec::new()
+        };
+        let inputs = if flags & 128 != 0 { Some(<AirInputs as Value>::decode(input)?) } else { None };
+        let context = if flags & 256 != 0 { Some(input.varint_u32()?) } else { None };
+        let reason = if flags & 512 != 0 {
+            let bytes = input.compact_bytes()?;
+            if bytes.is_empty() {
+                return Err(invalid("noncanonical empty fuel demand wing reason"));
+            }
+            bytes
+        } else {
+            Vec::new()
+        };
+        Ok(Self {
+            reference,
+            owner,
+            country_override,
+            owner_reason,
+            pool_ordinal,
+            wing_ordinal,
+            name,
+            name_reason,
+            inputs,
+            context,
+            reason,
+        })
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -74,8 +668,146 @@ pub struct FuelDemandSite {
     pub wings: Vec<FuelDemandWing>,
     pub reason: Vec<u8>,
 }
-value_struct!(FuelDemandSite { list: u8, ordinal: u32, base: u64, container_owner: Option<u32>,
-    capacity_raw: Option<i64>, demilitarized: Option<u8>, wings: Vec<FuelDemandWing>, reason: Vec<u8> });
+replay_rows::structure!(FuelDemandSite {
+    list: u8,
+    ordinal: u32,
+    base: u64,
+    container_owner: Option<u32>,
+    capacity_raw: Option<i64>,
+    demilitarized: Option<u8>,
+    wings: Vec<FuelDemandWing>,
+    reason: Vec<u8>,
+});
+impl Value for FuelDemandSite {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 8;
+    const MINIMUM_ENCODED_BYTES: usize = 4;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.wings) + Value::heap_bytes(&self.reason)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mut size = 1
+            + replay_rows::codec::varint_u32_len(self.ordinal)
+            + replay_rows::codec::handle_u64_len(self.base);
+        if self.list > 1 {
+            size += 1;
+        }
+        if let Some(owner) = self.container_owner {
+            size += replay_rows::codec::varint_u32_len(owner);
+        }
+        if let Some(capacity) = self.capacity_raw {
+            size += replay_rows::codec::zigzag_i64_len(capacity);
+        }
+        if self.demilitarized.is_some() {
+            size += 1;
+        }
+        if !self.wings.is_empty() {
+            let count = u32::try_from(self.wings.len())
+                .map_err(|_| invalid("nested collection count exceeds u32"))?;
+            size = allocation::add(size, replay_rows::codec::varint_u32_len(count))?;
+            size = allocation::add(size, Value::encoded_many_bytes(&self.wings)?)?;
+        }
+        if !self.reason.is_empty() {
+            size = allocation::add(size, replay_rows::codec::compact_bytes_len(&self.reason)?)?;
+        }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            list: self.list,
+            ordinal: self.ordinal,
+            base: self.base,
+            container_owner: self.container_owner,
+            capacity_raw: self.capacity_raw,
+            demilitarized: self.demilitarized,
+            wings: Value::try_clone(&self.wings)?,
+            reason: Value::try_clone(&self.reason)?,
+        })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        let list_bits = match self.list {
+            0 => 0_u8,
+            1 => 1_u8,
+            _ => 2_u8,
+        };
+        let flags = list_bits
+            | (u8::from(self.container_owner.is_some()) << 2)
+            | (u8::from(self.capacity_raw.is_some()) << 3)
+            | (u8::from(self.demilitarized.is_some()) << 4)
+            | (u8::from(!self.wings.is_empty()) << 5)
+            | (u8::from(!self.reason.is_empty()) << 6);
+        output.push(flags);
+        if self.list > 1 {
+            output.push(self.list);
+        }
+        replay_rows::codec::put_varint_u32(output, self.ordinal);
+        replay_rows::codec::put_handle_u64(output, self.base);
+        if let Some(owner) = self.container_owner {
+            replay_rows::codec::put_varint_u32(output, owner);
+        }
+        if let Some(capacity) = self.capacity_raw {
+            replay_rows::codec::put_zigzag_i64(output, capacity);
+        }
+        if let Some(demilitarized) = self.demilitarized {
+            output.push(demilitarized);
+        }
+        if !self.wings.is_empty() {
+            replay_rows::codec::put_varint_usize(output, self.wings.len())?;
+            Value::encode_many(&self.wings, output)?;
+        }
+        if !self.reason.is_empty() {
+            replay_rows::codec::put_compact_bytes(output, &self.reason)?;
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let flags = input.u8()?;
+        if flags & !127 != 0 || flags & 3 == 3 {
+            return Err(invalid("invalid fuel demand site flags"));
+        }
+        let list = match flags & 3 {
+            0 => 0,
+            1 => 1,
+            2 => {
+                let value = input.u8()?;
+                if value <= 1 {
+                    return Err(invalid("noncanonical fuel demand site list"));
+                }
+                value
+            }
+            _ => unreachable!(),
+        };
+        let ordinal = input.varint_u32()?;
+        let base = input.handle_u64()?;
+        let container_owner = if flags & 4 != 0 { Some(input.varint_u32()?) } else { None };
+        let capacity_raw = if flags & 8 != 0 { Some(input.zigzag_i64()?) } else { None };
+        let demilitarized = if flags & 16 != 0 { Some(input.u8()?) } else { None };
+        let wings = if flags & 32 != 0 {
+            let count = input.varint_count(FuelDemandWing::MINIMUM_ENCODED_BYTES)?;
+            if count == 0 {
+                return Err(invalid("noncanonical empty fuel demand site wings"));
+            }
+            FuelDemandWing::decode_many(count, input)?
+        } else {
+            Vec::new()
+        };
+        let reason = if flags & 64 != 0 {
+            let bytes = input.compact_bytes()?;
+            if bytes.is_empty() {
+                return Err(invalid("noncanonical empty fuel demand site reason"));
+            }
+            bytes
+        } else {
+            Vec::new()
+        };
+        Ok(Self { list, ordinal, base, container_owner, capacity_raw, demilitarized, wings, reason })
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -83,10 +815,77 @@ pub struct FuelDemandContext {
     pub region: u32,
     pub sums: [i64; 24],
 }
-value_struct!(FuelDemandContext {
+replay_rows::structure!(FuelDemandContext {
     region: u32,
-    sums: [i64; 24]
+    sums: [i64; 24],
 });
+impl FuelDemandContext {
+    fn mask(&self) -> u32 {
+        let mut mask = 0_u32;
+        for (index, &value) in self.sums.iter().enumerate() {
+            if value != 0 {
+                mask |= 1_u32 << index;
+            }
+        }
+        mask
+    }
+}
+impl Value for FuelDemandContext {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 2;
+    const MINIMUM_ENCODED_BYTES: usize = 2;
+
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mask = self.mask();
+        let mut size = replay_rows::codec::varint_u32_len(self.region)
+            + replay_rows::codec::varint_u32_len(mask);
+        for &value in &self.sums {
+            if value != 0 {
+                size += replay_rows::codec::zigzag_i64_len(value);
+            }
+        }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(self.clone())
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        let mask = self.mask();
+        replay_rows::codec::put_varint_u32(output, self.region);
+        replay_rows::codec::put_varint_u32(output, mask);
+        for &value in &self.sums {
+            if value != 0 {
+                replay_rows::codec::put_zigzag_i64(output, value);
+            }
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let region = input.varint_u32()?;
+        let mask = input.varint_u32()?;
+        if mask >> 24 != 0 {
+            return Err(invalid("invalid fuel demand context mask"));
+        }
+        let mut sums = [0_i64; 24];
+        for (index, slot) in sums.iter_mut().enumerate() {
+            if mask & (1_u32 << index) != 0 {
+                let value = input.zigzag_i64()?;
+                if value == 0 {
+                    return Err(invalid("noncanonical zero fuel demand context sum"));
+                }
+                *slot = value;
+            }
+        }
+        Ok(Self { region, sums })
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]

@@ -301,11 +301,11 @@ fn byte_and_frame_limits_stop_pool_growth_and_resume_when_frames_vacate() {
         "second concurrent claim at the cap is refused"
     );
     drop(claim_a);
-    let extra = unsafe { shared.take_frame(&mut 0) }.unwrap();
-    let second_extra = unsafe { shared.take_frame(&mut 0) }.unwrap();
-    assert_eq!(pool.live(), STEADY + 2);
-    held.push(extra);
-    held.push(second_extra);
+    let extras = Shared::MAX_PARKED_PACKS + 1;
+    for _ in 0..extras {
+        held.push(unsafe { shared.take_frame(&mut 0) }.unwrap());
+    }
+    assert_eq!(pool.live(), STEADY + extras);
     for slot in held {
         // SAFETY: This fixture owns its frame and worker state and runs without a live attachment.
         unsafe { shared.recycle_frame_prepared(slot) };

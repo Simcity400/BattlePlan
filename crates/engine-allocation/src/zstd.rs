@@ -181,6 +181,14 @@ impl Compressor {
         self.set(ZSTD_cParameter::ZSTD_c_hashLog, params.hashLog as i32)
     }
 
+    pub fn disable_content_size(&mut self) -> io::Result<()> {
+        self.set(ZSTD_cParameter::ZSTD_c_contentSizeFlag, 0)
+    }
+
+    pub fn enable_ldm(&mut self) -> io::Result<()> {
+        self.set(ZSTD_cParameter::ZSTD_c_enableLongDistanceMatching, 1)
+    }
+
     pub fn compress(&mut self, dst: &mut [u8], src: &[u8]) -> Result<usize, Error> {
         checked(unsafe {
             zstd_sys::ZSTD_compress2(

@@ -37,13 +37,9 @@ pub fn check_table_field(id: TableId, column: usize, read: Field<'_>) -> Field<'
 }
 
 fn original_tag_option_fits(bytes: &[u8]) -> bool {
-    match bytes {
-        [0] => true,
-        [1, rest @ ..] => rest
-            .split_first_chunk::<4>()
-            .is_some_and(|(length, tag)| u32::from_le_bytes(*length) as usize == tag.len()),
-        _ => false,
-    }
+    let mut input = replay_data::codec::Decoder::new(bytes);
+    <Option<Vec<u8>> as replay_data::value::Value>::decode(&mut input).is_ok()
+        && input.finish().is_ok()
 }
 
 pub fn field<'a>(

@@ -10,13 +10,12 @@ pub const MAX_HELPERS: usize = 31;
 pub type Job<'a> = dyn Fn() + Sync + 'a;
 
 pub fn pool_size() -> usize {
-    crate::acquisition::usable_cpus()
-        .saturating_sub(1)
-        .min(MAX_HELPERS)
-        .min(1)
+    let cpus = crate::acquisition::usable_cpus();
+    let max = cpus.saturating_sub(1).min(MAX_HELPERS);
+    (cpus / 4).clamp(1, ENCODING_HELPERS).min(max)
 }
 
-const ENCODING_HELPERS: usize = 2;
+const ENCODING_HELPERS: usize = 3;
 
 #[derive(Clone, Copy)]
 pub struct Helpers<'a> {
