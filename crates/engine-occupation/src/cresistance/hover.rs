@@ -4,24 +4,9 @@ use engine_native_memory::{msvc_string, read};
 use engine_allocation as allocation;
 use engine_native_parts::modifier_accumulator;
 
-pub const TARGET: u32 = 0x1de;
-pub const OCCUPIED_TARGET: u32 = 0x1df;
-pub const DECAY: u32 = 0x1e0;
-pub const GROWTH: u32 = 0x1e1;
-pub const OCCUPIED_DECAY: u32 = 0x1e2;
-pub const OCCUPIED_GROWTH: u32 = 0x1e3;
-pub const COMPLIANCE_GROWTH: u32 = 0x1e5;
-pub const OCCUPIED_COMPLIANCE_GROWTH: u32 = 0x1e6;
-pub const COMPLIANCE_GAIN: u32 = 500;
-pub const NO_COMPLIANCE_GAIN: u32 = 501;
-pub const KEYS: [(u32, u32); 6] = [
-    (TARGET, OCCUPIED_TARGET),
-    (GROWTH, OCCUPIED_GROWTH),
-    (DECAY, OCCUPIED_DECAY),
-    (COMPLIANCE_GROWTH, OCCUPIED_COMPLIANCE_GROWTH),
-    (COMPLIANCE_GAIN, 0),
-    (NO_COMPLIANCE_GAIN, 0),
-];
+pub use engine_reference_values::native_values::resistance::{
+    DECAY, GROWTH, HOVER_KEYS as KEYS, NO_COMPLIANCE_GAIN, OCCUPIED_DECAY, OCCUPIED_GROWTH,
+};
 pub const FLOW_FROM: usize = 0x30;
 pub const FLOW: usize = 0x38;
 pub const ADDED_TARGETS: usize = 0x258;

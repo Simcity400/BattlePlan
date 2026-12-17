@@ -144,7 +144,7 @@ impl Evaluator<'_, '_> {
         self.world()
             .character(id)?
             .ok_or("variable RNG character is not recorded")?;
-        let reference = u64::from(id) << 32 | u64::from(engine_native::ccharacter::REFERENCE_TYPE);
+        let reference = u64::from(id) << 32 | u64::from(engine_executable::native_values::character::REFERENCE_TYPE);
         Ok(super::super::scripted_localisation::reference_hash(
             reference,
         ))

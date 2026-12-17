@@ -18,7 +18,7 @@ pub const CONSUMERS: usize = 0x48;
 pub const MAX_CONSUMERS: u32 = 3;
 pub const PENDING_HISTORY: usize = 0x60;
 pub const HISTORY_RING: usize = 0xb0;
-pub const HISTORY_RING_ENTRIES: u32 = 24;
+pub use engine_executable::native_values::fuel_status::HISTORY_RING_ENTRIES;
 pub const HISTORY_INDEX: usize = 0xc8;
 pub const REMAINING_HOURS: usize = 0xcc;
 pub const COUNTRY: usize = 0xe0;

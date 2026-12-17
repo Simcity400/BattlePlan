@@ -22,6 +22,7 @@ engine-equipment.workspace = true
 engine-fixed-layout.workspace = true
 engine-native.workspace = true
 engine-naval-history.workspace = true
+game-base.workspace = true
 
 [dev-dependencies]
 engine-native-politics = { workspace = true, features = ["test-support"] }

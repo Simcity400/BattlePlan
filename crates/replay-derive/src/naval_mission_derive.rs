@@ -1,7 +1,7 @@
 
 use crate::rows::ModifierDefinitionRow;
 pub use game_base::fixed5::power;
-use engine_native_parts::modifier_definition::Operands;
+use game_base::modifiers::Operands;
 
 const SCALE: i64 = 100_000;
 const REFUSED: i64 = 0xffff_ffff;
