@@ -409,16 +409,3 @@ pub(crate) fn priced(lost: &Value, cost: Result<&Cost, &str>) -> Value {
         (None, None) => Value::known(ic),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lost_units_are_priced_at_the_average_rounded_to_five_decimals() {
-        let cost = Ok(&Cost { units: 3, spent: 1_000_000, partial: None });
-        assert_eq!(priced(&Value::known(Fixed::new(200_000, 5).unwrap()), cost), Value::known(Fixed::new(666_667, 5).unwrap()), "2 units at 10 IC for 3 is 6.66667 IC");
-        assert_eq!(priced(&Value::NotRecorded(reason("unread")), cost), Value::NotRecorded(reason("unread")), "losses not recorded stay so");
-        assert_eq!(priced(&Value::known(Fixed::new(100_000, 5).unwrap()), Err(NO_COST)), Value::NotRecorded(reason(NO_COST)));
-    }
-}

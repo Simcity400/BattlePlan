@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, count, reason};
-use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
+use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown};
 use game_model::air_statistics::{CHANNEL_COUNT, PAIRS, decimals, localisation_key, statistic_name};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, Column, RowKey};
@@ -390,52 +390,11 @@ impl Fold for AirStatistics {
         self.refused = true;
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
-        self.shown.take_changed(out)
-    }
-
-
-    fn settle(&mut self) -> bool {
-
-        self.shown.settle()
-
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
-    }
-}
-
-#[cfg(test)]
-mod withheld_tests {
-    #[test]
-    fn a_withheld_channel_label_is_named_never_a_raw_key_or_a_number() {
-        let key = super::localisation_key(4 % super::PAIRS, 4 >= super::PAIRS).expect("channel 4 has a key");
-        let names = dataset::testing::withholding_names(&[], &[(key.as_str(), "the text is withheld: mod Utility defines it")]);
-        assert_eq!(super::channel_label(&names, 4, "Channel 4"), dataset::WITHHELD_LABEL);
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 }

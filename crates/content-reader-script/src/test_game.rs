@@ -1,7 +1,6 @@
 use std::sync::OnceLock;
 
 use engine_executable::executable_tables::{self, Tables};
-pub use crate::effect_keys::EffectShape;
 pub use synthetic_game::Executable;
 
 #[derive(Clone, Copy)]
@@ -281,15 +280,6 @@ pub fn executable() -> Executable {
         })
 }
 
-pub fn with_strength_factor(game: Executable) -> Executable {
-    game.auxiliary(|tables| {
-        tables.stat_metadata.as_mut().unwrap().push((
-            "max_strength_factor",
-            "STAT_COMMON_MAX_STRENGTH_FACTOR",
-            true,
-        ));
-    })
-}
 
 pub fn tables() -> Tables {
     static TABLES: OnceLock<Tables> = OnceLock::new();
@@ -302,33 +292,6 @@ pub fn enter() -> Tables {
     tables
 }
 
-pub fn enter_viewer() -> Tables {
-    use crate::scope::ScopeKind::{Character, Combat, Country};
-    use crate::trigger_keys::Reader;
-
-    static TABLES: OnceLock<Tables> = OnceLock::new();
-    let tables = *TABLES.get_or_init(|| {
-        executable()
-            .trigger(
-                "tag",
-                Combat.bit() | Country.bit() | Character.bit(),
-                Reader::Assign,
-                0,
-            )
-            .trigger("armor", Combat.bit(), Reader::Assign, 0)
-            .trigger("surrender_progress", Country.bit(), Reader::Comparison, 0)
-            .trigger(
-                "custom_override_tooltip",
-                0,
-                Reader::Own(0x141446060),
-                0x141446C20,
-            )
-            .trigger("synthetic_unported_trigger", 0, Reader::Assign, 0)
-            .build()
-    });
-    executable_tables::enter(Some(tables));
-    tables
-}
 
 pub fn with(change: impl FnOnce(Executable) -> Executable) -> Tables {
     let tables = change(executable()).build();
@@ -343,26 +306,8 @@ pub fn category(name: &str) -> u64 {
     crate::equipment_stats::category_mask(name).expect("a synthetic equipment category")
 }
 
-pub fn read_effect_body(text: &[u8], names: &crate::key_names::KeyNames) -> crate::native::Read {
-    use crate::native::{self, Shape};
-    enter();
-    native::read(
-        text,
-        native::Mode::KeepMark,
-        native::Top::File(()),
-        Some(names),
-        &mut |(), field| {
-            if field.keyword_is("body") {
-                Shape::Effect
-            } else {
-                Shape::One
-            }
-        },
-    )
-}
 
 pub mod effect_assertions {
-use crate::native::Read;
 use content_reader_parser::parser::Item;
 pub fn scalar<'a>(items: &'a [Item], key: &str) -> &'a [u8] {
     items
@@ -381,15 +326,5 @@ pub fn body<'a>(items: &'a [Item], key: &str) -> &'a [Item] {
         .value
         .items()
         .unwrap()
-}
-pub fn assert_complete_template_read(result: &Read) {
-    assert!(result.unsettled.is_none(), "{result:?}");
-    assert!(
-        !result
-            .misreads
-            .iter()
-            .any(|note| note.what.starts_with("Deferred effect")),
-        "{result:?}"
-    );
 }
 }

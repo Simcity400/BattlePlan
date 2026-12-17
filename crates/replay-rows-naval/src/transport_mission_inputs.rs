@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct TransportNavalRegion {
     pub position: [i32; 2],
     pub edges: Vec<TransportNavalEdge>,
@@ -9,7 +9,7 @@ pub struct TransportNavalRegion {
 value_struct!(TransportNavalRegion { position: [i32; 2], edges: Vec<TransportNavalEdge> });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct TransportNavalEdge {
     pub to: u32,
     pub flags: u8,
@@ -19,7 +19,7 @@ pub struct TransportNavalEdge {
 value_struct!(TransportNavalEdge { to: u32, flags: u8, unrestricted: u8, rules: Vec<Option<u32>> });
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct TransportMissionReceiver {
     pub task_force: u64,
     pub mission_owner: Option<u32>,
@@ -44,7 +44,7 @@ value_struct!(TransportMissionReceiver {
 });
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct TransportTaskForceStats {
     pub detection_138: Option<i64>,
     pub visibility_148: Option<i64>,
@@ -57,7 +57,7 @@ value_struct!(TransportTaskForceStats {
 });
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct TransportReceiverRisk {
     pub coordination: Option<i64>,
     pub spotting_chance: Option<i64>,

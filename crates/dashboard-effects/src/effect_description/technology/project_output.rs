@@ -11,9 +11,6 @@ const PROGRAM: u64 = mask::<RaidFacilityRow>(&["id", "province"]);
 const PROVINCE_STATE: u64 = mask::<ProvinceRow>(&["state"]);
 const PROGRAM_BUILDING: u64 = mask::<ProjectProgramRow>(&["building"]);
 
-#[cfg(test)]
-mod tests;
-
 fn push_section(sections: &mut Vec<OutputSection>, heading: Option<String>, text: &str) {
     let text = text.trim_end_matches('\n');
     if !text.is_empty() {

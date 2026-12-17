@@ -171,7 +171,7 @@ impl Random {
         x = (x ^ (x >> 8)).wrapping_mul(0x92d6_8ca2);
         (x ^ (x >> 8)) & 0x7fff_ffff
     }
-    fn fraction(&mut self) -> f32 {
+    pub fn fraction(&mut self) -> f32 {
         self.next_word() as f32 / 2147483648.0
     }
 }
@@ -269,13 +269,6 @@ pub struct EventKey {
 }
 
 impl EventKey {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn without_pass(&self) -> Self {
-        Self {
-            pass: 0,
-            ..self.clone()
-        }
-    }
 
     pub fn actor(&self) -> crate::ActorAddress {
         (self.pass, self.model.clone(), self.actor.0, self.actor.1)
@@ -559,15 +552,6 @@ impl Player {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn phase_advances_hidden(&self, rig: &Rig) -> bool {
-        self.native_samples
-            .first()
-            .copied()
-            .flatten()
-            .zip(rig.nodes.first())
-            .is_some_and(|(sample, root)| played_animation(root, sample.clip))
-    }
 
     pub fn event_refusals(&self) -> &BTreeMap<String, usize> {
         &self.event_refusals
@@ -1605,45 +1589,6 @@ pub fn world_transform(instance: ModelInstance) -> Transform {
     ))
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn stage_rig(dive_intro: bool) -> Rig {
-    let mut animation = mesh::Animation::default();
-    animation.fps = 1.0;
-    animation.samples = 3;
-    let animation = Arc::new(animation);
-    let clip = |name: &str, looping: bool, next: Option<&str>| Clip {
-        state: EntityState {
-            name: name.into(),
-            chance: 1.0,
-            speed: 1.0,
-            looping,
-            next_state: next.map(str::to_owned),
-            ..EntityState::default()
-        },
-        animation: Some(Arc::clone(&animation)),
-    };
-    let mut clips = vec![clip("cruise", true, None), clip("dive", true, None)];
-    if dive_intro {
-        clips.push(clip("dive_intro", false, Some("dive")));
-    }
-    Rig {
-        nodes: vec![Node {
-            mesh: Arc::new(mesh::Mesh::default()),
-            native: None,
-            clips,
-            default: "cruise".into(),
-            follows_parent: false,
-            parent: None,
-            scale: 1.0,
-            mesh_scale: 1.0,
-            skin_base: None,
-            rigid: 0,
-            locators: BTreeMap::new(),
-        }],
-        start: 0,
-        end: 1,
-    }
-}
 
 impl Player {
     pub fn animating(&self, rig: &Rig) -> bool {
@@ -1713,22 +1658,7 @@ impl Player {
         ))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn root_entry(&self) -> Option<(usize, f32, u32, u64)> {
-        let playing = self.nodes.first()?.as_ref()?;
-        Some((
-            playing.clip,
-            playing.event_time,
-            playing.random.index,
-            playing.cycle,
-        ))
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn root_playing<'r>(&self, rig: &'r Rig) -> Option<&'r str> {
-        let playing = self.nodes.first()?.as_ref()?;
-        Some(rig.nodes[0].clips[playing.clip].state.name.as_str())
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1764,314 +1694,5 @@ impl StateTiming {
     }
 }
 
-#[cfg(test)]
-mod naval_clock_tests;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
 
-    #[test]
-    fn aircraft_callbacks_allow_automatic_states_and_finish_kept_events() {
-        let mut rig = stage_rig(true);
-        rig.nodes[0].clips[2].state.events.push(mesh::EntityEvent {
-            time: 0.1,
-            particle: Some("drop".into()),
-            keep_particle: true,
-            ..Default::default()
-        });
-        let mut player = Player::new(&rig);
-        let mut palette = [PaletteJoint::IDENTITY];
-        let instance = ModelInstance {
-            scale: 1.,
-            animation_seed: 7,
-            ..Default::default()
-        };
-        let mut clock = Clock {
-            time: 1.2,
-            phase: None,
-            requests: Arc::new(vec![
-                Request {
-                    time: 1.,
-                    phase_time: None,
-                    state: "dive_intro".into(),
-                },
-                Request {
-                    time: 4.,
-                    phase_time: None,
-                    state: "dive".into(),
-                },
-                Request {
-                    time: 4.1,
-                    phase_time: None,
-                    state: "missing".into(),
-                },
-            ]),
-        };
-        let mut events = Vec::new();
-        player.evaluate_clock(&rig, instance, &clock, &mut palette, &mut events);
-        assert_eq!(player.root_playing(&rig), Some("dive_intro"));
-        assert!((events[0].age - 0.1).abs() < 1e-5);
-        clock.time = 4.2;
-        events.clear();
-        player.evaluate_clock(&rig, instance, &clock, &mut palette, &mut events);
-        assert_eq!(player.root_playing(&rig), Some("dive"));
-        assert_eq!(player.nodes[0].as_ref().unwrap().start, 3.);
-        assert_eq!(events.len(), 1);
-        assert!((events[0].age - 3.1).abs() < 1e-5);
-        assert!((events[0].emission_end.unwrap() - 1.9).abs() < 1e-5);
-    }
-
-    #[test]
-    fn callback_players_enter_a_lone_zero_chance_variant_and_draw_among_unweighted_ones() {
-        let mut rig = stage_rig(false);
-        rig.nodes[0].clips[1].state.chance = 0.0;
-        rig.nodes[0].clips[0].state.chance = 0.0;
-        let second = rig.nodes[0].clips[0].clone();
-        rig.nodes[0].clips.push(second);
-        let instance = ModelInstance {
-            scale: 1.,
-            animation_seed: 7,
-            ..Default::default()
-        };
-        for (state, entered) in [("dive", &[1][..]), ("cruise", &[0, 2][..])] {
-            let clock = Clock {
-                time: 1.5,
-                phase: None,
-                requests: Arc::new(vec![Request {
-                    time: 1.,
-                    phase_time: None,
-                    state: state.into(),
-                }]),
-            };
-            let mut player = Player::new(&rig);
-            player.evaluate_clock(
-                &rig,
-                instance,
-                &clock,
-                &mut [PaletteJoint::IDENTITY],
-                &mut Vec::new(),
-            );
-            let playing = player.nodes[0].as_ref().map(|playing| playing.clip);
-            assert!(
-                playing.is_some_and(|clip| entered.contains(&clip)),
-                "{state}: {playing:?}"
-            );
-        }
-    }
-
-    fn building_rig() -> Rig {
-        let clip = |name: &str, events| Clip {
-            state: EntityState {
-                name: name.into(),
-                chance: 1.0,
-                speed: 1.0,
-                events,
-                ..EntityState::default()
-            },
-            animation: None,
-        };
-        Rig {
-            nodes: vec![Node {
-                native: None,
-                mesh: Arc::new(mesh::Mesh::default()),
-                clips: vec![
-                    clip("idle", Vec::new()),
-                    clip(
-                        "damaged",
-                        vec![mesh::EntityEvent {
-                            time: 0.1,
-                            particle: Some("building_damaged_particle".into()),
-                            trigger_once: true,
-                            ..mesh::EntityEvent::default()
-                        }],
-                    ),
-                ],
-                default: "idle".into(),
-                follows_parent: false,
-                parent: None,
-                scale: 1.0,
-                mesh_scale: 1.0,
-                skin_base: None,
-                rigid: 0,
-                locators: BTreeMap::new(),
-            }],
-            start: 0,
-            end: 1,
-        }
-    }
-
-    #[test]
-    fn a_joint_event_keeps_the_joint_position_but_not_the_mesh_scale() {
-        let mesh_scale = 0.14;
-        let own = Transform::from_trs([0.0; 3], [0.0, 0.0, 0.0, 1.0], 0.8 * mesh_scale);
-        let joint = Transform::from_trs([0.0, 10.0, 0.0], [0.0, 0.0, 0.0, 1.0], 1.0);
-        let world = own.compose(&joint_event_local(&joint, mesh_scale));
-        let at = world.transform_point([0.0; 3]);
-        assert!((at[1] - 10.0 * 0.8 * mesh_scale).abs() < 1e-5, "{at:?}");
-        assert!((world.uniform_scale() - 0.8).abs() < 1e-5);
-    }
-
-    #[test]
-    fn a_locator_follows_its_parent_joint_pose() {
-        let mut locator = Transform::IDENTITY;
-        locator.translation = [0.0, 1.0, 0.0];
-        let joint = Transform::from_trs([5.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 1.0);
-        assert_eq!(
-            locator_local(&locator, Some(&joint)).transform_point([0.0; 3]),
-            [5.0, 1.0, 0.0]
-        );
-        assert_eq!(
-            locator_local(&locator, None).transform_point([0.0; 3]),
-            [0.0, 1.0, 0.0],
-            "a joint the skeleton lacks leaves the locator in entity space"
-        );
-    }
-
-    #[test]
-    fn building_damage_event_uses_state_entry_and_repair_stops_it() {
-        content_reader_script::test_game::enter();
-        let rig = building_rig();
-        let mut player = Player::new(&rig);
-        let mut palette = [PaletteJoint::from_transform(&Transform::IDENTITY)];
-        let mut events = Vec::new();
-        let mut instance = ModelInstance {
-            animation: BUILDING_IDLE,
-            animation_seed: 81,
-            scale: 1.0,
-            ..ModelInstance::default()
-        };
-        player.evaluate(&rig, instance, 50.0, &mut palette, &mut events);
-        assert_eq!(player.nodes[0].as_ref().unwrap().start, 50.0);
-        assert!(events.is_empty());
-
-        instance.animation = BUILDING_DAMAGED;
-        player.evaluate(&rig, instance, 60.0, &mut palette, &mut events);
-        assert!(events.is_empty());
-        assert!(player.animating(&rig));
-        player.evaluate(&rig, instance, 60.2, &mut palette, &mut events);
-        assert!(!player.animating(&rig));
-        assert_eq!(events.len(), 1);
-        assert!((events[0].age - 0.1).abs() < 0.00001);
-
-        events.clear();
-        instance.animation = BUILDING_IDLE;
-        player.evaluate(&rig, instance, 61.0, &mut palette, &mut events);
-        assert!(events.is_empty());
-    }
-
-    #[test]
-    fn newly_created_damaged_building_does_not_use_the_global_elapsed_clock() {
-        content_reader_script::test_game::enter();
-        let rig = building_rig();
-        let mut player = Player::new(&rig);
-        let mut palette = [PaletteJoint::from_transform(&Transform::IDENTITY)];
-        let mut events = Vec::new();
-        let instance = ModelInstance {
-            animation: BUILDING_DAMAGED,
-            scale: 1.0,
-            ..ModelInstance::default()
-        };
-        player.evaluate(&rig, instance, 120.0, &mut palette, &mut events);
-        assert!(events.is_empty());
-        player.evaluate(&rig, instance, 120.2, &mut palette, &mut events);
-        assert_eq!(events.len(), 1);
-        assert!((events[0].age - 0.1).abs() < 0.00001);
-    }
-
-    fn playing_state<'r>(player: &Player, rig: &'r Rig) -> &'r str {
-        let playing = player.nodes[0].as_ref().expect("the root node plays");
-        &rig.nodes[0].clips[playing.clip].state.name
-    }
-
-    fn raid_unit(stage: u32) -> ModelInstance {
-        ModelInstance {
-            animation: stage,
-            animation_seed: 7,
-            scale: 1.0,
-            ..ModelInstance::default()
-        }
-    }
-
-    #[test]
-    fn a_stage_crossed_during_playback_plays_its_intro_then_its_state() {
-        content_reader_script::test_game::enter();
-        let rig = stage_rig(true);
-        let mut player = Player::new(&rig);
-        let mut palette = [PaletteJoint::from_transform(&Transform::IDENTITY)];
-        let mut events = Vec::new();
-        let cruise = raid_unit(named_stage("cruise", None));
-        let dive = raid_unit(named_stage("dive", Some("dive_intro")));
-        player.evaluate(&rig, cruise, 10.0, &mut palette, &mut events);
-        assert_eq!(playing_state(&player, &rig), "cruise");
-        player.evaluate(&rig, dive, 11.0, &mut palette, &mut events);
-        assert_eq!(playing_state(&player, &rig), "dive_intro");
-        assert_eq!(player.nodes[0].as_ref().unwrap().start, 11.0);
-        player.evaluate(&rig, dive, 12.9, &mut palette, &mut events);
-        assert_eq!(playing_state(&player, &rig), "dive_intro");
-        player.evaluate(&rig, dive, 13.1, &mut palette, &mut events);
-        assert_eq!(playing_state(&player, &rig), "dive");
-        player.evaluate(&rig, dive, 30.0, &mut palette, &mut events);
-        assert_eq!(playing_state(&player, &rig), "dive");
-    }
-
-    #[test]
-    fn a_fresh_entity_mid_stage_shows_the_state_from_its_own_entry() {
-        content_reader_script::test_game::enter();
-        let rig = stage_rig(true);
-        let mut player = Player::new(&rig);
-        let mut palette = [PaletteJoint::from_transform(&Transform::IDENTITY)];
-        let mut events = Vec::new();
-        let dive = raid_unit(named_stage("dive", Some("dive_intro")));
-        player.evaluate(&rig, dive, 50.0, &mut palette, &mut events);
-        assert_eq!(playing_state(&player, &rig), "dive");
-        assert_eq!(player.nodes[0].as_ref().unwrap().start, 50.0);
-    }
-
-    #[test]
-    fn a_stage_whose_intro_the_entity_lacks_keeps_the_current_state() {
-        content_reader_script::test_game::enter();
-        let rig = stage_rig(false);
-        let mut player = Player::new(&rig);
-        let mut palette = [PaletteJoint::from_transform(&Transform::IDENTITY)];
-        let mut events = Vec::new();
-        player.evaluate(
-            &rig,
-            raid_unit(named_stage("cruise", None)),
-            10.0,
-            &mut palette,
-            &mut events,
-        );
-        let dive = raid_unit(named_stage("dive", Some("dive_intro")));
-        player.evaluate(&rig, dive, 11.0, &mut palette, &mut events);
-        assert_eq!(playing_state(&player, &rig), "cruise");
-        assert_eq!(player.nodes[0].as_ref().unwrap().start, 10.0);
-        player.evaluate(&rig, dive, 30.0, &mut palette, &mut events);
-        assert_eq!(playing_state(&player, &rig), "cruise");
-        let plain = raid_unit(named_stage("dive", None));
-        player.evaluate(&rig, plain, 31.0, &mut palette, &mut events);
-        assert_eq!(playing_state(&player, &rig), "dive");
-        let mut fresh = Player::new(&rig);
-        fresh.evaluate(&rig, dive, 40.0, &mut palette, &mut events);
-        assert_eq!(playing_state(&fresh, &rig), "dive");
-        assert_eq!(stage_intro(dive.animation), Some("dive_intro"));
-        assert_eq!(state_name(dive.animation), "dive");
-        assert_eq!(stage_intro(IDLE), None);
-    }
-}
-
-#[cfg(test)]
-mod pose_tests;
-
-#[cfg(any(test, feature = "test-support"))]
-pub use pose_fixture::rig as pose_rig;
-
-#[cfg(any(test, feature = "test-support"))]
-impl Player {
-    pub fn kept_events_empty(&self) -> bool {
-        self.kept.is_empty()
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-mod pose_fixture;

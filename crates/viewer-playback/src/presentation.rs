@@ -1,7 +1,4 @@
 
-pub fn map_lines(side: &crate::map_open::MapSide) -> [Vec<String>; 2] {
-    cached_map_lines(side, &mut Default::default())
-}
 
 pub(crate) fn cached_map_lines(side: &crate::map_open::MapSide, cache: &mut crate::limitations::FactsCache) -> [Vec<String>; 2] {
     let limitations = crate::limitations::cached_lines(side, cache).unwrap_or_else(|| vec![MAP_LINES_LOADING.to_owned()]);

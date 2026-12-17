@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -7,13 +6,11 @@ use playhead::Step;
 use playhead::changes::Changes;
 use recording::{AliveAt, At, ColumnAt, ColumnId, Field, Generation, Interest, Keys, Line, LogAt, Moves, Reader, Refusal, Slot, Standing};
 use replay_columnar::state::Kind;
-use replay_data::{BranchId, Hour, rows::{LOGS, TableId}, scope::CaptureMode};
+use replay_data::{Hour, rows::{LOGS, TableId}, scope::CaptureMode};
 use viewer_unit_reads::counter_move::MovedHours;
 
 use super::mirror::{Marks, Mirror, Mirrors, Names, Notes, Touched, Visited};
-use super::views::Store;
-use super::{Declaring, awake_mask, declare, hand_naval, merged};
-use crate::layers::{Layer, Moving, Published, Read, Settling, Upstream, View};
+use crate::layers::{Layer, Moving, Read};
 
 pub enum Moved {
     Whole { behind: BTreeSet<usize> },
@@ -39,13 +36,6 @@ pub enum Unread {
     Beyond { through: Hour },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LayerAt {
-    Shown(Hour),
-    Waiting,
-    NotReady,
-    Refused(String),
-}
 
 struct Declared {
     table: TableId,
@@ -158,8 +148,6 @@ pub struct HourTables {
     marks: Marks,
     visited: Visited,
     read_work: ReadWork,
-    #[cfg(test)]
-    log_reads: u64,
 }
 
 fn recorded(table: TableId) -> recording::TableId {
@@ -172,10 +160,6 @@ fn column_of(table: TableId, field: Field) -> ColumnId {
 
 fn value(column: usize) -> Field {
     Field::Value(u16::try_from(column).unwrap_or(u16::MAX))
-}
-
-fn refuse(reads: &mut [Result<BTreeSet<usize>, String>], ready: &mut [bool], at: usize, error: io::Error) {
-    (reads[at], ready[at]) = (Err(error.to_string()), false);
 }
 
 fn named(refusal: &Refusal) -> String {
@@ -335,8 +319,6 @@ impl HourTables {
             marks: Marks::default(),
             visited: Visited::default(),
             read_work: ReadWork::default(),
-            #[cfg(test)]
-            log_reads: 0,
         }
     }
 
@@ -348,11 +330,6 @@ impl HourTables {
         self.shown = None;
         self.standing_in.clear();
         self.declare_interest();
-    }
-
-    #[cfg(test)]
-    pub fn log_reads(&self) -> u64 {
-        self.log_reads
     }
 
     pub fn with_follow(mut self, follow: recording::Follow) -> Self {
@@ -591,8 +568,6 @@ impl HourTables {
     #[expect(clippy::too_many_arguments, reason = "target hour, generation, deadline, whole flag, view notes, optional table subset, moving columns and seek flag are one answer")]
     fn answer(&mut self, hour: Hour, generation: &Generation, deadline: Option<Instant>, whole_only: bool, notes: &mut dyn Notes, only: Option<&BTreeSet<usize>>, moving: &[Moving], sought: bool) -> Result<Moved, Unread> {
         let Self { reader, line, kinds, follow, declared, names: names_mutex, mirrors, shown, standing_in, seek, marks, visited, read_work, .. } = self;
-        #[cfg(test)]
-        let log_reads = &mut self.log_reads;
         let at = At { revision: reader.revision(), line: line.id, hour };
         let from_any: Vec<Option<At>> = declared
             .iter()
@@ -721,10 +696,6 @@ impl HourTables {
             let slots: Vec<_> = pending_logs.iter().map(|&(index, end)| (index, log_batch.log(&at, recorded(declared[index].table), 0..end))).collect();
             read_work.batches += 1;
             read_work.log_tables_read += slots.len() as u64;
-            #[cfg(test)]
-            {
-                *log_reads += slots.len() as u64;
-            }
             let mut log_answers = log_batch.run(deadline);
             for (index, slot) in slots {
                 answered[index] = Some(Answer { table: Answered::Log(log_answers.take(slot)), columns: Vec::new() });
@@ -733,10 +704,6 @@ impl HourTables {
         let overlapped_log_asks: Vec<(usize, recording::TableId, u64)> = if overlap_logs {
             read_work.batches += 1;
             read_work.log_tables_read += pending_logs.len() as u64;
-            #[cfg(test)]
-            {
-                *log_reads += pending_logs.len() as u64;
-            }
             pending_logs.iter().map(|&(index, end)| (index, recorded(declared[index].table), end)).collect()
         } else {
             Vec::new()
@@ -1432,258 +1399,3 @@ pub fn moves_between(layers: &[Box<dyn Layer>], reads: &[Result<BTreeSet<usize>,
     }
     Ok(moved)
 }
-
-pub struct Composer {
-    tables: HourTables,
-    views: Store,
-    branch: BranchId,
-    declared: BTreeMap<usize, Read>,
-    layers: Vec<Box<dyn Layer>>,
-    names: Vec<&'static str>,
-    view: View,
-    layers_union: BTreeMap<usize, Read>,
-    reads: Vec<Result<BTreeSet<usize>, String>>,
-    upstream: Vec<Vec<usize>>,
-    ready: Vec<bool>,
-    composed: u64,
-    layers_recomposed: u64,
-    layers_applied: u64,
-    hour: Option<Hour>,
-    pending: Option<Hour>,
-    engaged: Option<super::engaged_form::EngagedForm>,
-}
-
-impl Composer {
-    pub fn new(tables: HourTables, branch: BranchId, mut layers: Vec<Box<dyn Layer>>, view: View) -> Self {
-        let names = layers.iter().map(|layer| layer.name()).collect();
-        let views = Store::reading(tables.reading());
-        let viewed: Vec<Option<String>> = layers.iter_mut().map(|layer| layer.views(&views).err().map(|error| error.to_string())).collect();
-        let mut composer = Self { tables, views, branch, declared: BTreeMap::new(), layers, names, view, reads: Vec::new(), upstream: Vec::new(), ready: Vec::new(), composed: 0, layers_recomposed: 0, layers_applied: 0, hour: None, pending: None, layers_union: BTreeMap::new(), engaged: None };
-        composer.declare();
-        for (at, why) in viewed.into_iter().enumerate() {
-            if let Some(why) = why {
-                composer.reads[at] = Err(why);
-            }
-        }
-        composer
-    }
-
-    fn declare(&mut self) {
-        let kinds = Arc::clone(&self.tables.kinds);
-        let Declaring { union, reads, upstream, .. } = declare(&kinds, &mut self.layers, &self.view);
-        self.layers_union = union;
-        self.ready = vec![false; self.layers.len()];
-        (self.reads, self.upstream, self.hour) = (reads, upstream, None);
-        self.redeclare();
-    }
-
-    fn redeclare(&mut self) {
-        self.views.accept_asks();
-        let union = merged(&self.layers_union, self.views.declarations());
-        if union != self.declared || self.tables.interest().is_empty() {
-            self.tables.declare(&union);
-            self.tables.declare_interest();
-            self.declared = union;
-        }
-    }
-
-    pub fn with_engaged(mut self, engaged: Option<super::engaged_form::EngagedForm>) -> Self {
-        self.engaged = engaged;
-        if let Some(engaged) = &mut self.engaged {
-            engaged.resume_following(&self.tables);
-        }
-        self
-    }
-
-    pub fn set_view(&mut self, view: View) {
-        if view != self.view {
-            self.view = view;
-            self.declare();
-        }
-    }
-
-    pub fn tables(&self) -> &HourTables {
-        &self.tables
-    }
-
-    pub fn views(&self) -> &Store {
-        &self.views
-    }
-
-    pub fn layers(&self) -> &[Box<dyn Layer>] {
-        &self.layers
-    }
-
-    pub fn hour(&self) -> Option<Hour> {
-        self.hour
-    }
-
-    pub fn layers_recomposed(&self) -> u64 {
-        self.layers_recomposed
-    }
-
-    pub fn layers_applied(&self) -> u64 {
-        self.layers_applied
-    }
-
-    pub fn exact(&self, hour: Hour) -> bool {
-        self.hour == Some(hour) && self.pending.is_none()
-    }
-
-    pub fn moved(&self, from: Hour, generation: &Generation, deadline: Option<Instant>) -> Result<MovedHours, Unread> {
-        let Some(to) = self.hour.filter(|_| self.pending.is_none()) else { return Err(Unread::NotReady) };
-        moves_between(&self.layers, &self.reads, &self.ready, &self.tables, from, to, generation, deadline)
-    }
-
-    pub fn state(&self, at: usize) -> LayerAt {
-        match (&self.reads[at], self.ready[at], self.pending, self.hour) {
-            (Err(why), ..) => LayerAt::Refused(why.clone()),
-            (Ok(_), _, Some(_), _) | (Ok(_), false, ..) | (Ok(_), true, None, None) => LayerAt::NotReady,
-            (Ok(_), true, None, Some(hour)) => match self.layers[at].published() {
-                Published::Current => LayerAt::Shown(hour),
-                Published::At(_) | Published::Cadence(_) | Published::Nothing => LayerAt::Waiting,
-            },
-        }
-    }
-
-    pub fn compose(&mut self, hour: Hour, generation: &Generation, deadline: Option<Instant>) -> Result<(), Unread> {
-        self.views.settled();
-        if self.layers.iter().any(|layer| layer.inputs_changed()) {
-            self.declare();
-        } else {
-            self.redeclare();
-        }
-        if self.pending.is_some() || self.hour.is_none() {
-            self.tables.forget();
-        }
-        let awake = awake_mask(&self.declared);
-        let Self { tables, views, branch, layers, names, reads, upstream, ready, composed, layers_recomposed, layers_applied, hour: shown, pending, engaged, .. } = self;
-        let moved = tables.advance(hour, generation, deadline, &mut views.noting(&awake));
-        let moved = match moved {
-            Ok(moved) => moved,
-            Err(unread) => {
-                *pending = Some(hour);
-                return Err(unread);
-            }
-        };
-        if let Moved::Whole { behind } | Moved::Step { behind, .. } = &moved
-            && !behind.is_empty()
-        {
-            *pending = Some(hour);
-            return Err(Unread::NotReady);
-        }
-        if let Some(engaged) = engaged.as_ref()
-            && let Err(unread) = engaged.fill(tables.reader(), tables.line(), *branch, hour, generation, deadline)
-        {
-            *pending = Some(hour);
-            return Err(unread);
-        }
-        *composed += 1;
-        let step = match moved {
-            Moved::Whole { .. } => {
-                views.read_anew();
-                None
-            }
-            Moved::Same => Some(None),
-            Moved::Step { step, reset, widened, .. } => {
-                if widened.is_empty() {
-                    views.read_anew_of(&reset);
-                } else {
-                    let combined: BTreeSet<usize> = reset.union(&widened).copied().collect();
-                    views.read_anew_of(&combined);
-                }
-                Some(Some((step, reset)))
-            }
-        };
-        let mirrors = tables.mirrors();
-        views.post(mirrors, hour, *branch, tables.seek(), true);
-        layers.iter_mut().for_each(|layer| layer.clear_changed());
-        let mut composed_now = vec![false; layers.len()];
-        for at in 0..layers.len() {
-            let was = ready[at];
-            ready[at] = false;
-            if reads[at].is_err() || upstream[at].iter().any(|&upper| !ready[upper]) {
-                continue;
-            }
-            let keeps = was
-                && !upstream[at].iter().any(|&upper| composed_now[upper])
-                && match &step {
-                    None => false,
-                    Some(None) => true,
-                    Some(Some((_, reset))) => reads[at].as_ref().is_ok_and(|read| !read.iter().any(|table| reset.contains(table))),
-                };
-            let (before, rest) = layers.split_at_mut(at);
-            let above = Upstream::new(before);
-            if keeps {
-                if let Some(Some((step, _))) = &step {
-                    rest[0].apply_with(step, mirrors, &above);
-                    if rest[0].wants_ahead() {
-                        rest[0].ahead(std::slice::from_ref(step));
-                    }
-                    *layers_applied += 1;
-                }
-                ready[at] = true;
-                continue;
-            }
-            composed_now[at] = true;
-            *layers_recomposed += 1;
-            match rest[0].compose_with(mirrors, &above) {
-                Ok(()) => ready[at] = true,
-                Err(error) => refuse(reads, ready, at, error),
-            }
-        }
-        views.made();
-        let (mut joins, mut dated) = (vec![false; layers.len()], vec![false; layers.len()]);
-        for at in 0..layers.len() {
-            if !ready[at] {
-                continue;
-            }
-            let (before, rest) = layers.split_at_mut(at);
-            let (layer, above) = (&mut rest[0], Upstream::new(before));
-            let settled = if layer.timed() {
-                dated[at] = true;
-                layer.settle_with(mirrors, &above, Settling::Whole)
-            } else {
-                match layer.ask(mirrors, &above) {
-                    Ok(asked) => {
-                        joins[at] = asked || upstream[at].iter().any(|&upper| joins[upper]);
-                        if joins[at] { Ok(()) } else { layer.settle_with(mirrors, &above, Settling::Whole) }
-                    }
-                    Err(error) => Err(error),
-                }
-            };
-            if let Err(error) = settled {
-                refuse(reads, ready, at, error);
-            }
-        }
-        hand_naval(names, layers, reads, ready);
-        for at in 0..layers.len() {
-            if dated[at] && ready[at]
-                && let Err(error) = layers[at].timed_at(hour, *composed)
-            {
-                refuse(reads, ready, at, error);
-            }
-        }
-        for at in 0..layers.len() {
-            if !(joins[at] && ready[at]) {
-                continue;
-            }
-            let (before, rest) = layers.split_at_mut(at);
-            if let Err(error) = rest[0].join(mirrors, &Upstream::new(before), Settling::Whole) {
-                refuse(reads, ready, at, error);
-            }
-        }
-        for at in 0..layers.len() {
-            if ready[at]
-                && let Err(error) = layers[at].stage()
-            {
-                refuse(reads, ready, at, error);
-            }
-        }
-        (*shown, *pending) = (Some(hour), None);
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests;

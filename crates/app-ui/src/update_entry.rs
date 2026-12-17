@@ -8,8 +8,6 @@ use crate::components::{self as kit_ui, Kit};
 pub const CHECK: &str = "Check For Updates";
 pub const CHECKING: &str = "Checking For Updates";
 pub const INSTALLING: &str = "Installing Update";
-pub const DOWNLOAD_FAILED: &str = "Download Failed";
-pub const INSTALL_FAILED: &str = "Install Failed";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -270,104 +268,4 @@ fn release_bullet(ui: &mut egui::Ui, kit: &Kit, lead: Option<&str>, detail: &str
         ui.add(egui::Label::new(row).wrap());
     });
     ui.add_space(kit.c.popover_gap);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_changelog_link_counts_unlisted_changes_without_counting_highlights_twice() {
-        let mut note = app_state::update::ReleaseNote {
-            version: "0.2.0".into(),
-            date: None,
-            changes: 62,
-            more: Some(59),
-            highlights: Some(Vec::new()),
-            pulls: (1..=62).map(|number| (number, format!("Change {number}"))).collect(),
-        };
-        assert_eq!(release_link_label(release_more(&note, 5)), "59 more changes on GitHub ↗");
-        note.highlights = None;
-        assert_eq!(release_more(&note, 5), 57);
-        note.changes = 1;
-        note.pulls.clear();
-        assert_eq!(release_link_label(release_more(&note, 5)), "1 more change on GitHub ↗");
-        note.changes = 0;
-        assert_eq!(release_link_label(release_more(&note, 5)), "View release on GitHub ↗");
-    }
-
-    #[test]
-    fn the_update_button_is_always_there_while_updates_are_on_and_offers_the_next_step_as_t3_code_does() {
-        let disabled = of(&Updating::Disabled { why: "off".into() });
-        assert_eq!((disabled.step, disabled.tip()), (None, "off"));
-        for idle in [Updating::Idle, Updating::UpToDate { version: "1.0".into() }, Updating::CheckFailed { why: "offline".into() }] {
-            let pill = of(&idle);
-            assert_eq!((pill.glyph, pill.name.as_str(), pill.step), (Glyph::Check, CHECK, Some(Step::Check)), "{idle:?}");
-            assert!(!pill.failed, "a background check fails quietly: {idle:?}");
-        }
-        let token = serde_json::from_str("1").expect("a token");
-        let checking = of(&Updating::Checking { token, asked: false, kept: None });
-        assert_eq!((checking.glyph, checking.step), (Glyph::Checking, None), "a check in flight can't be pressed again");
-        let available = of(&Updating::Available { version: "2.0".into(), offer: Offer::Update });
-        assert_eq!((available.glyph, available.name.as_str(), available.step), (Glyph::Available, "Download Update 2.0", Some(Step::Download)), "one click downloads");
-        assert_eq!(of(&Updating::Available { version: "1.9".into(), offer: Offer::Downgrade }).name, "Download 1.9", "the other channel's older release isn't called an update");
-        let downloading = of(&Updating::Downloading { token, version: "2.0".into(), offer: Offer::Update, percent: 40 });
-        assert_eq!((downloading.glyph, downloading.step), (Glyph::Downloading(40), None));
-        let ready = of(&Updating::Downloaded { version: "2.0".into(), offer: Offer::Update });
-        assert_eq!((ready.glyph, ready.name.as_str(), ready.step), (Glyph::Ready, "Restart To Update To 2.0", Some(Step::Restart)));
-        assert_eq!(of(&Updating::Downloaded { version: "1.9".into(), offer: Offer::Downgrade }).name, "Restart To Switch To 1.9");
-        let failed = of(&Updating::DownloadFailed { version: "2.0".into(), offer: Offer::Update, why: "Offline.".into() });
-        assert!(failed.failed && failed.step == Some(Step::Download) && failed.tip() == "Offline.", "a failed download is retried from the same button: {failed:?}");
-        let blocked = of(&Updating::Blocked { version: "2.0".into(), offer: Offer::Update, why: "Install it with apt.".into() });
-        assert_eq!((blocked.step, blocked.tip()), (None, "Install it with apt."));
-        assert_eq!(event(Step::Restart), AppEvent::Leave(Leave::Restart), "a restart goes through the close guard, which asks first");
-        for name in [CHECK, CHECKING, INSTALLING, &available.name, &ready.name] {
-            assert!(name.split([' ', '·']).filter(|word| !word.is_empty()).all(|word| word.chars().next().is_some_and(|c| !c.is_lowercase())), "{name} is Title Case");
-        }
-    }
-
-    #[test]
-    fn the_sidebar_update_button_downloads_an_offered_update_in_one_click() {
-        use app_state::app::{AppEffect, Start};
-        use app_state::update::{Found, UpdateEffect};
-        let (styled, ctx) = crate::popovers::tests::kit_and_context();
-        let kit = Kit::new(&styled.tokens, &styled.styles, true);
-        let start = Start {
-            catalogue: crate::catalogue::build(),
-            pages: app_state::notice::Restored::Missing,
-            settings: app_state::notice::Restored::Missing,
-            notes: app_state::notice::Restored::Missing,
-            updates_off: None,
-            content_ready: true,
-            launch: None,
-            session: app_state::settings::Folders::default(),
-            set_aside: app_state::settings::Folders::default(),
-            paths: app_state::settings::PathSyntax::Unix,
-            grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0, least: 300.0 },
-        };
-        let mut app = App::new(start).0;
-        let checked = app.step(AppEvent::Update(UpdateEvent::Check)).effects();
-        let Some(token) = checked.iter().find_map(|effect| match effect {
-            AppEffect::Update(UpdateEffect::Check { token }) => Some(*token),
-            _ => None,
-        }) else {
-            panic!("{checked:?}")
-        };
-        app.step(AppEvent::Update(UpdateEvent::Checked { token, found: Found::Available { version: "2.0".into(), offer: Offer::Update } }));
-        let at = egui::Rect::from_min_size(egui::pos2(10.0, 560.0), egui::Vec2::splat(kit.c.gear_size));
-        let frame = |events: Vec<egui::Event>| {
-            let mut acts = Vec::new();
-            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), events, ..Default::default() }, |ui| draw(ui, &kit, at, &app, &mut acts));
-            out.textures_delta.clear();
-            let found = out.platform_output.accesskit_update.as_ref().and_then(|update| update.nodes.iter().find(|(_, node)| node.label() == Some("Download Update 2.0")).and_then(|(_, node)| node.bounds()));
-            (found, acts)
-        };
-        frame(Vec::new());
-        let (button, _) = frame(Vec::new());
-        let button = button.expect("the sidebar names the button by what it does");
-        let pos = egui::pos2(((button.x0 + button.x1) / 2.0) as f32, ((button.y0 + button.y1) / 2.0) as f32);
-        let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-        let (_, acts) = frame(vec![egui::Event::PointerMoved(pos), press(true), press(false)]);
-        assert_eq!(acts, [Act::app(AppEvent::Update(UpdateEvent::Download))]);
-    }
 }

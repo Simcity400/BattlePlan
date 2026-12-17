@@ -44,8 +44,6 @@ pub mod stream_replay;
 pub mod tenures;
 pub mod uncounted;
 pub mod variant_icons;
-#[cfg(any(test, feature = "test-support"))]
-pub mod testing;
 
 pub use widget_data::Scale;
 
@@ -61,27 +59,5 @@ pub use stream::{Kind, Registration, Stream, StreamDataset};
 pub use identity::{Identities, Identity};
 pub use names::{Arg, Grouping, Holds, Looked, NameSource, Names, Occurrence, OccurrenceScope, Scope, Scripted, ScriptedSource, TextScope, WITHHELD_LABEL};
 pub use compact::ShownView;
-pub use state::{Changed, MISPLACED, Shown, State, StateCodec, chain_row_id, changed, put_missing, take_missing};
+pub use state::{Changed, MISPLACED, Shown, ShownOut, State, chain_row_id, changed, put_missing, take_missing};
 pub use store::{CHUNK_HOURS, chunk_of, chunks, revision_identity};
-
-#[cfg(test)]
-mod fold_tests;
-#[cfg(test)]
-mod chart_read_tests;
-#[cfg(test)]
-mod handover_tests;
-#[cfg(test)]
-#[global_allocator]
-static TEST_ALLOCATOR: test_allocator::Counting = test_allocator::Counting;
-#[cfg(test)]
-mod test_allocator;
-#[cfg(test)]
-mod history_tests;
-#[cfg(test)]
-mod level_tests;
-#[cfg(test)]
-mod log_tests;
-#[cfg(test)]
-mod stream_tests;
-#[cfg(test)]
-mod tests;

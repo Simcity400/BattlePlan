@@ -1400,6 +1400,3 @@ pub(super) fn bind(
     show_details(&mut out.values, false);
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

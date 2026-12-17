@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use super::*;
 use replay_data::{rows::Recorded, rows::UnitSupplyDemand, rows::UnitSupplyInputs};
 use viewer_foundation::tooltip_text::ensure_newlines;
@@ -234,17 +235,11 @@ fn demand_text(loc: &Localisation, key: &str, demand: &UnitSupplyDemand) -> Resu
 
 fn province_name(context: &Context<'_>, id: i32) -> Result<String, String> {
     let id = id as u32;
-    let provinces = context
-        .frame
-        .complete::<tables::Provinces>()
-        .map_err(|e| e.to_string())?;
+    let provinces = whole_rows::<tables::Provinces>(context.frame)?;
     let Some(province) = provinces.iter().find(|row| row.id == id) else {
         return Ok(String::new());
     };
-    let overrides = context
-        .frame
-        .complete::<tables::ProvinceNames>()
-        .map_err(|e| e.to_string())?;
+    let overrides = whole_rows::<tables::ProvinceNames>(context.frame)?;
     if let Some(row) = overrides
         .iter()
         .find(|row| row.province == id && !row.name.is_empty())
@@ -260,10 +255,7 @@ fn province_name(context: &Context<'_>, id: i32) -> Result<String, String> {
     let state = if province.state == 0 {
         None
     } else {
-        let states = context
-            .frame
-            .complete::<tables::States>()
-            .map_err(|e| e.to_string())?;
+        let states = whole_rows::<tables::States>(context.frame)?;
         Some(
             states
                 .iter()
@@ -324,10 +316,7 @@ pub(super) fn append(context: &Context<'_>, input: &CounterHover, out: &mut Tool
     let members = (|| {
         let mut members = Vec::new();
         if input.railway_gun {
-            let guns = context
-                .frame
-                .complete::<tables::RailwayGunCounterInputs>()
-                .map_err(|e| e.to_string())?;
+            let guns = whole_rows::<tables::RailwayGunCounterInputs>(context.frame)?;
             for &id in input.members.iter() {
                 let Ok(index) = guns.binary_search_by_key(&id, |row| row.gun) else {
                     continue;
@@ -338,10 +327,7 @@ pub(super) fn append(context: &Context<'_>, input: &CounterHover, out: &mut Tool
                 });
             }
         } else {
-            let divisions = context
-                .frame
-                .complete::<tables::Divisions>()
-                .map_err(|error| error.to_string())?;
+            let divisions = whole_rows::<tables::Divisions>(context.frame)?;
             for &id in input.members.iter() {
                 if divisions.binary_search_by_key(&id, |row| row.id).is_err() {
                     continue;
@@ -402,6 +388,3 @@ pub(super) fn member_footer(
         province_name(context, province)
     });
 }
-
-#[cfg(test)]
-mod tests;

@@ -1,14 +1,11 @@
 use super::*;
 
-#[cfg(test)]
-mod tests;
-
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 thread_local! {
     static KEY_BY_KEY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub fn key_by_key<T>(run: impl FnOnce() -> T) -> T {
     struct Restore;
     impl Drop for Restore {
@@ -188,7 +185,7 @@ impl EndpointWriter {
                         let full = full_mask(table.schema().len());
                         let walk = ascending(changed.iter().map(|row| row.key))
                             && ascending(deleted.iter().copied());
-                        #[cfg(any(test, feature = "test-support"))]
+                        #[cfg(feature = "test-support")]
                         let walk = walk && !KEY_BY_KEY.with(std::cell::Cell::get);
                         if walk {
                             state.apply_ascending(changed, deleted, full, &mut boundary)?;

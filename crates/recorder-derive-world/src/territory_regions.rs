@@ -11,9 +11,6 @@ use std::{
     io,
 };
 
-#[cfg(test)]
-mod tests;
-
 const STATE_OWNER: usize = 0;
 const STATE_CONTROLLER: usize = 1;
 const PROVINCE_STATE: usize = 0;

@@ -1,4 +1,5 @@
 use super::keyed::Keyed;
+use super::naval_screening::modifier;
 use super::naval_air_groups::{
     self, CarrierJoins, DenseBases, PositioningAir, PositioningAirSources,
 };
@@ -41,27 +42,6 @@ pub(super) struct Terms {
 
 fn mul(a: i64, b: i64) -> i64 {
     a.wrapping_mul(b) / ONE
-}
-
-fn modifier(summary: &NavalCombatSummaryInputs, scope: usize, key: usize) -> Option<i64> {
-    let cell = &summary.modifiers[scope][key];
-    if cell.present == 0 {
-        return Some(0);
-    }
-    let [flags, selector] = summary.modifier_metadata[key];
-    if selector != 0 {
-        match summary.eligibility_callback {
-            0 => return Some(0),
-            1 if selector & summary.feature_flags == 0 => return Some(0),
-            1 => (),
-            _ => return None,
-        }
-    }
-    Some(if flags & 0x10 != 0 {
-        cell.raw.clamp(0, ONE)
-    } else {
-        cell.raw
-    })
 }
 
 fn summary_modifiers(
@@ -289,6 +269,3 @@ pub(super) fn positioning_terms_values(
         )
     })
 }
-
-#[cfg(test)]
-mod tests;

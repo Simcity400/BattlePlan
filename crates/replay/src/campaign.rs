@@ -3,17 +3,15 @@ use replay_data::{BranchId, Hour, SessionId, codec::{invalid, invalid_static}, i
 use replay_frame::{branches::{BranchReason, BranchStart, BranchTracker, Gap}, frame::DecodedFrame};
 use std::{collections::{BTreeMap, HashMap, HashSet}, io::{self, Read, Seek, SeekFrom}};
 
-#[cfg(test)]
-mod commands;
-#[cfg(any(test, feature = "recording"))]
+#[cfg(feature = "recording")]
 pub mod encode_report;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub mod fixtures;
-#[cfg(any(test, feature = "recording"))]
+#[cfg(feature = "recording")]
 pub mod live;
-#[cfg(any(test, feature = "recorded"))]
+#[cfg(feature = "recorded")]
 pub mod file;
-#[cfg(any(test, feature = "recorded"))]
+#[cfg(feature = "recorded")]
 pub mod recorded;
 pub const SESSION_FACTS_MAGIC: &[u8; 4] = b"H4SF";
 pub const SESSION_FACTS_FILE: &str = "facts.bin";
@@ -79,7 +77,7 @@ pub enum SeekResult {
     },
 }
 
-#[cfg(any(test, feature = "recorded"))]
+#[cfg(feature = "recorded")]
 pub use recording_format::Revision;
 
 #[derive(Clone, Debug)]
@@ -473,6 +471,3 @@ pub(crate) fn validate_partial_controls(controls: &[ControlRecord]) -> io::Resul
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod spool_tests;

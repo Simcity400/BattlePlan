@@ -9,6 +9,8 @@ license.workspace = true
 [lib]
 crate-type = ["dylib"]
 doctest = false
+test = false
+bench = false
 
 [features]
 link = [

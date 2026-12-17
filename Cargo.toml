@@ -9,7 +9,7 @@ visual = [
     "widget-bars", "widget-card", "widget-flow", "widget-frame", "widget-heat",
     "widget-table", "widget-time-chart", "widget-timeline",
 ]
-separate = ["app-harness", "recorder-app"]
+separate = ["recorder-app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -40,31 +40,11 @@ todo = "warn"
 unimplemented = "warn"
 
 [workspace.dependencies]
-# Begin generated declarations (tools/check-feature-unification.py --fix; do not edit).
 test-unify = { path = "crates/test-unify" }
-unify-ahash = { package = "ahash", version = "0.8.12", default-features = false, features = ["default", "getrandom", "no-rng", "runtime-rng", "std"] }
-unify-egui-winit = { package = "egui-winit", version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
 unify-either = { package = "either", version = "1.18.0", default-features = false, features = ["default", "std", "use_std"] }
-unify-getrandom = { package = "getrandom", version = "0.4.3", default-features = false, features = ["std", "sys_rng"] }
-unify-lock_api = { package = "lock_api", version = "0.4.14", default-features = false, features = ["arc_lock", "atomic_usize", "default"] }
-unify-log = { package = "log", version = "0.4.34", default-features = false, features = ["alloc", "std"] }
-unify-once_cell = { package = "once_cell", version = "1.21.4", default-features = false, features = ["alloc", "default", "race", "std"] }
-unify-parking_lot = { package = "parking_lot", version = "0.12.5", default-features = false, features = ["arc_lock", "default"] }
-unify-rustc-hash = { package = "rustc-hash", version = "2.1.3", default-features = false, features = ["default", "std"] }
-unify-slotmap = { package = "slotmap", version = "1.1.1", default-features = false, features = ["std"] }
 unify-smallvec = { package = "smallvec", version = "1.16.0", default-features = false, features = ["const_generics", "const_new", "union"] }
-unify-syn = { package = "syn", version = "3.0.5", default-features = false, features = ["clone-impls", "default", "derive", "extra-traits", "full", "parsing", "printing", "proc-macro", "visit"] }
-unify-thiserror = { package = "thiserror", version = "2.0.20", default-features = false, features = ["default", "std"] }
-unify-tracing = { package = "tracing", version = "0.1.44", default-features = false, features = ["attributes", "default", "log", "std", "tracing-attributes"] }
-unify-uuid = { package = "uuid", version = "1.29.3", default-features = false, features = ["default", "rng", "std", "v4"] }
-unify-uuid-linux = { package = "uuid", version = "1.29.3", default-features = false, features = ["default", "rng", "serde", "std", "v4"] }
-unify-wgpu = { package = "wgpu", version = "30.0.1", default-features = false, features = ["default", "dx12", "fragile-send-sync-non-atomic-wasm", "gles", "metal", "parking_lot", "std", "vulkan", "web", "webgl", "webgpu", "wgpu-core", "wgsl"] }
-unify-windows = { package = "windows", version = "0.62.2", default-features = false, features = ["Win32", "Win32_Devices", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Display", "Win32_Devices_Properties", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_Graphics_Direct3D_Dxc", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_DirectComposition", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Graphics_OpenGL", "Win32_Media", "Win32_Media_Audio", "Win32_Media_KernelStreaming", "Win32_Media_MediaFoundation", "Win32_Media_Multimedia", "Win32_Security", "Win32_System", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_JobObjects", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_Performance", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI", "Win32_UI_Accessibility", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging", "default", "std"] }
-unify-windows-core = { package = "windows-core", version = "0.62.2", default-features = false, features = ["default", "std"] }
 unify-windows-sys-0-61 = { package = "windows-sys", version = "0.61.2", default-features = false, features = ["Wdk", "Wdk_System", "Wdk_System_SystemInformation", "Wdk_System_Threading", "Win32", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage", "Win32_Storage_FileSystem", "Win32_System", "Win32_System_Com", "Win32_System_Console", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Environment", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Time", "Win32_System_WindowsProgramming", "Win32_UI", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "default"] }
-unify-winit = { package = "winit", version = "0.30.13", default-features = false, features = ["ahash", "bytemuck", "memmap2", "percent-encoding", "rwh_06", "sctk", "sctk-adwaita", "wayland", "wayland-backend", "wayland-client", "wayland-csd-adwaita-notitle", "wayland-dlopen", "wayland-protocols", "wayland-protocols-plasma", "x11", "x11-dl", "x11rb"] }
-unify-zerocopy = { package = "zerocopy", version = "0.8.57", default-features = false, features = ["derive", "simd", "zerocopy-derive"] }
-# End generated declarations.
+engine-governance-tests = { path = "crates/engine-governance-tests" }
 playback-clock = { path = "crates/playback-clock" }
 app-state = { path = "crates/app-state" }
 app-agent = { path = "crates/app-agent" }
@@ -83,8 +63,6 @@ scene-text = { path = "crates/scene-text" }
 scene-render = { path = "crates/scene-render" }
 timeline = { path = "crates/timeline" }
 dataset = { path = "crates/dataset" }
-dataset-fixtures = { path = "crates/dataset-fixtures" }
-fold-shapes = { path = "crates/fold-shapes" }
 recording-format = { path = "crates/recording-format" }
 recording-writer = { path = "crates/recording-writer" }
 recorder = { path = "crates/recorder" }
@@ -105,8 +83,6 @@ native-intelligence = { path = "crates/native-intelligence" }
 native-wars = { path = "crates/native-wars" }
 native-players = { path = "crates/native-players" }
 native-research = { path = "crates/native-research" }
-app-harness = { path = "crates/app-harness" }
-proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 dashboard-base = { path = "crates/dashboard-base" }
 rayon = "1.11"
 engine-sites = { path = "crates/engine-sites" }
@@ -217,7 +193,6 @@ recorder-derived = { path = "crates/recorder-derived" }
 recorder-replay = { path = "crates/recorder-replay" }
 recorder-sizes = { path = "crates/recorder-sizes" }
 recorder-metrics = { path = "crates/recorder-metrics" }
-recorder-test-support = { path = "crates/recorder-test-support" }
 recorder-platform = { path = "crates/recorder-platform" }
 collector-politics = { path = "crates/collector-politics", default-features = false }
 collector-construction = { path = "crates/collector-construction", default-features = false }
@@ -330,7 +305,6 @@ engine-deployment = { path = "crates/engine-deployment" }
 engine-decisions = { path = "crates/engine-decisions" }
 engine-characters = { path = "crates/engine-characters" }
 engine-air-history = { path = "crates/engine-air-history" }
-engine-governance-tests = { path = "crates/engine-governance-tests" }
 engine-native = { path = "crates/engine-native" }
 engine-native-politics = { path = "crates/engine-native-politics" }
 engine-native-air = { path = "crates/engine-native-air" }
@@ -400,8 +374,6 @@ color_quant = "2.0"
 webp-animation = { version = "0.10", default-features = false }
 pollster = "1"
 taffy = "0.16.1"
-accesskit = "0.25.2"
-accesskit_consumer = "0.39.3"
 job-priority = { path = "crates/job-priority" }
 platform = { path = "crates/platform" }
 replay = { path = "crates/replay", default-features = false }

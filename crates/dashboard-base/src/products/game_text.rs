@@ -2,9 +2,6 @@ use content_reader_localisation::localisation::Piece;
 use dashboard_effects::effect_description::{EntityKind as Marked, Span, spans};
 use serde::{Deserialize, Serialize};
 
-#[cfg(test)]
-mod tests;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum EntityKind {

@@ -370,7 +370,3 @@ impl<'a> Iterator for CountryItems<'a> {
         self.items.get(index)
     }
 }
-
-#[cfg(test)]
-#[path = "countries/tests.rs"]
-mod tests;

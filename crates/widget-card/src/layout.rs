@@ -4,7 +4,7 @@ use scene_marks::{Key, Rect, Stamp};
 use widget_core::date::format_day;
 use widget_core::fit::sample_widest_with;
 use widget_core::model::{Cell, RowKey, Table};
-use widget_core::stamp::{At, row_stamp, unchanged};
+use widget_core::stamp::{At, at, row_stamp, unchanged};
 use widget_core::ctx::FlagSet;
 use widget_core::{Art, Ctx, ListState, Previous, Rows};
 
@@ -19,19 +19,27 @@ pub enum CardTarget {
     Row(RowKey),
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct CardState {
-    pub list: ListState<CardTarget>,
+pub type CardState = Folding<CardTarget>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Folding<T> {
+    pub list: ListState<T>,
     pub folded: Vec<RowKey>,
     pub every: bool,
 }
 
-impl CardState {
+impl<T> Default for Folding<T> {
+    fn default() -> Self {
+        Self { list: ListState::default(), folded: Vec::new(), every: false }
+    }
+}
+
+impl<T: Clone> Folding<T> {
     pub fn is_folded(&self, key: &RowKey) -> bool {
         self.folded.contains(key)
     }
 
-    pub fn toggled(&self, key: &RowKey) -> CardState {
+    pub fn toggled(&self, key: &RowKey) -> Self {
         let mut state = self.clone();
         match state.folded.iter().position(|k| k == key) {
             Some(at) => {
@@ -48,34 +56,12 @@ impl CardState {
         keys
     }
 
-    pub fn with_saved(&self, folded: &[String]) -> CardState {
-        CardState { folded: folded.iter().map(|k| RowKey::from(k.as_str())).collect(), ..self.clone() }
+    pub fn with_saved(&self, folded: &[String]) -> Self {
+        Self { folded: folded.iter().map(|k| RowKey::from(k.as_str())).collect(), ..self.clone() }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Size {
-    Tiny,
-    Compressed,
-    Medium,
-    Wide,
-}
-
-impl Size {
-    pub fn of(body: Rect, cx: &Ctx<'_>) -> Self {
-        let st = &cx.styles.card;
-        let width = body.width() + cx.styles.frame.body_pad_x + cx.styles.frame.body_pad_x;
-        if width >= st.wide_min {
-            Size::Wide
-        } else if width >= st.medium_min {
-            Size::Medium
-        } else if width >= st.compressed_min {
-            Size::Compressed
-        } else {
-            Size::Tiny
-        }
-    }
-}
+pub use widget_core::Size;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ids {
@@ -157,7 +143,7 @@ pub fn art_size(shape: ArtShape, cx: &Ctx<'_>) -> (f32, f32) {
 impl Geo {
     fn of(spec: &CardSpec, body: Rect, has: (bool, bool), drawn: (bool, bool), figures: (f32, f32), measured: Measured, cx: &Ctx<'_>) -> Self {
         let st = &cx.styles.card;
-        let size = Size::of(body, cx);
+        let size = Size::card(body, cx);
         let x0 = (body.x0 + st.pad_x).min(body.x1);
         let x1 = (body.x1 - st.pad_x).max(x0).min(x0 + st.row_max_width);
         let total = (x1 - x0).max(0.0);
@@ -219,10 +205,6 @@ impl Geo {
         }
     }
 
-    pub fn title_x(&self, cx: &Ctx<'_>) -> f32 {
-        let st = &cx.styles.card;
-        self.x0 + (if self.flag { st.item_flag_w + st.gap } else { 0.0 }) + self.art.map_or(0.0, |(w, _)| w + st.gap)
-    }
 
     pub fn tile_columns(&self, cx: &Ctx<'_>) -> usize {
         let st = &cx.styles.card;
@@ -400,21 +382,6 @@ impl Rows<CardTarget> for RowsOf<'_> {
     fn band(&self, y: f32) -> (f32, f32) {
         let bands = &self.layout.bands;
         widget_core::list::band_of(bands.len(), |i| bands[i], self.layout.extent, y)
-    }
-}
-
-pub fn layout(model: &CardModel, next: Option<&CardModel>, state: &CardState, body: Rect, cx: &Ctx<'_>) -> CardLayout {
-    layout_from(model, next, state, body, cx, None)
-}
-
-pub fn relayout(model: &CardModel, next: Option<&CardModel>, state: &CardState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, Card>) -> CardLayout {
-    layout_from(model, next, state, body, cx, Some(previous))
-}
-
-fn at<'a>(t: &'a Table, hint: usize, key: &RowKey) -> Option<At<'a, Cell>> {
-    match t.rows().get(hint) {
-        Some(r) if r.key == *key => Some((t, hint)),
-        _ => t.position(key).map(|i| (t, i)),
     }
 }
 
@@ -686,7 +653,7 @@ fn hero_width(model: &CardModel, h: &crate::model::Hero, size: Size, cx: &Ctx<'_
 
 fn profile_parts(model: &CardModel, body: Rect, cx: &Ctx<'_>) -> HeadParts {
     let st = &cx.styles.card;
-    let size = Size::of(body, cx);
+    let size = Size::card(body, cx);
     let left = (body.x0 + st.pad_x).min(body.x1);
     let right = (body.x1 - st.pad_x).max(left).min(left + st.row_max_width);
     let profiled = profile_of(&model.head);
@@ -807,7 +774,7 @@ fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &
     let (profile, profile_stamp) = match (profiled, parts.profile) {
         (Some(p), Some(rect)) => {
             let battles = battles_origin(model, &parts.heroes, parts.narrow, cx);
-            let mut drawn = draw::profile(&p, rect, battles, parts.portrait, Size::of(body, cx), cx);
+            let mut drawn = draw::profile(&p, rect, battles, parts.portrait, Size::card(body, cx), cx);
             if let (Some(span), Some(key)) = (parts.meter, p.meter) {
                 drawn.marks.extend(draw::profile_meter(model, next, key, (span, state.every), cx));
             }
@@ -815,7 +782,7 @@ fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &
         }
         _ => (None, Stamp::fresh()),
     };
-    let size = Size::of(body, cx);
+    let size = Size::card(body, cx);
     let heroes = spec
         .heroes
         .iter()
@@ -957,7 +924,7 @@ fn into_columns(tops: &mut [Slot], t: &Table, cols: &Cols, end: f32, shift: f32)
     start + lift.max(right)
 }
 
-fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Card>>) -> CardLayout {
+pub fn layout(model: &CardModel, next: Option<&CardModel>, state: &CardState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Card>>) -> CardLayout {
     let st = &cx.styles.card;
     let t = &model.rows;
     let folding = previous.as_ref().is_some_and(|p| p.state.folded != state.folded);

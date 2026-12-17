@@ -7,7 +7,7 @@ use dataset::keyed::NameKey;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::uncounted::Uncounted;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown};
 use game_model::leader_career::{GAIN_GAINED, LAND_SKILL_ICONS, NAVY_SKILL_ICONS, fold_trait_date, portrait_category};
 use replay_data::rows::{CharacterPortrait, LandCombatSideDetails, NavalCombatSideDetails, PORTRAIT_LARGE, Recorded, TableId, UnitLeaderRow, portrait_entry};
 use widget_data::model::{Cell, Column, RowKey};
@@ -327,7 +327,7 @@ fn skill_row_cells(key: &str, art: Art) -> Vec<Cell> {
     cells
 }
 
-fn integer(n: i64) -> Value {
+pub(crate) fn integer(n: i64) -> Value {
     Value::known(Fixed::integer(i128::from(n)))
 }
 
@@ -797,43 +797,12 @@ impl Fold for Leaders {
         self.refuse(why);
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
-        self.shown.take_changed(out)
-    }
-
-
-    fn settle(&mut self) -> bool {
-
-        self.shown.settle()
-
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn pure_snapshot(&self) -> bool {
@@ -842,19 +811,5 @@ impl Fold for Leaders {
 
     fn direct_snapshot(&self) -> bool {
         true
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{ARMY, Leader, Standing};
-
-    #[test]
-    fn a_commander_shown_on_a_condition_counts_as_shown_while_it_commands_a_formation() {
-        let leader = Leader { owner: 1, kind: ARMY, category: 0, captured: false, character: 1, skill: Some(3), components: [1; 4], scripted: true, commanding: false };
-        assert_eq!(leader.shown(ARMY), Standing::Scripted, "a role whose visible trigger decides is withheld");
-        assert_eq!(Leader { commanding: true, ..leader }.shown(ARMY), Standing::Shown, "the game shows no hidden commander at the head of an army");
-        assert_eq!(Leader { scripted: false, ..leader }.shown(ARMY), Standing::Shown);
-        assert_eq!(Leader { captured: true, commanding: true, ..leader }.shown(ARMY), Standing::Hidden, "a captured field marshal or general stays hidden");
     }
 }

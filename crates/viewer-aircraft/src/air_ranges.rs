@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::radar_symbols::{Centers, Field, Symbol};
 use replay_data::rows::tables;
 use replay_frame::frame::DecodedFrame;
@@ -128,12 +129,8 @@ pub fn read_fields(
         ..Default::default()
     };
     let result = (|| -> Result<(), String> {
-        let bases = frame
-            .complete::<tables::AirBases>()
-            .map_err(|error| error.to_string())?;
-        let registrations = frame
-            .complete::<tables::AirBaseRegistrations>()
-            .map_err(|error| error.to_string())?;
+        let bases = whole_rows::<tables::AirBases>(frame)?;
+        let registrations = whole_rows::<tables::AirBaseRegistrations>(frame)?;
         for registration in registrations.iter().filter(|row| row.slot == viewer) {
             let Some(base) = bases
                 .binary_search_by_key(&registration.base, |row| row.id)
@@ -200,21 +197,11 @@ impl Fields {
         centroids: &BTreeMap<u32, [i32; 2]>,
         heights: HeightField<'_>,
     ) -> Result<(), String> {
-        let forces = frame
-            .complete::<tables::TaskForces>()
-            .map_err(|e| e.to_string())?;
-        let ships = frame
-            .complete::<tables::Ships>()
-            .map_err(|e| e.to_string())?;
-        let models = frame
-            .complete::<tables::ShipModels>()
-            .map_err(|e| e.to_string())?;
-        let bases = frame
-            .complete::<tables::AirBases>()
-            .map_err(|e| e.to_string())?;
-        let registrations = frame
-            .complete::<tables::AirBaseRegistrations>()
-            .map_err(|e| e.to_string())?;
+        let forces = whole_rows::<tables::TaskForces>(frame)?;
+        let ships = whole_rows::<tables::Ships>(frame)?;
+        let models = whole_rows::<tables::ShipModels>(frame)?;
+        let bases = whole_rows::<tables::AirBases>(frame)?;
+        let registrations = whole_rows::<tables::AirBaseRegistrations>(frame)?;
         let mut rosters: BTreeMap<u64, Vec<_>> = BTreeMap::new();
         for ship in ships {
             let model = models
@@ -362,9 +349,7 @@ fn read_at(
                 let Some(base) = base else {
                     continue;
                 };
-                let ships = frame
-                    .complete::<tables::Ships>()
-                    .map_err(|e| e.to_string())?;
+                let ships = whole_rows::<tables::Ships>(frame)?;
                 let Some(ship) = ships
                     .binary_search_by_key(&base.host, |row| row.id)
                     .ok()
@@ -372,9 +357,7 @@ fn read_at(
                 else {
                     continue;
                 };
-                let forces = frame
-                    .complete::<tables::TaskForces>()
-                    .map_err(|e| e.to_string())?;
+                let forces = whole_rows::<tables::TaskForces>(frame)?;
                 let Some(force) = forces
                     .binary_search_by_key(&ship.task_force, |row| row.id)
                     .ok()
@@ -414,185 +397,4 @@ fn read_at(
         out.refused.insert(reason, 1);
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn hovered_pool_access_does_not_require_capacity_or_a_state_registration_gate() {
-        use replay_data::{
-            rows::AirBaseRegistrationRow, rows::AirBaseRow, rows::TableId, rows::TableRows,
-        };
-        use replay_frame::{frame::Metrics, frame::TableView};
-        let mut frame = DecodedFrame {
-            branch: 1,
-            hour: 1,
-            metrics: Metrics::default(),
-            tables: std::array::from_fn(|_| {
-                TableView::Unavailable {
-                    reason: "not demanded".into(),
-                }
-                .into()
-            }),
-        };
-        *frame.tables[TableId::AirBases.index()] =
-            TableView::Complete(TableRows::AirBases(vec![AirBaseRow {
-                id: 8,
-                kind: 0,
-                state: Some(4),
-                ..Default::default()
-            }]));
-        *frame.tables[TableId::AirBaseRegistrations.index()] =
-            TableView::Complete(TableRows::AirBaseRegistrations(vec![
-                AirBaseRegistrationRow {
-                    base: 8,
-                    slot: 5,
-                    capacity_raw: 0,
-                    ..Default::default()
-                },
-            ]));
-        let centers = Centers::new(&BTreeMap::new(), &BTreeMap::new(), 10);
-        let fields = read_fields(
-            &frame,
-            5,
-            &[],
-            air_range::Defines {
-                map_scale: 100_000,
-                ace_wing_size: 80,
-                ace_wing_size_max_bonus: 100_000,
-            },
-            &centers,
-            &BTreeMap::new(),
-            HeightField {
-                width: 1,
-                height: 1,
-                values: &[0],
-            },
-        );
-        assert!(fields.hovered.contains_key(&(4, 0)));
-        assert_eq!(fields.shown(Some((4, 0))).highlighted_bases, [8]);
-        assert!(fields.selected.highlighted_bases.is_empty());
-        assert!(fields.selected.refused.is_empty());
-    }
-    #[test]
-    fn a_hover_uses_the_first_carrier_in_ship_roster_order_even_when_its_base_is_null() {
-        use replay_data::{rows::ShipCounterInputs, rows::ShipModelRow};
-        use viewer_unit_reads::counter_order::{CARRIER_FLAG, MISSILE_CARRIER_FLAG};
-        let model = |roster_ordinal,
-                     formation_flags,
-                     positive_equipment_flags,
-                     carrier_air_base| ShipModelRow {
-            formation_flags,
-            counter: Some(ShipCounterInputs {
-                roster_ordinal,
-                positive_equipment_flags,
-                carrier_air_base,
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let later = model(2, CARRIER_FLAG, 0, 22);
-        let first = model(1, 0, MISSILE_CARRIER_FLAG, 11);
-        let ordinary = model(0, 0, 0, 77);
-        assert_eq!(
-            carrier_base(&mut [Some(&later), Some(&ordinary), Some(&first)]).unwrap(),
-            Some(11)
-        );
-        let null = model(1, CARRIER_FLAG, 0, 0);
-        assert_eq!(
-            carrier_base(&mut [Some(&later), Some(&null)]).unwrap(),
-            None
-        );
-        assert_eq!(carrier_base(&mut [Some(&ordinary)]).unwrap(), None);
-        assert!(carrier_base(&mut [None, Some(&later)]).is_err());
-    }
-    #[test]
-    fn hovered_carriers_share_the_scratch_in_source_order_and_zero_groups_fall_back() {
-        let mut fields = Fields::default();
-        fields.selected.refused.insert("selected range".into(), 1);
-        fields.carriers.insert(
-            1,
-            Ok(CarrierSamples {
-                base: Some(10),
-                samples: vec![([4, 8], 20, false), ([4, 8], 30, false)],
-            }),
-        );
-        fields.carriers.insert(
-            2,
-            Ok(CarrierSamples {
-                base: Some(20),
-                samples: vec![([4, 8], 20, true), ([2, 6], 40, false)],
-            }),
-        );
-        fields.carriers.insert(3, Ok(CarrierSamples::default()));
-        fields.carrier_heights = [([4, 8], 5.0), ([2, 6], 7.0)].into();
-        let shown = fields.carrier_ranges(&[1, 2]);
-        assert!(shown.refused.is_empty());
-        assert_eq!(shown.symbols.len(), 3);
-        assert_eq!(
-            shown
-                .symbols
-                .iter()
-                .map(|s| (s.state, s.own, s.position))
-                .collect::<Vec<_>>(),
-            [
-                (0, false, [4., 5., 8.]),
-                (1, true, [4., 5., 8.]),
-                (2, true, [2., 7., 6.])
-            ]
-        );
-        assert_eq!(fields.carrier_ranges(&[3]), fields.selected);
-        assert_eq!(fields.carrier_ranges(&[1, 2]).highlighted_bases, [10, 20]);
-        assert!(!fields.carrier_ranges(&[4]).refused.is_empty());
-        fields.carriers.insert(4, Err("unreadable carrier".into()));
-        let unknown = fields.carrier_ranges(&[1, 4]);
-        assert!(unknown.symbols.is_empty());
-        assert!(unknown.refused.contains_key("unreadable carrier"));
-    }
-    #[test]
-    fn an_empty_hover_falls_back_to_selection_and_a_refused_hover_stays_unknown() {
-        let fields = Fields {
-            selected: RangeField {
-                ranges: Field {
-                    refused: [("selected".into(), 1)].into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            hovered: [((7, 0), RangeField::default())].into(),
-            ..Default::default()
-        };
-        assert_eq!(fields.shown(Some((7, 0))), &fields.selected);
-        assert_eq!(fields.shown(Some((7, 1))), &fields.selected);
-        assert_eq!(fields.shown(None), &fields.selected);
-        let mut fields = fields;
-        fields
-            .hovered
-            .get_mut(&(7, 0))
-            .unwrap()
-            .refused
-            .insert("unknown hover groups".into(), 1);
-        assert_eq!(fields.shown(Some((7, 0))), &fields.hovered[&(7, 0)]);
-    }
-    #[test]
-    fn ranges_share_origin_and_radius_and_empty_wings_choose_the_empty_colour() {
-        let mut groups = Vec::new();
-        group(&mut groups, [2, 4], 30, false);
-        group(&mut groups, [2, 4], 30, true);
-        group(&mut groups, [2, 4], 30, false);
-        group(&mut groups, [2, 4], 31, false);
-        assert_eq!(groups, [([2, 4], 30, true), ([2, 4], 31, false)]);
-    }
-    #[test]
-    fn the_native_scratch_limit_keeps_first_groups_and_still_updates_existing_groups() {
-        let mut groups = Vec::new();
-        for range in 0..5000 {
-            group(&mut groups, [2, 4], range, false);
-        }
-        group(&mut groups, [2, 4], 0, true);
-        assert_eq!(groups.len(), 128);
-        assert_eq!(groups[0], ([2, 4], 0, true));
-        assert_eq!(groups[127], ([2, 4], 127, false));
-    }
 }

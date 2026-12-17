@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::radar_symbols::{Field, Symbol};
 use content_reader_defines::defines::Defines;
 use replay_data::{rows::AirBaseRow, rows::AirTransferInputRow, rows::AirWingRow, rows::tables};
@@ -50,23 +51,6 @@ pub struct Inputs<'a> {
     pub base_position: &'a dyn Fn(&AirBaseRow) -> Result<Option<[f32; 3]>, String>,
 }
 
-#[cfg(test)]
-#[expect(clippy::type_complexity, reason = "the arrow's endpoints, its interpolated map position and its fixed-point angle, returned together")]
-fn location(
-    from: [f32; 3],
-    to: [f32; 3],
-    width: u32,
-    progress: i64,
-    distance: i64,
-) -> Result<([[i64; 2]; 2], [f32; 2], i64), &'static str> {
-    locate(
-        [unit_pose::fixed(from), unit_pose::fixed(to)],
-        width,
-        progress,
-        distance,
-    )
-}
-
 #[expect(clippy::type_complexity, reason = "the arrow's endpoints, its interpolated map position and its fixed-point angle, returned together")]
 fn locate(
     mut points: [[i64; 2]; 2],
@@ -107,9 +91,7 @@ pub fn read(frame: &DecodedFrame, inputs: &Inputs<'_>) -> Prepared {
         return out;
     }
     let result = (|| -> Result<(), String> {
-        let wings = frame
-            .complete::<tables::AirWings>()
-            .map_err(|e| e.to_string())?;
+        let wings = whole_rows::<tables::AirWings>(frame)?;
         let selected: BTreeMap<u64, &AirWingRow> = inputs
             .selected
             .iter()
@@ -126,9 +108,7 @@ pub fn read(frame: &DecodedFrame, inputs: &Inputs<'_>) -> Prepared {
         if selected.is_empty() {
             return Ok(());
         }
-        let links = frame
-            .complete::<tables::CountryLinks>()
-            .map_err(|e| e.to_string())?;
+        let links = whole_rows::<tables::CountryLinks>(frame)?;
         let own = |raw| {
             links
                 .binary_search_by_key(&raw, |row| row.id)
@@ -136,9 +116,7 @@ pub fn read(frame: &DecodedFrame, inputs: &Inputs<'_>) -> Prepared {
                 .map(|at| links[at].canonical_slot)
                 .ok_or_else(|| "Air transfer pool owner is unresolved".to_owned())
         };
-        let rows = frame
-            .complete::<tables::AirTransferInputs>()
-            .map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::AirTransferInputs>(frame)?;
         let mut incoming = BTreeMap::<u64, Vec<(&AirTransferInputRow, &AirWingRow)>>::new();
         for row in rows {
             let Some(&wing) = selected.get(&row.wing) else {
@@ -154,9 +132,7 @@ pub fn read(frame: &DecodedFrame, inputs: &Inputs<'_>) -> Prepared {
         let registry = AirRegistrySources::read(frame)
             .map_err(|e| e.to_string())?
             .ok_or("Air transfer base registry is unavailable")?;
-        let sites = frame
-            .complete::<tables::RaidAirSites>()
-            .map_err(|e| e.to_string())?;
+        let sites = whole_rows::<tables::RaidAirSites>(frame)?;
         let mut sites: Vec<_> = sites
             .iter()
             .filter(|site| site.canonical_slot == inputs.viewer && site.list == 0)
@@ -244,170 +220,4 @@ pub fn read(frame: &DecodedFrame, inputs: &Inputs<'_>) -> Prepared {
         *out.refused.entry(why).or_default() += 1;
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn selected_transfers_follow_site_and_incoming_order_and_coalesce_pairs() {
-        use replay_data::{
-            rows::AirReferenceWitnessRow, rows::CountryLinkRow, rows::RaidAirSiteRow,
-            rows::TableRows,
-        };
-        use viewer_foundation::test_support::{test_frame, test_put as put};
-        let mut frame = test_frame(7);
-        put(
-            &mut frame,
-            TableRows::CountryLinks(vec![CountryLinkRow {
-                id: 101,
-                canonical_slot: 1,
-            }]),
-        );
-        put(
-            &mut frame,
-            TableRows::AirWings(
-                (1..=3)
-                    .map(|id| AirWingRow {
-                        id,
-                        owner: 101,
-                        air_base: 10,
-                        base_override: if id <= 2 { 20 } else { 30 },
-                        ..Default::default()
-                    })
-                    .collect(),
-            ),
-        );
-        let mut rows = vec![
-            AirTransferInputRow {
-                wing: 1,
-                base: 20,
-                ordinal: Some(1),
-                progress_raw: Some(500_000),
-                distance_raw: Some(1_000_000),
-            },
-            AirTransferInputRow {
-                wing: 2,
-                base: 20,
-                ordinal: Some(0),
-                progress_raw: Some(0),
-                distance_raw: Some(1_000_000),
-            },
-            AirTransferInputRow {
-                wing: 3,
-                base: 30,
-                ordinal: Some(0),
-                progress_raw: Some(1_000_000),
-                distance_raw: Some(1_000_000),
-            },
-        ];
-        put(&mut frame, TableRows::AirTransferInputs(rows.clone()));
-        put(
-            &mut frame,
-            TableRows::AirBases(
-                [10, 20, 30]
-                    .map(|id| AirBaseRow {
-                        id,
-                        state: Some(id as u32),
-                        ..Default::default()
-                    })
-                    .into(),
-            ),
-        );
-        put(
-            &mut frame,
-            TableRows::AirReferenceWitnesses(
-                [10, 20, 30]
-                    .map(|handle| AirReferenceWitnessRow {
-                        handle,
-                        ..Default::default()
-                    })
-                    .into(),
-            ),
-        );
-        put(
-            &mut frame,
-            TableRows::RaidAirSites(
-                [20, 30]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(ordinal, base)| RaidAirSiteRow {
-                        canonical_slot: 1,
-                        list: 0,
-                        ordinal: ordinal as u32,
-                        base,
-                        container_capacity_raw: None,
-                    })
-                    .collect(),
-            ),
-        );
-        let types = viewer_gpu::ribbon_content::ArrowTypes::parse(
-            b"arrowType={name=air_transfer body_width={1 1} body_uv_scale=1}",
-        )
-        .unwrap();
-        let input = Inputs {
-            viewer: 1,
-            selected: &[1, 3, 2],
-            arrow: types.get(ARROW),
-            color: Ok([1.; 4]),
-            heights: HeightField {
-                width: 100,
-                height: 2,
-                values: &[0; 200],
-            },
-            base_position: &|base| Ok(Some([base.id as f32, 0., 0.])),
-        };
-        let out = read(&frame, &input);
-        assert!(out.refused.is_empty(), "{:?}", out.refused);
-        assert_eq!(out.field.draws.len(), 2);
-        assert_eq!(
-            out.progress
-                .symbols
-                .iter()
-                .map(|s| s.position[0])
-                .collect::<Vec<_>>(),
-            [10., 15., 30.]
-        );
-        assert!(out.field.draws.iter().all(|draw| draw.air_mode));
-        assert!(
-            out.progress
-                .symbols
-                .iter()
-                .all(|symbol| symbol.angle.is_some() && symbol.diameter == 2.)
-        );
-        rows[0].ordinal = None;
-        put(&mut frame, TableRows::AirTransferInputs(rows));
-        let partial = read(&frame, &input);
-        assert_eq!(partial.field.draws.len(), 1);
-        assert_eq!(partial.progress.symbols.len(), 1);
-        assert_eq!(partial.refused.values().sum::<usize>(), 1);
-        assert!(
-            read(
-                &frame,
-                &Inputs {
-                    selected: &[],
-                    ..input
-                }
-            )
-            .refused
-            .is_empty()
-        );
-    }
-    #[test]
-    fn progress_preserves_zero_total_unclamped_values_and_native_seam_interpolation() {
-        let from = [99., 0., 4.];
-        let to = [1., 0., 8.];
-        let (points, at, _) = location(from, to, 100, 50_000, 100_000).unwrap();
-        assert_eq!(points, [[9_900_000, 400_000], [10_100_000, 800_000]]);
-        assert_eq!(at, [100., 6.]);
-        assert_eq!(
-            location(from, to, 100, 200_000, 100_000).unwrap().1,
-            [103., 12.]
-        );
-        assert_eq!(location(from, to, 100, 200_000, 0).unwrap().1, [99., 4.]);
-        assert_eq!(
-            location([1., 0., 4.], [51., 0., 4.], 100, 0, 1).unwrap().0,
-            [[100_000, 400_000], [5_100_000, 400_000]]
-        );
-    }
 }

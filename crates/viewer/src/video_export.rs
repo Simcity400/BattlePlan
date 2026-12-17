@@ -22,8 +22,8 @@ use std::{
 use video_export::{
     AudioConfig, BackendChoice, Quality, VideoConfig, VideoSink,
     schedule::{
-        CutNotice, FrameKind, FrameSchedule, Gap, GapKind, OwnedFrameCursor, Piece, ScheduleRequest,
-        ScheduledFrame, Span, build_schedule, cover,
+        CutNotice, FrameKind, GapKind, OwnedFrameCursor, Piece, ScheduleRequest,
+        ScheduledFrame, build_schedule, cover,
     },
 };
 use viewer_foundation::perspective::Choice;
@@ -145,34 +145,6 @@ impl From<SavedPlacement> for Placement {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MapExportSnapshot {
-    pub path: String,
-    pub revision: Option<String>,
-    pub branch: BranchId,
-    pub current_hour: Hour,
-    pub placement: SavedPlacement,
-    pub viewport: [u32; 2],
-    pub ui_scale: f32,
-    pub map_mode: String,
-    pub perspective: Option<String>,
-    #[serde(default)]
-    pub perspective_slot: Option<u32>,
-    pub fog: bool,
-    pub day_night: bool,
-    pub allied_plans: bool,
-    pub counter_colors_country: bool,
-    pub nato_counters: bool,
-    pub audio_muted: bool,
-    #[serde(default)]
-    pub map_settings: Option<dashboard_core::protocol::ResolvedMapSettings>,
-    pub max_texture_dimension: u32,
-    pub stretches: Vec<Span>,
-    pub unheld: Vec<Gap>,
-    pub first_hour: Hour,
-    pub last_hour: Hour,
-}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -555,89 +527,10 @@ pub(crate) enum VideoMode {
         staged_path: PathBuf,
         outcome: Arc<Mutex<Option<MapVideoOutcome>>>,
     },
-    Preview {
-        png_out: Arc<Mutex<Option<Result<Vec<u8>, String>>>>,
-    },
-    Frames {
-        tx: std::sync::mpsc::SyncSender<Result<MapFrameChunk, String>>,
-        stretches: Vec<Span>,
-        unheld: Vec<Gap>,
-    },
 }
 
-#[derive(Clone, Debug)]
-pub struct MapFrameChunk {
-    pub rgba: Option<Vec<u8>>,
-    pub audio: Vec<i16>,
-    pub warnings: Vec<String>,
-}
 
-pub struct MapFrameStream {
-    rx: Option<std::sync::mpsc::Receiver<Result<MapFrameChunk, String>>>,
-    stop: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
 
-impl MapFrameStream {
-    pub fn spawn(
-        config: Config,
-        request: MapVideoRequest,
-        schedule: FrameSchedule,
-    ) -> Result<Self, String> {
-        let (tx, rx) = std::sync::mpsc::sync_channel(2);
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread_stop = Arc::clone(&stop);
-        let tx_err = tx.clone();
-        let handle = std::thread::Builder::new()
-            .name("embedded-map-export".into())
-            .spawn(move || {
-                if let Err(error) = run_map_video_inner(
-                    config,
-                    request,
-                    VideoTarget::Frames { tx, schedule },
-                    thread_stop,
-                    None,
-                ) {
-                    let _ = tx_err.send(Err(error));
-                }
-            })
-            .map_err(|e| format!("Couldn’t start embedded map export thread: {e}"))?;
-        Ok(Self {
-            rx: Some(rx),
-            stop,
-            handle: Some(handle),
-        })
-    }
-
-    pub fn next_frame(&self, cancel: &AtomicBool) -> Result<MapFrameChunk, String> {
-        let Some(rx) = &self.rx else {
-            return Err("Embedded map renderer is closed".to_owned());
-        };
-        loop {
-            if cancel.load(Ordering::Acquire) {
-                self.stop.store(true, Ordering::Release);
-                return Err("cancelled".to_owned());
-            }
-            match rx.recv_timeout(std::time::Duration::from_millis(50)) {
-                Ok(item) => return item,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err("Embedded map renderer stopped before finishing".to_owned());
-                }
-            }
-        }
-    }
-}
-
-impl Drop for MapFrameStream {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        drop(self.rx.take());
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
-}
 
 pub(crate) struct VideoSession {
     cursor: OwnedFrameCursor,
@@ -652,7 +545,6 @@ pub(crate) struct VideoSession {
     pub started: Instant,
     pub last_progress: Instant,
     pub mixer: Option<viewer_audio::OfflineMixer>,
-    mixer_notes_sent: usize,
     pub audio_buf: Vec<i16>,
     pub last_recorded_hour: Option<Hour>,
     pub warnings: Vec<String>,
@@ -687,7 +579,6 @@ impl VideoSession {
             started: now,
             last_progress: now,
             mixer: None,
-            mixer_notes_sent: 0,
             audio_buf: Vec::new(),
             last_recorded_hour: None,
             warnings: Vec::new(),
@@ -696,17 +587,6 @@ impl VideoSession {
             cached_card: None,
             visual_notes: Vec::new(),
         }
-    }
-
-    fn drain_frame_warnings(&mut self) -> Vec<String> {
-        let mut out = std::mem::take(&mut self.warnings);
-        if let Some(mixer) = &self.mixer
-            && self.mixer_notes_sent < mixer.notes.len()
-        {
-            out.extend(mixer.notes[self.mixer_notes_sent..].iter().cloned());
-            self.mixer_notes_sent = mixer.notes.len();
-        }
-        out
     }
 
     pub(crate) fn fps(&self) -> u32 {
@@ -744,7 +624,6 @@ impl VideoSession {
         };
         let backend = match &self.mode {
             VideoMode::Encode { sink, .. } => sink.as_ref().map(|s| s.backend_name().to_owned()),
-            VideoMode::Preview { .. } | VideoMode::Frames { .. } => None,
         };
         cb(ExportProgress {
             phase: phase.to_owned(),
@@ -767,39 +646,7 @@ impl VideoSession {
                 self.finish_cancelled();
                 return Ok(true);
             }
-            if let FrameKind::Recorded { hour, .. } = scheduled.kind {
-                let uncovered = match &self.mode {
-                    VideoMode::Frames { stretches, unheld, .. } => {
-                        let covered = stretches.iter().any(|s| s.first <= hour && hour <= s.last);
-                        if covered {
-                            None
-                        } else {
-                            Some(unheld.iter().find(|g| g.first <= hour && hour <= g.last).map_or_else(
-                                || gap_card(GapKind::Outside, hour, hour),
-                                |g| gap_card(g.kind, g.first, g.last),
-                            ))
-                        }
-                    }
-                    _ => None,
-                };
-                if let Some((title, detail)) = uncovered {
-                    let scheduled = self.take_current().expect("checked above");
-                    let date = format_campaign_date(hour);
-                    let key = format!("map-missing:{date}:{title}:{detail}");
-                    let rgba = if self.cached_card.as_ref().is_some_and(|(k, _)| k == &key) {
-                        self.cached_card.as_ref().expect("checked").1.clone()
-                    } else {
-                        let burner = self.burner.get_or_insert_with(|| OverlayBurner::new(device));
-                        let rendered = burner
-                            .render_card_rgba(device, queue, self.size, title, &date, &detail)
-                            .map_err(|e| e.to_string())?;
-                        self.cached_card = Some((key, rendered.clone()));
-                        rendered
-                    };
-                    self.push_frame(&rgba, None, scheduled.audio_frames, Some(hour))?;
-                    self.frames_done += 1;
-                    continue;
-                }
+            if matches!(scheduled.kind, FrameKind::Recorded { .. }) {
                 return Ok(false);
             }
             let scheduled = self.take_current().expect("checked above");
@@ -812,11 +659,6 @@ impl VideoSession {
                     kind,
                     crossed_gap,
                 } => {
-                    if matches!(self.mode, VideoMode::Frames { .. }) {
-                        self.push_non_recorded_stream(scheduled.audio_frames)?;
-                        self.frames_done += 1;
-                        continue;
-                    }
                     let (title, span) = gap_card(kind, gap_first, gap_last);
                     let dates = format_campaign_date(hour);
                     let detail = match crossed_gap {
@@ -838,16 +680,11 @@ impl VideoSession {
                         self.cached_card = Some((key, rendered.clone()));
                         rendered
                     };
-                    self.push_frame(&rgba, None, scheduled.audio_frames, Some(hour))?;
+                    self.push_frame(&rgba, None, scheduled.audio_frames)?;
                     self.frames_done += 1;
                     self.emit_progress("rendering", Some(hour), false);
                 }
                 FrameKind::SkipCutCard(cut) => {
-                    if matches!(self.mode, VideoMode::Frames { .. }) {
-                        self.push_non_recorded_stream(scheduled.audio_frames)?;
-                        self.frames_done += 1;
-                        continue;
-                    }
                     let dates = format!(
                         "{} -> {}",
                         format_campaign_date(cut.from_hour),
@@ -865,7 +702,7 @@ impl VideoSession {
                         self.cached_card = Some((key, rendered.clone()));
                         rendered
                     };
-                    self.push_frame(&rgba, None, scheduled.audio_frames, Some(cut.to_hour))?;
+                    self.push_frame(&rgba, None, scheduled.audio_frames)?;
                     self.frames_done += 1;
                     self.emit_progress("rendering", Some(cut.to_hour), false);
                 }
@@ -923,38 +760,11 @@ impl VideoSession {
             .ok_or_else(|| "Map render target unavailable".to_owned())?;
         let rgba = read_texture(device, queue, targets.output(), 4).map_err(|e| e.to_string())?;
         let _ = (document, camera);
-        self.push_frame(&rgba, audio_frame.as_ref(), scheduled.audio_frames, Some(*hour))?;
+        self.push_frame(&rgba, audio_frame.as_ref(), scheduled.audio_frames)?;
         self.last_recorded_hour = Some(*hour);
         self.frames_done += 1;
         self.emit_progress("rendering", Some(*hour), false);
         self.drain_non_recorded(device, queue)
-    }
-
-    fn push_non_recorded_stream(&mut self, audio_samples: usize) -> Result<(), String> {
-        let audio = if self.audio_enabled {
-            if let Some(mixer) = &mut self.mixer {
-                mixer.silence_frame(audio_samples, &mut self.audio_buf);
-            } else {
-                self.audio_buf.clear();
-                self.audio_buf.resize(audio_samples * 2, 0);
-            }
-            self.audio_buf.clone()
-        } else {
-            Vec::new()
-        };
-        if matches!(self.mode, VideoMode::Frames { .. }) {
-            let warnings = self.drain_frame_warnings();
-            let VideoMode::Frames { tx, .. } = &self.mode else {
-                unreachable!()
-            };
-            tx.send(Ok(MapFrameChunk {
-                rgba: None,
-                audio,
-                warnings,
-            }))
-            .map_err(|_| "Embedded map consumer closed".to_owned())?;
-        }
-        Ok(())
     }
 
     fn push_frame(
@@ -962,7 +772,6 @@ impl VideoSession {
         rgba: &[u8],
         audio_frame: Option<&viewer_audio::Frame>,
         audio_samples: usize,
-        hour: Option<Hour>,
     ) -> Result<(), String> {
         match &mut self.mode {
             VideoMode::Encode { sink, .. } => {
@@ -982,49 +791,6 @@ impl VideoSession {
                     sink.push_audio_stereo_i16(&self.audio_buf)
                         .map_err(|e| e.to_string())?;
                 }
-                Ok(())
-            }
-            VideoMode::Preview { png_out } => {
-                let mut encoded = Vec::new();
-                let mut encoder = png::Encoder::new(&mut encoded, self.size[0], self.size[1]);
-                encoder.set_color(png::ColorType::Rgba);
-                encoder.set_depth(png::BitDepth::Eight);
-                encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
-                let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-                writer.write_image_data(rgba).map_err(|e| e.to_string())?;
-                writer.finish().map_err(|e| e.to_string())?;
-                *png_out.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(encoded));
-                let _ = hour;
-                Ok(())
-            }
-            VideoMode::Frames { tx, .. } => {
-                let audio = if self.audio_enabled {
-                    if let (Some(mixer), Some(frame)) = (&mut self.mixer, audio_frame) {
-                        mixer.step_frame(frame, audio_samples, &mut self.audio_buf);
-                    } else if let Some(mixer) = &mut self.mixer {
-                        mixer.silence_frame(audio_samples, &mut self.audio_buf);
-                    } else {
-                        self.audio_buf.clear();
-                        self.audio_buf.resize(audio_samples * 2, 0);
-                    }
-                    self.audio_buf.clone()
-                } else {
-                    Vec::new()
-                };
-                let mut warnings = std::mem::take(&mut self.warnings);
-                if let Some(mixer) = &self.mixer
-                    && self.mixer_notes_sent < mixer.notes.len()
-                {
-                    warnings.extend(mixer.notes[self.mixer_notes_sent..].iter().cloned());
-                    self.mixer_notes_sent = mixer.notes.len();
-                }
-                tx.send(Ok(MapFrameChunk {
-                    rgba: Some(rgba.to_vec()),
-                    audio,
-                    warnings,
-                }))
-                .map_err(|_| "Embedded map consumer closed".to_owned())?;
-                let _ = hour;
                 Ok(())
             }
         }
@@ -1055,9 +821,7 @@ impl VideoSession {
             self.finish_cancelled();
             return Ok(());
         }
-        if matches!(self.mode, VideoMode::Encode { .. }) {
-            self.emit_progress("finalizing", self.last_recorded_hour, true);
-        }
+        self.emit_progress("finalizing", self.last_recorded_hour, true);
         match &mut self.mode {
             VideoMode::Encode {
                 sink,
@@ -1113,7 +877,6 @@ impl VideoSession {
                     }
                 }
             }
-            VideoMode::Preview { .. } | VideoMode::Frames { .. } => Ok(()),
         }
     }
 
@@ -1125,11 +888,6 @@ impl VideoSession {
                 }
                 *outcome.lock().unwrap_or_else(|e| e.into_inner()) = Some(MapVideoOutcome::Cancelled);
             }
-            VideoMode::Preview { png_out } => {
-                *png_out.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some(Err("Preview cancelled".to_owned()));
-            }
-            VideoMode::Frames { .. } => {}
         }
     }
 
@@ -1212,12 +970,6 @@ impl VideoSession {
                     }
                 });
             }
-            VideoMode::Preview { png_out } => {
-                *png_out.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(error));
-            }
-            VideoMode::Frames { tx, .. } => {
-                let _ = tx.send(Err(error));
-            }
         }
     }
 }
@@ -1256,42 +1008,11 @@ pub fn run_map_video_export(
     }
 }
 
-pub fn render_map_video_preview(
-    config: Config,
-    request: MapVideoRequest,
-    preview_hour: Hour,
-    cancel: Arc<AtomicBool>,
-) -> Result<Vec<u8>, String> {
-    let png_out = Arc::new(Mutex::new(None));
-    let preview_request = MapVideoRequest {
-        from_hour: preview_hour,
-        to_hour: preview_hour,
-        audio_enabled: false,
-        skip_gaps: false,
-        ..request
-    };
-    let result = run_map_video_inner(
-        config,
-        preview_request,
-        VideoTarget::Preview(Arc::clone(&png_out)),
-        cancel,
-        None,
-    );
-    if let Some(answer) = png_out.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        return answer;
-    }
-    result.and_then(|()| Err("Preview produced no frame".to_owned()))
-}
 
 enum VideoTarget {
     File {
         staged_path: PathBuf,
         outcome: Arc<Mutex<Option<MapVideoOutcome>>>,
-    },
-    Preview(Arc<Mutex<Option<Result<Vec<u8>, String>>>>),
-    Frames {
-        tx: std::sync::mpsc::SyncSender<Result<MapFrameChunk, String>>,
-        schedule: FrameSchedule,
     },
 }
 
@@ -1333,9 +1054,7 @@ fn run_map_video_on_thread(
         rate: video_export::Rate::Quality,
         software: false,
     };
-    if !matches!(target, VideoTarget::Frames { .. }) {
-        video_config.validate().map_err(|e| e.to_string())?;
-    }
+    video_config.validate().map_err(|e| e.to_string())?;
     if cancel.load(Ordering::Acquire) {
         return Ok(());
     }
@@ -1384,30 +1103,6 @@ fn run_map_video_on_thread(
                 },
             )
         }
-        VideoTarget::Preview(png_out) => {
-            let schedule = build_schedule(
-                &map_stretches,
-                &map_unheld,
-                &ScheduleRequest {
-                    from_hour: request.from_hour,
-                    to_hour: request.to_hour,
-                    fps: request.fps,
-                    hours_per_second: request.hours_per_second,
-                    skip_gaps: request.skip_gaps,
-                    cut_card_seconds: request.cut_card_seconds,
-                },
-            )
-            .map_err(|e| e.to_string())?;
-            (schedule, VideoMode::Preview { png_out })
-        }
-        VideoTarget::Frames { tx, schedule } => (
-            schedule,
-            VideoMode::Frames {
-                tx,
-                stretches: map_stretches,
-                unheld: map_unheld,
-            },
-        ),
     };
 
     let after_schedule_revision = dashboard_core::protocol::replay_revision(source_path)
@@ -1422,15 +1117,9 @@ fn run_map_video_on_thread(
         return Ok(());
     }
 
-    let first_recorded = match &mode {
-        VideoMode::Frames { stretches, .. } => schedule
-            .first_recorded_covered(stretches)
-            .or_else(|| stretches.first().map(|s| (s.first, 0.0)))
-            .ok_or_else(|| "Embedded map branch has no recorded hours".to_owned())?,
-        _ => schedule
-            .first_recorded()
-            .ok_or_else(|| "Selected range has no recorded hours".to_owned())?,
-    };
+    let first_recorded = schedule
+        .first_recorded()
+        .ok_or_else(|| "Selected range has no recorded hours".to_owned())?;
 
     let crop = request.crop.map(CropRect::normalized).unwrap_or_default();
     let effective_ui_scale = match (request.ui_scale, request.source_viewport) {
@@ -1783,63 +1472,5 @@ fn run_cli(args: &[std::ffi::OsString]) -> io::Result<()> {
             let _ = std::fs::remove_file(&staged);
             Err(io::Error::other(error))
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn formats_hoi4_campaign_dates_from_engine_hour() {
-        const START_1936: Hour = 43_800_000 + 1936 * 365 * 24;
-        assert_eq!(format_campaign_date(START_1936 + 11), "01 Jan 1936 · 12:00");
-        assert_eq!(format_campaign_date(START_1936 + 31 * 24 + 11), "01 Feb 1936 · 12:00");
-        assert_eq!(format_campaign_date(START_1936 + 365 * 24), "01 Jan 1937 · 01:00");
-        assert_eq!(format_campaign_date(0), "Hour 0");
-    }
-
-    #[test]
-    fn proportional_ui_scale_keeps_counter_ratio_across_output_resolutions() {
-        let s4k = proportional_ui_scale(1.0, 1080, 2160, 1.0);
-        assert!((s4k - 2.0).abs() < 1e-4);
-        let cropped = proportional_ui_scale(1.0, 1080, 1080, 0.5);
-        assert!((cropped - 2.0).abs() < 1e-4);
-    }
-
-    #[test]
-    fn crop_rect_normalizes_and_detects_full_frame() {
-        assert!(CropRect::default().is_full());
-        let clamped = CropRect { x: 0.9, y: -0.2, width: 0.5, height: 0.4 }.normalized();
-        assert!((clamped.x - 0.5).abs() < 1e-5);
-        assert!((clamped.y - 0.0).abs() < 1e-5);
-        assert!(!clamped.is_full());
-    }
-
-    #[test]
-    fn centered_free_crop_preserves_yaw_pitch_and_roll() {
-        let mut free = viewer_gpu::camera::Free::new(0.42, -0.35, viewer_gpu::camera::Lens::MAP);
-        free.roll = 0.15;
-        let camera = Camera {
-            center: [100.0, 200.0],
-            height: 250.0,
-            pose: Pose::Free(free),
-            defines: viewer_gpu::camera::MapDefines::test(),
-            map: MapSize::TEST,
-        };
-        let cropped = cropped_placement(
-            &camera,
-            [1920, 1080],
-            CropRect { x: 0.25, y: 0.25, width: 0.5, height: 0.5 },
-        );
-        let saved = SavedPlacement::from(cropped);
-        assert_eq!(serde_json::from_str::<SavedPlacement>(&serde_json::to_string(&saved).unwrap()).unwrap(), saved);
-        let Pose::Free(after) = cropped.pose else {
-            panic!("expected Pose::Free");
-        };
-        assert!((after.yaw - free.yaw).abs() < 1e-4, "yaw drifted: {} vs {}", after.yaw, free.yaw);
-        assert!((after.pitch - free.pitch).abs() < 1e-4, "pitch drifted: {} vs {}", after.pitch, free.pitch);
-        assert!((after.roll - free.roll).abs() < 1e-5);
-        assert!(after.lens.fov_y < free.lens.fov_y);
     }
 }

@@ -100,8 +100,6 @@ pub struct Reader {
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    #[cfg(test)]
-    crate::counts::lock();
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
@@ -248,11 +246,6 @@ impl Reader {
 
     pub(crate) fn with(source: Arc<dyn Source>, limits: Limits, clock: Arc<dyn Clock>) -> Reader {
         Self::with_threads_primary(source, None, limits, clock, Threads::Global)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_threads(source: Arc<dyn Source>, limits: Limits, clock: Arc<dyn Clock>, threads: Threads) -> Reader {
-        Self::with_threads_primary(source, None, limits, clock, threads)
     }
 
     pub(crate) fn with_threads_primary(

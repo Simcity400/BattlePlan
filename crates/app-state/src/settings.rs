@@ -5,7 +5,7 @@ use scene_style::FloatingSurface;
 use serde::{Deserialize, Serialize};
 
 use crate::document::{Document, Stored};
-use crate::machine::{table, Event, Ignored, Kind, Machine, Outcome, Refusal, Token, Transition};
+use crate::machine::{Event, Ignored, Machine, Outcome, Refusal, Token};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Scheme {
@@ -902,25 +902,7 @@ pub enum ThemeEffect {
     Save { theme: Theme, replacing: Option<String> },
 }
 
-impl Kind for ThemeEvent {
-    fn kind(&self) -> &'static str {
-        match self {
-            ThemeEvent::Begin { .. } => "begin",
-            ThemeEvent::Edit(_) => "edit",
-            ThemeEvent::Half(_) => "half",
-            ThemeEvent::Save => "save",
-            ThemeEvent::Cancel => "cancel",
-        }
-    }
-}
-
 impl Event for ThemeEvent {}
-
-impl Kind for ThemeEffect {
-    fn kind(&self) -> &'static str {
-        "save"
-    }
-}
 
 impl ThemeEditor {
     pub fn unsaved(&self) -> Option<&str> {
@@ -948,16 +930,6 @@ impl ThemeEditor {
 impl Machine for ThemeEditor {
     type Event = ThemeEvent;
     type Effect = ThemeEffect;
-
-    const TABLE: &'static [Transition] = table! {
-        "closed", "begin" => "editing";
-        "editing", "edit" => "editing";
-        "editing", "half" => "editing";
-        "editing", "save" => "closed" ["save"];
-        "editing", "save" => "closed";
-        "editing", "cancel" => "closed";
-    };
-    const RESTING: &'static [&'static str] = &["closed", "editing"];
 
     fn step(&mut self, event: ThemeEvent) -> Outcome<ThemeEffect> {
         match (&*self, event) {

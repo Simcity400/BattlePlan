@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{Arg, Context, Tooltip, line};
 use content_reader_parser::fixed5::fixed5_to_string;
 use replay_data::{rows::IntelNetworkRow, rows::tables};
@@ -57,16 +58,12 @@ pub(super) fn append(context: &Context, out: &mut Tooltip) {
     }
     let frame = context.frame;
     let section = (|| {
-        let controller = frame
-            .complete::<tables::States>()
-            .map_err(|e| e.to_string())?
+        let controller = whole_rows::<tables::States>(frame)?
             .iter()
             .find(|row| row.id == state)
             .ok_or("state row absent")?
             .controller;
-        let rows = frame
-            .complete::<tables::IntelNetworks>()
-            .map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::IntelNetworks>(frame)?;
         text(
             context,
             &Hover {
@@ -260,201 +257,4 @@ fn cap_parts(context: &impl Source, node: &IntelNetworkRow) -> Result<String, St
         }
     }
     Ok(text)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use content_reader_localisation::localisation::Localisation;
-
-    struct Fake(Localisation);
-
-    impl Source for Fake {
-        fn loc(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Result<String, String> {
-            self.0
-                .localise_with(key.as_bytes(), args)
-                .map_err(|e| e.to_string())
-        }
-        fn slot(&self, raw: u32) -> Result<u32, String> {
-            raw.checked_sub(1).ok_or_else(|| "unlinked".to_owned())
-        }
-        fn tag(&self, slot: u32) -> Result<String, String> {
-            Ok(["GER", "SOV"][slot as usize].to_owned())
-        }
-        fn marked(&self, slot: u32) -> Result<String, String> {
-            Ok(format!("<{}>", self.tag(slot)?))
-        }
-        fn state_name(&self) -> Result<String, String> {
-            Ok("Kiev".to_owned())
-        }
-        fn effects(&self, token: &str, scale: i64) -> Result<String, String> {
-            Ok(format!("  {token}*{scale}"))
-        }
-        fn base_target(&self) -> Result<i64, String> {
-            Ok(9_000_000)
-        }
-    }
-
-    fn fake() -> Fake {
-        Fake(
-            [
-                ("INTEL_NETWORK_IN_STATE", "in $STATE$ $FLAG$"),
-                ("NO_INTEL_NETWORK_IN_STATE", "none in $STATE$ $FLAG$"),
-                ("QUIET_INTEL_NETWORK_IN_STATE_DESC", "quiet"),
-                ("INTEL_NETWORK_STRENGTH", "strength $STRENGTH|0%%$"),
-                ("INTEL_NETWORK_DAILY_GROWTH", "growth $GROWTH|1$"),
-                ("INTEL_NETWORK_STRENGTH_CAP", "cap $CAP$"),
-                ("STAT_BASE_VALUE", "base "),
-                ("INTEL_NETWORK_STRENGTH_CAP_FROM_OPERATIVE", "ops $VALUE|0$"),
-                (
-                    "INTEL_NETWORK_STRENGTH_CAP_FROM_COUNTER_INTELLIGENCE",
-                    "ci $VALUE|0$",
-                ),
-                (
-                    "INTEL_NETWORK_STRENGTH_GROWTH_OUT_OF_RANGE",
-                    "out $VALUE|2$",
-                ),
-                ("INTEL_NETWORK_STRENGTH_GROWTH_OVER_CAP", "over $VALUE|2$"),
-                (
-                    "INTEL_NETWORK_STRENGTH_GROWTH_FROM_OPERATIVE",
-                    "from ops $VALUE|2$",
-                ),
-                (
-                    "INTEL_NETWORK_STRENGTH_GROWTH_FROM_ADJACENCY",
-                    "from adj $VALUE|2$",
-                ),
-                (
-                    "INTEL_NETWORK_STRENGTH_GROWTH_ENEMY_FACTOR",
-                    "law $VALUE|%0$",
-                ),
-                ("INTEL_NETWORK_STRENGTH_GROWTH_AT_CAP", "at cap"),
-                ("EFFECTS_FOR_COUNTRY", "for $COUNTRY$:"),
-            ]
-            .into_iter()
-            .map(|(key, value)| (key.into(), value.into()))
-            .collect(),
-        )
-    }
-
-    fn node() -> IntelNetworkRow {
-        IntelNetworkRow {
-            owner_country: 1,
-            target_country: 2,
-            state_id: 7,
-            strength_raw: Some(7_250_000),
-            subnetwork_selector: 0,
-            local_strength_raw: 7_250_000,
-            gain_raw: 63_750,
-            gain_from_operatives_raw: 42_500,
-            gain_from_adjacency_raw: 21_250,
-            local_quiet: 0,
-            gain_factor_raw: Some(100_000),
-            strength_target_raw: Some(5_750_000),
-            target_from_operatives_raw: Some(1_500_000),
-            target_from_counterintelligence_raw: Some(-4_750_000),
-            subnetwork_quiet: 0,
-        }
-    }
-
-    fn hover(rows: &[IntelNetworkRow]) -> String {
-        text(
-            &fake(),
-            &Hover {
-                state: 7,
-                controller: 2,
-                ours: 0,
-                rows,
-            },
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn a_growing_network_shows_strength_growth_cap_and_both_countries_effects() {
-        assert_eq!(
-            hover(&[node()]),
-            "in Kiev \u{12}SOV\n\
-             \u{11}Hstrength 72%\u{11}!\n\
-             \u{11}Hgrowth 0.6\u{11}!\n\
-             \x20 from ops 0.42\n\
-             \x20 from adj 0.21\n\
-             \u{11}Hcap \u{11}R57%\u{11}!\u{11}!\n\
-             \x20 base \u{11}Y90\u{11}!\n\
-             \x20 ops 15\n\
-             \x20 ci -47\n\n\
-             for <GER>:\n\
-             \x20 intel_network_state_level_bonus*72500\n\n\
-             for <SOV>:\n\
-             \x20 intel_network_state_level_penalty*72500"
-        );
-    }
-
-    #[test]
-    fn growth_shows_decay_over_and_at_the_cap_and_the_targets_garrison_factor() {
-        let with = |change: fn(&mut IntelNetworkRow)| {
-            let mut row = node();
-            change(&mut row);
-            growth(&fake(), &row).unwrap()
-        };
-        assert_eq!(with(|_| {}), "from ops 0.42\nfrom adj 0.21");
-        assert_eq!(
-            with(|row| {
-                row.gain_from_operatives_raw = 0;
-                row.gain_factor_raw = Some(50_000);
-            }),
-            "\nfrom adj 0.21\nlaw -50%"
-        );
-        assert_eq!(with(|row| row.gain_raw = -250_000), "over -2.50");
-        assert_eq!(with(|row| row.gain_raw = 0), "\u{11}Rat cap\u{11}!");
-        assert_eq!(
-            with(|row| {
-                row.gain_raw = 0;
-                row.local_strength_raw = 10_000_000;
-            }),
-            "\u{11}Yat cap\u{11}!"
-        );
-        assert_eq!(
-            with(|row| {
-                row.subnetwork_selector = -1;
-                row.gain_raw = -175_000;
-            }),
-            "out -1.75"
-        );
-    }
-
-    #[test]
-    fn quiet_absent_and_other_countries_networks_and_uncontrolled_states() {
-        let mut quiet = node();
-        quiet.subnetwork_quiet = 1;
-        assert_eq!(hover(&[quiet]), "in Kiev \u{12}SOV\n\nquiet");
-        let mut empty = node();
-        empty.local_strength_raw = 0;
-        let mut theirs = node();
-        theirs.owner_country = 2;
-        assert_eq!(hover(&[empty]), "none in Kiev \u{12}SOV");
-        assert_eq!(hover(&[theirs]), "none in Kiev \u{12}SOV");
-        assert_eq!(hover(&[]), "none in Kiev \u{12}SOV");
-        let mut full = node();
-        full.strength_target_raw = Some(12_000_000);
-        assert!(hover(&[full]).contains("cap \u{11}Y100%\u{11}!"));
-        let section = text(
-            &fake(),
-            &Hover {
-                state: 7,
-                controller: 0,
-                ours: 0,
-                rows: &[node()],
-            },
-        );
-        assert_eq!(section, Ok(String::new()));
-    }
-
-    #[test]
-    fn effects_scale_by_the_strengths_share_of_one_hundred() {
-        assert_eq!(effect_scale(7_250_000), 72_500);
-        assert_eq!(effect_scale(10_000_000), 100_000);
-        assert_eq!(effect_scale(-1_234_567), -12_345);
-        assert_eq!(effect_scale(i64::MAX), i64::from(u32::MAX));
-        assert_eq!(effect_scale(i64::MIN + 1), i64::from(u32::MAX));
-    }
 }

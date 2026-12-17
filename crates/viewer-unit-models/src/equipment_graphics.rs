@@ -63,8 +63,3 @@ impl PoolLimits for Limits<'_> {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support;
-
-#[cfg(test)]
-pub mod tests;

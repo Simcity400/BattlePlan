@@ -49,9 +49,6 @@ pub mod glass {
         MATERIAL | unit(window[0]) | unit(window[1]) << 8 | rim << 16 | if solid { SOLID } else { 0 } | grain << 24
     }
 
-    pub fn is_material(packed: u32) -> bool {
-        packed & MATERIAL != 0
-    }
 
     pub const LENS: u32 = 1 << 30;
     pub const REFRACTS: u32 = 1 << 8;
@@ -140,7 +137,4 @@ impl SlotRecord {
         }
     }
 
-    pub fn opacity_at(&self, clock: f32) -> f32 {
-        self.wave().map_or(self.opacity, |w| w.at(self.opacity, clock))
-    }
 }

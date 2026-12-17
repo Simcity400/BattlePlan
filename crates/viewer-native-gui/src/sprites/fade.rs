@@ -319,9 +319,6 @@ fn fragment_main(fragment: CompositeFragment) -> @location(0) vec4<f32> {
 }
 "#;
 
-#[cfg(test)]
-mod tests;
-
 impl Program {
     fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

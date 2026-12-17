@@ -21,8 +21,6 @@ use viewer_native_gui::native_windows::{
 };
 use viewer_native_gui::sprites::{Batch, layer};
 use viewer_runtime::unit_handle::Unit;
-#[cfg(test)]
-use viewer_counter_kit::{CounterColorMode, CounterSettings};
 use std::collections::{HashMap, HashSet};
 use viewer_engagements::combat_selection::Hit;
 use viewer_engagements::combat_selection::Selection;
@@ -34,8 +32,6 @@ use viewer_native_gui::gui_resources::hit_rectangle;
 use viewer_native_gui::gui_resources::noted_cause;
 use viewer_native_gui::gui_resources::refused_cause;
 use viewer_native_gui::gui_resources::viewport as gui_resources_viewport;
-#[cfg(test)]
-use viewer_native_gui::icon_windows::visible_layout_kept;
 use viewer_native_gui::icon_windows::{Painted, Retry, visible_layout_flagged};
 use viewer_native_gui::icon_windows::{POOL_EXHAUSTED, admission, frame, point, rectangle_admitted};
 use viewer_native_gui::sprites::hovered_layer;
@@ -2323,16 +2319,6 @@ fn layout_stamped_arc_flagged(
     }
 }
 
-fn layout_stamped_arc(
-    instance: &Instance,
-    window: &native::Element,
-    resources: &dyn native_gui::Resources,
-    regions: bool,
-    stamp: Option<u64>,
-) -> Result<Option<Arc<Layout>>, Vec<native_gui::Refusal>> {
-    layout_stamped_arc_flagged(instance, window, resources, regions, stamp, None)
-}
-
 fn layout_stamped(
     instance: &Instance,
     window: &native::Element,
@@ -2354,7 +2340,7 @@ fn read_grids(
     stamp: Option<u64>,
 ) -> (Option<Arc<Layout>>, Option<String>) {
     let _profile = viewer_runtime::profiling::span("dc_nu_grid_layout");
-    match layout_stamped_arc(instance, window, resources, false, stamp) {
+    match layout_stamped_arc_flagged(instance, window, resources, false, stamp, None) {
         Ok(laid) => (laid, None),
         Err(refusals) => (
             None,
@@ -3997,6 +3983,3 @@ fn draw_ports(
     batch.at_anchor(None);
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

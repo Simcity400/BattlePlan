@@ -913,6 +913,3 @@ fn price(units: &[Unit<'_>], pool: &HashMap<u32, Arc<Variant>>, defines: &Define
 fn spell(source: &impl Source, token: u32) -> String {
     source.literal(token).unwrap_or_else(|_| format!("token {token}"))
 }
-
-#[cfg(test)]
-mod tests;

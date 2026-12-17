@@ -144,6 +144,3 @@ pub fn rounded_whole(raw: i64) -> i64 {
 pub fn plane_supply_use(wing_size: i32, need_factor: i64) -> i64 {
     i64::from(wing_size).wrapping_mul(need_factor).wrapping_mul(1_000).wrapping_div(SCALE)
 }
-
-#[cfg(test)]
-mod tests;

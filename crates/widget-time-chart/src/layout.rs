@@ -922,14 +922,6 @@ fn head_of(model: &TimeChartModel, next: Option<&TimeChartModel>, key: &RowKey, 
     Some(Head { from, now, next, shown: shown? })
 }
 
-pub fn layout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>) -> ChartLayout {
-    stack(model, next, state, body, cx, None)
-}
-
-pub fn relayout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, TimeChart>) -> ChartLayout {
-    stack(model, next, state, body, cx, Some(previous))
-}
-
 fn percents(format: &widget_core::Format) -> bool {
     use widget_core::Format;
     match format {
@@ -944,7 +936,7 @@ pub fn stacks(model: &TimeChartModel, body: Rect, cx: &Ctx<'_>) -> bool {
     spec.form == Form::Share && !percents(&spec.format) && !spec.split && spec.months.is_none() && widget_core::natural::tall(&cx.styles.frame, body.height())
 }
 
-fn stack(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, TimeChart>>) -> ChartLayout {
+pub fn layout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, TimeChart>>) -> ChartLayout {
     if !stacks(model, body, cx) {
         return layout_from(model, next, state, body, cx, previous, Plot::ONLY);
     }

@@ -271,6 +271,3 @@ pub fn province_at(map: &MapData, [x, z]: [i64; 2]) -> u32 {
     let row = map.height as usize - 1 - z as usize;
     map.province_ids[row * map.width as usize + x as usize]
 }
-
-#[cfg(test)]
-mod tests;

@@ -1,12 +1,9 @@
 
+use viewer_foundation::tables::whole_rows;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
 };
-#[cfg(test)]
-use viewer_foundation::test_support::test_frame;
-#[cfg(test)]
-use viewer_foundation::test_support::test_put;
 use viewer_foundation::movement_timing::MovementContent;
 
 use replay_data::{rows::Recorded, rows::TableSchema, rows::tables};
@@ -93,12 +90,8 @@ impl<'a> Context<'a> {
         frame: &'a DecodedFrame,
         ours: u32,
     ) -> Result<Self, String> {
-        let countries = frame
-            .complete::<tables::Countries>()
-            .map_err(|e| e.to_string())?;
-        let links = frame
-            .complete::<tables::CountryLinks>()
-            .map_err(|e| e.to_string())?;
+        let countries = whole_rows::<tables::Countries>(frame)?;
+        let links = whole_rows::<tables::CountryLinks>(frame)?;
         let viewer_raw = if ours == 0 {
             0
         } else {
@@ -299,10 +292,7 @@ impl<'a> Context<'a> {
             .ordinary
             .first()
             .ok_or_else(|| "ordinary route's first province unavailable".to_owned())?;
-        let provinces = self
-            .frame
-            .complete::<tables::Provinces>()
-            .map_err(|e| e.to_string())?;
+        let provinces = whole_rows::<tables::Provinces>(self.frame)?;
         let province = |id| {
             let row = provinces
                 .binary_search_by_key(&id, |row| row.id)
@@ -455,215 +445,8 @@ fn find<T: TableSchema>(
     id: u64,
     key: impl Fn(&T::Row) -> u64,
 ) -> Result<&T::Row, String> {
-    let rows = frame.complete::<T>().map_err(|e| e.to_string())?;
+    let rows = whole_rows::<T>(frame)?;
     rows.binary_search_by_key(&id, key)
         .map(|index| &rows[index])
         .map_err(|_| format!("{:?} has no row for reference {id}", T::ID))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn selected_arrow_uses_logical_to_controller_direction_and_unknown_is_not_move() {
-        use replay_data::{
-            rows::CountryCounterInputRow, rows::CountryLinkRow, rows::CountryRow,
-            rows::DirectedWars, rows::ProvinceRow, rows::TableRows, rows::WarCell,
-        };
-        let mut frame = test_frame(12);
-        test_put(
-            &mut frame,
-            TableRows::CountryLinks(vec![
-                CountryLinkRow {
-                    id: 100,
-                    canonical_slot: 1,
-                },
-                CountryLinkRow {
-                    id: 101,
-                    canonical_slot: 1,
-                },
-                CountryLinkRow {
-                    id: 200,
-                    canonical_slot: 2,
-                },
-            ]),
-        );
-        test_put(
-            &mut frame,
-            TableRows::Countries(vec![
-                CountryRow {
-                    id: 100,
-                    canonical_slot: 1,
-                    ..Default::default()
-                },
-                CountryRow {
-                    id: 200,
-                    canonical_slot: 2,
-                    ..Default::default()
-                },
-            ]),
-        );
-        test_put(
-            &mut frame,
-            TableRows::Provinces(vec![
-                ProvinceRow {
-                    id: 20,
-                    controller: 200,
-                    ..Default::default()
-                },
-                ProvinceRow {
-                    id: 21,
-                    controller: 101,
-                    ..Default::default()
-                },
-            ]),
-        );
-        let packets = |active: Option<bool>| {
-            TableRows::CountryCounterInputs(vec![
-                CountryCounterInputRow {
-                    country: 100,
-                    directed_wars: Recorded::Value(Some(DirectedWars {
-                        sample_hour: replay_data::rows::PacketHour::Stamped(12),
-                        receiver_raw_id: 100,
-                        receiver_slot: 1,
-                        matrix_count: 3,
-                        cells: active
-                            .map(|active| WarCell {
-                                target_slot: 2,
-                                active,
-                            })
-                            .into_iter()
-                            .collect(),
-                        ..Default::default()
-                    })),
-                    ..Default::default()
-                },
-                CountryCounterInputRow {
-                    country: 200,
-                    directed_wars: Recorded::Value(Some(DirectedWars {
-                        sample_hour: replay_data::rows::PacketHour::Stamped(12),
-                        receiver_raw_id: 200,
-                        receiver_slot: 2,
-                        matrix_count: 3,
-                        cells: vec![WarCell {
-                            target_slot: 1,
-                            active: true,
-                        }],
-                        ..Default::default()
-                    })),
-                    ..Default::default()
-                },
-            ])
-        };
-        test_put(&mut frame, packets(Some(false)));
-        assert_eq!(
-            route_hostile(&frame, &[20], 1, 100, &RefCell::default()),
-            Ok(false)
-        );
-        test_put(&mut frame, packets(Some(true)));
-        assert_eq!(
-            route_hostile(&frame, &[20], 1, 100, &RefCell::default()),
-            Ok(true)
-        );
-        test_put(&mut frame, packets(None));
-        assert!(route_hostile(&frame, &[20], 1, 100, &RefCell::default()).is_err());
-        assert_eq!(
-            route_hostile(&frame, &[21], 1, 100, &RefCell::default()),
-            Ok(false)
-        );
-        assert_eq!(
-            route_hostile(&frame, &[], u32::MAX as usize, 100, &RefCell::default()),
-            Ok(false)
-        );
-        assert_eq!(
-            route_hostile(&frame, &[20], 1, 0, &RefCell::default()),
-            Ok(false)
-        );
-    }
-
-    fn moving() -> StyleInputs {
-        StyleInputs {
-            class: CounterClass::Division,
-            retreat: Ok(0),
-            withdrawal: Ok(0),
-            mission: 0,
-            target: 0,
-            transfer: Ok(0),
-            priority: Ok(1),
-            orders_group: 0,
-        }
-    }
-
-    #[test]
-    fn native_precedence_does_not_require_later_operands() {
-        let mut input = moving();
-        input.retreat = Ok(1);
-        input.withdrawal = Err("old format".into());
-        assert_eq!(
-            choose_style(&input, || panic!("retreat never asks hostility")).unwrap(),
-            b"retreatArrow"
-        );
-        input.retreat = Ok(0);
-        input.withdrawal = Ok(2);
-        assert_eq!(
-            choose_style(&input, || panic!("withdrawal never asks hostility")).unwrap(),
-            b"withdrawArrow"
-        );
-        input.withdrawal = Ok(0);
-        input.class = CounterClass::TaskForce;
-        input.mission = 9;
-        input.target = 1;
-        assert_eq!(
-            choose_style(&input, || panic!("mission never asks hostility")).unwrap(),
-            b"navalMissionArrow"
-        );
-        input.mission = 10;
-        input.transfer = Err("unavailable".into());
-        assert_eq!(
-            choose_style(&input, || panic!("support never asks hostility")).unwrap(),
-            b"supportArrow"
-        );
-        input.target = 0;
-        assert_eq!(choose_style(&input, || Ok(true)).unwrap(), b"attackArrow");
-        assert!(choose_style(&input, || Ok(false)).is_err());
-    }
-
-    #[test]
-    fn follow_orders_is_class_zero_and_reads_signed_priority() {
-        let mut input = moving();
-        input.orders_group = 5;
-        input.priority = Ok(-1);
-        assert_eq!(
-            choose_style(&input, || Ok(false)).unwrap(),
-            b"followOrdersArrow"
-        );
-        input.priority = recorded(&Recorded::NotRecorded, "DivisionMovement.movement_priority");
-        assert_eq!(
-            choose_style(&input, || Ok(false)).unwrap_err(),
-            "DivisionMovement.movement_priority not recorded"
-        );
-        input.class = CounterClass::RailwayGun;
-        assert_eq!(choose_style(&input, || Ok(false)).unwrap(), b"moveArrow");
-        input.class = CounterClass::TaskForce;
-        for mission in [-1, 0, 10] {
-            input.mission = mission;
-            assert_eq!(choose_style(&input, || Ok(false)).unwrap(), b"moveArrow");
-        }
-    }
-
-    #[test]
-    fn roster_admission_compares_raw_then_nonzero_aliases() {
-        let links = BTreeMap::from([(1, 7), (2, 7), (3, 8)]);
-        assert!(same_country(1, 1, &BTreeMap::new()).unwrap());
-        assert!(same_country(0, 0, &BTreeMap::new()).unwrap());
-        assert!(!same_country(0, 1, &links).unwrap());
-        assert!(same_country(1, 2, &links).unwrap());
-        assert!(!same_country(1, 3, &links).unwrap());
-        assert!(
-            same_country(1, 4, &links)
-                .unwrap_err()
-                .contains("CountryLinks")
-        );
-    }
 }

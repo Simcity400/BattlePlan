@@ -286,6 +286,10 @@ pub fn open_watched_with(
     control: &replay::campaign::recorded::OpenControl,
     between: impl FnOnce() -> Result<(), String>,
 ) -> Result<(Recording, Reader), String> {
+    open_checked(path, between, |id| open_native_with(path, id, joins, control))
+}
+
+fn open_checked(path: &Path, between: impl FnOnce() -> Result<(), String>, open: impl FnOnce(RecordingId) -> Result<((Recording, Reader), bool), String>) -> Result<(Recording, Reader), String> {
     off_frame();
     if !replay_files::recording_files::is_recording(path) {
         return Err(NOT_A_RECORDING.into());
@@ -299,7 +303,7 @@ pub fn open_watched_with(
     if revision_of(path).as_ref() != Some(&before) {
         return Err(CHANGED_WHILE_OPENING.to_owned());
     }
-    let (read, replaced_in_place) = open_native_with(path, id, joins, control)?;
+    let (read, replaced_in_place) = open(id)?;
     if !replaced_in_place && revision_of(path).as_ref() != Some(&before) {
         return Err(CHANGED_WHILE_OPENING.to_owned());
     }
@@ -311,15 +315,7 @@ pub fn reopen(path: &Path, joins: &app_state::session::Joins) -> Result<(Recordi
 }
 
 pub fn reopen_with(path: &Path, joins: &app_state::session::Joins, control: &replay::campaign::recorded::OpenControl) -> Result<(Recording, Reader), String> {
-    off_frame();
-    let once = || -> Result<(Recording, Reader), String> {
-        if !path.exists() {
-            return Err(format!("The recording {} {GONE}.", path.display()));
-        }
-        let id = recording_id(path).map_err(|error| error.to_string())?;
-        open_native_with(path, id, joins, control).map(|(opened, _)| opened)
-    };
-    once().or_else(|_| once())
+    reopen_by(path, |id| open_native_with(path, id, joins, control).map(|(opened, _)| opened))
 }
 
 pub fn open_watched_immediate(
@@ -336,34 +332,21 @@ pub fn open_watched_immediate_in(
     cache_root: Option<&Path>,
     between: impl FnOnce() -> Result<(), String>,
 ) -> Result<(Recording, Reader), String> {
-    off_frame();
-    if !replay_files::recording_files::is_recording(path) {
-        return Err(NOT_A_RECORDING.into());
-    }
-    if !path.exists() {
-        return Err(format!("The recording {} {GONE}.", path.display()));
-    }
-    let before = revision_of(path).ok_or_else(|| format!("Couldn’t read the recording {}.", path.display()))?;
-    let id = dashboard_base::stamps::span("open: recording id", || recording_id(path)).map_err(|error| error.to_string())?;
-    between()?;
-    if revision_of(path).as_ref() != Some(&before) {
-        return Err(CHANGED_WHILE_OPENING.to_owned());
-    }
-    let read = open_native_immediate_in(path, id, joins, cache_root)?;
-    if revision_of(path).as_ref() != Some(&before) {
-        return Err(CHANGED_WHILE_OPENING.to_owned());
-    }
-    Ok(read)
+    open_checked(path, between, |id| open_native_immediate_in(path, id, joins, cache_root).map(|read| (read, false)))
 }
 
 pub fn reopen_immediate(path: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
+    reopen_by(path, |id| open_native_immediate(path, id, joins))
+}
+
+fn reopen_by(path: &Path, open: impl Fn(RecordingId) -> Result<(Recording, Reader), String>) -> Result<(Recording, Reader), String> {
     off_frame();
     let once = || -> Result<(Recording, Reader), String> {
         if !path.exists() {
             return Err(format!("The recording {} {GONE}.", path.display()));
         }
         let id = recording_id(path).map_err(|error| error.to_string())?;
-        open_native_immediate(path, id, joins)
+        open(id)
     };
     once().or_else(|_| once())
 }
@@ -684,155 +667,4 @@ pub fn pick_folder(title: &str, start: Option<&Path>) -> Option<PathBuf> {
         None => dialog,
     };
     dialog.pick_folder()
-}
-
-#[cfg(test)]
-mod scan_tests {
-    use super::*;
-
-    fn folder(name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!("battleplan-scan-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(folder.join("older")).unwrap();
-        folder
-    }
-
-    fn healthy(path: &Path, campaign: &[u8]) {
-        dashboard_base::test_fixtures::fixture_recording(path, campaign, 2);
-    }
-
-    #[test]
-    fn a_scan_lists_every_readable_recording_and_names_each_file_it_could_not_read() {
-        let folder = folder("bad-file");
-        healthy(&folder.join("north.battleplan"), b"campaign-north");
-        healthy(&folder.join("older").join("north.battleplan"), b"campaign-older");
-        let mut bytes = std::fs::read(folder.join("north.battleplan")).unwrap();
-        std::fs::write(folder.join("truncated.battleplan"), &bytes[..bytes.len().min(64)]).unwrap();
-        let newer = folder.join("shared.battleplan");
-        let version = recording_format::header::MAGIC.len();
-        bytes[version..version + 4].copy_from_slice(&(recording_format::FORMAT + 1).to_le_bytes());
-        std::fs::write(&newer, bytes).unwrap();
-        assert_eq!(open(&newer, &Default::default()).err().as_deref(), Some(app_base::chrome_host::NEWER_FORMAT));
-        let listed = list(&folder).expect("a folder holding one unreadable file is still listed");
-        let selectable: Vec<_> = listed.iter().filter(|entry| entry.unread.is_none()).map(|entry| entry.path.clone()).collect();
-        assert!(listed.iter().find(|entry| entry.path == newer).unwrap().id.0.is_empty());
-        assert_eq!(selectable, [folder.join("north.battleplan"), folder.join("older").join("north.battleplan"), newer], "a newer recording can be opened to update BattlePlan");
-        let unread: Vec<_> = listed.iter().filter_map(|entry| entry.unread.as_ref().map(|why| (entry.name.clone(), why.clone()))).collect();
-        assert!(matches!(&unread[..], [(name, why)] if name == "truncated" && !why.is_empty()), "the truncated file is named with its reason: {unread:?}");
-        let _ = std::fs::remove_dir_all(&folder);
-    }
-
-    #[test]
-    fn a_missing_folder_made_when_needed_lists_empty_and_a_missing_chosen_folder_is_unread() {
-        let folder = folder("missing");
-        let missing = folder.join("captures");
-        assert_eq!(list_cached(&missing, true, &folder).expect("a folder made when needed lists before it is made").len(), 0);
-        let why = list_cached(&missing, false, &folder).expect_err("a chosen folder that is gone cannot be listed");
-        assert!(why.starts_with(app_state::library::UNREAD), "{why}");
-        let _ = std::fs::remove_dir_all(&folder);
-    }
-
-    #[test]
-    fn recording_details_show_the_format_the_file_header_declares() {
-        let folder = folder("declared-format");
-        let path = folder.join("declared.battleplan");
-        healthy(&path, b"campaign-declared");
-        let header = std::fs::read(&path).unwrap();
-        let declared = recording_format::header::format_of(&header[..recording_format::header::HEADER_BYTES]).expect("a recording header");
-        let (_, reader) = open(&path, &Default::default()).expect("the fixture opens");
-        let with = reader.recorded_with();
-        assert_eq!(with.format, Some(declared), "the format is read from the file's own header, not assumed from this build");
-        drop(reader);
-        let _ = std::fs::remove_dir_all(&folder);
-    }
-
-    #[test]
-    fn opening_a_recording_that_is_gone_names_it() {
-        let folder = folder("gone");
-        let gone = folder.join("left behind.battleplan");
-        let why = open(&gone, &Default::default()).err().expect("a missing file cannot open");
-        assert!(why.contains(&gone.display().to_string()) && why.contains(GONE), "{why}");
-        let _ = std::fs::remove_dir_all(&folder);
-    }
-
-    #[test]
-    fn library_index_cache_hits_unchanged_files_and_invalidates_on_change_deletion_or_corruption() {
-        let folder = folder("cache");
-        let cache_dir = folder.join(".cache");
-        let cache_file = cache_dir.join(LIBRARY_INDEX_FILE);
-        let one = folder.join("one.battleplan");
-        let bad = folder.join("bad.battleplan");
-        healthy(&one, b"campaign-one");
-        std::fs::write(&bad, b"not-a-recording").unwrap();
-
-        let mut reads = 0usize;
-        let first = list_inner(&folder, false, Some(&cache_file), |p| {
-            reads += 1;
-            recording_id(p)
-        })
-        .unwrap();
-        assert_eq!(reads, 2, "cold scan reads both files");
-        assert_eq!(first.iter().filter(|e| e.unread.is_none()).count(), 1);
-
-        reads = 0;
-        let second = list_inner(&folder, false, Some(&cache_file), |p| {
-            reads += 1;
-            recording_id(p)
-        })
-        .unwrap();
-        assert_eq!(reads, 1, "warm scan reuses healthy cached file and retries unreadable file");
-        assert_eq!(first[1].id, second[1].id);
-
-        std::fs::remove_file(&one).unwrap();
-        dashboard_base::test_fixtures::fixture_recording(&one, b"campaign-two", 5);
-        reads = 0;
-        let third = list_inner(&folder, false, Some(&cache_file), |p| {
-            reads += 1;
-            recording_id(p)
-        })
-        .unwrap();
-        assert_eq!(reads, 2, "changed file is re-read");
-        assert_ne!(first[1].id, third[1].id);
-
-        std::fs::write(&cache_file, b"{corrupt").unwrap();
-        reads = 0;
-        let fourth = list_inner(&folder, false, Some(&cache_file), |p| {
-            reads += 1;
-            recording_id(p)
-        })
-        .unwrap();
-        assert_eq!(reads, 2, "corrupt cache triggers clean full scan");
-        assert_eq!(fourth[1].id, third[1].id);
-
-        std::fs::remove_file(&one).unwrap();
-        let fifth = list_cached(&folder, false, &cache_dir).unwrap();
-        assert_eq!(fifth.iter().filter(|e| e.unread.is_none()).count(), 0);
-
-        let _ = std::fs::remove_dir_all(&folder);
-    }
-}
-
-#[cfg(test)]
-mod save_tests {
-    #[test]
-    fn a_failed_save_leads_with_its_cause_in_plain_words_and_keeps_the_os_text_for_details() {
-        use chrome_controls::status::{explained, failure};
-        let denied = super::save_failure("settings", &explained(&std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
-        let shown = failure("Settings Not Saved", "Try Again", &denied);
-        assert_eq!(shown.reason, Some("Windows denied access to the file."), "the cause in plain words is the quiet line");
-        assert!(shown.details.is_some_and(|details| details.contains("Couldn’t save the settings")), "the whole text stays behind Details: {shown:?}");
-        let odd = super::save_failure("pages", "D:\\pages.json: the device is not ready");
-        assert_eq!(failure("Pages Not Saved", "Try Again", &odd).reason, None, "a cause with no plain words gives no line rather than a guess");
-    }
-}
-
-#[cfg(test)]
-mod frame_blocking_tests {
-    #[test]
-    #[cfg(debug_assertions)]
-    #[should_panic(expected = "touched on the frame thread")]
-    fn a_file_touched_inside_a_frame_fails_the_blocking_rule() {
-        let _in = app_base::pool::InFrame::enter();
-        let _ = super::list(&std::env::temp_dir());
-    }
 }

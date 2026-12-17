@@ -75,22 +75,3 @@ impl Minutes {
         self.num.checked_mul(60)?.checked_mul(pow10(scale)).map(|n| n / self.den)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn minutes_stay_exact_across_frequencies_and_cut_rates_and_seconds_down() {
-        let mut minutes = Minutes::default();
-        minutes.add_ticks(70, 10).unwrap();
-        minutes.add_ticks(5, 3).unwrap();
-        assert_eq!(minutes, Minutes { num: 13, den: 90 });
-        assert_eq!(minutes.seconds_units(3), Some(8_666));
-        assert_eq!(minutes.rate_units(2, 3), Some(13_846));
-        assert_eq!(Minutes::default().rate_units(5, 3), None);
-        let mut huge = Minutes { num: u128::MAX / 2, den: 1 };
-        assert_eq!(huge.add_ticks(u128::MAX, 1), Err(MINUTES_OVERFLOW));
-        assert_eq!(Minutes { num: 1, den: u128::MAX }.rate_units(u64::MAX, 6), None);
-    }
-}

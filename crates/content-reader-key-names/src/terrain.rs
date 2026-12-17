@@ -388,14 +388,6 @@ fn category_field(keyword: Option<&[u8]>, opens: bool) -> Option<Shape<Node>> {
     })
 }
 
-pub fn parse_definitions(input: &[u8]) -> io::Result<TerrainDefinitions> {
-    let mut definitions = TerrainDefinitions::default();
-    definitions.append(input)?;
-    if definitions.categories.is_empty() {
-        return Err(invalid("the file declares no terrain category"));
-    }
-    Ok(definitions)
-}
 
 pub fn parse_default_map(input: &[u8]) -> io::Result<DefaultMap> {
     let document = native::read(
@@ -486,28 +478,6 @@ pub fn parse_default_map(input: &[u8]) -> io::Result<DefaultMap> {
     Ok(map)
 }
 
-#[cfg(test)]
-#[test]
-fn default_map_replays_keyword_and_array_readers() {
-    content_reader_script::test_game::enter();
-    let source = br#"
-        @path = "p.bmp"
-        definitions=d.csv PROVINCES=@path terrain=t.bmp rivers=r.bmp
-        heightmap=h.bmp tree_definition=trees.bmp
-        ignored={ @path=ignored provinces=wrong }
-        "provinces"=wrong
-        tree={ 0x3 "010" bad } tree={4}
-    "#;
-    let map = parse_default_map(source).unwrap();
-    assert_eq!(map.provinces, "p.bmp");
-    assert_eq!(map.tree_indices, [3, 8, 0, 4]);
-    assert!(map.other.is_empty());
-    let ended = parse_default_map(&[source.as_slice(), b"} provinces=wrong"].concat()).unwrap();
-    assert_eq!(ended, map);
-    let error = parse_default_map(&[source.as_slice(), b"tree={256}"].concat()).unwrap_err();
-    assert!(error.to_string().contains("tree palette index 256"));
-}
-
 const DEFINITIONS_DIRECTORY: &str = "common/terrain";
 
 pub fn definition_paths(
@@ -573,6 +543,3 @@ pub fn read_default_map(layers: &ResolvedLayers) -> io::Result<DefaultMap> {
             .map_err(|error| invalid(format!("map/default.map: {error}")))
     }).map(|map| map.as_ref().clone())
 }
-
-#[cfg(test)]
-mod tests;

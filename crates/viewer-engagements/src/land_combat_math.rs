@@ -111,12 +111,6 @@ impl ScoreDefines {
         })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub const FIXTURE: Self = Self {
-        avoid_with_defence: 7_300_000,
-        avoid_without_defence: 4_700_000,
-        organisation_die: 6,
-    };
 }
 
 fn fixed_mul(a: i64, b: i64) -> i64 {
@@ -353,6 +347,3 @@ fn comparison_ratio(value: i64, denominator: i64) -> i64 {
         value.wrapping_mul(100_000) / denominator
     }
 }
-
-#[cfg(test)]
-mod tests;

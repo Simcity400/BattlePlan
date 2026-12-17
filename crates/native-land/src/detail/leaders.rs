@@ -2,7 +2,6 @@
 use dataset::rows::{label, reason};
 use dataset::stream_replay::{HistoryReplay, Run};
 use dataset::{ART, NAME, State};
-use game_model::calendar::game_date;
 use game_model::leader_career::{
     COMMAND_ARMY_GROUP, COMMAND_NAVY, KIND_NAVY, LeaderRank, experience_points_text, experience_progress, experience_whole, leader_rank_cmp,
 };
@@ -10,7 +9,7 @@ use views::{Base, Gain, Slice};
 use widget_data::date::format_day;
 use widget_data::model::{Cell, RowKey};
 use widget_data::value::Reason;
-use widget_data::{Art, Bound, Text, TextValue, Value};
+use widget_data::{Art, TextValue, Value};
 
 use crate::leader_career::{
     ATTACK, COUNTRY as CAREER_COUNTRY, DATE_HOUR, DATE_KIND, DEFENSE, EXPERIENCE, FLAG, FOUGHT, FOURTH, LEADER_KIND, LOST, MAX_SKILL, PARENT, RANK,
@@ -21,6 +20,8 @@ use crate::leader_choices::{
     COMPONENTS_SUM, COUNTRY as CHOICE_COUNTRY, FOUGHT as CHOICE_FOUGHT, KIND as CHOICE_KIND, SERVING, SKILL as CHOICE_SKILL, WON as CHOICE_WON,
 };
 use crate::leader_commands::{command_kind_of, command_source_of, formation_row_key, is_trait_key};
+use crate::career_views::{cell_text, cell_value, partial_text, whole_i64};
+use crate::leader_choices::base_tag;
 
 pub const DETAIL: &str = "leaders:dossier";
 
@@ -97,14 +98,6 @@ pub enum TraitDateRead {
 }
 
 impl TraitDateRead {
-    pub fn short_label(&self) -> String {
-        match self {
-            Self::HeldBefore(hour) | Self::Gained(hour) | Self::FirstObserved(hour) => {
-                game_date(*hour).map_or_else(|| format_day(*hour), |d| d.year.to_string())
-            }
-            Self::NotRecorded(_) => "date not recorded".to_owned(),
-        }
-    }
 
     pub fn detail_label(&self) -> String {
         match self {
@@ -193,24 +186,6 @@ fn safe_reason(text: &str) -> Reason {
     reason(if text.trim().is_empty() { UNREASONED } else { text })
 }
 
-fn partial_text(words: &str, why: Reason) -> TextValue {
-    match Text::new(words) {
-        Ok(text) => TextValue::Partial { text, reason: why, bound: Bound::Partial },
-        Err(_) => TextValue::NotRecorded(why),
-    }
-}
-
-fn cell_text(cell: &Cell, fallback: &str) -> TextValue {
-    match cell {
-        Cell::Text(tv) => tv.clone(),
-        _ => TextValue::NotRecorded(reason(fallback)),
-    }
-}
-
-fn cell_value(cell: &Cell, fallback: &str) -> Value {
-    cell.value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(fallback)))
-}
-
 fn known_str(cell: &Cell) -> Option<&str> {
     match cell {
         Cell::Text(TextValue::Known(t)) => Some(t.as_str()),
@@ -218,16 +193,8 @@ fn known_str(cell: &Cell) -> Option<&str> {
     }
 }
 
-fn whole_i64(cell: &Cell) -> Option<i64> {
-    cell.value().and_then(Value::measured).and_then(|f| i64::try_from(f.trunc()).ok())
-}
-
 fn raw_i64(value: &Value) -> Option<i64> {
     value.measured().and_then(|f| i64::try_from(f.trunc()).ok())
-}
-
-fn base_tag(text: &str) -> &str {
-    text.split_once('#').map_or(text, |(tag, _)| tag)
 }
 
 fn component_labels(kind: Option<u8>) -> [&'static str; 4] {

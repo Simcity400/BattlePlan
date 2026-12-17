@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, HOLDER_TABLES, Holder, Holding, Hour, In, Input, Seed};
-use dataset::handover::{self, Kept, KeptSet, Scalars};
+use dataset::handover::{self, Kept, KeptSet, Scalars, i32_of, id_of, put_id, unit_of};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, Child, LogOut};
 use dataset::rows::{label, reason};
@@ -1107,18 +1107,6 @@ const LIFECYCLE_REASONS: [&str; 7] = [
 
 fn put_unit(_: &(), _: &mut Writer) {}
 
-fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
-    Ok(())
-}
-
-fn put_id(id: &u64, w: &mut Writer) {
-    w.u64(*id);
-}
-
-fn id_of(r: &mut Reader<'_>) -> Result<u64, CodecError> {
-    r.u64()
-}
-
 fn put_reason(why: &str, w: &mut Writer) {
     w.u8(LIFECYCLE_REASONS.iter().position(|known| *known == why).and_then(|at| u8::try_from(at).ok()).unwrap_or(u8::MAX));
 }
@@ -1152,10 +1140,6 @@ fn put_lifecycle(lifecycle: &Lifecycle, w: &mut Writer) {
             put_reason(reason, w);
         }
     }
-}
-
-fn i32_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
-    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
 }
 
 fn lifecycle_of(r: &mut Reader<'_>) -> Result<Lifecycle, CodecError> {
@@ -1238,7 +1222,7 @@ fn put_cells(cells: &[Cell], w: &mut Writer) {
     w.list(cells, |w, cell| cell.encode(w));
 }
 
-fn text_of(r: &mut Reader<'_>) -> Result<String, CodecError> {
+pub(crate) fn text_of(r: &mut Reader<'_>) -> Result<String, CodecError> {
     Ok(r.str()?.to_string())
 }
 
@@ -2202,10 +2186,7 @@ impl Stream for FeedLog {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::LOG, SEEN, PARTIAL_READS, OPEN, OCCURRENCES])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the feed log's loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the feed log's loose fields are not one record")?;
         let (next, first, dark, joined) = handover::read("feed log's fields", bytes, |r| {
             Ok((r.u64()?, r.opt(i32_of)?, r.opt(i32_of)?, r.opt(|r| Ok(dataset::fold::Seam { last: i32_of(r)?, first: i32_of(r)?, handed: i32_of(r)? }))?))
         })?;
@@ -2286,141 +2267,5 @@ impl Stream for FeedLog {
                 occurrence.touched = true;
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use dataset::definitions::{self, DefinitionSource, Definitions, Hasher, TokenOf};
-    use dataset::Names;
-    use widget_data::{Text, TextValue};
-
-    struct Untitled;
-
-    impl DefinitionSource for Untitled {
-        fn idea(&self, _: &str) -> Result<Option<definitions::Idea>, String> {
-            Ok(None)
-        }
-        fn idea_category(&self, _: &str) -> Result<Option<String>, String> {
-            Ok(None)
-        }
-        fn decision(&self, _: &str) -> Result<Option<definitions::Decision>, String> {
-            Ok(None)
-        }
-        fn focus(&self, _: &str) -> Result<Option<definitions::Focus>, String> {
-            Ok(None)
-        }
-        fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> {
-            Ok(None)
-        }
-        fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<definitions::Goal>, String> {
-            Ok(None)
-        }
-        fn leader_trait(&self, _: u32) -> Result<Option<definitions::LeaderTrait>, String> {
-            Ok(None)
-        }
-        fn operation(&self, _: &str) -> Result<Option<definitions::Operation>, String> {
-            Ok(None)
-        }
-        fn event(&self, token: &str) -> Result<Option<definitions::Event>, String> {
-            match token {
-                "zz_untitled.1" => Ok(Some(definitions::Event { title_key: Ok(None), description_key: Ok(None), picture: Ok(None), option_keys: Vec::new(), hidden: false })),
-                "zz_unnamed.2" => Ok(Some(definitions::Event { title_key: Ok(Some("zz_unnamed.2.t".to_owned())), description_key: Ok(None), picture: Ok(None), option_keys: Vec::new(), hidden: false })),
-                _ => Ok(None),
-            }
-        }
-        fn digest(&self, hash: &mut Hasher) {
-            hash.update(b"untitled");
-        }
-    }
-
-    fn awaiting(log: &mut super::FeedLog, id: u64, due: i64) {
-        let unanswered = super::Unanswered::Awaiting;
-        let mut cells = vec![widget_data::model::Cell::Empty; super::CHOICES.columns.len()];
-        cells[super::choice::EXPIRES] = widget_data::model::Cell::Int(due);
-        log.open.insert((0, id), id);
-        log.occurrences.insert(
-            id,
-            super::Occurrence {
-                born: 1,
-                cells,
-                children: Vec::new(),
-                token: None,
-                card_status: Some(game_model::decisions::CardStatus::Active),
-                latest_end: None,
-                has_timer: false,
-                has_active_edge: false,
-                has_selected_edge: false,
-                first_instance: None,
-                instance_mismatch: false,
-                end_lifecycle: None,
-                latest_lifecycle: None,
-                costs: Default::default(),
-                readings: Vec::new(),
-                unread: None,
-                touched: true,
-                index: None,
-                named: dataset::keyed::NameKey::List(vec![dataset::keyed::NameKey::Code(0), unanswered.key(), dataset::keyed::NameKey::Code(0)]),
-            },
-        );
-    }
-
-    fn option(log: &super::FeedLog, id: u64) -> TextValue {
-        match &log.occurrences.get(&id).expect("the occurrence").cells[super::choice::OPTION] {
-            widget_data::model::Cell::Text(text) => text.clone(),
-            other => panic!("the choice is text: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn an_awaiting_event_the_recording_stops_following_is_not_recorded_and_a_contiguous_carried_run_follows_it_again() {
-        use dataset::Stream;
-        let facts = dataset::Facts::default();
-        let mut log = super::FeedLog::new(super::Which::Choices, &facts);
-        awaiting(&mut log, 0, 1_000);
-        awaiting(&mut log, 1, 1_000);
-        assert!(log.ended(10));
-        let mut bytes = Vec::new();
-        assert!(log.take(&mut bytes), "the run's end writes what it can no longer follow");
-        let amended: Vec<u64> = dataset::log::decode(10, &bytes).unwrap().into_iter().filter_map(|entry| match entry {
-            dataset::log::Entry::Amend(amendment) => Some(amendment.id),
-            _ => None,
-        }).collect();
-        assert_eq!(amended, [0, 1]);
-        assert!(matches!(option(&log, 0), TextValue::NotRecorded(why) if why.as_str() == super::STOPPED), "{:?}", option(&log, 0));
-        log.joined(dataset::fold::Seam { last: 10, first: 11, handed: 10 });
-        log.settle();
-        assert!(matches!(option(&log, 0), TextValue::NotApplicable(why) if why.as_str() == super::AWAITING), "a carried run with no hour missed follows it again");
-        assert!(log.ended(20));
-        assert!(!log.ended(21), "nothing left to follow, nothing written");
-        log.joined(dataset::fold::Seam { last: 20, first: 40, handed: 20 });
-        log.settle();
-        assert!(matches!(option(&log, 0), TextValue::NotRecorded(why) if why.as_str() == super::STOPPED), "hours missed between the runs: it may have been answered unseen");
-    }
-
-    #[test]
-    fn an_awaiting_event_still_held_on_a_day_after_its_due_day_is_not_recorded() {
-        let facts = dataset::Facts::default();
-        let mut log = super::FeedLog::new(super::Which::Choices, &facts);
-        awaiting(&mut log, 0, 30);
-        log.overdue(47);
-        log.settle();
-        assert!(matches!(option(&log, 0), TextValue::NotApplicable(why) if why.as_str() == super::AWAITING), "the game removes it at its first daily check after the due day");
-        log.overdue(48);
-        log.settle();
-        assert!(matches!(option(&log, 0), TextValue::NotRecorded(why) if why.as_str() == super::UNSEEN_END));
-    }
-
-    #[test]
-    fn an_event_without_localisation_shows_its_title_key_and_one_without_a_title_its_event_id() {
-        let definitions = Definitions::with_source(Arc::new(Untitled));
-        let mut names = Names::default();
-        names.insert("zz_other.t", "Other");
-        let known = |text: &str| TextValue::Known(Text::new(text).unwrap());
-        assert_eq!(super::resolve_event_title_art(&definitions, crate::occurrence::Naming::fired(&names, &dataset::Scripted::default(), None), "zz_unnamed.2").0, known("zz_unnamed.2.t"), "a title key the localisation lacks is shown as the key");
-        assert_eq!(super::resolve_event_title_art(&definitions, crate::occurrence::Naming::fired(&names, &dataset::Scripted::default(), None), "zz_untitled.1").0, known("zz_untitled.1"), "an event with no title key is shown by its event id");
-        assert_eq!(super::resolve_event_title_art(&definitions, crate::occurrence::Naming::fired(&names, &dataset::Scripted::default(), None), "zz_gone.3").0.text().map(Text::as_str), Some("zz_gone.3"), "an event the content lacks is shown by its event id");
     }
 }

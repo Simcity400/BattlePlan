@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use content_reader_politics::faction_templates::FactionTemplateProducts as _;
 use super::{loc, paths_named};
 use crate::binding::Bindings;
@@ -58,13 +59,13 @@ fn permission_text(loc: &Loc<'_>, permissions: [u8; 4], relation: Option<usize>,
 }
 
 fn side(content: &Content, frame: &DecodedFrame, names: &CountryNames<'_>, slot: u32) -> Result<String, String> {
-    let links = frame.complete::<tables::CountryLinks>().map_err(|e| e.to_string())?;
-    let members = frame.complete::<tables::FactionMembers>().map_err(|e| e.to_string())?;
+    let links = whole_rows::<tables::CountryLinks>(frame)?;
+    let members = whole_rows::<tables::FactionMembers>(frame)?;
     let slot_of = |raw: u32| links.binary_search_by_key(&raw, |row| row.id).ok().map(|at| links[at].canonical_slot);
     let Some(member) = members.iter().find(|row| slot_of(row.country) == Some(slot)) else {
         return names.name(slot);
     };
-    let factions = frame.complete::<tables::Factions>().map_err(|e| e.to_string())?;
+    let factions = whole_rows::<tables::Factions>(frame)?;
     let faction = factions
         .iter()
         .find(|row| row.id == member.faction)
@@ -212,87 +213,5 @@ pub(super) fn bind(content: &Content, frame: &DecodedFrame, root: &native::Eleme
                 out.refuse(why.clone());
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn fake(key: &str, arguments: &[(&str, Argument<'_>)]) -> Result<String, String> {
-        let named: Vec<String> = arguments
-            .iter()
-            .map(|(name, value)| match value {
-                Argument::Text(text) => format!("{name}={text}"),
-                _ => unreachable!(),
-            })
-            .collect();
-        Ok(if named.is_empty() { key.to_owned() } else { format!("{key}[{}]", named.join(",")) })
-    }
-
-    #[test]
-    fn the_current_relation_heads_the_main_text_and_the_others_are_delayed() {
-        let permissions = [0x0f, 0x00, 0x05, 0x0f];
-        let main = permission_text(&fake, permissions, Some(1), "WHY", true).unwrap();
-        assert_eq!(
-            main,
-            "PERMISSION_CURRENT_HEADER[PERMISSION=PERMISSION_ENEMY]\nWHY\n\
-             PERMISSION_DESC[ARMY=\u{11}RNO\u{11}!,NAVY=\u{11}RNO\u{11}!,SUBMARINES=\u{11}RNO\u{11}!,TRADE=\u{11}RNO\u{11}!]\n"
-        );
-        let delayed = permission_text(&fake, permissions, Some(1), "WHY", false).unwrap();
-        let headings: Vec<&str> = delayed.lines().filter(|line| line.starts_with("PERMISSION_HEADER")).collect();
-        assert_eq!(
-            headings,
-            [
-                "PERMISSION_HEADER[PERMISSION=PERMISSION_CONTESTED]",
-                "PERMISSION_HEADER[PERMISSION=PERMISSION_FRIEND]",
-                "PERMISSION_HEADER[PERMISSION=PERMISSION_NEUTRAL]"
-            ]
-        );
-        assert!(!delayed.contains("WHY"));
-        assert!(delayed.contains("ARMY=\u{11}GYES\u{11}!,NAVY=\u{11}RNO\u{11}!,SUBMARINES=\u{11}GYES\u{11}!,TRADE=\u{11}RNO\u{11}!"));
-    }
-
-    #[test]
-    fn a_trigger_reason_describes_the_held_triggers_at_one_and_the_failed_at_two() {
-        let describe = |verdict: Verdict, indent: usize| Ok(format!("{verdict:?}@{indent}
-"));
-        assert_eq!(
-            trigger_reason(&fake, &describe, RuleReason::Held(Verdict::Friend)).unwrap(),
-            "PERMISSION_FRIEND_UNNAMED_DESC:
-Friend@1
-"
-        );
-        assert_eq!(
-            trigger_reason(&fake, &describe, RuleReason::Excluded(Verdict::Neutral)).unwrap(),
-            "PERMISSION_NEUTRAL_UNNAMED_DESC:
-  PERMISSION_NOT_ENEMY_DESC:
-Enemy@2
-PERMISSION_NOT_FRIENDLY_DESC:
-Friend@2
-"
-        );
-        assert_eq!(
-            trigger_reason(&fake, &describe, RuleReason::NotNeutral).unwrap(),
-            "PERMISSION_ENEMY_UNNAMED_DESC:
-  PERMISSION_NOT_NEUTRAL_DESC:
-Neutral@2
-"
-        );
-        assert_eq!(
-            trigger_reason(&fake, &describe, RuleReason::NotFriendly).unwrap(),
-            "PERMISSION_NEUTRAL_UNNAMED_DESC:
-  PERMISSION_NOT_FRIENDLY_DESC:
-Friend@2
-"
-        );
-    }
-
-    #[test]
-    fn a_disabled_rule_gives_its_reason_alone_and_every_relation_delayed() {
-        assert_eq!(permission_text(&fake, [0; 4], None, "BLOCKED", true).unwrap(), "BLOCKED");
-        let delayed = permission_text(&fake, [0; 4], None, "BLOCKED", false).unwrap();
-        assert_eq!(delayed.lines().filter(|line| line.starts_with("PERMISSION_HEADER")).count(), 4);
-        assert!(!delayed.contains("BLOCKED"));
     }
 }

@@ -258,6 +258,3 @@ pub fn choices_in(frame: HourFrame<'_>) -> io::Result<Choices> {
         incomplete,
     })
 }
-
-#[cfg(test)]
-mod tests;

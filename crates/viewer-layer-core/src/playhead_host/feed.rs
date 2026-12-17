@@ -26,7 +26,7 @@ pub struct ReaderClock {
 
 impl ReaderClock {
     pub fn new(first: Hour, last: Hour, hour: Hour) -> Self {
-        let speed = playhead::Settings::default().speed;
+        let speed = 1440.0;
         let clock = Self { clock: Mutex::new(Clock::new(first, last, speed)), epoch: AtomicU64::new(0), pace: Mutex::new((speed, step_rate())), first, last, anchors: Anchors::default() };
         Clocks::seek(&clock, hour);
         clock
@@ -58,9 +58,6 @@ impl ReaderClock {
         self.anchors.exact(self, hour, decided)
     }
 
-    pub fn resume_after_seek(&self, hour: Hour, fraction: f64, join_running: bool, speed: f64, now: Instant) -> (Hour, f64) {
-        self.anchors.resume_after_seek(self, hour, fraction, join_running, speed, now)
-    }
 
     fn state(&self, now: Instant) -> (u64, Option<Hour>) {
         let mut clock = lock(&self.clock);
@@ -249,10 +246,6 @@ pub struct ReaderFeed {
     late_run: u32,
     stride_boost: u8,
     on_time_run: u32,
-    #[cfg(test)]
-    sync_reads: u64,
-    #[cfg(test)]
-    ahead_hits: u64,
 }
 
 pub enum Fed {
@@ -280,10 +273,6 @@ impl ReaderFeed {
             late_run: 0,
             stride_boost: 0,
             on_time_run: 0,
-            #[cfg(test)]
-            sync_reads: 0,
-            #[cfg(test)]
-            ahead_hits: 0,
         }
     }
 
@@ -292,32 +281,6 @@ impl ReaderFeed {
             let last = self.clock.range().1;
             self.ahead = Some(LookAhead::spawn(self.tables.reading(), last));
         }
-    }
-
-    #[cfg(test)]
-    pub fn enable_manual_ahead(&mut self) {
-        let last = self.clock.range().1;
-        self.ahead = Some(LookAhead::manual(self.tables.reading(), last));
-    }
-
-    #[cfg(test)]
-    pub fn pump_ahead(&mut self) -> bool {
-        self.ahead.as_mut().is_some_and(LookAhead::pump)
-    }
-
-    #[cfg(test)]
-    pub fn ahead_produced(&self) -> u64 {
-        self.ahead.as_ref().map_or(0, LookAhead::produced)
-    }
-
-    #[cfg(test)]
-    pub fn ahead_hits(&self) -> u64 {
-        self.ahead_hits
-    }
-
-    #[cfg(test)]
-    pub fn sync_reads(&self) -> u64 {
-        self.sync_reads
     }
 
     pub fn composing_superseded(&self, composing_hour: Option<Hour>, epoch: u64) -> bool {
@@ -608,10 +571,6 @@ impl ReaderFeed {
                     {
                         moved = fallback;
                     }
-                    #[cfg(test)]
-                    {
-                        self.ahead_hits += 1;
-                    }
                     if let Some(ahead) = self.ahead.as_ref() {
                         ahead.follow(rev, line_id, head, stride, &essential_decl, &moving_list, false);
                     }
@@ -658,10 +617,6 @@ impl ReaderFeed {
                 }
                 Err(unread) => return Err(unreadable(head, &unread)),
             }
-        }
-        #[cfg(test)]
-        {
-            self.sync_reads += 1;
         }
         let moved = match moved {
             Ok(Moved::Same | Moved::Step { .. }) if shown.is_none() => {
@@ -794,6 +749,3 @@ fn unreadable(head: Hour, unread: &Unread) -> String {
         Unread::Beyond { through } => format!("hour {head} is beyond the last recorded hour {through}"),
     }
 }
-
-#[cfg(test)]
-mod tests;

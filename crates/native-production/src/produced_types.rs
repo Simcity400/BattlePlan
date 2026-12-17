@@ -5,11 +5,10 @@ use dataset::art::{EquipmentIcon, equipment, equipment_type};
 use dataset::banked::Banked;
 use dataset::categories::{self, Category};
 use dataset::fold::{self, Dataset, Facts, Fold, Hour, In, Input, Seed, Stored};
-use dataset::handover;
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, handover};
 use dataset::keyed::{Keyed, NameKey, Named, Spelled};
 use dataset::rows::reason;
 use dataset::uncounted::Uncounted;
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use replay_data::rows::{ProducedValueRow, ProductionTypeTotalRow, TableId};
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Bound, Fixed, Format, TextValue, Value};
@@ -298,28 +297,12 @@ impl Fold for ProducedTypes {
         self.shown.settle()
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn takes_up_load_hour(&self) -> bool {
@@ -339,10 +322,7 @@ impl Fold for ProducedTypes {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::SHOWN, handover::KEYS, BANK, BANK + 1, BANK + 2, UNCOUNTED, UNCOUNTED + 1])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the produced types' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the produced types' loose fields are not one record")?;
         self.refused = handover::read("produced types' fields", bytes, |r| r.bool())?;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;

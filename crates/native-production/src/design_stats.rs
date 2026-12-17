@@ -5,12 +5,12 @@ use std::sync::Arc;
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown};
 use replay_data::rows::{Recorded, TableId, VariantDesignState, VariantStatsRow};
 use widget_data::model::{Cell, Column, RowKey, Table};
 use widget_data::{Fixed, Text, TextValue, Value};
 
-use crate::designs::UNLISTED;
+use crate::designs::{UNLISTED, hash_mix};
 use crate::organisations::stirred;
 
 pub const STATS: ColumnSpec = ColumnSpec::new(
@@ -276,9 +276,6 @@ impl<'a> DesignStatRow<'a> {
     }
 }
 
-pub fn has_stats(table: &Table, design: &str) -> bool {
-    table.position(&RowKey::from(design)).is_some()
-}
 
 pub fn stat_value(table: &Table, design: &str, keyword: &str) -> Value {
     let (Some(col), Some(index)) = (table.column(STATS.key), StatIndex::from_table(table)) else {
@@ -429,11 +426,6 @@ impl EncodeScratch {
 
 fn linked_slot(links: &In<'_>, link_col: usize, raw: u32) -> Option<u32> {
     links.find(u128::from(raw)).and_then(|slot| links.number(link_col, slot)).and_then(|slot| u32::try_from(slot).ok())
-}
-
-fn hash_mix(h1: &mut u64, h2: &mut u64, v: u64) {
-    *h1 = h1.rotate_left(5).wrapping_add(v).wrapping_mul(0x517cc1b727220a95);
-    *h2 = h2.wrapping_mul(0x9e3779b97f4a7c15) ^ v.rotate_right(13);
 }
 
 fn hash_bytes_128(h1: &mut u64, h2: &mut u64, bytes: &[u8]) {
@@ -821,40 +813,12 @@ impl Fold for DesignStats {
         self.refuse(why);
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
-        self.shown.take_changed(out)
-    }
-
-    fn settle(&mut self) -> bool {
-        self.shown.settle()
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn retained_bytes(&self) -> usize {

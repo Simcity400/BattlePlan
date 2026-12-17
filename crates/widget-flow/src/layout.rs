@@ -21,33 +21,7 @@ use crate::plan::{End, Entry, EntryRead, Geo, LinkGeo, NodeGeo, Order, Plan, Rea
 use crate::ribbon::{Curve, Ends};
 
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Size {
-    Tiny,
-    Compressed,
-    Medium,
-    Wide,
-}
-
-impl Size {
-    pub fn of(body: Rect, cx: &Ctx<'_>) -> Self {
-        let st = &cx.styles.breakdown;
-        let width = body.width() + cx.styles.frame.body_pad_x + cx.styles.frame.body_pad_x;
-        if width >= st.wide_min {
-            Size::Wide
-        } else if width >= st.medium_min {
-            Size::Medium
-        } else if width >= st.compressed_min {
-            Size::Compressed
-        } else {
-            Size::Tiny
-        }
-    }
-
-    pub fn named(self) -> bool {
-        self >= Size::Medium
-    }
-}
+pub use widget_core::Size;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum FlowTarget {
@@ -212,14 +186,6 @@ impl Rows<FlowTarget> for RowsOf<'_> {
     fn extent(&self) -> f32 {
         self.layout.extent
     }
-}
-
-pub fn layout(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, body: Rect, cx: &Ctx<'_>) -> FlowLayout {
-    layout_from(model, next, state, body, cx, None)
-}
-
-pub fn relayout(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, Flow>) -> FlowLayout {
-    layout_from(model, next, state, body, cx, Some(previous))
 }
 
 struct Columns {
@@ -1093,13 +1059,13 @@ fn entering(previous: &Previous<'_, Flow>, model: &FlowModel, cols: &Cols, prese
     }
 }
 
-fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Flow>>) -> FlowLayout {
+pub fn layout(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Flow>>) -> FlowLayout {
     let previous = match previous {
         Some(p) if p.body == body && p.state == state && p.model == model && p.next == next => return p.layout,
         p => p,
     };
     let st = &cx.styles.flow;
-    let size = Size::of(body, cx);
+    let size = Size::breakdown(body, cx);
     let cols = Cols::of(model).dealt(model, cx.tokens);
     let ix = Index::of(model, &cols);
     let reads = node_reads(model, &cols, &ix);

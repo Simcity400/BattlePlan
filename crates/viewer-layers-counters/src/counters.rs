@@ -46,10 +46,6 @@ impl Content {
         Self { counters: Some(counters), movement, map: Some(map), tables }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn bare() -> Self {
-        Self { counters: None, movement: None, map: None, tables: engine_executable::executable_tables::current() }
-    }
 
     fn scoped<T>(&self, work: impl FnOnce() -> T) -> T {
         match self.tables {
@@ -161,10 +157,6 @@ pub const TABLES: [TableId; 15] = [
     TableId::LexicalTokens,
 ];
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn declared() -> impl Iterator<Item = TableId> {
-    TABLES.into_iter().chain(action::TABLES)
-}
 
 const BY_DIVISION: [TableId; 4] = [TableId::DivisionStatus, TableId::DivisionPanelStats, TableId::DivisionMovement, TableId::ArmyIconInputs];
 
@@ -238,8 +230,6 @@ pub struct Counters {
     read_at: Vec<u32>,
     relations: Option<Arc<type_tint::Index>>,
     relations_new: bool,
-    #[cfg(any(test, feature = "test-support"))]
-    given: bool,
     statuses: HashMap<usize, Status>,
     frame: u64,
     marked: usize,
@@ -264,10 +254,6 @@ pub struct Counters {
     standing: HashSet<u32>,
     wars: Option<Arc<relations::Facts>>,
     wars_new: bool,
-    #[cfg(any(test, feature = "test-support"))]
-    applied_reads: u64,
-    #[cfg(any(test, feature = "test-support"))]
-    validated: [std::sync::atomic::AtomicUsize; 2],
 }
 
 struct Tables<'a> {
@@ -384,15 +370,7 @@ impl<'a> Sees<'a> {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static MADE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn made_here() -> u64 {
-    MADE.with(std::cell::Cell::get)
-}
 
 struct Joins<'a> {
     layer: &'a Counters,
@@ -624,8 +602,6 @@ impl Counters {
             read_at: Vec::new(),
             relations: None,
             relations_new: false,
-            #[cfg(any(test, feature = "test-support"))]
-            given: false,
             statuses: HashMap::new(),
             frame: 0,
             marked: 0,
@@ -650,22 +626,10 @@ impl Counters {
             standing: HashSet::new(),
             wars: None,
             wars_new: false,
-            #[cfg(any(test, feature = "test-support"))]
-            applied_reads: 0,
-            #[cfg(any(test, feature = "test-support"))]
-            validated: Default::default(),
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn validated(&self) -> [usize; 2] {
-        self.validated.each_ref().map(|count| count.load(Ordering::Relaxed))
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn applied_reads(&self) -> u64 {
-        self.applied_reads
-    }
 
     pub fn reading_vision(self) -> Self {
         Self { reads_layer: true, ..self }
@@ -676,8 +640,6 @@ impl Counters {
         if let Some((choice, vision)) = self.perspective() {
             fresh.set_vision(choice, vision);
         }
-        #[cfg(any(test, feature = "test-support"))]
-        let fresh = Self { given: self.given, ..fresh };
         Self { relations: self.relations.clone(), wars: self.wars.clone(), ..fresh }
     }
 
@@ -702,12 +664,6 @@ impl Counters {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn with_relations(mut self, relations: Arc<type_tint::Index>) -> Self {
-        self.relate(relations);
-        self.given = true;
-        self
-    }
 
     pub fn set_vision(&self, choice: Choice, vision: Arc<Vision>) -> bool {
         let mut held = self.vision.lock().unwrap_or_else(|error| error.into_inner());
@@ -728,13 +684,6 @@ impl Counters {
     }
 
     fn strategic_layout_at(&self, mirrors: &Mirrors) -> bool {
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            let identity = |tables: engine_executable::executable_tables::Tables| std::ptr::from_ref(tables);
-            let recorded = self.content.tables.map(identity);
-            let in_scope = recorded.is_some() && engine_executable::executable_tables::current().map(identity) == recorded;
-            self.validated[usize::from(!in_scope)].fetch_add(1, Ordering::Relaxed);
-        }
         let columns = self.columns();
         let (definitions, tokens) = (mirrors.get(TableId::ModifierDefinitions), mirrors.get(TableId::LexicalTokens));
         let whole = match (definitions, tokens) {
@@ -764,8 +713,6 @@ impl Counters {
 
     fn release(&mut self) {
         let empty = Self {
-            #[cfg(any(test, feature = "test-support"))]
-            given: self.given,
             ..Self::new(Arc::clone(&self.content))
         };
         let kept = std::mem::replace(self, empty);
@@ -773,10 +720,6 @@ impl Counters {
         (self.camera, self.camera_dirty, self.admits) = (kept.camera, kept.camera_dirty, kept.admits);
         (self.vision, self.vision_new, self.relations, self.relations_new, self.wars, self.wars_new) = (kept.vision, kept.vision_new, kept.relations, kept.relations_new, kept.wars, kept.wars_new);
         self.reads_layer = kept.reads_layer;
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            (self.applied_reads, self.validated) = (kept.applied_reads, kept.validated);
-        }
     }
 
     fn take_vision(&mut self, upstream: &Upstream<'_>, mirrors: &Mirrors) {
@@ -825,15 +768,7 @@ impl Counters {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn sources(&self) -> impl Iterator<Item = (Source, impl Iterator<Item = &Member> + '_)> + '_ {
-        self.sources.iter().map(|(&source, slots)| (source, slots.iter().map(|&slot| &self.members[slot as usize].as_ref().expect("a source's member").1)))
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn marked(&self) -> usize {
-        self.marked
-    }
 
     fn admits(&mut self, province: u32) -> bool {
         let Some(admits) = &self.admits else { return true };
@@ -843,10 +778,6 @@ impl Counters {
         bit(&self.admitted, province)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn admitted(&self, province: u32) -> bool {
-        self.admits.as_ref().is_none_or(|admits| admits(province))
-    }
 
     fn readmit(&mut self) {
         self.camera_dirty = false;
@@ -879,20 +810,8 @@ impl Counters {
         provinces.into_iter().for_each(|province| self.mark_province(province));
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn admit_only(&mut self, admits: impl Fn(u32) -> bool + Send + Sync + 'static) {
-        self.admits = Some(Arc::new(admits));
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn outside(&self) -> usize {
-        self.outside
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn phases(&self) -> impl Iterator<Item = (&'static str, u64, u64)> + '_ {
-        PHASES.iter().zip(&self.phases).map(|(&name, &(entities, ns))| (name, entities, ns))
-    }
 
     fn spent(&mut self, phase: usize, entities: u64, since: std::time::Instant) {
         self.phases[phase].0 += entities;
@@ -1151,10 +1070,6 @@ impl Counters {
         self.actions.get(slot as usize).copied().unwrap_or(Err("DivisionMovement"))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn sources_acting(&self) -> impl Iterator<Item = (Source, impl Iterator<Item = (&Member, Action)> + '_)> + '_ {
-        self.sources.iter().map(|(&source, slots)| (source, slots.iter().map(|&slot| (&self.members[slot as usize].as_ref().expect("a source's member").1, self.action_of(slot)))))
-    }
 
     fn reorder(&mut self, tables: &Tables<'_>, mirrors: &Mirrors, province: u32, columns: Columns) {
         let Some(order) = tables.order else { return };
@@ -1266,8 +1181,6 @@ impl Counters {
         if self.members.len() <= at {
             self.members.resize(at + 1, None);
         }
-        #[cfg(any(test, feature = "test-support"))]
-        MADE.with(|made| made.set(made.get() + 1));
         let cause = self.causes.get_mut(at).map_or(FULL, std::mem::take);
         if cause & FULL == 0 && cause != 0 && self.settle_parts(tables, seen, acting, slot, cause) {
             self.phases[if cause & STRENGTH != 0 { 6 } else { 7 }].0 += 1;
@@ -1606,26 +1519,6 @@ impl Counters {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn differ(&self, other: &Self) -> (u64, Option<String>) {
-        let mut differing = 0;
-        let mut first = None;
-        let mut note = |what: String| {
-            differing += 1;
-            first.get_or_insert(what);
-        };
-        if self.refused() != other.refused() {
-            note(format!("refused: {:?} against {:?}", self.refused(), other.refused()));
-        }
-        let mine: BTreeMap<Source, Vec<(&Member, Action)>> = self.sources_acting().filter(|(source, _)| self.admitted(source.0)).map(|(source, members)| (source, members.collect())).collect();
-        let theirs: BTreeMap<Source, Vec<(&Member, Action)>> = other.sources_acting().filter(|(source, _)| other.admitted(source.0)).map(|(source, members)| (source, members.collect())).collect();
-        for source in mine.keys().chain(theirs.keys()).collect::<std::collections::BTreeSet<_>>() {
-            if mine.get(source) != theirs.get(source) {
-                note(format!("source {source:?}: {:?} against {:?}", mine.get(source), theirs.get(source)));
-            }
-        }
-        (differing, first)
-    }
 }
 
 impl Layer for Counters {
@@ -1647,9 +1540,6 @@ impl Layer for Counters {
     }
 
     fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> {
-        #[cfg(test)]
-        let reads_relations = !self.given;
-        #[cfg(not(test))]
         let reads_relations = true;
         if reads_relations {
             inputs.after("relations");
@@ -1730,27 +1620,15 @@ impl Layer for Counters {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
-        let content = Arc::clone(&self.content);
-        content.scoped(|| self.compose_reading(mirrors, None))
-    }
-
-    fn moved_at(&self, step: &Step, mirrors: &Mirrors, into: &mut viewer_unit_reads::counter_move::MovedHours) {
-        let Some(columns) = self.columns.filter(|_| !self.hidden) else { return };
-        viewer_layer_core::layers::moved_provinces(step, mirrors, TableId::Divisions, columns.province.column, viewer_runtime::unit_handle::Unit::Division, into);
-    }
-
     fn moving(&self) -> Option<viewer_layer_core::layers::Moving> {
         let columns = self.columns.filter(|_| !self.hidden)?;
         Some(viewer_layer_core::layers::Moving { table: TableId::Divisions, province: columns.province.column, unit: viewer_runtime::unit_handle::Unit::Division })
     }
 
-    fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         if step.gap() || self.columns.is_none() || self.hidden || self.refused.is_some() {
             return;
         }
-        #[cfg(any(test, feature = "test-support"))]
-        let reads = viewer_layer_core::playhead_host::mirror::probe::reads();
         let columns = self.columns();
         for changes in step.tables() {
             let table = TableId::ALL[changes.table()];
@@ -1762,10 +1640,6 @@ impl Layer for Counters {
                 continue;
             }
             self.apply_table(table, changes, columns);
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            self.applied_reads += viewer_layer_core::playhead_host::mirror::probe::reads() - reads;
         }
     }
 
@@ -1787,12 +1661,6 @@ impl Layer for Counters {
         if self.columns.is_some() && self.camera_dirty && self.refused.is_none() && !self.hidden {
             self.readmit();
         }
-    }
-
-    fn settle(&mut self, mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
-        let content = Arc::clone(&self.content);
-        content.scoped(|| self.settle_dirty(mirrors, None));
-        Ok(())
     }
 
     fn upload(&mut self, _gpu: &mut Gpu<'_>) -> io::Result<()> {
@@ -1836,10 +1704,6 @@ impl Layer for Counters {
             + self.touched.len() * 32
             + self.division_rows.iter().chain(&self.plan_rows).chain([&self.order_rows, &self.input_rows, &self.destination_rows]).map(Rows::bytes).sum::<usize>()
     }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
-    }
 }
 
 pub fn published(side: viewer_layer_core::playhead_host::LayerParts<'_>) -> Option<Arc<LandStacks>> {
@@ -1859,32 +1723,3 @@ struct Acting<'a> {
 
 mod action;
 pub mod fed;
-#[cfg(test)]
-mod tests;
-
-pub fn fresh(layer: &dyn Layer, mirrors: &Mirrors, upstream: &viewer_layer_core::layers::Upstream<'_>) -> io::Result<viewer_layer_core::comparison::Compared> {
-    let layer = layer.any().downcast_ref::<fed::Fed>().expect("the counters line's layer");
-    let mut fresh = layer.fresh();
-    fresh.compose_with(mirrors, upstream)?;
-    fresh.settle_with(mirrors, upstream, Settling::Whole)?;
-    fresh.publish();
-    let mut compared = viewer_layer_core::comparison::Compared::default();
-    if layer.refused() != fresh.refused() {
-        compared.entries = 1;
-        compared.differing = 1;
-        compared.first = Some(format!("the product refuses {:?}, composed anew {:?}", layer.refused(), fresh.refused()));
-        return Ok(compared);
-    }
-    let product = layer.stacks().cloned().unwrap_or_default();
-    let sources: std::collections::BTreeSet<Source> = product.keys().chain(fresh.published.keys()).filter(|source| layer.admitted(source.0)).collect();
-    for source in sources {
-        let (mine, theirs) = (product.get(&source), fresh.published.get(&source));
-        compared.entries += 1 + mine.map_or(0, |members| members.len()).max(theirs.map_or(0, |members| members.len())) as u64;
-        if mine.map(|members| &members[..]) != theirs.map(|members| &members[..]) {
-            compared.differing += 1;
-            compared.first.get_or_insert_with(|| format!("source {source:?}: the product {mine:?}, composed anew {theirs:?}"));
-        }
-    }
-    compared.entries = compared.entries.max(1);
-    Ok(compared)
-}

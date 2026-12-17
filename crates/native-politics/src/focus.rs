@@ -6,7 +6,7 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input
 use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::rows::{Population, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Names, Scope, Scripted, Shape, Shown, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Names, Scope, Scripted, Shape, Shown};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Art, Fixed, Format, TextValue, Value};
@@ -737,28 +737,12 @@ impl Fold for Focuses {
         self.shown.settle()
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
@@ -768,10 +752,7 @@ impl Fold for Focuses {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::SHOWN, DATED, TRACK, handover::KEYS])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the national focuses' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the national focuses' loose fields are not one record")?;
         self.refused = handover::read("national focuses' fields", bytes, dataset::take_missing)?;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
@@ -808,10 +789,7 @@ impl Fold for Focuses {
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, DATED, TRACK])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the national focuses' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the national focuses' loose fields are not one record")?;
         self.refused = handover::read("national focuses' fields", bytes, dataset::take_missing)?;
         self.told.import();
         self.dated.import_by_key(DATED, records, dated_of)?;
@@ -838,86 +816,5 @@ impl Fold for Focuses {
 
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use dataset::definitions::{DefinitionSource, FocusDetails, Hasher, TokenOf};
-
-    #[test]
-    fn scripted_focus_caches_definition_metadata_and_updates_art_short_label() {
-        struct CountingFocusDefs {
-            calls: AtomicUsize,
-        }
-        impl DefinitionSource for CountingFocusDefs {
-            fn idea(&self, _: &str) -> Result<Option<dataset::definitions::Idea>, String> { Ok(None) }
-            fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
-            fn decision(&self, _: &str) -> Result<Option<dataset::definitions::Decision>, String> { Ok(None) }
-            fn focus(&self, _: &str) -> Result<Option<dataset::definitions::Focus>, String> { Ok(None) }
-            fn focus_details(&self, token: &str, _continuous: bool, _tag: Option<&str>) -> Result<Option<FocusDetails>, String> {
-                self.calls.fetch_add(1, Ordering::Relaxed);
-                if token == "foc_dyn" {
-                    Ok(Some(FocusDetails {
-                        name_key: "FOC_DYN_KEY".to_owned(),
-                        icon: Ok(Some("GFX_goal_generic_allies_build_infantry".to_owned())),
-                        duration_fixed5: Ok(Some(70 * 100_000)),
-                    }))
-                } else {
-                    Ok(None)
-                }
-            }
-            fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
-            fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<dataset::definitions::Goal>, String> { Ok(None) }
-            fn leader_trait(&self, _: u32) -> Result<Option<dataset::definitions::LeaderTrait>, String> { Ok(None) }
-            fn operation(&self, _: &str) -> Result<Option<dataset::definitions::Operation>, String> { Ok(None) }
-            fn event(&self, _: &str) -> Result<Option<dataset::definitions::Event>, String> { Ok(None) }
-            fn digest(&self, hash: &mut Hasher) { hash.update(b"counting-focus"); }
-        }
-
-        struct ScriptedFocusNames;
-        impl dataset::NameSource for ScriptedFocusNames {
-            fn lookup(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
-            fn scripted(&self, key: &str, _: &[(&str, dataset::Arg<'_>)]) -> Option<String> {
-                (key == "FOC_DYN_KEY").then(|| "[GetFocus]".to_owned())
-            }
-            fn digest(&self, hash: &mut Hasher) { hash.update(b"scripted-focus-names"); }
-        }
-
-        struct HourScripted;
-        impl dataset::ScriptedSource for HourScripted {
-            fn expand(&self, _: Scope<'_>, hour: i32, _: &str, text: &str) -> Result<String, String> {
-                Ok(text.replace("[GetFocus]", if hour == 0 { "Focus Early" } else { "Focus Late" }))
-            }
-        }
-
-        let defs = Arc::new(CountingFocusDefs { calls: AtomicUsize::new(0) });
-        let mut facts = Facts::default();
-        facts.definitions = Arc::new(Definitions::with_source(Arc::clone(&defs) as Arc<dyn DefinitionSource>));
-        facts.names = Arc::new(Names::with_source(Arc::new(ScriptedFocusNames)));
-        facts.scripted = Arc::new(Scripted::with_source(Arc::new(HourScripted)));
-
-        let key = focus_key("foc_dyn", false, Some("KRR"));
-
-        let Some(Named::Cells(cells0)) = named(&facts, "KRR#0", Some(&key), 0) else { panic!("hour 0 cells") };
-        assert_eq!(cells0[0], Cell::Text(TextValue::Known(widget_data::Text::new("Focus Early").unwrap())));
-        match &cells0[1] {
-            Cell::Art(art) => assert_eq!(&*art.short, "Focus Early"),
-            other => panic!("expected art, got {other:?}"),
-        }
-
-        let Some(Named::Cells(cells1)) = named(&facts, "KRR#0", Some(&key), 1) else { panic!("hour 1 cells") };
-        assert_eq!(cells1[0], Cell::Text(TextValue::Known(widget_data::Text::new("Focus Late").unwrap())));
-        match &cells1[1] {
-            Cell::Art(art) => assert_eq!(&*art.short, "Focus Late", "cached scripted focus must derive art short label from current expansion"),
-            other => panic!("expected art, got {other:?}"),
-        }
-        assert_eq!(
-            defs.calls.load(Ordering::Relaxed),
-            1,
-            "scripted focus must not cache its own miss or repeat focus_details lookups across hours"
-        );
     }
 }

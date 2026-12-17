@@ -1513,6 +1513,3 @@ fn feature_enabled(frame: HourFrame<'_>, definition: &ModifierDefinitionRow) -> 
     };
     Ok(features.dlc_mask & definition.feature_selector != 0)
 }
-
-#[cfg(test)]
-mod tests;

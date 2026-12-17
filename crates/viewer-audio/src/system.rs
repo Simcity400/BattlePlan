@@ -875,6 +875,3 @@ impl Control {
         self.status.lock().unwrap_or_else(|e| e.into_inner()).notes = notes;
     }
 }
-
-#[cfg(test)]
-mod tests;

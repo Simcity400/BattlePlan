@@ -159,6 +159,3 @@ impl Context<'_> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -43,9 +43,7 @@ fn measured_int(t: &Table, row: usize, column: usize) -> Option<i128> {
 }
 
 pub fn transfers_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let t = &state.table;
     let col = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
     let name_col = col(NAME.key).map_err(views::not_recorded)?;

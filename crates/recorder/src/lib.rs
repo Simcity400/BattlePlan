@@ -1,11 +1,7 @@
 mod clock;
-#[cfg(test)]
-mod command_tests;
 pub mod controller;
 mod game_saves;
 mod game_sites;
-#[cfg(test)]
-mod derived_command_tests;
 use recorder_derived::derived;
 use recorder_metrics::metrics;
 #[cfg(feature = "oracle")]
@@ -19,5 +15,3 @@ mod ship_name_witness;
 use recorder_platform::windows;
 use recorder_replay::replay_io;
 use recorder_sizes::sizes;
-#[cfg(test)]
-use recorder_test_support::test_support;

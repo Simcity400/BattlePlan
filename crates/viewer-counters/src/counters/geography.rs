@@ -99,6 +99,3 @@ pub(super) fn read(
         content.map.x(),
     )
 }
-
-#[cfg(test)]
-mod tests;

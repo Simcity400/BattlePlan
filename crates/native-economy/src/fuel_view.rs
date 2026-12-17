@@ -74,9 +74,7 @@ const NO_DAY: &str = "No fuel day recorded";
 const NOT_A_VALUE: &str = "economy.fuel-day holds no figure here";
 
 fn day(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let (slot, country) = chosen_slot(options, beside)?;
     let table = &state.table;
     let row = table.position(&country_key(u32::try_from(slot).unwrap_or(u32::MAX))).ok_or(NO_DAY).map_err(views::not_recorded)?;

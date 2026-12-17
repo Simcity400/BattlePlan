@@ -1,19 +1,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use dataset::stream::Dark;
 use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
 use dataset::{NAME, State};
 use views::common::COUNTRIES;
 use views::series::{HOLDERS, Holding, Labels};
 use views::{Base, Beside, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View};
-use widget_data::model::{Column, Darkness, Paint, Table, Valid};
+use widget_data::model::{Column, Paint, Table, Valid};
 use widget_data::value::{Direction, Reason};
 use widget_data::{Text, TextValue};
 use widget_models::timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Tone, Until};
 
 use crate::faction_history::FACTION_HISTORY;
 use crate::factions::{FACTION_NAMES, name_runs};
+use views::history::{darkness, data_paint};
 
 pub const DETAIL: &str = "wars:faction";
 
@@ -38,20 +38,6 @@ pub const MEMBERS_FACT: &str = "Members";
 
 fn reason(text: &str) -> Reason {
     dataset::rows::reason(if text.trim().is_empty() { UNREASONED } else { text })
-}
-
-fn data_paint(paint: Option<Paint>) -> Option<Paint> {
-    match paint {
-        Some(Paint::Role(_)) | None => None,
-        Some(other) => Some(other),
-    }
-}
-
-fn darkness(dark: &Dark) -> Darkness {
-    match dark {
-        Dark::Gap(_) => Darkness::Gap,
-        Dark::Blind(_) => Darkness::Blind,
-    }
 }
 
 fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], through: i32, gaps: &mut Vec<Gap>) {
@@ -519,258 +505,3 @@ pub static DEFAULT: View = View {
     choose: None,
     program: Program::Timeline(Stepping { project, step, trailing: views::chart::trailing }),
 };
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-    use std::sync::Arc;
-
-    use dataset::fold::Facts;
-    use dataset::stream::Decoder;
-    use dataset::stream_out::HistoryOut;
-    use dataset::stream_replay::HistoryReplay;
-    use dataset::testing::{Campaign, holder, recording, snapshot};
-    use dataset::Registration;
-    use replay_data::rows::{CountryLinkRow, FactionMemberRow, FactionRow, TableId, TagNameRow};
-    use timeline::Span;
-    use views::{Beside, Gain, OptionValue, Side, Slice, Window};
-    use widget_data::model::RowKey;
-    use widget_data::TextValue;
-    use widget_models::timeline::{Kind, L, R, kind_of, run_key};
-
-    use super::*;
-    use crate::faction_history::DATASET;
-
-    const COBALT: u64 = 9_000_000_001;
-    const AMBER: u64 = 55;
-    const HOURS: u32 = 80;
-
-    fn tag(n: u32) -> String {
-        format!("V{n:02}")
-    }
-
-    fn tag_of(slot: u32, h: u32) -> u32 {
-        if slot == 1 && h >= 55 { 5 } else { slot }
-    }
-
-    fn id(base: u32, slot: u32, h: u32) -> u32 {
-        base + if slot == 1 && h >= 55 { 100 } else { slot }
-    }
-
-    fn campaign(base: u32) -> Campaign {
-        campaign_named(base, b"Amber Ring")
-    }
-
-    fn campaign_named(base: u32, amber: &'static [u8]) -> Campaign {
-        let recording = recording(1, |s, h| {
-            let holders: Vec<_> = (0..5).map(|slot| holder(&tag(tag_of(slot, h)), tag_of(slot, h), slot, id(base, slot, h))).collect();
-            snapshot(s, TableId::TagHolders, &holders);
-            let tags: Vec<TagNameRow> = (0..=5).map(|n| TagNameRow { number: n, tag: tag(n).into_bytes() }).collect();
-            snapshot(s, TableId::TagNames, &tags);
-            let links: Vec<CountryLinkRow> = (0..5).map(|slot| CountryLinkRow { id: id(base, slot, h), canonical_slot: slot }).collect();
-            snapshot(s, TableId::CountryLinks, &links);
-            let cobalt_name = if h >= 38 { b"Cobalt Union".as_slice() } else { b"Cobalt Accord".as_slice() };
-            let mut faction_rows = vec![FactionRow { id: COBALT, name: cobalt_name.to_vec(), ..Default::default() }];
-            if h < 45 {
-                faction_rows.push(FactionRow { id: AMBER, name: amber.to_vec(), ..Default::default() });
-            }
-            snapshot(s, TableId::Factions, &faction_rows);
-            if !(60..63).contains(&h) {
-                let mut members = vec![FactionMemberRow { country: id(base, 0, h), faction: COBALT, ordinal: 0 }];
-                if h >= 10 && h < 50 {
-                    members.push(FactionMemberRow { country: id(base, 1, h), faction: COBALT, ordinal: 1 });
-                }
-                if h >= 55 {
-                    members.push(FactionMemberRow { country: id(base, 1, h), faction: COBALT, ordinal: 1 });
-                }
-                if h < 45 {
-                    members.push(FactionMemberRow { country: id(base, 2, h), faction: AMBER, ordinal: 0 });
-                }
-                snapshot(s, TableId::FactionMembers, &members);
-            }
-        });
-        let last = i32::try_from(HOURS).unwrap() - 1;
-        let stretches = vec![(0, 0, 29), (0, 35, last)];
-        let facts = Facts { tenures: Arc::new(dataset::tenures::Tenures::read(&recording, &stretches)), ..Facts::default() };
-        Campaign { facts, recording, stretches, span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
-    }
-
-    fn history_gains() -> Vec<(i32, Gain)> {
-        let mut out = HistoryOut::new();
-        let mut decoder = Decoder::default();
-        (0..=70)
-            .map(|h| {
-                out.begin(h);
-                if (30..35).contains(&h) {
-                    out.dark(Dark::Gap(Arc::from("Recording paused")));
-                } else {
-                    let was_dark = out.lit();
-                    out.present(0, COBALT, 1, !was_dark && h == 0);
-                    if (10..50).contains(&h) {
-                        out.present(1, COBALT, 0, !was_dark && h == 10);
-                    } else if h >= 55 {
-                        out.present(1, COBALT, 0, !was_dark && h == 55);
-                    } else {
-                        out.absent(1);
-                    }
-                    if h < 45 {
-                        out.present(2, AMBER, 1, !was_dark && h == 0);
-                    } else {
-                        out.absent(2);
-                    }
-                }
-                let mut bytes = Vec::new();
-                if h == 0 {
-                    out.take(&mut Vec::new());
-                    out.seed(&mut bytes);
-                } else {
-                    out.take(&mut bytes);
-                }
-                (h, Gain::History { hour: h, records: decoder.hour(h, &bytes).unwrap() })
-            })
-            .collect()
-    }
-
-    #[test]
-    fn faction_history_records_membership_leader_spans_gaps_and_is_pinned() {
-        let registration = Registration::Stream(&DATASET);
-        let instance = FACTION_HISTORY.instance(FACTION_HISTORY.defaults());
-        let ordinary = campaign(3000);
-        assert_eq!(
-            dataset_fixtures::folded(&campaign(7000), registration, &instance),
-            dataset_fixtures::folded(&ordinary, registration, &instance),
-            "members are keyed by canonical slot so other ids store identical bytes"
-        );
-    }
-
-    #[test]
-    fn factions_with_the_same_name_are_told_apart_by_their_leader_and_each_carries_its_leaders_flag() {
-        let mut camp = campaign_named(3000, b"Cobalt Union");
-        let mut identities = dataset::Identities::default();
-        identities.known(0, i32::try_from(HOURS).unwrap());
-        for (n, name) in [(0u32, "Vardan Crown"), (1, "Velis March"), (2, "Varo League"), (5, "Vost Freehold")] {
-            let tag = tag(n);
-            identities.push(&tag, 0, dataset::Identity { name: TextValue::Known(Text::new(name).unwrap()), paint: Paint::Series(u8::try_from(n).unwrap()), art: Some(dataset::art::flag([tag.as_str()], tag.as_str())) });
-        }
-        camp.facts.identities = Arc::new(identities);
-        let names_inst = FACTION_NAMES.instance(FACTION_NAMES.defaults());
-        let holders = dataset_fixtures::states(&camp, Registration::Chain(&dataset::holders::DATASET), &dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults()));
-        let fac_names = dataset_fixtures::states(&camp, Registration::Chain(&crate::factions::NAMES_DATASET), &names_inst);
-        let window = Window::new(Base::History { from: 0 }, 0, 70, history_gains());
-        let sides = [Side::Read(Arc::new(holders[&40].clone())), Side::Read(Arc::new(fac_names[&40].clone()))];
-        let beside = Beside::new(DEFAULT.beside(), &sides);
-        let model = project(&DEFAULT.options(Vec::new()).unwrap(), &Slice { window, through: 40 }, &beside, 40).unwrap();
-        let lane = |id: u64| model.lanes.position(&RowKey::from(format!("fac:{id}").as_str())).unwrap();
-        let text = |id: u64, at: L| model.lanes.cell(lane(id), at.at()).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
-        assert_eq!((text(COBALT, L::Name), text(AMBER, L::Name)), (Some("Cobalt Union".to_owned()), Some("Cobalt Union".to_owned())), "both factions carry the same recorded name");
-        assert_eq!(text(COBALT, L::Sub).as_deref(), Some("Led by Vardan Crown \u{00b7} 2 Members"), "a faction sharing its name says who leads it");
-        assert_eq!(text(AMBER, L::Sub).as_deref(), Some("Led by Varo League \u{00b7} 1 Member"));
-        for id in [COBALT, AMBER] {
-            assert!(model.lanes.cell(lane(id), L::Flag.at()).art().is_some(), "faction {id} shows its leader's flag");
-        }
-        let at70 = project(&DEFAULT.options(Vec::new()).unwrap(), &Slice { window: Window::new(Base::History { from: 0 }, 0, 70, history_gains()), through: 70 }, &Beside::new(DEFAULT.beside(), &[Side::Read(Arc::new(holders[&70].clone())), Side::Read(Arc::new(fac_names[&70].clone()))]), 70).unwrap();
-        let sub = |member: &str| {
-            let at = at70.lanes.position(&RowKey::from(format!("fac:{COBALT}:{member}").as_str())).unwrap();
-            at70.lanes.cell(at, L::Sub.at()).text().and_then(TextValue::text).map(|t| t.as_str().to_owned())
-        };
-        let (velis, vost) = (sub("c:V01"), sub("c:V05"));
-        assert!(velis.is_some() && vost.is_some() && velis != vost, "two members who held the same seat each say when they were members: {velis:?} {vost:?}");
-        assert_eq!(sub("c:V00"), None, "a member no other lane can be mistaken for keeps a single line");
-    }
-
-    #[test]
-    fn factions_timeline_nests_members_respects_holder_changes_filters_and_steps() {
-        assert_eq!(DEFAULT.hosted(), Ok(()));
-        assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.group, DEFAULT.label), ("factions", "default", "Factions", "Diplomacy", "Timeline"));
-
-        let camp = campaign(3000);
-        let names_reg = Registration::Chain(&crate::factions::NAMES_DATASET);
-        let names_inst = FACTION_NAMES.instance(FACTION_NAMES.defaults());
-        dataset_fixtures::shapes::property(&camp, names_reg, &names_inst, 16).unwrap();
-        let holders = dataset_fixtures::states(&camp, Registration::Chain(&dataset::holders::DATASET), &dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults()));
-        let fac_names = dataset_fixtures::states(&camp, names_reg, &names_inst);
-
-        let gains = history_gains();
-        let mut replay = HistoryReplay::default();
-        for (h, g) in &gains {
-            if let Gain::History { records, .. } = g {
-                replay.hour(*h, records);
-            }
-        }
-        assert!(!replay.shown(0).runs.is_empty());
-
-        let window = Window::new(Base::History { from: 0 }, 0, 70, gains.clone());
-        let sides = [Side::Read(Arc::new(holders[&70].clone())), Side::Read(Arc::new(fac_names[&70].clone()))];
-        let beside = Beside::new(DEFAULT.beside(), &sides);
-        let opts = DEFAULT.options(Vec::new()).unwrap();
-        let model = project(&opts, &Slice { window: Arc::clone(&window), through: 70 }, &beside, 70).unwrap();
-
-        let cobalt_key = format!("fac:{COBALT}");
-        let amber_key = format!("fac:{AMBER}");
-        let cobalt_pos = model.lanes.position(&RowKey::from(cobalt_key.as_str())).unwrap();
-        let amber_pos = model.lanes.position(&RowKey::from(amber_key.as_str())).unwrap();
-        assert!(amber_pos < cobalt_pos, "by date founded, then id, the older id comes first");
-        let by_members = DEFAULT.options(vec![("order".into(), OptionValue::Choice("members".into()))]).unwrap();
-        let ranked = project(&by_members, &Slice { window: Arc::clone(&window), through: 70 }, &beside, 70).unwrap();
-        let at = |m: &TimelineModel, key: &str| m.lanes.position(&RowKey::from(key)).unwrap();
-        assert!(at(&ranked, &cobalt_key) < at(&ranked, &amber_key), "two members now rank above a dissolved faction's none");
-        let joined: Vec<usize> = ["c:V00", "c:V01", "c:V05"].iter().map(|m| at(&model, &format!("{cobalt_key}:{m}"))).collect();
-        assert!(joined.is_sorted(), "members in the order they joined");
-        assert_eq!(kind_of(&model.lanes.rows()[cobalt_pos]), Some(Kind::Group));
-        assert_eq!(kind_of(&model.lanes.rows()[amber_pos]), Some(Kind::Group));
-        let cobalt_subject = crate::factions::key(COBALT);
-        assert_eq!(widget_models::timeline::detail_of(&model.lanes.rows()[cobalt_pos]), Some((DETAIL, cobalt_subject.as_str())), "a faction's lane opens its faction window");
-        let member = model.lanes.position(&RowKey::from(format!("{cobalt_key}:c:V01").as_str())).unwrap();
-        assert_eq!(widget_models::timeline::detail_of(&model.lanes.rows()[member]), Some((DETAIL, cobalt_subject.as_str())), "and so does each member's lane");
-        assert_eq!(model.lanes.cell(cobalt_pos, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Cobalt Union"));
-        assert_eq!(
-            model.lanes.cell(amber_pos, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()),
-            Some("Amber Ring"),
-            "a dissolved faction keeps its recorded name after its last member leaves"
-        );
-        let first_name_run = model.runs.row(&run_key(&cobalt_key, "span@0")).expect("first historical faction name run");
-        let second_name_run = model.runs.row(&run_key(&cobalt_key, "span@38")).expect("renamed historical faction name run");
-        assert_eq!(first_name_run.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Cobalt Accord"));
-        assert_eq!(second_name_run.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Cobalt Union"));
-        assert_eq!(model.runs.columns().get(widget_models::timeline::RUNS.len()).map(|c| &*c.label), Some(MEMBERS_FACT), "the members at the hour are a hover fact of the faction's run");
-        let spans: Vec<(String, Option<String>)> = model
-            .runs
-            .rows()
-            .filter(|r| r.key.as_str().starts_with(run_key(&cobalt_key, "span@").as_str()))
-            .map(|r| (r.key.as_str().rsplit('@').next().unwrap_or_default().to_owned(), r.cells[widget_models::timeline::RUNS.len()].text().and_then(TextValue::text).map(|t| t.as_str().to_owned())))
-            .collect();
-        let counted = |start: &str, members: Option<&str>| (start.to_owned(), members.map(str::to_owned));
-        assert_eq!(
-            spans,
-            [counted("0", Some("1")), counted("10", Some("2")), counted("30", None), counted("35", Some("2")), counted("38", Some("2")), counted("50", Some("1")), counted("55", Some("2"))],
-            "the faction's run splits where its member count or its name changes, each piece with the members it held; a recording gap holds no count"
-        );
-
-        assert!(model.lanes.position(&RowKey::from(format!("{cobalt_key}:c:V01").as_str())).is_some(), "slot 1 before hour 55 belongs to V01");
-        assert!(model.lanes.position(&RowKey::from(format!("{cobalt_key}:c:V05").as_str())).is_some(), "slot 1 after hour 55 belongs to V05, not merged into V01");
-        let leader_run = model.runs.row(&run_key(&format!("{cobalt_key}:c:V00"), "0@1")).unwrap();
-        assert_eq!(leader_run.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Leader"));
-        let tone = |lane: &str, id: &str| model.runs.row(&run_key(&format!("{cobalt_key}:{lane}"), id)).and_then(|r| widget_models::timeline::pick(widget_models::timeline::TONES, &r.cells[R::Tone.at()]));
-        assert_eq!((tone("c:V00", "0@1"), tone("c:V05", "55@0")), (Some(Tone::Full), Some(Tone::Light)), "the leader is drawn solid and a member lighter, even while both hold");
-        assert_eq!(leader_run.cells[R::Paint.at()].paint(), Some(widget_data::series::faction_paint(COBALT)), "a faction draws in its one colour, the one the race and air superiority give it");
-        assert_eq!(model.lanes.cell(cobalt_pos, L::Sub.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("2 Current \u{b7} 1 Former"), "a faction's second line counts its current members apart from the former ones it lists");
-        assert!(model.lanes.cell(cobalt_pos, L::Swatch.at()).paint().is_none(), "a faction's row is its name, with no swatch");
-        let member = model.lanes.position(&RowKey::from(format!("{cobalt_key}:c:V01").as_str())).unwrap();
-        assert_eq!(model.lanes.cell(member, L::Blank.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some(NOT_MEMBER), "a member lane's hours outside its membership answer Not a member");
-
-        let active_only = DEFAULT.options(vec![("ended".into(), OptionValue::Toggle(false))]).unwrap();
-        let active = project(&active_only, &Slice { window: Arc::clone(&window), through: 70 }, &beside, 70).unwrap();
-        assert!(active.lanes.position(&RowKey::from(amber_key.as_str())).is_none(), "dissolved faction hidden when ended=false");
-        assert!(active.lanes.position(&RowKey::from(format!("{cobalt_key}:c:V01").as_str())).is_none(), "former member hidden when ended=false");
-        assert!(active.lanes.position(&RowKey::from(format!("{cobalt_key}:c:V05").as_str())).is_some());
-
-        let by_v02 = DEFAULT.options(vec![("countries".into(), OptionValue::Countries(vec![Arc::from("V02")]))]).unwrap();
-        let filtered = project(&by_v02, &Slice { window: Arc::clone(&window), through: 70 }, &beside, 70).unwrap();
-        assert!(filtered.lanes.position(&RowKey::from(amber_key.as_str())).is_some());
-        assert!(filtered.lanes.position(&RowKey::from(cobalt_key.as_str())).is_none());
-
-        let mut stepped = project(&opts, &Slice { window: Arc::clone(&window), through: 65 }, &beside, 65).unwrap();
-        step(&opts, &Slice { window: Arc::clone(&window), through: 70 }, &beside, &mut stepped, &gains, 70).unwrap();
-        assert_eq!(*stepped, *model, "stepping across quiet hours matches projection");
-    }
-}

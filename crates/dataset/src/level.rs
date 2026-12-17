@@ -134,9 +134,6 @@ impl Sum {
         self.summary_at(widget_data::Scale::ONE)
     }
 
-    pub fn summary_scaled(&self, decimals: u8) -> Summary {
-        self.summary_at(widget_data::Scale::Decimal(decimals))
-    }
 
     pub fn summary_at(&self, scale: widget_data::Scale) -> Summary {
         let f = |v: i64| scale.plotted(v);

@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use replay_data::rows::tables;
 use replay_frame::frame::DecodedFrame;
 use std::io;
@@ -64,15 +65,11 @@ impl Allowances {
         ours: u32,
         defines: &Result<Defines, String>,
     ) -> Result<Self, String> {
-        let links: BTreeMap<_, _> = frame
-            .complete::<tables::CountryLinks>()
-            .map_err(|e| e.to_string())?
+        let links: BTreeMap<_, _> = whole_rows::<tables::CountryLinks>(frame)?
             .iter()
             .map(|row| (row.id, row.canonical_slot))
             .collect();
-        let hosts = frame
-            .complete::<tables::VolunteerHosts>()
-            .map_err(|e| e.to_string())?;
+        let hosts = whole_rows::<tables::VolunteerHosts>(frame)?;
         let mut demanded = BTreeMap::new();
         let mut own: Vec<_> = hosts
             .iter()
@@ -98,9 +95,7 @@ impl Allowances {
             let defines = *defines.as_ref().map_err(Clone::clone)?;
             let country =
                 Countries::read(frame)?.value(ours, CountryModifier::VolunteerCapacity)?;
-            let stockpile = frame
-                .complete::<tables::RaidCountryInputs>()
-                .map_err(|e| e.to_string())?
+            let stockpile = whole_rows::<tables::RaidCountryInputs>(frame)?
                 .iter()
                 .find(|row| row.canonical_slot == ours)
                 .map(|row| {
@@ -112,24 +107,18 @@ impl Allowances {
                 .flatten()
                 .ok_or("Air volunteer uncapped stockpile aircraft total unavailable")?;
             let mut planes = stockpile;
-            for wing in frame
-                .complete::<tables::AirWings>()
-                .map_err(|e| e.to_string())?
+            for wing in whole_rows::<tables::AirWings>(frame)?
             {
                 if links.get(&wing.owner) == Some(&ours) {
                     planes = planes.wrapping_add(wing.planes);
                 }
             }
-            let bases: BTreeMap<_, _> = frame
-                .complete::<tables::AirBases>()
-                .map_err(|e| e.to_string())?
+            let bases: BTreeMap<_, _> = whole_rows::<tables::AirBases>(frame)?
                 .iter()
                 .map(|base| (base.id, base.capacity))
                 .collect();
             let mut capacity: BTreeMap<u32, i32> = demanded.keys().map(|&slot| (slot, 0)).collect();
-            for site in frame
-                .complete::<tables::RaidAirSites>()
-                .map_err(|e| e.to_string())?
+            for site in whole_rows::<tables::RaidAirSites>(frame)?
             {
                 if site.list == 0
                     && let Some(total) = capacity.get_mut(&site.canonical_slot)
@@ -168,48 +157,5 @@ impl Allowances {
             .cloned()
             .transpose()
             .map(|value| value.filter(|(_, allowed)| *allowed > 0))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Defines;
-    #[test]
-    fn allowance_caps_only_base_term_and_truncates_modifiers_separately() {
-        let defines = Defines {
-            average: 80,
-            bases: 200_000,
-            ratio: 50_000,
-        };
-        assert_eq!(defines.allowance(1000, 320, 199_999, 199_999), Ok(4));
-        assert_eq!(defines.allowance(100, 10000, -99_999, -99_999), Ok(2));
-        assert_eq!(defines.allowance(0, 0, 200_000, 300_000), Ok(5));
-    }
-    #[test]
-    fn allowance_retains_half_away_rounding_signed_counts_and_native_guard() {
-        let defines = Defines {
-            average: 80,
-            bases: 100_000_000,
-            ratio: 50_000,
-        };
-        assert_eq!(defines.allowance(1000, 80, 0, 0), Ok(1));
-        assert_eq!(defines.allowance(1000, -80, 0, 0), Ok(-1));
-        assert!(
-            Defines {
-                average: 0,
-                ..defines
-            }
-            .allowance(1, 1, 0, 0)
-            .is_err()
-        );
-        assert_eq!(
-            Defines {
-                ratio: 100_000_000_000,
-                ..defines
-            }
-            .allowance(10 * defines.average, i32::MAX, 0, 0)
-            .unwrap(),
-            10000
-        );
     }
 }

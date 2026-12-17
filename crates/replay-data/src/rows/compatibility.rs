@@ -117,18 +117,3 @@ impl TableId {
         self.retired().then(|| format!("{self:?} is retired and no longer recorded"))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn retired_tables_are_refused_by_name_and_retired_fields_name_real_columns() {
-        assert!(TableId::NavalMineLevels.retired_refusal().is_some_and(|why| why.contains("NavalMineLevels")));
-        assert!(TableId::PowerSpendTotals.retired());
-        assert!(TableId::Clock.retired_refusal().is_none());
-        for field in RETIRED_FIELDS {
-            assert!(field.index < field.table.field_count(), "{:?}.{}", field.table, field.name);
-        }
-    }
-}

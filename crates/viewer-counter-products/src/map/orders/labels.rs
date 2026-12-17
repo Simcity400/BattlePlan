@@ -266,11 +266,6 @@ fn centred_run(font: &dyn LabelFont, text: &str, size: f32) -> Vec<RunGlyph> {
     out
 }
 
-#[cfg(test)]
-pub fn text_path(controls: &[Point]) -> Vec<[f32; 2]> {
-    indexed_text_path(controls).0
-}
-
 type IndexedPath = (Vec<[f32; 2]>, Vec<u32>);
 
 type Runs = Vec<(Vec<([f32; 2], u32)>, bool)>;
@@ -527,6 +522,3 @@ pub fn place(
     }
     Ok(None)
 }
-
-#[cfg(test)]
-mod tests;

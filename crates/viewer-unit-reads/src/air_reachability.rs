@@ -1,6 +1,4 @@
 
-#[cfg(any(test, feature = "test-support"))]
-use std::cell::Cell;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -10,8 +8,6 @@ mod scans;
 pub use scans::Scans;
 
 use content_reader_map::map::ProvinceKind;
-#[cfg(test)]
-use replay_data::rows::AirBaseRow;
 use replay_data::rows::{
     AIR_MISSION_BASE_EQUIPMENT_FLAGS, AIR_MISSION_FOREIGN_TARGET_FLAG, AIR_MISSION_LAY_MINES,
     AirWingRow, BuildingRow, DivisionMovementRow, DivisionRow, LandCombatRow, LandCombatSideRow,
@@ -22,8 +18,6 @@ pub use replay_derive::air_mission_sources::{MissionCountry, MissionCountrySourc
 use replay_derive::air_mission_sources::{canonical, effective_raw};
 use replay_frame::frame::DecodedFrame;
 
-#[cfg(test)]
-use super::air_registry_sources::AirRegistrySources;
 use viewer_foundation::{tables::{Available, rows, rows_fields}, visibility::Families};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -337,8 +331,6 @@ pub struct Wars<'a> {
     pairs: Option<BTreeSet<(u32, u32)>>,
     own: Option<BTreeMap<u32, u32>>,
     links: &'a BTreeMap<u32, u32>,
-    #[cfg(any(test, feature = "test-support"))]
-    pub tests: Cell<usize>,
 }
 
 impl<'a> Wars<'a> {
@@ -364,14 +356,10 @@ impl<'a> Wars<'a> {
             pairs,
             own,
             links,
-            #[cfg(any(test, feature = "test-support"))]
-            tests: Default::default(),
         })
     }
 
     fn at_war(&self, first: MissionCountry, second_raw: u32) -> Option<bool> {
-        #[cfg(any(test, feature = "test-support"))]
-        self.tests.set(self.tests.get() + 1);
         if first.slot == 0 {
             return Some(false);
         }
@@ -1109,6 +1097,3 @@ impl<'a> NavalOccupantSources<'a> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

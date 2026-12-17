@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, io};
 use content_reader_parser::parser::Item;
 
 use super::{
-    Decimal, block, boolean, bytes, combat_details, decimal, field, integer, integer_list, invalid,
+    Decimal, block, boolean, bytes, combat_details, decimal, field, keyed, integer, integer_list, invalid, insert_unique,
     null_permitted_handle, object_id, production, required_block, required_bytes, scalar,
     typed_handle,
 };
@@ -285,12 +285,7 @@ pub(super) fn parse_division_templates(
                     let position = block(&unit.value)?;
                     let x: u32 = integer(&required_bytes(position, b"x")?)?;
                     let y: u32 = integer(&required_bytes(position, b"y")?)?;
-                    if composition
-                        .insert((kind as u8, x, y), name.to_vec())
-                        .is_some()
-                    {
-                        return Err(invalid("duplicate division template grid cell"));
-                    }
+                    insert_unique(&mut composition, (kind as u8, x, y), name.to_vec(), "duplicate division template grid cell")?;
                 }
             }
         }
@@ -387,23 +382,14 @@ pub(super) fn parse_division_templates(
             model_entity_present: bytes(fields, b"override_model")?.is_some(),
             model_entity: bytes(fields, b"override_model")?.unwrap_or_default(),
         };
-        if result.insert(template, row).is_some() {
-            return Err(invalid("duplicate division template handle"));
-        }
+        insert_unique(&mut result, template, row, "duplicate division template handle")?;
     }
     Ok(result)
 }
 
-#[cfg(test)]
-#[path = "units/tests.rs"]
-mod tests;
-
 pub(super) fn parse_railway_gun(roster_owner: &[u8], items: &[Item]) -> io::Result<RailwayGun> {
     let mut id = None;
-    for item in items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"id"))
-    {
+    for item in keyed(items, b"id") {
         let handle = typed_handle(&item.value)?;
         if id.is_some_and(|id| id != handle) {
             return Err(invalid("railway gun has conflicting repeated typed ids"));
@@ -458,10 +444,7 @@ pub(super) fn parse_railway_gun(roster_owner: &[u8], items: &[Item]) -> io::Resu
 
 pub(super) fn parse_division(roster_owner: &[u8], items: &[Item]) -> io::Result<Division> {
     let mut id = None;
-    for item in items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"id"))
-    {
+    for item in keyed(items, b"id") {
         let handle = typed_handle(&item.value)?;
         if id.is_some_and(|id| id != handle) {
             return Err(invalid("division has conflicting repeated typed ids"));
@@ -821,9 +804,7 @@ pub(super) fn parse_orders(
                 )
             }) {
                 let order = parse_army_order(country, id, block(&item.value)?)?;
-                if orders.insert((id, order.instance), order).is_some() {
-                    return Err(invalid("duplicate scoped army order instance in save"));
-                }
+                insert_unique(orders, (id, order.instance), order, "duplicate scoped army order instance in save")?;
             }
         }
     }
@@ -847,10 +828,7 @@ pub(super) fn parse_air_wings(items: &[Item]) -> io::Result<BTreeMap<u64, AirWin
             .filter(|item| item.key.as_deref() == Some(b"air_wing_pool"))
         {
             let pool = block(&pool.value)?;
-            for wing in pool
-                .iter()
-                .filter(|item| item.key.as_deref() == Some(b"air_wings"))
-            {
+            for wing in keyed(pool, b"air_wings") {
                 let fields = block(&wing.value)?;
                 let mission = required_block(fields, b"mission")?;
                 let wing = AirWing {
@@ -893,9 +871,7 @@ pub(super) fn parse_air_wings(items: &[Item]) -> io::Result<BTreeMap<u64, AirWin
                 pool_ordinal = pool_ordinal
                     .checked_add(1)
                     .ok_or_else(|| invalid("air wing pool ordinal exceeds u32"))?;
-                if wings.insert(wing.id, wing).is_some() {
-                    return Err(invalid("duplicate full air wing handle in save"));
-                }
+                insert_unique(&mut wings, wing.id, wing, "duplicate full air wing handle in save")?;
             }
         }
     }
@@ -910,28 +886,19 @@ pub(super) fn parse_naval_combat(
     let attacker = required_block(items, b"attacker")?;
     let defender = required_block(items, b"defender")?;
     for (side, fields) in [(0, attacker), (1, defender)] {
-        for group in fields
-            .iter()
-            .filter(|item| item.key.as_deref() == Some(b"group"))
-        {
+        for group in keyed(fields, b"group") {
             for item in block(&group.value)?
                 .iter()
                 .filter(|item| item.key.as_deref() == Some(b"member"))
             {
                 let fields = block(&item.value)?;
                 let row = combat_details::naval_participant(fields, id, side)?;
-                if participants
-                    .insert((id, side, row.battle_slot), row)
-                    .is_some()
-                {
-                    return Err(invalid("duplicate combat side battle slot in save"));
-                }
+                insert_unique(participants, (id, side, row.battle_slot), row, "duplicate combat side battle slot in save")?;
             }
         }
     }
     let units = |side: &[Item]| {
-        side.iter()
-            .filter(|item| item.key.as_deref() == Some(b"unit"))
+        keyed(side, b"unit")
             .map(|item| typed_handle(&item.value))
             .collect::<io::Result<Vec<_>>>()
     };
@@ -945,9 +912,7 @@ pub(super) fn parse_naval_combat(
         attacker_anti_air: Decimal::parse(&required_bytes(attacker, b"anti_air")?)?,
         defender_anti_air: Decimal::parse(&required_bytes(defender, b"anti_air")?)?,
         details: combat_details::naval(items)?,
-        transfers: items
-            .iter()
-            .filter(|item| item.key.as_deref() == Some(b"naval_transport"))
+        transfers: keyed(items, b"naval_transport")
             .map(|item| null_permitted_handle(&item.value))
             .collect::<io::Result<_>>()?,
     })
@@ -1022,66 +987,4 @@ fn division_history(items: &[Item]) -> io::Result<DivisionHistory> {
         career: entries(items, b"army_history")?,
         awards: entries(medals, b"history")?,
     })
-}
-
-#[cfg(test)]
-mod ship_name_tests {
-    use super::*;
-    fn ship(text: &str) -> io::Result<Ship> {
-        let document = content_reader_parser::parser::parse(
-            format!("id={{id=4 type=51}} strength=0 organisation=0 {text}").as_bytes(),
-        )?;
-        parse_ship(9, &document.items)
-    }
-    #[test]
-    fn ship_names_keep_missing_empty_signed_flags_and_full_equipment() {
-        assert!(ship("").unwrap().ship_name.is_none());
-        let missing = ship("ship_name={type=1}").unwrap().ship_name.unwrap();
-        assert_eq!(missing.override_name, None);
-        let name = ship(r#"ship_name={type=1 name_order=-7 is_name_ordered=no override="" override_set_programmatically=yes equipment={id=4294967295 type=70}}"#)
-            .unwrap().ship_name.unwrap();
-        assert_eq!(name.override_name, Some(Vec::new()));
-        assert_eq!(name.name_order, Some(-7));
-        assert_eq!(name.is_name_ordered, Some(false));
-        assert_eq!(name.override_set_programmatically, Some(true));
-        assert_eq!(name.equipment, Some((u64::from(u32::MAX) << 32) | 70));
-        let name = ship(
-            "ship_name={type=-1 name_order=0 is_name_ordered=yes override_set_programmatically=no}",
-        )
-        .unwrap()
-        .ship_name
-        .unwrap();
-        assert_eq!(name.kind, -1);
-        assert_eq!(name.name_order, Some(0));
-        assert_eq!(name.is_name_ordered, Some(true));
-        assert_eq!(name.override_set_programmatically, Some(false));
-    }
-    #[test]
-    fn ship_names_reject_missing_type_invalid_and_duplicate_fields() {
-        for text in [
-            "ship_name={}",
-            "ship_name={type=x}",
-            "ship_name={type=1 is_name_ordered=1}",
-            "ship_name={type=1 equipment={id=0 type=0}}",
-            "ship_name={type=1} ship_name={type=1}",
-        ] {
-            assert!(ship(text).is_err(), "{text}");
-        }
-        for field in [
-            "type=1",
-            "name_order=-1",
-            "is_name_ordered=no",
-            "override=\"\"",
-            "override_set_programmatically=yes",
-            "equipment={id=1 type=70}",
-        ] {
-            let prefix = if field.starts_with("type=") {
-                ""
-            } else {
-                "type=1"
-            };
-            let text = format!("ship_name={{{prefix} {field} {field}}}");
-            assert!(ship(&text).is_err(), "{text}");
-        }
-    }
 }

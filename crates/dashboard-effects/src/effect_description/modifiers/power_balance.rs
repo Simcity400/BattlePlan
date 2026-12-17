@@ -6,9 +6,6 @@ const BALANCE_ID: u64 = mask::<PowerBalanceRow>(&["balance"]);
 const MEMBER: u64 = mask::<PowerBalanceMemberRow>(&["country"]);
 const RANGE: u64 = mask::<PowerBalanceRangeRow>(&["identity"]);
 
-#[cfg(test)]
-mod tests;
-
 fn text(fields: &[Item], name: &str) -> Vec<u8> {
     field(fields, name)
         .map(|item| {

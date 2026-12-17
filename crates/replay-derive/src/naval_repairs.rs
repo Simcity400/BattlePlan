@@ -322,6 +322,3 @@ pub fn model_operands(row: &ShipModelRow) -> QueuedModel {
             .flatten(),
     }
 }
-
-#[cfg(test)]
-mod tests;

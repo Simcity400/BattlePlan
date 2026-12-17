@@ -211,7 +211,12 @@ impl Loader {
 
     pub fn movement(&self, defines: &Defines) -> io::Result<MovementContent> {
         let layers = self.reader(&self.layers, "movement");
-        self.result(movement(&layers, defines))
+        self.result((|| {
+            Ok(MovementContent::new(
+                content_reader_map::movement::MovementMap::read(&layers, defines)?,
+                content_reader_map::movement::MovementDefines::read(defines)?,
+            ))
+        })())
     }
 
     pub fn anchors(&self, stack: &ResolvedLayers) -> io::Result<StackAnchors> {
@@ -250,7 +255,10 @@ impl TriggerLoader {
     }
 
     fn checked<T>(&self, result: io::Result<T>) -> io::Result<T> {
-        checked(self.loader.as_ref(), result)
+        match &self.loader {
+            Some(loader) => loader.result(result),
+            None => result,
+        }
     }
 
     pub fn buildings(&self) -> io::Result<content_reader_key_names::buildings::Buildings> {
@@ -266,7 +274,9 @@ impl TriggerLoader {
     }
 
     pub fn leader_roles(&self) -> Result<Arc<LeaderRoles>, String> {
-        let result = leader_roles(&self.layers);
+        let result = content_reader_key_names::characters::leader_templates(&self.layers)
+            .map(|templates| LeaderRoles::read_through(templates, self.layers.clone()))
+            .map(Arc::new);
         if let Err(error) = &result {
             self.note(&format!("Character templates cannot be read ({error}); unit leaders whose visibility has a condition are undecided."));
         }
@@ -300,7 +310,10 @@ impl TriggerLoader {
         Result<content_reader_map::province_graph::ProvinceGraph, String>,
         Arc<content_reader_map::province_geometry::ProvinceGeometry>,
     )> {
-        let result = self.checked(graph(&self.layers))?;
+        let result = self.checked(match content_reader_map::province_graph::ProvinceGraph::read_shared(&self.layers) {
+            Ok((graph, geometry)) => Ok((Ok(graph), geometry)),
+            Err(error) => content_reader_map::province_geometry::ProvinceGeometry::shared(&self.layers).map(|geometry| (Err(error.to_string()), geometry)),
+        })?;
         if let Err(error) = &result.0 {
             self.note(&format!("The province graph cannot be built ({error}); naval and building raid sources cannot be ranged."));
         }
@@ -312,7 +325,10 @@ impl TriggerLoader {
     }
 
     pub fn continents(&self) -> Result<Vec<String>, String> {
-        let result = continents(&self.layers);
+        let result = content_reader_key_names::terrain::read_default_map(&self.layers)
+            .and_then(|map| self.layers.read(&map.file("continent")?))
+            .and_then(|bytes| content_reader_equipment_graphics::equipment_graphics::context::continent_names(&bytes))
+            .map_err(|why| why.to_string());
         if let Err(error) = &result {
             self.note(&format!("continents: {error}"));
         }
@@ -330,7 +346,10 @@ impl TriggerLoader {
         graph: Result<&content_reader_map::province_graph::ProvinceGraph, &String>,
         states: &BTreeMap<u32, Vec<u32>>,
     ) -> Result<BTreeMap<u32, Vec<u32>>, String> {
-        let result = neighbors(graph, states);
+        let result = match graph {
+            Ok(graph) => graph.neighbor_states(states).map_err(|error| error.to_string()),
+            Err(error) => Err(format!("the province graph cannot be built ({error})")),
+        };
         if let Err(error) = &result {
             self.note(&format!("State neighbours cannot be derived ({error}); any_neighbor_state and all_neighbor_state are unknown."));
         }
@@ -441,13 +460,6 @@ pub fn assemble_trigger_content(
     }
 }
 
-pub fn checked<T>(loader: Option<&Loader>, result: io::Result<T>) -> io::Result<T> {
-    match loader {
-        Some(loader) => loader.result(result),
-        None => result,
-    }
-}
-
 pub struct CombatInputs {
     pub traits: content_reader_key_names::unit_leader::Traits,
     pub sub_units: Result<content_reader_script::sub_units::SubUnits, String>,
@@ -515,54 +527,6 @@ pub fn resolved_scripted(
     scripted
 }
 
-pub fn movement(layers: &ResolvedLayers, defines: &Defines) -> io::Result<MovementContent> {
-    Ok(MovementContent::new(
-        content_reader_map::movement::MovementMap::read(layers, defines)?,
-        content_reader_map::movement::MovementDefines::read(defines)?,
-    ))
-}
-
-pub fn leader_roles(layers: &ResolvedLayers) -> Result<Arc<LeaderRoles>, String> {
-    content_reader_key_names::characters::leader_templates(layers)
-        .map(|templates| LeaderRoles::read_through(templates, layers.clone()))
-        .map(Arc::new)
-}
-
-pub fn graph(
-    layers: &ResolvedLayers,
-) -> io::Result<(
-    Result<content_reader_map::province_graph::ProvinceGraph, String>,
-    Arc<content_reader_map::province_geometry::ProvinceGeometry>,
-)> {
-    match content_reader_map::province_graph::ProvinceGraph::read_shared(layers) {
-        Ok((graph, geometry)) => Ok((Ok(graph), geometry)),
-        Err(error) => Ok((
-            Err(error.to_string()),
-            content_reader_map::province_geometry::ProvinceGeometry::shared(layers)?,
-        )),
-    }
-}
-
-pub fn neighbors(
-    graph: Result<&content_reader_map::province_graph::ProvinceGraph, &String>,
-    states: &BTreeMap<u32, Vec<u32>>,
-) -> Result<BTreeMap<u32, Vec<u32>>, String> {
-    match graph {
-        Ok(graph) => graph
-            .neighbor_states(states)
-            .map_err(|error| error.to_string()),
-        Err(error) => Err(format!("the province graph cannot be built ({error})")),
-    }
-}
-
-pub fn continents(layers: &ResolvedLayers) -> Result<Vec<String>, String> {
-    content_reader_key_names::terrain::read_default_map(layers)
-        .and_then(|map| layers.read(&map.file("continent")?))
-        .and_then(|bytes| {
-            content_reader_equipment_graphics::equipment_graphics::context::continent_names(&bytes)
-        })
-        .map_err(|why| why.to_string())
-}
 fn audio_source(
     layers: &content_reader_layers::ResolvedLayers,
     defines: &content_reader_defines::defines::Defines,

@@ -6,11 +6,12 @@ use dashboard_engine::core::{Content, Decision, Reading, SourceId};
 use dashboard_engine::hosted::{Carried, Cost, DETACHED_JOBS, Detached, KEPT_JOBS, Hosted, Measure, Presentation, Shown, Sided, Spawn, UNSIDED, WindowSided, Work};
 use dashboard_engine::page::{Handled, Input, Placement};
 use dataset::State;
-use scene_marks::{Fades, Key, Node, Patch, Point, Rect, Scene};
+use scene_marks::{Fades, Key, Point, Rect};
 use views::stamp::Stamp;
 use views::{Beside, Blocked, Gain, Options, Side, Slice, Stepping, View, WindowSide};
 use widget_core::body::Subject;
 use widget_core::model::Valid;
+use widget_core::panel::PanelView;
 use widget_core::{Body, Ctx, Family, FrameContent, Intent, Panel, TimeChip, Tooltip, ViewSwitch};
 
 pub type Model<P> = Valid<<<P as Projection>::Family as Family>::Model>;
@@ -280,19 +281,7 @@ struct Kept<M> {
     model: Option<M>,
 }
 
-pub trait PanelControls: Sync {
-    fn present(&self, panel: &mut dyn Any, current: &Presentation, presentation: &Presentation);
-    fn folded(&self, panel: &dyn Any) -> Option<Vec<String>>;
-    fn lanes_shown(&self, panel: &dyn Any) -> Option<usize>;
-    fn table_menu(&self, panel: &dyn Any) -> Option<widget_models::table::Menu>;
-    fn table_saved(&self, panel: &dyn Any) -> Option<widget_models::table::Saved>;
-    fn column_resize_cursor(&self, panel: &dyn Any) -> bool;
-    fn hovered_table_detail(&self, panel: &dyn Any) -> Option<(Arc<str>, Arc<str>, u64, Option<i32>)>;
-    fn chart_stats(&self, panel: &dyn Any) -> Option<(usize, u64)>;
-}
-
 pub struct Widget<P: Projection> {
-    controls: &'static dyn PanelControls,
     placement: Placement,
     source: SourceId,
     sides: Vec<SourceId>,
@@ -431,7 +420,7 @@ where
     Model<P>: Send,
     <P::Family as Family>::State: Send,
 {
-    pub fn boxed(projection: P, placement: Placement, source: SourceId, controls: &'static dyn PanelControls) -> Box<dyn Hosted> {
+    pub fn boxed(projection: P, placement: Placement, source: SourceId) -> Box<dyn Hosted> {
         let size = (placement.rect.width(), placement.rect.height());
         let presentation = Presentation::default();
         let mut panel = Panel::new(frame(placement.view, None, &presentation), subject(placement.view), size);
@@ -460,7 +449,6 @@ where
         let window_beside = vec![WindowSide::Without(UNSIDED.into()); wcount];
         let options = placement.options.clone();
         Box::new(Widget {
-            controls,
             options,
             placement,
             source,
@@ -1065,37 +1053,9 @@ where
         }
     }
 
-    fn plate(&self, room: widget_core::natural::Room) -> Option<widget_core::natural::Plate> {
-        self.panel.plate(room)
-    }
-
-    fn set_plate(&mut self, plate: Option<widget_core::natural::Plate>) {
-        self.panel.set_plate(plate);
-    }
-
-    fn set_below(&mut self, below: f32) {
-        self.panel.set_below(below);
-    }
-
-    fn grown(&self) -> f32 {
-        self.panel.grown()
-    }
-
-    fn follow_grow(&mut self, grow: Option<f32>) {
-        self.panel.follow_grow(grow);
-    }
-
-    fn says_nothing(&self) -> bool {
-        self.panel.says_nothing()
-    }
-
-    fn rows_in(&self) -> Option<u32> {
-        self.panel.rows_in()
-    }
-
     fn set_presentation(&mut self, presentation: Presentation) {
         if self.presentation != presentation {
-            self.controls.present(&mut self.panel, &self.presentation, &presentation);
+            dashboard_engine::hosted::controls().present(&mut self.panel, &self.presentation, &presentation);
             self.panel.set_zoom(presentation.zoom_scale());
             self.panel.set_footers(presentation.footers);
             if presentation.root != self.presentation.root {
@@ -1110,14 +1070,6 @@ where
         }
     }
 
-    fn folded(&self) -> Option<Vec<String>> {
-        self.controls.folded(&self.panel)
-    }
-
-    fn drilled(&self) -> Option<(Vec<String>, String)> {
-        self.panel.drilled_root()
-    }
-
     fn drilling(&self) -> widget_core::Drilling {
         self.panel.drilling().clone()
     }
@@ -1128,14 +1080,6 @@ where
 
     fn drawn_view(&self) -> Option<widget_core::ViewDrawn> {
         self.panel.drawn_view().cloned()
-    }
-
-    fn set_offering(&mut self, offering: bool) {
-        self.panel.set_offering(offering);
-    }
-
-    fn moved(&self) -> Option<&str> {
-        self.panel.belongs_to()
     }
 
     fn set_drilling(&mut self, drilling: widget_core::Drilling) {
@@ -1391,14 +1335,6 @@ where
         rebuilt
     }
 
-    fn style_stale(&self, cx: &Ctx<'_>) -> bool {
-        self.panel.style_stale(cx)
-    }
-
-    fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>) -> Vec<scene_marks::Painted> {
-        self.panel.probe(probe, live)
-    }
-
     fn pose(&mut self, cx: &Ctx<'_>, clock: widget_core::Clock, fades: Fades) -> bool {
         let cut = std::mem::take(&mut self.cut);
         let displaced = self.panel.recycle();
@@ -1416,18 +1352,6 @@ where
             self.sync_drill();
         }
         restamped
-    }
-
-    fn patch(&mut self) -> Patch {
-        self.panel.patch()
-    }
-
-    fn due(&self) -> Option<f32> {
-        self.panel.due()
-    }
-
-    fn scrolling(&self) -> bool {
-        self.panel.scrolling()
     }
 
     fn input(&mut self, cx: &Ctx<'_>, input: Input) -> Handled {
@@ -1463,10 +1387,6 @@ where
         Handled { intents, used }
     }
 
-    fn body(&self) -> &Body {
-        self.panel.body()
-    }
-
     fn shown(&self) -> Option<Shown> {
         let decision = self.decision.as_ref().filter(|_| matches!(self.panel.body(), Body::Picture))?;
         Some(match decision.chip {
@@ -1475,28 +1395,12 @@ where
         })
     }
 
-    fn frame(&self) -> &FrameContent {
-        self.panel.frame()
+    fn view(&self) -> &dyn PanelView {
+        &self.panel
     }
 
-    fn scene(&self) -> &Scene {
-        self.panel.scene()
-    }
-
-    fn scene_mut(&mut self) -> &mut Scene {
-        self.panel.scene_mut()
-    }
-
-    fn reset_gpu(&mut self) {
-        self.panel.reset_gpu();
-    }
-
-    fn semantics(&self) -> Vec<Node> {
-        self.panel.semantics()
-    }
-
-    fn drawn(&self) -> Vec<widget_core::Drawn> {
-        self.panel.drawn()
+    fn view_mut(&mut self) -> &mut dyn PanelView {
+        &mut self.panel
     }
 
     fn tooltip(&self) -> Option<Tooltip> {
@@ -1569,30 +1473,6 @@ where
 
     fn shows(&self) -> Option<(Content, i32)> {
         self.drawn.as_ref().map(|(c, h, _)| (c.clone(), *h))
-    }
-
-    fn lanes_shown(&self) -> Option<usize> {
-        self.controls.lanes_shown(&self.panel)
-    }
-
-    fn table_menu(&self) -> Option<widget_models::table::Menu> {
-        self.controls.table_menu(&self.panel)
-    }
-
-    fn table_saved(&self) -> Option<widget_models::table::Saved> {
-        self.controls.table_saved(&self.panel)
-    }
-
-    fn column_resize_cursor(&self) -> bool {
-        self.controls.column_resize_cursor(&self.panel)
-    }
-
-    fn hovered_table_detail(&self) -> Option<(Arc<str>, Arc<str>, u64, Option<i32>)> {
-        self.controls.hovered_table_detail(&self.panel)
-    }
-
-    fn chart_stats(&self) -> Option<(usize, u64)> {
-        self.controls.chart_stats(&self.panel)
     }
 
     fn panel(&self) -> &dyn Any {

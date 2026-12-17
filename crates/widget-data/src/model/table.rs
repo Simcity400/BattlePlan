@@ -487,7 +487,7 @@ fn longest_increasing(seq: &[usize]) -> Vec<bool> {
     keep
 }
 
-impl<C: Clone + PartialEq + Codec> Model for Table<C> {
+impl<C: Clone + PartialEq> Model for Table<C> {
     type Delta = TableDelta<C>;
 
     fn check(&self) -> Result<(), crate::model::Refusal> {
@@ -594,69 +594,5 @@ impl Codec for Column {
         let format = Format::decode(r)?;
         let paint = r.opt(Paint::decode)?;
         Ok(Column { key, label, format, paint })
-    }
-}
-
-impl<C: Codec> Codec for Row<C> {
-    fn encode(&self, w: &mut Writer) {
-        self.key.encode(w);
-        w.list(&self.cells, |w, c| c.encode(w));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let key = RowKey::decode(r)?;
-        Ok(Row { key, cells: RowCells::from(r.list(C::decode)?) })
-    }
-}
-
-impl<C: Codec> Codec for Table<C> {
-    fn encode(&self, w: &mut Writer) {
-        w.list(&self.columns, |w, c| c.encode(w));
-        w.list(&self.rows, |w, r| r.encode(w));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let columns = r.list(Column::decode)?;
-        let rows = r.list(Row::<C>::decode)?;
-        let mut t = Table::new(columns);
-        for row in rows {
-            let key = row.key.clone();
-            t.push(row.key, row.cells).map_err(|e| {
-                let rule = match e {
-                    TableError::DuplicateKey => DUPLICATE_KEY,
-                    TableError::Width => WRONG_WIDTH,
-                };
-                CodecError::Refused(crate::model::Refusal::new(rule).row(key))
-            })?;
-        }
-        Ok(t)
-    }
-}
-
-impl<C: Codec> Codec for TableDelta<C> {
-    fn encode(&self, w: &mut Writer) {
-        w.opt(&self.reset, |w, t| t.encode(w));
-        w.list(&self.removed, |w, k| k.encode(w));
-        w.list(&self.inserted, |w, r| r.encode(w));
-        w.list(&self.cells, |w, (k, c, cell)| {
-            k.encode(w);
-            w.u64(u64::from(*c));
-            cell.encode(w);
-        });
-        w.list(&self.moves, |w, (k, at)| {
-            k.encode(w);
-            w.u64(u64::from(*at));
-        });
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let u32_of = |r: &mut Reader<'_>| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber);
-        Ok(TableDelta {
-            reset: r.opt(Table::<C>::decode)?,
-            removed: r.list(RowKey::decode)?,
-            inserted: r.list(Row::<C>::decode)?,
-            cells: r.list(|r| Ok((RowKey::decode(r)?, u32_of(r)?, C::decode(r)?)))?,
-            moves: r.list(|r| Ok((RowKey::decode(r)?, u32_of(r)?)))?,
-        })
     }
 }

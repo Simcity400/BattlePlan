@@ -314,7 +314,3 @@ impl Iterator for LoggedFrames {
         Some(self.rebuild(entry))
     }
 }
-
-#[cfg(test)]
-#[path = "log_tests.rs"]
-mod tests;

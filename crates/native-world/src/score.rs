@@ -1,13 +1,8 @@
-use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
-
 use dataset::country_series::{CountrySeries, Key, Part, Reasons};
-use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
-use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
-use dataset::stream_out::SeriesOut;
+use dataset::fold::{HOLDER_TABLES, Input};
+use dataset::stream::StreamDataset;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
 use replay_data::rows::{CountryGameScoreRow, TableId};
-use views::series::part_key;
 
 pub const ABSENT: &str = "Game scores were not recorded for this country at this hour";
 
@@ -68,113 +63,4 @@ pub const SERIES: CountrySeries = CountrySeries {
     skip: &[],
 };
 
-pub static DATASET: StreamDataset = StreamDataset {
-    descriptor: &SCORE,
-    inputs: SERIES.inputs,
-    kind: Kind::Series,
-    seed: Seed::HourBefore,
-    open: |_, _| Box::new(ScoreSeries::new()),
-};
-
-struct ScoreSeries {
-    out: SeriesOut,
-    fields: [usize; 12],
-    holding: Holding,
-    readings: HashMap<u32, [Reading; 6]>,
-}
-
-impl ScoreSeries {
-    fn new() -> Self {
-        Self {
-            out: SeriesOut::new(ABSENT),
-            fields: FIELDS.map(|f| fold::column(TableId::CountryGameScores, f)),
-            holding: Holding::default(),
-            readings: HashMap::new(),
-        }
-    }
-
-    fn read_row(&self, rows: &In<'_>, slot: u32) -> [Reading; 6] {
-        std::array::from_fn(|at| SERIES.parts[at].reading(rows.number(self.fields[at], slot), || rows.number(self.fields[at + 6], slot)))
-    }
-
-    fn held(&self, slot: u32) -> Option<&[Reading; 6]> {
-        if !self.holding.held(slot) {
-            return None;
-        }
-        self.holding.ids_of_slot(slot).find_map(|id| self.readings.get(&id))
-    }
-
-    fn write_slot(&mut self, slot: u32) {
-        match self.held(slot).cloned() {
-            Some(parts) => {
-                for (at, reading) in parts.into_iter().enumerate() {
-                    self.out.set(part_key(u64::from(slot), u32::try_from(at).unwrap_or(0)), reading);
-                }
-            }
-            None => {
-                for part in 0..6u32 {
-                    self.out.gone(part_key(u64::from(slot), part));
-                }
-            }
-        }
-    }
-}
-
-impl Stream for ScoreSeries {
-    fn hour(&mut self, at: &Hour<'_>) {
-        self.out.begin(at.hour);
-        let rekeyed = self.holding.update(&at.input(0), &at.input(1));
-        let rows = at.input(2);
-        if !rows.complete() {
-            self.out.dark(Dark::Blind(Arc::from(rows.refusal())));
-            return;
-        }
-        if let Some(why) = self.holding.refused() {
-            self.out.dark(Dark::Blind(Arc::from(why)));
-            return;
-        }
-        let mut ids: BTreeSet<u32> = BTreeSet::new();
-        let listing = self.out.lit() || rows.whole;
-        if listing {
-            self.readings = rows.rows().into_iter().map(|(slot, key)| (key as u32, self.read_row(&rows, slot))).collect();
-        } else {
-            for &(_, key) in rows.deleted() {
-                self.readings.remove(&(key as u32));
-                ids.insert(key as u32);
-            }
-            for (slot, key) in rows.touched() {
-                let reading = self.read_row(&rows, slot);
-                self.readings.insert(key as u32, reading);
-                ids.insert(key as u32);
-            }
-        }
-        let slots: BTreeSet<u32> = if listing {
-            let all: BTreeSet<u32> = self.readings.keys().flat_map(|&id| self.holding.slots_of_id(id)).filter(|&slot| self.holding.held(slot)).collect();
-            let gone: Vec<u64> = self.out.keys().filter(|key| !all.contains(&((*key >> 32) as u32))).collect();
-            for key in gone {
-                self.out.gone(key);
-            }
-            all
-        } else {
-            ids.iter().flat_map(|&id| self.holding.slots_of_id(id)).chain(rekeyed).collect()
-        };
-        for slot in slots {
-            self.write_slot(slot);
-        }
-    }
-
-    fn gap(&mut self, hour: i32, reason: &str) {
-        self.holding = Holding::default();
-        self.readings.clear();
-        self.out.begin(hour);
-        self.out.dark(Dark::Gap(Arc::from(reason)));
-    }
-
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.out.take(out)
-    }
-
-    fn seed(&mut self, out: &mut Vec<u8>) {
-        self.out.seed(out);
-    }
-}
+pub static DATASET: StreamDataset = SERIES.dataset(|_, _| SERIES.open());

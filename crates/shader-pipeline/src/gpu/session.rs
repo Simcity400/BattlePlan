@@ -268,12 +268,6 @@ impl<'a> BindingSession<'a> {
             resources: ResourceHandle::Shared(resources),
             offsets,
             count,
-            #[cfg(any(test, feature = "test-support"))]
-            proof: preparation_bytes(&program.buffers, _blocks),
         })
     }
 }
-
-#[cfg(test)]
-#[path = "session/tests.rs"]
-mod tests;

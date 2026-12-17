@@ -73,6 +73,3 @@ pub fn compare(frame: &DecodedFrame, save: &Save, countries: &CountryContext<'_>
     report.limitation("the save holds no sub-unit stats, adjusters or country modifiers, so every saved template's sub-unit is checked for a recorded stat block, adjusters for every terrain the global definition has, an edit cost key and its country's readable designer modifiers, not for their values", TABLE);
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

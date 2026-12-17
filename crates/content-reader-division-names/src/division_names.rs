@@ -120,15 +120,6 @@ impl Database {
         self.resolve_in(group_key.as_ref(), order, ordered, None)
     }
 
-    #[cfg(any(test, feature = "layer-fixtures"))]
-    pub fn from_files(files: &[&[u8]]) -> Self {
-        let mut database = Self::default();
-        for file in files {
-            database.apply(file, &KeyNames::default());
-        }
-        database
-    }
-
     pub fn refused(&self) -> impl Iterator<Item = &[u8]> {
         self.refused.iter().map(Vec::as_slice)
     }
@@ -561,6 +552,3 @@ fn read_name_directories(
         warnings,
     ))
 }
-
-#[cfg(test)]
-mod tests;

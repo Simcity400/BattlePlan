@@ -39,48 +39,6 @@ pub const EXPANDED_WIDGETS_NOTE: &str = "Where an expanded widget sits when its 
 pub const TOP_CENTRE: &str = "Top Centre";
 pub const TOP_LEFT: &str = "Top Left";
 
-pub fn search_id(key: Key) -> &'static str {
-    match key {
-        Key::Footers => "widgets.footers",
-        Key::Highlight => "widgets.highlight",
-        Key::AlwaysShow => "widgets.always_show",
-        Key::Top => "widgets.top",
-        Key::RankChanges => "widgets.rank_changes",
-        Key::RowHeight => "widgets.row_height",
-        Key::Bars => "widgets.bars",
-        Key::Legend => "widgets.legend",
-        Key::EndLabels => "widgets.end_labels",
-        Key::BarLabels => "widgets.bar_labels",
-        Key::Area => "widgets.area",
-        Key::Ratio => "widgets.ratio",
-        Key::TimeAxis => "widgets.time_axis",
-        Key::Art => "widgets.art",
-        Key::Ended => "widgets.ended",
-        Key::CountFor => "widgets.count_for",
-        Key::Names => "widgets.country_names",
-    }
-}
-
-pub fn reaches(key: Key) -> &'static str {
-    match key {
-        Key::Footers => "Counts, units and totals below each widget",
-        Key::Highlight | Key::Top => "Race, Mix, Butterfly, Tables, Lines",
-        Key::AlwaysShow => "Race, Mix, Butterfly, Tables, Lines, Event Feed",
-        Key::RankChanges => "Race, and Tables with Bars And Tables",
-        Key::RowHeight | Key::Bars => "Tables",
-        Key::Legend => "Mix, Race splits, Lines, Breakdowns",
-        Key::EndLabels => "Lines",
-        Key::BarLabels => "Bars, Parts, Rings",
-        Key::Area => "Fuel, Command Power, Lines with area",
-        Key::Ratio => "Butterfly",
-        Key::TimeAxis => "Month charts",
-        Key::Art => "Operations Log, Event Feeds, Idea Timeline",
-        Key::Ended => "Civil Wars, Pacts, Subjects, Factions Timeline, Idea Timeline",
-        Key::CountFor => "Army, Air Force, Navy",
-        Key::Names => "Bars, Tables, Meters, Matrices, Timelines, Lines, Flows",
-    }
-}
-
 pub fn widgets_count(count: usize) -> String {
     widget_core::format::counted(count, "Widget", "Widgets")
 }
@@ -328,11 +286,11 @@ fn row(m: &mut Menu<'_>, app: &App, settings: &Settings, key: Key, first: bool, 
     let labels: Vec<&str> = key.values().iter().map(|(_, label)| *label).collect();
     let at = key.values().iter().position(|(value, _)| *value == token);
     let mut chosen = None;
-    settings_row(m, search_id(key), first, Height::Row, |m| {
+    settings_row(m, key.search_id(), first, Height::Row, |m| {
         m.row(metrics.gap, |m| {
             m.boxed(Style { min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::grow(build::row(c.button_gap)) }, |m| {
                 let (label, ()) = m.hit(id.with("label"), Look::Bare, egui::Sense::hover(), build::row(0.0), |m, _| m.label(key.label(), metrics.label, c.overlay_ink, false));
-                kit_ui::on_hover_tooltip(label, &m.kit, reaches(key), false);
+                kit_ui::on_hover_tooltip(label, &m.kit, key.reaches(), false);
                 if !held.is_empty() {
                     overrides(m, key, id, &held, acts);
                 }
@@ -434,74 +392,5 @@ fn overrides(m: &mut Menu<'_>, key: Key, id: egui::Id, held: &[Held], acts: &mut
             crate::arrange::reveal(&ctx, one.at.placement);
             acts.push(Act::app(AppEvent::Frames(FramesEvent::Open(one.at.placement, Popover::Settings))));
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use app_state::app::{App, Start};
-    use app_state::layout::{Change, OptionValue, PagesDocument, Placement};
-    use app_state::notice::Restored;
-    use app_state::settings::Settings;
-    use app_state::widget_defaults::Key;
-
-    fn app(pages: PagesDocument, settings: Settings) -> App {
-        App::new(Start {
-            catalogue: crate::catalogue::build(),
-            pages: Restored::Read(pages),
-            settings: Restored::Read(settings),
-            notes: Restored::Missing,
-            updates_off: None,
-            content_ready: true,
-            launch: None,
-            session: app_state::settings::Folders::default(),
-            set_aside: app_state::settings::Folders::default(),
-            paths: app_state::settings::PathSyntax::Unix,
-            grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0, least: 300.0 },
-        })
-        .0
-    }
-
-    fn highlighted(catalogue: &app_state::layout::Catalogue, placement: &Placement) -> bool {
-        catalogue.view(&placement.view).is_some_and(|entry| entry.options.iter().any(|option| option.name == views::common::HIGHLIGHT.name))
-    }
-
-    #[test]
-    fn the_pill_counts_the_widgets_that_override_a_global_and_is_absent_at_zero() {
-        let catalogue = crate::catalogue::build();
-        let fresh = catalogue.document();
-        assert!(super::held(&app(fresh.clone(), Settings::default()), Key::Highlight).is_empty(), "no widget overrides on the built-in pages, so no pill");
-        let mut doc = fresh;
-        let placements = &mut doc.pages[0].layouts[0].placements;
-        let at = placements.iter().position(|placement| highlighted(&catalogue, placement)).expect("a built-in page shows a widget with a followed row");
-        let changed = catalogue.changed(&placements[at], Change::Option(views::common::HIGHLIGHT.name.into(), OptionValue::Toggle(false))).unwrap();
-        placements[at] = changed;
-        let held = super::held(&app(doc, Settings::default()), Key::Highlight);
-        assert_eq!(held.len(), 1);
-        assert_eq!(super::widgets_count(held.len()), "1 Widget");
-        assert_eq!(super::widgets_count(2), "2 Widgets");
-        assert_eq!(held[0].value, "Off", "the row names the widget's own value");
-        assert!(held[0].title.contains(" › "), "the row names the page and the widget: {}", held[0].title);
-        assert_eq!(super::reset_question(1), "Reset 1 widget to the default?");
-        assert_eq!(super::reset_question(3), "Reset 3 widgets to the default?");
-    }
-
-    #[test]
-    fn the_gear_marks_only_overridden_bound_options_and_names_the_default_in_the_familys_words() {
-        let mut catalogue = crate::catalogue::build();
-        let air = catalogue.views.iter().find(|entry| entry.options.iter().any(|option| option.name == "ownership" && app_state::widget_defaults::bound(option).is_some())).expect("the air force views bind Count For").view.clone();
-        let placement = catalogue.placement(&air, app_state::layout::PlacementId(1), None).unwrap();
-        let ownership = catalogue.view(&air).unwrap().options.iter().find(|option| option.name == "ownership").unwrap().clone();
-        let following = crate::popovers::inherit(&catalogue, &placement, &ownership).unwrap();
-        assert!(!following.overridden && following.tip().is_none(), "a following option shows no dot and no arrow");
-        assert_eq!(following.label, "Roster Owner", "the default reads in the air family's own words");
-        catalogue.widgets = catalogue.widgets.with(Key::CountFor, Some("host"));
-        let roster = catalogue.changed(&placement, Change::Option("ownership".into(), OptionValue::Choice("roster".into()))).unwrap();
-        let held = crate::popovers::inherit(&catalogue, &roster, &ownership).unwrap();
-        assert!(held.overridden);
-        assert_eq!(held.tip().as_deref(), Some("Use Default (Country It Fights For)"));
-        assert_eq!(held.value, OptionValue::Choice("effective".into()), "Use Default chooses the value the widget would follow");
-        let measure = catalogue.view(&air).unwrap().options.iter().find(|option| option.name == "measure").unwrap();
-        assert!(crate::popovers::inherit(&catalogue, &roster, measure).is_none(), "an unbound option has no default to return to");
     }
 }

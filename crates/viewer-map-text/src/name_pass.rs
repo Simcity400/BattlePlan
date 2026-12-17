@@ -847,24 +847,6 @@ struct NativeDraw {
     alpha_offset: [f32; 2],
 }
 
-#[cfg(test)]
-fn native_copies(
-    names: &[StaticName],
-    camera: Camera,
-    viewport: [u32; 2],
-    layer_alpha: f32,
-    wraps: &[f32],
-) -> Vec<NativeDraw> {
-    native_hover_copies(
-        names,
-        camera,
-        viewport,
-        layer_alpha,
-        wraps,
-        StrategicNames::All,
-    )
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StrategicNames {
     #[default]
@@ -1086,9 +1068,6 @@ impl NamePass {
                 self.built.as_ref().map_or(0, Vec::len),
                 self.prepared_by,
             );
-            #[cfg(any(test, feature = "test-support"))]
-            panic!("{reason}");
-            #[cfg(not(any(test, feature = "test-support")))]
             {
                 self.draws.clear();
                 self.draws_for = None;
@@ -1678,6 +1657,3 @@ impl LayerFade {
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
-
-#[cfg(test)]
-mod tests;

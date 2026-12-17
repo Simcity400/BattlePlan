@@ -13,7 +13,6 @@ pub const FFMPEG_4K_BYTES: u64 = 881_500_000;
 pub const SCENE_RENDERER_4K_BYTES: u64 = 34_825_248;
 pub const RGBA8_4K_TIGHT_BYTES: u64 = 33_177_600;
 pub const NV12_4K_TIGHT_BYTES: u64 = 12_441_600;
-pub const VIDEO_4K_BASE_GPU_BYTES: u64 = 58_060_800;
 pub const STILL_4K_BASE_GPU_BYTES: u64 = 66_355_200;
 
 pub use video_export::{FrameKey, FrameKeyKind, Work};
@@ -379,19 +378,6 @@ impl CompletionHold {
         self.gate.lock().unwrap_or_else(PoisonError::into_inner).held.len()
     }
 
-    pub fn release_one(&self) -> bool {
-        let popped = {
-            let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
-            gate.held.pop_front().map(|(completion, wake)| (Arc::clone(&gate.inbox), completion, wake))
-        };
-        if let Some((inbox, completion, wake)) = popped {
-            inbox.lock().unwrap_or_else(PoisonError::into_inner).arrived.push_back(completion);
-            wake();
-            true
-        } else {
-            false
-        }
-    }
 
     pub fn release_all(&self) -> usize {
         let (inbox, drained) = {
@@ -594,19 +580,7 @@ impl ReadbackSlot {
         Ok(token)
     }
 
-    pub fn submit_texture_readback(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture, frame: FrameKey) -> Result<CaptureToken, CaptureError> {
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("battleplan export readback copy") });
-        let prepared = self.encode_texture_copy(&mut encoder, texture)?;
-        let submission = queue.submit([encoder.finish()]);
-        self.begin_map_after_submit(prepared, Some(submission), frame)
-    }
 
-    pub fn submit_buffer_readback(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, source: &wgpu::Buffer, src_offset: u64, layout: ReadbackLayout, frame: FrameKey) -> Result<CaptureToken, CaptureError> {
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("battleplan export buffer copy") });
-        let prepared = self.encode_buffer_copy(&mut encoder, source, src_offset, layout)?;
-        let submission = queue.submit([encoder.finish()]);
-        self.begin_map_after_submit(prepared, Some(submission), frame)
-    }
 
     pub fn cancel(&mut self) -> Option<CaptureToken> {
         match std::mem::replace(&mut self.phase, SlotPhase::Idle) {
@@ -644,17 +618,6 @@ impl ReadbackSlot {
         }
     }
 
-    pub fn on_device_lost(&mut self, _why: impl Into<String>) -> Option<(CaptureToken, FrameKey)> {
-        let active = match self.phase {
-            SlotPhase::InFlight { token, frame, .. } | SlotPhase::Cancelling { token, frame, .. } => Some((token, frame)),
-            SlotPhase::Idle | SlotPhase::Retired => None,
-        };
-        if active.is_some() {
-            self.cancelled_count = self.cancelled_count.saturating_add(1);
-        }
-        self.retire_buffer_now();
-        active
-    }
 
     fn retire_buffer_now(&mut self) {
         if let Some(buffer) = self.buffer.take() {
@@ -902,9 +865,6 @@ impl GpuAllocationLedger {
         self.refresh_peak();
     }
 
-    pub fn remove_named(&mut self, kind: GpuResourceKind, label: &str) -> u64 {
-        self.named.remove(&(kind, label.to_owned())).unwrap_or(0)
-    }
 
     pub fn record_scene_renderer(&mut self, label: &str, mem: &scene_render::GpuMemory) {
         let blur = mem.backdrop.saturating_add(mem.live_blur);
@@ -1059,9 +1019,6 @@ pub struct BudgetReport {
 }
 
 impl BudgetReport {
-    pub fn within_budget(&self) -> bool {
-        self.overall_peak_bytes.saturating_add(self.headroom_bytes) <= self.budget_bytes
-    }
 
     pub fn format_summary(&self) -> String {
         let mut out = format!(
@@ -1162,9 +1119,6 @@ impl BudgetLedger {
         self.samples.push(sample);
     }
 
-    pub fn phase_high_water(&self, phase: ExportPhase) -> Option<&PhaseHighWater> {
-        self.phases.get(&phase)
-    }
 
     pub fn overall_peak_bytes(&self) -> u64 {
         self.phases.values().map(|hw| hw.peak_simultaneous_total_bytes).max().unwrap_or(0)

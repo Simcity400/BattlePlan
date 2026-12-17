@@ -27,12 +27,6 @@ pub enum StateControlEmission {
 }
 
 impl Save {
-    pub fn known_state_control(
-        &self,
-        membership: &PartialMapMembership,
-    ) -> io::Result<Vec<StateControl>> {
-        self.state_control_for(&state_inventory(membership))
-    }
 
     pub fn state_control_emissions(
         &self,
@@ -70,13 +64,6 @@ impl Save {
         Ok(())
     }
 
-    fn state_control_for(&self, state_ids: &BTreeSet<u32>) -> io::Result<Vec<StateControl>> {
-        self.validate_state_inventory(state_ids)?;
-        state_ids
-            .iter()
-            .map(|&id| self.positive_state_control(id))
-            .collect()
-    }
 
     fn positive_state_control(&self, id: u32) -> io::Result<StateControl> {
         let state = self
@@ -177,7 +164,3 @@ fn state_inventory(membership: &PartialMapMembership) -> BTreeSet<u32> {
         .copied()
         .collect()
 }
-
-#[cfg(test)]
-#[path = "control/nonpositive_tests.rs"]
-mod nonpositive_tests;

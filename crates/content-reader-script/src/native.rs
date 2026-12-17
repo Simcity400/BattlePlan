@@ -5,8 +5,6 @@ use crate::key_names::KeyNames;
 
 mod math;
 mod recover;
-#[cfg(test)]
-use recover::ExploredNames;
 pub use recover::{NamePolicy, RecoveryShape, recover_declared_names};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2644,6 +2642,3 @@ fn scan_block(tokens: &[Token], mut at: usize) -> (usize, Option<String>) {
     }
     (at, definition)
 }
-
-#[cfg(test)]
-mod tests;

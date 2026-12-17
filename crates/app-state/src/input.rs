@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::layout::PlacementId;
-use crate::machine::{table, Event, Ignored, Kind, Machine, Outcome, Token, Transition};
+use crate::machine::{Event, Ignored, Machine, Outcome, Token};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Field {
@@ -101,40 +101,7 @@ pub enum InputEffect {
     Grab(bool),
 }
 
-impl Kind for InputEvent {
-    fn kind(&self) -> &'static str {
-        match self {
-            InputEvent::PointerDown { .. } => "pointer-down",
-            InputEvent::PointerUp { .. } => "pointer-up",
-            InputEvent::PointerCancel { .. } => "pointer-cancel",
-            InputEvent::PointerMove { .. } => "pointer-move",
-            InputEvent::Wheel { .. } => "wheel",
-            InputEvent::KeyDown { repeat: false, .. } => "key-down",
-            InputEvent::KeyDown { repeat: true, .. } => "key-repeat",
-            InputEvent::KeyUp { .. } => "key-up",
-            InputEvent::Text(_) => "text",
-            InputEvent::Paste(_) => "paste",
-            InputEvent::Compose(_) => "compose",
-            InputEvent::Focus(_) => "focus",
-            InputEvent::FocusLost => "focus-lost",
-            InputEvent::Grab { .. } => "grab",
-            InputEvent::SpeedKeys(_) => "speed-keys",
-        }
-    }
-}
-
 impl Event for InputEvent {}
-
-impl Kind for InputEffect {
-    fn kind(&self) -> &'static str {
-        match self {
-            InputEffect::Deliver { .. } => "deliver",
-            InputEffect::Released { .. } => "released",
-            InputEffect::Shortcut(_) => "shortcut",
-            InputEffect::Grab(_) => "grab",
-        }
-    }
-}
 
 impl Default for Input {
     fn default() -> Self {
@@ -196,9 +163,6 @@ impl Input {
 impl Machine for Input {
     type Event = InputEvent;
     type Effect = InputEffect;
-
-    const TABLE: &'static [Transition] = INPUT_TABLE;
-    const RESTING: &'static [&'static str] = &["idle", "typing"];
 
     fn step(&mut self, event: InputEvent) -> Outcome<InputEffect> {
         match event {
@@ -332,82 +296,3 @@ impl Machine for Input {
         Vec::new()
     }
 }
-
-const INPUT_TABLE: &[Transition] = table! {
-    "holding", "compose" => "holding" ["deliver"];
-    "holding", "focus" => "holding";
-    "holding", "focus" => "holding" ["grab"];
-    "holding", "focus" => "idle" ["grab"];
-    "holding", "focus" => "typing" ["grab"];
-    "holding", "focus" => "typing-holding";
-    "holding", "focus" => "typing-holding" ["grab"];
-    "holding", "focus-lost" => "idle" ["grab"];
-    "holding", "focus-lost" => "idle" ["grab", "released"];
-    "holding", "focus-lost" => "idle" ["released"];
-    "holding", "grab" => "holding" ["grab"];
-    "holding", "grab" => "idle" ["grab"];
-    "holding", "speed-keys" => "holding";
-    "holding", "key-down" => "holding" ["deliver"];
-    "holding", "key-down" => "holding" ["shortcut"];
-    "holding", "key-down" => "typing-holding" ["grab", "shortcut"];
-    "holding", "key-down" => "typing-holding" ["shortcut"];
-    "holding", "key-repeat" => "holding" ["deliver"];
-    "holding", "key-up" => "holding" ["deliver"];
-    "holding", "key-up" => "holding";
-    "holding", "key-up" => "idle" ["deliver"];
-    "holding", "key-up" => "idle";
-    "holding", "paste" => "holding" ["deliver"];
-    "holding", "pointer-down" => "holding" ["deliver"];
-    "holding", "pointer-move" => "holding" ["deliver"];
-    "holding", "pointer-up" => "holding" ["deliver"];
-    "holding", "pointer-up" => "idle" ["deliver"];
-    "holding", "pointer-cancel" => "holding" ["released"];
-    "holding", "pointer-cancel" => "idle" ["released"];
-    "holding", "text" => "holding" ["deliver"];
-    "holding", "wheel" => "holding" ["deliver"];
-    "idle", "compose" => "idle" ["deliver"];
-    "idle", "focus" => "idle";
-    "idle", "focus" => "typing";
-    "idle", "grab" => "holding" ["grab"];
-    "idle", "speed-keys" => "idle";
-    "idle", "key-down" => "holding" ["deliver"];
-    "idle", "key-down" => "holding" ["shortcut"];
-    "idle", "key-down" => "typing-holding" ["shortcut"];
-    "idle", "paste" => "idle" ["deliver"];
-    "idle", "pointer-down" => "holding" ["deliver"];
-    "idle", "pointer-move" => "idle" ["deliver"];
-    "idle", "text" => "idle" ["deliver"];
-    "idle", "wheel" => "idle" ["deliver"];
-    "typing", "compose" => "typing" ["deliver"];
-    "typing", "focus" => "idle";
-    "typing", "focus" => "typing";
-    "typing", "key-down" => "typing-holding" ["deliver"];
-    "typing", "key-down" => "typing-holding" ["shortcut"];
-    "typing", "paste" => "typing" ["deliver"];
-    "typing", "speed-keys" => "typing";
-    "typing", "pointer-down" => "typing-holding" ["deliver"];
-    "typing", "pointer-move" => "typing" ["deliver"];
-    "typing", "text" => "typing" ["deliver"];
-    "typing", "wheel" => "typing" ["deliver"];
-    "typing-holding", "compose" => "typing-holding" ["deliver"];
-    "typing-holding", "focus" => "holding";
-    "typing-holding", "focus" => "typing-holding";
-    "typing-holding", "focus-lost" => "typing" ["released"];
-    "typing-holding", "key-down" => "typing-holding" ["deliver"];
-    "typing-holding", "key-down" => "typing-holding" ["shortcut"];
-    "typing-holding", "key-repeat" => "typing-holding" ["deliver"];
-    "typing-holding", "key-up" => "typing" ["deliver"];
-    "typing-holding", "key-up" => "typing";
-    "typing-holding", "key-up" => "typing-holding" ["deliver"];
-    "typing-holding", "key-up" => "typing-holding";
-    "typing-holding", "paste" => "typing-holding" ["deliver"];
-    "typing-holding", "speed-keys" => "typing-holding";
-    "typing-holding", "pointer-down" => "typing-holding" ["deliver"];
-    "typing-holding", "pointer-move" => "typing-holding" ["deliver"];
-    "typing-holding", "pointer-up" => "typing" ["deliver"];
-    "typing-holding", "pointer-up" => "typing-holding" ["deliver"];
-    "typing-holding", "pointer-cancel" => "typing" ["released"];
-    "typing-holding", "pointer-cancel" => "typing-holding" ["released"];
-    "typing-holding", "text" => "typing-holding" ["deliver"];
-    "typing-holding", "wheel" => "typing-holding" ["deliver"];
-};

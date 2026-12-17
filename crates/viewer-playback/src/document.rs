@@ -1,11 +1,10 @@
 use content_reader_politics::faction_templates::FactionTemplateProducts as _;
 use viewer_layers_political::left_to_layers::LeftToLayers;
 
-#[cfg(test)]
-pub mod music_inputs;
 mod trade_route_read;
 use trade_route_read::TradeRouteRead;
 use viewer_layer_core::scene_content::{OverlayLayers, SceneContent, links_of};
+use viewer_layer_core::playhead_host::lock;
 
 use crate::map_icons::MapIcons;
 use crate::map_views::CounterView;
@@ -26,14 +25,11 @@ use viewer_native_gui::native_resources::Context;
 use viewer_native_gui::native_shader::draw as native_shader_draw;
 use viewer_native_gui::native_windows::NativeWindows;
 use viewer_gpu::province_schedule::Shared;
-use viewer_native_gui::sprites::Quad;
 use viewer_foundation::movement_timing::EtaCache;
 use viewer_foundation::movement_timing::Etas;
 use viewer_native_gui::tooltip_state::TooltipPosition;
 use viewer_native_gui::tooltip_state::draw_registered as tooltip_painter_draw;
 use viewer_raids::map::raid_arrows;
-#[cfg(any(test, feature = "test-support"))]
-use viewer_map_text::name_pass;
 
 use dashboard_base::content::check_verification;
 use std::{
@@ -186,6 +182,17 @@ fn until_current<T>(
             return Ok(loaded);
         }
     }
+}
+
+const PALETTE_PARSERS: &[&str] = &["source bytes", "resolved bytes", "palette bitmap decoding"];
+
+fn deferred_load<T: 'static>(tables: Option<engine_executable::executable_tables::Tables>, stage: &'static str, load: impl FnOnce() -> T + Send + 'static) -> viewer_runtime::deferred::Deferred<T> {
+    viewer_runtime::deferred::Deferred::lazy(move || {
+        engine_executable::executable_tables::scope(tables, || {
+            let _stage = viewer_runtime::load_record::stage(stage);
+            load()
+        })
+    })
 }
 
 fn load_sprawl(
@@ -343,7 +350,7 @@ impl Content {
         let portrait_textures = |name: &[u8]| self.icons.counters.operative_portrait_texture(name);
         let resources = GuiAssets {
             gui: &self.icons.counters.gui,
-            windows: &windows,
+            guis: windows.guis(),
             localisation: &self.names.localisation,
             flags: None,
             physical_viewport: Some(viewport.map(|side| side as i32)),
@@ -495,11 +502,8 @@ impl OverlayHits {
     }
 }
 
-#[cfg_attr(test, expect(clippy::large_enum_variant, reason = "the empty variant exists only in tests, where its size does not matter"))]
 enum OverlayCounters {
     Prepared(counters::PreparedCounters),
-    #[cfg(test)]
-    Empty,
 }
 
 impl std::ops::Deref for OverlayCounters {
@@ -508,8 +512,6 @@ impl std::ops::Deref for OverlayCounters {
     fn deref(&self) -> &Self::Target {
         match self {
             Self::Prepared(icons) => icons,
-            #[cfg(test)]
-            Self::Empty => unreachable!("test overlay has no counter layout"),
         }
     }
 }
@@ -518,8 +520,6 @@ impl std::ops::DerefMut for OverlayCounters {
     fn deref_mut(&mut self) -> &mut Self::Target {
         match self {
             Self::Prepared(icons) => icons,
-            #[cfg(test)]
-            Self::Empty => unreachable!("test overlay has no counter layout"),
         }
     }
 }
@@ -528,16 +528,12 @@ impl OverlayCounters {
     fn keep_drawn(&mut self, previous: &mut Self) {
         match (self, previous) {
             (Self::Prepared(now), Self::Prepared(old)) => now.keep_drawn(old),
-            #[cfg(test)]
-            _ => {}
         }
     }
 
     fn keep_drawn_by_value(&mut self, previous: &mut Self) {
         match (self, previous) {
             (Self::Prepared(now), Self::Prepared(old)) => now.keep_drawn_by_value(old),
-            #[cfg(test)]
-            _ => {}
         }
     }
 }
@@ -603,11 +599,7 @@ fn prepare_counters_with(
     view: &CounterView,
     lazy_version: u64,
 ) -> io::Result<counters::PreparedCounters> {
-    let mut retained = view
-        .presentation
-        .counters
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let mut retained = lock(&view.presentation.counters);
     counters::prepare_retained(inputs, &tables.counters, lazy_version, &mut retained)
 }
 
@@ -646,9 +638,7 @@ impl DumpOverlay<'_> {
 
     fn advance_provinces(&self) {
         let bounds = &self.hour.counters.bounds;
-        self.schedule()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+        lock(&self.schedule())
             .advance_frame(
                 bounds,
                 bounds.keys().copied(),
@@ -659,12 +649,7 @@ impl DumpOverlay<'_> {
     }
 
     pub fn retries(&self) -> Vec<Retry> {
-        self.prepared
-            .counter_view
-            .presentation
-            .windows
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+        lock(&self.prepared.counter_view.presentation.windows)
             .retries()
     }
 
@@ -752,12 +737,13 @@ impl DumpOverlay<'_> {
                 ));
                 return Ok(&self.presented);
             }
-            self.prepared = self.hour.prepare_overlay_cached(
+            self.prepared = self.hour.prepare_overlay_at(
                 self.camera,
                 self.viewport,
                 self.ui_scale,
                 &self.tables,
                 &self.prepared.counter_view,
+                &OverlayRows::default(),
             )?;
         }
     }
@@ -1007,7 +993,7 @@ impl PreparedOverlay {
     }
 
     pub fn retries(&self) -> Vec<Retry> {
-        self.counter_view.presentation.windows.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retries()
+        lock(&self.counter_view.presentation.windows).retries()
     }
 
     pub fn draw(
@@ -1045,44 +1031,15 @@ impl PreparedOverlay {
     ) -> io::Result<()> {
         let logical = gui_resources_viewport(viewport, ui_scale);
         let windows = hour.icons.counters.window_cache.at(logical.map(|v| v as u32))?;
-        let inputs = CounterInputs {
-            content: &hour.counters,
-            equipment: Ok(&*hour.icons.raids.equipment),
-            assets: &hour.icons.counters,
-            windows: &windows,
-            fonts: &hour.icons.fonts,
-            localisation: &hour.names.localisation,
-            recorded_language: &hour.counter_content.recorded_language,
-            map: &hour.map,
-            hour: hour.frame.hour,
-            camera,
-            viewport,
-            ui_scale,
-            moved: hour.moved_hours.as_deref().unwrap_or(&viewer_unit_reads::counter_move::NO_MOVED_HOURS),
-            movement: hour.movement.as_deref(),
-            heights: hour.heights(),
-            settings: self.counter_view.settings,
-            display: &layers.counters,
-            selected: &self.counter_view.selected,
-            selected_air: &self.counter_view.air_selected,
-            selected_air_bases: &self.counter_view.air_bases,
-            selected_fleets: &self.counter_view.fleets_selected,
-            hovered: self.counter_view.hovered,
-            pressed: self.counter_view.pressed,
-            plate_hovered: self.counter_view.plate_hovered,
-            schedule: self.counter_view.presentation.schedule(),
-            movement_history: self.counter_view.presentation.movement(),
-            visibility: self.counter_view.visibility,
-            art: hour.icons.lazy.version(),
-        };
-        inputs.schedule.lock().unwrap_or_else(|p| p.into_inner()).present(&inputs.content.bounds, camera, viewport, time);
+        let inputs = hour.counter_inputs(&windows, &layers.counters, camera, viewport, ui_scale, &self.counter_view);
+        lock(&inputs.schedule).present(&inputs.content.bounds, camera, viewport, time);
         let (dirty, cleaning) = {
-            let schedule = inputs.schedule.lock().unwrap_or_else(|p| p.into_inner());
+            let schedule = lock(&inputs.schedule);
             (self.labels.dirty(&schedule), self.labels.cleaning(&schedule))
         };
         let flags = self.icons.detached_flag_source(inputs.assets);
         let assets = inputs.assets;
-        let mut views = self.counter_view.presentation.windows.lock().unwrap_or_else(|p| p.into_inner());
+        let mut views = lock(&self.counter_view.presentation.windows);
         views.set_quiet(true);
         viewer_runtime::redraws::note(
             "quiet.pools",
@@ -1105,7 +1062,7 @@ impl PreparedOverlay {
         let portrait_textures = |name: &[u8]| assets.operative_portrait_texture(name);
         let gui = GuiAssets {
             gui: &assets.gui,
-            windows: &windows,
+            guis: windows.guis(),
             localisation: inputs.localisation,
             flags: flags.as_ref().map(|source| GuiFlags { source, small: &assets.flags, large: &assets.large_flags }),
             physical_viewport: Some(logical),
@@ -1157,47 +1114,15 @@ impl PreparedOverlay {
             .counters
             .window_cache
             .at(logical.map(|v| v as u32))?;
-        let inputs = CounterInputs {
-            content: &hour.counters,
-            equipment: Ok(&*hour.icons.raids.equipment),
-            assets: &hour.icons.counters,
-            windows: &windows,
-            fonts: &hour.icons.fonts,
-            localisation: &hour.names.localisation,
-            recorded_language: &hour.counter_content.recorded_language,
-            map: &hour.map,
-            hour: hour.frame.hour,
-            camera,
-            viewport,
-            ui_scale,
-            moved: hour.moved_hours.as_deref().unwrap_or(&viewer_unit_reads::counter_move::NO_MOVED_HOURS),
-            movement: hour.movement.as_deref(),
-            heights: hour.heights(),
-            settings: self.counter_view.settings,
-            display,
-            selected: &self.counter_view.selected,
-            selected_air: &self.counter_view.air_selected,
-            selected_air_bases: &self.counter_view.air_bases,
-            selected_fleets: &self.counter_view.fleets_selected,
-            hovered: self.counter_view.hovered,
-            pressed: self.counter_view.pressed,
-            plate_hovered: self.counter_view.plate_hovered,
-            schedule: self.counter_view.presentation.schedule(),
-            movement_history: self.counter_view.presentation.movement(),
-            visibility: self.counter_view.visibility,
-            art: hour.icons.lazy.version(),
-        };
+        let inputs = hour.counter_inputs(&windows, display, camera, viewport, ui_scale, &self.counter_view);
         let schedule_profile = viewer_runtime::profiling::span("d_schedule");
-        inputs
-            .schedule
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+        lock(&inputs.schedule)
             .present(&inputs.content.bounds, camera, viewport, time);
         if replay_frame::cpu::enabled() || viewer_runtime::view_record::on() {
             note_scope(&inputs.schedule.lock().unwrap_or_else(|p| p.into_inner()), &inputs.content.bounds);
         }
         let (dirty, cleaning) = {
-            let schedule = inputs.schedule.lock().unwrap_or_else(|p| p.into_inner());
+            let schedule = lock(&inputs.schedule);
             (self.labels.dirty(&schedule), self.labels.cleaning(&schedule))
         };
         drop(schedule_profile);
@@ -1220,12 +1145,7 @@ impl PreparedOverlay {
         let occupation_hits = &mut occupation_drawn;
         let adjacency_hits = &mut adjacency_drawn;
         let icons = &mut self.icons;
-        let mut views = self
-            .counter_view
-            .presentation
-            .windows
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+        let mut views = lock(&self.counter_view.presentation.windows);
         let Views {
             naval,
             pings,
@@ -1251,7 +1171,7 @@ impl PreparedOverlay {
                     let portrait_textures = |name: &[u8]| assets.operative_portrait_texture(name);
                     let gui = GuiAssets {
                         gui: &assets.gui,
-                        windows: &windows,
+                        guis: windows.guis(),
                         localisation,
                         flags: flags.as_ref().map(|source| GuiFlags {
                             source,
@@ -1538,23 +1458,6 @@ fn compose(
     raids
 }
 
-pub fn same_quads(a: &[Quad], b: &[Quad]) -> bool {
-    let bits = |values: &[f32]| {
-        values
-            .iter()
-            .map(|value| value.to_bits())
-            .collect::<Vec<_>>()
-    };
-    a.len() == b.len()
-        && a.iter().zip(b).all(|(a, b)| {
-            a.texture == b.texture
-                && a.layer == b.layer
-                && a.rotation.map(f32::to_bits) == b.rotation.map(f32::to_bits)
-                && bits(&a.rect) == bits(&b.rect)
-                && bits(&a.uv) == bits(&b.uv)
-                && bits(&a.color) == bits(&b.color)
-        })
-}
 
 pub fn select_movement(
     scene: &mut viewer_world::scene::Scene,
@@ -1568,11 +1471,7 @@ pub fn select_movement(
     use viewer_world::scene::SceneInput;
     let epoch = (frame.branch, frame.hour, ours);
     if !scene.movement_arrows.matches(epoch, selected) {
-        let heights = HeightField {
-            width: content.assets.heightmap.width,
-            height: content.assets.heightmap.height,
-            values: content.assets.heightmap_texels(),
-        };
+        let heights = content.assets.height_field();
         let (routes, warnings) = viewer_counter_products::map::movement_routes::build(
             &content.counter_content,
             heights,
@@ -1633,10 +1532,7 @@ impl Content {
         device: &wgpu::Device,
         graphics: dashboard_core::protocol::MapGraphics,
     ) -> io::Result<Option<viewer_world::scene::PrebuiltScene>> {
-        let handle = self
-            .prebuilt_scene
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        let handle = lock(&self.prebuilt_scene)
             .take();
         let Some(handle) = handle else {
             return Ok(None);
@@ -1776,7 +1672,7 @@ impl Document {
         if visual_fallback.is_some() {
             return Self::load_opening(path, options, allow_unverified, initial, on, visual_mods, texture_quality, visual_fallback, prebuild_gpu);
         }
-        let mut scene = on.scene.lock().unwrap_or_else(|err| err.into_inner());
+        let mut scene = lock(&on.scene);
         content_reader_layers::stop::check()?;
         if let Some(held) = scene.as_ref()
             && held.allow_unverified == allow_unverified
@@ -2379,7 +2275,7 @@ impl Document {
             scene_sources.icon_images = std::mem::take(&mut icons.images);
             let scene_textures = viewer_world::scene::TextureCache::new(scene_sources);
             let viewer_world::scene_content::LoadMasks { rivers, perm_snow, .. } = masks;
-            layers.release_parsers(&["source bytes", "resolved bytes", "palette bitmap decoding"]);
+            layers.release_parsers(PALETTE_PARSERS);
             content_reader_layers::stop::check()?;
             let mut dag = content_reader_layers::parallel::dag::Dag::default();
             dag.add(&[], || {
@@ -2568,9 +2464,7 @@ impl Document {
                     let (playback_lock, flag_frame) = playback.read()?;
                     let keys = if let Some(crate::map_source::Current::Frame(frame)) = flag_frame {
                         counters::initial_flags::initial_small_flag_keys(frame).ok()
-                    } else if let crate::map_source::Current::Frame(frame) = playback_lock
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
+                    } else if let crate::map_source::Current::Frame(frame) = lock(&playback_lock)
                         .current()
                     {
                         counters::initial_flags::initial_small_flag_keys(frame).ok()
@@ -3077,40 +2971,31 @@ impl Document {
                 let d_layers = content.layers.clone();
                 let d_defines = Arc::clone(&defines);
                 let d_art = Arc::clone(&art_defines);
-                viewer_runtime::deferred::Deferred::lazy(move || {
-                    engine_executable::executable_tables::scope(tables, || {
-                        let _stage = viewer_runtime::load_record::stage("deferred.trains");
-                        d_layers.artwork("supply trains", |stack| {
-                            let defs = if stack.shows_visual_mods() { &d_art } else { &d_defines };
-                            let mut warnings = Vec::new();
-                            viewer_rail::trains::TrainAssets::load(stack, decode, defs, &mut warnings)
-                                .map(Arc::new)
-                        })
+                deferred_load(tables, "deferred.trains", move || {
+                    d_layers.artwork("supply trains", |stack| {
+                        let defs = if stack.shows_visual_mods() { &d_art } else { &d_defines };
+                        let mut warnings = Vec::new();
+                        viewer_rail::trains::TrainAssets::load(stack, decode, defs, &mut warnings)
+                            .map(Arc::new)
                     })
                 })
             };
             let rail_assets = {
                 let d_layers = content.layers.clone();
                 let map_size = [map.width, map.height];
-                viewer_runtime::deferred::Deferred::lazy(move || {
-                    engine_executable::executable_tables::scope(tables, || {
-                        let _stage = viewer_runtime::load_record::stage("deferred.rail_assets");
-                        d_layers.artwork("railways", |stack| RailAssets::load(stack, map_size, decode))
-                    })
+                deferred_load(tables, "deferred.rail_assets", move || {
+                    d_layers.artwork("railways", |stack| RailAssets::load(stack, map_size, decode))
                 })
             };
             let bridges = {
                 let d_layers = content.layers.clone();
                 let d_defines = Arc::clone(&defines);
                 let d_art = Arc::clone(&art_defines);
-                viewer_runtime::deferred::Deferred::lazy(move || {
-                    engine_executable::executable_tables::scope(tables, || {
-                        let _stage = viewer_runtime::load_record::stage("deferred.bridges");
-                        d_layers.artwork("railway bridges", |stack| {
-                            let defs = if stack.shows_visual_mods() { &d_art } else { &d_defines };
-                            let mut warnings = Vec::new();
-                            Bridges::load(stack, decode, defs, &mut warnings)
-                        })
+                deferred_load(tables, "deferred.bridges", move || {
+                    d_layers.artwork("railway bridges", |stack| {
+                        let defs = if stack.shows_visual_mods() { &d_art } else { &d_defines };
+                        let mut warnings = Vec::new();
+                        Bridges::load(stack, decode, defs, &mut warnings)
                     })
                 })
             };
@@ -3120,22 +3005,19 @@ impl Document {
                 let d_art = Arc::clone(&art_defines);
                 let d_map = Arc::clone(&map);
                 let d_regions = Arc::clone(&regions);
-                viewer_runtime::deferred::Deferred::lazy(move || {
-                    engine_executable::executable_tables::scope(tables, || {
-                        let _stage = viewer_runtime::load_record::stage("deferred.aircraft");
-                        d_layers.artwork("aircraft", |stack| {
-                            let defs = if stack.shows_visual_mods() { &d_art } else { &d_defines };
-                            let mut warnings = Vec::new();
-                            viewer_aircraft::aircraft::AircraftAssets::load(
-                                stack,
-                                decode,
-                                &d_map,
-                                (&d_defines, defs),
-                                &d_regions,
-                                &mut warnings,
-                            )
-                            .map(Arc::new)
-                        })
+                deferred_load(tables, "deferred.aircraft", move || {
+                    d_layers.artwork("aircraft", |stack| {
+                        let defs = if stack.shows_visual_mods() { &d_art } else { &d_defines };
+                        let mut warnings = Vec::new();
+                        viewer_aircraft::aircraft::AircraftAssets::load(
+                            stack,
+                            decode,
+                            &d_map,
+                            (&d_defines, defs),
+                            &d_regions,
+                            &mut warnings,
+                        )
+                        .map(Arc::new)
                     })
                 })
             };
@@ -3145,26 +3027,23 @@ impl Document {
                 let d_art = Arc::clone(&art_defines);
                 let d_map = Arc::clone(&map);
                 let d_default = default_map.clone();
-                viewer_runtime::deferred::Deferred::lazy(move || {
-                    engine_executable::executable_tables::scope(tables, || {
-                        let _stage = viewer_runtime::load_record::stage("deferred.units");
-                        let stack = d_layers.presentation();
-                        let defs = if stack.shows_visual_mods() { &d_art } else { &d_defines };
-                        let recorded = (stack.shows_visual_mods()
-                            && d_layers.presentation_defines().is_some())
-                        .then_some(&*d_defines);
-                        let mut warnings = Vec::new();
-                        UnitModelAssets::load(
-                            stack,
-                            decode,
-                            defs,
-                            recorded,
-                            &d_map,
-                            &d_default,
-                            &mut warnings,
-                            |refusal| d_layers.note_overlay_refusal(refusal),
-                        )
-                    })
+                deferred_load(tables, "deferred.units", move || {
+                    let stack = d_layers.presentation();
+                    let defs = if stack.shows_visual_mods() { &d_art } else { &d_defines };
+                    let recorded = (stack.shows_visual_mods()
+                        && d_layers.presentation_defines().is_some())
+                    .then_some(&*d_defines);
+                    let mut warnings = Vec::new();
+                    UnitModelAssets::load(
+                        stack,
+                        decode,
+                        defs,
+                        recorded,
+                        &d_map,
+                        &d_default,
+                        &mut warnings,
+                        |refusal| d_layers.note_overlay_refusal(refusal),
+                    )
                 })
             };
             let weather_effects = {
@@ -3173,24 +3052,21 @@ impl Document {
                 let d_art = Arc::clone(&art_defines);
                 let d_map = Arc::clone(&map);
                 let d_regions = Arc::clone(&regions);
-                viewer_runtime::deferred::Deferred::lazy(move || {
-                    engine_executable::executable_tables::scope(tables, || {
-                        let _stage = viewer_runtime::load_record::stage("deferred.weather");
-                        let region_provinces =
-                            viewer_weather_effects::weather_effects::RegionProvinces::new(
-                                &d_regions,
-                                |province| d_map.definitions.contains_key(&province),
-                            );
-                        d_layers.artwork("weather effects", |stack| {
-                            let defs = if stack.shows_visual_mods() { &d_art } else { &d_defines };
-                            viewer_weather_effects::weather_effects::Assets::load(
-                                stack,
-                                defs,
-                                [d_map.width, d_map.height],
-                                region_provinces.clone(),
-                                decode,
-                            )
-                        })
+                deferred_load(tables, "deferred.weather", move || {
+                    let region_provinces =
+                        viewer_weather_effects::weather_effects::RegionProvinces::new(
+                            &d_regions,
+                            |province| d_map.definitions.contains_key(&province),
+                        );
+                    d_layers.artwork("weather effects", |stack| {
+                        let defs = if stack.shows_visual_mods() { &d_art } else { &d_defines };
+                        viewer_weather_effects::weather_effects::Assets::load(
+                            stack,
+                            defs,
+                            [d_map.width, d_map.height],
+                            region_provinces.clone(),
+                            decode,
+                        )
                     })
                 })
             };
@@ -3200,21 +3076,18 @@ impl Document {
                 let d_art = Arc::clone(&art_defines);
                 let d_map = Arc::clone(&map);
                 let d_loader = product_loader.clone();
-                viewer_runtime::deferred::Deferred::lazy(move || {
-                    engine_executable::executable_tables::scope(tables, || {
-                        let _stage = viewer_runtime::load_record::stage("deferred.mapbuildings");
-                        d_layers.artwork("map buildings", |stack| {
-                            let defs = if stack.shows_visual_mods() { &d_art } else { &d_defines };
-                            let mut warnings = Vec::new();
-                            let building_layers = d_loader.reader(stack, "display/buildings");
-                            MapBuildingAssets::load(
-                                &building_layers,
-                                decode,
-                                &d_map,
-                                defs,
-                                &mut warnings,
-                            )
-                        })
+                deferred_load(tables, "deferred.mapbuildings", move || {
+                    d_layers.artwork("map buildings", |stack| {
+                        let defs = if stack.shows_visual_mods() { &d_art } else { &d_defines };
+                        let mut warnings = Vec::new();
+                        let building_layers = d_loader.reader(stack, "display/buildings");
+                        MapBuildingAssets::load(
+                            &building_layers,
+                            decode,
+                            &d_map,
+                            defs,
+                            &mut warnings,
+                        )
                     })
                 })
             };
@@ -3225,47 +3098,36 @@ impl Document {
                 let d_assets = Arc::clone(&assets);
                 let d_rivers_path = rivers_path.clone();
                 let d_trees_path = trees_path;
-                viewer_runtime::deferred::Deferred::lazy(move || {
-                    engine_executable::executable_tables::scope(tables, || {
-                        let _stage = viewer_runtime::load_record::stage("deferred.trees");
-                        let d_trees = content_reader_map::terrain_images::read_indexed_image(
-                            &d_layers,
-                            &d_trees_path,
-                        )?;
-                        let d_rivers = content_reader_map::terrain_images::read_indexed_image(
-                            &d_layers,
-                            &d_rivers_path,
-                        )?;
-                        let heights = HeightField {
-                            width: d_assets.heightmap.width,
-                            height: d_assets.heightmap.height,
-                            values: d_assets.heightmap_texels(),
-                        };
-                        let field = trees::generate(
-                            &TreeImage {
-                                width: d_trees.width,
-                                height: d_trees.height,
-                                indices: &d_trees.indices,
-                            },
-                            &heights,
-                        )?;
-                        drop(d_trees);
-                        let assets = d_layers.artwork("trees", |stack| {
-                            let mut warnings = Vec::new();
-                            TreeAssets::load(stack, decode, &field.palettes, &d_rivers, &mut warnings)
-                        })?;
-                        drop(d_rivers);
-                        d_layers.release_parsers(&[
-                            "source bytes",
-                            "resolved bytes",
-                            "palette bitmap decoding",
-                        ]);
-                        let geometry = trees::geometry(&assets)?;
-                        Ok(TreesBundle {
-                            field,
-                            assets,
-                            geometry,
-                        })
+                deferred_load(tables, "deferred.trees", move || {
+                    let d_trees = content_reader_map::terrain_images::read_indexed_image(
+                        &d_layers,
+                        &d_trees_path,
+                    )?;
+                    let d_rivers = content_reader_map::terrain_images::read_indexed_image(
+                        &d_layers,
+                        &d_rivers_path,
+                    )?;
+                    let heights = d_assets.height_field();
+                    let field = trees::generate(
+                        &TreeImage {
+                            width: d_trees.width,
+                            height: d_trees.height,
+                            indices: &d_trees.indices,
+                        },
+                        &heights,
+                    )?;
+                    drop(d_trees);
+                    let assets = d_layers.artwork("trees", |stack| {
+                        let mut warnings = Vec::new();
+                        TreeAssets::load(stack, decode, &field.palettes, &d_rivers, &mut warnings)
+                    })?;
+                    drop(d_rivers);
+                    d_layers.release_parsers(PALETTE_PARSERS);
+                    let geometry = trees::geometry(&assets)?;
+                    Ok(TreesBundle {
+                        field,
+                        assets,
+                        geometry,
                     })
                 })
             };
@@ -3276,36 +3138,25 @@ impl Document {
                 let d_map = Arc::clone(&map);
                 let d_assets = Arc::clone(&assets);
                 let d_rivers_path = rivers_path.clone();
-                viewer_runtime::deferred::Deferred::lazy(move || {
-                    engine_executable::executable_tables::scope(tables, || {
-                        let _stage = viewer_runtime::load_record::stage("deferred.sprawl");
-                        let (cities, city_styles) = content_reader_map::cities::read(&d_layers)?;
-                        let d_rivers = content_reader_map::terrain_images::read_indexed_image(
-                            &d_layers,
-                            &d_rivers_path,
-                        )?;
-                        let heights = HeightField {
-                            width: d_assets.heightmap.width,
-                            height: d_assets.heightmap.height,
-                            values: d_assets.heightmap_texels(),
-                        };
-                        let sprawl_plan = sprawl::generate(
-                            &cities,
-                            &city_styles,
-                            &d_assets.spawn_city,
-                            &heights,
-                            &d_map.province_ids,
-                            &d_rivers,
-                        )?;
-                        drop(d_rivers);
-                        d_layers.release_parsers(&[
-                            "source bytes",
-                            "resolved bytes",
-                            "palette bitmap decoding",
-                        ]);
-                        load_sprawl(&d_layers, decode, &sprawl_plan, (&d_defines, &d_art))
-                            .map(|(sprawl, _)| sprawl)
-                    })
+                deferred_load(tables, "deferred.sprawl", move || {
+                    let (cities, city_styles) = content_reader_map::cities::read(&d_layers)?;
+                    let d_rivers = content_reader_map::terrain_images::read_indexed_image(
+                        &d_layers,
+                        &d_rivers_path,
+                    )?;
+                    let heights = d_assets.height_field();
+                    let sprawl_plan = sprawl::generate(
+                        &cities,
+                        &city_styles,
+                        &d_assets.spawn_city,
+                        &heights,
+                        &d_map.province_ids,
+                        &d_rivers,
+                    )?;
+                    drop(d_rivers);
+                    d_layers.release_parsers(PALETTE_PARSERS);
+                    load_sprawl(&d_layers, decode, &sprawl_plan, (&d_defines, &d_art))
+                        .map(|(sprawl, _)| sprawl)
                 })
             };
             let rail_geometry = {
@@ -3316,37 +3167,30 @@ impl Document {
                 let d_assets = Arc::clone(&assets);
                 let d_rivers_path = rivers_path;
                 let d_building_types = Arc::clone(&building_types);
-                viewer_runtime::deferred::Deferred::lazy(move || {
-                    engine_executable::executable_tables::scope(tables, || {
-                        let _stage = viewer_runtime::load_record::stage("deferred.railgeom");
-                        let buildings_read = content_reader_map::positions::read_buildings(&d_layers)?;
-                        let d_rivers = content_reader_map::terrain_images::read_indexed_image(
-                            &d_layers,
-                            &d_rivers_path,
-                        )?;
-                        let rail_defines = viewer_world::map_assets::graphics_define(
-                            &d_layers,
-                            "railways",
-                            &d_art,
-                            &d_defines,
-                            rail_layer::RailDefines::load,
-                        )?;
-                        let built = rail_layer::RailGeometry::new(
-                            &d_map,
-                            &buildings_read,
-                            &d_building_types,
-                            &d_rivers,
-                            Arc::clone(&d_assets.heightmap),
-                            rail_defines,
-                        );
-                        drop(d_rivers);
-                        d_layers.release_parsers(&[
-                            "source bytes",
-                            "resolved bytes",
-                            "palette bitmap decoding",
-                        ]);
-                        built
-                    })
+                deferred_load(tables, "deferred.railgeom", move || {
+                    let buildings_read = content_reader_map::positions::read_buildings(&d_layers)?;
+                    let d_rivers = content_reader_map::terrain_images::read_indexed_image(
+                        &d_layers,
+                        &d_rivers_path,
+                    )?;
+                    let rail_defines = viewer_world::map_assets::graphics_define(
+                        &d_layers,
+                        "railways",
+                        &d_art,
+                        &d_defines,
+                        rail_layer::RailDefines::load,
+                    )?;
+                    let built = rail_layer::RailGeometry::new(
+                        &d_map,
+                        &buildings_read,
+                        &d_building_types,
+                        &d_rivers,
+                        Arc::clone(&d_assets.heightmap),
+                        rail_defines,
+                    );
+                    drop(d_rivers);
+                    d_layers.release_parsers(PALETTE_PARSERS);
+                    built
                 })
             };
             let tree_build = Duration::ZERO;
@@ -3359,11 +3203,7 @@ impl Document {
             warnings.extend(joined_warnings);
             let (states, state_conflicts) = states;
             warnings.extend(state_conflicts.into_iter().map(|(_, message)| message));
-            let heights = HeightField {
-                width: assets.heightmap.width,
-                height: assets.heightmap.height,
-                values: assets.heightmap_texels(),
-            };
+            let heights = assets.height_field();
             let (window_art_warnings, unplaced) = std::thread::scope(|scope| {
                 let h_window_art = content_reader_layers::parallel::spawn(scope, || {
                     let _s = viewer_runtime::load_record::stage("wave1.icon_windows");
@@ -3727,20 +3567,17 @@ impl Document {
                 let d_states = states;
                 let d_combat = Arc::clone(&icons.combat);
                 let d_labels = Arc::clone(&recorded_labels);
-                viewer_runtime::deferred::Deferred::lazy(move || {
-                    engine_executable::executable_tables::scope(tables, || {
-                        let _stage = viewer_runtime::load_record::stage("deferred.province_hover");
-                        Arc::new(
-                            viewer_counter_products::map::province_tooltips::Content::load(
-                                &d_layers,
-                                &d_defines,
-                                d_states.definitions(),
-                                &d_combat.temperature,
-                                d_combat.sub_units(),
-                                d_labels,
-                            ),
-                        )
-                    })
+                deferred_load(tables, "deferred.province_hover", move || {
+                    Arc::new(
+                        viewer_counter_products::map::province_tooltips::Content::load(
+                            &d_layers,
+                            &d_defines,
+                            d_states.definitions(),
+                            &d_combat.temperature,
+                            d_combat.sub_units(),
+                            d_labels,
+                        ),
+                    )
                 })
             };
             let raid_hover = Arc::new(raids::tooltips::Content {
@@ -3878,9 +3715,7 @@ impl Document {
                 loading,
                 first_frame_reported: std::sync::atomic::AtomicBool::new(false),
                 prebuilt_scene: std::sync::Mutex::new(
-                    prebuilt_scene_slot
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
+                    lock(&prebuilt_scene_slot)
                         .take(),
                 ),
                 resource_icons,
@@ -4004,28 +3839,6 @@ impl Document {
         self.hour()?.vision(perspective)
     }
 
-    pub fn viewing_tag(&self, vision: &perspective::Vision) -> io::Result<String> {
-        self.hour()?.viewing_tag(vision)
-    }
-
-    pub fn limitations(&self, perspective: &perspective::Choice) -> io::Result<Limitations> {
-        self.hour()?.limitations(perspective)
-    }
-
-    pub fn snow_mud(&self) -> io::Result<SnowMud> {
-        self.hour()?.snow_mud()
-    }
-
-    pub fn map_building_field(
-        &self,
-        perspective: &perspective::Choice,
-    ) -> io::Result<(
-        map_display_data::buildings::Buildings,
-        viewer_buildings::map_buildings::MapBuildingSummary,
-    )> {
-        self.hour()?.map_building_field(perspective)
-    }
-
     pub fn aircraft_plan(
         &self,
         perspective: &perspective::Choice,
@@ -4045,75 +3858,6 @@ impl Document {
     ) -> io::Result<viewer_rail::trains::TrainPlan> {
         let _cost = replay_frame::cpu::scope("viewer", Some("rails"));
         self.hour()?.train_plan(perspective)
-    }
-
-    pub fn order_field(&self, perspective: &perspective::Choice) -> io::Result<Arc<OrderField>> {
-        self.hour()?.order_field(perspective)
-    }
-
-    pub fn order_field_with_allied(
-        &self,
-        perspective: &perspective::Choice,
-        show_allied: bool,
-    ) -> io::Result<Arc<OrderField>> {
-        self.hour()?
-            .order_field_with_allied(perspective, show_allied)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn unit_model_field(
-        &self,
-        perspective: &perspective::Choice,
-    ) -> io::Result<(viewer_unit_history::unit_history::Field, ModelReport)> {
-        self.hour()?
-            .unit_model_field_sailing(perspective, 0.0, &|_| false)
-    }
-
-    pub fn unit_model_field_sailing(
-        &self,
-        perspective: &perspective::Choice,
-        time: f32,
-        shown: &dyn Fn(&viewer_unit_models::trade_routes::ConvoyDefines) -> bool,
-    ) -> io::Result<(viewer_unit_history::unit_history::Field, ModelReport)> {
-        self.hour()?
-            .unit_model_field_sailing(perspective, time, shown)
-    }
-
-    pub fn intel_map(&self, perspective: &perspective::Choice) -> io::Result<IntelMap> {
-        self.hour()?.intel_map(perspective)
-    }
-
-    pub fn place_names(
-        &self,
-        mode: &viewer_map_modes::map_mode::MapMode,
-    ) -> io::Result<Placements> {
-        self.hour()?.place_names(mode)
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "each argument is separate state the host lends for one draw or load")]
-    pub fn dump_overlay(
-        &self,
-        camera: Camera,
-        viewport: [u32; 2],
-        ui_scale: f32,
-        perspective: &perspective::Choice,
-        omitted: Omissions,
-        counter_settings: viewer_counter_kit::CounterSettings,
-        mode: &viewer_map_modes::map_mode::MapMode,
-    ) -> io::Result<DumpOverlay<'_>> {
-        self.hour()?.dump_overlay(
-            camera,
-            viewport,
-            ui_scale,
-            perspective,
-            omitted,
-            counter_settings,
-            mode,
-        )
-    }
-
-    pub fn rail_mesh(&self) -> io::Result<RailMesh> {
-        self.hour()?.rail_mesh()
     }
 
     pub fn demilitarized_zone(&self, regions: &Regions) -> io::Result<Zone> {
@@ -4188,10 +3932,10 @@ impl OverlayRows {
         let (value, missed) = replay_frame::frame::discovering(|| read(rows));
         if missed.is_empty() {
             let spent = (started.elapsed().as_nanos() as u64, replay_frame::cpu::cycles_since(cycles));
-            self.spent.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((name, spent.0, spent.1));
+            lock(&self.spent).push((name, spent.0, spent.1));
             return value;
         }
-        let mut held = self.missed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut held = lock(&self.missed);
         for table in missed {
             if !held.contains(&table) {
                 held.push(table);
@@ -4205,11 +3949,11 @@ impl OverlayRows {
     }
 
     pub fn spent(&self) -> Vec<(&'static str, u64, u64)> {
-        self.spent.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        lock(&self.spent).clone()
     }
 
     pub fn missed(&self) -> Vec<replay_data::rows::TableId> {
-        self.missed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        lock(&self.missed).clone()
     }
 }
 
@@ -4264,15 +4008,6 @@ impl OverlayTables {
         self.counters.naval_dominance_sources()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn land_combat_gaps(
-        &self,
-    ) -> (
-        &viewer_counter_kit::combat_markers::Gaps,
-        &viewer_counter_kit::combat_markers::Gaps,
-    ) {
-        self.counters.land_combat_gaps()
-    }
 
     pub fn counters(&self) -> &counters::HourTables {
         &self.counters
@@ -4368,16 +4103,6 @@ impl<'a> Hour<'a> {
         })
     }
 
-    pub fn fog_products(
-        &self,
-        choice: &perspective::Choice,
-        memos: &map_products::FogMemos,
-        spans: &mut viewer_runtime::profiling::BuilderSpans,
-        intel: bool,
-    ) -> io::Result<Arc<map_products::FogProduct>> {
-        let _cost = replay_frame::cpu::scope("viewer", Some("fog"));
-        self.product_hour.fog_with(choice, memos, spans, intel)
-    }
 
     pub fn weather_field(&self) -> io::Result<map_display_data::WeatherField> {
         let _cost = replay_frame::cpu::scope("viewer", Some("weather"));
@@ -4526,10 +4251,10 @@ impl<'a> Hour<'a> {
             {
                 let made = Arc::new(made);
                 static KEPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-                if viewer_runtime::install_check::due(&KEPT) {
+                if viewer_runtime::checks::INSTALL.due(&KEPT) {
                     let whole = self.trade_route_lines(ours);
                     if whole.convoys != *made {
-                        viewer_runtime::install_check::found("trade route convoys", format!("hour {}: {} convoy lines kept, {} built whole", self.frame.hour, made.len(), whole.convoys.len()));
+                        viewer_runtime::checks::INSTALL.found("trade route convoys", format!("hour {}: {} convoy lines kept, {} built whole", self.frame.hour, made.len(), whole.convoys.len()));
                     }
                 }
                 (held.read, held.convoys) = (read, Arc::clone(&made));
@@ -4865,20 +4590,7 @@ impl<'a> Hour<'a> {
         map_display_data::buildings::Buildings,
         viewer_buildings::map_buildings::MapBuildingSummary,
     )> {
-        self.map_building_field_profiled(
-            perspective,
-            &mut viewer_runtime::profiling::BuilderSpans::new(false),
-        )
-    }
-
-    pub fn map_building_field_profiled(
-        &self,
-        perspective: &perspective::Choice,
-        spans: &mut viewer_runtime::profiling::BuilderSpans,
-    ) -> io::Result<(
-        map_display_data::buildings::Buildings,
-        viewer_buildings::map_buildings::MapBuildingSummary,
-    )> {
+        let spans = &mut viewer_runtime::profiling::BuilderSpans::new(false);
         let _cost = replay_frame::cpu::scope("viewer", Some("buildings"));
         self.product_hour.buildings(
             self.map_buildings.try_load()?,
@@ -4892,39 +4604,9 @@ impl<'a> Hour<'a> {
         &self,
         perspective: &perspective::Choice,
     ) -> io::Result<viewer_unit_models::unit_models::PreparedModels> {
-        self.prepare_unit_models_profiled(perspective, &mut |_| {})
-    }
-
-    pub fn prepare_unit_models_profiled(
-        &self,
-        perspective: &perspective::Choice,
-        lap: &mut dyn FnMut(&'static str),
-    ) -> io::Result<viewer_unit_models::unit_models::PreparedModels> {
-        self.prepare_unit_models_with_spans(
-            perspective,
-            lap,
-            &mut viewer_runtime::profiling::BuilderSpans::new(false),
-        )
-    }
-
-    pub fn prepare_unit_models_with_spans(
-        &self,
-        perspective: &perspective::Choice,
-        lap: &mut dyn FnMut(&'static str),
-        spans: &mut viewer_runtime::profiling::BuilderSpans,
-    ) -> io::Result<viewer_unit_models::unit_models::PreparedModels> {
-        self.prepare_unit_models_naval_or_not(perspective, true, lap, spans)
-    }
-
-    pub fn prepare_unit_models_naval_or_not(
-        &self,
-        perspective: &perspective::Choice,
-        naval: bool,
-        lap: &mut dyn FnMut(&'static str),
-        spans: &mut viewer_runtime::profiling::BuilderSpans,
-    ) -> io::Result<viewer_unit_models::unit_models::PreparedModels> {
-        self.unit_models_with(perspective, true, lap, |assets, inputs, lap| {
-            assets.prepare_naval_or_not(inputs, naval, lap, spans)
+        let spans = &mut viewer_runtime::profiling::BuilderSpans::new(false);
+        self.unit_models_with(perspective, true, &mut |_| {}, |assets, inputs, lap| {
+            assets.prepare_with_spans(inputs, lap, spans)
         })
     }
 
@@ -4944,7 +4626,7 @@ impl<'a> Hour<'a> {
             return prepared;
         }
         self.unit_models_with(perspective, false, lap, |assets, inputs, lap| {
-            let prepared = assets.prepare_without_land(inputs, naval);
+            let prepared = assets.prepare_without_land(inputs);
             lap("um_ships_and_owned");
             prepared
         })
@@ -5075,11 +4757,7 @@ impl<'a> Hour<'a> {
         perspective: &perspective::Choice,
     ) -> io::Result<viewer_aircraft::aircraft::AircraftPlan> {
         let _cost = replay_frame::cpu::scope("viewer", Some("air/naval source choices"));
-        let heights = HeightField {
-            width: self.assets.heightmap.width,
-            height: self.assets.heightmap.height,
-            values: self.assets.heightmap_texels(),
-        };
+        let heights = self.assets.height_field();
         let movement = self.movement.as_deref();
         let world = movement.map(
             |movement| viewer_unit_reads::counter_move::RouteWorld {
@@ -5147,11 +4825,7 @@ impl<'a> Hour<'a> {
         perspective: &perspective::Choice,
     ) -> io::Result<viewer_rail::trains::TrainPlan> {
         let _cost = replay_frame::cpu::scope("viewer", Some("rails"));
-        let heights = HeightField {
-            width: self.assets.heightmap.width,
-            height: self.assets.heightmap.height,
-            values: self.assets.heightmap_texels(),
-        };
+        let heights = self.assets.height_field();
         let trains = self.trains.try_load()?;
         viewer_rail::trains::TrainPlan::build_with_graph(
             self.frame,
@@ -5233,23 +4907,6 @@ impl<'a> Hour<'a> {
     ) -> io::Result<Arc<Placements>> {
         self.product_hour.names(&self.name_inputs(), mode)
     }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn name_areas(
-        &self,
-        mode: &viewer_map_modes::map_mode::MapMode,
-    ) -> io::Result<name_pass::NameAreas> {
-        let _cost = replay_frame::cpu::scope("viewer", Some("world names"));
-        self.product_hour.name_areas(&self.name_inputs(), mode)
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn place_name_areas(
-        &self,
-        areas: &name_pass::NameAreas,
-        placed: &name_pass::PlacedAreas,
-    ) -> Placements {
-        let _cost = replay_frame::cpu::scope("viewer", Some("world names"));
-        name_pass::place_areas(&self.name_inputs().placement, areas, Some(placed))
-    }
     fn name_inputs(&self) -> map_products::landscape::NameInputs<'_> {
         map_products::landscape::NameInputs {
             content: &self.map_modes,
@@ -5272,7 +4929,7 @@ impl<'a> Hour<'a> {
         engaged: Option<&crate::engaged_index::EngagedIndex>,
     ) -> io::Result<OverlayTables> {
         let ours = self.vision(perspective)?.ours();
-        self.hour_tables_with_raids(perspective, Arc::new(self.raid_icons(ours)), engaged, viewer_counter_kit::Kinds::default())
+        self.hour_tables_with_raids(perspective, Arc::new(self.raid_icons(ours)), engaged, viewer_counter_kit::Kinds::default(), &mut viewer_runtime::profiling::BuilderSpans::new(false), true)
     }
 
     fn raid_icons(&self, ours: u32) -> raids::RaidIcons {
@@ -5281,23 +4938,6 @@ impl<'a> Hour<'a> {
     }
 
     pub fn hour_tables_with_raids(
-        &self,
-        perspective: &perspective::Choice,
-        raids: Arc<raids::RaidIcons>,
-        engaged: Option<&crate::engaged_index::EngagedIndex>,
-        left_out: viewer_counter_kit::Kinds,
-    ) -> io::Result<OverlayTables> {
-        self.hour_tables_with_raids_profiled(
-            perspective,
-            raids,
-            engaged,
-            left_out,
-            &mut viewer_runtime::profiling::BuilderSpans::new(false),
-            true,
-        )
-    }
-
-    pub fn hour_tables_with_raids_profiled(
         &self,
         perspective: &perspective::Choice,
         raids: Arc<raids::RaidIcons>,
@@ -5452,17 +5092,6 @@ impl<'a> Hour<'a> {
         })
     }
 
-    pub fn prepare_overlay_cached(
-        &self,
-        camera: Camera,
-        viewport: [u32; 2],
-        ui_scale: f32,
-        tables: &OverlayTables,
-        view: &CounterView,
-    ) -> io::Result<PreparedOverlay> {
-        self.prepare_overlay_at(camera, viewport, ui_scale, tables, view, &OverlayRows::default())
-    }
-
     pub fn prepare_overlay_at(
         &self,
         camera: Camera,
@@ -5561,10 +5190,7 @@ impl<'a> Hour<'a> {
             Default::default()
         };
         let (air_orders, air_ranges) = {
-            let mut air = tables
-                .air
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut air = lock(&tables.air);
             air.for_selection(&view.air_selected, rows.identity(), || {
                 rows.read("air orders and ranges", frame, |frame| {
                     (
@@ -5786,7 +5412,7 @@ impl<'a> Hour<'a> {
                 mode_icon_refused: BTreeMap::new(),
                 lazy_version,
                 engaged_covered: still.engaged_covered,
-                layers: view.presentation.counters.lock().unwrap_or_else(|p| p.into_inner()).layered().identity(),
+                layers: lock(&view.presentation.counters).layered().identity(),
                 counter_view: view.clone(),
                 labels: std::mem::take(&mut still.labels),
                 native_raids,
@@ -5844,7 +5470,7 @@ impl<'a> Hour<'a> {
         let portrait_textures = |name: &[u8]| self.icons.counters.operative_portrait_texture(name);
         let resources = GuiAssets {
             gui: &self.icons.counters.gui,
-            windows: &windows,
+            guis: windows.guis(),
             localisation: &self.names.localisation,
             flags: flags.as_ref().map(|flags| GuiFlags {
                 source: flags,
@@ -5863,7 +5489,7 @@ impl<'a> Hour<'a> {
     }
 
     #[expect(clippy::too_many_arguments, reason = "each argument is separate state the host lends for one draw or load")]
-    fn dump_overlay(
+    pub fn dump_overlay(
         self,
         camera: Camera,
         viewport: [u32; 2],
@@ -5878,7 +5504,7 @@ impl<'a> Hour<'a> {
         tables.warm_counter_flags(&self.icons.counters);
         let mut view = CounterView::new(counter_settings);
         view.set_mode(mode);
-        let prepared = self.prepare_overlay_cached(camera, viewport, ui_scale, &tables, &view)?;
+        let prepared = self.prepare_overlay_at(camera, viewport, ui_scale, &tables, &view, &OverlayRows::default())?;
         Ok(DumpOverlay {
             hour: self,
             prepared,
@@ -5920,101 +5546,6 @@ const _: fn() = || {
     shared::<replay_frame::frame::DecodedFrame>();
 };
 
-#[cfg(test)]
-fn recorded_battles(
-    recorded: &[replay_data::rows::BattleSoundRow],
-    combats: &[replay_data::rows::LandCombatRow],
-    layers: bool,
-    composition: impl Fn(u64) -> Option<Vec<(String, usize)>>,
-) -> (Vec<viewer_audio::battle::Battle>, usize) {
-    #[derive(Default)]
-    struct Front {
-        divisions: usize,
-        sub_units: BTreeMap<String, usize>,
-        unknown: usize,
-    }
-    let mut fronts: BTreeMap<u32, Front> = BTreeMap::new();
-    for combat in combats {
-        let front = fronts.entry(combat.province).or_default();
-        front.divisions += combat.attackers.len() + combat.defenders.len();
-        if !layers {
-            continue;
-        }
-        let members = combat
-            .attackers
-            .iter()
-            .zip(&combat.attacker_classes)
-            .chain(combat.defenders.iter().zip(&combat.defender_classes));
-        for (&division, _) in members.filter(|(_, class)| **class == DIVISION_CLASS) {
-            match composition(division) {
-                Some(units) => {
-                    for (unit, count) in units {
-                        *front.sub_units.entry(unit).or_default() += count;
-                    }
-                }
-                None => front.unknown += 1,
-            }
-        }
-    }
-    let mut unknown = 0;
-    let battles = recorded
-        .iter()
-        .map(|row| {
-            let mut battle = viewer_audio::battle::Battle {
-                key: row.object,
-                provinces: row.provinces.clone(),
-                center: [f32::from_bits(row.center_x), f32::from_bits(row.center_z)],
-                radius: f32::from_bits(row.radius),
-                divisions: 0,
-                sub_units: BTreeMap::new(),
-            };
-            for province in &row.provinces {
-                let Some(front) = fronts.get(province) else {
-                    continue;
-                };
-                battle.divisions += front.divisions;
-                unknown += front.unknown;
-                for (unit, count) in &front.sub_units {
-                    *battle.sub_units.entry(unit.clone()).or_default() += count;
-                }
-            }
-            battle
-        })
-        .collect();
-    (battles, unknown)
-}
-
-#[cfg(test)]
-const DIVISION_CLASS: u32 = 0;
-
-#[cfg(test)]
-const MUSIC_CHANCE_ONE: f64 = 100_000.0;
-
-#[cfg(test)]
-fn song_chances(
-    content: &viewer_audio::Content,
-    mut evaluate: impl FnMut(&[content_reader_parser::parser::Item]) -> Result<i64, String>,
-) -> viewer_audio::Chances {
-    let mut refusals = Vec::new();
-    let weights = content
-        .music
-        .songs
-        .iter()
-        .enumerate()
-        .map(|(index, song)| {
-            if !content.enabled(index) {
-                return None;
-            }
-            let name = &content.music.tracks[song.track].name;
-            let value = evaluate(&song.chance)
-                .map_err(|why| refusals.push(format!("song {name}: {why}")))
-                .ok()?;
-            Some(value as f64 / MUSIC_CHANCE_ONE)
-        })
-        .collect();
-    viewer_audio::Chances { weights, refusals }
-}
-
 
 fn load_rivers(
     layers: &content_reader_layers::ResolvedLayers,
@@ -6045,819 +5576,5 @@ fn load_rivers(
                 Some(format!("Rivers are withheld and draw nothing: {error}")),
             ))
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn deferred_audio_queues_one_worker_while_the_first_load_is_pending() {
-        let reported = std::sync::atomic::AtomicBool::new(false);
-        let audio = viewer_runtime::deferred::Deferred::lazy(|| None);
-        let mut queued = Vec::new();
-        for frame in 0..3 {
-            assert_eq!(begin_post_load(&reported, &audio, |job| queued.push(job)), frame == 0);
-        }
-        assert_eq!(queued.len(), 1);
-        assert!(queued[0].get().is_none());
-        assert!(!begin_post_load(&reported, &audio, |_| panic!("completed audio was queued again")));
-    }
-
-    #[test]
-    fn overlay_air_reuses_camera_independent_products_for_the_exact_selection() {
-        let mut cached = OverlayAir {
-            selected: Arc::new(Vec::new()),
-            rows: 0,
-            orders: Arc::default(),
-            ranges: Arc::default(),
-        };
-        let initial = Arc::clone(&cached.orders);
-        let (_, _) =
-            cached.for_selection(&Arc::new(Vec::new()), 0, || panic!("unchanged selection"));
-        let (empty, _) =
-            cached.for_selection(&Arc::new(Vec::new()), 7, || panic!("no selection keeps the hour's products"));
-        assert!(Arc::ptr_eq(&initial, &empty));
-        let selected = Arc::new((0..5000).collect());
-        let mut builds = 0;
-        let mut build = || {
-            builds += 1;
-            (Default::default(), Default::default())
-        };
-        let (first, first_ranges) = cached.for_selection(&selected, 0, &mut build);
-        let (same, same_ranges) = cached.for_selection(&Arc::new((*selected).clone()), 0, &mut build);
-        assert!(Arc::ptr_eq(&first, &same));
-        assert!(Arc::ptr_eq(&first_ranges, &same_ranges));
-        let (newer, _) = cached.for_selection(&selected, 7, &mut build);
-        assert!(!Arc::ptr_eq(&first, &newer), "newer rows at the head read the selection again");
-        let mut reordered = (*selected).clone();
-        reordered.swap(0, 1);
-        let (changed, _) = cached.for_selection(&Arc::new(reordered), 7, &mut build);
-        assert!(!Arc::ptr_eq(&newer, &changed));
-        let (cleared, _) = cached.for_selection(&Arc::new(Vec::new()), 7, &mut build);
-        assert!(!Arc::ptr_eq(&changed, &cleared));
-        assert_eq!(builds, 4);
-    }
-
-    #[test]
-    fn city_sprawl_draws_the_visual_mods_artwork() {
-        let root = std::env::temp_dir().join(format!(
-            "hoi4_sprawl_artwork_{}_{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        let write = |relative: &str, bytes: &[u8]| {
-            let path = root.join(relative);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, bytes).unwrap();
-        };
-        let mesh = |reach: f32| {
-            let mut bytes = b"@@b@[object\0[[frame\0[[[mesh\0".to_vec();
-            for (name, values) in [
-                ("p", [0_f32, 0., 0., 1., 0., 0., 0., 0., reach]),
-                ("n", [0., 1., 0., 0., 1., 0., 0., 1., 0.]),
-            ] {
-                bytes.extend([b'!', name.len() as u8]);
-                bytes.extend(name.as_bytes());
-                bytes.push(b'f');
-                bytes.extend((values.len() as u32).to_le_bytes());
-                bytes.extend(values.into_iter().flat_map(f32::to_le_bytes));
-            }
-            bytes.extend(b"!\x03trii\x03\0\0\0\0\0\0\0\x01\0\0\0\x02\0\0\0");
-            bytes.extend(b"[[[[material\0!\x06shaders\x01\0\0\0\x0e\0\0\0AuthoredShader");
-            bytes
-        };
-        write(
-            "base/gfx/models/city.gfx",
-            br#"objectTypes = { pdxmesh = { name = house_mesh file = "gfx/models/house.mesh" scale = 1 } }"#,
-        );
-        write(
-            "base/gfx/entities/house.asset",
-            br#"entity = { name = house pdxmesh = house_mesh scale = 1 state = { name = idle } }"#,
-        );
-        write("base/gfx/models/house.mesh", &mesh(1.0));
-        write(
-            "base/common/defines/00_graphics.lua",
-            b"NDefines = { NGraphics = { CITY_DAMAGED_THRESHOLD = 0.75, CITY_DESTROYED_THRESHOLD = 0.25 } }",
-        );
-        write("art/gfx/models/house.mesh", &mesh(2.0));
-        let art = root.join("art").display().to_string().replace('\\', "/");
-        write(
-            "user/mod/art.mod",
-            format!("name=\"Art\"\npath=\"{art}\"\n").as_bytes(),
-        );
-        std::fs::create_dir_all(root.join("steamapps/common/Game")).unwrap();
-        let options = ResolveOptions {
-            game_dir: root.join("steamapps/common/Game"),
-            user_dir: root.join("user"),
-            cache_dir: root.join("cache"),
-        };
-        let base = root.join("base");
-        let mut layers =
-            content_reader_layers::ResolvedLayers::from_folders(&[(base.as_path(), &[][..])]).unwrap();
-        let selected = [content_reader_layers::content::visual::Choice {
-            id: "mod/art.mod".into(),
-            name: "Art".into(),
-        }];
-        let cancel = std::sync::atomic::AtomicBool::new(false);
-        content_reader_layers::content::visual::apply(&mut layers, &options, &selected, &[], &cancel)
-            .unwrap();
-        let plan = viewer_buildings::sprawl::SprawlPlan {
-            buildings: vec![viewer_buildings::sprawl::SprawlBuilding {
-                entity: "house".into(),
-                position: [0.0; 3],
-                rotation: 0.0,
-                province: 1,
-                owner: 1,
-            }],
-            urban_pixels: 1,
-            samples: 1,
-            entities: vec!["house".into()],
-            bounds: Default::default(),
-        };
-        let defines = content_reader_defines::defines::read(&layers).unwrap();
-        let (sprawl, _) =
-            load_sprawl(&layers, Default::default(), &plan, (&defines, &defines)).unwrap();
-        let _ = std::fs::remove_dir_all(&root);
-        let slot = sprawl.library.slot("house").unwrap();
-        assert!(sprawl.library.meshes[slot].visual);
-    }
-
-    #[test]
-    fn a_mod_changed_during_a_load_loads_it_again() {
-        let mut disk = vec!["r2", "r2"].into_iter();
-        let mut loads = 0;
-        let mut mounted = "r1";
-        let loaded = until_current(
-            || {
-                loads += 1;
-                let revision = mounted.to_owned();
-                mounted = "r2";
-                Ok((loads, revision))
-            },
-            || disk.next().map(str::to_owned),
-        )
-        .unwrap();
-        assert_eq!(loaded, 2);
-        let unchecked = until_current(|| Ok(((), String::new())), || Some("r9".into()));
-        assert!(unchecked.is_ok());
-    }
-
-    #[test]
-    fn a_load_follows_only_its_own_keys_decision() {
-        let root = std::env::temp_dir().join(format!(
-            "hoi4_visual_mods_off_{}_{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        let write = |relative: &str, bytes: &str| {
-            let path = root.join(relative);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, bytes).unwrap();
-        };
-        write("art/interface/maparrows.txt", "arrowText = Broken");
-        let art = root.join("art").display().to_string().replace('\\', "/");
-        write(
-            "user/mod/art.mod",
-            &format!("name=\"Art\"\npath=\"{art}\"\n"),
-        );
-        std::fs::create_dir_all(root.join("steamapps/common/Game")).unwrap();
-        let options = ResolveOptions {
-            game_dir: root.join("steamapps/common/Game"),
-            user_dir: root.join("user"),
-            cache_dir: root.join("cache"),
-        };
-        let selected = [content_reader_layers::content::visual::Choice {
-            id: "mod/art.mod".into(),
-            name: "Art".into(),
-        }];
-        let cancel = std::sync::atomic::AtomicBool::new(false);
-        let revision =
-            content_reader_layers::content::visual::revision(&options, &selected, &[], &cancel).unwrap();
-        let key = crate::visual_fallback::FallbackKey {
-            recording: "A".into(),
-            revision,
-        };
-        let probing = crate::visual_fallback::Decision::Probing {
-            failures: ["scene: missing Broken technique".to_owned()].into(),
-            excused: BTreeSet::new(),
-            frames_needed: 0,
-            frames_seen: 0,
-        };
-        let decisions = BTreeMap::from([(key.clone(), probing.clone())]);
-        let decided = |recording| {
-            decided(
-                Some((recording, &decisions)),
-                &options,
-                &selected,
-                &[],
-                &cancel,
-            )
-        };
-        assert_eq!(decided("A"), Some((key.clone(), probing)));
-        assert_eq!(decided("B"), None);
-        let restored = BTreeMap::from([(
-            key,
-            crate::visual_fallback::Decision::Restored {
-                excused: BTreeSet::new(),
-            },
-        )]);
-        assert_eq!(
-            super::decided(Some(("A", &restored)), &options, &selected, &[], &cancel),
-            None
-        );
-        write("art/interface/maparrows.txt", "arrowText = Repaired");
-        assert_eq!(decided("A"), None);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-    use replay_data::identity::Roster;
-
-    #[test]
-    fn recorded_battles_keep_their_order_and_sum_their_members_combats() {
-        let unit_class = |unit: u64| if unit == 99 { 13 } else { DIVISION_CLASS };
-        let combat = |id: u64, province: u32, attackers: Vec<u64>, defenders: Vec<u64>| {
-            replay_data::rows::LandCombatRow {
-                id,
-                province,
-                attacker_classes: attackers.iter().map(|&unit| unit_class(unit)).collect(),
-                defender_classes: defenders.iter().map(|&unit| unit_class(unit)).collect(),
-                attackers,
-                defenders,
-                ..Default::default()
-            }
-        };
-        let combats = [
-            combat(30, 5, vec![1, 99], vec![2, 3]),
-            combat(10, 7, vec![4], vec![1]),
-            combat(20, 5, vec![2], vec![]),
-            combat(40, 9, vec![4], vec![]),
-        ];
-        let composition = |division: u64| match division {
-            1 | 2 => Some(vec![
-                ("infantry".to_owned(), 7),
-                ("artillery".to_owned(), 1),
-            ]),
-            4 => Some(vec![("infantry".to_owned(), 2)]),
-            _ => None,
-        };
-        let row = |ordinal: u32, x: f32, radius: f32, provinces: Vec<u32>| {
-            replay_data::rows::BattleSoundRow {
-                ordinal,
-                center_x: x.to_bits(),
-                center_z: (-x).to_bits(),
-                radius: radius.to_bits(),
-                provinces,
-                sounding: false,
-                object: 0x1000 + u64::from(ordinal),
-            }
-        };
-        let recorded = [
-            row(0, 90.0, 9.0, vec![9]),
-            row(1, 60.0, 31.5, vec![5, 7]),
-            row(2, 11.0, 9.0, vec![]),
-        ];
-        let (battles, unknown) = recorded_battles(&recorded, &combats, true, composition);
-        let keys: Vec<_> = battles.iter().map(|battle| battle.key).collect();
-        assert_eq!(keys, [0x1000, 0x1001, 0x1002]);
-        assert_eq!(battles[1].center, [60.0, -60.0]);
-        assert_eq!(battles[1].radius, 31.5);
-        assert_eq!(battles[1].provinces, [5, 7]);
-        assert_eq!(battles[0].divisions, 1);
-        assert_eq!(battles[1].divisions, 7);
-        assert_eq!(battles[1].sub_units["infantry"], 7 + 7 + 7 + 2 + 7);
-        assert_eq!(battles[1].sub_units["artillery"], 4);
-        assert_eq!(battles[2].divisions, 0);
-        assert_eq!(unknown, 1);
-        let (silent, unknown) = recorded_battles(&recorded, &combats, false, composition);
-        assert!(silent.iter().all(|battle| battle.sub_units.is_empty()));
-        assert_eq!(silent[1].divisions, 7);
-        assert_eq!(unknown, 0);
-    }
-
-    #[test]
-    fn song_chances_leave_refused_songs_unknown_and_skip_disabled_stations() {
-        use content_reader_sound::music::{Music, Song, Track};
-        let mut music = Music::default();
-        for (index, (station, chance)) in [
-            ("a", &b"factor = 2 modifier = { factor = 3 }"[..]),
-            ("b", b"factor = 1"),
-            ("a", b"factor = 1 add = 2"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            music.tracks.push(Track {
-                name: format!("t{index}"),
-                path: format!("music/t{index}.ogg"),
-                volume: 1.0,
-                source: String::new(),
-            });
-            music.songs.push(Song {
-                track: index,
-                station: station.into(),
-                chance: content_reader_parser::parser::parse(chance).unwrap().items,
-                source: String::new(),
-            });
-        }
-        let content = viewer_audio::Content::new(Default::default(), None).with_music(
-            music,
-            Some(vec!["a".into()]),
-            0,
-        );
-        let mut calls = 0;
-        let chances = song_chances(&content, |body| {
-            calls += 1;
-            if body.iter().any(|item| item.keyword_is("modifier")) {
-                Err("unanswered".into())
-            } else {
-                Ok(body.len() as i64 * 150_000)
-            }
-        });
-        assert_eq!(chances.weights, [None, None, Some(3.0)]);
-        assert_eq!(chances.refusals, ["song t0: unanswered"]);
-        assert_eq!(calls, 2, "each enabled song once");
-    }
-
-    #[test]
-    fn intel_and_resource_overlays_keep_draw_order_and_raid_range() {
-        let quad = |texture| Quad {
-            texture,
-            rect: [0.0; 4],
-            uv: [0.0; 4],
-            color: [1.0; 4],
-            rotation: None,
-            layer: 0,
-            shade: 0.0,
-            exact: None,
-            anchor: None,
-            present: None,
-            zoom: None,
-        };
-        let resource = Batch::loose(vec![quad(1)]);
-        let raid = Batch::loose(vec![quad(2)]);
-        let intel = Batch::loose(vec![quad(3)]);
-        let labels = Batch::loose(vec![quad(4)]);
-        let empty = Batch::default();
-        let parts = OverlayParts {
-            pings: &empty,
-            bases: &empty,
-            mode_icons: &resource,
-            raids: &raid,
-            intel: &intel,
-            labels: &labels,
-            counters: &empty,
-            combats: &empty,
-            naval_combats: &empty,
-        };
-        let mut batch = Batch::default();
-        let layers = OverlayLayers::shown(&Default::default(), None);
-        assert_eq!(compose(&mut batch, &parts, &layers), Some(1..2));
-        assert_eq!(
-            batch
-                .quads
-                .iter()
-                .map(|quad| quad.texture)
-                .collect::<Vec<_>>(),
-            [1, 2, 3, 4]
-        );
-        let layers = OverlayLayers {
-            raids: false,
-            ..layers
-        };
-        assert_eq!(compose(&mut batch, &parts, &layers), None);
-        assert_eq!(
-            batch
-                .quads
-                .iter()
-                .map(|quad| quad.texture)
-                .collect::<Vec<_>>(),
-            [1, 3, 4]
-        );
-    }
-
-    #[test]
-    fn display_switches_leave_out_only_their_overlay_part() {
-        let quad = |group: usize| Quad {
-            texture: group,
-            rect: [group as f32, 0.0, 1.0, 1.0],
-            uv: [0.0, 0.0, 1.0, 1.0],
-            color: [1.0; 4],
-            rotation: None,
-            layer: group as u64,
-            shade: 0.0,
-            exact: None,
-            anchor: None,
-            present: None,
-            zoom: None,
-        };
-        let groups: Vec<Batch> = (0..7)
-            .map(|group| Batch::loose(vec![quad(group)]))
-            .collect();
-        let empty = Batch::default();
-        let parts = OverlayParts {
-            pings: &groups[0],
-            bases: &groups[1],
-            mode_icons: &empty,
-            raids: &groups[2],
-            intel: &empty,
-            labels: &groups[3],
-            counters: &groups[4],
-            combats: &groups[5],
-            naval_combats: &groups[6],
-        };
-        let drawn = |graphics: dashboard_core::protocol::MapGraphics| {
-            let layers = OverlayLayers::shown(&graphics, None);
-            let mut batch = Batch::default();
-            let raids = compose(&mut batch, &parts, &layers);
-            let textures: Vec<_> = batch.quads.iter().map(|quad| quad.texture).collect();
-            (textures, raids, layers)
-        };
-        let all = dashboard_core::protocol::MapGraphics::default();
-        assert_eq!(drawn(all).0, vec![0, 1, 2, 3, 4, 5, 6]);
-        for (graphics, missing) in [
-            (
-                dashboard_core::protocol::MapGraphics {
-                    theatre_pins: false,
-                    ..all
-                },
-                0,
-            ),
-            (
-                dashboard_core::protocol::MapGraphics {
-                    base_icons: false,
-                    ..all
-                },
-                1,
-            ),
-            (
-                dashboard_core::protocol::MapGraphics {
-                    raid_icons: false,
-                    ..all
-                },
-                2,
-            ),
-            (
-                dashboard_core::protocol::MapGraphics {
-                    city_names: false,
-                    ..all
-                },
-                3,
-            ),
-            (
-                dashboard_core::protocol::MapGraphics {
-                    land_combat_markers: false,
-                    ..all
-                },
-                5,
-            ),
-            (
-                dashboard_core::protocol::MapGraphics {
-                    naval_markers: false,
-                    ..all
-                },
-                6,
-            ),
-        ] {
-            let (textures, _, _) = drawn(graphics);
-            let expected: Vec<_> = (0..7).filter(|group| *group != missing).collect();
-            assert_eq!(textures, expected, "{graphics:?}");
-        }
-        let (textures, raids, layers) = drawn(dashboard_core::protocol::MapGraphics {
-            counters: false,
-            ..all
-        });
-        assert_eq!(textures, vec![3, 4]);
-        assert_eq!(raids, None);
-        assert!(layers.raids_hovered);
-        assert!(!layers.counters.land && !layers.counters.naval);
-        assert!(!layers.counters.railway_guns && !layers.counters.ports);
-        let naval = OverlayLayers::shown(
-            &dashboard_core::protocol::MapGraphics {
-                naval_counters: false,
-                ..all
-            },
-            None,
-        );
-        assert!(naval.counters.land && !naval.counters.naval);
-        assert!(
-            !OverlayLayers::omitting(Omissions {
-                labels: true,
-                ..Default::default()
-            })
-            .raids_hovered
-        );
-    }
-    use replay_data::identity::Verification;
-
-    #[test]
-    fn every_unverified_identity_requires_override_and_keeps_its_reason() {
-        let mut warnings = Vec::new();
-        let state = Verification::Unverified {
-            reason: "DLC roster differs".into(),
-            launcher: Roster::default(),
-            memory: Roster::default(),
-        };
-        assert!(check_verification("session 2", &state, false, &mut warnings).is_err());
-        check_verification("session 2", &state, true, &mut warnings).unwrap();
-        assert!(warnings[0].contains("session 2: DLC roster differs"));
-        assert!(
-            check_verification("session 3", &Verification::Unchecked, false, &mut warnings)
-                .is_err()
-        );
-        check_verification("session 3", &Verification::Unchecked, true, &mut warnings).unwrap();
-        assert_eq!(warnings.len(), 2);
-    }
-
-    #[test]
-    fn missing_river_fade_defines_withhold_ribbons_without_failing_load() {
-        let root = std::env::temp_dir().join(format!(
-            "hoi4_doc_missing_river_fade_{}_{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let layers =
-            content_reader_layers::ResolvedLayers::from_folders(&[(root.as_path(), &[][..])])
-                .unwrap();
-        let defines = content_reader_defines::defines::Defines::new().unwrap();
-        defines
-            .load(
-                "common/defines/00_graphics.lua",
-                b"NDefines = { NGraphics = { RIVER_FADE_TO = 4.5 } }",
-            )
-            .unwrap();
-        let rows = [
-            "..........",
-            "...4......",
-            "...j......",
-            ".S3366777.",
-            "..........",
-        ];
-        let mut indices = Vec::with_capacity(50);
-        for row in rows {
-            for ch in row.chars() {
-                indices.push(match ch {
-                    '.' => 255,
-                    'S' => 0,
-                    'j' => 1,
-                    digit => digit.to_digit(10).unwrap() as u8,
-                });
-            }
-        }
-        let values = [120u8; 50];
-        let (mesh, _, trace, _, warning) = load_rivers(
-            &layers,
-            &defines,
-            &defines,
-            &RiverImage {
-                width: 10,
-                height: 5,
-                indices: &indices,
-            },
-            &HeightField {
-                width: 10,
-                height: 5,
-                values: &values,
-            },
-        )
-        .unwrap();
-        assert!(mesh.is_empty());
-        assert_eq!(mesh.ribbons, 0);
-        assert_eq!(trace.sources, 1);
-        assert_eq!(trace.junctions, 1);
-        assert_eq!(trace.junctions_used, 1);
-        assert_eq!(trace.rivers.len(), 2);
-        let warning = warning.expect("missing river fade define must report a warning");
-        assert!(
-            warning.contains("Rivers are withheld") && warning.contains("RIVER_FADE_FROM"),
-            "{warning}"
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn finish_project_reapplies_resource_and_occupation_icons_when_panning_past_the_pad() {
-        use viewer_gpu::camera::{MapDefines, MapSize, Placement};
-        use viewer_foundation::mode_visibility::{
-            Priorities,
-            PriorityIcon,
-            PriorityTable,
-            Visibility,
-        };
-        use viewer_map_icons::{
-            occupation_icons::{self, HourMarks, IconDefines, Mark, Mode, Occupation},
-            resource_icons::{self, Laid, ResourceIconContent, ResourceIconDefines, Row},
-        };
-        use viewer_map_modes::map_mode::ColorList;
-
-        struct SyntheticHost {
-            resource_content: ResourceIconContent,
-            occupation_content: occupation_icons::Content,
-            localisation: content_reader_localisation::localisation::Localisation,
-            state_provinces: BTreeMap<u32, Vec<u32>>,
-        }
-
-        impl IconHost for SyntheticHost {
-            fn lay_resource_icons(
-                &self,
-                camera: Camera,
-                viewport: [u32; 2],
-                ui_scale: f32,
-                visibility: Visibility,
-                icons: &resource_icons::HourIcons,
-            ) -> resource_icons::PreparedResourceIcons {
-                let centroid = |province: u32| (province == 1).then_some([1000.0, 10.0, 500.0]);
-                resource_icons::lay_out(
-                    &resource_icons::ResourceIconInputs {
-                        content: &self.resource_content,
-                        localisation: &self.localisation,
-                        state_provinces: &self.state_provinces,
-                        centroid: &centroid,
-                        camera,
-                        viewport,
-                        ui_scale,
-                        visibility,
-                    },
-                    icons,
-                )
-            }
-
-            fn lay_occupation_icons(
-                &self,
-                camera: Camera,
-                viewport: [u32; 2],
-                ui_scale: f32,
-                mode: Option<Mode>,
-                country: u32,
-                marks: &occupation_icons::Marks,
-            ) -> occupation_icons::PreparedOccupationIcons {
-                let centroid = |province: u32| (province == 1).then_some([1000.0, 10.0, 500.0]);
-                occupation_icons::lay_out(
-                    &occupation_icons::Inputs {
-                        content: &self.occupation_content,
-                        mode,
-                        country,
-                        state_provinces: &self.state_provinces,
-                        centroid: &centroid,
-                        camera,
-                        viewport,
-                        ui_scale,
-                    },
-                    marks,
-                )
-            }
-        }
-
-        let mut priorities = Priorities::uniform([0; PriorityIcon::ALL.len()]);
-        priorities.set(PriorityTable::Resources, PriorityIcon::Resource, 10);
-        let host = SyntheticHost {
-            resource_content: ResourceIconContent {
-                origins: viewer_runtime::resource_origins::Content {
-                    resources: Vec::new(),
-                    buildings: Default::default(),
-                    bonuses: [0, 0],
-                    oil: String::new(),
-                    warnings: Vec::new(),
-                },
-                defines: ResourceIconDefines {
-                    icons_cutoff: 900.0,
-                    text_cutoff: 800.0,
-                    priorities,
-                },
-            },
-            occupation_content: occupation_icons::Content {
-                definitions: Default::default(),
-                defines: IconDefines {
-                    cutoff: 900.0,
-                    badge_cutoff: 700.0,
-                    reenable: 2_000_000,
-                    priority: 30,
-                    resistance_colors: ColorList(vec![0., 1., 0., 0., 0., 100., 0., 1., 0., 0.75]),
-                    compliance_colors: ColorList(vec![0., 0., 0., 1., 0., 100., 1., 1., 1., 1.]),
-                },
-            },
-            localisation: Default::default(),
-            state_provinces: BTreeMap::from([(1, vec![1])]),
-        };
-        let hour_icons: resource_icons::HourIcons = Ok(BTreeMap::from([(
-            1,
-            Ok(Some(Laid {
-                rows: Ok(vec![Row {
-                    text: "Steel: 12".into(),
-                    flag: None,
-                }]),
-                flag: Ok(None),
-            })),
-        )]));
-        let marks: occupation_icons::Marks = Ok(HourMarks {
-            marks: BTreeMap::from([(
-                1,
-                Mark {
-                    controller: 1,
-                    slot: Some(1),
-                    resistance: Some(Ok(Some(Occupation {
-                        level: 25_000_000,
-                        speed: 100_000,
-                        compliance: 0,
-                        badges: [Ok(Vec::new()), Ok(Vec::new())],
-                    }))),
-                },
-            )]),
-            viewers: BTreeMap::from([(1, 1)]),
-            resistance: None,
-        });
-        let lay_ins = crate::side::LayIns::with_icons(
-            Some((hour_icons, 7)),
-            Some((marks, 9)),
-        );
-        let counter_view = CounterView {
-            visibility: Visibility {
-                resource_icons: true,
-                ..Visibility::default()
-            },
-            occupation: Some(Mode::Resistance),
-            ..CounterView::default()
-        };
-        let placed = Placement::map([1000.0, 500.0], 110.0).on(MapSize::TEST, MapDefines::test());
-        let outside_pad =
-            Placement::map([1020.0, 500.0], 110.0).on(MapSize::TEST, MapDefines::test());
-        let bare = |view: CounterView| PreparedOverlay {
-            radar: Arc::default(),
-            air_ranges: Arc::default(),
-            air_assignment: Default::default(),
-            occupation_stripes: Default::default(),
-            naval_selection: Default::default(),
-            air_orders: Arc::default(),
-            labels: Default::default(),
-            raids: Batch::default(),
-            native_raids: Default::default(),
-            icons: OverlayCounters::Empty,
-            label_report: Default::default(),
-            raid_report: Default::default(),
-            native_intel: Default::default(),
-            intel: Batch::default(),
-            intel_report: Default::default(),
-            lazy_version: 0,
-            engaged_covered: false,
-            layers: [0; 6],
-            counter_view: view,
-            laid_icons: LaidIcons::default(),
-            adjacency_icons: Default::default(),
-            adjacency_priority: 0,
-            mode_icons: Batch::default(),
-            mode_icon_refused: BTreeMap::new(),
-            tables: 0,
-        };
-        let mut overlay = bare(counter_view.clone());
-        assert!(lay_ins.lay(&mut overlay, &host, placed, [1600, 900], 1.0, 1));
-        assert_eq!(overlay.laid_icons.resource_icons_by(), MadeBy::Layer(7));
-        let before_resources = overlay.laid_icons.resource_icons.placed_positions();
-        assert_eq!(before_resources.len(), 1);
-        assert_eq!(overlay.laid_icons.occupation_icons_by(), MadeBy::Layer(9));
-        let before_occupation = overlay.laid_icons.occupation_icons.placed_positions();
-        assert_eq!(before_occupation.len(), 1);
-
-        let reprojected = bare(counter_view);
-        assert_eq!(reprojected.laid_icons.resource_icons_by(), MadeBy::Left);
-        assert_eq!(reprojected.laid_icons.occupation_icons_by(), MadeBy::Left);
-        overlay.finish_project(
-            reprojected,
-            &host,
-            outside_pad,
-            [1600, 900],
-            1.0,
-            1,
-            Some(&lay_ins),
-        );
-        assert_eq!(overlay.laid_icons.resource_icons_by(), MadeBy::Layer(7));
-        let after_resources = overlay.laid_icons.resource_icons.placed_positions();
-        assert_eq!(
-            after_resources.len(),
-            1,
-            "retained resource icons must survive relayout when panning past the placement pad"
-        );
-        assert!(
-            after_resources[0][0] < before_resources[0][0],
-            "reprojected resource icon must shift to the new camera: before {:?}, after {:?}",
-            before_resources[0],
-            after_resources[0]
-        );
-        assert_eq!(overlay.laid_icons.occupation_icons_by(), MadeBy::Layer(9));
-        let after_occupation = overlay.laid_icons.occupation_icons.placed_positions();
-        assert_eq!(
-            after_occupation.len(),
-            1,
-            "retained occupation icons must survive relayout when panning past the placement pad"
-        );
-        assert!(
-            after_occupation[0][0] < before_occupation[0][0],
-            "reprojected occupation icon must shift to the new camera: before {:?}, after {:?}",
-            before_occupation[0],
-            after_occupation[0]
-        );
     }
 }

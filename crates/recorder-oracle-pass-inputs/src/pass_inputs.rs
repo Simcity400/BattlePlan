@@ -1176,6 +1176,3 @@ fn leader_paths(frame: &DecodedFrame, save: &Save, r: &mut Report) -> io::Result
     r.limitation("the unit-leader writer does not serialize the resolved unit-leader owner country reference, and the original-tag reference is not compared here; tag strings are checked against the recorded Countries tags and saved country keys only", "LeaderPortraitPaths country and tag_reference");
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

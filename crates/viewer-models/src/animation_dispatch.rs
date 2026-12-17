@@ -351,6 +351,3 @@ impl Dispatch {
         &self.created
     }
 }
-
-#[cfg(test)]
-mod tests;

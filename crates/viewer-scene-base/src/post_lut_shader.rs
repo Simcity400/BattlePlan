@@ -36,49 +36,41 @@ pub(super) struct Blends {
 
 impl Blends {
     pub(super) fn new(device: &wgpu::Device, effect: &Arc<Effect>) -> io::Result<Self> {
-        shader_pipeline::library::with_recorded(effect, |effect| Self::build(device, effect))
-    }
-
-    fn build(device: &wgpu::Device, effect: &Arc<Effect>) -> io::Result<Self> {
-        let build = |name| -> Result<Fullscreen, String> {
-            let selection = fullscreen::select(effect, name)?;
-            let source = &effect.source;
-            let technique = &source.techniques[selection.index];
-            let compiled = effect.compiled(selection.index)?;
-            let mut state = gpu::State::authored(source, technique)?;
-            state
-                .samplers
-                .retain(|slot, _| (0..4).any(|i| *slot == binding(i, Stage::Pixel)));
-            let mut pass = gpu::Pass::packed(&compiled, &state, FORMAT, 1);
-            let (primitive, _) = gpu::primitive(
-                &source.rasterizer(technique),
-                wgpu::PrimitiveTopology::TriangleList,
-            );
-            pass.primitive = primitive;
-            Fullscreen::from_pass(device, &selection, &state, pass)
-        };
-        let null = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("native null LUT texture"),
-                size: wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
+        shader_pipeline::library::with_recorded(effect, |effect| {
+            let build = |name| -> Result<Fullscreen, String> {
+                let selection = fullscreen::select(effect, name)?;
+                let source = &effect.source;
+                let technique = &source.techniques[selection.index];
+                let compiled = effect.compiled(selection.index)?;
+                let mut state = gpu::State::authored(source, technique)?;
+                state
+                    .samplers
+                    .retain(|slot, _| (0..4).any(|i| *slot == binding(i, Stage::Pixel)));
+                let mut pass = gpu::Pass::packed(&compiled, &state, FORMAT, 1);
+                let (primitive, _) = gpu::primitive(
+                    &source.rasterizer(technique),
+                    wgpu::PrimitiveTopology::TriangleList,
+                );
+                pass.primitive = primitive;
+                Fullscreen::from_pass(device, &selection, &state, pass)
+            };
+            let null = gpu::texture_2d(
+                device,
+                "native null LUT texture",
+                gpu::extent([1, 1]),
+                1,
+                wgpu::TextureFormat::Rgba8Unorm,
+                wgpu::TextureUsages::TEXTURE_BINDING,
+                &[],
+            )
             .create_view(&Default::default());
-        Ok(Self {
-            draws: [
-                build("LutBlend1").map_err(refuse)?,
-                build("LutBlend2").map_err(refuse)?,
-            ],
-            null,
+            Ok(Self {
+                draws: [
+                    build("LutBlend1").map_err(refuse)?,
+                    build("LutBlend2").map_err(refuse)?,
+                ],
+                null,
+            })
         })
     }
 

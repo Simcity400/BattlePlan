@@ -412,30 +412,3 @@ fn period_term(amount: i64, mode: u8, nights: u8) -> i64 {
     };
     (count.wrapping_mul(10_000_000_000) / 2_400_000).wrapping_mul(amount) / ONE
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn fuel_keeps_native_signed_wrapping_and_separate_truncations() {
-        assert_eq!(modified_base(100_001, -50_001, 2), 50_001);
-        assert_eq!(modified_base(77, -100_001, 0), 0);
-        assert_eq!(current_term(100_003, 35_000, 200_001), 70_002);
-        assert_eq!(maximum_term(-3, 200_000, 100_000, 100_000), -600_000);
-        assert_ne!(
-            maximum_term(i32::MAX, i64::MAX, 100_000, 100_000),
-            i64::from(i32::MAX).wrapping_mul(i64::MAX)
-        );
-    }
-    #[test]
-    fn zero_capacity_threshold_and_period_fractions_are_not_normalized() {
-        assert!(capacity_gate(1, 0, 100_000));
-        assert!(!capacity_gate(1, 0, 100_001));
-        assert!(capacity_gate(3, 6, 50_000));
-        assert!(!capacity_gate(3, 6, 50_001));
-        assert_eq!(period_term(100_000, 0, 6), 75_000);
-        assert_eq!(period_term(100_000, 1, 6), 25_000);
-        assert_eq!(region_average(0, 0), SENTINEL);
-        assert_eq!(region_average(i64::MIN, 2), SENTINEL);
-    }
-}

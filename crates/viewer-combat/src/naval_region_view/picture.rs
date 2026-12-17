@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{Content, Element};
 use crate::binding::{self, Bindings};
 use crate::naval_environment::{MODIFIER_ENTRY, night_picture, picture_names, region_custom_sea, weather_entries, weather_suffix};
@@ -39,9 +40,7 @@ fn ongoing(frame: &DecodedFrame, engaged: &CombatFlags, provinces: &[u32]) -> Re
 
 fn name(content: &Content, frame: &DecodedFrame, region: u32, engaged: &CombatFlags, paused: bool) -> Result<String, String> {
     let definition = content.strategic_regions.get(&region).ok_or("the region is absent from the content stack")?;
-    let weather = frame
-        .complete::<tables::WeatherRegions>()
-        .map_err(|e| e.to_string())?
+    let weather = whole_rows::<tables::WeatherRegions>(frame)?
         .iter()
         .find(|row| row.id == region)
         .ok_or("the region has no WeatherRegions row")?;
@@ -51,7 +50,7 @@ fn name(content: &Content, frame: &DecodedFrame, region: u32, engaged: &CombatFl
         .map(|&province| crate::air_menu::summary::clock(content, frame, province).map(|clock| clock.night_factor))
         .collect::<Result<Vec<_>, String>>()?;
     let night = if mean_night(&factors) > NIGHT {
-        match frame.complete::<tables::Clock>().map_err(|e| e.to_string())? {
+        match whole_rows::<tables::Clock>(frame)? {
             [clock] => night_picture(clock.speed, paused),
             _ => return Err("the game speed needs one Clock row".into()),
         }
@@ -72,9 +71,7 @@ pub(super) fn bind(content: &Content, frame: &DecodedFrame, root: &Element, out:
     for path in paths_named(root, "terrain_picture") {
         out.bind(&path, binding::SPRITE, picture.clone().map_err(|why| format!("naval region view terrain picture: {why}")));
     }
-    let weather = frame
-        .complete::<tables::WeatherRegions>()
-        .map_err(|e| e.to_string())
+    let weather = whole_rows::<tables::WeatherRegions>(frame)
         .and_then(|rows| rows.iter().find(|row| row.id == region).cloned().ok_or_else(|| "the region has no WeatherRegions row".into()));
     let weather = match weather {
         Ok(weather) => weather,

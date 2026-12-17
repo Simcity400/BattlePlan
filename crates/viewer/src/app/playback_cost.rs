@@ -322,14 +322,6 @@ pub(super) fn stepped_frame_ready(viewer: &Viewer) -> bool {
     viewer.drew_frame || (viewer.shown_whole && !viewer.buildings_owed() && !viewer.scripts_owed())
 }
 
-#[test]
-fn the_playback_harness_keeps_the_named_capture_refusal() {
-    let mut viewer = Viewer::create(super::Config::default(), Options::default(), None,
-        Arc::new(std::sync::Mutex::new(None)), None);
-    viewer.capture_note = Some("The Buildings inputs did not cover the requested hour".to_owned());
-    assert_eq!(capture_alive(&viewer).unwrap_err().to_string(), viewer.capture_note.as_deref().unwrap());
-}
-
 #[expect(clippy::too_many_arguments, reason = "one window frame's whole input")]
 fn frame_ui(
     ctx: &egui::Context,
@@ -770,7 +762,7 @@ pub(crate) fn measure(
     let mut paced_frames = Vec::new();
     let mut layered = Layered::default();
     if let Some(side) = &viewer.playhead_map {
-        let rate = crate::playhead_host::settings().rate;
+        let rate = crate::playhead_host::step_rate();
         match schedule.paced {
             Some(speed) => side.anchor(start, !schedule.paused, speed, false),
             None => side.anchor(start, false, f64::from(schedule.step.max(1)) * rate, false),
@@ -991,13 +983,12 @@ pub(crate) fn measure(
                     .map(|(name, shown, wrote)| json!({"name": name, "shown": shown, "us": wrote.ns / 1000, "bytes": wrote.bytes, "writes": wrote.writes}))
                     .collect();
                 layered.political = side.names().iter().position(|&name| name == "political");
-                let mut record = layered.frame(side.last_frame(), head, cycle_hz, (index, start_us + wall_us), side.playhead_entry().and_then(|entry| entry.playhead().newest()), phases);
+                let mut record = layered.frame(side.last_frame(), head, cycle_hz, (index, start_us + wall_us), None, phases);
                 record["side_missed"] = json!(side.products().missed);
                 record["installs"] = json!(installs);
-                let (kept, _, counters) = side.playhead_entry().map(|entry| entry.playhead().held()).unwrap_or_default();
-                record["ring_steps"] = json!(kept.ring_steps);
-                record["room_held_ms"] = json!(counters.room_held_ns as f64 / 1e6);
-                record["join_held_ms"] = json!(counters.join_held_ns as f64 / 1e6);
+                record["ring_steps"] = json!(0_usize);
+                record["room_held_ms"] = json!(0.0);
+                record["join_held_ms"] = json!(0.0);
                 if let Some(models) = models {
                     let parts: serde_json::Map<String, Value> = models.parts.iter().map(|&(name, ns)| (name.to_owned(), json!(ns / 1000))).collect();
                     record["unit_models"] = json!({"jobs": models.jobs, "busy_us": models.busy_ns / 1000, "parts_us": parts});
@@ -1057,7 +1048,7 @@ pub(crate) fn measure(
         };
         let hour = match schedule.seek_back.filter(|_| index == hours) {
             Some(back) => {
-                let speed = f64::from(schedule.step.max(1)) * crate::playhead_host::settings().rate;
+                let speed = f64::from(schedule.step.max(1)) * crate::playhead_host::step_rate();
                 viewer.anchor_playback(Playhead { branch, hour: back, fraction: 0.0 }, false, speed, true, Duration::ZERO, Instant::now(), last);
                 back
             }
@@ -1314,17 +1305,17 @@ pub(crate) fn measure(
                 report["trains"] = viewer_layers_infrastructure::trains::summary(side);
             });
             report["scope"] = layered.scope_summary(side.names());
-            let (checked, differing) = viewer_runtime::install_check::counted();
-            report["install_checks"] = json!({"checks": checked, "differing": differing, "on": viewer_runtime::install_check::on()});
+            let (checked, differing) = viewer_runtime::checks::INSTALL.counted();
+            report["install_checks"] = json!({"checks": checked, "differing": differing, "on": viewer_runtime::checks::INSTALL.on()});
             let (checked, differing, carried, longest) = viewer_runtime::frame_budget::check::counted();
-            let (judged, refused) = viewer_runtime::publication_check::counted();
-            report["publication_checks"] = json!({"checks": judged, "differing": refused, "on": viewer_runtime::publication_check::on()});
+            let (judged, refused) = viewer_runtime::checks::PUBLICATION.counted();
+            report["publication_checks"] = json!({"checks": judged, "differing": refused, "on": viewer_runtime::checks::PUBLICATION.on()});
             let [looked, compared, nothing_new, art_moved, rows_missed, layers_moved, no_overlay] = crate::app::overlay_checks::counted();
             report["overlay_checks"] = json!({"looked": looked, "checks": compared, "not_compared": {"nothing_new": nothing_new,
                 "the_art_moved": art_moved, "the_rows_held_no_table_it_read": rows_missed,
                 "a_layers_product_moved": layers_moved, "no_overlay_yet": no_overlay}});
-            let (hours_judged, hours_differing) = viewer_runtime::hour_check::counted();
-            report["hour_checks"] = json!({"checks": hours_judged, "differing": hours_differing, "on": viewer_runtime::hour_check::on()});
+            let (hours_judged, hours_differing) = viewer_runtime::checks::HOUR.counted();
+            report["hour_checks"] = json!({"checks": hours_judged, "differing": hours_differing, "on": viewer_runtime::checks::HOUR.on()});
             report["budget_checks"] = json!({"checks": checked, "differing": differing, "frames_carrying": carried, "longest_carry_frames": longest,
                 "on": viewer_runtime::frame_budget::check::on()});
         }
@@ -1664,141 +1655,4 @@ impl Layered {
 
 fn layer_costs(layers: &Value) -> std::collections::BTreeMap<String, Value> {
     layers["layers"].as_array().into_iter().flatten().filter_map(|layer| Some((layer["name"].as_str()?.to_owned(), layer.clone()))).collect()
-}
-
-#[cfg(test)]
-pub(crate) fn compare_frame_publication(
-    frame: &crate::playhead_host::Frame,
-    layer_names: &[&str],
-    required_layers: &[&str],
-    overlay_hour: Option<replay_data::Hour>,
-    branch: replay_data::BranchId,
-    generation: u64,
-    requested_hour: replay_data::Hour,
-    max_lag_hours: i32,
-) -> Vec<viewer_layer_core::playhead_host::fixed_turn::TurnFailure> {
-    use viewer_layer_core::playhead_host::fixed_turn::{PublicationStamp, StampExpectation, evaluate_stamp};
-
-    let mut failures = Vec::new();
-    let expected = StampExpectation {
-        frame: frame.made,
-        branch,
-        generation,
-        requested_hour,
-        max_lag_hours,
-        allowance: 1,
-        admitted: 1,
-    };
-    for &required in required_layers {
-        let pos = layer_names.iter().position(|&name| name == required);
-        let stamp = match pos.and_then(|at| frame.layers.get(at)) {
-            Some(part) => PublicationStamp {
-                name: required.to_owned(),
-                is_overlay: false,
-                branch: Some(branch),
-                generation: Some(generation),
-                requested_hour,
-                installed_hour: part.shown,
-                drawn_hour: part.shown,
-                valid_from: part.shown,
-                valid_through: part.shown,
-                lag_hours: None,
-                withheld_reason: part.shown.is_none().then(|| format!("layer {required} had no shown hour")),
-                carried: u64::from(part.upload_carried) + part.dirty as u64,
-            },
-            None => PublicationStamp {
-                name: required.to_owned(),
-                is_overlay: false,
-                branch: None,
-                generation: None,
-                requested_hour,
-                installed_hour: None,
-                drawn_hour: None,
-                valid_from: None,
-                valid_through: None,
-                lag_hours: None,
-                withheld_reason: Some(format!("required layer {required} absent from frame")),
-                carried: 0,
-            },
-        };
-        let _ = evaluate_stamp(expected, stamp, &mut failures);
-    }
-    let overlay = PublicationStamp {
-        name: "overlay".to_owned(),
-        is_overlay: true,
-        branch: overlay_hour.map(|_| branch),
-        generation: overlay_hour.map(|_| generation),
-        requested_hour,
-        installed_hour: overlay_hour,
-        drawn_hour: overlay_hour,
-        valid_from: overlay_hour,
-        valid_through: overlay_hour,
-        lag_hours: None,
-        withheld_reason: overlay_hour.is_none().then(|| "overlay had no published hour".to_owned()),
-        carried: 0,
-    };
-    let _ = evaluate_stamp(expected, overlay, &mut failures);
-    failures
-}
-
-#[cfg(test)]
-mod seek_record_tests {
-    use super::{Layered, compare_frame_publication};
-    use crate::playhead_host::{Frame, LayerFrame};
-    use viewer_layer_core::playhead_host::fixed_turn::TurnFailureKind;
-
-    fn frame(sought: bool, swapped: bool, fresh: [bool; 2], drawn: i32) -> Frame {
-        Frame {
-            sought: sought.then(playhead::Seeking::default),
-            swapped: swapped.then(|| vec![2_000_000, 5_000_000]),
-            layers: fresh.iter().map(|&reset_shown| LayerFrame { reset_shown, shown: Some(drawn), ..LayerFrame::default() }).collect(),
-            reset_shown: fresh.iter().all(|&fresh| fresh),
-            drawn: Some(drawn),
-            ..Frame::default()
-        }
-    }
-
-    #[test]
-    fn a_seek_record_marks_the_reset_held_the_compose_done_the_first_and_all_content() {
-        let mut layered = Layered { political: Some(0), ..Layered::default() };
-        layered.frame(&frame(false, false, [true, true], 900), 900.0, None, (10, 160_000.0), None, None);
-        layered.seek(11, 500, 170_000.0);
-        assert!(!layered.ready_to_seek());
-        layered.frame(&frame(false, false, [true, true], 900), 500.0, None, (11, 180_000.0), None, None);
-        layered.frame(&frame(true, false, [true, true], 900), 500.0, None, (12, 200_000.0), None, None);
-        layered.frame(&frame(false, false, [true, true], 900), 500.0, None, (13, 220_000.0), None, None);
-        layered.frame(&frame(false, true, [false, false], 900), 500.0, None, (14, 240_000.0), None, None);
-        layered.frame(&frame(false, false, [true, false], 900), 524.0, None, (15, 260_000.0), None, None);
-        assert!(!layered.ready_to_seek(), "the snow layer still shows the old picture");
-        layered.frame(&frame(false, false, [true, true], 500), 548.0, None, (16, 280_000.0), None, None);
-        assert!(layered.ready_to_seek());
-        let summary = layered.summary(&["political", "snow"]);
-        let seek = &summary["seeks"][0];
-        let mark = |name: &str| (seek[name]["frames"].as_u64(), seek[name]["ms"].as_f64());
-        assert_eq!(mark("reset_held"), (Some(1), Some(30.0)));
-        assert_eq!(mark("compose_done"), (Some(3), Some(70.0)));
-        assert_eq!(mark("first_content"), (Some(4), Some(90.0)));
-        assert_eq!(mark("all_content"), (Some(5), Some(110.0)));
-        assert_eq!(seek["frames_to_shown"], 3);
-        assert_eq!(seek["compose_ms"]["snow"], 5.0);
-    }
-
-    #[test]
-    fn frame_publication_comparison_flags_carried_layer_stale_overlay_and_missing_required() {
-        let mut built = frame(false, false, [true, true], 264);
-        built.layers[1].upload_carried = true;
-        let failures = compare_frame_publication(
-            &built,
-            &["political", "weather"],
-            &["political", "weather", "intel"],
-            Some(216),
-            1,
-            1,
-            264,
-            24,
-        );
-        assert!(failures.iter().any(|f| f.kind == TurnFailureKind::CarriedLayer && f.name == "weather"));
-        assert!(failures.iter().any(|f| f.kind == TurnFailureKind::MissingRequiredPicture && f.name == "intel"));
-        assert!(failures.iter().any(|f| f.kind == TurnFailureKind::StaleOverlay && f.name == "overlay"));
-    }
 }

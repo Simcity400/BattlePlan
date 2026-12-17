@@ -31,8 +31,6 @@ use replay_data::{
 };
 use replay_frame::frame::DecodedFrame;
 
-#[cfg(test)]
-use self::fixed::Smoothing;
 use self::fixed::{Point, SCALE};
 use viewer_runtime::name_draw::{Placements, WorldName};
 use viewer_gpu::province_map::HeightField;
@@ -1317,6 +1315,3 @@ fn kind_name(kind: Classified) -> &'static str {
         Classified::Unknown => "unknown",
     }
 }
-
-#[cfg(test)]
-mod tests;

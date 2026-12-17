@@ -383,6 +383,3 @@ impl Writer for RaidEnds {
         reader.finish()
     }
 }
-
-#[cfg(test)]
-mod tests;

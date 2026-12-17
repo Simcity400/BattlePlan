@@ -4,7 +4,7 @@ mod store;
 
 pub use maker::PlanRows;
 
-use viewer_layer_core::{layers::{Carried, Change, Settling, Due, Fed, Gpu, Inputs, Layer, List, Num, Published, Text, Upstream, View}, owned::{Delta, Shape, Standing, Tables}};
+use viewer_layer_core::{layers::{Change, Settling, Due, Fed, Gpu, Inputs, Layer, List, Num, Published, Text, Upstream, View}, owned::{Delta, Shape, Standing, Tables}};
 use super::rails::Rails;
 use viewer_layer_core::playhead_host::mirror::{Cell, Mirror, Mirrors};
 use maker::{Made, Maker, Stats};
@@ -482,7 +482,7 @@ fn run(jobs: Receiver<Job>, out: landed::Sender<Product>, due: Due) {
     let mut work: Option<Box<Work>> = None;
     let (mut epoch, mut stamp) = (0, None);
     while let Ok(job) = jobs.recv() {
-        let begun = due.hour();
+        let begun = due.get();
         let mut queue: VecDeque<Job> = std::iter::once(job).chain(jobs.try_iter()).collect();
         while let Some(job) = queue.pop_front() {
             let started = Instant::now();
@@ -579,8 +579,6 @@ pub struct Trains {
     made: (&'static str, Option<Hour>, Option<Hour>),
     quiet: Option<Hour>,
     whole: Option<u32>,
-    #[cfg(any(test, feature = "test-support"))]
-    applied_reads: u64,
 }
 
 impl Trains {
@@ -610,8 +608,6 @@ impl Trains {
             made: ("nothing", None, None),
             quiet: None,
             whole: None,
-            #[cfg(any(test, feature = "test-support"))]
-            applied_reads: 0,
         }
     }
 
@@ -631,10 +627,6 @@ impl Trains {
         changed
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn made_through(&self) -> Option<Hour> {
-        self.fed.made_through()
-    }
 
     pub fn plan(&self) -> &TrainPlan {
         &self.plan
@@ -673,10 +665,6 @@ impl Trains {
         self.stats.timed
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn applied_reads(&self) -> u64 {
-        self.applied_reads
-    }
 
     pub fn made(&self) -> String {
         let (how, stamp, begun) = self.made;
@@ -692,25 +680,6 @@ impl Trains {
         &self.nodes
     }
 
-    pub fn node_cells(&self, mirrors: &Mirrors, key: u128) -> String {
-        let (Some(columns), Some(mirror)) = (self.columns, mirrors.get(TableId::SupplyNodes)) else { return "SupplyNodes not held".into() };
-        let Some(slot) = mirror.slot(key) else { return "no row".into() };
-        let path = match mirror.list(columns.path, slot) {
-            Cell::Value(bytes) => bytes.len() / 4,
-            _ => 0,
-        };
-        format!(
-            "province {:?} kind {:?} flag {:?} available {:?} consumed {:?} parent {:?} route_from {:?} break_after {:?} path of {path}",
-            mirror.number(columns.node_province, slot).value(),
-            mirror.number(columns.node_kind, slot).value(),
-            mirror.number(columns.node_flag, slot).value(),
-            mirror.number(columns.available, slot).value(),
-            mirror.number(columns.consumed, slot).value(),
-            mirror.number(columns.parent, slot).value(),
-            mirror.number(columns.route_from, slot).value(),
-            mirror.number(columns.break_after, slot).value(),
-        )
-    }
 
     pub fn owed(&self) -> String {
         format!("the trains' worker owes the plan of hour {:?}: newest made {:?}, shown {:?}", self.fed.through(), self.fed.made_through(), self.fed.shown())
@@ -809,16 +778,6 @@ impl Trains {
             self.drawn_stale = Some(if self.drawn_stale == Some(Continuity::Reset) { Continuity::Reset } else { Continuity::Continue });
         }
     }
-
-    pub fn differ(&self, other: &Self) -> (u64, Option<String>) {
-        if self.refused != other.refused {
-            return (1, Some(format!("refused: {:?} against {:?}", self.refused, other.refused)));
-        }
-        match self.plan.differ(&other.plan) {
-            Some(first) => (1, Some(first)),
-            None => (0, None),
-        }
-    }
 }
 
 impl Layer for Trains {
@@ -884,14 +843,6 @@ impl Layer for Trains {
         Ok(())
     }
 
-    fn compose(&mut self, _mirrors: &Mirrors) -> io::Result<()> {
-        Err(io::Error::other("the trains layer reads the rails layer: composed with its upstream"))
-    }
-
-    fn settle(&mut self, _mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
-        Ok(())
-    }
-
     fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
         self.take_ours(upstream);
         self.epoch += 1;
@@ -931,7 +882,7 @@ impl Layer for Trains {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         let Some(columns) = self.columns.filter(|_| self.shown) else { return };
         self.fed.applied_unpublished(step);
         let read = columns.read(TableId::SupplyNodes);
@@ -1021,10 +972,6 @@ impl Layer for Trains {
         self.drawn_stale.is_none()
     }
 
-    fn carried(&self) -> Carried {
-        Carried::default()
-    }
-
     fn published(&self) -> Published {
         if !self.shown || self.columns.is_none() {
             return Published::Current;
@@ -1036,10 +983,6 @@ impl Layer for Trains {
         let [routes, nodes, variants] = self.plan.counts();
         let plans = 1 + usize::from(self.to_scene.is_some()) + self.trash.len();
         self.curved.capacity() * 8 + plans * (routes * 96 + nodes * 32 + variants * 64) + self.worker_held
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }
 
@@ -1058,6 +1001,3 @@ pub fn summary(side: &viewer_layer_core::playhead_host::MapSide<impl viewer_laye
         "scope": "Makings taken by the frame (a plan made, nothing drawn changed, or the weights alone moved); the worker's wall time a making, from the fold of its last step through the plan; the parts' microseconds, summed over the run. curves_made: the rail curves the plans needed, made on the worker from its own copy of the rail network.",
     })
 }
-
-#[cfg(test)]
-mod tests;

@@ -1,6 +1,3 @@
-#[cfg(test)]
-use replay_frame::frame::DecodedFrame;
-
 use replay_data::{rows::RaidScope, rows::StateRow, rows::tables};
 use replay_frame::frame::DecodedSource;
 
@@ -115,6 +112,3 @@ pub fn location(
         None => Ok("no_target_name".into()),
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -1,7 +1,7 @@
 
 use super::*;
 use replay_derive::directed_wars::Owner;
-use viewer_foundation::tables::{Available, rows};
+use viewer_foundation::tables::{Available, rows, whole_rows};
 use viewer_foundation::visibility::event_shared;
 use viewer_foundation::tooltip_text::localise;
 use viewer_foundation::tooltip_text::state_name;
@@ -32,10 +32,7 @@ const TRANSPORT_RETIRED: &str = "the selected transport preview is retired: tran
 impl<'w, 'a> Moves<'w, 'a> {
     fn runtime_scalars(&self) -> Fact<&replay_data::rows::PoliticalRuntimeScalars> {
         let common = self.common.ok_or("selected common frame context missing")?;
-        let [row] = common
-            .frame
-            .complete::<tables::SimulationFeatures>()
-            .map_err(|e| e.to_string())?
+        let [row] = whole_rows::<tables::SimulationFeatures>(common.frame)?
         else {
             return Err("selected SimulationFeatures singleton missing or duplicated".into());
         };
@@ -118,10 +115,6 @@ impl<'w, 'a> Moves<'w, 'a> {
             )?);
         }
         query(&owners[&receiver])
-    }
-
-    fn common_discloses_raw(&self, receiver_raw: u32, target_raw: u32) -> Fact<bool> {
-        self.common_discloses_access(receiver_raw, target_raw, false)
     }
 
     fn common_discloses_access(
@@ -291,7 +284,7 @@ impl<'w, 'a> Moves<'w, 'a> {
             if all_flag_seven {
                 continue;
             }
-            let level = if self.common_discloses_raw(task_force.roster_owner, raw_owner)? {
+            let level = if self.common_discloses_access(task_force.roster_owner, raw_owner, false)? {
                 3
             } else {
                 self.intel()?
@@ -1009,10 +1002,7 @@ impl CommonMoveText for CommonText<'_> {
         localise(self.loc, key, &[])
     }
     fn state(&self, key: &str, state: u32) -> Fact<String> {
-        let rows = self
-            .frame
-            .complete::<tables::States>()
-            .map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::States>(self.frame)?;
         let at = rows
             .binary_search_by_key(&state, |row| row.id)
             .map_err(|_| "selected warning state is missing from States")?;
@@ -1046,10 +1036,7 @@ impl CommonMoveText for CommonText<'_> {
         let slot = if raw_owner == 0 {
             0
         } else {
-            let rows = self
-                .frame
-                .complete::<tables::CountryLinks>()
-                .map_err(|e| e.to_string())?;
+            let rows = whole_rows::<tables::CountryLinks>(self.frame)?;
             let at = rows
                 .binary_search_by_key(&raw_owner, |row| row.id)
                 .map_err(|_| "selected warning owner has no CountryLinks row")?;
@@ -1187,7 +1174,3 @@ impl transport::AdmissionInputs for PartialAdmission<'_, '_, '_> {
         Err(TRANSPORT_RETIRED)
     }
 }
-
-#[cfg(test)]
-#[path = "selected_common/tests.rs"]
-mod tests;

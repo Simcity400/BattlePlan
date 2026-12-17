@@ -266,6 +266,3 @@ impl Writer for GarrisonStrength {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

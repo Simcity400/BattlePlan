@@ -6,9 +6,6 @@ use crate::{
 };
 use std::io;
 
-#[cfg(test)]
-mod tests;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
     Set,

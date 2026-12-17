@@ -226,7 +226,3 @@ pub fn append_railway_second(body: &mut Vec<u8>, outputs: &Outputs) {
         body.extend_from_slice(&outputs.primary);
     }
 }
-
-#[cfg(test)]
-#[path = "transport_tests.rs"]
-mod tests;

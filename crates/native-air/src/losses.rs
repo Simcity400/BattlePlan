@@ -8,7 +8,7 @@ use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
 use dataset::uncounted::Uncounted;
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, PAINT, ParamSpec, Shape, Shown, State, TAG};
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, PAINT, ParamSpec, Shape, Shown, TAG};
 use game_model::air_losses::cause_name;
 use replay_data::rows::{AirLossTotalRow, TableId};
 use views::series::part_key;
@@ -71,7 +71,7 @@ pub static LOSSES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[REGIONS_PARAM, CAUSES_PARAM],
-    missing: "The hour is refused (and the series dark) while TagHolders or AirLossTotals is not complete, or while a region or cause filter is not a list of ids; unattributed losses (slot = u32::MAX) that name a country count for the slot that country holds at the hour, and those that name none mark every country's affected totals as at-least lower bounds in the table (with Population.refused) and as at-least lower bounds with the same reason in the series; an overflowed or unrecorded total cell is not recorded; a held country with no air loss rows lost and shot down nothing the recorder counted, so its totals are zero. The recorder counts AirLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once AirLossEvents has been complete in the branch, a gap, a missed hour at a load, an incomplete read, or a matching air loss without complete country links makes all subsequent totals lower bounds. The reason names what it may miss and when: a load whose run starts at an hour its parent read and was not handed the parent's reading of it (a run handed it misses nothing, as the game runs no hour while paused, ADR 0904), hours not recorded, or hours read only in part",
+    missing: "The hour is refused (and the series dark) while TagHolders or AirLossTotals is not complete, or while a region or cause filter is not a list of ids; unattributed losses (slot = u32::MAX) that name a country count for the slot that country holds at the hour, and those that name none mark every country's affected totals as at-least lower bounds in the table (with Population.refused) and as at-least lower bounds with the same reason in the series; an overflowed or unrecorded total cell is not recorded; a held country with no air loss rows lost and shot down nothing the recorder counted, so its totals are zero. The recorder counts AirLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once AirLossEvents has been complete in the branch, a gap, a missed hour at a load, an incomplete read, or a matching air loss without complete country links makes all subsequent totals lower bounds. The reason names what it may miss and when: a load whose run starts at an hour its parent read and was not handed the parent's reading of it (a run handed it misses nothing, as the game runs no hour while paused), hours not recorded, or hours read only in part",
 };
 
 const FIELDS: [&str; 4] = ["dealt_known", "dealt_unknown", "taken_known", "taken_unknown"];
@@ -785,10 +785,7 @@ impl Fold for AirLosses {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::SHOWN, handover::SERIES, RAW, BANK, BANK + 1, BANK + 2, UNCOUNTED, UNCOUNTED + 1])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the air losses' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the air losses' loose fields are not one record")?;
         (self.stale, self.refused, self.unattributed_flags, self.events_read) =
             handover::read("air losses' fields", bytes, |r| Ok((r.bool()?, r.bool()?, (r.bool()?, r.bool()?), r.bool()?)))?;
         self.seen_holders = u64::MAX;
@@ -821,27 +818,11 @@ impl Fold for AirLosses {
         scalars && shown && series && raw && bank && uncounted
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 }

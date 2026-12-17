@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use weather_period::Period;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct TemperatureContentRow {
     pub slot: u32,
     pub content: Recorded<TemperatureFacts>,
@@ -13,7 +13,7 @@ typed_codec!(TemperatureContentRow, 32, |row| row.slot as u128, |key| Self { slo
 { 0 => (content): Opaque }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct TemperatureFacts {
     pub provinces: Vec<TemperatureFactProvince>,
     pub regions: Vec<TemperatureFactRegion>,
@@ -23,7 +23,7 @@ value_struct!(TemperatureFacts { provinces: Vec<TemperatureFactProvince>, region
 replay_rows::opaque_value!(TemperatureFacts);
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct TemperatureFactProvince {
     pub active: bool,
     pub neighbours: Vec<u32>,
@@ -34,7 +34,7 @@ pub struct TemperatureFactProvince {
 value_struct!(TemperatureFactProvince { active: bool, neighbours: Vec<u32>, region: Option<u32>, terrain: Option<i32>, terrain_refusal: Vec<u8> });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct TemperatureFactRegion {
     pub region: u32,
     pub periods: Vec<TemperatureFactPeriod>,
@@ -43,7 +43,7 @@ pub struct TemperatureFactRegion {
 value_struct!(TemperatureFactRegion { region: u32, periods: Vec<TemperatureFactPeriod>, refusal: Vec<u8> });
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct TemperatureFactPeriod {
     pub start: i32,
     pub end: i32,
@@ -53,7 +53,7 @@ pub struct TemperatureFactPeriod {
 value_struct!(TemperatureFactPeriod { start: i32, end: i32, minimum: i64, maximum: i64 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct TemperatureFactSettings {
     pub variation: i64,
     pub max_change: i64,
@@ -65,7 +65,7 @@ pub struct TemperatureFactSettings {
 value_struct!(TemperatureFactSettings { variation: i64, max_change: i64, smoothing: i64, change_smoothing: i64, provinces_per_update: i32, terrain: Vec<TemperatureFactTerrain> });
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct TemperatureFactTerrain {
     pub terrain: i32,
     pub value: i64,

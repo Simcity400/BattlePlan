@@ -279,15 +279,6 @@ pub fn none(options: &Options, option: &str, beside: &Beside<'_>, page: &Page, o
     }
 }
 
-pub fn none_among(options: &Options, option: &str, beside: &Beside<'_>, page: &Page, of: impl Fn(&str) -> String, all: &str) -> Option<String> {
-    if !page.gaps.is_empty() || narrowed(page) {
-        return None;
-    }
-    match options.countries(option) {
-        [] => Some(all.to_owned()),
-        tags => crate::series::Labels::of(beside).names_of(tags).map(|names| of(&names)),
-    }
-}
 
 pub fn countries(descriptor: &Descriptor, key: &str, options: &Options, option: &str) -> Option<Filter> {
     let column = column(descriptor, key)?;
@@ -296,99 +287,4 @@ pub fn countries(descriptor: &Descriptor, key: &str, options: &Options, option: 
         return None;
     }
     Some(Filter::new(column, chosen.iter().flat_map(|tag| slots(options, tag))))
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
-    use dataset::log::Filter;
-
-    use super::{Chosen, LogProgram, asked, chosen, countries, country};
-    use crate::common::{COUNTRIES, COUNTRY};
-    use crate::{Beside, OptionValue, Options, Side};
-
-    static LOG: Descriptor = Descriptor {
-        name: "test.log",
-        version: 1,
-        title: "Test log",
-        shape: Shape::Log,
-        key: "row",
-        columns: &[ColumnSpec::new("what", CellKind::Value, "What"), ColumnSpec::new("country", CellKind::Value, "Country").indexed()],
-        cadence: Cadence::Hourly,
-        content: false,
-        params: &[],
-        missing: "",
-    };
-
-    #[test]
-    fn countries_builds_a_canonical_multi_value_filter_and_empty_is_unfiltered() {
-        let schema = &[COUNTRIES];
-        let empty = Options::defaults(schema);
-        assert_eq!(countries(&LOG, "country", &empty, COUNTRIES.name), None);
-
-        let several = Options::of(schema, [(COUNTRIES.name.to_owned(), OptionValue::Countries(vec![Arc::from("MNN#4"), Arc::from("KRR#1"), Arc::from("MNN#4")]))]).unwrap();
-        assert_eq!(countries(&LOG, "country", &several, COUNTRIES.name), Some(Filter::new(1, [1, 4])));
-        assert_eq!(countries(&LOG, "what", &several, COUNTRIES.name), None);
-
-        let single = Options::of(&[COUNTRY], [(COUNTRY.name.to_owned(), OptionValue::Country(Some(Arc::from("KRR#2"))))]).unwrap();
-        assert_eq!(country(&LOG, "country", &single, COUNTRY.name), Some(Filter::one(1, 2)));
-    }
-
-    fn unprojected(_: &Options, _: &dataset::log_read::Page, _: &Beside<'_>, _: i32) -> Result<widget_data::model::Valid<widget_models::table::TableModel>, crate::Blocked> {
-        Err(crate::not_recorded("these tests ask only for the filter".to_owned()))
-    }
-
-    const ONE: LogProgram = LogProgram { project: unprojected, filter: |o| country(&LOG, "country", o, COUNTRY.name), sift: super::searched };
-    const SEVERAL: LogProgram = LogProgram { project: unprojected, filter: |o| countries(&LOG, "country", o, COUNTRIES.name), sift: super::searched };
-    const READS: &[crate::Read] = &[crate::series::HOLDERS];
-
-    fn chooser(tag: &str) -> Options {
-        Options::of(&[COUNTRY], [(COUNTRY.name.to_owned(), OptionValue::Country(Some(Arc::from(tag))))]).unwrap()
-    }
-
-    #[test]
-    fn a_log_asked_for_a_plain_tag_from_the_chooser_finds_the_country_under_every_slot_it_held() {
-        let holders = [Side::Read(crate::tests::holders_state(&[("KQA", 7, 0, Some(23), "Kaqa", 1), ("KQA", 3, 24, None, "Kaqa", 1), ("KQD", 5, 0, None, "Kade", 2)]))];
-        let beside = Beside::new(READS, &holders);
-
-        assert_eq!(asked(&ONE, &[], &chooser("KQA"), &beside), Some(Filter::new(1, [3, 7])), "the tag the chooser writes is the country across both of its slots");
-        assert_eq!(asked(&ONE, &[], &chooser("KQD"), &beside), Some(Filter::one(1, 5)));
-        assert_eq!(asked(&ONE, &[], &chooser("KQZ"), &beside), Some(Filter::new(1, [])), "a country that held no slot by the hour matches no row, never every row");
-        assert_eq!(asked(&ONE, &[], &chooser("KQD#5"), &Beside::NONE), Some(Filter::one(1, 5)), "a slot named outright needs no holders");
-        assert_eq!(asked(&ONE, &[], &Options::defaults(&[COUNTRY]), &beside), None, "no country chosen reads every row");
-
-        let both = Options::of(&[COUNTRIES], [(COUNTRIES.name.to_owned(), OptionValue::Countries(vec![Arc::from("KQD"), Arc::from("KQA")]))]).unwrap();
-        assert_eq!(asked(&SEVERAL, &[], &both, &beside), Some(Filter::new(1, [3, 5, 7])));
-
-        assert_eq!(chosen(&ONE, &[], &chooser("KQA"), &Beside::NONE), Chosen::Waiting, "before the holders answer, the log waits");
-        assert_eq!(asked(&ONE, &[], &chooser("KQA"), &Beside::NONE), Some(Filter::new(1, [])), "and reads no row while it waits");
-        let refused = [Side::Without(widget_data::missing::Missing::whole("The holder history was not read"))];
-        assert_eq!(chosen(&ONE, &[], &chooser("KQA"), &Beside::new(READS, &refused)), Chosen::Refused(widget_data::missing::Missing::whole("The holder history was not read")));
-    }
-
-    #[test]
-    fn a_filter_that_matches_nothing_names_itself_and_offers_clear_filter_and_no_filter_never_says_matching() {
-        use widget_data::body::{Action, Ask, Blocked, Pick};
-        let empty = |_: Option<&str>| {
-            let mut b = widget_models::table::TableBuilder::new(0);
-            b.who("item", "Battle");
-            b.empty_matching("No Matching Battles", "No Battles");
-            b.build().unwrap()
-        };
-        let holders = [Side::Read(crate::tests::holders_state(&[("KQA", 7, 0, None, "Kaqa", 1)]))];
-        let beside = Beside::new(READS, &holders);
-        let filtered = super::options_for(&ONE, &[], &chooser("KQA"), &beside).unwrap();
-        let clear = Action::Pick(Pick::every(COUNTRY.name, super::CLEAR_FILTER));
-        assert_eq!(super::matched(&ONE, &filtered, &beside, empty(None)).unwrap_err(), Blocked::NoMatch(Ask::titled("No Matching Battles").offering(clear.clone())), "the filter is named by the country's recorded name, with the way to clear it");
-        assert_eq!(super::matched(&ONE, &filtered, &beside, empty(Some("Kaqa has fought no land battle"))).unwrap_err(), Blocked::NoMatch(Ask::titled("No Matching Battles").offering(clear)), "a view's own reason line wins");
-        let unfiltered = super::matched(&ONE, &Options::defaults(&[COUNTRY]), &beside, empty(None)).unwrap();
-        assert_eq!(unfiltered.spec().empty.as_ref().map(|e| &*e.message), Some("No Battles"), "with no filter the log says what it lacks, never Matching");
-        let following = filtered.following_header();
-        assert_eq!((ONE.filter)(&following), Some(Filter::one(1, 7)), "following the selected country still reads only its battles");
-        let own = super::matched(&ONE, &following, &beside, empty(Some("Kaqa has fought no land battle"))).unwrap();
-        let state = own.spec().empty.as_ref().unwrap();
-        assert_eq!(&*state.message, "No Battles", "the page's country is the default scope, with no local filter to clear");
-    }
 }

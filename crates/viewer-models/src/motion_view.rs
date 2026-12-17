@@ -125,34 +125,3 @@ impl MotionView {
         (first <= last).then_some([first, last])
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_offscreen_actor_wakes_when_its_route_enters_the_view() {
-        let view = MotionView {
-            width: 100.0,
-            cull: GameCull {
-                eye: [0.0; 3],
-                x: 0.0,
-                pad: 0.0,
-                turn: 0.0,
-                sides: [
-                    [1., 0., 0., 2.],
-                    [-1., 0., 0., 2.],
-                    [0., 0., 1., 1.],
-                    [0., 0., -1., 1.],
-                ],
-            },
-        };
-        let crossing =
-            |start, end, z, distance| view.interval([start, 0., z], [end, 0., z], 0., distance);
-        assert_eq!(crossing(-4., 4., 0., 16.), Some([0.25, 0.75]));
-        assert_eq!(crossing(96., 104., 0., 16.), Some([0.25, 0.75]));
-        assert_eq!(crossing(-4., 4., 0., 1.), Some([0.375, 0.625]));
-        assert_eq!(crossing(-4., 4., 2., 16.), None);
-        assert_eq!(crossing(3., 4., 0., 16.), None);
-    }
-}

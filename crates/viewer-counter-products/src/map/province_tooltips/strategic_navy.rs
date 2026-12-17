@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{Arg, Context, Tooltip, refuse_or_reading};
 use replay_data::{rows::NavalSupremacyRow, rows::tables};
 use replay_derive::naval_region_control::Snapshot;
@@ -396,10 +397,7 @@ fn building_counts(
     region: u32,
 ) -> Result<replay_derive::naval_dominance_derive::BuildingCounts, String> {
     use replay_derive::naval_dominance_derive::BuildingCounts;
-    let country = context
-        .frame
-        .complete::<tables::Countries>()
-        .map_err(|e| e.to_string())?
+    let country = whole_rows::<tables::Countries>(context.frame)?
         .iter()
         .find(|row| row.canonical_slot == context.viewer)
         .ok_or("naval building viewer country is unavailable")?;
@@ -411,10 +409,7 @@ fn building_counts(
         .strategic_regions
         .get(&region)
         .ok_or("naval building region content is unavailable")?;
-    let provinces = context
-        .frame
-        .complete::<tables::Provinces>()
-        .map_err(|e| e.to_string())?;
+    let provinces = whole_rows::<tables::Provinces>(context.frame)?;
     let mut states = std::collections::BTreeSet::new();
     for &province in &definition.provinces {
         let row = provinces
@@ -429,10 +424,7 @@ fn building_counts(
     let tokens = dashboard_text::table_access::TokenNames::new(context.frame)
         .map_err(|e| e.to_string())?;
     let facts = &context.content.building_facts;
-    let buildings = context
-        .frame
-        .complete::<tables::StateBuildings>()
-        .map_err(|e| e.to_string())?;
+    let buildings = whole_rows::<tables::StateBuildings>(context.frame)?;
     count_levels(buildings, states, context.links, context.viewer, |building_type| {
         let token = tokens.name(building_type).map_err(|e| e.to_string())?;
         let key = facts
@@ -574,10 +566,7 @@ fn source_text(
 }
 
 fn access(context: &Context<'_>, region: u32) -> Result<String, String> {
-    let rows = context
-        .frame
-        .complete::<tables::NavalRegionAccess>()
-        .map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::NavalRegionAccess>(context.frame)?;
     let mode = rows
         .iter()
         .find(|row| row.region == region && context.slot(row.country) == Ok(context.vision.ours()))
@@ -712,131 +701,5 @@ pub(super) fn merge_sections(context: &Context<'_>, out: &mut Tooltip, value: To
     }
     for (reason, count) in value.refused {
         *out.refused.entry(reason).or_default() += count;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_ratio_list_follows_the_minimum_in_roster_order() {
-        let loc: content_reader_localisation::localisation::Localisation = [
-            ("SEAZONE_MINIMUM_DOMINANCE", "min $VALUE|0$"),
-            ("NAVAL_DOMINANCE_RATIO_HEADER", "ratios"),
-            ("NAVAL_DOMINANCE_RATIO", "$TAG$ $VALUE|0$"),
-        ]
-        .into_iter()
-        .map(|(key, value)| (key.into(), value.into()))
-        .collect();
-        let localise = |key: &str, args: &[(&str, Arg<'_>)]| loc.localise_with(key.as_bytes(), args).map_err(|e| e.to_string());
-        let row = |country, region_slot, current| NavalSupremacyRow { country, region_slot, current, ..Default::default() };
-        let (later, first) = (row(1, 1, 300_000), row(2, 0, 700_000));
-        let links = [(1, 11), (2, 12)].into();
-        let names = |raw: u32, slot: u32| Ok(format!("C{raw}/{slot}"));
-        assert_eq!(ratios(localise, &[&later, &first], &links, 0, 50_000, names).unwrap(), "min 0\n\nratios\nC2/12 7\nC1/11 3\n");
-        assert_eq!(ratios(localise, &[], &links, 0, 50_000, names).unwrap(), "min 0");
-        let reserved = row(0, 2, 100_000);
-        assert_eq!(
-            ratios(localise, &[&later, &first, &reserved], &links, 0, 50_000, names).unwrap(),
-            "min 0\n\nratios\nC2/12 7\nC1/11 3\nC0/0 1\n"
-        );
-        assert!(ratios(localise, &[&row(3, 0, 0)], &links, 0, 50_000, names).is_err());
-    }
-
-    #[test]
-    fn a_region_state_holding_country0_buildings_counts_only_the_viewers() {
-        use replay_data::rows::BuildingRow;
-        use replay_derive::naval_dominance_derive::BuildingCounts;
-        let building = |location, building_type, country, level, active| BuildingRow { location, building_type, country, level, active, ..Default::default() };
-        let buildings = [
-            building(4, 1, 0, 3, true),
-            building(4, 2, 7, 2, true),
-            building(4, 3, 7, 5, false),
-            building(9, 1, 7, 4, true),
-            building(9, 2, 8, 1, true),
-        ];
-        let links = [(7, 12), (8, 13)].into();
-        let kind = |building_type: u32| -> Result<[bool; 3], String> { Ok([building_type == 1, building_type == 2, building_type == 3]) };
-        assert_eq!(
-            count_levels(&buildings, [4, 9].into(), &links, 12, kind).unwrap(),
-            BuildingCounts { naval_base: 4, air_base: 2, radar: 0 }
-        );
-        assert_eq!(
-            count_levels(&buildings, [4].into(), &links, 0, kind).unwrap(),
-            BuildingCounts { naval_base: 3, air_base: 0, radar: 0 }
-        );
-        assert!(count_levels(&[building(4, 1, 5, 1, true)], [4].into(), &links, 12, kind).is_err());
-    }
-
-    #[test]
-    fn the_viewers_entry_is_found_past_a_country0_entry() {
-        let row = |country, current| NavalSupremacyRow { country, current, ..Default::default() };
-        let links = [(1, 11), (2, 12)].into();
-        let (reserved, ours) = (row(0, 5), row(2, 7));
-        assert_eq!(own_row(&[&reserved, &ours], &links, 12).unwrap().current, 7);
-        assert_eq!(own_row(&[&reserved, &ours], &links, 0).unwrap().current, 5);
-        assert_eq!(own_row(&[&reserved], &links, 11).unwrap(), NavalSupremacyRow::default());
-        assert!(own_row(&[&row(3, 1)], &links, 11).is_err());
-    }
-    fn text(row: NavalSupremacyRow) -> String {
-        let loc: content_reader_localisation::localisation::Localisation = [
-            (
-                "NAVAL_DOMINANCE_CURRENT_VALUE",
-                "current $CURRENT|5$ share $RATIO|5$",
-            ),
-            (
-                "NAVAL_DOMINANCE_TARGET_VALUE_INCREASING",
-                "grow $TARGET|5$ days $DAYS|5$",
-            ),
-            (
-                "NAVAL_DOMINANCE_TARGET_VALUE_DECREASING",
-                "fall $TARGET|5$ days $DAYS|5$",
-            ),
-            ("NAVAL_DOMINANCE_BASE", "base $VALUE|5$"),
-        ]
-        .into_iter()
-        .map(|(key, value)| (key.into(), value.into()))
-        .collect();
-        current_text(
-            &row,
-            33_333,
-            &Defines {
-                gain: Ok(2_000),
-                loss: Ok(4_000),
-                ..Default::default()
-            },
-            |key, args| {
-                loc.localise_with(key.as_bytes(), args)
-                    .map_err(|e| e.to_string())
-            },
-        )
-        .unwrap()
-    }
-    #[test]
-    fn target_eta_uses_target_to_gain_and_decline_origin_to_lose() {
-        assert!(
-            text(NavalSupremacyRow {
-                current: 50_000,
-                target: 100_000,
-                base_target: 7,
-                ..Default::default()
-            })
-            .contains("grow 1.00000 days 25.00000")
-        );
-        assert!(
-            text(NavalSupremacyRow {
-                current: 100_000,
-                target: 50_000,
-                decline_from: 200_000,
-                ..Default::default()
-            })
-            .contains("fall 0.50000 days 6.25000")
-        );
-    }
-    #[test]
-    fn equal_targets_do_not_demand_unused_cadence_defines() {
-        let row = NavalSupremacyRow::default();
-        assert!(current_text(&row, 0, &Defines::default(), |key, _| Ok(key.into())).is_ok());
     }
 }

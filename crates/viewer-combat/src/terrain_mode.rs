@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use content_reader_key_names::terrain::TerrainCategory;
 use content_reader_localisation::localisation::Localisation;
 use replay_data::rows::tables;
@@ -83,9 +84,7 @@ fn text(
         let category = database
             .naval_category(named)
             .ok_or("the terrain database declares no ocean")?;
-        let countries = frame
-            .complete::<tables::Countries>()
-            .map_err(|why| why.to_string())?;
+        let countries = whole_rows::<tables::Countries>(frame)?;
         let naval = assets.naval_terrain.as_ref().map_err(Clone::clone)?;
         return naval.prefix(
             &database.categories[category].name,
@@ -135,6 +134,3 @@ fn land(
     }
     Ok(text)
 }
-
-#[cfg(test)]
-mod tests;

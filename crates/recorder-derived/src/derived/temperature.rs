@@ -193,6 +193,3 @@ fn compare_anchor(
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

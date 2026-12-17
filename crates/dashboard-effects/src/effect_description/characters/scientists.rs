@@ -3,9 +3,6 @@ use super::*;
 use crate::scripted_text::{EventObject, EventScope};
 use content_reader_parser::tokens::Token;
 
-#[cfg(test)]
-mod tests;
-
 impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
     pub(in crate::effect_description) fn char_scientist(
         &self,

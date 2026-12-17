@@ -47,16 +47,6 @@ impl Owner {
         self.ready = false;
         self.fault = true;
     }
-    #[cfg(test)]
-    pub fn observe(
-        &mut self,
-        row: &EventFeedHistoryRow,
-        event: &EventFeedEvent,
-        script: EventFeedScript,
-        change: EventFeedScriptChange,
-    ) -> io::Result<()> {
-        self.apply(row.read_hour, Change::of(row, event), script, change)
-    }
     pub fn apply(
         &mut self,
         read_hour: i32,

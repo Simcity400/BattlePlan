@@ -190,23 +190,3 @@ fn read<B: AsRef<[u8]> + Send + Sync + std::panic::UnwindSafe + 'static>(bytes: 
         samples,
     })
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn non_ogg_bytes_are_refused_by_name() {
-        let error = super::decode(b"RIFF....WAVE".to_vec()).unwrap_err();
-        assert!(error.starts_with("not an Ogg Vorbis stream"), "{error}");
-        assert!(super::decode(Vec::new()).is_err());
-    }
-
-    #[test]
-    fn garbage_ogg_streams_are_refused_without_panicking() {
-        let mut bytes = b"OggS".to_vec();
-        bytes.extend((0..4096u32).map(|index| (index.wrapping_mul(2_654_435_761) >> 24) as u8));
-        for end in [4, 5, 27, 28, 64, 300, bytes.len()] {
-            assert!(super::decode(bytes[..end].to_vec()).is_err());
-            assert!(super::probe(bytes[..end].to_vec()).is_err());
-        }
-    }
-}

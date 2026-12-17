@@ -18,9 +18,9 @@ pub use paint::Resolve;
 pub mod panel;
 pub mod pose;
 pub mod project;
+pub mod size;
 pub mod stamp;
 pub mod states;
-pub mod testing;
 
 pub use widget_data::{
     Art, ArtAtlas, ArtLook, Body, BodyFacts, Bound, Cell, Codec, ColourRole, Column, Direction,
@@ -28,7 +28,7 @@ pub use widget_data::{
     HeldOption, Look, Model, NoArt, NumberError, NumberFormat, OptionHold, Overflow, Paint,
     Percent, Ratio, Reason, Refusal, RowKey, Scalars, Scale, Share, Shown, Spec, Subject, Table,
     Text, TextValue, TipRow, TipValue, Tone, Tooltip, Valid, Value, ValueKind, body, date, decide,
-    decision_table, drill, fact, fixed, format, format_value, hold, legend_at, missing, model, page_read,
+    drill, fact, fixed, format, format_value, hold, legend_at, missing, model, page_read,
     series, tooltip, value,
 };
 
@@ -40,6 +40,7 @@ pub use list::{ListEvent, ListRules, ListState, Rows, Scroll, Track};
 pub use out::{Axis, AxisKey, Length, Moving, Out, Picture, Pulse, Ranked, Target, TickLabel, Ticks, Wants};
 pub use panel::Panel;
 pub use pose::{Clock, Pose};
-pub use project::{Domain, Fade, Leader, Projection, Stack, StackItem, Window, capacity, decollide};
+pub use size::Size;
+pub use project::{Domain, Fade, Leader, Projection, Stack, StackItem, Window, capacity};
 pub use scene_marks::TextMeasure;
 

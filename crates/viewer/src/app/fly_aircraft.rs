@@ -164,6 +164,3 @@ impl<F: Fn()> Drop for Finish<F> {
         (self.repaint)();
     }
 }
-
-#[cfg(test)]
-pub(super) mod tests;

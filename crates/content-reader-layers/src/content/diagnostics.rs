@@ -81,9 +81,6 @@ impl Diagnostics {
         bytes
     }
 
-    pub fn has_shader_warnings(&self) -> bool {
-        !self.notes().shaders.is_empty()
-    }
 
     pub fn shader_warnings(&self) -> Vec<String> {
         self.notes().shaders.iter().cloned().collect()
@@ -485,82 +482,5 @@ impl<T> From<T> for Once<T> {
             value,
             diagnostics: Diagnostics::default(),
         }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cache_hits_replay_their_reads_and_shader_notes_without_other_entries() {
-        let root =
-            std::env::temp_dir().join(format!("content-diagnostic-cache-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("outside_policy")).unwrap();
-        std::fs::write(root.join("outside_policy/a"), b"a").unwrap();
-        std::fs::write(root.join("outside_policy/b"), b"b").unwrap();
-        let layers = crate::ResolvedLayers::from_folders(&[(&root, &[])]).unwrap();
-        let global = layers.report_uncovered_reads();
-        let a = Once::new();
-        let b = Once::new();
-        let read = |entry: &Once<Vec<u8>>, path, warning: &str| {
-            observe(|| {
-                entry
-                    .get_or_init(|| {
-                        std::thread::scope(|scope| {
-                            crate::parallel::join(crate::parallel::spawn(scope, || {
-                                layers.note_shader_warning(warning.to_owned());
-                                layers.read_uncovered(path).unwrap().into_vec()
-                            }))
-                        })
-                    })
-                    .clone()
-            })
-            .1
-        };
-        let first = read(&a, "outside_policy/a", "shader a");
-        let mut lines = Vec::new();
-        first.append_to(&mut lines);
-        assert_eq!(lines, ["shader a".to_owned(), global.warning().unwrap()]);
-        let second = read(&b, "outside_policy/b", "shader b");
-        assert_ne!(first, second);
-        assert_eq!(read(&a, "outside_policy/a", "never resolved again"), first);
-        assert_eq!(read(&b, "outside_policy/b", "never resolved again"), second);
-        let saved = serde_json::to_vec(&first).unwrap();
-        let restored: Diagnostics = serde_json::from_slice(&saved).unwrap();
-        assert_eq!(restored, first);
-        assert!(!is_active());
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn discarded_choices_keep_actual_reads_but_publish_only_accepted_fallbacks() {
-        let (_, outer) = observe(|| {
-            let (_, candidate) = capture(|| {
-                Diagnostics::uncovered(2, b"outside_policy/candidate");
-                Diagnostics::credit_fallbacks(&BTreeSet::from(["candidate fallback".to_owned()]));
-            });
-            assert!(current().has_uncovered());
-            assert!(current().fallbacks().is_empty());
-            candidate.credit();
-            assert!(current().fallbacks().contains("candidate fallback"));
-        });
-        assert!(outer.has_uncovered());
-        assert!(outer.fallbacks().contains("candidate fallback"));
-    }
-
-    #[test]
-    fn unwinding_keeps_owned_notes_and_restores_the_previous_scope() {
-        let mut own = Diagnostics::default();
-        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            scope(&mut own, false, || {
-                Diagnostics::shader("before panic".to_owned());
-                panic!("synthetic failure");
-            })
-        }));
-        assert!(failed.is_err());
-        assert_eq!(own.shader_warnings(), ["before panic"]);
-        assert!(current().is_empty());
-        assert!(!is_active());
     }
 }

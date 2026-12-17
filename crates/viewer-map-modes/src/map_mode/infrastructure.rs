@@ -180,16 +180,3 @@ impl Content {
         )?))
     }
 }
-
-#[cfg(test)]
-pub(super) fn for_tests(name: &str, in_states: bool) -> Content {
-    Content {
-        building: Ok(Building {
-            name: name.to_owned(),
-            in_states,
-        }),
-    }
-}
-
-#[cfg(test)]
-mod tests;

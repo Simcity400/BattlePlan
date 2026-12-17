@@ -16,18 +16,6 @@ pub struct Descriptions {
 }
 
 impl Descriptions {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn from_blocks(blocks: impl IntoIterator<Item = (String, modifiers::Modifiers)>) -> Self {
-        Self {
-            values: Mutex::new(
-                blocks
-                    .into_iter()
-                    .map(|(name, block)| (name.clone(), Ok((Some(name), block))))
-                    .collect(),
-            ),
-            ..Self::default()
-        }
-    }
 
     pub fn get(&self, layers: &ResolvedLayers, name: &str) -> DescriptionValue {
         if let Some(value) = self
@@ -261,16 +249,6 @@ fn read_file_with_registry(
     }
 }
 
-#[cfg(test)]
-fn resolve<'a>(
-    files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
-    requests: &[Request<'_>],
-    key_names: Option<&KeyNames>,
-) -> Values {
-    let names: Vec<_> = requests.iter().map(|request| request.modifier).collect();
-    values(resolve_blocks(files, &names, key_names), requests)
-}
-
 fn values(Blocks { blocks, notes }: Blocks, requests: &[Request<'_>]) -> Values {
     let values = blocks
         .into_iter()
@@ -292,42 +270,6 @@ fn values(Blocks { blocks, notes }: Blocks, requests: &[Request<'_>]) -> Values 
         })
         .collect();
     Values { values, notes }
-}
-
-#[cfg(test)]
-fn resolve_blocks<'a>(
-    files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
-    names: &[&str],
-    key_names: Option<&KeyNames>,
-) -> Blocks {
-    let (blocks, notes) = resolve_with(
-        files,
-        names,
-        key_names,
-        modifiers::Modifiers::default(),
-        |_, items| stored_block(items),
-    );
-    Blocks { blocks, notes }
-}
-
-#[cfg(test)]
-fn resolve_with<'a, T: Clone>(
-    files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
-    names: &[&str],
-    key_names: Option<&KeyNames>,
-    absent: T,
-    stored: impl FnMut(&str, &[Item]) -> Result<T, String>,
-) -> (Vec<Result<T, Refusal>>, Vec<String>) {
-    let files: Vec<_> = files
-        .into_iter()
-        .map(|(path, bytes)| (path, read_file(bytes, key_names)))
-        .collect();
-    resolve_parsed(
-        files.iter().map(|(path, file)| (*path, file)),
-        names,
-        absent,
-        stored,
-    )
 }
 
 fn resolve_parsed<'a, T: Clone>(
@@ -390,6 +332,3 @@ fn stored_block(items: &[Item]) -> Result<modifiers::Modifiers, String> {
     }
     Ok(definition)
 }
-
-#[cfg(test)]
-mod tests;

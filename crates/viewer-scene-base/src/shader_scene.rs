@@ -20,20 +20,8 @@ pub struct Program {
 }
 
 impl Program {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn selection(&self) -> &shader_pipeline::library::Selection {
-        &self.selection
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn layouts(&self) -> &[gpu::VertexLayout] {
-        &self.layouts
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn state(&self) -> &gpu::State {
-        &self.state
-    }
 
     pub fn new(
         selection: &shader_pipeline::library::Selection,
@@ -59,6 +47,29 @@ impl Program {
     ) {
         self.bind_registers(retained, buffers);
         self.bind_textures(retained, textures);
+    }
+
+    pub fn bind_frame(
+        &self,
+        retained: Option<&std::cell::RefCell<State>>,
+        pixel_b2: &crate::shader_constants::WorldPixelConstants,
+        buffers: &BTreeMap<u32, Vec<u8>>,
+        textures: &BTreeMap<u32, wgpu::TextureView>,
+        (slot, known): (u32, Range<u32>),
+    ) {
+        if let Some(retained) = retained {
+            let mut tracked = retained.borrow_mut();
+            self.bind(&mut tracked, buffers, textures);
+            pixel_b2.retain(&mut tracked);
+            for stage in [content_reader_gui::pdxshader::program::Stage::Vertex, content_reader_gui::pdxshader::program::Stage::Pixel] {
+                tracked.stream.bind_partial_constants(
+                    slot,
+                    stage,
+                    Some(&buffers[&shader_pipeline::binding(slot, stage)]),
+                    std::slice::from_ref(&known),
+                );
+            }
+        }
     }
 
     pub fn bind_formatted(
@@ -244,23 +255,7 @@ impl State {
         vertices: u32,
         instances: u32,
     ) -> io::Result<stream::NativeSubmission> {
-        self.prepare_with(arena, label, template, vertices, instances, None, None)
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "the arena, the label and template, the counts, and the prepared and previous submissions")]
-    pub fn prepare_with(
-        &mut self,
-        arena: &gpu::Arena,
-        label: impl std::fmt::Display,
-        template: &gpu::Pass,
-        vertices: u32,
-        instances: u32,
-        prepared: Option<stream::NativePrepared<'_>>,
-        previous: Option<&stream::PassSubmission>,
-    ) -> io::Result<stream::NativeSubmission> {
-        self.prepare_with_cache(
-            arena, label, template, vertices, instances, prepared, previous, None,
-        )
+        self.prepare_with_cache(arena, label, template, vertices, instances, None, None, None)
     }
 
     #[expect(clippy::too_many_arguments, reason = "the arena, the label and template, the counts, the prepared and previous submissions, and the cache")]
@@ -302,67 +297,8 @@ impl State {
         })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn packed_bytes(
-        &self,
-        vertices: u32,
-        instances: u32,
-    ) -> io::Result<shader_pipeline::vertices::PackedBuffers> {
-        let layouts = self.stream.vertex_layouts().map_err(io::Error::other)?;
-        with_buffers(&self.vertices, &layouts, |buffers| {
-            shader_pipeline::vertices::pack_native(&layouts, buffers, vertices, instances)
-                .map_err(io::Error::other)
-        })
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn snapshot(&self) -> Self {
-        let mut snapshot = Self::default();
-        snapshot.inherit(self);
-        for buffer in snapshot.vertices.values_mut() {
-            if let Bytes::Partial(allocation) = &buffer.bytes {
-                let copy = {
-                    let allocation = allocation.lock().unwrap_or_else(|e| e.into_inner());
-                    Partial {
-                        bytes: allocation.bytes.clone(),
-                        size: allocation.size,
-                        known: allocation.known.clone(),
-                    }
-                };
-                buffer.bytes = Bytes::Partial(Arc::new(Mutex::new(copy)));
-            }
-        }
-        snapshot
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn same_bindings(&self, other: &Self) -> bool {
-        self.stream.same_bindings(&other.stream)
-            && self.vertices.len() == other.vertices.len()
-            && self.vertices.iter().all(|(slot, a)| {
-                let Some(b) = other.vertices.get(slot) else {
-                    return false;
-                };
-                if a.offset != b.offset {
-                    return false;
-                }
-                match (&a.bytes, &b.bytes) {
-                    (Bytes::Complete(a), Bytes::Complete(b)) => {
-                        let (Ok(left), Ok(right)) = (a.load(), b.load()) else { return false };
-                        a.bytes(left.as_ref()) == b.bytes(right.as_ref())
-                    }
-                    (Bytes::Partial(a), Bytes::Partial(b)) => {
-                        if Arc::ptr_eq(a, b) {
-                            return true;
-                        }
-                        let a = a.lock().unwrap_or_else(|e| e.into_inner());
-                        let b = b.lock().unwrap_or_else(|e| e.into_inner());
-                        a.size == b.size && a.bytes == b.bytes && a.known == b.known
-                    }
-                    _ => false,
-                }
-            })
-    }
 }
 
 fn with_buffers<R>(

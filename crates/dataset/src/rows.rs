@@ -154,19 +154,7 @@ pub fn holder(table: &Table, tag: &str) -> Result<Option<usize>, String> {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Population {
-    pub refused: Option<Reason>,
-    pub unplaced: u32,
-    pub breakdown: Option<Reason>,
-}
-
-impl Population {
-    pub fn memory_bytes(&self) -> usize {
-        self.refused.as_deref().map_or(0, str::len)
-            .saturating_add(self.breakdown.as_deref().map_or(0, str::len))
-    }
-}
+pub use widget_data::missing::Population;
 
 pub fn population(state: &State) -> Population {
     state.population.clone()

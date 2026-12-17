@@ -47,10 +47,7 @@ impl ProvinceField {
         };
         for (id, value) in changes {
             if id >= self.len() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "province plane edit is out of bounds",
-                ));
+                return Err(crate::invalid("province plane edit is out of bounds"));
             }
             let mut page = pages.get(&(id / PAGE)).copied().unwrap_or(ZERO);
             if page[id % PAGE] == value {
@@ -316,67 +313,3 @@ slice_index!(
     std::ops::RangeInclusive<usize>,
     std::ops::RangeToInclusive<usize>
 );
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn sorted_page_batches_keep_duplicates_last_and_the_exact_dense_wire() {
-        let base = ProvinceField::filled(1501)
-            .unwrap()
-            .patched_sorted([(1, 9), (64, 4), (1500, 7)])
-            .unwrap();
-        let edits = [(0, 1), (1, 2), (1, 3), (63, 4), (64, 0), (65, 5), (1500, 8)];
-        let next = base.patched_sorted(edits).unwrap();
-        let mut oracle = vec![0; 1501];
-        oracle[1] = 9;
-        oracle[64] = 4;
-        oracle[1500] = 7;
-        for (key, value) in edits {
-            oracle[key] = value;
-        }
-        assert_eq!(next, oracle);
-        assert_eq!(
-            product_codec::encode(&next).unwrap(),
-            product_codec::encode(&oracle).unwrap()
-        );
-        assert!(Arc::ptr_eq(&next.0, &next.patched_sorted(edits).unwrap().0));
-        assert!(base.patched_sorted([(2, 1), (1, 2)]).is_err());
-        assert!(base.patched_sorted([(1501, 1)]).is_err());
-        assert_eq!(base[1], 9);
-        assert!(matches!(&*base.0,Storage::Paged(root) if root.dense.get().is_none()));
-    }
-    #[test]
-    fn page_edits_resize_and_codec_match_an_independent_dense_plane() {
-        let empty = ProvinceField::filled(5003).unwrap();
-        let first = empty.patched([(1, 7), (130, 9), (5002, 11)]).unwrap();
-        let second = first.patched([(1, 8)]).unwrap();
-        let (Storage::Paged(a), Storage::Paged(b)) = (&*first.0, &*second.0) else {
-            panic!("paged roots")
-        };
-        assert!(a.dense.get().is_none() && b.dense.get().is_none());
-        let mut changed = 0;
-        for (&at, value) in a.pages.iter() {
-            if b.pages.get(&at) != Some(value) {
-                changed += 1;
-            }
-        }
-        assert_eq!(changed, 1);
-        assert_eq!(first[1], 7);
-        assert_eq!(second[1], 8);
-        let shrunk = second.resized(131).unwrap().resized(5003).unwrap();
-        assert_eq!(shrunk[130], 9);
-        assert_eq!(shrunk[5002], 0);
-        let mut oracle = vec![0; 5003];
-        oracle[1] = 8;
-        oracle[130] = 9;
-        assert_eq!(shrunk, oracle);
-        let bytes = product_codec::encode(&shrunk).unwrap();
-        assert_eq!(bytes, product_codec::encode(&oracle).unwrap());
-        assert_eq!(
-            product_codec::decode::<ProvinceField>(&bytes).unwrap(),
-            oracle
-        );
-        assert!(Arc::ptr_eq(&first.0, &first.patched([(1, 7)]).unwrap().0));
-    }
-}

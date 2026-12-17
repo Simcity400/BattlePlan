@@ -1023,10 +1023,6 @@ fn check_reserved_parents(
     Ok(())
 }
 
-#[cfg(test)]
-#[path = "theatres/tests.rs"]
-mod tests;
-
 fn compare_theatre_table<K: Copy + Ord + std::fmt::Debug, R, E>(
     table: &str,
     recorded: &[R],

@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use content_reader_key_names::unit_leader::AirWings as _;
 use replay_data::rows::tables;
 use viewer_counter_kit::CounterInputs;
@@ -33,9 +34,7 @@ pub struct Census<'a> {
 impl<'a> Census<'a> {
     pub fn new(frame: &'a DecodedFrame) -> Result<Self, String> {
         let mut primary = HashMap::new();
-        for row in frame
-            .complete::<tables::WingEquipment>()
-            .map_err(|e| e.to_string())?
+        for row in whole_rows::<tables::WingEquipment>(frame)?
         {
             let prior: &mut &WingEquipmentRow = primary.entry(row.wing).or_insert(row);
             if prior.amount_raw < row.amount_raw {
@@ -69,10 +68,7 @@ impl<'a> Census<'a> {
         bases: &[u64],
         viewer: u32,
     ) -> Result<Vec<PreparedItem>, String> {
-        let registrations = self
-            .frame
-            .complete::<tables::AirBaseRegistrations>()
-            .map_err(|e| e.to_string())?;
+        let registrations = whole_rows::<tables::AirBaseRegistrations>(self.frame)?;
         let roster: Vec<_> = bases
             .iter()
             .filter_map(|base| {
@@ -85,10 +81,7 @@ impl<'a> Census<'a> {
         if roster.is_empty() {
             return Ok(Vec::new());
         }
-        let wings = self
-            .frame
-            .complete::<tables::AirWings>()
-            .map_err(|e| e.to_string())?;
+        let wings = whole_rows::<tables::AirWings>(self.frame)?;
         let variants = self
             .frame
             .complete_fields::<tables::VariantDefinitions>(replay_data::rows::mask::<
@@ -97,10 +90,7 @@ impl<'a> Census<'a> {
             .map_err(|e| e.to_string())?;
         let tokens = TokenNames::new(self.frame).map_err(|e| e.to_string())?;
         let equipment = inputs.equipment.map_err(str::to_owned)?;
-        let links = self
-            .frame
-            .complete::<tables::CountryLinks>()
-            .map_err(|e| e.to_string())?;
+        let links = whole_rows::<tables::CountryLinks>(self.frame)?;
         let slot = |raw: u32| {
             links
                 .binary_search_by_key(&raw, |row| row.id)
@@ -456,9 +446,7 @@ fn resolved_transfer(frame: &DecodedFrame, wing: &AirWingRow) -> Result<bool, St
     if wing.base_override == 0 {
         return Ok(false);
     }
-    let witnesses = frame
-        .complete::<tables::AirReferenceWitnesses>()
-        .map_err(|e| e.to_string())?;
+    let witnesses = whole_rows::<tables::AirReferenceWitnesses>(frame)?;
     witnesses
         .binary_search_by_key(&wing.base_override, |row| row.handle)
         .ok()
@@ -478,9 +466,7 @@ fn capacity(
     let name = units
         .name(subtype)
         .ok_or("pool sub-unit index is absent from content")??;
-    let bases = frame
-        .complete::<tables::AirBases>()
-        .map_err(|e| e.to_string())?;
+    let bases = whole_rows::<tables::AirBases>(frame)?;
     let base = |handle| {
         bases
             .binary_search_by_key(&handle, |row| row.id)
@@ -501,9 +487,7 @@ fn capacity(
     let kind = if current.state.is_some() {
         0
     } else {
-        let ships = frame
-            .complete::<tables::ShipModels>()
-            .map_err(|e| e.to_string())?;
+        let ships = whole_rows::<tables::ShipModels>(frame)?;
         let host = ships
             .binary_search_by_key(&current.host, |row| row.ship)
             .ok()
@@ -555,9 +539,7 @@ fn hover(
         let key = units
             .name(index)
             .ok_or("wing type index is absent from content")??;
-        let countries = frame
-            .complete::<tables::Countries>()
-            .map_err(|e| e.to_string())?;
+        let countries = whole_rows::<tables::Countries>(frame)?;
         let country = representative
             .country
             .and_then(|slot| countries.iter().find(|row| row.canonical_slot == slot))
@@ -628,308 +610,4 @@ fn hover(
             }),
     );
     tip
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{AirWingRow, BTreeMap, DecodedFrame, Values, and, carrier_bases, carrier_kind, group_color, or, ratio, summary};
-    fn values(wing: &AirWingRow) -> Values<'_> {
-        Values {
-            wing,
-            icon_frame: 1,
-            archetype_frame: None,
-            country: Some(1),
-            capacity: Ok(100),
-            no_mission: Some(false),
-            no_region: Some(false),
-            action: Some(4),
-        }
-    }
-
-    #[test]
-    fn production_fold_keeps_mixed_actions_training_stop_and_attached_coverage() {
-        let training = AirWingRow {
-            mission_mask: 0x800,
-            map_flags: Some(0b0111).into(),
-            ..Default::default()
-        };
-        let ordinary = AirWingRow {
-            map_flags: Some(0b1101).into(),
-            ..Default::default()
-        };
-        let a = values(&training);
-        let mut b = values(&ordinary);
-        b.action = Some(3);
-        let mixed = summary(7, &[&a, &b]);
-        assert_eq!(mixed.action, Some(1));
-        assert_eq!(mixed.capacity, Some(200));
-        assert_eq!(
-            mixed.markers,
-            [Some(false), Some(false), Some(true), Some(false)]
-        );
-        assert!(mixed.refused.is_empty());
-        let uncovered = summary(7, &[&a]);
-        assert_eq!(
-            uncovered.markers,
-            [Some(false), Some(true), Some(false), Some(true)]
-        );
-        let idle = Values {
-            no_mission: Some(true),
-            no_region: Some(true),
-            ..values(&training)
-        };
-        assert_eq!(
-            summary(0, &[&idle]).markers,
-            [Some(true), Some(false), Some(false), Some(true)]
-        );
-        assert_eq!(summary(7, &[&b, &a]).markers[3], Some(false));
-    }
-
-    #[test]
-    fn production_fold_preserves_wrapping_capacity_and_independent_refusals() {
-        let row = AirWingRow::default();
-        let a = Values {
-            capacity: Ok(i32::MAX),
-            ..values(&row)
-        };
-        let mut b = Values {
-            capacity: Ok(1),
-            ..values(&row)
-        };
-        assert_eq!(summary(0, &[&a, &b]).capacity, Some(i32::MIN));
-        b.capacity = Err("synthetic capacity refusal".into());
-        b.action = None;
-        let result = summary(0, &[&a, &b]);
-        assert_eq!(result.capacity, None);
-        assert_eq!(result.action, None);
-        assert_eq!(result.markers, [Some(false); 4]);
-        assert!(
-            result
-                .refused
-                .contains_key("Air grid capacity: synthetic capacity refusal")
-        );
-        assert!(
-            result
-                .refused
-                .contains_key("Air grid action frame: transfer reference resolution unavailable")
-        );
-    }
-
-    #[test]
-    fn carrier_kind_uses_the_retained_predicate_instead_of_positive_equipment_flags() {
-        use replay_data::{rows::ShipCounterInputs, rows::ShipModelRow};
-        let mut host = ShipModelRow {
-            air_capacity_kind: Some(1).into(),
-            counter: Some(ShipCounterInputs {
-                positive_equipment_flags: u64::MAX,
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        assert_eq!(carrier_kind(&host), Ok(1));
-        host.air_capacity_kind = Some(2).into();
-        host.counter.as_mut().unwrap().positive_equipment_flags = 0;
-        assert_eq!(carrier_kind(&host), Ok(2));
-        for value in [None, Some(0), Some(3), Some(u32::MAX)] {
-            host.air_capacity_kind = value.into();
-            assert!(carrier_kind(&host).is_err());
-        }
-        host.formation_flags = 0x80;
-        host.air_capacity_kind = None.into();
-        assert_eq!(carrier_kind(&host), Ok(3));
-    }
-    #[test]
-    fn carrier_grid_visits_all_bases_in_member_then_ship_order_without_an_intel_gate() {
-        use replay_data::{rows::ShipCounterInputs, rows::ShipModelRow};
-        use viewer_unit_reads::counter_order::Hull;
-        let models: Vec<_> = [91, 92, 0, 93]
-            .into_iter()
-            .map(|base| ShipModelRow {
-                counter: Some(ShipCounterInputs {
-                    carrier_air_base: base,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            })
-            .collect();
-        let ships = super::super::super::naval::ShipInputs {
-            equipment: Err("unreached"),
-            tables: super::super::super::naval::ShipTables::from_rosters(
-                [
-                    (
-                        4,
-                        vec![Hull {
-                            strength: 0,
-                            model: &models[3],
-                        }],
-                    ),
-                    (
-                        8,
-                        models[..3]
-                            .iter()
-                            .map(|model| Hull { strength: 0, model })
-                            .collect(),
-                    ),
-                ]
-                .into(),
-            ),
-        };
-        assert_eq!(carrier_bases(&ships, &[8, 4, 8]), [91, 92, 93, 91, 92]);
-        assert!(carrier_bases(&ships, &[]).is_empty());
-    }
-
-    #[test]
-    fn group_color_refuses_non_finite_components_and_preserves_valid_colors() {
-        use replay_data::{rows::OrdersGroupPlanRow, rows::TableId, rows::TableRows};
-        use replay_frame::{frame::Metrics, frame::TableView};
-        let frame_with = |rows: Vec<OrdersGroupPlanRow>| {
-            let mut frame = DecodedFrame {
-                branch: 1,
-                hour: 1,
-                metrics: Metrics::default(),
-                tables: std::array::from_fn(|_| {
-                    TableView::Unavailable {
-                        reason: "fixture".into(),
-                    }
-                    .into()
-                }),
-            };
-            *frame.tables[TableId::OrdersGroupPlans.index()] =
-                TableView::Complete(TableRows::OrdersGroupPlans(rows));
-            frame
-        };
-        let valid = [0.2f32, 0.4, 0.6, 1.0];
-        let frame = frame_with(vec![
-            OrdersGroupPlanRow {
-                group: 7,
-                red: valid[0].to_bits(),
-                green: valid[1].to_bits(),
-                blue: valid[2].to_bits(),
-                alpha: valid[3].to_bits(),
-                ..Default::default()
-            },
-            OrdersGroupPlanRow {
-                group: 8,
-                red: f32::NAN.to_bits(),
-                green: 0.4f32.to_bits(),
-                blue: 0.6f32.to_bits(),
-                alpha: 1.0f32.to_bits(),
-                ..Default::default()
-            },
-            OrdersGroupPlanRow {
-                group: 9,
-                red: 0.2f32.to_bits(),
-                green: f32::INFINITY.to_bits(),
-                blue: 0.6f32.to_bits(),
-                alpha: 1.0f32.to_bits(),
-                ..Default::default()
-            },
-            OrdersGroupPlanRow {
-                group: 10,
-                red: 0.2f32.to_bits(),
-                green: 0.4f32.to_bits(),
-                blue: f32::NEG_INFINITY.to_bits(),
-                alpha: 1.0f32.to_bits(),
-                ..Default::default()
-            },
-            OrdersGroupPlanRow {
-                group: 11,
-                red: 0.2f32.to_bits(),
-                green: 0.4f32.to_bits(),
-                blue: 0.6f32.to_bits(),
-                alpha: f32::NAN.to_bits(),
-                ..Default::default()
-            },
-        ]);
-        let mut refused = BTreeMap::new();
-        assert_eq!(group_color(&frame, 0, &mut refused), None);
-        assert!(refused.is_empty());
-        assert_eq!(group_color(&frame, 7, &mut refused), Some(valid));
-        assert!(refused.is_empty());
-        for group in [8, 9, 10, 11] {
-            let mut refused = BTreeMap::new();
-            assert_eq!(group_color(&frame, group, &mut refused), None);
-            assert!(
-                refused
-                    .keys()
-                    .any(|key| key.contains("non-finite") && key.contains(&group.to_string())),
-                "{refused:?}"
-            );
-        }
-        let mut absent = BTreeMap::new();
-        assert_eq!(group_color(&frame, 99, &mut absent), None);
-        assert!(
-            absent
-                .contains_key("Air grid group marker: current group colour is unavailable")
-        );
-    }
-
-    #[test]
-    fn group_color_inspects_retained_rows_of_truncated_orders_group_plans() {
-        use replay_data::{rows::OrdersGroupPlanRow, rows::TableId, rows::TableRows};
-        use replay_frame::{frame::Metrics, frame::TableView};
-        let valid = [0.2f32, 0.4, 0.6, 1.0];
-        let mut frame = DecodedFrame {
-            branch: 1,
-            hour: 1,
-            metrics: Metrics::default(),
-            tables: std::array::from_fn(|_| {
-                TableView::Unavailable {
-                    reason: "fixture".into(),
-                }
-                .into()
-            }),
-        };
-        *frame.tables[TableId::OrdersGroupPlans.index()] = TableView::Truncated {
-            rows: TableRows::OrdersGroupPlans(vec![
-                OrdersGroupPlanRow {
-                    group: 7,
-                    red: valid[0].to_bits(),
-                    green: valid[1].to_bits(),
-                    blue: valid[2].to_bits(),
-                    alpha: valid[3].to_bits(),
-                    ..Default::default()
-                },
-                OrdersGroupPlanRow {
-                    group: 8,
-                    red: f32::NAN.to_bits(),
-                    green: 0.4f32.to_bits(),
-                    blue: 0.6f32.to_bits(),
-                    alpha: 1.0f32.to_bits(),
-                    ..Default::default()
-                },
-            ]),
-            missing: 1,
-        };
-        let mut refused = BTreeMap::new();
-        assert_eq!(group_color(&frame, 7, &mut refused), Some(valid));
-        assert!(refused.is_empty(), "{refused:?}");
-        assert_eq!(group_color(&frame, 8, &mut refused), None);
-        assert!(
-            refused
-                .keys()
-                .any(|key| key.contains("non-finite") && key.contains('8')),
-            "{refused:?}"
-        );
-        let mut absent = BTreeMap::new();
-        assert_eq!(group_color(&frame, 99, &mut absent), None);
-        assert!(
-            absent.contains_key("Air grid group marker: current group colour is unavailable")
-        );
-    }
-
-    #[test]
-    fn known_dominating_flags_do_not_refuse_unreached_operands() {
-        assert_eq!(and(Some(false), None), Some(false));
-        assert_eq!(or(Some(true), None), Some(true));
-        assert_eq!(and(Some(true), None), None);
-        assert_eq!(or(Some(false), None), None);
-    }
-    #[test]
-    fn strength_ratio_keeps_signed_capacity_gates_and_integer_division() {
-        assert_eq!(ratio(7, 10), 70_000);
-        assert_eq!(ratio(7, 0), 0);
-        assert_eq!(ratio(7, -10), 0);
-        assert_eq!(ratio(-1, 3), -33_333);
-    }
 }

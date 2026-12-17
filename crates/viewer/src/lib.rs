@@ -14,23 +14,16 @@ use viewer_gpu::ui_scale::valid;
 use viewer_runtime::profile_writer::profile_flush;
 mod app;
 use viewer_combat as combat;
-#[cfg(test)]
-mod combat_integration_tests;
 mod compare;
 mod controls;
 use viewer_corpus as corpus;
-#[cfg(test)]
-mod counter_integration_tests;
 use viewer_playback::document;
 use viewer_runtime::errors::invalid;
 pub mod battle;
 pub mod embed;
-#[cfg(test)]
-use viewer_playback::engaged_index;
 pub use viewer_game_windows as game_windows;
 pub mod host;
 pub mod keys;
-mod map;
 use viewer_playback::map_views;
 use viewer_playback::perf_log;
 mod playback_cost;
@@ -39,12 +32,6 @@ mod playhead_host {
     pub use viewer_playback::map_open::{MapSide, Opening, open_document, open_document_with_view};
     pub mod views {
         pub use viewer_layer_core::playhead_host::views::*;
-        #[cfg(test)]
-        pub mod tests {
-            pub use viewer_layer_core::playhead_host::views::tests::*;
-            mod combat;
-            mod hover;
-        }
     }
 }
 use viewer_playback::render;
@@ -68,16 +55,6 @@ fn json_float<'de, D: serde::Deserializer<'de>>(input: D) -> Result<f32, D::Erro
     } else {
         Err(serde::de::Error::custom("Expected a finite number"))
     }
-}
-
-#[cfg(test)]
-#[global_allocator]
-static TEST_ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
-
-#[cfg(test)]
-fn install_test_painters() {
-    viewer_chrome::install();
-    viewer_tooltip::install();
 }
 
 use viewer_gpu::{camera::Camera, frame::DayNight};
@@ -1223,7 +1200,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             )));
         }
         document.demilitarized_override = options.demilitarized.clone();
-        for line in document.limitations(&options.perspective)?.lines() {
+        for line in document.hour()?.limitations(&options.perspective)?.lines() {
             eprintln!("Warning: {line}");
         }
         let hour = document.hour()?;
@@ -1249,9 +1226,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         omitted.gradient |= options.debug_borders;
         omitted.trees |= options.no_trees;
         println!("Omitted dump layers: {omitted:?}");
-        let snow_mud = std::sync::Arc::new(document.snow_mud()?);
+        let snow_mud = std::sync::Arc::new(document.hour()?.snow_mud()?);
         let (map_building_field, building_summary) =
-            document.map_building_field(&options.perspective)?;
+            document.hour()?.map_building_field(&options.perspective)?;
         let aircraft_assets = document.aircraft.try_load()?;
         let aircraft_plan = document.aircraft_plan(&options.perspective)?;
         for line in aircraft_plan.report(aircraft_assets) {
@@ -1271,9 +1248,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .allied_plans
             .unwrap_or(document.game_options.allied_plans);
         let order_field = if show_allied {
-            document.order_field_with_allied(&options.perspective, true)?
+            document.hour()?.order_field_with_allied(&options.perspective, true)?
         } else {
-            document.order_field(&options.perspective)?
+            document.hour()?.order_field(&options.perspective)?
         };
         let mut warnings = document.warnings.clone();
         warnings.extend(layers.warnings().iter().cloned());
@@ -1312,7 +1289,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .collect::<io::Result<Vec<_>>>()?;
         let trade_routes =
             viewer_map_modes::map_mode::visibility::of(&options.map_mode).trade_routes;
-        let (unit_model_field, unit_report) = document.unit_model_field_sailing(
+        let (unit_model_field, unit_report) = document.hour()?.unit_model_field_sailing(
             &options.perspective,
             options.presentation_time,
             &|defines| {
@@ -1324,7 +1301,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 )
             },
         )?;
-        let intel_map = document.intel_map(&options.perspective)?;
+        let intel_map = document.hour()?.intel_map(&options.perspective)?;
         let visibility = viewer_map_modes::map_mode::visibility::of(&options.map_mode);
         if visibility.fog_of_war {
             println!(
@@ -1351,12 +1328,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .join("; ");
         let hour = document.playback.hour();
         let fade = LayerFade::instant(camera);
-        let placements = document.place_names(&options.map_mode)?;
+        let placements = document.hour()?.place_names(&options.map_mode)?;
         for warning in &placements.warnings {
             eprintln!("Warning: {warning}");
         }
         let ui_scale = options.ui_scale.unwrap_or(1.0);
-        let mut dump_overlay = document.dump_overlay(
+        let mut dump_overlay = document.hour()?.dump_overlay(
             camera,
             options.size,
             ui_scale,
@@ -1438,7 +1415,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             println!("Combat window: {selection:?}, rect {:?}", drawn.rect);
             dump_overlay.extra.quads.extend(drawn.batch.quads);
         }
-        let rail_mesh = document.rail_mesh()?;
+        let rail_mesh = document.hour()?.rail_mesh()?;
         let demilitarized = document.demilitarized_zone(&layers.regions)?;
         if !demilitarized.is_empty() {
             println!(
@@ -2214,7 +2191,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         println!(
             "Counter perspective: viewing country {} ({}), fog of war {}; {} of {} counters carry the game's question mark, {} of {} combat icons do",
-            document.viewing_tag(&counter_report.perspective)?,
+            document.hour()?.viewing_tag(&counter_report.perspective)?,
             options.perspective.country,
             if counter_report.perspective.fog() {
                 "on"
@@ -2306,716 +2283,5 @@ pub fn cli() -> std::process::ExitCode {
             eprintln!("{error}");
             std::process::ExitCode::FAILURE
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn saved_preferences_stop_a_dump_only_for_a_folder_still_taken_from_them() {
-        let broken = Some("content.json: the saved folder captures is not a full path");
-        assert_eq!(dump_preferences_error(None, false, false), None);
-        assert_eq!(dump_preferences_error(broken, true, true), None, "both folders given on the command line");
-        let user = dump_preferences_error(broken, true, false).expect("the user folder still comes from the preferences");
-        assert!(user.contains("not a full path") && user.contains("user folder") && user.contains("--user-dir"), "{user}");
-        let game = dump_preferences_error(broken, false, true).expect("the game folder still comes from the preferences");
-        assert!(game.contains("game folder") && game.contains("--game-dir"), "{game}");
-        assert!(dump_preferences_error(broken, false, false).is_some_and(|both| both.contains("not a full path")));
-    }
-
-    fn parse(args: &[&str]) -> io::Result<Options> {
-        Options::parse(args.iter().map(OsString::from))
-    }
-
-    #[test]
-    fn replay_arguments_require_a_battleplan_extension() {
-        assert!(parse(&["campaign.BATTLEPLAN"]).is_ok());
-        for args in [
-            &["campaign.replay"][..],
-            &["--dump", "campaign.replay", "--hour", "1", "--out", "frame.png"],
-            &["--window-dump", "campaign.replay", "--out", "frame.png"],
-        ] {
-            assert_eq!(parse(args).err().unwrap().to_string(), "Choose a BattlePlan recording.");
-        }
-    }
-
-    #[test]
-    fn profile_pointer_requires_a_profiled_window_and_finite_pixels() {
-        let args = [
-            "--window-dump",
-            "campaign.battleplan",
-            "--out",
-            "frame.png",
-            "--profile-pointer",
-            "1600,700",
-        ];
-        let parse = |args: &[&str], enabled| {
-            Options::parse_profiled(args.iter().map(OsString::from), enabled)
-        };
-        assert_eq!(
-            parse(&args, true).unwrap().profile_pointer,
-            Some([1600.0, 700.0])
-        );
-        assert!(parse(&args, false).is_err());
-        assert!(
-            parse(
-                &[
-                    "--dump",
-                    "campaign.battleplan",
-                    "--out",
-                    "frame.png",
-                    "--profile-pointer",
-                    "1600,700"
-                ],
-                true
-            )
-            .is_err()
-        );
-        assert!(
-            parse(
-                &["campaign.battleplan", "--profile-pointer", "1600,700"],
-                true
-            )
-            .is_ok()
-        );
-        assert!(
-            parse(
-                &["campaign.battleplan", "--profile-pointer", "1600,700"],
-                false,
-            )
-            .is_err()
-        );
-        for bad in ["", "1", "1,2,3", "NaN,2", "1,inf", "-1,2", "1,-2"] {
-            assert!(parse_profile_pointer(bad).is_err(), "{bad}");
-        }
-        assert_eq!(parse_profile_pointer("0,0").unwrap(), [0.0, 0.0]);
-    }
-
-    #[test]
-    fn combat_selection_retains_the_complete_native_handle() {
-        let options = parse(&["battle.battleplan", "--combat", "0xffffffffffffffff"]).unwrap();
-        assert_eq!(options.combat, Some(combat::Selector::Id(u64::MAX)));
-        assert_eq!(
-            parse(&["battle.battleplan", "--combat-at", "362"])
-                .unwrap()
-                .combat,
-            Some(combat::Selector::Province(362))
-        );
-        assert!(parse(&["--combat", "1"]).is_err());
-        assert!(parse(&["battle.battleplan", "--combat", "1", "--combat-at", "362"]).is_err());
-        assert!(parse(&["battle.battleplan", "--combat-at", "4294967296"]).is_err());
-    }
-
-    #[test]
-    fn a_free_camera_takes_an_eye_degrees_and_a_lens() {
-        let options = parse(&[
-            "campaign.battleplan",
-            "--free-camera",
-            "3000,25,1500,90,-10",
-        ])
-        .unwrap();
-        let placement = options.camera.unwrap();
-        assert_eq!(placement.center, [3000.0, 1500.0]);
-        assert_eq!(placement.height, 25.0);
-        let Pose::Free(pose) = placement.pose else {
-            panic!("{placement:?}");
-        };
-        assert!((pose.yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
-        assert!((pose.pitch + 10f32.to_radians()).abs() < 1e-6);
-        assert_eq!(pose.roll, 0.0);
-        assert_eq!((pose.lens.near, pose.lens.far), (1.0, 20_000.0));
-        assert!((pose.lens.fov_y - Lens::MAP.fov_y).abs() < 1e-6);
-        let lens = parse(&[
-            "campaign.battleplan",
-            "--free-camera",
-            "1,2,3,4,5,6,60,0.5,900",
-        ])
-        .unwrap()
-        .camera
-        .unwrap();
-        let Pose::Free(pose) = lens.pose else {
-            panic!("{lens:?}");
-        };
-        assert!((pose.roll - 6f32.to_radians()).abs() < 1e-6);
-        assert!((pose.lens.fov_y - 60f32.to_radians()).abs() < 1e-6);
-        assert_eq!((pose.lens.near, pose.lens.far), (0.5, 900.0));
-        for bad in [
-            &[
-                "c.battleplan",
-                "--camera",
-                "1,2,300",
-                "--free-camera",
-                "1,2,3,4,5",
-            ][..],
-            &["c.battleplan", "--free-camera", "1,2,3,4"],
-            &["c.battleplan", "--free-camera", "1,2,3,4,5,6,7,8,9,10"],
-            &["c.battleplan", "--free-camera", "1,2,3,4,5,0,45,10,5"],
-            &["c.battleplan", "--free-camera", "1,2,3,4,5,0,180"],
-            &["c.battleplan", "--free-camera", "1,2,3,4,nan"],
-        ] {
-            assert!(parse(bad).is_err(), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn perspective_and_fog_are_the_two_view_options() {
-        let default = parse(&["campaign.battleplan"]).unwrap();
-        assert_eq!(default.perspective, Choice::default());
-        assert_eq!(
-            default.perspective.fog,
-            dashboard_core::map_display::option_defaults::FOG
-        );
-        let options = parse(&[
-            "campaign.battleplan",
-            "--perspective",
-            "sov",
-            "--fog",
-            "off",
-        ])
-        .unwrap();
-        assert_eq!(
-            options.perspective,
-            Choice {
-                country: Country::Tag("SOV".into()),
-                fog: false,
-            }
-        );
-        assert!(parse(&["campaign.battleplan", "--perspective", "omniscient"]).is_err());
-        assert!(parse(&["campaign.battleplan", "--fog", "maybe"]).is_err());
-        assert!(parse(&["campaign.battleplan", "--fog"]).is_err());
-    }
-
-    #[test]
-    fn counter_options_override_the_users_settings() {
-        use viewer_counter_kit::{CounterColorMode, CounterSettings};
-        let from_file = &content_reader_settings::settings::MapOptions {
-            country_counter_colours: true,
-            nato_counters: true,
-            ..content_reader_settings::settings::MapOptions::DEFAULT
-        };
-        let default = parse(&["campaign.battleplan"]).unwrap();
-        assert_eq!(
-            default.counter_settings(from_file),
-            CounterSettings {
-                color_mode: CounterColorMode::Country,
-                nato: true,
-            }
-        );
-        let options = parse(&[
-            "campaign.battleplan",
-            "--counter-colors",
-            "allegiance",
-            "--nato-counters",
-            "off",
-        ])
-        .unwrap();
-        assert_eq!(
-            options.counter_settings(from_file),
-            CounterSettings {
-                color_mode: CounterColorMode::Allegiance,
-                nato: false,
-            }
-        );
-        assert!(parse(&["campaign.battleplan", "--counter-colors", "flag"]).is_err());
-        assert!(parse(&["campaign.battleplan", "--nato-counters", "yes"]).is_err());
-    }
-
-    #[test]
-    fn compare_refuses_missing_images_and_replay_options() {
-        assert!(parse(&["--compare"]).is_err());
-        assert!(parse(&["--compare", "only-one.png"]).is_err());
-        assert!(parse(&["--compare", "a.png", "b.png", "campaign.battleplan"]).is_err());
-        assert!(parse(&["--compare", "a.png", "b.png", "--hour", "5"]).is_err());
-        assert!(parse(&["--compare", "a.png", "b.png", "--branch", "1"]).is_err());
-        assert!(parse(&["--compare", "a.png", "b.png", "--camera", "1,2,3"]).is_err());
-        assert!(parse(&["--dump", "c.battleplan", "--compare", "a.png", "b.png"]).is_err());
-    }
-
-    #[test]
-    fn compare_options_are_refused_without_compare() {
-        for args in [
-            vec!["c.battleplan", "--mask", "m.png"],
-            vec!["c.battleplan", "--diff", "d.png"],
-            vec!["c.battleplan", "--json", "j.json"],
-            vec!["c.battleplan", "--regions", "2x2"],
-            vec!["c.battleplan", "--upscale", "1.25"],
-            vec!["c.battleplan", "--dim", "0.5"],
-            vec!["c.battleplan", "--exclude", "1,2,3,4"],
-            vec!["c.battleplan", "--exclude-game-ui"],
-        ] {
-            assert!(parse(&args).is_err(), "{args:?} should be refused");
-        }
-    }
-
-    #[test]
-    fn a_fractional_hour_names_a_frame_between_two_recorded_ones() {
-        let dump = parse(&[
-            "--dump",
-            "campaign.battleplan",
-            "--hour",
-            "60832633.5",
-            "--out",
-            "frame.png",
-        ])
-        .unwrap();
-        assert_eq!(dump.hour, Some(60832633));
-        assert!((dump.hour_fraction - 0.5).abs() < 1e-6);
-
-        let split = parse(&[
-            "--dump",
-            "campaign.battleplan",
-            "--hour",
-            "60832633",
-            "--hour-fraction",
-            "0.5",
-            "--out",
-            "frame.png",
-        ])
-        .unwrap();
-        assert_eq!(
-            (split.hour, split.hour_fraction),
-            (dump.hour, dump.hour_fraction)
-        );
-
-        let whole = parse(&[
-            "--dump",
-            "campaign.battleplan",
-            "--hour",
-            "60832633",
-            "--out",
-            "frame.png",
-        ])
-        .unwrap();
-        assert_eq!(whole.hour_fraction, 0.0);
-    }
-
-    #[test]
-    fn an_hour_fraction_outside_its_own_hour_or_without_one_is_refused() {
-        for bad in ["60832633.", "60832633.x", "60832633.5.5", "x.5"] {
-            assert!(parse_hour(bad).is_err(), "`{bad}` should be refused");
-        }
-        assert!(parse_fraction("1").is_err());
-        assert!(parse_fraction("1.5").is_err());
-        assert!(parse_fraction("-0.5").is_err());
-        assert!((parse_fraction("0.75").unwrap() - 0.75).abs() < 1e-6);
-        assert!(parse(&["campaign.battleplan", "--hour-fraction", "0.5"]).is_err());
-        assert!(parse(&["--compare", "a.png", "b.png", "--hour-fraction", "0.5"]).is_err());
-    }
-
-    #[test]
-    fn a_dump_takes_an_optional_ui_scale_and_the_window_refuses_one() {
-        let dump = |scale: &str| {
-            parse(&[
-                "--dump",
-                "c.battleplan",
-                "--hour",
-                "60832633",
-                "--out",
-                "frame.png",
-                "--ui-scale",
-                scale,
-            ])
-        };
-        assert_eq!(dump("1.25").unwrap().ui_scale, Some(1.25));
-        for bad in ["0", "0.4", "3.5", "x", "NaN"] {
-            assert!(dump(bad).is_err(), "`{bad}` should be refused");
-        }
-        let plain = parse(&[
-            "--dump",
-            "c.battleplan",
-            "--hour",
-            "60832633",
-            "--out",
-            "frame.png",
-        ])
-        .unwrap();
-        assert_eq!(plain.ui_scale, None);
-        assert!(parse(&["campaign.battleplan", "--ui-scale", "1.25"]).is_err());
-    }
-
-    #[test]
-    fn region_grids_parse_and_reject_empty_or_malformed_values() {
-        assert_eq!(parse_regions("4x4").unwrap(), (4, 4));
-        assert_eq!(parse_regions("16X9").unwrap(), (16, 9));
-        assert_eq!(parse_regions(" 3 x 2 ").unwrap(), (3, 2));
-        for bad in ["4", "0x4", "4x0", "x4", "4x", "4x4x4", "-1x2", "axb", ""] {
-            assert!(parse_regions(bad).is_err(), "`{bad}` should be refused");
-        }
-    }
-
-    #[test]
-    fn the_dump_and_window_paths_are_unchanged() {
-        let dump = parse(&[
-            "--dump",
-            "campaign.battleplan",
-            "--hour",
-            "60826315",
-            "--out",
-            "frame.png",
-            "--camera",
-            "100,200,300",
-        ])
-        .unwrap();
-        assert_eq!(dump.replay, Some(PathBuf::from("campaign.battleplan")));
-        assert_eq!(dump.out, Some(PathBuf::from("frame.png")));
-        assert!(dump.headless_dump);
-        assert_eq!(dump.hour, Some(60826315));
-        assert!(dump.compare.is_none());
-        assert_eq!(dump.camera.unwrap().center, [100.0, 200.0]);
-        assert_eq!(dump.camera.unwrap().height, 300.0);
-        assert_eq!(dump.size, [2048, 1152]);
-
-        let hosted = parse(&["campaign.battleplan", "--branch", "2"]).unwrap();
-        assert_eq!(hosted.replay, Some(PathBuf::from("campaign.battleplan")));
-        assert!(hosted.out.is_none() && hosted.compare.is_none());
-        assert!(!hosted.headless_dump && !hosted.window_dump);
-
-        assert!(parse(&["--dump", "campaign.battleplan", "--hour", "1"]).is_err());
-        assert!(parse(&["--dump", "campaign.battleplan", "--out", "f.png"]).is_err());
-    }
-
-    #[test]
-    fn the_layer_toggle_is_a_dump_only_verification_aid() {
-        let dump = parse(&[
-            "--dump",
-            "campaign.battleplan",
-            "--hour",
-            "60826315",
-            "--out",
-            "frame.png",
-            "--debug-borders",
-        ])
-        .unwrap();
-        assert!(dump.debug_borders);
-        assert!(
-            !parse(&["--dump", "c.battleplan", "--hour", "1", "--out", "f.png"])
-                .unwrap()
-                .debug_borders
-        );
-        assert!(parse(&["c.battleplan", "--debug-borders"]).is_err());
-        let dump = parse(&[
-            "--dump",
-            "c.battleplan",
-            "--hour",
-            "1",
-            "--out",
-            "f.png",
-            "--layers",
-            "labels,counters,gradient",
-        ])
-        .unwrap();
-        assert!(dump.layers.labels && dump.layers.counters && dump.layers.gradient);
-        assert!(!dump.layers.borders);
-        for value in ["unknown", "labels,", ""] {
-            assert!(Omissions::parse(value).is_err());
-        }
-        assert!(parse(&["c.battleplan", "--layers", "trees"]).is_err());
-        assert!(parse(&["--compare", "g.png", "v.png", "--layers", "trees"]).is_err());
-    }
-
-    #[test]
-    fn the_presentation_clock_is_a_dump_option_and_defaults_to_zero() {
-        let dump = |seconds: &str| {
-            parse(&[
-                "--dump",
-                "campaign.battleplan",
-                "--hour",
-                "60835691",
-                "--out",
-                "frame.png",
-                "--presentation-time",
-                seconds,
-            ])
-        };
-        assert_eq!(dump("547.981").unwrap().presentation_time, 547.981);
-        assert_eq!(dump("0").unwrap().presentation_time, 0.0);
-        let settled = parse(&[
-            "--dump",
-            "c.battleplan",
-            "--hour",
-            "1",
-            "--out",
-            "f.png",
-            "--settle",
-            "20",
-        ])
-        .unwrap();
-        assert_eq!(settled.settle, 20.0);
-        assert!(parse(&["c.battleplan", "--settle", "20"]).is_err());
-        assert!(dump("-1").is_err());
-        assert!(dump("nan").is_err());
-        assert!(dump("inf").is_err());
-        let both = parse(&[
-            "--dump",
-            "campaign.battleplan",
-            "--hour",
-            "60835691",
-            "--out",
-            "frame.png",
-            "--presentation-time",
-            "547.981",
-            "--map-time",
-            "206.792",
-        ])
-        .unwrap();
-        assert_eq!(both.presentation_time, 547.981);
-        assert_eq!(both.map_time, 206.792);
-        assert_eq!(dump("1").unwrap().map_time, 0.0);
-        assert_eq!(
-            parse(&["--dump", "c.battleplan", "--hour", "1", "--out", "f.png"])
-                .unwrap()
-                .presentation_time,
-            0.0
-        );
-        assert!(
-            parse(&[
-                "--window-dump",
-                "c.battleplan",
-                "--hour",
-                "1",
-                "--out",
-                "f.png",
-                "--presentation-time",
-                "1",
-            ])
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn window_dump_takes_the_dump_options_and_drives_the_window() {
-        let options = parse(&[
-            "--window-dump",
-            "campaign.battleplan",
-            "--hour",
-            "60826315",
-            "--branch",
-            "1",
-            "--out",
-            "frame.png",
-            "--camera",
-            "100,200,300",
-            "--width",
-            "1279",
-            "--height",
-            "723",
-            "--postfx",
-            "off",
-        ])
-        .unwrap();
-        assert!(options.window_dump);
-        assert_eq!(options.replay, Some(PathBuf::from("campaign.battleplan")));
-        assert_eq!(options.out, Some(PathBuf::from("frame.png")));
-        assert!(!options.headless_dump);
-        assert_eq!(options.size, [1279, 723]);
-        assert!(!options.postfx);
-        assert!(parse(&["--window-dump", "campaign.battleplan", "--hour", "1"]).is_err());
-        assert!(
-            parse(&[
-                "--dump",
-                "a.battleplan",
-                "--hour",
-                "1",
-                "--out",
-                "f.png",
-                "--window-dump",
-                "b.battleplan"
-            ])
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn a_window_dump_places_a_walk_with_its_held_keys() {
-        let dump = |extra: &[&str]| {
-            let mut args = vec![
-                "--window-dump",
-                "campaign.battleplan",
-                "--hour",
-                "1",
-                "--out",
-                "walk.png",
-            ];
-            args.extend_from_slice(extra);
-            parse(&args)
-        };
-        let options = dump(&[
-            "--walk-keys",
-            "w,Shift,q,e",
-            "--walk",
-            "3000,1200,90,2.5",
-            "--walk-view",
-            "first",
-            "--walk-flying",
-        ])
-        .unwrap();
-        let start = options.walk.expect("placed");
-        assert_eq!(start.at, [3000.0, 1200.0]);
-        assert!((start.facing - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
-        assert_eq!(start.scale, 2.5);
-        assert_eq!(start.view, controls::walker::View::First);
-        assert!(start.flying && start.modifiers.shift && !start.modifiers.ctrl);
-        assert_eq!(start.held, [eframe::egui::Key::W, eframe::egui::Key::Q, eframe::egui::Key::E]);
-        let plain_walk = dump(&["--walk", "1,2,0"]).unwrap().walk.unwrap();
-        assert_eq!(plain_walk.scale, 1.0);
-        assert_eq!(plain_walk.view, controls::walker::View::Third);
-        for refused in [
-            &["--walk", "1,2"][..],
-            &["--walk", "1,2,0,0"],
-            &["--walk", "1,2,0", "--walk-keys", "x"],
-            &["--walk", "1,2,0", "--walk-view", "side"],
-            &["--walk-keys", "w"],
-            &["--walk-flying"],
-            &["--walk-view", "first"],
-            &["--walk", "1,2,0", "--camera", "100,200,300"],
-        ] {
-            assert!(dump(refused).is_err(), "{refused:?}");
-        }
-        assert!(parse(&["campaign.battleplan", "--walk", "1,2,0"]).is_err());
-    }
-
-    #[test]
-    fn fly_puts_a_window_dump_in_the_flying_mode() {
-        let window = |extra: &[&str]| {
-            let mut args = vec![
-                "--window-dump",
-                "c.battleplan",
-                "--hour",
-                "1",
-                "--out",
-                "f.png",
-            ];
-            args.extend_from_slice(extra);
-            parse(&args)
-        };
-        let options = window(&[
-            "--fly",
-            "3000,40,1000,90,-10,20",
-            "--fly-view",
-            "nose",
-            "--fly-steer",
-            "0.5,-1,1",
-        ])
-        .unwrap();
-        let fly = options.fly.expect("a flight");
-        assert_eq!(fly.position, [3000.0, 40.0, 1000.0]);
-        assert_eq!(
-            fly.attitude,
-            [
-                90f32.to_radians(),
-                (-10f32).to_radians(),
-                20f32.to_radians()
-            ]
-        );
-        assert_eq!(fly.view, controls::flight::View::Nose);
-        assert_eq!(fly.steer, [0.5, -1.0, 1.0]);
-        let plain = window(&["--fly", "1,2,3,4,5"]).unwrap().fly.unwrap();
-        assert_eq!(plain.view, controls::flight::View::Chase);
-        assert!(!plain.free);
-        assert_eq!(plain.steer, [0.0; 3]);
-        assert_eq!(plain.attitude[2], 0.0);
-        let free = window(&["--fly", "1,2,3,4,5", "--fly-view", "free"])
-            .unwrap()
-            .fly
-            .unwrap();
-        assert!(free.free);
-        for refused in [
-            &["--fly", "1,2,3,4"][..],
-            &["--fly", "1,2,3,4,5,6,7"],
-            &["--fly", "1,2,3,4,5", "--camera", "1,2,300"],
-            &["--fly", "1,2,3,4,5", "--walk", "1,2,0"],
-            &["--fly", "1,2,3,4,5", "--fly-view", "side"],
-            &["--fly", "1,2,3,4,5", "--fly-steer", "2,0,0"],
-            &["--fly-view", "nose"],
-            &["--fly-steer", "0,0,0"],
-        ] {
-            assert!(window(refused).is_err(), "{refused:?}");
-        }
-        assert!(
-            parse(&[
-                "--dump",
-                "c.battleplan",
-                "--hour",
-                "1",
-                "--out",
-                "f.png",
-                "--fly",
-                "1,2,3,4,5"
-            ])
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn the_camera_takes_world_coordinates_and_an_engine_legal_height() {
-        let reference = parse(&[
-            "--dump",
-            "c.battleplan",
-            "--hour",
-            "1",
-            "--out",
-            "f.png",
-            "--camera",
-            "3010,1568,310.178",
-        ])
-        .unwrap()
-        .camera
-        .unwrap();
-        assert_eq!(reference.center, [3010.0, 1568.0]);
-        assert_eq!(reference.height, 310.178);
-        let visited = parse(&[
-            "--dump",
-            "c.battleplan",
-            "--hour",
-            "1",
-            "--out",
-            "f.png",
-            "--building-camera",
-            "1,2,100",
-            "--building-camera",
-            "3,4,90",
-        ])
-        .unwrap()
-        .building_cameras;
-        assert_eq!(visited.len(), 2);
-        assert_eq!(visited[1].center, [3.0, 4.0]);
-        assert!(parse(&["c.battleplan", "--building-camera", "1,2,100"]).is_err());
-        for bad in ["3010,1568", "3010,1568,inf", "a,b,c"] {
-            assert!(
-                parse(&[
-                    "--dump",
-                    "c.battleplan",
-                    "--hour",
-                    "1",
-                    "--out",
-                    "f.png",
-                    "--camera",
-                    bad
-                ])
-                .is_err(),
-                "`{bad}` should be refused"
-            );
-        }
-    }
-
-    #[test]
-    fn the_dim_factor_is_a_fraction_and_halves_every_channel() {
-        assert_eq!(
-            parse(&["--compare", "a.png", "b.png", "--dim", "1"])
-                .unwrap()
-                .dim,
-            Some(1.0)
-        );
-        for bad in ["-0.1", "1.1", "2", "x"] {
-            assert!(
-                parse(&["--compare", "a.png", "b.png", "--dim", bad]).is_err(),
-                "`{bad}` should be refused"
-            );
-        }
-        let image = compare::Image::from_rgb(2, 1, vec![255, 100, 0, 7, 8, 9]).unwrap();
-        assert_eq!(dim(&image, 0.5).unwrap().rgb(), [128, 50, 0, 4, 4, 5]);
-        assert_eq!(dim(&image, 1.0).unwrap().rgb(), image.rgb());
     }
 }

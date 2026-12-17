@@ -215,6 +215,3 @@ impl Writer for FactionTotals {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

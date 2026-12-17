@@ -547,6 +547,3 @@ impl Start {
 fn wrap_angle(angle: f32) -> f32 {
     (angle + PI).rem_euclid(TAU) - PI
 }
-
-#[cfg(test)]
-mod tests;

@@ -7,7 +7,7 @@ use dataset::fold::{self, Dataset, Fold, Hour, In, Input, Seed, Stored};
 use dataset::rows::reason;
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown};
 use replay_data::rows::{ProvinceTemperature, Recorded, TableId, TemperatureFacts, TemperaturePass};
 use replay_data::temperature::{Content, Memo, Plan, Planned, ProvinceRows};
 use views::common::COUNTRY;
@@ -271,40 +271,12 @@ impl Fold for RegionTemperatures {
         Some(&mut self.series)
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
-        self.shown.take_changed(out)
-    }
-
-    fn settle(&mut self) -> bool {
-        self.shown.settle()
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 }
 
@@ -342,6 +314,3 @@ pub static TEMPERATURE_LANES: View = View {
     choose: Some(Choose { option: COUNTRY.name, prompt: crate::weather::CHOOSE_PROMPT }),
     program: Program::HeatLanes(Stepping { project, step, trailing: views::chart::trailing }),
 };
-
-#[cfg(test)]
-mod tests;

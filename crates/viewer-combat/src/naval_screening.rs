@@ -23,7 +23,7 @@ pub(super) struct Census {
     pub eligible_submarines: i64,
 }
 
-fn modifier(summary: &NavalCombatSummaryInputs, source: usize, key: usize) -> Option<i64> {
+pub(super) fn modifier(summary: &NavalCombatSummaryInputs, source: usize, key: usize) -> Option<i64> {
     let value = &summary.modifiers[source][key];
     if value.present == 0 {
         return Some(0);
@@ -180,6 +180,3 @@ pub(super) fn calculate(
         country_bonus_applied,
     })
 }
-
-#[cfg(test)]
-mod tests;

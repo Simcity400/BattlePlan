@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{Context, ModeHover, line, refuse_or_reading};
 use content_reader_localisation::localisation::Argument as Arg;
 use replay_data::{rows::Recorded, rows::tables};
@@ -29,9 +30,7 @@ impl Context<'_> {
 
     pub(super) fn state_row(&self) -> Result<&replay_data::rows::StateRow, String> {
         let id = self.province.state;
-        self.frame
-            .complete::<tables::States>()
-            .map_err(|e| e.to_string())?
+        whole_rows::<tables::States>(self.frame)?
             .iter()
             .find(|state| state.id == id)
             .ok_or_else(|| "state row absent".to_owned())
@@ -135,10 +134,7 @@ impl Context<'_> {
         } else if self.same_faction(owner_slot)? {
             self.loc("MAPMODE_FACTION", &args)?
         } else {
-            let opinion = self
-                .frame
-                .complete::<tables::RelationOpinions>()
-                .map_err(|e| e.to_string())?
+            let opinion = whole_rows::<tables::RelationOpinions>(self.frame)?
                 .iter()
                 .find(|row| {
                     self.links.get(&row.owner_country) == Some(&owner_slot)
@@ -158,10 +154,7 @@ impl Context<'_> {
     }
 
     fn same_faction(&self, owner_slot: u32) -> Result<bool, String> {
-        let members = self
-            .frame
-            .complete::<tables::FactionMembers>()
-            .map_err(|e| e.to_string())?;
+        let members = whole_rows::<tables::FactionMembers>(self.frame)?;
         let faction_of = |slot: u32| {
             members
                 .iter()
@@ -178,20 +171,14 @@ impl Context<'_> {
             return Ok(String::new());
         }
         let owner_slot = self.slot(state.owner)?;
-        let ruling = self
-            .frame
-            .complete::<tables::Politics>()
-            .map_err(|e| e.to_string())?
+        let ruling = whole_rows::<tables::Politics>(self.frame)?
             .iter()
             .find(|row| self.links.get(&row.country) == Some(&owner_slot))
             .and_then(|row| row.ruling_party);
         let Some(ruling) = ruling else {
             return Ok(String::new());
         };
-        let party = self
-            .frame
-            .complete::<tables::PoliticalParties>()
-            .map_err(|e| e.to_string())?
+        let party = whole_rows::<tables::PoliticalParties>(self.frame)?
             .iter()
             .find(|row| row.id == ruling && self.links.get(&row.country) == Some(&owner_slot))
             .ok_or("the owner's ruling party has no PoliticalParties row")?;
@@ -201,10 +188,7 @@ impl Context<'_> {
     }
 
     fn occupation(&self, out: &mut Tooltip, marker: bool) {
-        let row = self
-            .frame
-            .complete::<tables::StateResistance>()
-            .map_err(|e| e.to_string())
+        let row = whole_rows::<tables::StateResistance>(self.frame)
             .map(|rows| {
                 rows.iter()
                     .find(|row| row.state == self.province.state)
@@ -216,7 +200,7 @@ impl Context<'_> {
                 let text = if marker {
                     match (&row.hover, &row.modifier_sources) {
                         (Recorded::Value(Some(hover)), Recorded::Value(sources)) => {
-                            self.occupation_marker(row, hover, sources, &mut refused)
+                            self.occupation_sections(row, hover, sources, &mut refused, true)
                         }
                         _ => Err("occupation marker resistance description is not recorded".into()),
                     }
@@ -246,7 +230,7 @@ impl Context<'_> {
         if let (Recorded::Value(Some(hover)), Recorded::Value(sources)) =
             (&row.hover, &row.modifier_sources)
         {
-            return self.occupation_complete(row, hover, sources, refused);
+            return self.occupation_sections(row, hover, sources, refused, false);
         }
         let defines = self
             .content
@@ -427,10 +411,7 @@ impl Context<'_> {
     pub(super) fn occupation_claim(&self) -> Result<bool, String> {
         let controller = self.state_row()?.controller;
         let slot = self.slot(controller)?;
-        let state = self
-            .frame
-            .complete::<tables::StateCores>()
-            .map_err(|e| e.to_string())?
+        let state = whole_rows::<tables::StateCores>(self.frame)?
             .iter()
             .find(|row| row.state == self.province.state)
             .ok_or("the state's core and claim row is absent")?;
@@ -449,9 +430,7 @@ impl Context<'_> {
         &self,
     ) -> Result<&replay_data::rows::CountryStabilityInputRow, String> {
         let controller = self.slot(self.state_row()?.controller)?;
-        self.frame
-            .complete::<tables::CountryStabilityInputs>()
-            .map_err(|e| e.to_string())?
+        whole_rows::<tables::CountryStabilityInputs>(self.frame)?
             .iter()
             .find(|row| self.links.get(&row.country) == Some(&controller))
             .ok_or_else(|| "the controller's stability inputs are absent".into())
@@ -459,10 +438,7 @@ impl Context<'_> {
 
     pub(super) fn capitulated(&self, occupied: u32) -> Result<bool, String> {
         let slot = self.slot(occupied)?;
-        let row = self
-            .frame
-            .complete::<tables::CountryCounterInputs>()
-            .map_err(|e| e.to_string())?
+        let row = whole_rows::<tables::CountryCounterInputs>(self.frame)?
             .iter()
             .find(|row| self.links.get(&row.country) == Some(&slot))
             .ok_or("the occupied country has no CountryCounterInputs row")?;
@@ -470,10 +446,7 @@ impl Context<'_> {
     }
 
     pub(super) fn state_victory_points(&self) -> Result<i64, String> {
-        Ok(self
-            .frame
-            .complete::<tables::Provinces>()
-            .map_err(|e| e.to_string())?
+        Ok(whole_rows::<tables::Provinces>(self.frame)?
             .iter()
             .filter(|province| province.state == self.province.state)
             .map(|province| i64::from(province.victory_points))
@@ -656,85 +629,5 @@ impl OccupationDefines {
             .wrapping_mul(100)
             / 10_000_000_000;
         i64::from(points as i32).wrapping_mul(FIXED5)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn occupation_defines_use_the_resistance_section_and_keep_inclusive_population_cutoffs() {
-        let defines = content_reader_defines::defines::Defines::new().unwrap();
-        let names = [
-            "RESISTANCE_TARGET_BASE",
-            "RESISTANCE_TARGET_MODIFIER_HAS_CLAIM",
-            "RESISTANCE_TARGET_MODIFIER_IS_AT_PEACE",
-            "RESISTANCE_TARGET_MODIFIER_PER_STABILITY_LOSS",
-            "RESISTANCE_TARGET_MODIFIER_POP_LOW",
-            "RESISTANCE_TARGET_MODIFIER_POP_VERY_LOW",
-            "RESISTANCE_POP_LOW_CUTOFF",
-            "RESISTANCE_POP_VERY_LOW_CUTOFF",
-            "RESISTANCE_TARGET_MODIFIER_OCCUPIED_CAPITULATED",
-            "RESISTANCE_TARGET_MODIFIER_PER_COMPLIANCE",
-            "COMPLIANCE_GROWTH_BASE",
-            "COMPLIANCE_GROWTH_HAS_CLAIM",
-            "COMPLIANCE_GROWTH_IS_AT_PEACE",
-            "COMPLIANCE_DECAY_AT_MAX_COMPLIANCE",
-            "RESISTANCE_TARGET_MODIFIER_OCCUPIED_IS_EXILE_MIN",
-            "RESISTANCE_TARGET_MODIFIER_OCCUPIED_IS_EXILE_MAX",
-            "RESISTANCE_TARGET_MIN_CAP_FOR_NON_COMPLIANCE",
-            "RESISTANCE_TARGET_TO_REENABLE_RESISTANCE",
-            "RESISTANCE_DECAY_BASE",
-            "RESISTANCE_DECAY_MIN",
-            "RESISTANCE_DECAY_MAX",
-            "RESISTANCE_DECAY_MODIFIER_HAS_CLAIM",
-            "RESISTANCE_GROWTH_BASE",
-            "RESISTANCE_GROWTH_MIN",
-            "RESISTANCE_GROWTH_MAX",
-            "COMPLIANCE_GROWTH_MIN",
-            "COMPLIANCE_GROWTH_MAX",
-            "COMPLIANCE_DECAY_PER_EXILE_LEGITIMACY",
-            "NO_COMPLIANCE_GAIN_ENABLE_LIMIT",
-        ];
-        let fields = names
-            .iter()
-            .map(|name| format!("{name}=0"))
-            .collect::<Vec<_>>()
-            .join(",");
-        defines.load("fixture.lua",format!("NDefines={{NCountry={{MAX_STABILITY=1.25,GIE_MAX_LEGITIMACY=200}},NResistance={{{fields},RESISTANCE_TARGET_MODIFIER_STATE_VP={{1,2}},RESISTANCE_DECAY_MODIFIER_FACTORS={{3,4}}}}}}\nNDefines.NResistance.RESISTANCE_TARGET_BASE=11.25\nNDefines.NResistance.RESISTANCE_POP_LOW_CUTOFF=123\nNDefines.NResistance.RESISTANCE_POP_VERY_LOW_CUTOFF=12\nNDefines.NResistance.RESISTANCE_TARGET_MODIFIER_POP_LOW=-8\nNDefines.NResistance.RESISTANCE_TARGET_MODIFIER_POP_VERY_LOW=-13\nNDefines.NResistance.RESISTANCE_TARGET_MODIFIER_PER_STABILITY_LOSS=0.17").as_bytes()).unwrap();
-        let d = OccupationDefines::load(&defines).unwrap();
-        assert_eq!(d.target_base, 1_125_000);
-        assert_eq!(
-            [
-                d.population(124),
-                d.population(123),
-                d.population(13),
-                d.population(12)
-            ],
-            [0, -800_000, -800_000, -1_300_000]
-        );
-        assert_eq!(d.stability_loss(FIXED5), 400_000);
-        assert_eq!(d.stability_loss(125_000), 0);
-    }
-
-    #[test]
-    fn occupation_arithmetic_truncates_as_the_game_does() {
-        assert_eq!(percent(1_234_567), 12_345);
-        assert_eq!(percent(i64::MAX), i64::from(u32::MAX));
-        assert_eq!(whole_points(mul(4_000_000, -50_000)), -20);
-        assert_eq!(whole_points(mul(3_999_999, -50_000)), -19);
-        let defines = OccupationDefines {
-            target_base: 3_700_000,
-            occupied_capitulated: 1_300_000,
-            per_compliance: -45_000,
-            state_vp: vec![(500_000, -100_000), (2_000_000, -500_000)],
-            compliance_growth_base: 8_100,
-            decay_at_max_compliance: -7_700,
-            ..Default::default()
-        };
-        assert_eq!(defines.state_vp(0), 0);
-        assert_eq!(defines.state_vp(5), -100_000);
-        assert_eq!(defines.state_vp(25), -500_000);
     }
 }

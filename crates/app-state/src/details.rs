@@ -4,7 +4,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::layout::PlacementId;
-use crate::machine::{table, Event, Ignored, Kind, Machine, Outcome, Token, Transition};
+use crate::machine::{Event, Ignored, Machine, Outcome, Token};
 use crate::session::RecordingId;
 
 pub const GAP: f32 = 4.0;
@@ -156,36 +156,7 @@ pub enum DetailsEffect {
     Resume,
 }
 
-impl Kind for DetailsEvent {
-    fn kind(&self) -> &'static str {
-        match self {
-            DetailsEvent::Open(_) => "open",
-            DetailsEvent::Raise(_) => "raise",
-            DetailsEvent::Drag { .. } => "drag",
-            DetailsEvent::Resize { .. } => "resize",
-            DetailsEvent::Home(_) => "home",
-            DetailsEvent::Close(_) => "close",
-            DetailsEvent::Escape => "escape",
-            DetailsEvent::Viewport(_) => "viewport",
-            DetailsEvent::Playhead(_) => "playhead",
-            DetailsEvent::Shown(_) => "shown",
-            DetailsEvent::Transport => "transport",
-        }
-    }
-}
-
 impl Event for DetailsEvent {}
-
-impl Kind for DetailsEffect {
-    fn kind(&self) -> &'static str {
-        match self {
-            DetailsEffect::Focus(_) => "focus",
-            DetailsEffect::Closed { .. } => "closed",
-            DetailsEffect::Pause => "pause",
-            DetailsEffect::Resume => "resume",
-        }
-    }
-}
 
 fn fitted(a: Area, v: Area) -> Area {
     let (w, h) = (a.w.min(v.w), a.h.min(v.h));
@@ -323,44 +294,6 @@ impl Details {
 impl Machine for Details {
     type Event = DetailsEvent;
     type Effect = DetailsEffect;
-
-    const TABLE: &'static [Transition] = table! {
-        "closed", "open" => "open" ["focus"];
-        "closed", "open" => "holding" ["pause", "focus"];
-        "open", "open" => "open" ["focus"];
-        "open", "open" => "holding" ["pause", "focus"];
-        "holding", "open" => "holding" ["focus"];
-        "open", "raise" => "open" ["focus"];
-        "holding", "raise" => "holding" ["focus"];
-        "open", "drag" => "open";
-        "holding", "drag" => "holding";
-        "open", "resize" => "open";
-        "holding", "resize" => "holding";
-        "open", "home" => "open";
-        "holding", "home" => "holding";
-        "open", "close" => "open" ["closed"];
-        "open", "close" => "closed" ["closed"];
-        "holding", "close" => "holding" ["closed"];
-        "holding", "close" => "open" ["closed", "resume"];
-        "holding", "close" => "closed" ["closed", "resume"];
-        "open", "escape" => "open" ["closed"];
-        "open", "escape" => "closed" ["closed"];
-        "holding", "escape" => "holding" ["closed"];
-        "holding", "escape" => "open" ["closed", "resume"];
-        "holding", "escape" => "closed" ["closed", "resume"];
-        "closed", "viewport" => "closed";
-        "open", "viewport" => "open";
-        "holding", "viewport" => "holding";
-        "open", "playhead" => "open";
-        "holding", "playhead" => "holding";
-        "closed", "shown" => "closed";
-        "open", "shown" => "closed" ["closed"];
-        "holding", "shown" => "closed" ["closed"];
-        "open", "shown" => "open";
-        "holding", "shown" => "holding";
-        "holding", "transport" => "open";
-    };
-    const RESTING: &'static [&'static str] = &["closed", "open", "holding"];
 
     fn step(&mut self, event: DetailsEvent) -> Outcome<DetailsEffect> {
         match event {

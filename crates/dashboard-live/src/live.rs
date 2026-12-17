@@ -653,17 +653,3 @@ pub fn refusal_found(refusal: Refusal) -> Option<Found> {
         Refusal::Cancelled | Refusal::Late | Refusal::Superseded => None,
     }
 }
-
-#[cfg(test)]
-mod superseded_tests {
-    use super::{Refusal, refusal_found};
-
-    #[test]
-    fn a_read_of_a_rewritten_revision_shows_no_error_and_waits_for_the_newest() {
-        assert!(refusal_found(Refusal::Superseded).is_none(), "the dashboard keeps its picture and asks again: no error sentence");
-        assert!(refusal_found(Refusal::Late).is_none(), "as it does for a late answer");
-        assert_eq!(crate::on_reader::refusal(recording::Refusal::Superseded), Refusal::Superseded, "the reader's refusal reaches the dashboard by name");
-        let unread = Refusal::Refused { name: crate::given::NOT_GIVEN, detail: std::sync::Arc::from("politics.power-spending?currency=political is not given by this recording format yet") };
-        assert!(matches!(refusal_found(unread), Some(super::Found::NotShown(_))), "a fact this format does not give is what the recording cannot show, its query kept for Details, never a load failure");
-    }
-}

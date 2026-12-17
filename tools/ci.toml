@@ -33,7 +33,7 @@ setup = ["rust"]
 setup = ["rust", "apt"]
 
 [platform.linux]
-roots = ["replay*", "playhead", "dashboard*", "viewer", "viewer-*", "map-*", "scene-*", "widget-*", "app-harness", "app-shell", "app-state", "dataset-fixtures", "dataset", "views", "catalogue", "timeline", "native-*", "shader-pipeline", "content-reader*", "video-export", "job-priority", "game-base", "game-model", "product-codec", "weather-period", "content-witness", "platform", "app-update"]
+roots = ["replay*", "playhead", "dashboard*", "viewer", "viewer-*", "map-*", "scene-*", "widget-*", "app-shell", "app-state", "dataset", "views", "catalogue", "timeline", "native-*", "shader-pipeline", "content-reader*", "video-export", "job-priority", "game-base", "game-model", "product-codec", "weather-period", "content-witness", "platform", "app-update"]
 cfg = ['target_family = "unix"', 'target_os = "linux"', 'target_arch = "x86_64"', 'target_env = "gnu"']
 
 [platform.windows]
@@ -138,6 +138,14 @@ inputs = ["design/family-styles.json", "crates/**/*.rs", "tools/check-design-tok
 command = ["{python}", "tools/check-design-tokens.py"]
 
 [[job]]
+name = "test-placement"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["crates/**/*.rs", "crates/*/Cargo.toml", "tools/check-unit-tests.py"]
+command = ["{python}", "tools/check-unit-tests.py"]
+
+[[job]]
 name = "label-case"
 group = "linux"
 tier = "check"
@@ -230,16 +238,6 @@ toolchain = "python"
 base = true
 inputs = ["crates/app-agent/schema-v2.json", "tools/check-agent-schema.py"]
 command = ["{python}", "tools/check-agent-schema.py", "--against", "{base}"]
-
-[[job]]
-name = "feature-unification"
-group = "rust"
-tier = "check"
-toolchain = "rust"
-inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", "vendor/*/Cargo.toml", "tools/check-feature-unification.py"]
-ci-only = true
-command = ["{python}", "tools/check-feature-unification.py"]
-warm = ["cargo", "metadata", "--locked", "--format-version", "1"]
 
 [[job]]
 name = "nextest-config"

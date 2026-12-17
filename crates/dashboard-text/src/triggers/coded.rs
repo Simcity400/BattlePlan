@@ -895,12 +895,6 @@ impl Evaluator<'_, '_> {
         self.decide_leader_visibility(row, self.world().leader_visibility(row), false)
     }
 
-    #[cfg(test)]
-    pub(crate) fn leader_roster_visible<'r>(&self, row: impl Into<Leader<'r>>) -> Eval {
-        let row = row.into();
-        self.decide_leader_visibility(row, self.world().leader_visibility(row), true)
-    }
-
     pub fn decide_leader_visibility<'r>(
         &self,
         row: impl Into<Leader<'r>>,

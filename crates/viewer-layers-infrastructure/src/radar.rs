@@ -1,5 +1,5 @@
 
-use viewer_layer_core::layers::{Carried, Settling, Dirty, Gpu, Inputs, Layer, Num, Upstream, UploadReceipt, View};
+use viewer_layer_core::layers::{Carried, Settling, Dirty, Gpu, Inputs, Layer, Num, Upstream, View};
 use viewer_layer_core::{vision::{Vision, complete}, playhead_host::mirror::{Mirror, Mirrors}};
 use playhead::Step;
 use replay_data::rows::TableId;
@@ -216,16 +216,7 @@ impl Layer for Radar {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
-        let marked = self.marked;
-        *self = Self { columns: self.columns, ..Self::new() };
-        self.statuses = mirrors.iter().filter_map(|mirror| mirror.status().map(|status| (mirror.table().index(), status))).collect();
-        self.settle_dirty(mirrors);
-        self.marked = marked;
-        Ok(())
-    }
-
-    fn apply(&mut self, step: &Step, mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         let Some(columns) = self.columns else { return };
         if step.gap() {
             self.whole = true;
@@ -257,11 +248,6 @@ impl Layer for Radar {
         }
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
-        self.settle_dirty(mirrors);
-        Ok(())
-    }
-
     fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
         if self.uploaded() {
             return Ok(());
@@ -279,21 +265,6 @@ impl Layer for Radar {
         Ok(())
     }
 
-    fn upload_counted(&mut self) -> io::Result<UploadReceipt> {
-        if self.uploaded() {
-            return Ok(UploadReceipt::default());
-        }
-        let count = self.groups.len() as u64;
-        self.field_dirty = false;
-        Ok(UploadReceipt {
-            uploads: 1,
-            bytes: count * 32,
-            draws: 1,
-            instances: count,
-            carried: false,
-        })
-    }
-
     fn uploaded(&self) -> bool {
         !self.field_dirty
     }
@@ -306,20 +277,21 @@ impl Layer for Radar {
         self.groups.len() * 64 + self.links.len() * 24 + self.keys.capacity() * 16 + self.index.len() * 40 + self.dirty.bytes()
     }
 
-    fn any(&self) -> &dyn std::any::Any {
-        self
-    }
-
     fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
-        self.compose(mirrors)?;
+        let marked = self.marked;
+        *self = Self { columns: self.columns, ..Self::new() };
+        self.statuses = mirrors.iter().filter_map(|mirror| mirror.status().map(|status| (mirror.table().index(), status))).collect();
+        self.settle_dirty(mirrors);
+        self.marked = marked;
         self.ours = upstream.get::<Vision>().and_then(Vision::ours);
         Ok(())
     }
 
-    fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
+    fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
         let ours = upstream.get::<Vision>().and_then(Vision::ours);
         self.field_dirty |= ours != self.ours;
         self.ours = ours;
-        self.settle(mirrors, settling)
+        self.settle_dirty(mirrors);
+        Ok(())
     }
 }

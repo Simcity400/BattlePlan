@@ -1,5 +1,4 @@
 use dataset::rows::reason;
-use dataset::stream::Dark;
 use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
 use dataset::{ART, NAME, State};
 use game_model::leader_career::{COMMAND_NAVY, GAIN_HELD_BEFORE, KIND_NAVY, experience_whole};
@@ -8,7 +7,7 @@ use views::{Base, Beside, Choose, Family, Gain, OptionSpec, Options, Population,
 use widget_models::card::{ArtShape, CardBuilder, CardModel, HeroLook, ItemLook, named};
 use widget_data::date::format_day;
 use widget_data::format::grouped_signed;
-use widget_data::model::{Cell, Darkness, Paint, RowKey, Valid};
+use widget_data::model::{Cell, Paint, RowKey, Valid};
 use widget_data::value::Reason;
 use widget_data::{Bound, Fixed, Format, Text, TextValue, Tone, Value};
 use widget_models::timeline::{Gap, L, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
@@ -24,6 +23,7 @@ use crate::leader_commands::{
     LEADER_COMMAND_NAMES, LEADER_COMMANDS, command_kind_of, command_source_of, formation_row_key, is_trait_key, trait_class_of, trait_row_key,
     trait_token_of,
 };
+use views::history::darkness;
 
 pub const CHOOSE: &str = "Choose a country, or choose a commander";
 
@@ -35,9 +35,7 @@ const NO_NAMES_TABLE: &str = "Formation and trait names were not read";
 const UNNAMED_FORMATION: &str = "The formation's name was not recorded";
 const UNNAMED_TRAIT: &str = "The trait's name was not recorded";
 pub const BEFORE: &str = "before";
-pub const AT_HIGHEST: &str = "At the highest skill";
 pub const NEEDED: &str = "Needed";
-pub const NEXT_LEVEL: &str = "Next skill level";
 pub const UNRESOLVED: &str = "unresolved";
 pub const TRAINING_LANE: &str = "training";
 
@@ -74,21 +72,21 @@ fn known_text(words: &str) -> TextValue {
     Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason("Text could not be formatted")), TextValue::Known)
 }
 
-fn partial_text(words: &str, why: Reason) -> TextValue {
+pub(crate) fn partial_text(words: &str, why: Reason) -> TextValue {
     match Text::new(words) {
         Ok(text) => TextValue::Partial { text, reason: why, bound: Bound::Partial },
         Err(_) => TextValue::NotRecorded(why),
     }
 }
 
-fn cell_text(cell: &Cell, fallback: &str) -> TextValue {
+pub(crate) fn cell_text(cell: &Cell, fallback: &str) -> TextValue {
     match cell {
         Cell::Text(tv) => tv.clone(),
         _ => TextValue::NotRecorded(reason(fallback)),
     }
 }
 
-fn cell_value(cell: &Cell, fallback: &str) -> Value {
+pub(crate) fn cell_value(cell: &Cell, fallback: &str) -> Value {
     cell.value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(fallback)))
 }
 
@@ -99,7 +97,7 @@ fn known_str(cell: &Cell) -> Option<&str> {
     }
 }
 
-fn whole_i64(cell: &Cell) -> Option<i64> {
+pub(crate) fn whole_i64(cell: &Cell) -> Option<i64> {
     cell.value().and_then(Value::measured).and_then(|f| i64::try_from(f.trunc()).ok())
 }
 
@@ -212,9 +210,7 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
         views::Followed::Row(picked) => picked,
         views::Followed::Absent(_) => return Err(views::choices::not_here(&COMMANDER_OPTION)),
     };
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let t = &state.table;
     let at = |k: &str| t.column(k).ok_or_else(|| MISSING_CAREER.to_owned());
     let (parent_c, kind_c, name_c, art_c, rank_c, flag_c, lkind_c, skill_c, max_skill_c) =
@@ -359,13 +355,6 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
         }
     }
     b.build().map_err(views::not_built)
-}
-
-fn darkness(dark: &Dark) -> Darkness {
-    match dark {
-        Dark::Gap(_) => Darkness::Gap,
-        Dark::Blind(_) => Darkness::Blind,
-    }
 }
 
 fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], through: i32, gaps: &mut Vec<Gap>) {

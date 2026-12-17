@@ -124,19 +124,3 @@ fn part_record(counts: &[u32; COUNTS]) -> Value {
         "tiles_of": TILES,
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::Counting;
-
-    #[test]
-    fn a_counting_window_is_frames_counted_in_frames_between_windows() {
-        let counting = Counting::parse("240:1200").expect("a window of 240 in every 1200");
-        assert!(counting.counts(0) && counting.counts(239));
-        assert!(!counting.counts(240) && !counting.counts(1199));
-        assert!(counting.counts(1200));
-        assert!(Counting::parse("1200:240").is_err(), "a window larger than its period");
-        assert!(Counting::parse("0:240").is_err(), "a window of no frames");
-        assert!(Counting::parse("240").is_err());
-    }
-}

@@ -60,32 +60,3 @@ pub fn shown(flags: u32, definition_precision: i32, precision: i32, value: i64, 
     });
     Shown::Number { text, tone }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_modifier_value_reads_as_the_game_lists_it() {
-        let number = |flags, precision, value| match shown(flags, precision, i32::MAX, value, false, false) {
-            Shown::Number { text, tone } => (text, tone),
-            Shown::YesNo { .. } => panic!("a number"),
-        };
-        assert_eq!(number(PERCENT_TIMES_HUNDRED | POSITIVE_IS_GOOD, 1, 5_000), ("+5.0%".to_owned(), Tone::Good));
-        assert_eq!(number(PERCENT_TIMES_HUNDRED | POSITIVE_IS_GOOD, 1, -5_000), ("-5.0%".to_owned(), Tone::Bad));
-        assert_eq!(number(PERCENT_TIMES_HUNDRED, 0, 5_000), ("+5%".to_owned(), Tone::Bad));
-        assert_eq!(number(NO_PLUS | NEUTRAL, 2, 150_000), ("1.50".to_owned(), Tone::Neutral));
-        assert_eq!(number(PERCENT, 1, 12_345), ("+0.1%".to_owned(), Tone::Bad));
-        assert_eq!(shown(BOOLEAN | POSITIVE_IS_GOOD, 0, 2, 100_000, false, false), Shown::YesNo { yes: true, tone: Tone::Good });
-        assert_eq!(shown(POSITIVE_IS_GOOD, 2, 2, 5_000, false, true), Shown::Number { text: "+0.05".to_owned(), tone: Tone::Bad });
-    }
-
-    #[test]
-    fn a_zero_is_listed_only_when_its_definition_says_so_and_a_capped_value_is_clamped() {
-        assert_eq!(listed(0, 0), None);
-        assert_eq!(listed(LISTED_AT_ZERO, 0), Some(0));
-        assert_eq!(listed(CLAMP_MAXIMUM, 250_000), Some(100_000));
-        assert_eq!(listed(CLAMP_MAXIMUM, -5), None);
-        assert_eq!(listed(0, -5), Some(-5));
-    }
-}

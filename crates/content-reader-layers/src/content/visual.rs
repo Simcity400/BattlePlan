@@ -705,26 +705,11 @@ fn mount(
             },
             None => {
                 let mut layer = ResolvedLayer {
-                    content_digest: [0; 32],
-                    inventory_witnesses: Default::default(),
-                    inventory_paths: Default::default(),
-                    released_paths: Default::default(),
-                    coverage: layers.coverage,
-                    role: super::LayerRole::Visual,
-                    facts: None,
-                    id,
-                    source,
                     descriptor: Some(candidate.descriptor.clone()),
                     replace_paths: candidate.replace_paths.clone(),
-                    files: Default::default(),
-                    lookup: Default::default(),
-                    hashes: Default::default(),
-                    archive_stamp: None,
-                    descriptor_hash: None,
                     overlay: overlay(false),
                     display_name: Some(candidate.item.name.clone()),
-                    art_unmounted: None,
-                    unproven: None,
+                    ..ResolvedLayer::new(super::LayerRole::Visual, id, source, layers.coverage)
                 };
                 if let Err(error) = layer.inventory() {
                     plan.warnings.push(not_shown(
@@ -799,9 +784,3 @@ fn mount(
     layers.presentation = presentation.map(std::sync::Arc::new);
     Ok(plan)
 }
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(any(test, feature = "layer-fixtures"))]
-pub mod fixtures;

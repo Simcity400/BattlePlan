@@ -446,9 +446,6 @@ impl App {
         self.speeds.of(self.speed_surface())
     }
 
-    pub fn surface_speeds(&self) -> SurfaceSpeeds {
-        self.speeds
-    }
 
     fn speeds(&mut self, event: SpeedEvent) -> Outcome<AppEffect> {
         let (scale, chosen) = (self.speed_scale(), self.chosen_speed());
@@ -615,16 +612,6 @@ impl App {
 
     pub fn notices(&self) -> &Notices {
         &self.notices
-    }
-
-    #[cfg(test)]
-    pub(crate) fn without_notices(&self) -> App {
-        App { notices: Notices::default(), ..self.clone() }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn editing(&mut self, theme: ThemeEditor) {
-        self.theme = theme;
     }
 
     pub fn map(&self) -> &Map {

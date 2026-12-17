@@ -265,6 +265,3 @@ pub fn multipliers(
     report.compared("GameScoreMultipliers", compared);
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

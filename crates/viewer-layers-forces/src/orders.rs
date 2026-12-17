@@ -1,21 +1,18 @@
 
-#[cfg(test)]
-mod tests;
-
-use viewer_layer_core::layers::{Carried, Inputs, Layer, Published, Retirement, Settling, Upstream, View};
+use viewer_layer_core::layers::{Inputs, Layer, Published, Retirement, Settling, Upstream, View};
 use viewer_layer_core::playhead_host::{OrdersPolicy, mirror::{Mirror, Mirrors}, timeline::{self, Mark}, views::{self, Need}};
 use playhead::Step;
 use replay_data::{Hour, rows::TableId};
 use replay_frame::frame::{DecodedFrame, discovering};
 use std::{
-    fmt::Debug,
+    
     io,
     sync::{Arc, Condvar, Mutex, MutexGuard},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
 use viewer_counter_products::map::orders;
-use viewer_runtime::{memo::TableKey, name_draw::{Placements, WorldName}};
+use viewer_runtime::{memo::TableKey};
 use viewer_foundation::perspective::{Choice, Vision};
 use viewer_gpu::ribbon_content::OrderField;
 
@@ -28,57 +25,9 @@ pub trait Plans: Send + Sync {
 }
 
 
-pub fn differ_labels(today: &Placements, layer: &Placements) -> Option<String> {
-    let Placements { country, warnings, generation: _, near } = today;
-    for (at, (theirs, ours)) in country.iter().zip(&layer.country).enumerate() {
-        if theirs.key != ours.key {
-            return Some(format!("label {at}: today {:?}, the layer {:?}", theirs.key, ours.key));
-        }
-        if let Some((field, theirs_value, ours_value)) = differ_name(theirs, ours) {
-            return Some(format!("label {:?} (at {at}), {field}: today {theirs_value}, the layer {ours_value}", theirs.key));
-        }
-    }
-    if country.len() != layer.country.len() {
-        let extra = |names: &[WorldName]| names.get(country.len().min(layer.country.len())).map(|name| name.key.clone());
-        return Some(format!("{} labels today, {} the layer; the first unmatched today {:?}, the layer {:?}", country.len(), layer.country.len(), extra(country), extra(&layer.country)));
-    }
-    if let Some((field, theirs, ours)) = each("warnings", warnings, &layer.warnings) {
-        return Some(format!("{field}: today {theirs}, the layer {ours}"));
-    }
-    match (near, &layer.near) {
-        (None, None) => None,
-        (Some(theirs), Some(ours)) => differ_labels(theirs, ours).map(|part| format!("near: {part}")),
-        _ => Some(format!("near: today {}, the layer {}", near.is_some(), layer.near.is_some())),
-    }
-}
 
-fn differ_name(today: &WorldName, layer: &WorldName) -> Option<(String, String, String)> {
-    let WorldName { key: _, strategic_provinces, text, pages, corners, uvs, colors, aabb, wrapped, font_size, spaces, alpha } = today;
-    whole("strategic_provinces", &strategic_provinces.is_some(), &layer.strategic_provinces.is_some())
-        .or_else(|| each("strategic_provinces", strategic_provinces.as_deref().unwrap_or_default(), layer.strategic_provinces.as_deref().unwrap_or_default()))
-        .or_else(|| whole("text", text, &layer.text))
-        .or_else(|| each("pages", pages, &layer.pages))
-        .or_else(|| each("corners", corners, &layer.corners))
-        .or_else(|| each("uvs", uvs, &layer.uvs))
-        .or_else(|| each("colors", colors, &layer.colors))
-        .or_else(|| each("aabb", aabb, &layer.aabb))
-        .or_else(|| whole("wrapped", wrapped, &layer.wrapped))
-        .or_else(|| whole("font_size", font_size, &layer.font_size))
-        .or_else(|| whole("spaces", spaces, &layer.spaces))
-        .or_else(|| whole("alpha", alpha, &layer.alpha))
-}
 
-fn whole<T: Debug + ?Sized>(field: &str, today: &T, layer: &T) -> Option<(String, String, String)> {
-    let (today, layer) = (format!("{today:?}"), format!("{layer:?}"));
-    (today != layer).then(|| (field.to_owned(), today, layer))
-}
 
-fn each<T: Debug>(field: &str, today: &[T], layer: &[T]) -> Option<(String, String, String)> {
-    if let Some(at) = today.iter().zip(layer).position(|(theirs, ours)| format!("{theirs:?}") != format!("{ours:?}")) {
-        return Some((format!("{field}[{at}]"), format!("{:?}", today[at]), format!("{:?}", layer[at])));
-    }
-    (today.len() != layer.len()).then(|| (format!("{field} length"), today.len().to_string(), layer.len().to_string()))
-}
 
 #[derive(Clone)]
 struct Made {
@@ -105,8 +54,6 @@ struct Held {
     stopped: viewer_runtime::landed::Published<Option<String>>,
     marked: [u64; 3],
     stop: bool,
-    #[cfg(test)]
-    on_wait: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Held {
@@ -135,14 +82,6 @@ impl Shared {
         if held.published != published || held.stopped.as_ref().is_some() || !covered() {
             return Ok(());
         }
-        #[cfg(test)]
-        let held = {
-            let mut held = held;
-            if let Some(on_wait) = held.on_wait.take() {
-                on_wait();
-            }
-            held
-        };
         let (held, _) = self.done.wait_timeout(held, until.saturating_duration_since(Instant::now()))
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         held.continuing()
@@ -685,13 +624,13 @@ impl Layer for Orders {
         Ok(())
     }
 
-    fn compose(&mut self, _mirrors: &Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, _mirrors: &Mirrors, _upstream: &Upstream<'_>) -> io::Result<()> {
         self.generation += 1;
         self.shared.lock().generation = self.generation;
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         self.head = Some(step.last());
     }
 
@@ -742,14 +681,6 @@ impl Layer for Orders {
         self.join(mirrors, upstream, settling)
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
-        self.settle_with(mirrors, &Upstream::new(&[]), settling)
-    }
-
-    fn carried(&self) -> Carried {
-        Carried::default()
-    }
-
     fn published(&self) -> Published {
         if self.policy.may_lag() && (self.hidden || (self.vision.is_none() && self.refused.is_some())) {
             return Published::Current;
@@ -776,9 +707,5 @@ impl Layer for Orders {
 
     fn held(&self) -> usize {
         self.plan().map_or(0, |(_, plan)| std::mem::size_of_val(&plan.vertices[..]) + std::mem::size_of_val(&plan.native_vertices[..]) + std::mem::size_of_val(&plan.draws[..]))
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }

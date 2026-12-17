@@ -60,9 +60,7 @@ fn summed(terms: &[&Value], sign: i128) -> Value {
 }
 
 fn resource_bars(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let (slot, _) = chosen_slot(options, beside)?;
     let t = &state.table;
     let col = |key: &str| t.column(key).ok_or_else(|| format!("economy.resources holds no {key} column"));

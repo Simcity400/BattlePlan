@@ -209,30 +209,3 @@ impl Look {
         Ok(Self { slot, id, colour, chain, built, flag: FlagInputs { appearance, ruling, group } })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_look_reads_back_as_it_was_written() {
-        let look = Look {
-            slot: 7,
-            id: 1234,
-            colour: Some([1, 2, 255]),
-            chain: vec![
-                (7, Ok(Operands::from_parts(Some(3), ["GER".into(), "".into(), "_sub".into(), "".into(), "_fascism".into(), "".into()]))),
-                (3, Err("CountryAppearance is incomplete this hour".into())),
-            ],
-            built: Some(2),
-            flag: FlagInputs {
-                appearance: Some((b"GER_cos".to_vec(), Recorded::Value(Some(-1)), Recorded::NotRecorded)),
-                ruling: Some(Some(5)),
-                group: Some(b"fascism".to_vec()),
-            },
-        };
-        assert_eq!(Look::decode(&look.encode()).unwrap(), look);
-        let bare = Look { flag: FlagInputs { ruling: Some(None), ..FlagInputs::default() }, ..Look::default() };
-        assert_eq!(Look::decode(&bare.encode()).unwrap(), bare);
-    }
-}

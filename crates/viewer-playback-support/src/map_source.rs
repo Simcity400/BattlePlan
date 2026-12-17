@@ -154,9 +154,6 @@ impl SampleSource for ReaderRosters {
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Current {
     Frame(Arc<DecodedFrame>),

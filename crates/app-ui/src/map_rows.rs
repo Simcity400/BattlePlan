@@ -13,11 +13,9 @@ use crate::menu::{Menu, build};
 
 pub const ANTI_ALIASING: &str = "Anti-Aliasing";
 pub const TEXTURE_QUALITY: &str = "Texture Quality";
-pub const PARTS_NOTE: &str = "Each part shows only while its main switch is on.";
 pub const SOUND: &str = "Sound";
 pub const NOT_SAVED: &str = "Not Saved";
 pub const GAME_SETTINGS: &str = "Game Settings";
-pub const REVERT_TO_GAME: &str = "Revert To Game Settings";
 pub const REVERT_TITLE: &str = "Revert To Your Game Settings?";
 pub const REVERT: &str = "Revert";
 pub const CANCEL: &str = "Cancel";

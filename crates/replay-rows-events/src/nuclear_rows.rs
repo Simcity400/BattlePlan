@@ -7,7 +7,7 @@ use std::io;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum NuclearStrikePart {
     #[default]
     WarSupport = 0,
@@ -42,7 +42,7 @@ impl Value for NuclearStrikePart {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct NuclearWarSupport {
     pub country: u32,
     pub before_raw: i64,
@@ -55,7 +55,7 @@ value_struct!(NuclearWarSupport {
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct NuclearBuildingDamage {
     pub state: u32,
     pub province: Option<u32>,
@@ -72,7 +72,7 @@ value_struct!(NuclearBuildingDamage {
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct NuclearUnitDamage {
     pub handle: u64,
     pub class: u32,
@@ -97,7 +97,7 @@ value_struct!(NuclearUnitDamage {
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct NuclearEquipmentLoss {
     pub country: u32,
     pub wing: bool,
@@ -112,7 +112,7 @@ value_struct!(NuclearEquipmentLoss {
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct NuclearWingLoss {
     pub country: u32,
     pub manpower_before: i64,
@@ -125,7 +125,7 @@ value_struct!(NuclearWingLoss {
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct NuclearStrikeRefusal {
     pub part: NuclearStrikePart,
     pub reason: Vec<u8>,
@@ -138,7 +138,7 @@ value_struct!(NuclearStrikeRefusal {
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct NuclearStrikeRow {
     pub id: u64,
     pub hour: i32,

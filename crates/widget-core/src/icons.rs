@@ -82,28 +82,3 @@ pub fn draw_marks(marks: &mut SceneBuilder, key: Key, rect: Rect, icon: Icon, co
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{Icon, draw, grid, stroke_width};
-    use scene_marks::{Color, Fades, Key, Rect, Scene};
-    use crate::out::Out;
-
-    #[test]
-    fn every_icon_parses_with_valid_geometry_and_draws_marks() {
-        assert!((grid() - 24.0).abs() < 1e-4);
-        assert!((stroke_width() - 1.75).abs() < 1e-4);
-        for &icon in Icon::ALL {
-            assert_eq!(Icon::from_name(icon.name()), Some(icon), "round-trip {}", icon.name());
-            assert_eq!(Icon::from_handle(&icon.art().handle), Some(icon), "handle round-trip {}", icon.name());
-            assert!(!icon.parts().is_empty(), "{} has no icon geometry", icon.name());
-            let mut out: Out<()> = Out::new();
-            draw(&mut out, Key::of(icon.name()), Rect::from_size(0.0, 0.0, 16.0, 16.0), icon, Color::hex(0xffffff));
-            let (build, _) = out.finish();
-            let mut scene = Scene::new();
-            scene.reconcile(build, Fades::NONE);
-            assert!(!scene.draw_list().is_empty(), "{} drew no marks", icon.name());
-            assert!(scene.faults().is_empty(), "{} produced scene faults: {}", icon.name(), scene.faults());
-        }
-    }
-}

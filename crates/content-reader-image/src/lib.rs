@@ -41,18 +41,6 @@ pub struct IndexedImage {
 }
 
 impl IndexedImage {
-    #[cfg(test)]
-    pub fn to_rgba8(&self) -> Rgba8Image {
-        let mut pixels = Vec::with_capacity(self.indices.len() * 4);
-        for &index in &self.indices {
-            pixels.extend_from_slice(&self.palette[index as usize]);
-        }
-        Rgba8Image {
-            width: self.width,
-            height: self.height,
-            pixels,
-        }
-    }
 }
 
 pub(crate) fn reserved(count: usize, what: &str) -> io::Result<Vec<u8>> {

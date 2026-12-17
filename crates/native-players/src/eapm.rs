@@ -95,9 +95,7 @@ const TABLE_LOOK: TableLook = TableLook {
 
 
 fn rates(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let named = series::label_state(&Arc::new(state.clone()), beside);
     let basis = table_basis(options);
     views::table::said(&TABLE_LOOK, said(options, &basis), options, &named, population, beside, hour)
@@ -133,9 +131,7 @@ const PLAYER_LOOK: TableLook = TableLook {
 
 
 fn players(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let named = series::label_state(&Arc::new(state.clone()), beside);
     let basis = table_basis(options);
     views::table::said(&PLAYER_LOOK, said(options, &basis), options, &named, population, beside, hour)

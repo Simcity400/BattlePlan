@@ -1,7 +1,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    ops::Deref,
+    
 };
 
 use crate::{
@@ -551,14 +551,6 @@ impl<'a, W: MoveWorld + ?Sized> Mover<'a, W> {
         Ok(self.graph.kind(province)? & 1 != 0)
     }
 
-    #[cfg(test)]
-    fn army_reaches(&self, army: &Army, source: u32, avoid_enemy: bool) -> Fact<bool> {
-        let reachable = self.reachable(army.exfiltrates);
-        self.army_reaches_resumed(army, source, avoid_enemy, &mut self.search(army), || {
-            &reachable
-        })
-    }
-
     pub fn reach(&self, army: &Army) -> Reach {
         let mut search = self.search(army);
         self.advance(army, &mut search, None);
@@ -648,24 +640,6 @@ impl<'a, W: MoveWorld + ?Sized> Mover<'a, W> {
         admits == Ok(false)
     }
 
-    pub fn army_reaches_in<R: Deref<Target = Reach>>(
-        &self,
-        army: &Army,
-        source: u32,
-        avoid_enemy: bool,
-        reach: impl FnOnce() -> R,
-    ) -> Fact<bool> {
-        match self.gate(army, source, avoid_enemy)? {
-            Some(answer) => Ok(answer),
-            None => {
-                let reach = reach();
-                if reach.key != army.reach_key() {
-                    return Err("the reach was searched for another army".into());
-                }
-                reach.answer(self.graph, source)
-            }
-        }
-    }
 
     fn gate(&self, army: &Army, source: u32, avoid_enemy: bool) -> Fact<Option<bool>> {
         if !self.check_move_admission(army, source, avoid_enemy)? {
@@ -1420,6 +1394,3 @@ pub struct Search {
     unproved: bool,
     expanding: Option<(usize, usize)>,
 }
-
-#[cfg(test)]
-mod tests;

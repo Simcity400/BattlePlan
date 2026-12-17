@@ -2,7 +2,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use widget_data::model::series::{History, Summary};
-use widget_data::model::{Cell, Codec, CodecError, Column, DeltaError, Log, LogDelta, Model, Paint, Reader, Row, RowKey, Series, SeriesDelta, SeriesError, Spec, Table, TableDelta, Writer};
+use widget_data::model::{Cell, Column, DeltaError, Log, LogDelta, Model, Paint, Row, RowKey, Series, SeriesDelta, SeriesError, Spec, Table, TableDelta};
 use widget_data::value::{Reason, Text};
 use widget_data::{Art, Fixed, Format, TextValue, Value};
 
@@ -34,8 +34,6 @@ pub enum Role {
     Part,
 }
 
-const FORMS: &[Form] = &[Form::Lines, Form::Stacked, Form::Share];
-const INTERPOLATIONS: &[Interpolation] = &[Interpolation::Linear, Interpolation::Step];
 const ROLES: &[Role] = &[Role::Primary, Role::Comparison, Role::Ceiling, Role::Tail, Role::Part];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -64,10 +62,6 @@ pub fn fact_key(line: &str, k: usize) -> RowKey {
     RowKey::new(format!("{line}{FACT_KEY}{k}"))
 }
 
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    pub static FACT_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RangeBand {
@@ -377,10 +371,6 @@ impl TimeChartModel {
         self.series.line(key).map(|l| Trace { history: &l.history, scale: Scale::Linear })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn series(&self) -> &Series {
-        &self.series
-    }
 
     pub fn steps_from(&self, before: &TimeChartModel) -> (bool, bool) {
         let (a, b) = (&before.series, &self.series);
@@ -775,8 +765,6 @@ impl TimeChartModel {
             .iter()
             .enumerate()
             .filter_map(|(k, spec)| {
-                #[cfg(any(test, feature = "test-support"))]
-                FACT_READS.with(|c| c.set(c.get() + 1));
                 self.facts.value_at(&fact_key(line, k), hour).map(|(_, v)| (spec, v)).filter(|(_, v)| !matches!(v, Value::NotApplicable(_)))
             })
             .collect()
@@ -986,18 +974,8 @@ impl BuildError {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    pub static VALIDATION: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
-}
 
 fn counted(bands: u64, clones: u64) {
-    #[cfg(any(test, feature = "test-support"))]
-    VALIDATION.with(|v| {
-        let (b, c) = v.get();
-        v.set((b + bands, c + clones));
-    });
-    #[cfg(not(test))]
     let _ = (bands, clones);
 }
 
@@ -1460,9 +1438,6 @@ impl TimeChartBuilder {
         self
     }
 
-    pub fn trailing_days(&mut self, days: u32) -> &mut Self {
-        self.window(Span::Trailing { hours: days.saturating_mul(game_base::calendar::HOURS_PER_DAY.unsigned_abs()) })
-    }
 
     pub fn unit(&mut self, unit: &str) -> &mut Self {
         self.spec.unit = Some(unit.into());
@@ -1873,200 +1848,5 @@ impl ChartStep<'_> {
     }
 }
 
-fn tag<T: PartialEq>(all: &[T], v: &T) -> u8 {
-    all.iter().position(|x| x == v).and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX)
-}
-
-fn pick<T: Copy>(all: &[T], r: &mut Reader<'_>) -> Result<T, CodecError> {
-    let t = r.u8()?;
-    all.get(usize::from(t)).copied().ok_or(CodecError::BadTag(t))
-}
-
-impl Codec for RangeBand {
-    fn encode(&self, w: &mut Writer) {
-        self.min.encode(w);
-        self.max.encode(w);
-        w.opt(&self.label, |w, s| w.str(s));
-        w.opt(&self.paint, |w, p| p.encode(w));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(RangeBand { min: Fixed::decode(r)?, max: Fixed::decode(r)?, label: r.opt(Reader::str)?, paint: r.opt(Paint::decode)? })
-    }
-}
-
-impl Codec for Threshold {
-    fn encode(&self, w: &mut Writer) {
-        self.value.encode(w);
-        w.opt(&self.label, |w, s| w.str(s));
-        w.opt(&self.paint, |w, p| p.encode(w));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Threshold { value: Fixed::decode(r)?, label: r.opt(Reader::str)?, paint: r.opt(Paint::decode)? })
-    }
-}
-
-impl Codec for ChartSpec {
-    fn encode(&self, w: &mut Writer) {
-        w.u8(tag(FORMS, &self.form));
-        w.u8(tag(INTERPOLATIONS, &self.interpolation));
-        w.str(&self.measure);
-        self.format.encode(w);
-        w.opt(&self.unit, |w, u| w.str(u));
-        match self.span {
-            Span::All => w.opt::<u32>(&None, |_, _| {}),
-            Span::Trailing { hours } => w.opt(&Some(hours), |w, h| w.u64(u64::from(*h))),
-        }
-        for f in [&self.axis.min, &self.axis.max, &self.axis.full] {
-            w.opt(f, |w, f| f.encode(w));
-        }
-        w.bool(self.end_labels);
-        w.bool(self.log);
-        w.bool(self.legend);
-        w.bool(self.area);
-        w.bool(self.split);
-        w.opt(&self.followed, |w, k| k.encode(w));
-        w.bool(self.emphasis);
-        w.opt(&self.first, |w, h| w.i64(i64::from(*h)));
-        w.list(&self.partly, |w, (a, z)| {
-            w.i64(i64::from(*a));
-            w.i64(i64::from(*z));
-        });
-        w.opt(&self.empty, |w, e| e.encode(w));
-        w.list(&self.bands, |w, b| b.encode(w));
-        w.list(&self.thresholds, |w, t| t.encode(w));
-        w.list(&self.facts, |w, f| {
-            w.str(&f.label);
-            f.format.encode(w);
-        });
-        w.opt(&self.months, |w, m| {
-            w.bool(m.fold);
-            w.bool(m.yearly);
-            w.opt(&m.quiet, |w, (a, z)| {
-                w.i64(i64::from(*a));
-                w.i64(i64::from(*z));
-            });
-        });
-        w.bool(self.ruled);
-        w.bool(self.soft);
-        self.placed.encode(w);
-        w.list(&self.hidden, |w, id| w.str(id));
-        w.opt(&self.moved, |w, s| w.str(s));
-        w.opt(&self.point, |w, point| point.encode(w));
-        w.opt(&self.summary, |w, s| w.str(s));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let form = pick(FORMS, r)?;
-        let interpolation = pick(INTERPOLATIONS, r)?;
-        let measure = r.str()?;
-        let format = Format::decode(r)?;
-        let unit = r.opt(Reader::str)?;
-        let span = match r.opt(|r| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber))? {
-            None => Span::All,
-            Some(hours) => Span::Trailing { hours },
-        };
-        let axis = AxisRule { min: r.opt(Fixed::decode)?, max: r.opt(Fixed::decode)?, full: r.opt(Fixed::decode)? };
-        let end_labels = r.bool()?;
-        let log = r.bool()?;
-        let legend = r.bool()?;
-        let area = r.bool()?;
-        let split = r.bool()?;
-        let followed = r.opt(RowKey::decode)?;
-        let emphasis = r.bool()?;
-        let first = r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?;
-        let hour = |r: &mut Reader<'_>| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber);
-        let partly = r.list(|r| Ok((hour(r)?, hour(r)?)))?;
-        let empty = r.opt(widget_data::body::Empty::decode)?;
-        let bands = r.list(RangeBand::decode)?;
-        let thresholds = r.list(Threshold::decode)?;
-        let facts = r.list(|r| Ok(FactSpec { label: r.str()?, format: Format::decode(r)? }))?;
-        let months = r.opt(|r| {
-            let (fold, yearly) = (r.bool()?, r.bool()?);
-            let quiet = r.opt(|r| Ok((i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?, i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?)))?;
-            Ok(Months { fold, yearly, quiet })
-        })?;
-        let ruled = r.bool()?;
-        let soft = r.bool()?;
-        let placed = widget_data::legend_at::LegendAt::decode(r)?;
-        let hidden = r.list(Reader::str)?;
-        let moved = r.opt(Reader::str)?;
-        let point = r.opt(widget_data::drill::Sibling::decode)?;
-        let summary = r.opt(Reader::str)?;
-        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, log, legend, area, split, followed, emphasis, first, partly, empty, bands, thresholds, facts, months, ruled, soft, placed, hidden, moved, point, summary })
-    }
-}
-
-impl Codec for TimeChartModel {
-    fn encode(&self, w: &mut Writer) {
-        self.spec.encode(w);
-        self.looks.encode(w);
-        self.series.encode(w);
-        self.markers.encode(w);
-        self.gaps.encode(w);
-        self.marker_gaps.encode(w);
-        self.facts.encode(w);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(TimeChartModel {
-            spec: Spec::decode(r)?,
-            looks: Table::decode(r)?,
-            series: Series::decode(r)?,
-            markers: Log::decode(r)?,
-            gaps: Log::decode(r)?,
-            marker_gaps: Log::decode(r)?,
-            facts: Series::decode(r)?,
-        })
-    }
-}
-
-impl Codec for TimeChartDelta {
-    fn encode(&self, w: &mut Writer) {
-        w.opt(&self.spec, |w, s| s.encode(w));
-        self.looks.encode(w);
-        self.series.encode(w);
-        self.markers.encode(w);
-        self.gaps.encode(w);
-        self.marker_gaps.encode(w);
-        self.facts.encode(w);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(TimeChartDelta {
-            spec: r.opt(ChartSpec::decode)?,
-            looks: TableDelta::decode(r)?,
-            series: SeriesDelta::decode(r)?,
-            markers: LogDelta::decode(r)?,
-            gaps: LogDelta::decode(r)?,
-            marker_gaps: LogDelta::decode(r)?,
-            facts: SeriesDelta::decode(r)?,
-        })
-    }
-}
-
 impl TimeChartModel {
-    pub fn encode_keyframe(&self, w: &mut Writer, sink: &mut dyn FnMut(&Arc<widget_data::model::series::Block>)) {
-        self.spec.encode(w);
-        self.looks.encode(w);
-        self.series.encode_keyframe(w, sink);
-        self.markers.encode(w);
-        self.gaps.encode(w);
-        self.marker_gaps.encode(w);
-        self.facts.encode_keyframe(w, sink);
-    }
-
-    pub fn decode_keyframe(r: &mut Reader<'_>, find: &dyn Fn(u64) -> Option<Arc<widget_data::model::series::Block>>) -> Result<widget_data::model::Valid<Self>, CodecError> {
-        let model = TimeChartModel {
-            spec: Spec::decode(r)?,
-            looks: Table::decode(r)?,
-            series: Series::decode_keyframe(r, find)?,
-            markers: Log::decode(r)?,
-            gaps: Log::decode(r)?,
-            marker_gaps: Log::decode(r)?,
-            facts: Series::decode_keyframe(r, find)?,
-        };
-        widget_data::model::Valid::new(model).map_err(CodecError::Refused)
-    }
 }

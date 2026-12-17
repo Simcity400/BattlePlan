@@ -1,8 +1,6 @@
 
 mod convoys;
 mod geometry;
-#[cfg(test)]
-mod tests;
 
 pub(crate) use convoys::presentation_counter;
 pub use convoys::{

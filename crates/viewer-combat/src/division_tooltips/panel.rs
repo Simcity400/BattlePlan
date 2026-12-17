@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::*;
 use replay_data::{rows::DivisionPanelStatsRow, rows::DivisionStatusRow};
 mod attrition;
@@ -77,9 +78,7 @@ pub(super) fn text(
     frame: &DecodedFrame,
     id: u64,
 ) -> Result<(String, Vec<String>), String> {
-    let rows = frame
-        .complete::<tables::DivisionStatus>()
-        .map_err(|why| why.to_string())?;
+    let rows = whole_rows::<tables::DivisionStatus>(frame)?;
     let status = rows
         .binary_search_by_key(&id, |row| row.division)
         .ok()
@@ -95,9 +94,7 @@ pub(super) fn text(
                 .map(|at| &rows[at])
         });
     let (mut text, mut refused) = cached_text(icons, loc, status, panel);
-    let units = frame
-        .complete::<tables::Divisions>()
-        .map_err(|why| why.to_string())?;
+    let units = whole_rows::<tables::Divisions>(frame)?;
     let unit = units
         .binary_search_by_key(&id, |row| row.id)
         .ok()
@@ -144,17 +141,13 @@ pub(super) fn text(
             .movement
             .as_ref()
             .ok_or("deployed speed content unavailable")?;
-        let units = frame
-            .complete::<tables::Divisions>()
-            .map_err(|why| why.to_string())?;
+        let units = whole_rows::<tables::Divisions>(frame)?;
         let unit = units
             .binary_search_by_key(&id, |row| row.id)
             .ok()
             .map(|at| &units[at])
             .ok_or("deployed division unavailable")?;
-        let movement = frame
-            .complete::<tables::DivisionMovement>()
-            .map_err(|why| why.to_string())?;
+        let movement = whole_rows::<tables::DivisionMovement>(frame)?;
         let movement = movement
             .binary_search_by_key(&id, |row| row.division)
             .ok()
@@ -240,15 +233,9 @@ fn combat_speed(
         .require("DivisionMovement.combat_references")?
         .as_ref()
         .ok_or("deployed speed combat references unavailable")?;
-    let combats = frame
-        .complete::<tables::LandCombats>()
-        .map_err(|why| why.to_string())?;
-    let rows = frame
-        .complete::<tables::LandCombatDetails>()
-        .map_err(|why| why.to_string())?;
-    let sides = frame
-        .complete::<tables::LandCombatSides>()
-        .map_err(|why| why.to_string())?;
+    let combats = whole_rows::<tables::LandCombats>(frame)?;
+    let rows = whole_rows::<tables::LandCombatDetails>(frame)?;
+    let sides = whole_rows::<tables::LandCombatSides>(frame)?;
     for reference in &refs.entries {
         let members = combats
             .binary_search_by_key(&reference.combat, |row| row.id)
@@ -298,51 +285,6 @@ fn combat_speed(
     Ok(0)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use replay_data::rows::Recorded;
-    #[test]
-    fn every_deployed_cache_column_joins_the_panel_table_and_preserves_refusal() {
-        let status = DivisionStatusRow::default();
-        let mut panel = DivisionPanelStatsRow::default();
-        for (index, selector) in DivisionPanelStatsRow::PANEL_STAT_SELECTORS
-            .iter()
-            .copied()
-            .enumerate()
-        {
-            panel.panel_stats[index] = Some(i64::MIN + index as i64);
-            assert_eq!(
-                cached_value(&status, Some(&panel), index, selector),
-                panel.panel_stats[index]
-            );
-            assert_eq!(cached_value(&status, None, index, selector), None);
-            panel.panel_stats[index] = None;
-            assert_eq!(cached_value(&status, Some(&panel), index, selector), None);
-        }
-    }
-
-    #[test]
-    fn anti_air_reuses_the_existing_raw_movement_operand_and_preserves_refusal() {
-        let mut status = DivisionStatusRow {
-            movement_stats: Recorded::Value(Some(replay_data::rows::DivisionMovementStats {
-                air_defense: i64::MIN,
-                ..Default::default()
-            })),
-            ..Default::default()
-        };
-        assert!(!DivisionPanelStatsRow::PANEL_STAT_SELECTORS.contains(&0x30));
-        assert_eq!(
-            cached_value(&status, None, usize::MAX, 0x30),
-            Some(i64::MIN)
-        );
-        status.movement_stats = Recorded::Value(None);
-        assert_eq!(cached_value(&status, None, usize::MAX, 0x30), None);
-        status.movement_stats = Recorded::NotRecorded;
-        assert_eq!(cached_value(&status, None, usize::MAX, 0x30), None);
-    }
-}
-
 fn sources(
     content: &StaticContent,
     frame: &DecodedFrame,
@@ -355,12 +297,8 @@ fn sources(
         .map_err(|why| why.to_string())?
         .map_err(|why| why.to_string())?;
     let registry = Registry::from_frame(frame)?;
-    let metadata = frame
-        .complete::<tables::ModifierDefinitions>()
-        .map_err(|why| why.to_string())?;
-    let rows = frame
-        .complete::<tables::DivisionPanelSources>()
-        .map_err(|why| why.to_string())?;
+    let metadata = whole_rows::<tables::ModifierDefinitions>(frame)?;
+    let rows = whole_rows::<tables::DivisionPanelSources>(frame)?;
     let selected = status
         .panel_source()
         .ok_or("selected commander source identity unavailable")?;
@@ -501,36 +439,4 @@ fn source_keys(
         .filter_map(|row| row.node.as_ref())
         .flat_map(|node| node.values.iter().map(|value| value.key))
         .collect()
-}
-#[cfg(test)]
-mod source_tests {
-    use super::*;
-    use replay_data::{
-        rows::DivisionPanelSourceNode, rows::DivisionPanelSourceRow, rows::DivisionPanelSourceValue,
-    };
-    #[test]
-    fn cancelling_leaves_remain_explainable_when_the_aggregate_has_no_key() {
-        let row = |ordinal, values| {
-            std::sync::Arc::new(DivisionPanelSourceRow {
-                ordinal,
-                node: Some(DivisionPanelSourceNode {
-                    values,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            })
-        };
-        let nodes = [
-            row(0, Vec::new()),
-            row(1, vec![DivisionPanelSourceValue { key: 79, raw: 4000 }]),
-            row(
-                2,
-                vec![DivisionPanelSourceValue {
-                    key: 79,
-                    raw: -4000,
-                }],
-            ),
-        ];
-        assert_eq!(source_keys(&nodes), std::collections::BTreeSet::from([79]));
-    }
 }

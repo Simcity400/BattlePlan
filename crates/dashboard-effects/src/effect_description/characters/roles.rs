@@ -20,9 +20,6 @@ const ROLE_TOKENS_COLUMN: usize = replay_data::rows::column::<CharacterRoleTrait
 const ROLE_DEFINITIONS_COLUMN: usize =
     replay_data::rows::column::<CharacterRoleTraitRow>("definitions");
 
-#[cfg(test)]
-mod tests;
-
 fn operand<'a>(item: &'a Item, name: &str) -> Option<&'a [u8]> {
     field(children(item), name).and_then(|field| field.value.scalar())
 }

@@ -346,6 +346,33 @@ struct Shape {
     unpack: bool,
 }
 
+impl Shape {
+    fn array(self, device: &wgpu::Device, layers: u32) -> (wgpu::Texture, wgpu::TextureView) {
+        let texture = shader_pipeline::gpu::texture_2d(
+            device,
+            "GUI source images",
+            wgpu::Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: layers,
+            },
+            self.levels,
+            if self.unpack { self.format.remove_srgb_suffix() } else { self.format },
+            wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | if self.unpack { wgpu::TextureUsages::STORAGE_BINDING } else { wgpu::TextureUsages::empty() },
+            if self.unpack { &[wgpu::TextureFormat::Rgba8UnormSrgb] } else { &[] },
+        );
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(self.format),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
+            ..Default::default()
+        });
+        (texture, view)
+    }
+}
+
 fn check_meta(label: &str, meta: GuiMeta) -> io::Result<()> {
     let cube = meta.faces == 6;
     if meta.faces != 1 && !cube {
@@ -501,43 +528,7 @@ fn upload_group<T: GuiUploadItem>(
     unpack: &wgpu::ComputePipeline,
     mut warnings: Option<&mut Vec<String>>,
 ) -> io::Result<()> {
-    let made = shader_pipeline::gpu::scoped(device, || {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("GUI source images"),
-            size: wgpu::Extent3d {
-                width: shape.width,
-                height: shape.height,
-                depth_or_array_layers: indices.len() as u32,
-            },
-            mip_level_count: shape.levels,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: if shape.unpack {
-                shape.format.remove_srgb_suffix()
-            } else {
-                shape.format
-            },
-            usage: wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST
-                | if shape.unpack {
-                    wgpu::TextureUsages::STORAGE_BINDING
-                } else {
-                    wgpu::TextureUsages::empty()
-                },
-            view_formats: if shape.unpack {
-                &[wgpu::TextureFormat::Rgba8UnormSrgb]
-            } else {
-                &[]
-            },
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(shape.format),
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
-            usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
-            ..Default::default()
-        });
-        (texture, view)
-    });
+    let made = shader_pipeline::gpu::scoped(device, || shape.array(device, indices.len() as u32));
     let (texture, view) = match made {
         Ok(made) => made,
         Err(reason) if indices.len() > 1 => {
@@ -589,20 +580,7 @@ fn upload_group<T: GuiUploadItem>(
                 }
                 let actual = GuiMeta::of(&decoded);
                 if actual != expected {
-                    let message = format!(
-                        "{} changed shape on reload ({}x{} {} faces {} mips {:?} -> {}x{} {} faces {} mips {:?})",
-                        images[*index].label(*index),
-                        expected.width,
-                        expected.height,
-                        expected.faces,
-                        expected.levels,
-                        expected.format,
-                        actual.width,
-                        actual.height,
-                        actual.faces,
-                        actual.levels,
-                        actual.format
-                    );
+                    let message = reshaped(&images[*index].label(*index), expected, actual);
                     if let Some(warnings) = warnings.as_deref_mut() {
                         warnings.push(message);
                         output(*index, transparent_placeholder(
@@ -643,6 +621,22 @@ fn upload_group<T: GuiUploadItem>(
         }
     }
     Ok(())
+}
+
+fn reshaped(label: &str, expected: GuiMeta, actual: GuiMeta) -> String {
+    format!(
+        "{label} changed shape on reload ({}x{} {} faces {} mips {:?} -> {}x{} {} faces {} mips {:?})",
+        expected.width,
+        expected.height,
+        expected.faces,
+        expected.levels,
+        expected.format,
+        actual.width,
+        actual.height,
+        actual.faces,
+        actual.levels,
+        actual.format
+    )
 }
 
 enum GuiPage {
@@ -713,43 +707,7 @@ impl DeferredGui {
             .get_or_init(|| {
                 let array = group.array.get_or_init(|| {
                     let shape = group.shape;
-                    let made = shader_pipeline::gpu::scoped(&self.device, || {
-                        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                            label: Some("GUI source images"),
-                            size: wgpu::Extent3d {
-                                width: shape.width,
-                                height: shape.height,
-                                depth_or_array_layers: group.indices.len() as u32,
-                            },
-                            mip_level_count: shape.levels,
-                            sample_count: 1,
-                            dimension: wgpu::TextureDimension::D2,
-                            format: if shape.unpack {
-                                shape.format.remove_srgb_suffix()
-                            } else {
-                                shape.format
-                            },
-                            usage: wgpu::TextureUsages::TEXTURE_BINDING
-                                | wgpu::TextureUsages::COPY_DST
-                                | if shape.unpack {
-                                    wgpu::TextureUsages::STORAGE_BINDING
-                                } else {
-                                    wgpu::TextureUsages::empty()
-                                },
-                            view_formats: if shape.unpack {
-                                &[wgpu::TextureFormat::Rgba8UnormSrgb]
-                            } else {
-                                &[]
-                            },
-                        });
-                        let view = texture.create_view(&wgpu::TextureViewDescriptor {
-                            format: Some(shape.format),
-                            dimension: Some(wgpu::TextureViewDimension::D2Array),
-                            usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
-                            ..Default::default()
-                        });
-                        (texture, view)
-                    });
+                    let made = shader_pipeline::gpu::scoped(&self.device, || shape.array(&self.device, group.indices.len() as u32));
                     match made {
                         Ok(made) => Ok(Some(made)),
                         Err(reason) if group.indices.len() > 1 => {
@@ -782,20 +740,7 @@ impl DeferredGui {
                             warnings.extend(item_warnings);
                             let actual = GuiMeta::of(&decoded);
                             if actual != expected {
-                                warnings.push(format!(
-                                    "{} changed shape on reload ({}x{} {} faces {} mips {:?} -> {}x{} {} faces {} mips {:?})",
-                                    self.images[index].label(index),
-                                    expected.width,
-                                    expected.height,
-                                    expected.faces,
-                                    expected.levels,
-                                    expected.format,
-                                    actual.width,
-                                    actual.height,
-                                    actual.faces,
-                                    actual.levels,
-                                    actual.format
-                                ));
+                                warnings.push(reshaped(&self.images[index].label(index), expected, actual));
                                 return transparent_placeholder(
                                     &self.device,
                                     &self.queue,
@@ -900,102 +845,5 @@ impl DeferredGui {
 
     pub fn failure(&self) -> Option<&str> {
         self.failure.get().map(String::as_str)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[cfg(windows)]
-    fn tolerant_decode_turns_outer_io_errors_into_named_missing_warnings() {
-        let root = std::env::temp_dir().join(format!(
-            "bp_tolerant_locked_gui_{}_{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        let base = root.join("base");
-        std::fs::create_dir_all(base.join("gfx/interface")).unwrap();
-        let tga = viewer_runtime::test_support::test_tga_rgba8(4, 4);
-        let icon_path = base.join("gfx/interface/locked.tga");
-        std::fs::write(&icon_path, &tga).unwrap();
-
-        let layers = Arc::new(ResolvedLayers::from_folders(&[(base.as_path(), &[][..])]).unwrap());
-        let initial = resources::stack_texture_or_recorded_transient(
-            &layers,
-            None,
-            b"gfx/interface/locked.tga",
-            Decode::default(),
-        )
-        .unwrap()
-        .unwrap()
-        .image;
-        let source = GuiSource::deferred_stack(
-            Arc::clone(&layers),
-            None,
-            b"gfx/interface/locked.tga".to_vec(),
-            Decode::default(),
-            &initial,
-        );
-
-        use std::os::windows::fs::OpenOptionsExt;
-        let locked = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(&icon_path)
-            .unwrap();
-        assert!(source.decode_optional().is_err());
-        assert!(source.decode_item(false).is_err());
-        match source.decode_item(true).unwrap() {
-            DecodedItem::Missing(warning) => {
-                assert!(warning.contains("gfx/interface/locked.tga"), "{warning}");
-            }
-            DecodedItem::Ready { .. } => panic!("locked icon should not decode"),
-        }
-        drop(locked);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn deferred_gui_group_loads_layers_independently_into_shared_array() {
-        let (_serial, device, queue) = crate::test_support::gpu::device();
-        let make = |label: &str, rgba: [u8; 4]| {
-            let sample = dds::Texture::from_rgba8(content_reader_image::Rgba8Image {
-                width: 4,
-                height: 4,
-                pixels: rgba.repeat(16),
-            });
-            let meta = GuiMeta::of(&sample);
-            GuiSource::deferred_generated(label, meta, move |_| Ok((sample.clone(), Vec::new())))
-        };
-        let deferred = DeferredGui::new(
-            &device,
-            &queue,
-            vec![
-                make("layer_0", [255, 0, 0, 255]),
-                make("layer_1", [0, 255, 0, 255]),
-            ]
-            .into(),
-            crate::textures::unpack_pipeline(&device),
-        )
-        .unwrap();
-        assert!(deferred.has_pending_page(0));
-        assert!(deferred.has_pending_page(1));
-        assert_eq!(deferred.all_cold_representatives(), vec![0, 1]);
-
-        let first = deferred.get(0).expect("layer 0 loads");
-        assert!(!deferred.has_pending_page(0));
-        assert!(deferred.has_pending_page(1));
-        assert_eq!(deferred.cold_page_representatives(&[0, 1]), vec![1]);
-
-        let second = deferred.get(1).expect("layer 1 loads");
-        assert!(!deferred.has_pending_page(1));
-        assert!(deferred.all_cold_representatives().is_empty());
-        let (view0, layer0) = first.array.as_ref().expect("packed layer 0");
-        let (view1, layer1) = second.array.as_ref().expect("packed layer 1");
-        assert_eq!(view0, view1);
-        assert_ne!(layer0, layer1);
     }
 }

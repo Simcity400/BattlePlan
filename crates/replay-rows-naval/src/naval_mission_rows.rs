@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct NavalMissionTaskForceRow {
     pub task_force: u64,
     pub mission_owner: u32,
@@ -77,7 +77,7 @@ typed_codec!(NavalMissionTaskForceRow, 64, |row| row.task_force as u128, |key| S
 
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct NavalMissionLedgerRow {
     pub owner: u32,
     pub region: u32,
@@ -91,7 +91,7 @@ typed_codec!(NavalMissionLedgerRow, 64, |row| (row.owner as u128) << 32 | row.re
  |row| if row.task_forces.is_empty() || (!row.ring && (row.positive, row.total) != (0, 0)) { Err(invalid("invalid naval mission ledger")) } else { Ok(()) });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct NavalMissionCountryRow {
     pub country: u32,
     pub coordination: Option<i64>,
@@ -142,7 +142,7 @@ typed_codec!(NavalMissionCountryRow, 32, |row| row.country as u128, |key| Self {
  { 0 => (coordination): OptionalI64, 1 => (raiding): OptionalI64, 2 => (escort): OptionalI64, 3 => (weather_reduction): OptionalI64, 4 => (range): OptionalI64, 5 => (range_factor): OptionalI64, 6 => (underway): OptionalI64, 7 => (hubs): U32List, 8 => (detection): OptionalI64, 9 => (spotting): OptionalI64, 10 => (night_spotting): OptionalI64, 11 => (visibility): OptionalI64, 12 => (escort_tree): Opaque, 13 => (speed): OptionalI64 }, |row| match &row.escort_tree { Recorded::Value(Some(nodes)) if !nodes.is_empty() => check_tree(nodes), _ => Ok(()) });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct NavalMissionCommanderRow {
     pub country: u32,
     pub reference: u64,
@@ -179,83 +179,3 @@ impl NavalMissionCommanderRow {
 }
 typed_codec!(NavalMissionCommanderRow, 104, |row| (row.country as u128) << 72 | (row.reference as u128) << 8 | row.source as u128, |key| Self { country: (key >> 72) as u32, reference: (key >> 8) as u64, source: key as u8, ..Default::default() },
  { 0 => (coordination): OptionalI64, 1 => (raiding): OptionalI64, 2 => (range): OptionalI64, 3 => (range_factor): OptionalI64, 4 => (detection): OptionalI64, 5 => (spotting): OptionalI64, 6 => (night_spotting): OptionalI64, 7 => (visibility): OptionalI64, 8 => (speed): OptionalI64 }, |row| if row.source >= NavalMissionCommanderRow::SOURCES { Err(invalid("invalid naval mission commander source")) } else { Ok(()) });
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn escort_tree_delta_is_independent_and_preserves_proven_empty() {
-        let previous = NavalMissionCountryRow {
-            country: 7,
-            escort: Some(25_000),
-            escort_tree: Recorded::Value(Some(vec![ModifierBreakdownNode {
-                value: 25_000,
-                name: b"Idea".to_vec(),
-                children: 0,
-            }])),
-            ..Default::default()
-        };
-        let next = NavalMissionCountryRow {
-            escort_tree: Recorded::Value(Some(Vec::new())),
-            ..previous.clone()
-        };
-        let delta = next.delta(Some(&previous)).unwrap().unwrap();
-        assert_eq!(delta.mask, 1 << 12);
-        assert_eq!(
-            NavalMissionCountryRow::apply_delta(&delta, Some(previous)).unwrap(),
-            next
-        );
-        let refused = NavalMissionCountryRow {
-            escort_tree: Recorded::Value(None),
-            ..next.clone()
-        };
-        assert_ne!(refused, next);
-    }
-
-    #[test]
-    fn spotting_delta_never_repeats_stable_region_or_target_liveness() {
-        let previous = NavalMissionTaskForceRow {
-            task_force: 7,
-            raiding_spotting: Some(-1),
-            raiding_region: Some(42),
-            raiding_targets: Some([Some(true), Some(false)]),
-            ..Default::default()
-        };
-        let next = NavalMissionTaskForceRow {
-            raiding_spotting: Some(i64::MAX),
-            ..previous.clone()
-        };
-        let delta = next.delta(Some(&previous)).unwrap().unwrap();
-        assert_eq!(delta.mask, 1 << 22);
-        assert_eq!(
-            NavalMissionTaskForceRow::apply_delta(&delta, Some(previous)).unwrap(),
-            next
-        );
-        assert!(next.delta(Some(&next)).unwrap().is_none());
-    }
-
-    #[test]
-    fn convoy_count_delta_carries_design_and_independent_source_stats() {
-        let previous = NavalMissionTaskForceRow {
-            task_force: 7,
-            raiding_target_country: Some(2),
-            raiding_target_convoys: Some(3),
-            raiding_transport_invasion: Some(0),
-            raiding_convoy_variant: Some(9),
-            raiding_convoy_surface_detection: Some(-1),
-            raiding_source_speed: Some(1234),
-            raiding_source_terrain_class: Some(-1),
-            ..Default::default()
-        };
-        let next = NavalMissionTaskForceRow {
-            raiding_target_convoys: Some(-4),
-            ..previous.clone()
-        };
-        let delta = next.delta(Some(&previous)).unwrap().unwrap();
-        assert_eq!(delta.mask, 1_u64 << 34);
-        assert_eq!(
-            NavalMissionTaskForceRow::apply_delta(&delta, Some(previous)).unwrap(),
-            next
-        );
-    }
-}

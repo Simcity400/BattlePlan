@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
-use dataset::handover::{self, Kept, Scalars};
+use dataset::handover::{self, Kept, Scalars, unit_of};
 use dataset::rows::{Population, reason};
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Identities, NAME, PAINT, Shape, Shown, State, TAG};
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Identities, NAME, PAINT, Shape, Shown, TAG};
 use game_model::peace::{
     ConferenceSpan, Identity, Joins, Outcome, PeaceGovernment, PeaceWarning, SettledAction, SettledSubject, SettledTransfer, Settlement, Tally, TallyRead, TallyStep,
 };
@@ -12,7 +12,7 @@ use replay_data::rows::{SettledPeaceAction, SettledPeaceSubject, SettledPeaceTra
 use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
-use crate::casualty_totals::{hour_of, number_of, one_record, put_why, why_of};
+use crate::casualty_totals::{hour_of, number_of, one_record, put_tag, put_why, tag_of, why_of};
 
 pub const PARTIAL: &str = "Peace deals or ownership were not recorded for part of the campaign before this date, so only the transfers seen are counted";
 pub const VP_NOT_RECORDED: &str = "Victory points of a transferred state are not recorded by this date";
@@ -163,19 +163,7 @@ fn opt_hour_of(r: &mut Reader<'_>) -> Result<Option<i32>, CodecError> {
     r.opt(hour_of)
 }
 
-fn put_tag(tag: &Arc<str>, w: &mut Writer) {
-    w.str(tag);
-}
-
-fn tag_of(r: &mut Reader<'_>) -> Result<Arc<str>, CodecError> {
-    r.str()
-}
-
 fn put_unit(_: &(), _: &mut Writer) {}
-
-fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
-    Ok(())
-}
 
 fn put_open_row(row: &(u32, u32, Arc<str>, i32), w: &mut Writer) {
     put_number(row.0, w);
@@ -1259,7 +1247,6 @@ impl Fold for TerritoryTransfers {
         self.shown.take_changed(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.settle_kept();
@@ -1267,28 +1254,12 @@ impl Fold for TerritoryTransfers {
 
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {

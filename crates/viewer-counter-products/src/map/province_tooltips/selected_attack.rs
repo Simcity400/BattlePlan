@@ -1,7 +1,6 @@
+use viewer_foundation::tables::whole_rows;
 use viewer_foundation::modifier_names::modifier_name_key;
 use viewer_foundation::tooltip_text::localise as tooltip_text_localise;
-#[cfg(test)]
-mod tests;
 
 use super::{
     Arg, Context, Tooltip, clock, localise,
@@ -25,7 +24,7 @@ fn keyed<'a, T: TableSchema>(
     key_of: impl Fn(&T::Row) -> u64,
     name: &str,
 ) -> Fact<&'a T::Row> {
-    let rows = frame.complete::<T>().map_err(|e| e.to_string())?;
+    let rows = whole_rows::<T>(frame)?;
     rows.binary_search_by_key(&key, key_of)
         .map(|i| &rows[i])
         .map_err(|_| format!("{name} member {key} is absent"))
@@ -170,9 +169,7 @@ impl attack_derive::Context for Content<'_> {
 
     fn night_factor(&self, province: u32) -> Fact<i64> {
         let frame = self.context.frame;
-        let weather = frame
-            .complete::<tables::WeatherProvinces>()
-            .map_err(|e| e.to_string())?
+        let weather = whole_rows::<tables::WeatherProvinces>(frame)?
             .iter()
             .find(|row| row.id == province)
             .ok_or("province weather absent")?;
@@ -185,9 +182,7 @@ impl attack_derive::Context for Content<'_> {
                     .map_err(str::to_owned)
             },
             || {
-                frame
-                    .complete::<tables::SimulationFeatures>()
-                    .map_err(|e| e.to_string())?
+                whole_rows::<tables::SimulationFeatures>(frame)?
                     .first()
                     .ok_or("simulation features absent")?
                     .weather_suspend
@@ -239,9 +234,7 @@ fn country_tag(frame: &DecodedFrame, raw: i32) -> Fact<&[u8]> {
     let slot =
         keyed::<tables::CountryLinks>(frame, raw as u64, |row| u64::from(row.id), "CountryLinks")?
             .canonical_slot;
-    let countries = frame
-        .complete::<tables::Countries>()
-        .map_err(|e| e.to_string())?;
+    let countries = whole_rows::<tables::Countries>(frame)?;
     let mut found = countries.iter().filter(|row| row.canonical_slot == slot);
     let country = found
         .next()

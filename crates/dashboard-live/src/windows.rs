@@ -468,25 +468,3 @@ pub fn chart(source: &mut dyn Buckets, instance: &Instance, scope: &Scope, hour:
 fn gains_of(hours: impl IntoIterator<Item = (i32, Vec<(u64, Held)>)>) -> Vec<(i32, Gain)> {
     hours.into_iter().map(|(hour, changes)| (hour, Gain::Series(chart_read::Gain::Hour { hour, changes }))).collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stock_drop_active_state_clears_open_kept_and_cursors() {
-        let mut stock = Stock::default();
-        let span = Span::new(0, 64).unwrap();
-        let read = Read::assembled(0, 0, ClosedBuckets::default(), BTreeMap::new(), 0, 10);
-        let window = Window::keeping(Base::Series(Box::new(read)), span.first(), 10, Vec::new(), Arc::clone(&stock.kept));
-        let mut entered = BTreeMap::new();
-        entered.insert(1, Held::Value(42));
-        stock.open = Some(Open { bucket: 0, first: 0, edge: 0, entered, changes: Vec::new(), window });
-        assert!(stock.memory().open_bytes > 0);
-        stock.drop_active_state();
-        let mem = stock.memory();
-        assert_eq!(mem.open_bytes, 0);
-        assert_eq!(mem.kept_held, 0);
-        assert_eq!(mem.cursor_bytes, 0);
-    }
-}

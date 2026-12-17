@@ -144,7 +144,7 @@ fn keyed<K>(column: ColumnMut<'_, K>, (key, identity): (Option<Col<kind::Figure>
     }
 }
 
-fn withheld(population: &Population) -> Option<String> {
+pub fn withheld(population: &Population) -> Option<String> {
     match (&population.refused, population.unplaced) {
         (Some(why), _) => Some(why.as_str().to_owned()),
         (None, 0) => None,
@@ -174,7 +174,7 @@ fn reason(text: &str) -> Reason {
     dataset::rows::reason(text)
 }
 
-fn text(t: &Table, row: usize, column: Option<usize>) -> Option<TextValue> {
+pub fn text(t: &Table, row: usize, column: Option<usize>) -> Option<TextValue> {
     match column.map(|c| t.cell(row, c)) {
         Some(Cell::Text(text)) => Some(text.clone()),
         _ => None,

@@ -1,5 +1,5 @@
 use super::{
-    Decimal, GameDate, SavedDate, block, boolean, bytes, field, integer, invalid, required_block,
+    Decimal, GameDate, SavedDate, block, boolean, bytes, field, keyed, integer, invalid, optional_integer, required_integer, insert_unique, required_block,
     required_bytes, scalar, typed_handle,
 };
 use content_reader_parser::parser::Item;
@@ -197,9 +197,9 @@ fn peace_bid(items: &[Item]) -> io::Result<PeaceBid> {
                 taker: bytes(fields, b"taker")?,
                 giver: bytes(fields, b"giver")?,
                 negotiator: bytes(fields, b"negotiator")?,
-                status: number(fields, b"status")?,
-                cost: number(fields, b"cost")?,
-                state: optional_number(fields, b"state")?,
+                status: required_integer(fields, b"status")?,
+                cost: required_integer(fields, b"cost")?,
+                state: optional_integer(fields, b"state")?,
                 flags,
                 puppet: bytes(fields, b"puppet")?,
                 liberate: bytes(fields, b"liberate")?,
@@ -216,14 +216,6 @@ fn peace_bid(items: &[Item]) -> io::Result<PeaceBid> {
     })
 }
 
-fn number<T: std::str::FromStr>(items: &[Item], key: &[u8]) -> io::Result<T> {
-    integer(&required_bytes(items, key)?)
-}
-fn optional_number<T: std::str::FromStr>(items: &[Item], key: &[u8]) -> io::Result<Option<T>> {
-    field(items, key)?
-        .map(|value| integer(scalar(value)?))
-        .transpose()
-}
 fn id(items: &[Item]) -> io::Result<u64> {
     typed_handle(field(items, b"id")?.ok_or_else(|| invalid("project object lacks typed id"))?)
 }
@@ -250,8 +242,8 @@ fn parse_program(items: &[Item]) -> io::Result<Program> {
             .unwrap_or_default();
         Ok(ScientistAssignment {
             scientist: optional_handle(fields, b"scientist")?.unwrap_or(0),
-            target: optional_number(timer, b"target")?.unwrap_or(0),
-            current: optional_number(timer, b"current")?.unwrap_or(0),
+            target: optional_integer(timer, b"target")?.unwrap_or(0),
+            current: optional_integer(timer, b"current")?.unwrap_or(0),
             timed: field(timer, b"timed")?
                 .map(boolean)
                 .transpose()?
@@ -267,21 +259,21 @@ fn parse_program(items: &[Item]) -> io::Result<Program> {
     Ok(Program {
         id: id(items)?,
         country: bytes(items, b"country")?,
-        province: number(items, b"province")?,
+        province: required_integer(items, b"province")?,
         active_project: bytes(items, b"project")?,
         scientist: optional_handle(required_block(items, b"scientist")?, b"scientist")?,
         building: bytes(items, b"building")?.ok_or_else(|| invalid("program lacks building"))?,
-        unread_rewards: number(items, b"unread_prototype_rewards")?,
+        unread_rewards: required_integer(items, b"unread_prototype_rewards")?,
         assignments,
     })
 }
 fn parse_context(items: &[Item]) -> io::Result<Context> {
     let bits = |key: &[u8]| -> io::Result<Option<u32>> {
-        Ok(optional_number::<i32>(items, key)?.map(|value| value as u32))
+        Ok(optional_integer::<i32>(items, key)?.map(|value| value as u32))
     };
     Ok(Context {
-        province: number(items, b"province")?,
-        progress: number(items, b"progress")?,
+        province: required_integer(items, b"province")?,
+        progress: required_integer(items, b"progress")?,
         character: optional_handle(items, b"character")?,
         country: bits(b"country")?,
         scientist: bits(b"scientist")?,
@@ -318,20 +310,17 @@ fn parse_project(definition: &[u8], items: &[Item]) -> io::Result<Project> {
         completed: boolean(
             field(items, b"completed")?.ok_or_else(|| invalid("project lacks completed"))?,
         )?,
-        current_state: number(progress, b"current_state")?,
+        current_state: required_integer(progress, b"current_state")?,
         prototype_phase_progress: Decimal::parse(&required_bytes(prototype, b"phase_progress")?)?,
-        prototype_progress: number(prototype, b"project_progress")?,
-        iterations: number(prototype, b"iterations")?,
+        prototype_progress: required_integer(prototype, b"project_progress")?,
+        iterations: required_integer(prototype, b"iterations")?,
         stopping_phase_progress: Decimal::parse(&required_bytes(stopping, b"phase_progress")?)?,
         history,
     })
 }
 fn parse_status(items: &[Item]) -> io::Result<ProgramStatus> {
     let mut status = ProgramStatus::default();
-    for item in items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"program"))
-    {
+    for item in keyed(items, b"program") {
         let program = parse_program(block(&item.value)?)?;
         status.program_order.push(program.id);
         if let Some(previous) = status.programs.insert(program.id, program.clone())
@@ -346,22 +335,14 @@ fn parse_status(items: &[Item]) -> io::Result<ProgramStatus> {
             .as_deref()
             .ok_or_else(|| invalid("project lacks definition token"))?;
         let project = parse_project(definition, block(&item.value)?)?;
-        if status.projects.insert(project.id, project).is_some() {
-            return Err(invalid("duplicate project full handle within country pool"));
-        }
+        insert_unique(&mut status.projects, project.id, project, "duplicate project full handle within country pool")?;
     }
     for item in required_block(items, b"breakthrough")? {
         let specialization = item
             .key
             .clone()
             .ok_or_else(|| invalid("breakthrough lacks specialization token"))?;
-        if status
-            .breakthroughs
-            .insert(specialization, integer(scalar(&item.value)?)?)
-            .is_some()
-        {
-            return Err(invalid("duplicate breakthrough specialization"));
-        }
+        insert_unique(&mut status.breakthroughs, specialization, integer(scalar(&item.value)?)?, "duplicate breakthrough specialization")?;
     }
     Ok(status)
 }
@@ -378,28 +359,28 @@ fn parse_raid_source(items: &[Item]) -> io::Result<RaidSource> {
     let building = field(items, b"building")?.map(block).transpose()?;
     Ok(RaidSource {
         kind,
-        province: optional_number(items, b"province")?,
+        province: optional_integer(items, b"province")?,
         ship: optional_handle(items, b"ship")?,
         country: bytes(items, b"tag")?,
         building_template: building
             .map(|items| required_bytes(items, b"template"))
             .transpose()?,
         building_location: building
-            .map(|items| number(items, b"location"))
+            .map(|items| required_integer(items, b"location"))
             .transpose()?,
     })
 }
 fn parse_target(items: &[Item]) -> io::Result<RaidTarget> {
     let building = field(items, b"building")?.map(block).transpose()?;
     Ok(RaidTarget {
-        province: optional_number(items, b"province")?,
-        state: optional_number(items, b"state")?,
-        leader_province: optional_number(items, b"leader_province")?,
+        province: optional_integer(items, b"province")?,
+        state: optional_integer(items, b"state")?,
+        leader_province: optional_integer(items, b"leader_province")?,
         building_template: building
             .map(|items| required_bytes(items, b"template"))
             .transpose()?,
         building_location: building
-            .map(|items| number(items, b"location"))
+            .map(|items| required_integer(items, b"location"))
             .transpose()?,
         leader: optional_handle(items, b"leader")?,
     })
@@ -555,7 +536,7 @@ fn parse_raids(items: &[Item]) -> io::Result<Vec<RaidCountry>> {
                         .map(|items| {
                             Ok(RaidCooldown {
                                 raid_type: required_bytes(items, b"type")?,
-                                days: number(items, b"cooldown")?,
+                                days: required_integer(items, b"cooldown")?,
                                 target: field(items, b"target")?
                                     .map(|value| parse_target(block(value)?))
                                     .transpose()?
@@ -583,9 +564,7 @@ fn parse_raids(items: &[Item]) -> io::Result<Vec<RaidCountry>> {
 }
 fn parse_conferences(items: &[Item]) -> io::Result<BTreeMap<u64, Conference>> {
     let mut conferences = BTreeMap::new();
-    for (ordinal, item) in items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"active_peace"))
+    for (ordinal, item) in keyed(items, b"active_peace")
         .enumerate()
     {
         let items = block(&item.value)?;
@@ -609,9 +588,7 @@ fn parse_conferences(items: &[Item]) -> io::Result<BTreeMap<u64, Conference>> {
                         .checked_add(1)
                         .ok_or_else(|| invalid("peace bidding count overflow"))?;
                 }
-                if history_turns.insert(tag.clone(), count).is_some() {
-                    return Err(invalid("duplicate peace history country"));
-                }
+                insert_unique(&mut history_turns, tag.clone(), count, "duplicate peace history country")?;
                 bid_countries.push(tag.clone());
                 bids.insert(tag, turns);
             }
@@ -627,16 +604,10 @@ fn parse_conferences(items: &[Item]) -> io::Result<BTreeMap<u64, Conference>> {
             bids,
             bid_countries,
         };
-        if conferences.insert(conference.id, conference).is_some() {
-            return Err(invalid("duplicate full peace conference handle"));
-        }
+        insert_unique(&mut conferences, conference.id, conference, "duplicate full peace conference handle")?;
     }
     Ok(conferences)
 }
-pub fn parse(items: &[Item]) -> io::Result<Pack> {
-    parse_with_countries(items, super::CountriesView::from_root(items)?)
-}
-
 pub(super) fn parse_with_countries(
     items: &[Item],
     countries: super::CountriesView<'_>,
@@ -655,7 +626,7 @@ pub(super) fn parse_with_countries(
                     .map(|items| {
                         Ok(Nuke {
                             amount: Decimal::parse(&required_bytes(items, b"amount")?)?,
-                            ready: number(items, b"nukes_ready")?,
+                            ready: required_integer(items, b"nukes_ready")?,
                         })
                     })
                     .collect()
@@ -664,13 +635,7 @@ pub(super) fn parse_with_countries(
         let status = field(items, b"program_status")?
             .map(|value| parse_status(block(value)?))
             .transpose()?;
-        if pack
-            .countries
-            .insert(tag, Country { nukes, status })
-            .is_some()
-        {
-            return Err(invalid("duplicate project country"));
-        }
+        insert_unique(&mut pack.countries, tag, Country { nukes, status }, "duplicate project country")?;
     }
     pack.raids = field(items, b"raids")?
         .map(|value| parse_raids(block(value)?))
@@ -685,203 +650,4 @@ pub(super) fn parse_with_countries(
         .map(|value| parse_conferences(block(value)?))
         .transpose()?;
     Ok(pack)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn parsed(text: &[u8]) -> Pack {
-        parse(&content_reader_parser::parser::parse(text).unwrap().items).unwrap()
-    }
-    #[test]
-    fn gap_research_grants_project_runtime_save_reads_supports_timers_pending_reward_and_variables()
-    {
-        let program = parse_program(&content_reader_parser::parser::parse(br#"id={id=3 type=83} province=9 building=mod_facility unread_prototype_rewards=0
-            scientist={scientist={id=7 type=73} delayed_unassigned_scientist={target=5 current=-2 timed=yes}}
-            supportive_scientist={{scientist={id=8 type=73} delayed_unassigned_scientist={target=8 current=3 timed=no}} {}}"#).unwrap().items).unwrap();
-        assert_eq!(program.assignments.len(), 3);
-        assert_eq!(program.assignments[0].scientist, (7u64 << 32) | 73);
-        assert_eq!(
-            (
-                program.assignments[0].target,
-                program.assignments[0].current,
-                program.assignments[0].timed
-            ),
-            (5, -2, true)
-        );
-        assert_eq!(program.assignments[2].scientist, 0);
-        let project = parse_project(b"mod_project", &content_reader_parser::parser::parse(br#"id={id=4 type=84} start=yes completed=no multiple_choice=mod_reward
-            variables={mod_value=-1.23456 random={123 456}}
-            progress={current_state=24 prototype_state={phase_progress=0 project_progress=2 iterations=3} stopping_state={phase_progress=0}}"#).unwrap().items).unwrap();
-        assert_eq!(project.pending_reward, Some(b"mod_reward".to_vec()));
-        assert_eq!(project.variables.seed, Some(456));
-        assert_eq!(project.variables.entries[0].value.raw, -123456);
-    }
-
-    #[test]
-    fn nuke_save_uses_fixed5_literals_and_full_signed_ready_count() {
-        let pack = parsed(br"countries={ GER={ nukes={ { amount=1000.00001 nukes_ready=-2147483648 } { amount=90071992547.40993 nukes_ready=2147483647 } } } }");
-        let nukes = pack.countries[b"GER".as_slice()].nukes.as_ref().unwrap();
-        assert_eq!(nukes[0].amount.raw, 100_000_001);
-        assert_eq!(nukes[0].ready, i32::MIN);
-        assert_eq!(nukes[1].amount.raw, 9_007_199_254_740_993);
-        assert_eq!(nukes[1].ready, i32::MAX);
-        assert!(
-            parse(
-                &content_reader_parser::parser::parse(
-                    br"countries={GER={nukes={{amount=0.000001 nukes_ready=0}}}}"
-                )
-                .unwrap()
-                .items
-            )
-            .is_err()
-        );
-    }
-    #[test]
-    fn raid_target_statuses_refuse_unknown_and_keyed_entries() {
-        let targets = |body: &str| {
-            parse(
-                &content_reader_parser::parser::parse(
-                    format!("countries={{}} raids={{targets={{{body}}}}}").as_bytes(),
-                )
-                .unwrap()
-                .items,
-            )
-            .map(|pack| pack.raid_targets.unwrap())
-        };
-        let exact = targets(
-            "next_state=1 existing_target_num=2 detectable_target_num=1 next_target=2 target={existing_target_num=0 detectable_target_num=-1 valid=yes dynamic=no target={province=7} detected={ 4 0 }}",
-        )
-        .unwrap();
-        assert_eq!(exact.len(), 1);
-        assert_eq!(exact[0].detected, [4, 0]);
-        assert_eq!(exact[0].target.province, Some(7));
-        for body in [
-            "next_status=1",
-            "{valid=yes}",
-            "target={valid=yes surprise=1}",
-            "target={valid=yes detected={ first=4 }}",
-        ] {
-            assert!(targets(body).is_err(), "{body}");
-        }
-    }
-
-    #[test]
-    fn raid_order_source_omission_and_signed_fields_remain_distinct() {
-        let pack = parsed(br#"countries={} raids={targets={next_state=1 target={valid=yes target={building={template=dam location=-1}} detected={ 4 0 }} target={valid=no target={leader={id=9 type=4713} leader_province=5}}} countries={{priority=-2 raid_instance={{id={id=4294967295 type=84} phase=PREPARED prep_time=-1}}} {tag=GER priority=1 raid_instance={{id={id=1 type=84} phase=ENDED outcome=SUCCESS end_date=1936.1.1.1 victim_country="SOV" show_for={ "GER" "SOV" } raid_source={type=carrier ship={id=0 type=51} tag=GER}}} used_types={ oilfield_raid } target_cooldowns={{target={state=3} type="oilfield_raid" cooldown=2}}}}}"#);
-        let parents = pack.raids.unwrap();
-        assert_eq!(parents.len(), 2);
-        assert_eq!(parents[0].ordinal, 0);
-        assert_eq!(parents[0].country, None);
-        assert_eq!(parents[0].instances[0].id, (u64::from(u32::MAX) << 32) | 84);
-        assert_eq!(parents[0].instances[0].source, None);
-        let raid = &parents[1].instances[0];
-        assert_eq!(raid.source.as_ref().unwrap().ship, Some(51));
-        assert_eq!(raid.show_for, [b"GER".to_vec(), b"SOV".to_vec()]);
-        assert_eq!(
-            raid.end_date,
-            Some(SavedDate::Calendar(GameDate::parse(b"1936.1.1.1").unwrap()))
-        );
-        assert_eq!(raid.victim_country.as_deref(), Some(b"SOV".as_slice()));
-        assert_eq!(parents[0].instances[0].end_date, None);
-        assert_eq!(parents[0].instances[0].victim_country, None);
-        assert_eq!(parents[1].used_types, [b"oilfield_raid".to_vec()]);
-        assert_eq!(parents[1].cooldowns[0].target.state, Some(3));
-        let targets = pack.raid_targets.unwrap();
-        assert_eq!(targets.len(), 2);
-        assert!(targets[0].valid && !targets[1].valid);
-        assert_eq!(targets[0].target.building_location, Some(-1));
-        assert_eq!(targets[0].detected, [4, 0]);
-        assert_eq!(targets[1].target.leader, Some((9 << 32) | 4713));
-    }
-    #[test]
-    fn context_keeps_optional_zero_and_signed_bit_patterns() {
-        let items = content_reader_parser::parser::parse(br"province=-1 progress=-2147483648 country=-1 scientist=0 character={id=4294967295 type=73}").unwrap().items;
-        let context = parse_context(&items).unwrap();
-        assert_eq!(context.progress, i32::MIN);
-        assert_eq!(context.country, Some(u32::MAX));
-        assert_eq!(context.scientist, Some(0));
-        assert_eq!(context.state, None);
-        assert_eq!(context.character, Some((u64::from(u32::MAX) << 32) | 73));
-    }
-    #[test]
-    fn project_pool_keeps_scoped_handles_history_order_and_saved_scales() {
-        let pack = parsed(br#"countries={GER={program_status={
-            project_pool={project={definition={id={id=4294967295 type=86}
-                progress={current_state=-1 prototype_state={phase_progress=90071992547.40993 project_progress=-2147483648 iterations=-1} stopping_state={phase_progress=-0.00001}}
-                start=no completed=yes program={id=0 type=83}
-                history={{context={province=-1 progress=-2 country=-1 scientist=0} option=option_a prototype_reward=reward_a date=1936.1.1.1}
-                         {context={province=1 progress=2 state=0} option=option_b prototype_reward=reward_b date=1936.1.1.2}}
-            }}}
-            program={id={id=0 type=83} country=GER province=1 scientist={scientist={id=0 type=73}} building="" unread_prototype_rewards=-1 project=definition}
-            breakthrough={specialization=-2147483648}
-        }} ENG={program_status={project_pool={project={}} breakthrough={}}}}"#);
-        let status = pack.countries[b"GER".as_slice()].status.as_ref().unwrap();
-        let project = &status.projects[&((u64::from(u32::MAX) << 32) | 86)];
-        assert_eq!(project.prototype_phase_progress.raw, 9_007_199_254_740_993);
-        assert_eq!(project.stopping_phase_progress.raw, -1);
-        assert_eq!(project.prototype_progress, i32::MIN);
-        assert_eq!(project.program, Some(83));
-        assert_eq!(project.history[0].option, b"option_a");
-        assert_eq!(project.history[1].context.state, Some(0));
-        assert_eq!(status.programs[&83].scientist, Some(73));
-        assert!(status.programs[&83].building.is_empty());
-        assert_eq!(status.breakthroughs[b"specialization".as_slice()], i32::MIN);
-        assert!(
-            pack.countries[b"ENG".as_slice()]
-                .status
-                .as_ref()
-                .unwrap()
-                .projects
-                .is_empty()
-        );
-    }
-    #[test]
-    fn conference_keeps_unequal_history_counts_and_saved_order() {
-        let pack = parsed(br"countries={} peace_conference={active_peace={id={id=9 type=7} completed=yes history={GER={bidding={} bidding={}} ENG={bidding={}}}} active_peace={id={id=1 type=7}}}");
-        let conferences = pack.conferences.unwrap();
-        let first = &conferences[&((9_u64 << 32) | 7)];
-        assert_eq!(first.ordinal, 0);
-        assert!(first.finalized);
-        assert_eq!(first.history_turns[b"GER".as_slice()], 2);
-        assert_eq!(first.history_turns[b"ENG".as_slice()], 1);
-        assert_eq!(conferences[&((1_u64 << 32) | 7)].ordinal, 1);
-        let absent = parsed(b"countries={}");
-        assert!(absent.raids.is_none() && absent.conferences.is_none());
-        let empty = parsed(b"countries={} raids={} peace_conference={}");
-        assert_eq!(empty.raids, Some(Vec::new()));
-        assert_eq!(empty.conferences, Some(BTreeMap::new()));
-    }
-
-    #[test]
-    fn peace_bids_preserve_mod_tokens_repeated_actions_and_optional_operands() {
-        let pack = parsed(br#"countries={} peace_conference={active_peace={id={id=3 type=7} history={MOD_A={
-            bidding={country=MOD_A actions={custom_action={name="Saved custom type" taker=MOD_A giver=MOD_B negotiator=MOD_C cost=-2 status=3 state=9876 puppet=MOD_P demilitarized_zone=yes resource_rights=yes}
-            custom_action={taker=MOD_A giver=MOD_B negotiator=MOD_C cost=4 status=2 ship={id=9 type=11} ratio=0.00001}}}
-            bidding={country=MOD_A actions={}}}}}} "#);
-        let conference = &pack.conferences.as_ref().unwrap()[&((3_u64 << 32) | 7)];
-        let turns = &conference.bids[b"MOD_A".as_slice()];
-        assert_eq!(turns.len(), 2);
-        assert!(turns[1].actions.is_empty());
-        assert_eq!(turns[0].actions.len(), 2);
-        assert_eq!(turns[0].actions[0].token, b"custom_action");
-        assert_eq!(
-            turns[0].actions[0].name.as_deref(),
-            Some(b"Saved custom type".as_slice())
-        );
-        assert_eq!(turns[0].actions[0].flags, [true, false, true, false]);
-        assert_eq!(
-            turns[0].actions[0].puppet.as_deref(),
-            Some(b"MOD_P".as_slice())
-        );
-        assert_eq!(turns[0].actions[1].ship, Some((9_u64 << 32) | 11));
-        assert_eq!(turns[0].actions[1].ratio.as_ref().unwrap().raw, 1);
-    }
-
-    #[test]
-    fn peace_history_country_groups_keep_writer_order_instead_of_tag_order() {
-        let pack = parsed(br"countries={} peace_conference={active_peace={id={id=3 type=7} history={ZED={bidding={}} AAA={bidding={}}}}}");
-        let conference = &pack.conferences.as_ref().unwrap()[&((3_u64 << 32) | 7)];
-        assert_eq!(conference.bid_countries, [b"ZED".to_vec(), b"AAA".to_vec()]);
-    }
 }

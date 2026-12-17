@@ -57,7 +57,6 @@ pub const COLUMNS: OptionSpec = OptionSpec { name: "columns", label: "Columns", 
 pub const FOLD: &str = "fold";
 pub const TRUE_TIME: &str = "true";
 pub const MONTH_AXIS: OptionSpec = OptionSpec { name: "time", label: "Time Axis", kind: OptionKind::Choice { choices: &[(FOLD, "Fold Unrecorded Months"), (TRUE_TIME, "True Time")], default: FOLD } };
-pub const MONTH_CHART: [OptionSpec; 3] = [WINDOW, COLUMNS, MONTH_AXIS];
 
 pub fn months(options: &Options) -> Option<Months> {
     options.get(COLUMNS.name)?;

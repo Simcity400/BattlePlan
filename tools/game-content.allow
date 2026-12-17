@@ -5,15 +5,6 @@
 .github/workflows/release-candidate.yml our CI workflows
 .github/workflows/release.yml our CI workflows
 .github/workflows/rust-cache.yml our CI workflows
-crates/content-reader-image/src/native/testdata/adobe_cmyk.jpg 7x9 and 11x13 pixel images we encoded with the IJG tools for the JPEG decoder tests (#136)
-crates/content-reader-image/src/native/testdata/arithmetic.jpg 7x9 and 11x13 pixel images we encoded with the IJG tools for the JPEG decoder tests (#136)
-crates/content-reader-image/src/native/testdata/baseline_420.jpg 7x9 and 11x13 pixel images we encoded with the IJG tools for the JPEG decoder tests (#136)
-crates/content-reader-image/src/native/testdata/progressive.jpg 7x9 and 11x13 pixel images we encoded with the IJG tools for the JPEG decoder tests (#136)
-crates/content-reader-image/src/native/testdata/smartscale_4.jpg 7x9 and 11x13 pixel images we encoded with the IJG tools for the JPEG decoder tests (#136)
-crates/content-reader-layers/src/content/testdata/zipcrypto_deflated.zip archives we wrote whose members hold made-up bytes, for the encrypted-archive tests (#136)
-crates/content-reader-layers/src/content/testdata/zipcrypto_mixed.zip archives we wrote whose members hold made-up bytes, for the encrypted-archive tests (#136)
-crates/content-reader-layers/src/content/testdata/zipcrypto_stored.zip archives we wrote whose members hold made-up bytes, for the encrypted-archive tests (#136)
-crates/content-reader-sound/src/fixtures/synthetic-tone.ogg a sine tone we generated for the music reader test (#156)
 packaging/windows/assets/icon.svg the desktop app's icons, drawn for BattlePlan (#9)
 crates/recorder-app/icons/icon.ico the recorder tray app's icons, drawn for BattlePlan
 crates/recorder-app/icons/icon.svg the recorder tray app's icons, drawn for BattlePlan
@@ -33,4 +24,3 @@ crates/scene-text/fonts/LICENSE-Inter.txt copied-text the Inter font's SIL Open 
 crates/scene-text/fonts/theme/*.ttf the theme fonts (SIL OFL 1.1): Fraunces, Source Serif 4, IBM Plex Mono, IBM Plex Sans Condensed, Space Grotesk, Space Mono and Manrope from their official releases, subset to Latin
 crates/scene-text/fonts/theme/LICENSE-*.txt copied-text the theme fonts' SIL Open Font Licenses, the standard text every OFL font ships
 packaging/linux/appimage/AppImage-type2-runtime-LICENSE.txt copied-text the AppImage Type 2 runtime's MIT licence and static-library notice, standard upstream licence text
-crates/recorder-app/fixtures/tray-icons/*.png the recorder tray icon in every state, drawn for BattlePlan by the signed-off icon generator, the expected pictures of its pixel test

@@ -280,6 +280,3 @@ impl Writer for AirMissions {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

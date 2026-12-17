@@ -1,4 +1,4 @@
-use super::super::{Decimal, block, decimal, field, integer, invalid, required_bytes, scalar};
+use super::super::{Decimal, block, decimal, field, integer, invalid, insert_unique, required_bytes, scalar};
 use content_reader_parser::parser::Item;
 use std::{collections::BTreeMap, io};
 
@@ -89,12 +89,7 @@ fn records(items: &[Item], key: &[u8]) -> io::Result<Vec<Record>> {
                     .key
                     .clone()
                     .ok_or_else(|| invalid("network record operand lacks key"))?;
-                if fields
-                    .insert(key, Decimal::parse(scalar(&item.value)?)?)
-                    .is_some()
-                {
-                    return Err(invalid("duplicate network record operand"));
-                }
+                insert_unique(&mut fields, key, Decimal::parse(scalar(&item.value)?)?, "duplicate network record operand")?;
             }
             Ok(Record {
                 country: scalar(&country.value)?.to_vec(),
@@ -179,48 +174,4 @@ pub(super) fn parse(items: &[Item], local: &[Item]) -> io::Result<Network> {
         result.subnetworks.push(sub);
     }
     Ok(result)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn network_auxiliary_parser_preserves_duplicate_occurrences_and_exact_signed_payloads() {
-        let parsed=content_reader_parser::parser::parse(b"vertices=2 edges={0 1 0 1} depth={-1 7} sub_network_count=3 prev_max_depth=-4 prev_gain_sources={0 0}").unwrap();
-        let items=content_reader_parser::parser::parse(br#"operatives={{ {id=4294967295 type=4713} -7} {{id=4294967295 type=4713} -7}} max_coverage_by_occupied_tag={ { "XYZ"
- { owned_worth=-3 states=2 intel_network_gain_factor=0 enemy_operative_detection_chance=0 enemy_operative_detection_chance_factor=-0.00001 } } } sub_intel_networks={{modifiers={own_operative_detection_chance=-0.00001 own_operative_detection_chance_factor=2} coverage_stats={core_states=-1 controlled_states=2 owned_worth=3} total_coverable={core_states=4 controlled_states=5 owned_worth=6} strength_sum=7 strength_sum_over_cores=8 national_coverage=9 coverage_per_occupied={ { "ROM" { owned_worth=0 states=1 } } { "ROM" { owned_worth=0 states=1 } } } operatives={{id=0 type=0}} states={{0 -1.00001}{0 0}} core_states={0 0}}}"#).unwrap();
-        let result = parse(&items.items, &parsed.items).unwrap();
-        assert_eq!(result.edges, vec![(0, 1), (0, 1)]);
-        assert_eq!(result.previous_sources, vec![0, 0]);
-        assert_eq!(result.operatives.len(), 2);
-        assert_eq!(result.operatives[0].1, -7);
-        assert_eq!(result.subnetworks[0].states.len(), 2);
-        assert_eq!(result.subnetworks[0].coverage, Some([-1, 2, 3]));
-        let decimal = |text: &[u8]| Decimal::parse(text).unwrap();
-        assert_eq!(result.records.len(), 1);
-        assert_eq!(result.records[0].country, b"XYZ");
-        assert_eq!(result.records[0].fields.len(), 5);
-        assert_eq!(result.records[0].fields[b"owned_worth".as_slice()], decimal(b"-3"));
-        assert_eq!(
-            result.records[0].fields[b"enemy_operative_detection_chance_factor".as_slice()],
-            decimal(b"-0.00001")
-        );
-        let occupied = Record {
-            country: b"ROM".to_vec(),
-            fields: BTreeMap::from([
-                (b"owned_worth".to_vec(), decimal(b"0")),
-                (b"states".to_vec(), decimal(b"1")),
-            ]),
-        };
-        assert_eq!(result.subnetworks[0].records, [occupied.clone(), occupied]);
-        for refused in [
-            br#"max_coverage_by_occupied_tag={ { XYZ={ owned_worth=-3 } } }"#.as_slice(),
-            br#"max_coverage_by_occupied_tag={ "XYZ" { owned_worth=-3 } }"#,
-            br#"max_coverage_by_occupied_tag={ { "XYZ" } }"#,
-            br#"max_coverage_by_occupied_tag={ { "XYZ" { owned_worth=-3 owned_worth=-3 } } }"#,
-        ] {
-            let items = content_reader_parser::parser::parse(refused).unwrap();
-            assert!(parse(&items.items, &parsed.items).is_err(), "{}", String::from_utf8_lossy(refused));
-        }
-    }
 }

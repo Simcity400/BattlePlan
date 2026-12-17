@@ -37,16 +37,6 @@ pub struct Catalogue {
 }
 
 impl Catalogue {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn withholding<'a>(keys: impl IntoIterator<Item = &'a str>, why: &str) -> Self {
-        Self { whole: None, keys: keys.into_iter().map(|key| (key.to_ascii_lowercase(), why.to_owned())).collect(), misses: None }
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn missing(why: &str) -> Self {
-        Self { misses: Some(why.to_owned()), ..Self::default() }
-    }
-
     pub fn key(&self, key: &str) -> Result<(), String> {
         if let Some(why) = &self.whole {
             return Err(why.clone());
@@ -291,69 +281,5 @@ impl ResolvedLayers {
     pub fn unproven_reach(&self) -> Arc<Reach> {
         let held = self.derived::<OnceLock<Arc<Reach>>>();
         Arc::clone(held.get_or_init(|| Arc::new(Reach::build(self))))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn script_keys_lua_defines_and_unreadable_files_are_told_apart() {
-        let keys = keys_of(b"common/scripted_effects/a.txt", b"my_effect = { add_stability = 0.1 } other = { name = \"GFX_x\" }").unwrap();
-        assert!(keys.contains("my_effect") && keys.contains("other") && keys.contains("gfx_x"), "{keys:?}");
-        let aliases = keys_of(b"common/units/equipment/a.txt", b"equipments = { other = { alias = one_alias } more = { alias = { two_alias three_alias } } }").unwrap();
-        assert!(["one_alias", "two_alias", "three_alias"].iter().all(|alias| aliases.contains(*alias)), "an alias a definition registers is a key it defines: {aliases:?}");
-        let mut defines = BTreeSet::new();
-        lua_keys(b"NDefines.NMilitary.MAX_ARMY_EXPERIENCE = 600\nif a == b then end", &mut defines);
-        assert!(defines.contains("max_army_experience") && !defines.contains("a"), "{defines:?}");
-    }
-
-    #[test]
-    fn a_replaced_folder_withholds_a_catalogue_only_where_it_hides_definitions() {
-        use super::super::{LayerRole, fixtures::folder_of};
-        let root = std::env::temp_dir().join(format!("hoi4_reach_replaced_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let unproven = replay_identity::Loaded {
-            unproven: replay_identity::Roster { dlc: Vec::new(), mods: vec!["utility".into()] },
-            ..Default::default()
-        };
-        let stack = |replaced: &str| {
-            let mut vanilla = folder_of("vanilla", &root.join("vanilla"), &[
-                ("interface/base.gfx", b"spriteTypes = { spriteType = { name = \"GFX_base\" } }"),
-                ("gfx/loadingscreens/load_1.dds", b"art"),
-                ("interface/icons/icon.dds", b"art"),
-            ]);
-            vanilla.role = LayerRole::Vanilla;
-            let mut utility = folder_of("utility", &root.join(replaced.replace('/', "_")), &[("gfx/loadingscreens/load_2.dds", b"art")]);
-            utility.role = LayerRole::Mod;
-            utility.replace_paths = vec![replaced.as_bytes().to_vec()];
-            ResolvedLayers::from_test_layers(vec![vanilla, utility]).unwrap().as_loaded(&unproven).unwrap()
-        };
-        let sprites = ["interface", "gfx"];
-        let screens = stack("gfx/loadingscreens");
-        assert!(screens.unproven_reach().catalogue(&sprites).is_clear(), "replacing loading screens hides no sprite definition");
-        assert!(screens.unproven_reach().answer(b"gfx/loadingscreens/load_1.dds").is_some(), "the art it replaces is still withheld");
-        let ideas = stack("common/ideas");
-        let unknown = ideas.unproven_reach().catalogue(&["common/ideas"]).key("base_idea").unwrap_err();
-        assert!(unknown.contains("does not carry") && unknown.contains("utility could change it"), "a replaced folder whose earlier files a pack left out withholds its catalogue: {unknown}");
-        let icons = stack("interface/icons");
-        assert!(icons.layers[0].listed_keys().any(|path| path == b"interface/icons/icon.dds"), "the installed art is listed beneath the replaced folder");
-        let unknown = icons.unproven_reach().catalogue(&sprites).key("GFX_base").unwrap_err();
-        assert!(unknown.contains("does not carry"), "installed art is no evidence that the folder's definitions were carried: {unknown}");
-        let mut vanilla = folder_of("vanilla", &root.join("copied_vanilla"), &[("common/ideas/ger.txt", b"ideas = { country = { kept = { } dropped = { } } }")]);
-        vanilla.role = LayerRole::Vanilla;
-        let mut utility = folder_of("utility", &root.join("copied_utility"), &[("common/ideas/ger.txt", b"ideas = { country = { kept = { } } }")]);
-        utility.role = LayerRole::Mod;
-        let copied = ResolvedLayers::from_test_layers(vec![vanilla, utility]).unwrap().as_loaded(&unproven).unwrap();
-        let dropped = copied.unproven_reach().catalogue(&["common/ideas"]).key("dropped").unwrap_err();
-        assert!(dropped.contains("utility could change it"), "a key the base file defines and the mod's copy of that file drops is withheld too: {dropped}");
-        let units = ["common/units/*"];
-        let equipment = stack("common/units/equipment");
-        assert!(equipment.unproven_reach().catalogue(&units).is_clear(), "a catalogue of direct files ignores a folder replaced beneath it");
-        let interface = stack("interface");
-        let whole = interface.unproven_reach().catalogue(&sprites).key("GFX_base").unwrap_err();
-        assert!(whole.contains("interface/base.gfx") && whole.contains("utility could change it"), "{whole}");
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

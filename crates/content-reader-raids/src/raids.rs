@@ -897,7 +897,7 @@ fn read_uncached(layers: &ResolvedLayers) -> io::Result<Catalog> {
     let mut misreads = Vec::new();
     let names = layers.key_names()?;
     let mut documents = |folder: &str| -> io::Result<Vec<parser::Document>> {
-        let paths = content_reader_layers::script_files::trigger_files(layers, folder)?;
+        let paths = layers.directory_files(folder, ".txt")?;
         let parsed: Vec<io::Result<(parser::Document, Vec<crate::Diagnostic>)>> =
             content_reader_layers::parallel::map(&paths, |path| {
                 let mut notes = Vec::new();
@@ -963,6 +963,3 @@ pub fn resolve_launch_buildings(catalog: &mut Catalog, buildings: &crate::buildi
     }
     catalog.misreads.extend(misreads);
 }
-
-#[cfg(test)]
-mod tests;

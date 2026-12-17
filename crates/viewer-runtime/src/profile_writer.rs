@@ -115,6 +115,3 @@ pub fn profile_flush() {
         sink.flush();
     }
 }
-
-#[cfg(test)]
-mod tests;

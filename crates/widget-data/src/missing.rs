@@ -174,7 +174,7 @@ pub fn met(reason: &str, cause: Option<&Cause>, hour: Option<i32>) {
 }
 
 pub fn met_reason(reason: &Reason, hour: Option<i32>) {
-    met(reason.as_str(), reason.cause(), hour);
+    met(reason.as_str(), None, hour);
 }
 
 impl From<Missing> for Arc<str> {
@@ -192,5 +192,19 @@ impl From<&Missing> for Arc<str> {
 impl From<Missing> for String {
     fn from(missing: Missing) -> String {
         missing.as_str().to_owned()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Population {
+    pub refused: Option<Reason>,
+    pub unplaced: u32,
+    pub breakdown: Option<Reason>,
+}
+
+impl Population {
+    pub fn memory_bytes(&self) -> usize {
+        self.refused.as_deref().map_or(0, str::len)
+            .saturating_add(self.breakdown.as_deref().map_or(0, str::len))
     }
 }

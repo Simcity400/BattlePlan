@@ -87,9 +87,7 @@ fn assigned(cell: &Cell) -> Option<TextValue> {
 
 pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     if let Some(Side::Read(labels)) = beside.of(LABELS.dataset)
         && labels.missing.is_none()
         && holders(&labels.table, tag).next().is_none()
@@ -238,68 +236,3 @@ pub static LIVE: View = View {
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
     program: Program::Stamped(views::Stamped::Card(project)),
 };
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use views::{OptionValue, Side};
-    use widget_models::card::col;
-    use widget_data::model::RowKey;
-
-    use super::*;
-    use crate::projects::tests::projects_campaign;
-    use crate::projects::{ALREADY_COMPLETE, DATASET, NOT_RECORDED_AT_DATE};
-
-    #[test]
-    fn special_projects_live_card_orders_active_and_completed_projects_with_scientists_and_dates() {
-        assert_eq!(LIVE.hosted(), Ok(()));
-        let campaign = projects_campaign();
-        let states = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&DATASET), &PROJECTS.instance(PROJECTS.defaults()));
-        let countries = dataset_fixtures::states(
-            &campaign,
-            dataset::Registration::Chain(&dataset::countries::DATASET),
-            &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()),
-        );
-
-        let project_at = |tag: Option<&str>, hour: i32| {
-            let options = LIVE.options(tag.map(|t| ("country".to_owned(), OptionValue::Country(Some(Arc::from(t)))))).unwrap();
-            let sides = [Side::Read(Arc::new(countries[&hour].clone()))];
-            let beside = Beside::new(LIVE.beside(), &sides);
-            project(&options, &states[&hour], &Population::default(), &beside, hour)
-        };
-
-        assert_eq!(project_at(None, 10).unwrap_err(), views::common::choose_country());
-        assert!(project_at(Some("KZZ"), 10).unwrap_err() == views::common::country_absent());
-        assert_eq!(project_at(Some("KQB"), 10).unwrap_err(), views::not_recorded(NOT_RECORDED_AT_DATE));
-
-        let m10 = project_at(Some("KQA"), 10).unwrap();
-        let keys10: Vec<&str> = m10.rows.rows().iter().map(|r| r.key.as_str()).collect();
-        assert_eq!(
-            keys10,
-            ["__running", "KQA#0/p/100/1", "KQA#0/p/100/2", "__completed", "KQA#0/p/100/4"],
-            "In Progress, then one Completed section; an undated project is listed there, naming why"
-        );
-        let title_col = m10.rows.column(col::TITLE).unwrap();
-        let sub_col = m10.rows.column(col::SUB).unwrap();
-        let date_col = m10.rows.column(col::DATE).unwrap();
-        let detail_col = m10.rows.column(col::DETAIL).unwrap();
-        for row in [1, 2, 4] {
-            assert_eq!(m10.rows.cell(row, detail_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some(DETAIL), "every project row opens its special project window");
-        }
-        assert_eq!(m10.rows.cell(1, title_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Prism Beam"));
-        let scientist = |key: &str| widget_models::card::tip_rows_of(&m10, key).into_iter().find(|(label, _)| label == "Scientist").map(|(_, value)| value);
-        assert_eq!(scientist("KQA#0/p/100/1").as_deref(), Some("Dr. Maren Kolv"), "the scientist is in the hover card");
-        assert_eq!(m10.rows.cell(1, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Optics Lab"));
-        assert_eq!(scientist("KQA#0/p/100/2").as_deref(), Some("Prof. Taro Veln"));
-        assert_eq!(m10.rows.cell(2, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Propulsion Works \u{00b7} Paused"));
-        assert!(matches!(m10.rows.cell(4, date_col), Cell::Text(TextValue::NotRecorded(r)) if r.as_str() == ALREADY_COMPLETE));
-
-        let m24 = project_at(Some("KQA"), 24).unwrap();
-        let done_row = m24.rows.position(&RowKey::from("KQA#0/p/100/1")).expect("completed prism beam");
-        let date_col = m24.rows.column(col::DATE).unwrap();
-        assert_eq!(m24.rows.cell(done_row, date_col), &Cell::Int(20));
-        let done_scientist = widget_models::card::tip_rows_of(&m24, "KQA#0/p/100/1").into_iter().find(|(label, _)| label == "Scientist");
-        assert_eq!(done_scientist, None, "a completed project with no scientist assigned gives no scientist row, never No Scientist beside a project someone finished");
-    }
-}

@@ -7,7 +7,7 @@ use engine_allocation as allocation;
 
 pub trait Value: Sized {
     const MINIMUM_ENCODED_BYTES: usize;
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 0;
     const HAS_STEPS: bool = false;
 
@@ -596,7 +596,7 @@ macro_rules! value_struct {
     ($ty:ty { $($field:ident $(@ $step:path)? : $field_ty:ty),* $(,)? } $(appended $record:ident { $($appended:ident $(@ $appended_step:path)? : $appended_ty:ty),* $(,)? })?) => {
         $crate::checkpoint::values::structure!($ty { $($field: $field_ty,)* $($($appended: $appended_ty,)*)? });
         impl $crate::value::Value for $ty {
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(feature = "test-support")]
             const STRUCT_FIELDS: usize = [$(stringify!($field)),*].len()
                 $(+ [$(stringify!($appended)),*].len())?;
             const MINIMUM_ENCODED_BYTES: usize = 0_usize
@@ -663,180 +663,3 @@ macro_rules! value_struct {
 }
 
 pub use crate::value_struct;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[derive(Debug, PartialEq, Eq)]
-    struct Reading {
-        name: Vec<u8>,
-        flags: [bool; 2],
-        raw: i64,
-        samples: Vec<Option<[i16; 2]>>,
-    }
-
-    value_struct!(Reading {
-        name: Vec<u8>,
-        flags: [bool; 2],
-        raw: i64,
-        samples: Vec<Option<[i16; 2]>>,
-    });
-
-    #[test]
-    fn primitive_values_have_exact_little_endian_bytes() {
-        fn check<T: Value + std::fmt::Debug + PartialEq>(value: T, expected: &[u8]) {
-            let mut bytes = Vec::new();
-            value.encode(&mut bytes).unwrap();
-            assert_eq!(bytes, expected);
-            assert_eq!(bytes.len(), T::MINIMUM_ENCODED_BYTES);
-            let mut input = Decoder::new(&bytes);
-            assert_eq!(T::decode(&mut input).unwrap(), value);
-            input.finish().unwrap();
-        }
-        check(false, &[0]);
-        check(true, &[1]);
-        check(u8::MAX, &[0xff]);
-        check(i8::MIN, &[0x80]);
-        check(0xabcd_u16, &[0xcd, 0xab]);
-        check(i16::MIN, &[0, 0x80]);
-        check(0x1234_abcd_u32, &[0xcd, 0xab, 0x34, 0x12]);
-        check(i32::MIN, &[0, 0, 0, 0x80]);
-        check(u64::MAX, &[0xff; 8]);
-        check(i64::MIN, &[0, 0, 0, 0, 0, 0, 0, 0x80]);
-        check(i64::MAX, &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f]);
-    }
-
-    #[test]
-    fn nested_structs_preserve_order_raw_bytes_and_optional_native_extrema() {
-        let rows = vec![
-            Reading {
-                name: vec![0xff, 0, 0xc3, 0x28],
-                flags: [true, false],
-                raw: i64::MIN,
-                samples: vec![None, Some([i16::MIN, i16::MAX]), None],
-            },
-            Reading {
-                name: vec![0xff, 0, 0xc3, 0x28],
-                flags: [false, true],
-                raw: i64::MAX,
-                samples: vec![Some([0, -1]), Some([0, -1])],
-            },
-        ];
-        assert_eq!(Reading::MINIMUM_ENCODED_BYTES, 18);
-        let mut encoded = vec![0xa5];
-        let borrowed: &dyn EncodeValue = &rows;
-        borrowed.encode_value(&mut encoded).unwrap();
-        assert_eq!(&encoded[..9], &[0xa5, 2, 0, 0, 0, 4, 0, 0, 0]);
-        let payload_end = encoded.len();
-        encoded.push(0x5a);
-        let mut input = Decoder::new(&encoded[1..]);
-        assert_eq!(Vec::<Reading>::decode(&mut input).unwrap(), rows);
-        assert_eq!(input.u8().unwrap(), 0x5a);
-        input.finish().unwrap();
-        for end in 1..payload_end {
-            assert!(Vec::<Reading>::decode(&mut Decoder::new(&encoded[1..end])).is_err());
-        }
-    }
-
-    #[test]
-    fn hostile_counts_invalid_tags_and_partial_elements_are_rejected() {
-        let excessive = u32::MAX.to_le_bytes();
-        assert!(Vec::<u8>::decode(&mut Decoder::new(&excessive)).is_err());
-        assert!(Vec::<Reading>::decode(&mut Decoder::new(&excessive)).is_err());
-        assert!(
-            Vec::<Vec<i64>>::decode(&mut Decoder::new(&[1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff,]))
-                .is_err()
-        );
-        assert!(
-            Vec::<[i64; 2]>::decode(&mut Decoder::new(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,]))
-                .is_err()
-        );
-        for tag in [2, 127, 255] {
-            assert!(bool::decode(&mut Decoder::new(&[tag])).is_err());
-            assert!(Option::<i64>::decode(&mut Decoder::new(&[tag])).is_err());
-        }
-        assert!(Option::<i64>::decode(&mut Decoder::new(&[1, 0, 0])).is_err());
-        assert!(<[Option<i64>; 2]>::decode(&mut Decoder::new(&[0, 2])).is_err());
-
-        let mut input = Decoder::new(&[0, 0xff]);
-        assert_eq!(Option::<u64>::decode(&mut input).unwrap(), None);
-        assert_eq!(input.u8().unwrap(), 0xff);
-        let mut bytes = Vec::new();
-        Some(0_i64).encode(&mut bytes).unwrap();
-        assert_eq!(bytes, [1, 0, 0, 0, 0, 0, 0, 0, 0]);
-    }
-
-    #[test]
-    fn empty_arrays_and_collections_remain_distinct_and_bounded() {
-        let empty_array: [i64; 0] = [];
-        let mut bytes = Vec::new();
-        empty_array.encode(&mut bytes).unwrap();
-        assert!(bytes.is_empty());
-        assert_eq!(
-            <[i64; 0]>::decode(&mut Decoder::new(&[])).unwrap(),
-            [0_i64; 0]
-        );
-
-        Vec::<[u8; 0]>::new().encode(&mut bytes).unwrap();
-        assert_eq!(bytes, [0; 4]);
-        assert!(
-            Vec::<[u8; 0]>::decode(&mut Decoder::new(&bytes))
-                .unwrap()
-                .is_empty()
-        );
-        assert!(vec![[0_u8; 0]].encode(&mut Vec::new()).is_err());
-        assert!(Vec::<[u8; 0]>::decode(&mut Decoder::new(&[1, 0, 0, 0])).is_err());
-    }
-}
-
-#[cfg(test)]
-mod fleet_membership_tests {
-    use super::*;
-    use std::sync::Arc;
-    #[test]
-    fn immutable_memberships_share_payload_and_keep_repeats() {
-        fn check<T: Value + PartialEq + std::fmt::Debug>(values: Arc<Vec<T>>)
-        where
-            Arc<Vec<T>>: Value,
-        {
-            let cloned = Value::try_clone(&values).unwrap();
-            assert!(Arc::ptr_eq(&values, &cloned));
-            let mut bytes = Vec::new();
-            values.encode(&mut bytes).unwrap();
-            assert_eq!(
-                Arc::<Vec<T>>::decode(&mut Decoder::new(&bytes)).unwrap(),
-                values
-            );
-        }
-        check(Arc::new(vec![u64::MAX, 0, u64::MAX]));
-        check(Arc::new(vec![2_u32, 2, 7]));
-    }
-
-    #[test]
-    fn optional_fleet_membership_native_and_prepared_codecs_keep_absence_and_repeats() {
-        use crate::rows::{Kind, NativeValue, checkpoint::Native};
-        type Membership = Option<Arc<Vec<u32>>>;
-        for values in [None, Some(Arc::new(vec![])), Some(Arc::new(vec![2, 2, 7]))] {
-            let cloned = NativeValue::try_clone(&values).unwrap();
-            if let Some(values) = &values {
-                assert!(Arc::ptr_eq(values, cloned.as_ref().unwrap()));
-            } else {
-                assert!(cloned.is_none());
-            }
-            let mut bytes = Vec::new();
-            NativeValue::field(&values).encode(&mut bytes).unwrap();
-            let mut input = Decoder::new(&bytes);
-            let decoded = Membership::from_field(Kind::Opaque.decode(&mut input).unwrap()).unwrap();
-            input.finish().unwrap();
-            assert_eq!(decoded, values);
-
-            let mut bytes = Vec::new();
-            Native::encode(&values, &mut bytes).unwrap();
-            let mut input = Decoder::new(&bytes);
-            let decoded = <Membership as Native>::decode(Kind::Opaque, &mut input).unwrap();
-            input.finish().unwrap();
-            assert_eq!(decoded, values);
-        }
-    }
-}

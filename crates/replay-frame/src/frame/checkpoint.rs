@@ -126,6 +126,3 @@ impl DecodedFrame {
         Ok(frame)
     }
 }
-
-#[cfg(test)]
-mod tests;

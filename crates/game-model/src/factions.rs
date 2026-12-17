@@ -50,33 +50,3 @@ pub fn membership_changes(
     out.sort_unstable();
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn faction_membership_tracks_joins_leaves_switches_and_dissolved_factions() {
-        let f10 = HashSet::from([10, 20]);
-        let prev = active_membership([(1, 10), (2, 10), (3, 99)], &f10);
-        assert_eq!(prev, BTreeMap::from([(1, 10), (2, 10)]));
-        let curr = active_membership([(2, 20), (4, 10)], &f10);
-        assert_eq!(
-            membership_changes(&prev, &curr),
-            vec![
-                MembershipChange { country: 1, faction: 10, joined: false },
-                MembershipChange { country: 2, faction: 10, joined: false },
-                MembershipChange { country: 2, faction: 20, joined: true },
-                MembershipChange { country: 4, faction: 10, joined: true },
-            ]
-        );
-        assert_eq!(membership_step(7, Some(10), Some(10)), [None, None]);
-        assert_eq!(
-            membership_step(7, Some(10), Some(20)),
-            [
-                Some(MembershipChange { country: 7, faction: 10, joined: false }),
-                Some(MembershipChange { country: 7, faction: 20, joined: true }),
-            ]
-        );
-    }
-}

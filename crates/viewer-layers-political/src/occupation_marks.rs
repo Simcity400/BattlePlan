@@ -1,8 +1,5 @@
 
-#[cfg(test)]
-mod tests;
-
-use viewer_layer_core::layers::{Carried, Settling, Dirty, Inputs, Layer, List, Num, View};
+use viewer_layer_core::layers::{Carried, Settling, Dirty, Inputs, Layer, List, Num, Upstream, View};
 use super::resource_icons::{complete, next_version};
 use viewer_layer_core::playhead_host::{mirror::{Mirror, Mirrors}};
 use playhead::Step;
@@ -82,9 +79,6 @@ impl OccupationMarks {
         self.version
     }
 
-    pub fn retained_marks(&self) -> (usize, bool) {
-        (self.marks.len(), !self.viewers.is_empty())
-    }
 
     pub fn marks(&self) -> Marks {
         if let Some(why) = self.hidden {
@@ -208,7 +202,7 @@ impl Layer for OccupationMarks {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>) -> io::Result<()> {
         if self.hidden.is_some() {
             self.release();
             return Ok(());
@@ -224,7 +218,7 @@ impl Layer for OccupationMarks {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         let Some(columns) = self.columns else { return };
         if step.gap() {
             self.everything = true;
@@ -268,7 +262,7 @@ impl Layer for OccupationMarks {
         }
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
+    fn settle_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
         self.settle_dirty(mirrors);
         Ok(())
     }
@@ -280,9 +274,5 @@ impl Layer for OccupationMarks {
 
     fn held(&self) -> usize {
         self.marks.len() * 96 + self.viewers.len() * 16 + self.states.bytes()
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }

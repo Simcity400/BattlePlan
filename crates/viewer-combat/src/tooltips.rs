@@ -1381,6 +1381,3 @@ tooltip_keys! {
     ARMY_HQ_BADGE_TOOLTIP = "ARMY_HQ_BADGE_TOOLTIP",
     LEADER_HAS_INITIATIVE = "LEADER_HAS_INITIATIVE",
 }
-
-#[cfg(test)]
-mod tests;

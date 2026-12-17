@@ -1,7 +1,0 @@
-# Verify content identity before recording facts
-
-The recorder packs game facts beside capture at low priority on half the available cores. Dropping the packing job cancels it and waits for it to stop. A recorder taking over a session preserves facts already packed for its content identity. For unpacked facts it verifies the current files against the recorded layer identities and names any withheld layer. Cached compressed chunks can be reused across packs.
-
-Scripted map demand is resolved before attachment, outside hourly capture. The resolver follows authored properties and localisation substitutions, including parameterized trigger keys and bracket properties assembled from multiple keys. A failed substitution still leaves authored alternatives to explore. A visited set prevents cycles from repeating work. An unused key alone does not demand a state read.
-
-[Game fact packing](../../crates/recorder/src/recording/game_facts.rs) · [Scripted map demand](../../crates/recorder/src/recording/scripted_map_demand.rs)

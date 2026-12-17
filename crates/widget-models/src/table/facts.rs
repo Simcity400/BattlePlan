@@ -10,10 +10,10 @@ use widget_data::value::Reason;
 use widget_data::{Art, Fact, Format, Formatted, Look, Ratio, Share, Shown, TextValue, Value};
 
 use super::model::{Band, Figure, FlagList, HeadGroup, Icons, Kind, Mark as MarkCell, Restates, Segment, SortKey, Status, TableCell, TableModel, TipFigure, TipLine, TipTone, Tone as CellTone, Who};
+pub use crate::heat::matrix_facts::name_of;
 
 pub const RANK: &str = "Rank";
 pub const NONE: &str = "None";
-pub const NO_MARK: &str = "The game shows none here";
 pub const WON: &str = "Won";
 pub const LOST: &str = "Lost";
 pub const RATE: &str = "Win rate";
@@ -62,10 +62,6 @@ impl Field {
             Field::Rank => "rank".to_owned(),
         }
     }
-}
-
-pub fn name_of(t: &TextValue) -> Formatted {
-    format_text(t, &FormatOptions { figure: Some("Name"), ..FormatOptions::default() })
 }
 
 pub fn text_of(t: &TextValue) -> Formatted {

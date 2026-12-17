@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use crate::model::{DeltaError, Model};
 use crate::model::cell::{Cell, RowKey};
-use crate::model::codec::{Codec, CodecError, Reader, Writer};
 use crate::model::table::{Column, DUPLICATE_KEY, Row, UNKNOWN_COLUMN, UNKNOWN_ROW, WRONG_WIDTH};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,7 +194,7 @@ impl<C: Clone> Log<C> {
     }
 }
 
-impl<C: Clone + PartialEq + Codec> Model for Log<C> {
+impl<C: Clone + PartialEq> Model for Log<C> {
     type Delta = LogDelta<C>;
 
     fn check(&self) -> Result<(), crate::model::Refusal> {
@@ -246,63 +245,5 @@ impl<C: Clone + PartialEq + Codec> Model for Log<C> {
             self.update(key, *column as usize, cell.clone());
         }
         Ok(())
-    }
-}
-
-impl<C: Codec> Codec for Log<C> {
-    fn encode(&self, w: &mut Writer) {
-        w.list(&self.columns, |w, c| c.encode(w));
-        w.opt(&self.limit, |w, l| w.u64(u64::from(*l)));
-        w.u64(self.dropped);
-        w.usize(self.rows.len());
-        for r in &self.rows {
-            r.encode(w);
-        }
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let columns = r.list(Column::decode)?;
-        let limit = r.opt(|r| u32::try_from(r.u64()?).ok().and_then(NonZeroU32::new).map(NonZeroU32::get).ok_or(CodecError::BadNumber))?;
-        let dropped = r.u64()?;
-        let rows = r.list(Row::<C>::decode)?;
-        let mut log = Log { columns: columns.into(), limit: None, dropped, ..Log::default() };
-        for row in rows {
-            let key = row.key.clone();
-            log.append(row.key, row.cells).map_err(|e| match e {
-                AppendError::DuplicateKey => CodecError::Refused(crate::model::Refusal::new(DUPLICATE_KEY).row(key)),
-                AppendError::Width => CodecError::Refused(crate::model::Refusal::new(WRONG_WIDTH).row(key)),
-                AppendError::Overflow => CodecError::BadNumber,
-            })?;
-        }
-        if limit.is_some_and(|l| log.rows.len() > l as usize) {
-            return Err(CodecError::BadNumber);
-        }
-        log.limit = limit;
-        Ok(log)
-    }
-}
-
-impl<C: Codec> Codec for LogDelta<C> {
-    fn encode(&self, w: &mut Writer) {
-        w.opt(&self.reset, |w, t| t.encode(w));
-        w.u64(self.dropped);
-        w.list(&self.appended, |w, r| r.encode(w));
-        w.list(&self.cells, |w, (k, c, cell)| {
-            k.encode(w);
-            w.u64(u64::from(*c));
-            cell.encode(w);
-        });
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let reset = r.opt(Log::<C>::decode)?;
-        let dropped = r.u64()?;
-        let appended = r.list(Row::<C>::decode)?;
-        let cells = r.list(|r| {
-            let key = RowKey::decode(r)?;
-            let c = u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
-            Ok((key, c, C::decode(r)?))
-        })?;
-        Ok(LogDelta { reset, dropped, appended, cells })
     }
 }

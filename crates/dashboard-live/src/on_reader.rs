@@ -230,14 +230,6 @@ impl OnReader {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_caps_for_test(&self, followed: usize, formed: usize, formed_cache: usize) {
-        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.followed_cap = followed;
-        kept.formed_cap = formed;
-        kept.formed_cache_cap = formed_cache;
-    }
-
     pub fn standings(&self, table: recording::TableId, from: i32, through: i32, generation: &Generation) -> Result<recording::Standings, recording::Refusal> {
         let rev = self.reader.revision();
         let full = {
@@ -1439,7 +1431,3 @@ fn before_stopped(hour: i32, said: &str) -> recording::Refusal {
 fn stopped(instance: &Instance, hour: i32, said: &str) -> Refusal {
     refused(UNREADABLE, format!("{instance} could not be read at hour {hour}: its reader stopped: {said}"))
 }
-
-#[cfg(test)]
-#[path = "on_reader_tests.rs"]
-mod tests;

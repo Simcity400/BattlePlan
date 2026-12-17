@@ -1,5 +1,5 @@
 
-use viewer_layer_core::layers::{Carried, Settling, Dirty, Gpu, Inputs, Installs, Layer, Num, Scope, Scoped, Shown, Sight, Text, UploadReceipt, View, Wrote};
+use viewer_layer_core::layers::{Carried, Settling, Dirty, Gpu, Inputs, Installs, Layer, Num, Scope, Scoped, Shown, Sight, Text, Upstream, View, Wrote};
 use viewer_layer_core::playhead_host::mirror::{Cell, Mirror, Mirrors};
 use content_reader_map::map::{MapData, ProvinceKind};
 use playhead::{Step, changes::Changes};
@@ -147,9 +147,6 @@ impl Content {
         (&self.edges, &self.bucket_start)
     }
 
-    fn bytes(&self) -> usize {
-        self.kind.capacity() + self.edges.capacity() * 8 + self.edge_start.capacity() * 4 + self.edge_list.capacity() * 4
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -1296,47 +1293,6 @@ impl Political {
         self.marked
     }
 
-    pub fn differ(&self, other: &Self) -> (u64, Option<String>) {
-        let mut differing = 0;
-        let mut first = None;
-        let mut note = |what: String| {
-            differing += 1;
-            first.get_or_insert(what);
-        };
-        if self.refused() != other.refused() {
-            note(format!("refused: {:?} against {:?}", self.refused(), other.refused()));
-        }
-        for (name, a, b) in [("country_of", &self.country_of, &other.country_of), ("owner_of", &self.owner_of, &other.owner_of), ("state_of", &self.state_of, &other.state_of)] {
-            if a.len() != b.len() {
-                note(format!("{name}: {} provinces against {}", a.len(), b.len()));
-            }
-            for (id, (x, y)) in a.iter().zip(b).enumerate() {
-                if x != y {
-                    note(format!("{name}[{id}]: {x} against {y}"));
-                }
-            }
-        }
-        let colours: BTreeMap<u32, [u8; 3]> = self.colours().collect();
-        let theirs: BTreeMap<u32, [u8; 3]> = other.colours().collect();
-        for key in colours.keys().chain(theirs.keys()).collect::<BTreeSet<_>>() {
-            if colours.get(key) != theirs.get(key) {
-                note(format!("colour of key {key}: {:?} against {:?}", colours.get(key), theirs.get(key)));
-            }
-        }
-        for (edge, (x, y)) in self.class.iter().zip(&other.class).enumerate() {
-            if x != y {
-                note(format!("edge {edge} {:?}: class {x} against {y}", self.content.edges[edge]));
-            }
-        }
-        if self.warnings() != other.warnings() {
-            note(format!("warnings: {:?} against {:?}", self.warnings(), other.warnings()));
-        }
-        (differing, first)
-    }
-
-    pub fn content_bytes(&self) -> usize {
-        self.content.bytes()
-    }
 }
 
 impl Layer for Political {
@@ -1395,7 +1351,7 @@ impl Layer for Political {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>) -> io::Result<()> {
         if self.columns.is_none() {
             return Ok(());
         }
@@ -1418,7 +1374,7 @@ impl Layer for Political {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         if step.gap() || self.columns.is_none() {
             return;
         }
@@ -1484,7 +1440,7 @@ impl Layer for Political {
         }
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
+    fn settle_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
         if self.columns.is_some() {
             self.settle_dirty(mirrors);
             self.clear_inner_diagnostics();
@@ -1506,7 +1462,7 @@ impl Layer for Political {
             (self.undated_from, self.voided_from) = (None, None);
             return Ok(());
         }
-        let digest = viewer_runtime::hour_check::on().then(|| digest(&self.country_of, &self.colours));
+        let digest = viewer_runtime::checks::HOUR.on().then(|| digest(&self.country_of, &self.colours));
         let plans = (std::mem::take(&mut self.prepared_plans) || self.fill_changed || self.asks_whole.load(Ordering::Acquire))
             .then(|| self.classes.clone().zip(self.zone_plan.clone()))
             .flatten();
@@ -1636,14 +1592,6 @@ impl Layer for Political {
             + self.errors.values().chain(self.missing_tags.values()).map(|text| text.len() + 32).sum::<usize>()
             + self.demilitarized.capacity() * 8
     }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
 }
 
 impl Installer {
@@ -1749,16 +1697,16 @@ impl Installer {
     }
 
     fn judge_hour(&self, written: Option<(Hour, u64)>, through: Option<Hour>) {
-        use viewer_runtime::hour_check as check;
-        check::judged();
+        use viewer_runtime::checks::HOUR as check;
+        check.judged();
         if let Some((hour, settled)) = written {
             let shown = digest(&self.keys_of, &self.colours);
             if shown != settled {
-                check::found("political", format!("the fill on screen at hour {hour} is not the fill settled at it ({shown:016x} against {settled:016x})"));
+                check.found("political", format!("the fill on screen at hour {hour} is not the fill settled at it ({shown:016x} against {settled:016x})"));
             }
         }
         if let Some(hour) = self.due(through).filter(|_| !self.refused) {
-            check::found("political", format!("the change set of hour {hour} was left unwritten by a frame whose head stands at {through:?}"));
+            check.found("political", format!("the change set of hour {hour} was left unwritten by a frame whose head stands at {through:?}"));
         }
     }
 }
@@ -1866,70 +1814,9 @@ impl Installer {
     }
 }
 
-#[derive(Default)]
-struct CountedSink {
-    receipt: UploadReceipt,
-}
-
-impl Sink for CountedSink {
-    fn set_political(&mut self, regions: &Arc<Regions>) -> io::Result<()> {
-        self.receipt.uploads += 1;
-        self.receipt.bytes += (regions.country_of.len() * 4 + regions.country_colors.len() * 16) as u64;
-        self.receipt.draws += 1;
-        self.receipt.instances += regions.country_of.len() as u64;
-        Ok(())
-    }
-
-    fn update_naval(&mut self, _attributes: &dyn Fn(u32) -> Attributes, regions: &[u32]) -> io::Result<bool> {
-        self.receipt.uploads += 1;
-        self.receipt.bytes += (regions.len() * 16) as u64;
-        self.receipt.draws += 1;
-        self.receipt.instances += regions.len() as u64;
-        Ok(true)
-    }
-
-    fn update_political(&mut self, _keys_of: &[u32], _colour: &dyn Fn(u32) -> [u8; 3], provinces: &[usize], keys: &[u32]) -> io::Result<bool> {
-        self.receipt.uploads += 1;
-        self.receipt.bytes += (provinces.len() * 4 + keys.len() * 16) as u64;
-        self.receipt.draws += 1;
-        self.receipt.instances += (provinces.len() + keys.len()) as u64;
-        Ok(true)
-    }
-
-    fn set_border_plans(&mut self, _classes: &ClassPlan, _zone: &ZonePlan) -> io::Result<()> {
-        self.receipt.uploads += 1;
-        self.receipt.draws += 1;
-        self.receipt.instances += 1;
-        Ok(())
-    }
-}
-
 impl Installs for Installer {
     fn name(&self) -> &'static str {
         "political"
-    }
-
-    fn install_counted(&mut self, through: Option<Hour>, _composed: u64) -> io::Result<UploadReceipt> {
-        if !self.live.load(Ordering::Acquire) {
-            self.sets.clear();
-            (self.at, self.dated, self.owed, self.refused) = (None, None, false, false);
-            return Ok(UploadReceipt::default());
-        }
-        let picked = self.pick(through);
-        let mut phases = [0, 0, picked.built_ns, 0];
-        let mut sink = CountedSink::default();
-        let digest_of = self.write(&mut sink, picked, through, &mut phases)?;
-        sink.receipt.carried = self.owed;
-        self.wrote = Wrote {
-            ns: 0,
-            bytes: sink.receipt.bytes,
-            writes: self.uploads,
-            phases,
-        };
-        if viewer_runtime::hour_check::on() {
-            self.judge_hour(digest_of, through);
-        }
-        Ok(sink.receipt)
     }
 
     fn install(&mut self, gpu: &mut Gpu<'_>, through: Option<Hour>, _composed: u64) -> io::Result<()> {
@@ -1951,7 +1838,7 @@ impl Installs for Installer {
             writes: self.uploads,
             phases,
         };
-        if viewer_runtime::hour_check::on() {
+        if viewer_runtime::checks::HOUR.on() {
             self.judge_hour(digest_of, through);
         }
         Ok(())
@@ -1980,9 +1867,6 @@ impl Installs for Installer {
         self.plans_shown.get()
     }
 }
-
-#[cfg(test)]
-mod tests;
 
 impl Political {
     fn prepare(&mut self) {

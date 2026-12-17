@@ -5,8 +5,6 @@ use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 pub struct WorkerEtas {
     ready: OnceLock<Arc<Etas>>,
     initializing: Mutex<()>,
-    #[cfg(test)]
-    waiting: OnceLock<std::sync::mpsc::SyncSender<()>>,
 }
 
 impl WorkerEtas {
@@ -21,10 +19,6 @@ impl WorkerEtas {
             Ok(guard) => guard,
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(TryLockError::WouldBlock) => {
-                #[cfg(test)]
-                if let Some(waiting) = self.waiting.get() {
-                    let _ = waiting.try_send(());
-                }
                 self.initializing
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -37,6 +31,3 @@ impl WorkerEtas {
         Ok(Arc::clone(self.ready.get_or_init(|| value)))
     }
 }
-
-#[cfg(test)]
-mod tests;

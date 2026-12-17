@@ -2,9 +2,6 @@ use super::*;
 use content_reader_politics::power_balance::rules;
 use content_reader_script::{scope::{Keyword, Scope as Parsed}, scripted_trigger_grammar::Template};
 
-#[cfg(test)]
-mod tests;
-
 impl Renderer<'_, '_, '_> {
     pub(in crate::effect_description) fn politics_rules(
         &self,

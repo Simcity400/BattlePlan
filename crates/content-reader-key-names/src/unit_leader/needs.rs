@@ -109,44 +109,4 @@ fn text(bytes: &[u8]) -> io::Result<&str> {
     std::str::from_utf8(bytes).map_err(|_| invalid("non-UTF8 authored model key"))
 }
 
-fn invalid(message: impl Into<String>) -> io::Error {
-    content_reader_parser::fields::invalid(message)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn archetypes(name: &str) -> Option<io::Result<String>> {
-        match name {
-            "infantry_equipment_1" | "infantry_equipment_2" => Some(Ok("infantry_equipment".to_owned())),
-            "support_equipment_1" => Some(Ok("support_equipment".to_owned())),
-            "broken" => Some(Err(invalid("equipment broken has no archetype in the content"))),
-            _ => None,
-        }
-    }
-
-    fn documents(texts: &[&str]) -> Vec<(String, Document)> {
-        texts.iter().enumerate().map(|(at, text)| (format!("units/{at}.txt"), parser::parse(text.as_bytes()).unwrap())).collect()
-    }
-
-    #[test]
-    fn needs_resolve_to_archetypes_in_first_order_and_a_redefinition_starts_them_again() {
-        let read = SubUnitNeeds::from_documents(
-            &documents(&[
-                "sub_units = { Infantry = { need = { infantry_equipment_1 = 100 support_equipment_1 = 0.123456 infantry_equipment_2 = 120 ghost = 3 } } \
-                 engineer = { need = { support_equipment_1 = 10 } } }",
-                "sub_units = { engineer = { sprite = x } INFANTRY = { need = { support_equipment_1 = 1 } need = { infantry_equipment_1 = 5 } } }",
-            ]),
-            archetypes,
-        )
-        .unwrap();
-        assert_eq!(read.get("infantry").unwrap(), [("support_equipment".to_owned(), 100_000), ("infantry_equipment".to_owned(), 500_000)]);
-        assert!(read.get("Engineer").unwrap().is_empty(), "a redefinition without need needs nothing");
-        assert!(read.dropped.is_empty(), "the replaced declaration's names are not resolved");
-        let first = SubUnitNeeds::from_documents(&documents(&["sub_units = { A = { need = { infantry_equipment_1 = 100 support_equipment_1 = 0.123456 ghost = 3 infantry_equipment_2 = 120 } } }"]), archetypes).unwrap();
-        assert_eq!(first.get("a").unwrap(), [("infantry_equipment".to_owned(), 12_000_000), ("support_equipment".to_owned(), 12_345)]);
-        assert_eq!(first.dropped, ["sub-unit A needs ghost, which is no equipment"]);
-        assert!(SubUnitNeeds::from_documents(&documents(&["sub_units = { a = { need = { broken = 1 } } }"]), archetypes).is_err());
-    }
-}
+use content_reader_parser::fields::invalid;

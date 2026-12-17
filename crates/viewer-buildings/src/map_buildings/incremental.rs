@@ -128,22 +128,6 @@ impl<T: PartialEq> Chunked<T> {
     pub(super) fn directory(&self) -> ValueIndex<usize, Retained<Arc<[T]>>> {
         self.chunks.values.clone()
     }
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn from_values(values: Vec<T>) -> io::Result<Self> {
-        let mut directory = ValueIndex::default();
-        let mut values = values.into_iter();
-        let mut index = 0;
-        while !values.as_slice().is_empty() {
-            let count = values.as_slice().len().min(CHUNK_SIZE);
-            let chunk = Retained::new(values.by_ref().take(count).collect::<Arc<[T]>>());
-            directory = directory.inserted(index, chunk)?;
-            index += 1;
-        }
-        Ok(Self {
-            shift: CHUNK_SHIFT,
-            chunks: Arc::new(ChunkDirectory::new(directory)),
-        })
-    }
     pub(super) fn get(&self, id: usize) -> Option<&T> {
         self.chunks
             .get(id >> self.shift)?
@@ -153,18 +137,6 @@ impl<T: PartialEq> Chunked<T> {
         self.chunks.last().map_or(0, |tail| {
             ((self.chunks.len() - 1) << self.shift) + tail.len()
         })
-    }
-    #[cfg(test)]
-    pub(super) fn shared_chunks(&self, other: &Self) -> usize {
-        self.chunks
-            .iter()
-            .zip(other.chunks.iter())
-            .filter(|(a, b)| Arc::ptr_eq(a, b))
-            .count()
-    }
-    #[cfg(test)]
-    pub(super) fn ptr_eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.chunks, &other.chunks)
     }
 }
 impl<T: Clone + PartialEq> Chunked<T> {
@@ -229,53 +201,6 @@ impl<T: PartialEq> std::ops::Index<usize> for Chunked<T> {
     type Output = T;
     fn index(&self, id: usize) -> &T {
         self.get(id).expect("slot id within the hour's slots")
-    }
-}
-#[cfg(any(test, feature = "test-support"))]
-impl<T: PartialEq> From<Vec<T>> for Chunked<T> {
-    fn from(values: Vec<T>) -> Self {
-        Self::from_values(values).unwrap()
-    }
-}
-#[cfg(any(test, feature = "test-support"))]
-impl<T: PartialEq> FromIterator<T> for Chunked<T> {
-    fn from_iter<I: IntoIterator<Item = T>>(values: I) -> Self {
-        values.into_iter().collect::<Vec<_>>().into()
-    }
-}
-#[cfg(any(test, feature = "test-support"))]
-impl<T: Clone + PartialEq> Chunked<T> {
-    #[cfg(test)]
-    pub(super) fn iter(&self) -> impl Iterator<Item = &T> {
-        self.chunks.iter().flat_map(|chunk| chunk.iter())
-    }
-
-    pub(super) fn edit(&mut self, id: usize, edit: impl FnOnce(&mut T)) {
-        let index = id >> self.shift;
-        let offset = id & ((1usize << self.shift) - 1);
-        let mut chunk = self.chunks.get(index).unwrap().to_vec();
-        edit(&mut chunk[offset]);
-        let values = self
-            .chunks
-            .values
-            .inserted(index, Retained::new(chunk.into()))
-            .unwrap();
-        self.chunks = Arc::new(ChunkDirectory::new(values));
-    }
-
-    pub(super) fn edit_all(&mut self, mut edit: impl FnMut(&mut T)) {
-        let edits: Vec<_> = self
-            .chunks
-            .values
-            .iter()
-            .map(|(&index, chunk)| {
-                let mut chunk = chunk.to_vec();
-                chunk.iter_mut().for_each(&mut edit);
-                (index, Some(Retained::new(chunk.into())))
-            })
-            .collect();
-        let values = self.chunks.values.patched(&edits).unwrap();
-        self.chunks = Arc::new(ChunkDirectory::new(values));
     }
 }
 
@@ -372,42 +297,6 @@ impl SlotSummary {
                 .entry(types[index].name.clone())
                 .or_default() += count;
         }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum BuildPath {
-    Full(&'static str),
-    Patched { slots: usize },
-}
-
-#[cfg(test)]
-#[derive(Debug, PartialEq)]
-pub(super) struct GateInputs {
-    pub(super) ports: CopyIndex<u32, ()>,
-    pub(super) provinces: CopyIndex<u32, u32>,
-    pub(super) states: CopyIndex<u32, u32>,
-}
-
-#[cfg(test)]
-impl GateInputs {
-    pub(super) fn reread(
-        frame: &DecodedFrame,
-        links: &BTreeMap<u32, u32>,
-        ours: u32,
-    ) -> io::Result<Self> {
-        let detection = Detection::read(frame, links, ours)?;
-        Ok(Self {
-            ports: {
-                let mut ports = CopyIndex::default();
-                for row in rows::<tables::NavalBases>(frame)?.rows() {
-                    ports = ports.inserted(row.province, ())?;
-                }
-                ports
-            },
-            provinces: detection.provinces,
-            states: detection.states,
-        })
     }
 }
 
@@ -531,21 +420,15 @@ pub struct BuildingsBase {
     pub(super) observation: Observation,
     vision: VisionOperands,
     tokens: Retained<TokenTypes>,
-    #[cfg(test)]
-    gates: Arc<GateInputs>,
     pub(super) slots: Chunked<PreparedSlot>,
     pub(super) display: Option<Arc<map_display_data::buildings::Buildings>>,
     tallies: Chunked<Tally>,
     totals: SlotSummary,
-    path: BuildPath,
 }
 
 impl BuildingsBase {
     pub fn set_display(&mut self, display: Arc<map_display_data::buildings::Buildings>) {
         self.display = Some(display);
-    }
-    pub fn path(&self) -> &BuildPath {
-        &self.path
     }
 }
 
@@ -554,14 +437,11 @@ pub(super) struct Built {
     pub(super) summary: MapBuildingSummary,
     pub(super) tallies: Chunked<Tally>,
     pub(super) totals: SlotSummary,
-    pub(super) path: BuildPath,
     pub(super) damage_refused: bool,
     pub(super) available: Option<super::available::AvailableRows>,
     pub(super) floating: Option<FloatingInputs>,
     pub(super) floating_output: Option<super::floating::Output>,
     pub(super) tokens: Retained<TokenTypes>,
-    #[cfg(test)]
-    pub(super) gates: Arc<GateInputs>,
     pub(super) city: Option<Retained<Vec<bool>>>,
     pub(super) observation: Option<Observation>,
 }
@@ -598,13 +478,10 @@ impl Built {
                 .expect("one continuation per extraction"),
             vision: VisionOperands::read(vision),
             tokens: self.tokens.clone(),
-            #[cfg(test)]
-            gates: Arc::clone(&self.gates),
             slots: self.prepared.slots.clone(),
             display: None,
             tallies: self.tallies.clone(),
             totals: self.totals.clone(),
-            path: self.path.clone(),
         }
     }
 }
@@ -612,30 +489,6 @@ impl Built {
 pub(super) fn next_assets() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
-}
-
-#[cfg(test)]
-fn token_types_from(
-    old_frame: &DecodedFrame,
-    old: &TokenTypes,
-    frame: &DecodedFrame,
-    keys: &TokenKeys,
-    index: &BTreeMap<String, usize>,
-) -> Option<TokenTypes> {
-    let before = rows::<tables::LexicalTokens>(old_frame).ok()?.rows();
-    let after = rows::<tables::LexicalTokens>(frame).ok()?.rows();
-    let changed = changed_keys(before, after, |row| row.token)?;
-    let mut types = old.clone();
-    for token in changed {
-        types.remove(&token).ok()?;
-        if let Ok(at) = after.binary_search_by_key(&token, |row| row.token) {
-            let row = TokenNames::from_rows(std::slice::from_ref(&after[at]), true);
-            for (token, value) in named_types(&row, keys, index).ok()?.0.iter() {
-                types.0 = types.0.inserted(*token, value.clone()).ok()?;
-            }
-        }
-    }
-    Some(types)
 }
 
 pub(super) struct Sites {
@@ -723,51 +576,6 @@ impl Sites {
         Self::reached(&self.by_location, (false, location))
             .chain(Self::reached(&self.by_location, (true, location)))
     }
-}
-
-#[cfg(test)]
-pub(super) fn changed_keys<R: PartialEq, K: Ord + Copy>(
-    old: &[R],
-    new: &[R],
-    key: impl Fn(&R) -> K,
-) -> Option<Vec<K>> {
-    let ascending = |rows: &[R]| rows.windows(2).all(|pair| key(&pair[0]) < key(&pair[1]));
-    if !ascending(old) || !ascending(new) {
-        return None;
-    }
-    let (mut a, mut b) = (0, 0);
-    let mut out = Vec::new();
-    while a < old.len() || b < new.len() {
-        match (old.get(a), new.get(b)) {
-            (Some(x), Some(y)) => match key(x).cmp(&key(y)) {
-                std::cmp::Ordering::Less => {
-                    out.push(key(x));
-                    a += 1;
-                }
-                std::cmp::Ordering::Greater => {
-                    out.push(key(y));
-                    b += 1;
-                }
-                std::cmp::Ordering::Equal => {
-                    if x != y {
-                        out.push(key(x));
-                    }
-                    a += 1;
-                    b += 1;
-                }
-            },
-            (Some(x), None) => {
-                out.push(key(x));
-                a += 1;
-            }
-            (None, Some(y)) => {
-                out.push(key(y));
-                b += 1;
-            }
-            (None, None) => break,
-        }
-    }
-    Some(out)
 }
 
 fn fog_decisions(byte: u8) -> (bool, bool) {
@@ -1206,20 +1014,6 @@ impl Observation {
     pub(super) fn port_membership(&self) -> CopyIndex<u32, ()> {
         self.ports.values.clone()
     }
-    #[cfg(test)]
-    pub(super) fn read(
-        frame: &DecodedFrame,
-        defines: &Defines,
-        ours: u32,
-        previous: Option<&Self>,
-    ) -> io::Result<Self> {
-        Self::read_input(
-            replay_frame::frame::HourInput::new(frame),
-            defines,
-            ours,
-            previous,
-        )
-    }
 
     pub(super) fn read_input(
         input: replay_frame::frame::HourInput<'_>,
@@ -1446,11 +1240,6 @@ pub(super) struct Inputs<'a> {
 impl MapBuildingAssets {
     pub(super) fn sites(&self) -> &Sites {
         self.sites.get_or_init(|| Sites::read(self))
-    }
-
-    #[cfg(test)]
-    pub(super) fn token_map(&self, frame: &DecodedFrame) -> io::Result<Retained<TokenTypes>> {
-        self.token_map_input(replay_frame::frame::HourInput::new(frame))
     }
 
     pub(super) fn token_map_input(
@@ -1709,43 +1498,6 @@ impl MapBuildingAssets {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-impl PreparedBuildings {
-    pub fn bit_eq(&self, other: &Self) -> bool {
-        let float = |a: f32, b: f32| a.to_bits() == b.to_bits();
-        let entity = |a: &PreparedEntity, b: &PreparedEntity| {
-            (a.healthy, a.ruined, a.destroyed, a.uncertain, a.damaged)
-                == (b.healthy, b.ruined, b.destroyed, b.uncertain, b.damaged)
-                && a.disable_grow_animation == b.disable_grow_animation
-                && bytemuck::bytes_of(&a.instance) == bytemuck::bytes_of(&b.instance)
-        };
-        let slot = |a: &PreparedSlot, b: &PreparedSlot| {
-            (a.id, a.drawn_at_distance) == (b.id, b.drawn_at_distance)
-                && match (&a.entity, &b.entity) {
-                    (Some(a), Some(b)) => entity(a, b),
-                    (None, None) => true,
-                    _ => false,
-                }
-        };
-        let group = |a: &ProvinceSlots, b: &ProvinceSlots| {
-            a.province == b.province
-                && a.slots == b.slots
-                && a.bounds.iter().zip(&b.bounds).all(|(a, b)| float(*a, *b))
-        };
-        (self.branch, self.hour) == (other.branch, other.hour)
-            && float(self.shrink_distance, other.shrink_distance)
-            && float(self.popup_speed, other.popup_speed)
-            && self.slots.len() == other.slots.len()
-            && (0..self.slots.len()).all(|id| slot(&self.slots[id], &other.slots[id]))
-            && self.groups.len() == other.groups.len()
-            && self
-                .groups
-                .iter()
-                .zip(other.groups.iter())
-                .all(|(a, b)| group(a, b))
-            && self.city_damage == other.city_damage
-    }
-}
 
 pub(super) type Patch = (Vec<(u32, PreparedSlot)>, Vec<(u32, Tally)>, SlotSummary);
 
@@ -1775,7 +1527,6 @@ pub(super) enum Ordinary<'a> {
         slots: ChunkBuilder<PreparedSlot>,
         tallies: ChunkBuilder<Tally>,
         totals: SlotSummary,
-        reason: &'static str,
     },
     Patched {
         base: &'a BuildingsBase,
@@ -1794,24 +1545,17 @@ impl Ordinary<'_> {
         Chunked<PreparedSlot>,
         Chunked<Tally>,
         SlotSummary,
-        BuildPath,
     )> {
         match self {
             Self::Full {
                 mut slots,
                 tallies,
                 totals,
-                reason,
             } => {
                 for slot in harbors.iter().cloned() {
                     slots.push(slot)?;
                 }
-                Ok((
-                    slots.finish()?,
-                    tallies.finish()?,
-                    totals,
-                    BuildPath::Full(reason),
-                ))
+                Ok((slots.finish()?, tallies.finish()?, totals))
             }
             Self::Patched {
                 base,
@@ -1819,7 +1563,6 @@ impl Ordinary<'_> {
                 tallies,
                 totals,
             } => {
-                let evaluated = slots.len();
                 let count = slots
                     .len()
                     .checked_add(harbors.changes.len())
@@ -1836,16 +1579,8 @@ impl Ordinary<'_> {
                     );
                 let (slots, tallies) =
                     patched.expect("the plan checked the base's slot and tally counts");
-                Ok((
-                    slots,
-                    tallies,
-                    totals,
-                    BuildPath::Patched { slots: evaluated },
-                ))
+                Ok((slots, tallies, totals))
             }
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

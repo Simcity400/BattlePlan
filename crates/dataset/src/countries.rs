@@ -5,7 +5,7 @@ use widget_data::model::Column;
 use crate::descriptor::{ART, Cadence, Descriptor, NAME, PAINT, Shape, TAG};
 use crate::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, Seed, Stored};
 use crate::rows::Population;
-use crate::state::{Shown, State};
+use crate::state::Shown;
 
 pub static COUNTRIES: Descriptor = Descriptor {
     name: "world.countries",
@@ -70,7 +70,6 @@ impl Fold for Countries {
         let mut slots: Vec<u32> = if all { self.shown.ids().chain(held.slots()).collect() } else { held.changed().iter().copied().collect() };
         slots.sort_unstable();
         slots.dedup();
-        fold::visit(slots.len());
         for slot in slots {
             match held.country(slot) {
                 Some(country) => self.shown.set(slot, country.key.clone(), country.cells.to_vec()),
@@ -83,43 +82,12 @@ impl Fold for Countries {
         self.refuse(&Missing::from(why));
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+    fn table(&self) -> &dyn crate::ShownOut {
+        &self.shown
     }
 
-    fn take_changed(&mut self, out: &mut crate::Changed) -> bool {
-        self.shown.take_changed(out)
-    }
-
-
-    fn settle(&mut self) -> bool {
-
-        self.shown.settle()
-
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> crate::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn crate::ShownOut {
+        &mut self.shown
     }
 
     fn retained_bytes(&self) -> usize {

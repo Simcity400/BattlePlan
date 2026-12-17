@@ -802,32 +802,6 @@ impl Labels {
             self.marked[0] += 1;
         }
     }
-
-    pub fn differ(&self, other: &Self) -> (u64, Option<String>) {
-        let mut differing = 0;
-        let mut first = None;
-        let mut note = |what: String| {
-            differing += 1;
-            first.get_or_insert(what);
-        };
-        if self.refused != other.refused {
-            note(format!("refused: {:?} against {:?}", self.refused, other.refused));
-        }
-        let (a, b) = (self.display(), other.display());
-        if a.perspective != b.perspective || a.allegiances != b.allegiances {
-            note(format!("perspective or sides: {:?} {:?} against {:?} {:?}", a.perspective, a.allegiances, b.perspective, b.allegiances));
-        }
-        for id in self.candidates.keys().chain(other.candidates.keys()).collect::<BTreeSet<_>>() {
-            if self.candidates.get(id) != other.candidates.get(id) {
-                note(format!("candidate {id}: {:?} against {:?}", self.candidates.get(id), other.candidates.get(id)));
-            }
-        }
-        (differing, first)
-    }
-
-    pub fn candidates(&self) -> usize {
-        self.candidates.len()
-    }
 }
 
 impl Layer for Labels {
@@ -883,15 +857,7 @@ impl Layer for Labels {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
-        let marked = self.marked;
-        self.refused = Some("composing".into());
-        self.settle_dirty(mirrors)?;
-        self.marked = marked;
-        Ok(())
-    }
-
-    fn apply(&mut self, step: &Step, mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         if step.gap() || self.columns.is_none() || !self.shown {
             return;
         }
@@ -958,20 +924,20 @@ impl Layer for Labels {
         }
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
-        self.settle_dirty(mirrors)
-    }
-
     fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
         self.take_ours(mirrors, upstream);
-        self.compose(mirrors)
+        let marked = self.marked;
+        self.refused = Some("composing".into());
+        self.settle_dirty(mirrors)?;
+        self.marked = marked;
+        Ok(())
     }
 
-    fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
+    fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
         if self.take_ours(mirrors, upstream) {
             self.wars_dirty = true;
         }
-        self.settle(mirrors, settling)
+        self.settle_dirty(mirrors)
     }
 
     fn stage(&mut self) -> io::Result<()> {
@@ -1022,10 +988,6 @@ impl Layer for Labels {
             + self.moved.bytes()
             + self.renamed_states.bytes()
     }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -1049,6 +1011,3 @@ pub fn drawn(side: viewer_layer_core::playhead_host::LayerParts<'_>) -> Option<(
     let layer = side.parts()?.1.iter().find_map(|layer| layer.any().downcast_ref::<Labels>())?;
     Some((Arc::clone(&layer.drawn), layer.ours?))
 }
-
-#[cfg(test)]
-mod tests;

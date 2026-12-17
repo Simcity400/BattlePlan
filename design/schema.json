@@ -575,7 +575,6 @@
    "feedTitleFont"
   ],
   "timeChart": [
-   "yAxisWidth",
    "xAxisHeight",
    "plotPadTop",
    "plotGap",
@@ -589,7 +588,6 @@
    "restStroke",
    "endDotRadius",
    "endDotRing",
-   "endLabelWidth",
    "endLabelHeight",
    "endLabelGap",
    "edgeFadePx",
@@ -986,7 +984,6 @@
    "fillInkDark",
    "fillInkLight",
    "trackGround",
-   "emptyMark",
    "blankGround",
    "ownMark"
   ],
@@ -1526,7 +1523,6 @@
    "exportNumberWidth",
    "exportProgressHeight",
    "menuWidth",
-   "pickerWidth",
    "pickerHeight",
    "noticePadX",
    "noticePadY",

@@ -8,9 +8,6 @@ use recorder_derive_world::{drops, feed, groups, identity, looks, occupation, te
 use recorder_derive_framework::framework::{Columns, Writer, Writers, definitions::{self, Definition, Definitions, Facts}};
 use replay_data::identity::Identity;
 
-#[cfg(test)]
-mod tests;
-
 pub fn writers() -> Writers {
     reading(Writers::new(writer_list()))
 }

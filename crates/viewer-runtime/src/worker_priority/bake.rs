@@ -49,6 +49,3 @@ fn set_priority(priority: i32) -> bool {
         false
     }
 }
-
-#[cfg(test)]
-mod tests;

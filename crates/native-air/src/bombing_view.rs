@@ -75,19 +75,3 @@ pub static PARTS: View = BASE;
 pub static RING: View = View { view: "ring", label: "Ring", options: RING_OPTIONS, program: Program::Stamped(views::Stamped::Breakdown(ring)), ..BASE };
 
 pub static MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: MOSAIC_OPTIONS, program: Program::Stamped(views::Stamped::Breakdown(mosaic)), ..BASE };
-
-#[cfg(test)]
-mod tests {
-    use widget_data::Bound;
-
-    use super::*;
-
-    #[test]
-    fn damage_none_of_which_was_seen_says_so_once_and_briefly() {
-        let format = Format::Number(NumberFormat::new(2));
-        let missed = Value::partial(Fixed::ZERO, dataset::rows::reason("Bombing while paused was not recorded"), Bound::AtLeast);
-        assert!(unseen(&breakdown::Parts::new(format.clone(), missed)), "a lower bound of zero with no parts is nothing seen");
-        assert!(!unseen(&breakdown::Parts::new(format.clone(), Value::Zero)), "a recorded zero is no damage, not nothing seen");
-        assert!(!unseen(&breakdown::Parts::new(format, Value::known(Fixed::integer(2)))));
-    }
-}

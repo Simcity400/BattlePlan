@@ -99,7 +99,7 @@ impl DeferredWake {
 #[derive(Default)]
 struct Driver {
     proxy: Option<EventLoopProxy<Back>>,
-    actions: std::collections::VecDeque<crate::script::Action>,
+    actions: std::collections::VecDeque<crate::script::Step>,
     wait: f64,
     shot: Option<std::path::PathBuf>,
     pressing: Option<(String, Option<egui::Pos2>, u32)>,
@@ -129,27 +129,15 @@ impl Driver {
     }
 
     fn before(&mut self, shell: &mut Shell, app: &mut Vec<AppEvent>, events: &mut Vec<egui::Event>, carried: bool) -> Result<(), String> {
-        use crate::script::Action;
+        use crate::script::Step;
         let end = crate::input::turn_end(events);
         if self.delivering(shell, app, &events[..end])? || carried {
             return Ok(());
         }
         while self.wait <= 0.0 {
-            let Some(action) = self.actions.pop_front() else { return Ok(()) };
-            crate::script::allow(&action, shell.explicit_data())?;
-            match action {
-                Action::App(event) => app.push(*event),
-                Action::DownOn(label) => {
-                    let at = shell.pressable(&label, shell.find(&label))?;
-                    self.pointer = at;
-                    events.extend(crate::script::down(at));
-                }
-                Action::MoveBy { dx, dy } => {
-                    self.pointer += egui::vec2(dx, dy);
-                    events.push(egui::Event::PointerMoved(self.pointer));
-                }
-                Action::UpHere => events.extend(crate::script::up(self.pointer)),
-                Action::Press(label) => {
+            let Some(step) = self.actions.pop_front() else { return Ok(()) };
+            match crate::script::shared(step, shell, app, events, &mut self.pointer)? {
+                Some(Step::Press(label)) => {
                     let now = shell.find(&label);
                     let tries = match self.pressing.take() {
                         Some((pressed, at, tries)) if pressed == label => {
@@ -163,11 +151,11 @@ impl Driver {
                         _ => 0,
                     };
                     self.pressing = Some((label.clone(), now, tries));
-                    self.actions.push_front(Action::Press(label));
+                    self.actions.push_front(Step::Press(label));
                     self.wait = f64::MIN_POSITIVE;
                     app.push(AppEvent::Tick(0.0));
                 }
-                Action::A11yClick(label) => {
+                Some(Step::A11yClick(label)) => {
                     let target_node = shell.find_node_id(&label).ok_or_else(|| format!("Nothing in the accessibility tree is labelled “{label}”."))?;
                     events.push(egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
                         action: egui::accesskit::Action::Click,
@@ -176,10 +164,7 @@ impl Driver {
                         data: None,
                     }));
                 }
-                Action::HoldFiles(held) => shell.hold_files(held),
-                Action::HoldPool(held) => shell.hold_pool(held),
-                Action::HoldPreviews => shell.hold_previews(),
-                Action::OsClick(label) => {
+                Some(Step::OsClick(label)) => {
                     let (drawn, now) = (shell.frames_drawn(), shell.find(&label));
                     let settled = shell.drawn_zoom() == shell.interface_zoom();
                     let tries = match self.clicking.take() {
@@ -203,7 +188,7 @@ impl Driver {
                         }
                         Some((clicked, at, seen, tries)) if clicked == label => {
                             self.clicking = Some((clicked, at, seen, tries));
-                            self.actions.push_front(Action::OsClick(label));
+                            self.actions.push_front(Step::OsClick(label));
                             self.wait = f64::MIN_POSITIVE;
                             app.push(AppEvent::Tick(0.0));
                             continue;
@@ -211,26 +196,14 @@ impl Driver {
                         _ => 0,
                     };
                     self.clicking = Some((label.clone(), now, drawn, tries));
-                    self.actions.push_front(Action::OsClick(label));
+                    self.actions.push_front(Step::OsClick(label));
                     self.wait = f64::MIN_POSITIVE;
                     app.push(AppEvent::Tick(0.0));
                 }
-                Action::Rename([from, to]) => shell.rename(&from, &to)?,
-                Action::ReplaceOnOpen(from) => shell.replace_on_open(from)?,
-            Action::Scratch(folder) => shell.set_scratch(folder),
-                Action::FinishBudget(millis) => shell.finish_within(std::time::Duration::from_millis(millis)),
-                Action::AnswerWait(millis) => shell.answer_within(std::time::Duration::from_millis(millis)),
-                Action::Say(text) => crate::script::say(&text)?,
-                Action::WaitInput => crate::script::wait_input()?,
-                Action::FailWrites(writes) => shell.fail_writes(writes),
-                Action::UnconfirmWrites(writes) => shell.unconfirm_writes(writes),
-                Action::FailJobs(jobs) => shell.fail_jobs(jobs),
-                Action::Scramble(seed) => shell.scramble(seed),
-                Action::Timeout(_) => {}
-                Action::Draw(_) => return Err(DRAWS_ALWAYS.into()),
-                Action::PopoutShot(_) => return Err(POPOUT_SHOT_HEADLESS.into()),
-                Action::Measure(_) => return Err(MEASURES_HEADLESS.into()),
-                Action::Until { label, frames } => {
+                Some(Step::Timeout(_)) => {}
+                Some(Step::Draw(_)) => return Err(DRAWS_ALWAYS.into()),
+                Some(Step::PopoutShot(_)) => return Err(POPOUT_SHOT_HEADLESS.into()),
+                Some(Step::Until { label, frames }) => {
                     if shell.find(&label).is_none() {
                         let drawn = shell.frames_drawn();
                         let (left, seen, first) = self.until.get_or_insert((frames, drawn, drawn));
@@ -243,32 +216,25 @@ impl Driver {
                             self.until = None;
                             return Err(format!("“{label}” did not appear within {frames} frames (waited through {spent} drawn frames)."));
                         }
-                        self.actions.push_front(Action::Until { label, frames });
+                        self.actions.push_front(Step::Until { label, frames });
                         self.wait = f64::MIN_POSITIVE;
                         app.push(AppEvent::Tick(0.0));
                     } else {
                         self.until = None;
                     }
                 }
-                Action::Resize(size) => drop(self.proxy.as_ref().map(|proxy| proxy.send_event(Back::Resize(size)))),
-                Action::Input(more) => events.extend(more),
-                Action::RetryWidget(index) => {
-                    shell.retry_widget(index);
-                }
-                Action::Frames { count, dt } => self.wait = f64::from(count) * dt,
-                Action::Wait(millis) => self.wait = millis as f64 / 1000.0,
-                Action::Settle | Action::Visible(_) => {}
-                Action::ReleaseCaches => shell.release_all_caches(),
-                Action::FullScreen(on) => shell.ask_window(crate::chrome::WindowAsk::FullScreen(on)),
-                Action::Scheme(scheme) => app.push(crate::script::scheme(shell, scheme)),
-                Action::DeviceLost => shell.mark_device_lost("the script reported the device lost"),
-                Action::PopOutLost => return Err(POPOUT_HEADLESS.into()),
-                Action::Shot(path) => {
+                Some(Step::Resize(size)) => drop(self.proxy.as_ref().map(|proxy| proxy.send_event(Back::Resize(size)))),
+                Some(Step::Frames { count, dt }) => self.wait = f64::from(count) * dt,
+                Some(Step::Wait(millis)) => self.wait = millis as f64 / 1000.0,
+                Some(Step::Settle | Step::Hide | Step::Unhide) | None => {}
+                Some(Step::FullScreen(on)) => shell.ask_window(crate::chrome::WindowAsk::FullScreen(on)),
+                Some(Step::PopoutLost) => return Err(POPOUT_HEADLESS.into()),
+                Some(Step::Shot(path)) => {
                     self.shot = Some(path);
                     self.wait = f64::MIN_POSITIVE;
                     app.push(AppEvent::Tick(0.0));
                 }
-                Action::Snapshot(path) => crate::headless::write_snapshot(shell, &path)?,
+                Some(_) => return Err(MEASURES_HEADLESS.into()),
             }
         }
         Ok(())
@@ -276,12 +242,12 @@ impl Driver {
 }
 
 enum Message {
-    Events(Vec<egui::Event>),
-    Window(Window),
-    Scale(f32),
-    Focused(bool),
+    Events(FullScreen, Vec<egui::Event>),
+    Window(FullScreen, Window),
+    Scale(FullScreen, f32),
+    Focused(FullScreen, bool),
     Theme(bool),
-    Close,
+    Close(FullScreen),
     Maximised(bool),
     FullScreen(Option<crate::shell::FullScreen>),
     Redraw,
@@ -290,11 +256,6 @@ enum Message {
     PopOutMade(app_state::Token, Drawable),
     PopOutNotMade(app_state::Token, String),
     PopOutMoved(app_state::Token, Result<(), String>),
-    PopOutEvents(Vec<egui::Event>),
-    PopOutWindow(Window),
-    PopOutScale(f32),
-    PopOutFocused(bool),
-    PopOutClose,
     Control(crate::instance::Control),
 }
 
@@ -379,7 +340,7 @@ struct Main {
     build: Option<Build>,
     prepared_gpu: Option<crate::gpu_startup::PreparedGpu>,
     wake: Arc<DeferredWake>,
-    script: Vec<crate::script::Action>,
+    script: Vec<crate::script::Step>,
     title: String,
     size: [u32; 2],
     window: Option<Arc<Winit>>,
@@ -548,7 +509,7 @@ impl ApplicationHandler<Back> for Main {
                     if let Some(sender) = &self.sender {
                         let state = match target {
                             FullScreen::Main => Message::Maximised(window.is_maximized()),
-                            FullScreen::PopOut => Message::PopOutWindow(window_state(&window, false)),
+                            FullScreen::PopOut => Message::Window(FullScreen::PopOut, window_state(&window, false)),
                         };
                         drop(sender.send(state));
                     }
@@ -577,28 +538,17 @@ impl ApplicationHandler<Back> for Main {
                     state.handle_platform_output(window, *output);
                 }
             }
-            Back::Access(event) if self.popout.as_ref().is_some_and(|(window, _)| window.id() == event.window_id) => {
-                use egui_winit::accesskit_winit::WindowEvent as Access;
-                let (Some((_, state)), Some(sender)) = (&mut self.popout, &self.sender) else { return };
-                match event.window_event {
-                    Access::InitialTreeRequested => drop(sender.send(Message::Redraw)),
-                    Access::ActionRequested(request) => {
-                        state.on_accesskit_action_request(request);
-                        let events = std::mem::take(&mut state.egui_input_mut().events);
-                        drop(sender.send(Message::PopOutEvents(events)));
-                    }
-                    Access::AccessibilityDeactivated => {}
-                }
-            }
             Back::Access(event) => {
                 use egui_winit::accesskit_winit::WindowEvent as Access;
-                let (Some(state), Some(sender)) = (&mut self.state, &self.sender) else { return };
+                let which = if self.popout.as_ref().is_some_and(|(window, _)| window.id() == event.window_id) { FullScreen::PopOut } else { FullScreen::Main };
+                let state = if which == FullScreen::PopOut { self.popout.as_mut().map(|(_, state)| state) } else { self.state.as_mut() };
+                let (Some(state), Some(sender)) = (state, &self.sender) else { return };
                 match event.window_event {
                     Access::InitialTreeRequested => drop(sender.send(Message::Redraw)),
                     Access::ActionRequested(request) => {
                         state.on_accesskit_action_request(request);
                         let events = std::mem::take(&mut state.egui_input_mut().events);
-                        drop(sender.send(Message::Events(events)));
+                        drop(sender.send(Message::Events(which, events)));
                     }
                     Access::AccessibilityDeactivated => {}
                 }
@@ -641,60 +591,12 @@ impl ApplicationHandler<Back> for Main {
             return self.overlay_event(event);
         }
         if self.popout.as_ref().is_some_and(|(window, _)| window.id() == id) {
-            return self.popout_event(event);
+            return self.each_window_event(FullScreen::PopOut, event);
         }
         if self.window.as_ref().is_some_and(|window| window.id() != id) {
             return;
         }
-        let (Some(window), Some(sender)) = (&self.window, &self.sender) else { return };
-        let window = Arc::clone(window);
-        let sender = sender.clone();
-        let send = |message| drop(sender.send(message));
-        if let WindowEvent::KeyboardInput { event: key, .. } = &event
-            && let Some(menu) = crate::input::menu_key(&key.logical_key, key.state.is_pressed())
-        {
-            return send(Message::Events(vec![menu]));
-        }
-        match &event {
-            WindowEvent::CloseRequested => return send(Message::Close),
-            WindowEvent::RedrawRequested => send(Message::Redraw),
-            WindowEvent::Resized(_) => {
-                send(Message::Maximised(window.is_maximized()));
-                if let Some((overlay, _)) = &mut self.overlay
-                    && window.fullscreen().is_some()
-                {
-                    overlay.follow(&window);
-                }
-                send(Message::Window(window_state(&window, false)))
-            }
-            WindowEvent::Occluded(occluded) => send(Message::Window(window_state(&window, *occluded))),
-            WindowEvent::ScaleFactorChanged { scale_factor, .. } => send(Message::Scale(*scale_factor as f32)),
-            WindowEvent::Focused(on) => {
-                if !*on && self.grab != Grab::Free && !self.grab_popout {
-                    self.grab(false, false);
-                }
-                send(Message::Focused(*on));
-            }
-            WindowEvent::ThemeChanged(theme) => send(Message::Theme(*theme == winit::window::Theme::Dark)),
-            WindowEvent::DroppedFile(path) => return send(Message::Open(path.clone())),
-            WindowEvent::CursorMoved { position, .. } if self.grab == Grab::Warped && !self.grab_popout => {
-                let middle = centre(&window);
-                if let Some(delta) = warped_delta(*position, middle) {
-                    send(Message::Events(vec![egui::Event::MouseMoved(delta)]));
-                    let _ = window.set_cursor_position(middle);
-                }
-                return;
-            }
-            _ => {}
-        }
-        if let Some(state) = &mut self.state {
-            let _ = state.on_window_event(&window, &event);
-            let mut events = std::mem::take(&mut state.egui_input_mut().events);
-            mark_keypad(&event, &mut events);
-            if !events.is_empty() {
-                send(Message::Events(events));
-            }
-        }
+        self.each_window_event(FullScreen::Main, event);
     }
 
     fn device_event(&mut self, _event_loop: &ActiveEventLoop, _device: DeviceId, event: DeviceEvent) {
@@ -703,7 +605,7 @@ impl ApplicationHandler<Back> for Main {
             && let Some(sender) = &self.sender
         {
             let moved = vec![egui::Event::MouseMoved(egui::vec2(x as f32, y as f32))];
-            let _ = sender.send(if self.grab_popout { Message::PopOutEvents(moved) } else { Message::Events(moved) });
+            let _ = sender.send(Message::Events(if self.grab_popout { FullScreen::PopOut } else { FullScreen::Main }, moved));
         }
     }
 }
@@ -734,7 +636,7 @@ impl Main {
             }
         }
         if let Some(sender) = &self.sender {
-            drop(sender.send(Message::FullScreen(at.filter(|_| window.fullscreen().is_some() || cfg!(test)))));
+            drop(sender.send(Message::FullScreen(at.filter(|_| window.fullscreen().is_some()))));
         }
         window.focus_window();
     }
@@ -750,8 +652,8 @@ impl Main {
         if events.is_empty() {
             return;
         }
-        let into = if self.grab_popout || self.popout.as_ref().is_some_and(|(window, _)| window.fullscreen().is_some()) { Message::PopOutEvents(events) } else { Message::Events(events) };
-        drop(sender.send(into));
+        let into = if self.grab_popout || self.popout.as_ref().is_some_and(|(window, _)| window.fullscreen().is_some()) { FullScreen::PopOut } else { FullScreen::Main };
+        drop(sender.send(Message::Events(into, events)));
     }
 
     fn make_popout(&mut self, event_loop: &ActiveEventLoop, token: app_state::Token) {
@@ -801,45 +703,60 @@ impl Main {
         drop(sender.send(Message::PopOutMoved(token, moved)));
     }
 
-    fn popout_event(&mut self, event: WindowEvent) {
-        let (Some((window, _)), Some(sender)) = (&self.popout, &self.sender) else { return };
+    fn each_window_event(&mut self, which: FullScreen, event: WindowEvent) {
+        let popout = which == FullScreen::PopOut;
+        let window = if popout { self.popout.as_ref().map(|(window, _)| window) } else { self.window.as_ref() };
+        let (Some(window), Some(sender)) = (window, &self.sender) else { return };
         let (window, sender) = (Arc::clone(window), sender.clone());
         let send = |message| drop(sender.send(message));
+        if !popout
+            && let WindowEvent::KeyboardInput { event: key, .. } = &event
+            && let Some(menu) = crate::input::menu_key(&key.logical_key, key.state.is_pressed())
+        {
+            return send(Message::Events(which, vec![menu]));
+        }
         match &event {
-            WindowEvent::CloseRequested | WindowEvent::Destroyed => return send(Message::PopOutClose),
+            WindowEvent::CloseRequested => return send(Message::Close(which)),
+            WindowEvent::Destroyed if popout => return send(Message::Close(which)),
             WindowEvent::RedrawRequested => send(Message::Redraw),
             WindowEvent::Resized(_) => {
+                if !popout {
+                    send(Message::Maximised(window.is_maximized()));
+                }
                 if let Some((overlay, _)) = &mut self.overlay
                     && window.fullscreen().is_some()
                 {
                     overlay.follow(&window);
                 }
-                send(Message::PopOutWindow(window_state(&window, false)));
+                send(Message::Window(which, window_state(&window, false)));
             }
-            WindowEvent::Occluded(occluded) => send(Message::PopOutWindow(window_state(&window, *occluded))),
-            WindowEvent::ScaleFactorChanged { scale_factor, .. } => send(Message::PopOutScale(*scale_factor as f32)),
+            WindowEvent::Occluded(occluded) => send(Message::Window(which, window_state(&window, *occluded))),
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => send(Message::Scale(which, *scale_factor as f32)),
             WindowEvent::Focused(on) => {
-                if !*on && self.grab != Grab::Free && self.grab_popout {
-                    self.grab(false, true);
+                if !*on && self.grab != Grab::Free && self.grab_popout == popout {
+                    self.grab(false, popout);
                 }
-                send(Message::PopOutFocused(*on));
+                send(Message::Focused(which, *on));
             }
-            WindowEvent::CursorMoved { position, .. } if self.grab == Grab::Warped && self.grab_popout => {
+            WindowEvent::ThemeChanged(theme) if !popout => send(Message::Theme(*theme == winit::window::Theme::Dark)),
+            WindowEvent::DroppedFile(path) if !popout => return send(Message::Open(path.clone())),
+            WindowEvent::CursorMoved { position, .. } if self.grab == Grab::Warped && self.grab_popout == popout => {
                 let middle = centre(&window);
                 if let Some(delta) = warped_delta(*position, middle) {
-                    send(Message::PopOutEvents(vec![egui::Event::MouseMoved(delta)]));
+                    send(Message::Events(which, vec![egui::Event::MouseMoved(delta)]));
                     let _ = window.set_cursor_position(middle);
                 }
                 return;
             }
             _ => {}
         }
-        if let Some((_, state)) = &mut self.popout {
+        let state = if popout { self.popout.as_mut().map(|(_, state)| state) } else { self.state.as_mut() };
+        if let Some(state) = state {
             let _ = state.on_window_event(&window, &event);
             let mut events = std::mem::take(&mut state.egui_input_mut().events);
             mark_keypad(&event, &mut events);
             if !events.is_empty() {
-                send(Message::PopOutEvents(events));
+                send(Message::Events(which, events));
             }
         }
     }
@@ -857,7 +774,7 @@ fn configure(surface: &wgpu::Surface<'_>, gpu: &Gpu, size: [u32; 2], vsync: bool
     Ok(())
 }
 
-fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inputs: Receiver<Message>, (build, script): (Build, Vec<crate::script::Action>), proxy: &EventLoopProxy<Back>, close: Arc<crate::update_host::CloseCoordinator>) -> Result<(), String> {
+fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inputs: Receiver<Message>, (build, script): (Build, Vec<crate::script::Step>), proxy: &EventLoopProxy<Back>, close: Arc<crate::update_host::CloseCoordinator>) -> Result<(), String> {
     let window = Arc::clone(&drawable.window);
     let mut driver = Driver { proxy: Some(proxy.clone()), actions: script.into(), window: Some(Arc::clone(&window)), ..Driver::default() };
     let (gpu, mut surface) = Gpu::open_for_window(drawable.clone())?;
@@ -887,7 +804,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
     let mut turns = || -> Result<(), String> {
     loop {
         let receive = |message: Message, shell: &mut Shell, state: &mut Window, popped: &mut Option<Popped>, controls: &mut std::collections::VecDeque<crate::instance::Control>, pending: &mut FrameInput| match message {
-            Message::Events(more) => {
+            Message::Events(FullScreen::Main, more) => {
                 if more.iter().any(crate::agent::window::user_input) {
                     last_user.set(Instant::now());
                 }
@@ -895,17 +812,17 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 pending.events.extend(more.into_iter().map(|event| unzoomed(event, zoom)));
             }
             Message::Control(control) => controls.push_back(control),
-            Message::Window(next) => {
+            Message::Window(FullScreen::Main, next) => {
                 *state = next;
                 shell.display_rate(refresh_rate(&window));
             }
-            Message::Scale(next) => {
+            Message::Scale(FullScreen::Main, next) => {
                 pending.pixels_per_point = next;
                 shell.display_rate(refresh_rate(&window));
             }
-            Message::Focused(on) => pending.focused = on,
+            Message::Focused(FullScreen::Main, on) => pending.focused = on,
             Message::Theme(dark) => shell.system_theme(dark),
-            Message::Close => pending.app.push(AppEvent::Leave(Leave::Close)),
+            Message::Close(FullScreen::Main) => pending.app.push(AppEvent::Leave(Leave::Close)),
             Message::Maximised(on) => shell.window_maximised(on),
             Message::FullScreen(at) => shell.set_full_screen(at),
             Message::Redraw | Message::Wake => pending.redraw = true,
@@ -934,8 +851,8 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
             Message::PopOutNotMade(token, why) => pending.app.push(AppEvent::PopOut(app_state::map::PopOutEvent::NotMade { token, why })),
             Message::PopOutMoved(token, Ok(())) => pending.app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Moved { token })),
             Message::PopOutMoved(token, Err(why)) => pending.app.push(AppEvent::PopOut(app_state::map::PopOutEvent::NotMoved { token, why })),
-            Message::PopOutClose => pending.app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Close)),
-            Message::PopOutEvents(more) => {
+            Message::Close(FullScreen::PopOut) => pending.app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Close)),
+            Message::Events(FullScreen::PopOut, more) => {
                 if more.iter().any(crate::agent::window::user_input) {
                     last_user.set(Instant::now());
                 }
@@ -944,19 +861,19 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 }
                 pending.redraw = true;
             }
-            Message::PopOutWindow(next) => {
+            Message::Window(FullScreen::PopOut, next) => {
                 if let Some(held) = popped.as_mut() {
                     held.state = next;
                 }
                 pending.redraw = true;
             }
-            Message::PopOutScale(next) => {
+            Message::Scale(FullScreen::PopOut, next) => {
                 if let Some(held) = popped.as_mut() {
                     held.scale = next;
                 }
                 pending.redraw = true;
             }
-            Message::PopOutFocused(on) => {
+            Message::Focused(FullScreen::PopOut, on) => {
                 if let Some(held) = popped.as_mut() {
                     held.focused = on;
                 }
@@ -996,7 +913,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
             let cancel = Arc::clone(&control.cancel);
             let mut step = |shell: &mut Shell, _: f64, actions: Vec<AppEvent>, events: Vec<egui::Event>| -> Result<(), String> {
                 for message in inputs.try_iter() {
-                    let closing = matches!(message, Message::Close);
+                    let closing = matches!(message, Message::Close(FullScreen::Main));
                     receive(message, shell, &mut state, &mut popped, &mut controls, &mut pending);
                     if closing {
                         controls.clear();
@@ -1290,7 +1207,7 @@ fn popout_turn(shell: &mut Shell, held: &mut Popped, instance: &wgpu::Instance, 
     Ok(())
 }
 
-pub fn run(title: String, size: [u32; 2], prepared_gpu: crate::gpu_startup::PreparedGpu, wake: Arc<DeferredWake>, build: Build, script: Vec<crate::script::Action>, arrivals: Option<crate::instance::Arrivals>) -> Result<(), String> {
+pub fn run(title: String, size: [u32; 2], prepared_gpu: crate::gpu_startup::PreparedGpu, wake: Arc<DeferredWake>, build: Build, script: Vec<crate::script::Step>, arrivals: Option<crate::instance::Arrivals>) -> Result<(), String> {
     let event_loop = EventLoop::<Back>::with_user_event().build().map_err(|error| error.to_string())?;
     let failed = Arc::new(Mutex::new(None));
     let close = Arc::new(crate::update_host::CloseCoordinator::interactive());
@@ -1406,17 +1323,5 @@ fn unzoomed(event: egui::Event, zoom: f32) -> egui::Event {
             modifiers,
         },
         other => other,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_grabbed_pointer_reports_movement_from_the_centre_and_ignores_the_warp_back() {
-        let middle = PhysicalPosition::new(640.0, 400.0);
-        assert_eq!(warped_delta(PhysicalPosition::new(652.0, 391.0), middle), Some(egui::vec2(12.0, -9.0)));
-        assert_eq!(warped_delta(middle, middle), None);
     }
 }

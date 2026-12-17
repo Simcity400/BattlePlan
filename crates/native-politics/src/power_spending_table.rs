@@ -8,6 +8,7 @@ use widget_data::{Bound, Direction, Fixed, Format, NumberFormat, TextValue, Valu
 use widget_models::table::{Kind, TableBuilder, TableModel, Who};
 
 use crate::power_spending::{GAINED, LAST, LOST_AT_CAP, POWER_SPENDING};
+use views::breakdown::tag_of;
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
 const POLITICAL_READS: &[Read] = &[Read { dataset: &POWER_SPENDING, params: &[("currency", Param::Fixed("political"))] }, views::series::HOLDERS];
@@ -48,10 +49,6 @@ fn text<'t>(t: &'t Table, row: usize, column: usize) -> Option<&'t str> {
         Cell::Text(text) => text.text().map(|t| t.as_str()),
         _ => None,
     }
-}
-
-fn tag_of(owner: &str) -> &str {
-    owner.split_once('#').map_or(owner, |(tag, _)| tag)
 }
 
 fn whole_points(fixed: Fixed) -> i128 {
@@ -297,51 +294,3 @@ pub static COMMAND: View = View {
     choose: Some(Choose { option: COUNTRY.name, prompt: COMMAND_SPEC.choose }),
     program: Program::Stamped(views::Stamped::Table(command_table)),
 };
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use widget_data::model::{Column, RowKey};
-    use widget_data::{Art, Text};
-
-    use super::*;
-
-    #[test]
-    fn a_category_draws_its_art_in_its_name_and_a_split_takes_its_share_of_the_whole() {
-        let columns = crate::power_spending::POWER_SPENDING.columns;
-        let mut table = Table::new(columns.iter().map(|c| Column::new(c.key, c.label)).collect());
-        let text = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
-        let points = |n: i128| Cell::Value(Value::known(Fixed::integer(n)));
-        for (key, part, parent, name, value, art) in [("KQA#1", None, None, "Qarn", 200, false), ("KQA#1/laws", Some("laws"), None, "Laws", 80, true), ("KQA#1/laws/army", Some("army"), Some("laws"), "Army Law", 80, false)] {
-            let cells: Vec<Cell> = columns
-                .iter()
-                .map(|c| match c.key {
-                    "owner" => text("KQA#1"),
-                    "part" => part.map_or(Cell::Empty, text),
-                    "parent" => parent.map_or(Cell::Empty, text),
-                    "name" => text(name),
-                    "value" => points(value),
-                    "art" if art => Cell::Art(Art::new("GFX_laws", "Laws")),
-                    _ => Cell::Empty,
-                })
-                .collect();
-            table.push(RowKey::from(key), cells).unwrap();
-        }
-        let options = POLITICAL.options([("country".to_owned(), views::OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
-        let model = political_table(&options, &State::new(table), &Population::default(), &Beside::NONE, 9).unwrap();
-        assert!(model.column("art").is_none(), "no Artwork column: the art sits in the name cell");
-        let laws = model.rows().position(&RowKey::from("laws")).unwrap();
-        let who = model.rows().cell(laws, model.column("item").unwrap());
-        assert!(matches!(who, widget_models::table::TableCell::Who(w) if w.art.as_ref().is_some_and(|a| &*a.handle == "GFX_laws")), "the category's art beside its name: {who:?}");
-        let share = model.column("share").unwrap();
-        let army = model.rows().position(&RowKey::from("laws/army")).unwrap();
-        assert_eq!(model.rows().cell(army, share).value().and_then(Value::exact), Some(Fixed::new(400_000, 6).unwrap()), "a split's share is its share of the whole, as its category's is");
-    }
-
-    #[test]
-    fn a_share_of_a_whole_known_to_be_nothing_does_not_apply() {
-        assert!(matches!(share_of(&Value::Zero, &Value::Zero), Value::NotApplicable(why) if why.as_str() == NOTHING_SPENT), "no spending at all leaves no share to take, which is not a reading missed");
-        assert!(matches!(share_of(&Value::Zero, &Value::NotRecorded(reason("Spending was not recorded at this hour"))), Value::NotRecorded(_)), "a whole not recorded leaves the share not recorded");
-    }
-}

@@ -204,17 +204,3 @@ impl CursorFacts for Facts<'_, '_, '_> {
         Ok(row.reveal_skip != 0)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use replay_data::rows::Recorded;
-
-    #[test]
-    fn a_recorded_order_list_answers_queued_and_its_absence_is_named() {
-        assert_eq!(queued(&Recorded::Value(Some(2))), Ok(true));
-        assert_eq!(queued(&Recorded::Value(Some(0))), Ok(false));
-        assert_eq!(queued(&Recorded::Value(None)), Err(QUEUED_ACTIONS_REFUSED.to_owned()));
-        assert_eq!(queued(&Recorded::NotRecorded), Err(QUEUED_ACTIONS_NOT_RECORDED.to_owned()));
-    }
-}

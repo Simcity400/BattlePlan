@@ -33,8 +33,6 @@ type Missed = Vec<(TableId, u64)>;
 
 pub enum Clock {
     Machine(Instant),
-    #[cfg(any(test, feature = "test-support"))]
-    Stepped(Duration),
 }
 
 impl Default for Clock {
@@ -47,18 +45,9 @@ impl Clock {
     fn now(&self) -> Duration {
         match self {
             Self::Machine(from) => from.elapsed(),
-            #[cfg(any(test, feature = "test-support"))]
-            Self::Stepped(at) => *at,
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn step(&mut self, by: Duration) {
-        match self {
-            Self::Machine(_) => panic!("the machine's clock is not stepped"),
-            Self::Stepped(at) => *at += by,
-        }
-    }
 }
 
 static RAIDS_LEARNED: std::sync::Mutex<Vec<Need>> = std::sync::Mutex::new(Vec::new());
@@ -518,10 +507,6 @@ pub struct Scripts {
     epoch: u64,
     stats: Stats,
     retiring: RetirementFlag,
-    #[cfg(any(test, feature = "test-support"))]
-    fail_worker_start: bool,
-    #[cfg(test)]
-    block_catch_up: bool,
 }
 
 #[derive(Clone)]
@@ -550,22 +535,11 @@ impl PartialEq for Schema {
     }
 }
 
-#[cfg(test)]
-fn blocking_catch_up(scripts: &Scripts) -> bool {
-    scripts.block_catch_up
-}
-
-#[cfg(not(test))]
 fn blocking_catch_up(_scripts: &Scripts) -> bool {
     false
 }
 
 impl Scripts {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn fail_worker_start_for_test(mut self) -> Self {
-        self.fail_worker_start = true;
-        self
-    }
 
     pub fn for_first_picture(mut self, policy: OrdersPolicy) -> Self {
         self.lag_after_first_picture = policy.may_lag();
@@ -656,10 +630,6 @@ impl Scripts {
             epoch: 0,
             stats: Stats::default(),
             retiring: RetirementFlag::default(),
-            #[cfg(any(test, feature = "test-support"))]
-            fail_worker_start: false,
-            #[cfg(test)]
-            block_catch_up: false,
         }
     }
 
@@ -710,9 +680,6 @@ impl Scripts {
         self.product()?.notes.as_ref().filter(|(country, _)| *country == ours).map(|(_, notes)| Arc::clone(notes))
     }
 
-    pub fn music_at(&self) -> Option<(Hour, Arc<viewer_audio::Chances>)> {
-        self.product()?.music.clone()
-    }
 
     pub fn landed_music(&self) -> Option<Landed<Arc<viewer_audio::Chances>>> {
         let product = self.landed_product()?;
@@ -774,10 +741,6 @@ impl Scripts {
     fn open_worker(&mut self) -> io::Result<()> {
         if self.open.is_some() || self.shown == (false, false) {
             return Ok(());
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        if self.fail_worker_start {
-            return Err(io::Error::other("fixture refused the Scripts worker"));
         }
         if self.views.is_none() {
             return Ok(());
@@ -1022,7 +985,7 @@ impl Layer for Scripts {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>) -> io::Result<()> {
         self.applied = mirrors.get(TableId::Countries).and_then(|mirror| mirror.head()).or(self.applied);
         self.show(None);
         self.epoch += 1;
@@ -1069,7 +1032,7 @@ impl Layer for Scripts {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         self.applied = Some(step.last());
     }
 
@@ -1135,10 +1098,6 @@ impl Layer for Scripts {
         Ok(())
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
-        self.settle_with(mirrors, &Upstream::new(&[]), settling)
-    }
-
     fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
         self.ask_settling(mirrors, upstream, settling)?;
         self.join(mirrors, upstream, settling)
@@ -1179,10 +1138,6 @@ impl Layer for Scripts {
                     + product.music.as_ref().map_or(0, |(_, music)| music.weights.capacity() * 16 + music.refusals.iter().map(String::capacity).sum::<usize>())
             })
     }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
-    }
 }
 
 pub fn drawn<'a>(side: viewer_layer_core::playhead_host::LayerParts<'a>) -> Option<&'a Scripts> {
@@ -1213,6 +1168,3 @@ pub fn summary(side: &MapSide<impl viewer_layer_core::playhead_host::PlaybackPro
         "held": Layer::held(layer),
     })
 }
-
-#[cfg(test)]
-mod tests;

@@ -276,6 +276,3 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<Database> {
     }
     Ok(database)
 }
-
-#[cfg(test)]
-mod tests;

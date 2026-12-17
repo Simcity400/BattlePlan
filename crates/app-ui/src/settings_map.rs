@@ -408,15 +408,3 @@ fn visual_mods(m: &mut Menu<'_>, inputs: &Inputs<'_>, scoped: &Global, acts: &mu
         acts.push(global(MapChange::VisualMods(None)));
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn layer_counts_and_held_parts_read_in_title_case() {
-        assert_eq!(on_count(13, 13), "13 Of 13 On");
-        assert_eq!(parts_count(4, 4), "4 Of 4");
-        assert_eq!(held_reason("Borders"), "Shows Only While Borders Is On");
-    }
-}

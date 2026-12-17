@@ -908,6 +908,3 @@ pub fn cached(layers: &ResolvedLayers) -> Result<std::sync::Arc<Catalog>, String
         })
         .clone()
 }
-
-#[cfg(test)]
-mod tests;

@@ -187,9 +187,6 @@ pub fn extent(viewport: [u32; 2], scale: f32) -> [f32; 2] {
     to_interface([viewport[0] as f32, viewport[1] as f32], scale)
 }
 
-#[cfg(test)]
-mod tests;
-
 pub fn device_corners(rect: [f32; 4], ui_scale: f32) -> [f32; 4] {
     let x0 = rect[0].round();
     let y0 = rect[1].round();

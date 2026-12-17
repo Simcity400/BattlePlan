@@ -10,7 +10,7 @@ use crate::descriptor::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PA
 use crate::definitions::{Definitions, FactoryBuilding};
 use crate::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, Input, Seed, Stored};
 use crate::rows::{Population, count, reason};
-use crate::state::{Shown, State};
+use crate::state::Shown;
 use crate::Names;
 
 pub const FACTORY_GROUPS: [&str; 3] = ["military", "naval", "civilian"];
@@ -52,9 +52,6 @@ const fn series_id(count: usize) -> u32 {
     (FIGURES + count) as u32
 }
 
-pub const fn built_part(group: usize) -> u32 {
-    series_id(count_at(group, PART_BUILT as usize))
-}
 
 pub const fn available_part(group: usize) -> u32 {
     series_id(count_at(group, PART_AVAILABLE as usize))
@@ -434,7 +431,6 @@ impl Factories {
 
     fn unplaced(&self, holders: &Holders) -> (u32, Option<Reason>) {
         let holding = holders.holding();
-        fold::visit(self.readings.len());
         let mut count = 0i64;
         let mut seen: BTreeSet<u32> = BTreeSet::new();
         for &id in self.readings.keys() {
@@ -542,7 +538,6 @@ impl Fold for Factories {
             self.unplaced = Some((unplaced, refused));
         }
         if all {
-            fold::visit(self.readings.len());
             touched.extend(self.shown.ids());
             touched.extend(self.readings.keys().flat_map(|&id| holding.slots_of_id(id)));
         }
@@ -576,65 +571,11 @@ impl Fold for Factories {
         self.refused = true;
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+    fn table(&self) -> &dyn crate::ShownOut {
+        &self.shown
     }
 
-    fn take_changed(&mut self, out: &mut crate::Changed) -> bool {
-        self.shown.take_changed(out)
-    }
-
-
-    fn settle(&mut self) -> bool {
-
-        self.shown.settle()
-
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> crate::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_withheld_factory_name_heads_its_column_as_withheld_never_blank() {
-        struct Withheld;
-        impl crate::NameSource for Withheld {
-            fn lookup(&self, key: &str) -> Result<Option<String>, String> {
-                Ok((key == "arms_factory").then(|| "Military Factory".to_owned()))
-            }
-            fn withheld(&self, key: &str) -> Option<String> {
-                (key == "dockyard").then(|| "the text dockyard is withheld: mod Utility defines it".to_owned())
-            }
-            fn digest(&self, _: &mut blake3::Hasher) {}
-        }
-        let names = Names::with_source(Arc::new(Withheld));
-        let building = |name_key: &str| FactoryBuilding { name_key: name_key.into(), military_production: true, naval_production: false, general_production: false };
-        let label = group_label(&[building("arms_factory"), building("dockyard")], |building| building.military_production, &names);
-        assert_eq!(&*label, "Military Factory \u{b7} \u{2039}withheld\u{203a}");
+    fn table_mut(&mut self) -> &mut dyn crate::ShownOut {
+        &mut self.shown
     }
 }

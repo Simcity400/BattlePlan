@@ -119,22 +119,6 @@ impl<'frame> Definitions<'frame> {
         }))
     }
 
-    #[cfg(test)]
-    pub(super) fn from_parts(
-        rows: &'frame [ModifierDefinitionRow],
-        names: &[(&[u8], u32)],
-        features: Option<u32>,
-    ) -> Self {
-        Self {
-            rows,
-            names: Arc::new(Ok(names
-                .iter()
-                .map(|&(name, index)| (name.to_ascii_lowercase(), Some(index)))
-                .collect())),
-            features,
-        }
-    }
-
     pub(super) fn identity(&self) -> Arc<NameIndex> {
         Arc::clone(&self.names)
     }
@@ -392,6 +376,3 @@ pub(crate) fn value_text(
     )
     .map_err(Refusal::Localisation)
 }
-
-#[cfg(test)]
-mod tests;

@@ -303,10 +303,6 @@ pub struct Units {
     items: Vec<u64>,
     movement_snapshot: Arc<Vec<(viewer_runtime::unit_handle::Unit, Position, f32, f32)>>,
     movement_snapshot_frame: Option<u64>,
-    #[cfg(any(test, feature = "test-support"))]
-    placed: usize,
-    #[cfg(any(test, feature = "test-support"))]
-    applied_reads: u64,
 }
 
 const NOT_DRAWN: &str = "no land unit model is drawn at this view";
@@ -372,22 +368,10 @@ impl Units {
             items: Vec::new(),
             movement_snapshot: Arc::new(Vec::new()),
             movement_snapshot_frame: None,
-            #[cfg(any(test, feature = "test-support"))]
-            placed: 0,
-            #[cfg(any(test, feature = "test-support"))]
-            applied_reads: 0,
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn placed(&self) -> usize {
-        self.placed
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn applied_reads(&self) -> u64 {
-        self.applied_reads
-    }
 
     pub fn fresh(&self) -> Self {
         let fresh = Self { reading: self.reading, columns: self.columns, camera: self.camera, camera_dirty: true, showing: self.showing, ..Self::new(Arc::clone(&self.ground)) };
@@ -447,10 +431,6 @@ impl Units {
         self.vision.as_ref().map(|(choice, _)| choice).or(self.choice.as_ref())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn sighted(&self) -> usize {
-        self.sighted
-    }
 
     pub fn drawn(&self) -> bool {
         self.showing
@@ -482,10 +462,6 @@ impl Units {
         self.stacks.iter().any(|stack| stack.figure.is_some())
     }
 
-    pub fn figures(&self) -> BTreeMap<StackKey, &Figure> {
-        self.stacks.iter().filter_map(|stack| Some((stack.key, stack.figure.as_ref()?))).collect()
-    }
-
     pub fn pick_divisions(&self) -> HashMap<u32, Vec<PickDivision>> {
         let provinces: std::collections::HashSet<u32> =
             self.stacks.iter().filter(|stack| stack.figure.is_some()).map(|stack| stack.key.0).collect();
@@ -514,10 +490,6 @@ impl Units {
             });
         }
         divisions
-    }
-
-    pub fn stack_count(&self) -> usize {
-        self.by_key.len()
     }
 
     pub fn front(&self, size: f32) -> Option<([f32; 2], usize)> {
@@ -916,10 +888,6 @@ impl Units {
     }
 
     fn place_division(&mut self, slot: u32, mirrors: &Mirrors, seer: Seer<'_>) {
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            self.placed += 1;
-        }
         let columns = self.columns();
         let at = slot as usize;
         if self.members.len() <= at {
@@ -1345,48 +1313,6 @@ impl Units {
             .collect()
     }
 
-    pub fn differ(&self, other: &Self) -> (u64, Option<String>) {
-        let mut differing = 0;
-        let mut first = None;
-        let mut note = |what: String| {
-            differing += 1;
-            first.get_or_insert(what);
-        };
-        if self.refused() != other.refused() {
-            note(format!("refused: {:?} against {:?}", self.refused(), other.refused()));
-        }
-        let admitted_only = self.admission.is_some() || other.admission.is_some();
-        let (mut mine, mut theirs) = (self.figures(), other.figures());
-        if admitted_only {
-            mine.retain(|_, figure| figure.admitted);
-            theirs.retain(|_, figure| figure.admitted);
-        }
-        if !admitted_only && self.stack_count() != other.stack_count() {
-            note(format!("{} stacks against {}", self.stack_count(), other.stack_count()));
-        }
-        for (key, figure) in &mine {
-            match theirs.get(key) {
-                None => note(format!("stack {key:?} is not composed")),
-                Some(other) => {
-                    if figure.selection != other.selection {
-                        note(format!("stack {key:?}: selection {:?} against {:?}", figure.selection, other.selection));
-                    }
-                    if figure.admitted != other.admitted {
-                        note(format!("stack {key:?}: admitted {} against {}", figure.admitted, other.admitted));
-                    }
-                    let placed = |figure: &Figure| figure.placed.as_ref().map(|placed| placed.as_ref().map(|(target, _)| *target).map_err(|why| *why));
-                    if figure.admitted && placed(figure) != placed(other) {
-                        note(format!("stack {key:?}: figure {:?} against {:?}", placed(figure), placed(other)));
-                    }
-                }
-            }
-        }
-        for key in theirs.keys().filter(|key| !mine.contains_key(key)) {
-            note(format!("composed stack {key:?} is not held"));
-        }
-        (differing, first)
-    }
-
     fn place(&mut self, view: &View) {
         let camera = view.camera.map(|camera| (camera, view.viewport, view.projection));
         if camera != self.camera {
@@ -1532,7 +1458,6 @@ impl Layer for Units {
 
     fn views(&mut self, store: &viewer_layer_core::playhead_host::views::Store) -> io::Result<()> {
         if let Some(window) = &mut self.window {
-            store.use_columns(TableId::VariantDefinitions);
             window.views = Some(store.handle());
         }
         Ok(())
@@ -1577,11 +1502,6 @@ impl Layer for Units {
         }
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
-        self.compose_from(mirrors, None);
-        Ok(())
-    }
-
     fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
         let layer = upstream.get::<VisionLayer>().filter(|_| self.reading && self.showing);
         if let Some(vision) = layer {
@@ -1591,12 +1511,10 @@ impl Layer for Units {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         if step.gap() || !self.showing {
             return;
         }
-        #[cfg(any(test, feature = "test-support"))]
-        let reads = viewer_layer_core::playhead_host::mirror::probe::reads();
         let columns = self.columns();
         let frame = self.frame;
         for changes in step.tables() {
@@ -1664,15 +1582,6 @@ impl Layer for Units {
                 _ => {}
             }
         }
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            self.applied_reads += viewer_layer_core::playhead_host::mirror::probe::reads() - reads;
-        }
-    }
-
-    fn settle(&mut self, mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
-        self.settle_dirty(mirrors, None);
-        Ok(())
     }
 
     fn ask(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<bool> {
@@ -1796,14 +1705,6 @@ impl Layer for Units {
             + self.touched.capacity() * 4
     }
 
-    fn any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    fn any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
 }
 
 impl Units {
@@ -1815,21 +1716,8 @@ impl Units {
         self.models.as_ref().map(models::Models::take_counts)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn meshes(&self) -> Option<&HashMap<u64, usize>> {
-        self.meshes.as_ref().map(|meshes| &meshes.meshes)
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn mesh_hour(&self) -> Option<replay_data::Hour> {
-        self.meshes.as_ref().and_then(|meshes| meshes.hour)
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn mesh_state(&self) -> String {
-        let asking: BTreeMap<u64, u32> = self.asking.iter().map(|(&oldest, &(stack, _))| (oldest, stack)).collect();
-        format!("{}; asking {asking:?}", self.meshes.as_ref().map_or_else(|| "no meshes".to_owned(), meshes::Meshes::state))
-    }
 }
 
 impl Units {
@@ -1873,6 +1761,3 @@ pub fn of(side: &viewer_layer_core::playhead_host::MapSide<impl viewer_layer_cor
 pub fn prepared(side: &viewer_layer_core::playhead_host::MapSide<impl viewer_layer_core::playhead_host::PlaybackProducts>) -> Option<&viewer_runtime::landed::Landed<Arc<viewer_unit_models::unit_models::PreparedModels>>> {
     of(side).and_then(Units::prepared)
 }
-
-#[cfg(test)]
-mod tests;

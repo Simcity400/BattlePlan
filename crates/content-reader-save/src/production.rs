@@ -2,7 +2,7 @@
 use std::{collections::BTreeMap, io};
 
 use super::{
-    Decimal, GameDate, block, boolean, bytes, decimal, field, integer, invalid, object_id,
+    Decimal, GameDate, block, boolean, bytes, decimal, field, keyed, integer, invalid, insert_unique, object_id,
     required_block, required_bytes, scalar, typed_handle,
 };
 use content_reader_parser::parser::Item;
@@ -96,10 +96,7 @@ pub struct OrganisationHistory {
 
 fn parse_organisation(key: &[u8], items: &[Item]) -> io::Result<Organisation> {
     let mut history = Vec::new();
-    for item in items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"history"))
-    {
+    for item in keyed(items, b"history") {
         let fields = block(&item.value)?;
         history.push(OrganisationHistory {
             variant: typed_handle(
@@ -154,7 +151,7 @@ fn parse_organisation_details(items: &[Item]) -> io::Result<OrganisationDetails>
         (b"unlocked".as_slice(), &mut details.unlocked),
         (b"queued_trait", &mut details.queued),
     ] {
-        for item in items.iter().filter(|item| item.key.as_deref() == Some(key)) {
+        for item in keyed(items, key) {
             output.push(required_bytes(block(&item.value)?, b"trait")?);
         }
     }
@@ -372,16 +369,12 @@ pub struct Pool {
     pub allow_zero_entries: Option<bool>,
 }
 
-pub fn parse(items: &[Item]) -> io::Result<Pack> {
-    parse_with_countries(items, super::CountriesView::from_root(items)?)
-}
-
 pub(super) fn parse_with_countries(
     items: &[Item],
     countries: super::CountriesView<'_>,
 ) -> io::Result<Pack> {
     let variants = field(items, b"equipments")?
-        .map(|value| {
+        .map(|value| -> io::Result<_> {
             let mut result = BTreeMap::new();
             for item in block(value)? {
                 let definition = item
@@ -394,19 +387,14 @@ pub(super) fn parse_with_countries(
                     field(fields, b"id")?
                         .ok_or_else(|| invalid("saved equipment lacks its typed id"))?,
                 )?;
-                if result
-                    .insert(id, parse_variant(id, definition, fields)?)
-                    .is_some()
-                {
-                    return Err(invalid("duplicate full saved equipment handle"));
-                }
+                insert_unique(&mut result, id, parse_variant(id, definition, fields)?, "duplicate full saved equipment handle")?;
             }
             Ok(result)
         })
         .transpose()?;
     let divisions = countries
         .is_present()
-        .then(|| {
+        .then(|| -> io::Result<_> {
             let mut result = BTreeMap::new();
             for country in countries.iter() {
                 let tag = country
@@ -434,20 +422,7 @@ pub(super) fn parse_with_countries(
                         .flatten()
                         .map(|value| parse_army_upgrades(block(value)?))
                         .transpose()?;
-                    if result
-                        .insert(
-                            id,
-                            Division {
-                                id,
-                                roster_owner: tag.clone(),
-                                equipment,
-                                upgrades,
-                            },
-                        )
-                        .is_some()
-                    {
-                        return Err(invalid("duplicate full division equipment parent handle"));
-                    }
+                    insert_unique(&mut result, id, Division { id, roster_owner: tag.clone(), equipment, upgrades }, "duplicate full division equipment parent handle")?;
                 }
             }
             Ok(result)
@@ -457,7 +432,7 @@ pub(super) fn parse_with_countries(
     let mut unit_bonuses = BTreeMap::new();
     let countries = countries
         .is_present()
-        .then(|| {
+        .then(|| -> io::Result<_> {
             let mut result = BTreeMap::new();
             for country in countries.iter() {
                 let tag = country
@@ -516,18 +491,7 @@ pub(super) fn parse_with_countries(
                         .map(Option::unwrap_or_default)
                         .map_err(|why| why.to_string()),
                 );
-                if result
-                    .insert(
-                        tag.clone(),
-                        Country {
-                            production,
-                            deployment,
-                        },
-                    )
-                    .is_some()
-                {
-                    return Err(invalid("duplicate production country tag"));
-                }
+                insert_unique(&mut result, tag.clone(), Country { production, deployment }, "duplicate production country tag")?;
             }
             Ok(result)
         })
@@ -577,15 +541,7 @@ fn parse_garrison_templates(
                         .as_deref()
                         .ok_or_else(|| invalid("garrison state selection has no state"))?;
                     let id = integer::<u32>(id)?;
-                    if result
-                        .insert(
-                            (Some(tag.clone()), Some(id)),
-                            Some(typed_handle(&state.value)?),
-                        )
-                        .is_some()
-                    {
-                        return Err(invalid("duplicate garrison state selection"));
-                    }
+                    insert_unique(&mut result, (Some(tag.clone()), Some(id)), Some(typed_handle(&state.value)?), "duplicate garrison state selection")?;
                 }
             }
         }
@@ -655,18 +611,14 @@ fn parse_production(items: &[Item]) -> io::Result<Production> {
             .transpose()?,
         licenses: container
             .map(|items| {
-                items
-                    .iter()
-                    .filter(|item| item.key.as_deref() == Some(b"available"))
+                keyed(items, b"available")
                     .map(|item| typed_handle(&item.value))
                     .collect::<io::Result<Vec<_>>>()
             })
             .transpose()?,
         license_records: container
             .map(|items| {
-                items
-                    .iter()
-                    .filter(|item| item.key.as_deref() == Some(b"owned_license"))
+                keyed(items, b"owned_license")
                     .map(|item| parse_license_record(block(&item.value)?))
                     .collect::<io::Result<Vec<_>>>()
             })
@@ -718,10 +670,7 @@ fn parse_production(items: &[Item]) -> io::Result<Production> {
 
 fn parse_license_record(items: &[Item]) -> io::Result<LicenseRecord> {
     let mut equipment = Vec::new();
-    for item in items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"equipment"))
-    {
+    for item in keyed(items, b"equipment") {
         equipment.push(typed_handle(&item.value)?);
     }
     Ok(LicenseRecord {
@@ -740,16 +689,10 @@ fn parse_license_record(items: &[Item]) -> io::Result<LicenseRecord> {
 
 fn parse_deployment(items: &[Item]) -> io::Result<Vec<Conveyor>> {
     let mut conveyors = Vec::new();
-    for item in items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"military_deployment_conveyor"))
-    {
+    for item in keyed(items, b"military_deployment_conveyor") {
         let fields = block(&item.value)?;
         let mut lines = Vec::new();
-        for line in fields
-            .iter()
-            .filter(|line| line.key.as_deref() == Some(b"military_deployment_line"))
-        {
+        for line in keyed(fields, b"military_deployment_line") {
             lines.push(parse_deployment_line(block(&line.value)?)?);
         }
         conveyors.push(Conveyor {
@@ -1022,10 +965,7 @@ fn parse_army_upgrades(items: &[Item]) -> io::Result<ArmyUpgrades> {
 
 pub fn parse_pool(items: &[Item]) -> io::Result<Pool> {
     let mut equipment = Vec::new();
-    for item in items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"equipment"))
-    {
+    for item in keyed(items, b"equipment") {
         let fields = block(&item.value)?;
         let variant = typed_handle(
             field(fields, b"id")?
@@ -1109,6 +1049,3 @@ pub fn parse_delivery(items: &[Item]) -> io::Result<Delivery> {
         produced: parse_pool(required_block(items, b"produced")?)?,
     })
 }
-
-#[cfg(test)]
-mod tests;

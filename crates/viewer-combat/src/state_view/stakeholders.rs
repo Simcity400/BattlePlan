@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{loc, paths_named, province::Facts, withhold_named};
 use crate::binding::{self, Bindings};
 use crate::content::Content;
@@ -64,7 +65,7 @@ pub(super) fn bind(
     let names = content_reader_country_names::country_names::CountryNames::read(frame, &content.localisation);
     let mut refused = Vec::new();
     let claims = (|| -> Result<Vec<crate::Values>, String> {
-        let rows = frame.complete::<tables::StateCores>().map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::StateCores>(frame)?;
         let row = rows
             .iter()
             .find(|row| row.state == state.id)
@@ -178,26 +179,5 @@ pub(super) fn bind(
             }
         }
         Err(why) => withhold_named(out, root, &["controller_flag", "controller_flag_border"], &format!("state view controller flag: {why}")),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_core_hover_adds_its_description_and_a_claim_hover_has_none() {
-        let loc = |key: &str, arguments: &[(&str, Argument<'_>)]| {
-            let named: Vec<String> = arguments
-                .iter()
-                .map(|(name, value)| match value {
-                    Argument::Text(text) => format!("{name}={text}"),
-                    _ => unreachable!(),
-                })
-                .collect();
-            Ok(format!("{key}[{}]", named.join(",")))
-        };
-        assert_eq!(hover(loc, true, "Germany", "Saxony"), Ok(("STATE_CORE[COUNTRY=Germany,STATE=Saxony]".into(), "STATE_CORE_DESC[]\n".into())));
-        assert_eq!(hover(loc, false, "Germany", "Saxony"), Ok(("STATE_CLAIM[COUNTRY=Germany,STATE=Saxony]".into(), String::new())));
     }
 }

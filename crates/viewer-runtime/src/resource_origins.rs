@@ -786,8 +786,3 @@ impl RowColour {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub mod fixture;
-
-#[cfg(test)]
-mod tests;

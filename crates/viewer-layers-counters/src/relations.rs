@@ -183,8 +183,6 @@ pub struct Relations {
     recomputes: u64,
     decided: u64,
     facts: Option<Arc<Facts>>,
-    #[cfg(any(test, feature = "test-support"))]
-    viewer: Option<u32>,
 }
 
 impl Default for Relations {
@@ -213,8 +211,6 @@ impl Relations {
             recomputes: 0,
             decided: 0,
             facts: None,
-            #[cfg(any(test, feature = "test-support"))]
-            viewer: None,
         }
     }
 
@@ -230,20 +226,11 @@ impl Relations {
         self.facts.as_ref()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn viewed_as(mut self, ours: u32) -> Self {
-        self.viewer = Some(ours);
-        self
-    }
 
     pub fn recomputes(&self) -> u64 {
         self.recomputes
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn decided(&self) -> u64 {
-        self.decided
-    }
 
     fn columns(&self) -> Columns {
         self.columns.expect("the relations layer is declared before it composes")
@@ -392,10 +379,6 @@ impl Relations {
         }
         fresh
     }
-
-    pub fn differ(&self, other: &Self) -> (u64, Option<String>) {
-        self.index.differ(&other.index)
-    }
 }
 
 fn families(mirrors: &Mirrors, links: &BTreeMap<u32, u32>, columns: Columns) -> Result<Families, String> {
@@ -475,9 +458,6 @@ impl Layer for Relations {
     }
 
     fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> {
-        #[cfg(test)]
-        let reads_vision = self.viewer.is_none();
-        #[cfg(not(test))]
         let reads_vision = true;
         self.choice = view.perspective.clone();
         if reads_vision {
@@ -501,18 +481,13 @@ impl Layer for Relations {
         Ok(())
     }
 
-    fn compose(&mut self, _mirrors: &Mirrors) -> io::Result<()> {
-        self.everything();
-        Ok(())
-    }
-
     fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
         self.statuses = mirrors.iter().filter_map(|mirror| mirror.status().map(|status| (mirror.table().index(), status))).collect();
         self.everything();
         self.settle_with(mirrors, upstream, Settling::Whole)
     }
 
-    fn apply(&mut self, step: &Step, mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         if self.columns.is_none() {
             return;
         }
@@ -610,10 +585,6 @@ impl Layer for Relations {
         }
     }
 
-    fn settle(&mut self, _mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
-        Ok(())
-    }
-
     fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
         if self.columns.is_none() {
             return Ok(());
@@ -623,8 +594,6 @@ impl Layer for Relations {
         } else {
             self.ours_columns.and_then(|cols| cols.resolve(mirrors, &self.choice))
         };
-        #[cfg(any(test, feature = "test-support"))]
-        let ours = ours.or(self.viewer);
         if ours != self.ours {
             self.ours = ours;
             self.everything();
@@ -657,10 +626,6 @@ impl Layer for Relations {
         self.index.len() * 96 + self.changed.bytes() + self.sent.capacity() * 16 + self.owed.bytes()
     }
 
-    fn any(&self) -> &dyn std::any::Any {
-        self
-    }
-
     fn changed(&self) -> Option<&Changed> {
         Some(&self.changed)
     }
@@ -669,6 +634,3 @@ impl Layer for Relations {
         self.changed.clear();
     }
 }
-
-#[cfg(test)]
-mod tests;

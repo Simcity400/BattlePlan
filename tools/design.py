@@ -294,7 +294,7 @@ class Gen:
     def w(self, line=""):
         self.out.append(line)
 
-    def role_enum(self, name, roles, names=None):
+    def role_enum(self, name, roles, names=None, meta=None):
         names = names or roles
         variants = [pascal(r) for r in names]
         if len(set(variants)) != len(variants):
@@ -310,6 +310,20 @@ class Gen:
         self.w(f"impl {name} {{")
         self.w(f"    pub const COUNT: usize = {len(roles)};")
         self.w(f"    pub const ALL: [Self; {len(roles)}] = [{', '.join('Self::' + v for v in variants)}];")
+        if meta:
+            fns = ["name", *(fn for fn, _ in meta)]
+            ty = ", ".join(["&str"] * len(fns))
+            self.w(f"    const META: [({ty}); {len(roles)}] = [")
+            for i, r in enumerate(roles):
+                self.w(f"        ({', '.join(json.dumps(x) for x in (r, *(column[i] for _, column in meta)))}),")
+            self.w("    ];")
+            for at, fn in enumerate(fns):
+                self.w(f"    pub const fn {fn}(self) -> &'static str {{")
+                self.w(f"        Self::META[self as usize].{at}")
+                self.w("    }")
+            self.w("}")
+            self.w()
+            return
         self.w("    pub const fn name(self) -> &'static str {")
         self.w("        match self {")
         for r, v in zip(roles, variants):
@@ -510,43 +524,21 @@ class Gen:
         roles = [e["role"] for e in entries]
         if len(set(roles)) != len(roles):
             fail("colour: a role is listed twice")
-        self.role_enum("ColourRole", roles)
-        self.w("impl ColourRole {")
-        for name, key in (("group", "group"), ("usage", "use")):
-            self.w(f"    pub const fn {name}(self) -> &'static str {{")
-            self.w("        match self {")
-            for e in entries:
-                self.w(f"            Self::{pascal(e['role'])} => {json.dumps(e.get(key, ''))},")
-            self.w("        }")
-            self.w("    }")
-        self.w("}")
-        self.w()
+        self.role_enum("ColourRole", roles, meta=[(name, [e.get(key, "") for e in entries]) for name, key in (("group", "group"), ("usage", "use"))])
         self.w("#[derive(Clone, Copy, Debug, PartialEq)]")
-        self.w("pub struct ColourRoles {")
-        for r in roles:
-            self.w(f"    pub {snake(r)}: Colour,")
-        self.w("}")
+        self.w("pub struct ColourRoles([Colour; ColourRole::COUNT]);")
         self.w()
         self.w("impl ColourRoles {")
         self.w("    pub const fn get(&self, role: ColourRole) -> Colour {")
-        self.w("        match role {")
-        for r in roles:
-            self.w(f"            ColourRole::{pascal(r)} => self.{snake(r)},")
-        self.w("        }")
+        self.w("        self.0[role as usize]")
         self.w("    }")
         self.w()
         self.w("    pub fn get_mut(&mut self, role: ColourRole) -> &mut Colour {")
-        self.w("        match role {")
-        for r in roles:
-            self.w(f"            ColourRole::{pascal(r)} => &mut self.{snake(r)},")
-        self.w("        }")
+        self.w("        &mut self.0[role as usize]")
         self.w("    }")
         self.w()
-        self.w(f"    pub(crate) const fn from_array(c: [Colour; {len(roles)}]) -> Self {{")
-        self.w("        Self {")
-        for i, r in enumerate(roles):
-            self.w(f"            {snake(r)}: c[{i}],")
-        self.w("        }")
+        self.w("    pub(crate) const fn from_array(c: [Colour; ColourRole::COUNT]) -> Self {")
+        self.w("        Self(c)")
         self.w("    }")
         self.w("}")
         self.w()
@@ -714,15 +706,12 @@ class Gen:
                 visit(r, [])
             return order
 
-        for name, listed, test_only in (("RESOLVE_ORDER", roles, False), ("RESOLVE_ORDER_REVERSED", roles[::-1], True)):
-            if test_only:
-                self.w("#[cfg(test)]")
-            self.w(f"pub(crate) const {name}: [[ColourRole; {len(roles)}]; 2] = [")
-            for mode in MODES:
-                order = resolve_order(listed, mode)
-                self.w(f"    [{', '.join(f'ColourRole::{pascal(r)}' for r in order)}],")
-            self.w("];")
-            self.w()
+        self.w(f"pub(crate) const RESOLVE_ORDER: [[ColourRole; {len(roles)}]; 2] = [")
+        for mode in MODES:
+            order = resolve_order(roles, mode)
+            self.w(f"    [{', '.join(f'ColourRole::{pascal(r)}' for r in order)}],")
+        self.w("];")
+        self.w()
 
     def palettes(self):
         t = self.t
@@ -785,8 +774,6 @@ class Gen:
             fail(f"glass.backdrop.lights: {len(backdrop['lights'])} lights; the renderer draws exactly {RENDERER_LIGHTS}")
         lights = ", ".join(self.role("ColourRole", r, "glass.backdrop.lights") for r in backdrop["lights"])
         bands = ", ".join(f"({real(g['lightnessBand'][m][0], 'gate.lightnessBand', 'f64')}, {real(g['lightnessBand'][m][1], 'gate.lightnessBand', 'f64')})" for m in MODES)
-        self.w("#[cfg(test)]")
-        self.w(f"pub(crate) const RENDERER_LIGHTS: usize = {RENDERER_LIGHTS};")
         self.w(f"pub(crate) const RENDERER_RAMP_STOPS: usize = {RENDERER_RAMP_STOPS};")
         self.w()
         self.w("pub(crate) const GATE: GateDesign = GateDesign {")
@@ -1537,10 +1524,13 @@ class Gen:
                 self.w(f"        {name}: {expr},")
             self.w("    };")
             self.w()
+            scaled = [(name, self.applied(family, key)) for key, (name, _, _, _) in zip(keys, fields) if self.applied(family, key) != "{}"]
             self.w("    fn at(d: &Self, scale: Scale) -> Self {")
             self.w("        Self {")
-            for key, (name, _, _, _) in zip(keys, fields):
-                self.w(f"            {name}: {self.applied(family, key).format('d.' + name)},")
+            for name, applied in scaled:
+                self.w(f"            {name}: {applied.format('d.' + name)},")
+            if len(scaled) < len(fields):
+                self.w("            ..*d")
             self.w("        }")
             self.w("    }")
             self.w()

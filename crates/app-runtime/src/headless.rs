@@ -3,7 +3,7 @@ pub mod draw;
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::script::{self, Action};
+use crate::script::{self, Step};
 use crate::shell::{FrameInput, Gpu, Shell, Turn, Window};
 
 const WAIT_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
@@ -303,21 +303,8 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     let peak = measured.peak();
     let play = || -> Result<(), String> {
     for step in steps {
-        let action = script::action(step)?;
-        script::allow(&action, shell.explicit_data())?;
-        match action {
-            Action::App(event) => app.push(*event),
-            Action::DownOn(label) => {
-                let at = shell.pressable(&label, shell.find(&label))?;
-                pointer = at;
-                events.extend(script::down(at));
-            }
-            Action::MoveBy { dx, dy } => {
-                pointer += egui::vec2(dx, dy);
-                events.push(egui::Event::PointerMoved(pointer));
-            }
-            Action::UpHere => events.extend(script::up(pointer)),
-            Action::Press(label) => {
+        match script::shared(script::input(step)?, &mut shell, &mut app, &mut events, &mut pointer)? {
+            Some(Step::Press(label)) => {
                 let mut at = shell.find(&label);
                 for _ in 0..PRESS_FRAMES {
                     driver.turn(&mut shell, 0.0, &mut app, &mut events)?;
@@ -330,7 +317,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 let at = shell.pressable(&label, at)?;
                 events.extend(script::click(at, egui::PointerButton::Primary));
             }
-            Action::A11yClick(label) => {
+            Some(Step::A11yClick(label)) => {
                 let mut id = shell.find_node_id(&label);
                 for _ in 0..PRESS_FRAMES {
                     if id.is_some() {
@@ -347,30 +334,16 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     data: None,
                 }));
             }
-            Action::HoldFiles(held) => shell.hold_files(held),
-            Action::HoldPool(held) => shell.hold_pool(held),
-            Action::HoldPreviews => shell.hold_previews(),
-            Action::OsClick(label) => return Err(format!("os-click “{label}” needs a window; the headless driver has none")),
-            Action::Rename([from, to]) => shell.rename(&from, &to)?,
-            Action::ReplaceOnOpen(from) => shell.replace_on_open(from)?,
-            Action::Scratch(folder) => shell.set_scratch(folder),
-            Action::FinishBudget(millis) => shell.finish_within(std::time::Duration::from_millis(millis)),
-            Action::AnswerWait(millis) => shell.answer_within(std::time::Duration::from_millis(millis)),
-            Action::Say(text) => script::say(&text)?,
-            Action::WaitInput => script::wait_input()?,
-            Action::FailWrites(writes) => shell.fail_writes(writes),
-            Action::UnconfirmWrites(writes) => shell.unconfirm_writes(writes),
-            Action::FailJobs(jobs) => shell.fail_jobs(jobs),
-            Action::Scramble(seed) => shell.scramble(seed),
-            Action::Timeout(turns) => driver.failing = turns,
-            Action::Draw(on) => {
+            Some(Step::OsClick(label)) => return Err(format!("os-click “{label}” needs a window; the headless driver has none")),
+            Some(Step::Timeout(turns)) => driver.failing = turns,
+            Some(Step::Draw(on)) => {
                 if on && !driver.drawing {
                     driver.woken.wake_now();
                 }
                 driver.drawing = on;
             }
-            Action::FullScreen(on) => shell.set_full_screen(on.then_some(crate::shell::FullScreen::Main)),
-            Action::Until { label, frames } => {
+            Some(Step::FullScreen(on)) => shell.set_full_screen(on.then_some(crate::shell::FullScreen::Main)),
+            Some(Step::Until { label, frames }) => {
                 let mut left = frames;
                 while shell.find(&label).is_none() {
                     if left == 0 {
@@ -381,17 +354,13 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     driver.turn(&mut shell, 1.0 / 60.0, &mut app, &mut events)?;
                 }
             }
-            Action::Resize(size) => driver.resize(&shell, size),
-            Action::Input(more) => events.extend(more),
-            Action::RetryWidget(index) => {
-                shell.retry_widget(index);
-            }
-            Action::Frames { count, dt } => {
+            Some(Step::Resize(size)) => driver.resize(&shell, size),
+            Some(Step::Frames { count, dt }) => {
                 for _ in 0..count {
                     driver.turn(&mut shell, dt, &mut app, &mut events)?;
                 }
             }
-            Action::Wait(millis) => {
+            Some(Step::Wait(millis)) => {
                 let until = std::time::Instant::now() + std::time::Duration::from_millis(millis);
                 let mut last = std::time::Instant::now();
                 while std::time::Instant::now() < until {
@@ -401,7 +370,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     last = now;
                 }
             }
-            Action::Settle => {
+            Some(Step::Settle) => {
                 driver.turn(&mut shell, 0.0, &mut app, &mut events)?;
                 shell.settle();
                 if let Some((gpu, cache)) = shell.wait_recycled_gpu() {
@@ -421,32 +390,27 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 engine_heap::purge_all();
                 driver.turn(&mut shell, 0.0, &mut app, &mut events)?;
             }
-            Action::ReleaseCaches => {
-                shell.release_all_caches();
-            }
-            Action::Visible(on) => driver.window.minimised = !on,
-            Action::Scheme(scheme) => app.push(script::scheme(&shell, scheme)),
-            Action::DeviceLost => shell.mark_device_lost("the script reported the device lost"),
-            Action::PopOutLost => {
+            Some(Step::Hide) => driver.window.minimised = true,
+            Some(Step::Unhide) => driver.window.minimised = false,
+            Some(Step::PopoutLost) => {
                 if let Some((token, _)) = driver.popout.as_ref() {
                     app.push(app_state::app::AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: *token, why: crate::map::POPOUT_STOPPED.into() }));
                 }
             }
-            Action::Shot(path) => {
+            Some(Step::Shot(path)) => {
                 if !driver.drawing {
                     driver.draw_once(&mut shell, &mut app, &mut events)?;
                 }
                 write_shot(&shell, &driver.shot(&shell)?, &path)?;
             }
-            Action::PopoutShot(path) => {
+            Some(Step::PopoutShot(path)) => {
                 if !driver.drawing {
                     driver.draw_once(&mut shell, &mut app, &mut events)?;
                 }
                 let shot = driver.popout_shot(&shell)?;
                 write_shot(&shell, &shot, &path)?;
             }
-            Action::Snapshot(path) => write_snapshot(&shell, &path)?,
-            Action::Measure(step) => {
+            Some(step) => {
                 let mut paced = |shell: &mut Shell, dt: f64, more: Vec<app_state::app::AppEvent>, more_events: Vec<egui::Event>| {
                     app.extend(more);
                     events.extend(more_events);
@@ -455,18 +419,20 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     turned
                 };
                 match step {
-                    script::Measure::Start { name, beside } => measured.start(&shell, name, beside),
-                    script::Measure::UntilPictured { name, seconds } => measured.until_pictured(&mut shell, &mut paced, name, seconds)?,
-                    script::Measure::Seeks { name, at, seconds, release_caches } => measured.seeks(&mut shell, &mut paced, name, &at, seconds, release_caches)?,
-                    script::Measure::Drag { name, sweeps, seconds } => measured.drag(&mut shell, &mut paced, name, &sweeps, seconds)?,
-                    script::Measure::Play { name, speeds, from, seconds, hover } => measured.play(&mut shell, &mut paced, name, &speeds, from, seconds, &hover)?,
-                    script::Measure::StartupReport { name } => measured.startup_report(&shell, name)?,
-                    script::Measure::ExportScrub { name, at, drag_steps, seconds, release_caches } => measured.export_scrub(&mut shell, &mut paced, name, &at, drag_steps, seconds, release_caches)?,
-                    script::Measure::Interactions { name, seconds } => measured.interactions(&mut shell, &mut paced, name, seconds)?,
-                    script::Measure::MapInteractions { name, seconds } => measured.map_interactions(&mut shell, &mut paced, name, seconds)?,
-                    script::Measure::Catalogue(path) => crate::measure::catalogue(&shell, &path)?,
+                    Step::Measure { name, beside } => measured.start(&shell, name, beside),
+                    Step::UntilPictured { name, seconds } => measured.until_pictured(&mut shell, &mut paced, name, seconds)?,
+                    Step::Seeks { name, at, seconds, release_caches } => measured.seeks(&mut shell, &mut paced, name, &at, seconds, release_caches)?,
+                    Step::Drag { name, sweeps, seconds } => measured.drag(&mut shell, &mut paced, name, &sweeps, seconds)?,
+                    Step::Play { name, speeds, from, seconds, hover } => measured.play(&mut shell, &mut paced, name, &speeds, from, seconds, &hover)?,
+                    Step::StartupReport { name } => measured.startup_report(&shell, name)?,
+                    Step::ExportScrub { name, at, drag_steps, seconds, release_caches } => measured.export_scrub(&mut shell, &mut paced, name, &at, drag_steps, seconds, release_caches)?,
+                    Step::Interactions { name, seconds } => measured.interactions(&mut shell, &mut paced, name, seconds)?,
+                    Step::MapInteractions { name, seconds } => measured.map_interactions(&mut shell, &mut paced, name, seconds)?,
+                    Step::Catalogue(path) => crate::measure::catalogue(&shell, &path)?,
+                    _ => {}
                 }
             }
+            None => {}
         }
         if shell.exiting() {
             break;

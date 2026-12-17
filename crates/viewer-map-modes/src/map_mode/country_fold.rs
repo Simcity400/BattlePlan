@@ -116,6 +116,7 @@ impl Base {
             &slots,
             &old.map_or_else(Slots::default, |old| old.slots.clone()),
             dirty,
+            |key| *key,
         )?;
         let mut source_of = old.map_or_else(ValueIndex::default, |old| old.source_of.clone());
         let mut by_source_target =
@@ -188,15 +189,16 @@ impl Base {
         })
     }
 }
-fn changed_keys<V: Clone + PartialEq>(
-    new: &ValueIndex<u32, V>,
-    old: &ValueIndex<u32, V>,
-    mut keys: Slots,
-) -> io::Result<Slots> {
+pub(super) fn changed_keys<K: Ord + Clone, V: Clone + PartialEq, D: Ord + Clone>(
+    new: &ValueIndex<K, V>,
+    old: &ValueIndex<K, V>,
+    mut keys: ValueIndex<D, ()>,
+    key_of: impl Fn(&K) -> D,
+) -> io::Result<ValueIndex<D, ()>> {
     let mut error = None;
     new.visit_changes(old, |key, _, _| {
         if error.is_none() {
-            match keys.inserted(*key, ()) {
+            match keys.inserted(key_of(key), ()) {
                 Ok(next) => keys = next,
                 Err(why) => error = Some(why),
             }
@@ -239,22 +241,12 @@ impl<V: Clone + PartialEq> Canonical<V> {
         for &key in rows.edits.iter() {
             dirty_rows = dirty_rows.inserted(key, ())?;
         }
-        let mut changed_links = ValueIndex::default();
-        let mut error = None;
-        base.links.values.visit_changes(
+        let changed_links = changed_keys(
+            &base.links.values,
             &old.map_or_else(ValueIndex::default, |old| old.links.clone()),
-            |raw, _, _| {
-                if error.is_none() {
-                    match changed_links.inserted(*raw, ()) {
-                        Ok(next) => changed_links = next,
-                        Err(why) => error = Some(why),
-                    }
-                }
-            },
-        );
-        if let Some(error) = error {
-            return Err(error);
-        }
+            ValueIndex::default(),
+            |raw| *raw,
+        )?;
         for &raw in changed_links.keys() {
             for (&(_, key), _) in by_link_row
                 .iter_from(&(raw as u32, 0))
@@ -342,7 +334,7 @@ impl CountryLayers {
         let base = Base::read(inputs, bank.cloned().unwrap_or_default(), old, warnings)?;
         let paint = match variant {
             Variant::Country => {
-                let dirty = changed_keys(&base.colors, &self.country_colors, Slots::default())?;
+                let dirty = changed_keys(&base.colors, &self.country_colors, Slots::default(), |key| *key)?;
                 for &slot in dirty.keys() {
                     self.country = set_color(
                         &self.country,
@@ -407,6 +399,7 @@ impl CountryLayers {
                     &base.slots,
                     &old.map_or_else(Slots::default, |old| old.slots.clone()),
                     members.dirty.clone(),
+                    |key| *key,
                 )?;
                 for &id in colors.edits.iter() {
                     for (&(_, slot), _) in by_faction_slot
@@ -481,6 +474,7 @@ impl CountryLayers {
                     &base.colors,
                     &old.map_or_else(ValueIndex::default, |old| old.colors.clone()),
                     rows.dirty.clone(),
+                    |key| *key,
                 )?;
                 if old.is_none_or(|old| old.selected != inputs.selected) {
                     for slot in inputs
@@ -580,6 +574,7 @@ impl CountryLayers {
                     &base.colors,
                     &old.map_or_else(ValueIndex::default, |old| old.colors.clone()),
                     politics.dirty.clone(),
+                    |key| *key,
                 )?;
                 for &slot in parties.dirty.keys() {
                     dirty = dirty.inserted(slot, ())?;

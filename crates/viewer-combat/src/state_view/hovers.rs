@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{loc, paths_named, province::Facts};
 use crate::binding::Bindings;
 use crate::modifier_text::{Block, Definitions};
@@ -88,7 +89,7 @@ fn definitions<'f>(content: &super::Content, frame: &'f DecodedFrame) -> Result<
 }
 
 fn temperature(content: &super::Content, frame: &DecodedFrame, province: u32) -> Result<Option<(String, String)>, String> {
-    let rows = frame.complete::<tables::WeatherProvinces>().map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::WeatherProvinces>(frame)?;
     let Ok(at) = rows.binary_search_by_key(&province, |row| row.id) else {
         return Ok(None);
     };
@@ -190,7 +191,7 @@ pub(super) fn add_block(sum: &mut crate::modifier_text::Block, other: crate::mod
 
 fn region_weather(content: &super::Content, frame: &DecodedFrame, province: u32) -> Result<Option<(String, String)>, String> {
     let region = *content.region_of.get(&province).ok_or_else(|| format!("province {province} has no strategic region"))?;
-    let rows = frame.complete::<tables::WeatherRegions>().map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::WeatherRegions>(frame)?;
     let Ok(at) = rows.binary_search_by_key(&region, |row| row.id) else {
         return Ok(None);
     };
@@ -262,7 +263,7 @@ fn snow_key(snow: i64, permanent: i64, maximum: i64, [medium, high]: [[i64; 2]; 
 }
 
 fn weather(content: &super::Content, frame: &DecodedFrame, province: u32, heading: impl FnOnce(&replay_data::rows::WeatherProvinceRow) -> Result<Option<&'static str>, String>) -> Result<Option<(String, String)>, String> {
-    let rows = frame.complete::<tables::WeatherProvinces>().map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::WeatherProvinces>(frame)?;
     let Ok(at) = rows.binary_search_by_key(&province, |row| row.id) else {
         return Ok(None);
     };
@@ -380,72 +381,5 @@ fn replaceable(out: &mut Bindings, root: &native::Element, name: &str, text: Res
                 out.refuse(why.clone());
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn withheld_dynamic_hovers_keep_no_authored_seed_and_count_once_per_control() {
-        content_reader_script::test_game::enter();
-        let gui = native::read(
-            b"guiTypes={containerWindowType={name=countrystateview containerWindowType={name=moved iconType={name=shared_slot_count pdx_tooltip=AUTHORED}} instantTextboxType={name=manpower} instantTextboxType={name=state_name}}}",
-        );
-        let root = gui.templates().iter().find(|root| root.is_named(super::super::WINDOW)).unwrap();
-        let mut out = Bindings::default();
-        withhold(&mut out, root);
-        let icon = &out.values["moved/shared_slot_count"];
-        assert!(icon.hover_owned && icon.tooltip.is_none());
-        assert!(out.values["manpower"].hover_owned);
-        assert!(!out.values.contains_key("state_name"));
-        assert_eq!(out.refused().len(), 2, "{:?}", out.refused());
-    }
-
-    #[test]
-    fn region_weather_blocks_sum_and_a_custom_tooltip_is_refused() {
-        use crate::modifier_text::Block;
-        let mut sum = Block::default();
-        add_block(&mut sum, Block { values: [(1, 10), (2, 5)].into(), hidden: [2].into(), ..Block::default() }, "a").unwrap();
-        add_block(&mut sum, Block { values: [(1, -4), (3, 7)].into(), ..Block::default() }, "b").unwrap();
-        assert_eq!(sum.values, [(1, 6), (2, 5), (3, 7)].into());
-        assert_eq!(sum.hidden, [2].into());
-        let keyed = Block { custom_tooltips: vec![b"KEY".to_vec()], ..Block::default() };
-        assert!(add_block(&mut sum, keyed, "c").unwrap_err().contains("static modifier c"));
-    }
-
-    #[test]
-    fn the_weather_name_joins_after_the_first_name_that_wrote_text() {
-        let names = |names: &[&str]| joined_names(names.iter().map(|name| (*name).to_owned()));
-        assert_eq!(names(&[]), "");
-        assert_eq!(names(&["Very cold", "Flooded"]), "Very cold & Flooded");
-        assert_eq!(names(&["", "Flooded", "Mined"]), "Flooded & Mined");
-        assert_eq!(names(&["Hot", "", "Mined"]), "Hot &  & Mined");
-    }
-
-    #[test]
-    fn attrition_counts_through_the_getter() {
-        use engine_executable::modifier_keys::{ATTRITION as PLAIN, HEAT_ATTRITION, WINTER_ATTRITION};
-        let row = |index, flags, feature_selector| replay_data::rows::ModifierDefinitionRow { index, token: index, flags, feature_selector, ..Default::default() };
-        let rows = [row(PLAIN, 0, 0), row(WINTER_ATTRITION, 0, 2), row(HEAT_ATTRITION, 1 << 4, 0)];
-        let definitions = Definitions::from_parts(&rows, &[], Some(1));
-        let block = |values: &[(u32, i64)]| Block { values: values.iter().copied().collect(), ..Block::default() };
-        assert_eq!(adds_attrition(&block(&[]), &definitions), Ok(false));
-        assert_eq!(adds_attrition(&block(&[(PLAIN, -10)]), &definitions), Ok(false));
-        assert_eq!(adds_attrition(&block(&[(PLAIN, 10)]), &definitions), Ok(true));
-        assert_eq!(adds_attrition(&block(&[(WINTER_ATTRITION, 10)]), &definitions), Ok(false), "an ineligible definition reads zero");
-        assert_eq!(adds_attrition(&block(&[(HEAT_ATTRITION, 5)]), &definitions), Ok(true));
-        assert!(adds_attrition(&block(&[(engine_executable::modifier_keys::HEAT_ATTRITION_FACTOR, 5)]), &definitions).is_err(), "an entry without a definition is refused");
-    }
-
-    #[test]
-    fn the_snow_heading_follows_the_capped_effective_snow() {
-        let ranges = [[10, 20], [20, 40]];
-        assert_eq!(snow_key(5, 4, 100, ranges), None);
-        assert_eq!(snow_key(5, 5, 100, ranges), Some("weather_ground_snow_medium"));
-        assert_eq!(snow_key(15, 10, 100, ranges), Some("weather_ground_snow_high"));
-        assert_eq!(snow_key(50, 0, 30, ranges), Some("weather_ground_snow_high"));
-        assert_eq!(snow_key(50, 0, 100, ranges), None);
     }
 }

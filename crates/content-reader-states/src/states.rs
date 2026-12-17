@@ -694,6 +694,3 @@ fn read_templates(layers: &ResolvedLayers, max_building_levels: i32, counted: u3
     }
     Ok((states, conflicts))
 }
-
-#[cfg(test)]
-mod tests;

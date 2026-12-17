@@ -7,10 +7,8 @@ use viewer_gpu::textures::load_image;
 use wgpu;
 use content_reader_layers::ResolvedLayers;
 use content_reader_defines::defines::Defines;
-use content_reader_map::map::MapData;
 use content_reader_parser::parser::{self, Value};
 use content_reader_image::{SharedRgba8Image as Rgba8Image, native::Decode};
-use content_reader_regions::regions::StrategicRegion;
 
 use viewer_gpu::{
     camera::{Camera, MapSize},
@@ -47,11 +45,9 @@ const BLOOM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 use map_snow::winter::SnowFactors;
 use map_snow::winter::{
-    BAND_EPSILON, BoxVolume, HeightVolume, SnowDefines, Winter, province_extents, saturate,
-    snow_records,
+    BAND_EPSILON, BoxVolume, HeightVolume, SnowDefines, Winter, saturate,
+    
 };
-#[cfg(test)]
-use map_snow::winter::{ProvinceExtent, SnowRecord, band};
 
 #[derive(Clone, Copy, Debug)]
 struct PostDefines {
@@ -115,26 +111,6 @@ impl PostDefines {
     }
 }
 
-#[cfg(test)]
-impl Default for PostDefines {
-    fn default() -> Self {
-        Self {
-            hdr_adjustment: [0.5, 1.0],
-            adaptation_speed: 13.0,
-            middle_grey: 0.45,
-            luminance_white_squared: 1.0,
-            bloom: [1.5, 0.9, 0.4],
-            emissive_strength: 1.0,
-            snow_per_province: [0.1, 0.2],
-            snow_total: [0.0, 0.05],
-            poles: [0.17, 0.93],
-            gmt_offset: 2650.0,
-            feather_distance: [300.0, 2000.0],
-            feather_amount: [0.03, 0.80],
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 struct PostValues {
     lut: usize,
@@ -145,7 +121,6 @@ struct PostValues {
 }
 
 #[derive(Clone, Debug)]
-#[cfg_attr(test, derive(Default))]
 pub struct Volumes {
     defines: PostDefines,
     identity: usize,
@@ -333,12 +308,6 @@ impl PostAssets {
     }
 }
 
-impl map_snow::winter::Factors for Volumes {
-    fn snow_factors(&self, snow: &[Option<i64>]) -> io::Result<SnowFactors> {
-        Volumes::snow_factors(self, snow)
-    }
-}
-
 impl Volumes {
     pub fn winter(&self) -> Winter {
         Winter {
@@ -421,16 +390,6 @@ impl Volumes {
         grading(values, luts, selection)
     }
 
-    pub fn set_regions(&mut self, map: &MapData, regions: &BTreeMap<u32, StrategicRegion>) {
-        let extents = province_extents(map);
-        for volume in &mut self.boxes {
-            volume.records = snow_records(
-                volume.ground_bounds(),
-                regions.values().map(|region| region.provinces.as_slice()),
-                &extents,
-            );
-        }
-    }
 
     pub fn set_snow(&mut self, snow: &[Option<i64>]) -> io::Result<()> {
         self.snow = self.snow_factors(snow)?;
@@ -1393,22 +1352,16 @@ fn target(
     size: [u32; 2],
     format: wgpu::TextureFormat,
 ) -> wgpu::TextureView {
-    device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width: size[0],
-                height: size[1],
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        })
-        .create_view(&Default::default())
+    shader_pipeline::gpu::texture_2d(
+        device,
+        label,
+        shader_pipeline::gpu::extent(size),
+        1,
+        format,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        &[],
+    )
+    .create_view(&Default::default())
 }
 
 pub fn chain_bytes(world_size: [u32; 2]) -> u64 {
@@ -1421,6 +1374,3 @@ pub fn chain_bytes(world_size: [u32; 2]) -> u64 {
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
-
-#[cfg(test)]
-mod tests;

@@ -6,8 +6,6 @@ const TARGETED_RESISTANCE_VALUE: u64 = 0x140333C10;
 const COLLECTION_KEYS: u64 = 0x140A6A4C0;
 
 
-#[cfg(test)]
-mod tests;
 use crate::{key_names::{self, KeyNames, Load}, native::{Field, Shape}};
 use content_reader_parser::parser::{Operator, c_string};
 
@@ -74,14 +72,14 @@ enum KeyReader {
 
 mod ai_strategy;
 mod grammar;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub(super) use grammar::SYNTHETIC_EFFECTS;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub(super) const SYNTHETIC_VALUES: &[(&str, u64)] = &[
     ("strategic_state_location", STRATEGIC_LOCATION_VALUE),
     ("strategic_province_location", STRATEGIC_LOCATION_VALUE),
 ];
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub(super) const SYNTHETIC_TOKENS: &[(&str, u32)] =
     &[("set_political_party", super::FixedToken::PoliticalPartyEffect.id())];
 mod registries;

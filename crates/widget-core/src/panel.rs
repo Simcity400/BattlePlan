@@ -170,12 +170,6 @@ fn shared_zoomed(cx: &Ctx<'_>, zoom: Scaled) -> Option<Arc<Zoomed>> {
     Some(result.0)
 }
 
-#[cfg(test)]
-pub(crate) fn with_zoom_cache_locked<R>(f: impl FnOnce() -> R) -> R {
-    let _guard = ZOOM_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    f()
-}
-
 fn bodied<'a>(zoomed: Option<&'a Arc<Zoomed>>, (zoom, names): (Scaled, bool), cx: &Ctx<'a>) -> Ctx<'a> {
     match zoomed.filter(|z| z.zoom == zoom && z.revision == cx.revision) {
         Some(z) => Ctx { tokens: &z.tokens, styles: &z.styles, text: cx.text.restyled(&z.tokens), names, ..*cx },
@@ -243,7 +237,7 @@ impl<F: Family> Measure<F> {
         let content = foot_content(&self.frame, &foot, share, true, cx);
         let measured = if self.footers { frame::foot_height(&content, cx) } else { 0.0 };
         let body = Rect::new(full.x0, full.y0, full.x1, full.y1 - measured.min(full.height()));
-        let layout = F::layout(model, None, &self.state, body, &within(&zoomed, cx));
+        let layout = F::layout(model, None, &self.state, body, &within(&zoomed, cx), None);
         let body_cx = within(&zoomed, cx);
         let mut out = Out::new();
         F::marks(model, &layout, &self.state, &body_cx, &mut out);
@@ -319,7 +313,6 @@ pub struct Panel<F: Family> {
     grow: f32,
     grow_type: f32,
     base: Option<crate::natural::Natural>,
-    followed: Option<f32>,
     measured: Option<crate::natural::Natural>,
     regrown: bool,
     rebased: bool,
@@ -403,7 +396,6 @@ impl<F: Family> Panel<F> {
             grow: 1.0,
             grow_type: 1.0,
             base: None,
-            followed: None,
             measured: None,
             regrown: false,
             rebased: false,
@@ -506,14 +498,6 @@ impl<F: Family> Panel<F> {
         }
     }
 
-    pub fn frame(&self) -> &FrameContent {
-        &self.frame
-    }
-
-    pub fn body(&self) -> &Body {
-        self.fault.as_ref().unwrap_or(&self.body)
-    }
-
     pub fn subject(&self) -> &Subject {
         &self.subject
     }
@@ -555,38 +539,11 @@ impl<F: Family> Panel<F> {
         }
     }
 
-    pub fn plate(&self, room: crate::natural::Room) -> Option<crate::natural::Plate> {
-        let whole = self.whole.filter(|_| !self.loading())?;
-        let natural = self.natural.filter(|_| self.model.is_some() && self.laid.is_some()).map(|natural| self.base.unwrap_or_else(|| natural.at(1.0 / self.grow)));
-        let width = self.frame_inputs.as_ref().and_then(|inputs| inputs.column).unwrap_or(self.size.0);
-        let lines = self.shown().and_then(|(model, layout)| F::details(model, layout, &self.state, None, self.dock_least)).map_or(0, |reading| reading.lines().len());
-        let details = room.details.filter(|details| details.holds(lines)).map(|details| details.reading(lines));
-        Some(crate::natural::plate(natural, (width - whole.width(), self.size.1 - whole.height()), crate::natural::Room { details, ..room }))
-    }
-
-    pub fn set_plate(&mut self, plate: Option<crate::natural::Plate>) {
-        if self.plate != plate {
-            F::expanded(&mut self.state, self.frame.expand == Some(crate::Expand::Restore) || plate.is_some());
-            self.plate = plate;
-            self.detailed = None;
-            self.dirty = true;
-        }
-    }
-
     pub fn set_hour(&mut self, hour: Option<i32>) {
         if self.shown_hour != hour {
             let day = |hour: Option<i32>| hour.map(crate::date::format_day);
             self.dirty |= !self.body().shows_picture() && day(self.shown_hour) != day(hour);
             self.shown_hour = hour;
-        }
-    }
-
-    pub fn set_below(&mut self, below: f32) {
-        let below = below.max(0.0);
-        if self.below != below {
-            self.below = below;
-            self.relaid();
-            self.dirty = true;
         }
     }
 
@@ -608,23 +565,6 @@ impl<F: Family> Panel<F> {
 
     fn spans(&self) -> bool {
         self.plate.and_then(crate::natural::Plate::column).is_some_and(|column| column < self.size.0)
-    }
-
-    pub fn says_nothing(&self) -> bool {
-        if self.loading() || self.dirty {
-            return false;
-        }
-        match self.shown() {
-            Some((model, layout)) => F::says_nothing(model, layout),
-            None => !self.body().shows_picture(),
-        }
-    }
-
-    pub fn rows_in(&self) -> Option<u32> {
-        let (model, layout) = self.shown()?;
-        let whole = self.whole?;
-        let narrowed = self.frame_inputs.as_ref().and_then(|inputs| inputs.column).map_or(0.0, |column| self.size.0 - column);
-        F::rows_in(model, layout, Rect::new(whole.x0, whole.y0, whole.x1 + narrowed, whole.y1))
     }
 
     fn under_content(&self, full: Rect, body: Rect, foot: f32) -> Rect {
@@ -676,21 +616,8 @@ impl<F: Family> Panel<F> {
         }
     }
 
-    pub fn grown(&self) -> f32 {
-        self.grow
-    }
-
-    pub fn follow_grow(&mut self, grow: Option<f32>) {
-        if self.followed != grow {
-            self.followed = grow;
-            self.dirty = true;
-        }
-    }
-
     fn regrow(&mut self, content: Rect, cx: &Ctx<'_>) -> bool {
-        let followed = self.followed.filter(|_| self.expanded());
-        let grow = match self.natural.filter(|_| self.expanded() && followed.is_none()) {
-            None if followed.is_some() => followed.unwrap_or(1.0),
+        let grow = match self.natural.filter(|_| self.expanded()) {
             None if !self.expanded() => {
                 self.grow_held = None;
                 1.0
@@ -842,11 +769,6 @@ impl<F: Family> Panel<F> {
         Measure { frame: backed(std::borrow::Cow::Borrowed(&self.frame), self.drill()).into_owned(), footers: self.footers, size: self.size, state: self.state.clone(), zoom: self.scale(), zoomed: self.zoomed.clone(), natural: self.natural }
     }
 
-    #[cfg(test)]
-    pub(crate) fn zoomed_ptr(&self) -> Option<usize> {
-        self.zoomed.as_ref().map(|entry| Arc::as_ptr(entry) as usize)
-    }
-
     pub fn state(&self) -> &F::State {
         &self.state
     }
@@ -870,14 +792,6 @@ impl<F: Family> Panel<F> {
         self.out.picture()
     }
 
-    pub fn scene(&self) -> &Scene {
-        &self.scene
-    }
-
-    pub fn scene_mut(&mut self) -> &mut Scene {
-        &mut self.scene
-    }
-
     fn env_of(cx: &Ctx<'_>) -> Env {
         Env { revision: cx.revision, art_reset: cx.art.invalidation_revision(), art_load: cx.art.revision() }
     }
@@ -889,30 +803,8 @@ impl<F: Family> Panel<F> {
         }
     }
 
-    pub fn reset_gpu(&mut self) {
-        self.scene.reset_sent();
-        self.out.forget();
-        self.env = None;
-        self.dirty = true;
-    }
-
     pub fn needs_rebuild(&self, cx: &Ctx<'_>) -> bool {
         self.dirty || self.env_stale(Self::env_of(cx))
-    }
-
-    pub fn style_stale(&self, cx: &Ctx<'_>) -> bool {
-        self.scene.mark_count() > 0 && self.env.is_none_or(|held| held.revision != cx.revision || held.art_reset != cx.art.invalidation_revision())
-    }
-
-    pub fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>) -> Vec<scene_marks::Painted> {
-        let (held, pending, env, scrolled) = (self.scene.clone(), self.dirty, self.env, self.scrolled);
-        self.rebuild(probe, Fades::NONE);
-        let painted = self.scene.painted();
-        self.rebuild(live, Fades::NONE);
-        self.scene = held;
-        self.dirty = pending || env != self.env;
-        self.scrolled = scrolled;
-        painted
     }
 
     pub fn rebuild(&mut self, cx: &Ctx<'_>, fades: Fades) -> bool {
@@ -1169,12 +1061,12 @@ impl<F: Family> Panel<F> {
                 };
                 let at = match origin.layout.take() {
                     Some(layout) if origin.zoom == self.scale() => layout,
-                    _ => F::layout(m, n, &origin.state, origin.body, &body_cx),
+                    _ => F::layout(m, n, &origin.state, origin.body, &body_cx, None),
                 };
                 let previous = Previous { model: m, next: n, state: &origin.state, body: origin.body, layout: at };
-                F::relayout(model, self.next.as_deref(), &self.state, body, &body_cx, previous)
+                F::layout(model, self.next.as_deref(), &self.state, body, &body_cx, Some(previous))
             }
-            None => F::layout(model, self.next.as_deref(), &self.state, body, &body_cx),
+            None => F::layout(model, self.next.as_deref(), &self.state, body, &body_cx, None),
         };
         let settled = F::settle(model, &layout, &self.state);
         Some(if settled == self.state {
@@ -1182,7 +1074,7 @@ impl<F: Family> Panel<F> {
         } else {
             let before = std::mem::replace(&mut self.state, settled);
             let previous = Previous { model, next: self.next.as_deref(), state: &before, body, layout };
-            F::relayout(model, self.next.as_deref(), &self.state, body, &body_cx, previous)
+            F::layout(model, self.next.as_deref(), &self.state, body, &body_cx, Some(previous))
         })
     }
 
@@ -1227,26 +1119,14 @@ impl<F: Family> Panel<F> {
         }
         let over = self.pick(at);
         let refresh = self.point_at(over.as_ref());
-        let Some((model, layout)) = self.shown() else { return true };
-        let before = F::hover(&self.state);
+        let Some(laid) = &self.laid else { return true };
+        let Some(model) = laid.inputs.as_ref().map(|(m, _)| m).or(self.model.as_ref()) else { return true };
         let rest = Rest { at, over: over.and_then(body) };
-        let hover = F::rest(model, layout, &before, &rest);
-        if hover != before {
-            self.state = F::hovered(&self.state, hover);
-            self.dirty = true;
-        }
+        self.dirty |= F::rest(model, &laid.layout, &mut self.state, &rest);
         if refresh {
             self.click = self.click_does(cx, at, rest.over);
         }
         true
-    }
-
-    pub fn due(&self) -> Option<f32> {
-        self.pose.due().into_iter().chain(self.scroll_due).reduce(f32::min)
-    }
-
-    pub fn scrolling(&self) -> bool {
-        self.scroll_due.is_some()
     }
 
     pub fn waited_long(&self) -> bool {
@@ -1257,20 +1137,12 @@ impl<F: Family> Panel<F> {
         self.out.picture().hour
     }
 
-    pub fn patch(&mut self) -> Patch {
-        self.scene.patch()
-    }
-
     pub fn patch_into(&mut self, patch: &mut Patch) {
         self.scene.patch_into(patch);
     }
 
     pub fn recycle(&mut self) -> Option<Valid<F::Model>> {
         self.retired.pop_front()
-    }
-
-    pub fn semantics(&self) -> Vec<Node> {
-        self.scene.semantics()
     }
 
     pub fn pick(&self, at: Point) -> Option<Hit<Target<F::Target>>> {
@@ -1297,25 +1169,8 @@ impl<F: Family> Panel<F> {
         Some((&**model, &laid.layout))
     }
 
-    pub(crate) fn unsettled(&self) -> Option<(F::State, F::State)> {
-        let (model, layout) = self.shown()?;
-        let again = F::settle(model, layout, &self.state);
-        (again != self.state).then(|| (self.state.clone(), again))
-    }
 
-    pub(crate) fn pointer(&self) -> Option<Point> {
-        self.pointer
-    }
 
-    pub(crate) fn picked_epoch(&self) -> Option<u64> {
-        self.picked
-    }
-
-    pub fn drawn(&self) -> Vec<crate::fact::Drawn> {
-        let mut d = self.shown().map_or_else(Vec::new, |(model, layout)| F::drawn(model, layout));
-        d.sort();
-        d
-    }
 
     fn drillable(&self) -> Option<&crate::drill::Drillable> {
         self.model.as_deref().and_then(F::drillable)
@@ -1334,10 +1189,6 @@ impl<F: Family> Panel<F> {
             self.drilling = drilling;
             self.dirty = true;
         }
-    }
-
-    pub fn belongs_to(&self) -> Option<&str> {
-        self.model.as_deref().and_then(F::moved)
     }
 
     pub fn set_root(&mut self, root: &[String]) {
@@ -1367,23 +1218,10 @@ impl<F: Family> Panel<F> {
         self.drawn_view.as_ref()
     }
 
-    pub fn set_offering(&mut self, offering: bool) {
-        if self.offering != offering {
-            self.offering = offering;
-            self.dirty = true;
-        }
-    }
-
     pub fn held_options(&self) -> Vec<crate::hold::HeldOption> {
         let mut held = self.model.as_deref().map(|model| F::held_options(model, &self.state)).unwrap_or_default();
         held.extend(self.drillable().into_iter().flat_map(|d| d.held.iter().cloned()));
         held
-    }
-
-    pub fn drilled_root(&self) -> Option<(Vec<String>, String)> {
-        let drill = self.drill()?;
-        let root = if self.drilling.steps.is_empty() { F::root_of(self.model.as_deref(), &self.state) } else { self.drilling.root_of(self.drillable()) };
-        Some((root, drill.title(&self.frame.title)))
     }
 
     pub fn tooltip(&self) -> Option<Tooltip> {
@@ -1836,6 +1674,141 @@ impl<F: Family> Panel<F> {
 
     pub fn picture_rect(&self) -> Option<Rect> {
         self.body_rect().map(|body| Rect::new(body.x0, body.y0, body.x1, body.y1 - self.foot_height))
+    }
+}
+
+pub trait PanelView {
+    fn frame(&self) -> &FrameContent;
+    fn body(&self) -> &Body;
+    fn plate(&self, room: crate::natural::Room) -> Option<crate::natural::Plate>;
+    fn set_plate(&mut self, plate: Option<crate::natural::Plate>);
+    fn set_below(&mut self, below: f32);
+    fn rows_in(&self) -> Option<u32>;
+    fn scene(&self) -> &Scene;
+    fn scene_mut(&mut self) -> &mut Scene;
+    fn reset_gpu(&mut self);
+    fn style_stale(&self, cx: &Ctx<'_>) -> bool;
+    fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>) -> Vec<scene_marks::Painted>;
+    fn due(&self) -> Option<f32>;
+    fn scrolling(&self) -> bool;
+    fn patch(&mut self) -> Patch;
+    fn semantics(&self) -> Vec<Node>;
+    fn drawn(&self) -> Vec<crate::fact::Drawn>;
+    fn moved(&self) -> Option<&str>;
+    fn set_offering(&mut self, offering: bool);
+    fn drilled(&self) -> Option<(Vec<String>, String)>;
+}
+
+impl<F: Family> PanelView for Panel<F> {
+    fn frame(&self) -> &FrameContent {
+        &self.frame
+    }
+
+    fn body(&self) -> &Body {
+        self.fault.as_ref().unwrap_or(&self.body)
+    }
+
+    fn plate(&self, room: crate::natural::Room) -> Option<crate::natural::Plate> {
+        let whole = self.whole.filter(|_| !self.loading())?;
+        let natural = self.natural.filter(|_| self.model.is_some() && self.laid.is_some()).map(|natural| self.base.unwrap_or_else(|| natural.at(1.0 / self.grow)));
+        let width = self.frame_inputs.as_ref().and_then(|inputs| inputs.column).unwrap_or(self.size.0);
+        let lines = self.shown().and_then(|(model, layout)| F::details(model, layout, &self.state, None, self.dock_least)).map_or(0, |reading| reading.lines().len());
+        let details = room.details.filter(|details| details.holds(lines)).map(|details| details.reading(lines));
+        Some(crate::natural::plate(natural, (width - whole.width(), self.size.1 - whole.height()), crate::natural::Room { details, ..room }))
+    }
+
+    fn set_plate(&mut self, plate: Option<crate::natural::Plate>) {
+        if self.plate != plate {
+            F::expanded(&mut self.state, self.frame.expand == Some(crate::Expand::Restore) || plate.is_some());
+            self.plate = plate;
+            self.detailed = None;
+            self.dirty = true;
+        }
+    }
+
+    fn set_below(&mut self, below: f32) {
+        let below = below.max(0.0);
+        if self.below != below {
+            self.below = below;
+            self.relaid();
+            self.dirty = true;
+        }
+    }
+
+    fn rows_in(&self) -> Option<u32> {
+        let (model, layout) = self.shown()?;
+        let whole = self.whole?;
+        let narrowed = self.frame_inputs.as_ref().and_then(|inputs| inputs.column).map_or(0.0, |column| self.size.0 - column);
+        F::rows_in(model, layout, Rect::new(whole.x0, whole.y0, whole.x1 + narrowed, whole.y1))
+    }
+
+    fn scene(&self) -> &Scene {
+        &self.scene
+    }
+
+    fn scene_mut(&mut self) -> &mut Scene {
+        &mut self.scene
+    }
+
+    fn reset_gpu(&mut self) {
+        self.scene.reset_sent();
+        self.out.forget();
+        self.env = None;
+        self.dirty = true;
+    }
+
+    fn style_stale(&self, cx: &Ctx<'_>) -> bool {
+        self.scene.mark_count() > 0 && self.env.is_none_or(|held| held.revision != cx.revision || held.art_reset != cx.art.invalidation_revision())
+    }
+
+    fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>) -> Vec<scene_marks::Painted> {
+        let (held, pending, env, scrolled) = (self.scene.clone(), self.dirty, self.env, self.scrolled);
+        self.rebuild(probe, Fades::NONE);
+        let painted = self.scene.painted();
+        self.rebuild(live, Fades::NONE);
+        self.scene = held;
+        self.dirty = pending || env != self.env;
+        self.scrolled = scrolled;
+        painted
+    }
+
+    fn due(&self) -> Option<f32> {
+        self.pose.due().into_iter().chain(self.scroll_due).reduce(f32::min)
+    }
+
+    fn scrolling(&self) -> bool {
+        self.scroll_due.is_some()
+    }
+
+    fn patch(&mut self) -> Patch {
+        self.scene.patch()
+    }
+
+    fn semantics(&self) -> Vec<Node> {
+        self.scene.semantics()
+    }
+
+    fn drawn(&self) -> Vec<crate::fact::Drawn> {
+        let mut d = self.shown().map_or_else(Vec::new, |(model, layout)| F::drawn(model, layout));
+        d.sort();
+        d
+    }
+
+    fn moved(&self) -> Option<&str> {
+        self.model.as_deref().and_then(F::moved)
+    }
+
+    fn set_offering(&mut self, offering: bool) {
+        if self.offering != offering {
+            self.offering = offering;
+            self.dirty = true;
+        }
+    }
+
+    fn drilled(&self) -> Option<(Vec<String>, String)> {
+        let drill = self.drill()?;
+        let root = if self.drilling.steps.is_empty() { F::root_of(self.model.as_deref(), &self.state) } else { self.drilling.root_of(self.drillable()) };
+        Some((root, drill.title(&self.frame.title)))
     }
 }
 

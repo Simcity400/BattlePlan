@@ -329,6 +329,3 @@ impl Writer for AirRegionDays {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

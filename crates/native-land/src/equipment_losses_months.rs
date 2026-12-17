@@ -5,7 +5,7 @@ use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holding, Hour, In, Input, Seed, Stored};
 use dataset::keyed::{Keyed, SharedKey};
 use dataset::rows::reason;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, ParamSpec, Shape, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, ParamSpec, Shape};
 use game_model::calendar::{month_index, month_last_hour};
 use replay_data::rows::{COMBAT_LOG_VARIANT_TYPE, TableId};
 use widget_data::{Fixed, Value};
@@ -718,20 +718,12 @@ impl Fold for EquipmentMonths {
         self.carried.settle()
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.carried.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        self.carried.table()
     }
 
-    fn settle_day(&mut self) {
-        self.carried.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.carried.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.carried.shown()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        self.carried.table_mut()
     }
 
     fn shed(&mut self) {
@@ -753,10 +745,6 @@ impl Fold for EquipmentMonths {
         Some(if hour < last { last } else { game_model::calendar::month_first_hour(month + 1) })
     }
 
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.carried.shown_view()
-    }
-
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         self.carried.export(out) && self.armies.export(out)
     }
@@ -766,7 +754,7 @@ impl Fold for EquipmentMonths {
         self.armies.import(records)?;
         self.read_bounds.clear();
         self.type_cache.clear();
-        self.refused = self.carried.shown_view().missing().is_some();
+        self.refused = self.carried.table().view().missing().is_some();
         self.stale = true;
         Ok(())
     }
@@ -807,9 +795,5 @@ impl Fold for EquipmentMonths {
 
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(self.carried.keys_mut())
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.carried.state()
     }
 }

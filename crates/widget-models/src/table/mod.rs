@@ -1,6 +1,5 @@
 pub mod build;
 pub mod choices;
-pub mod codec;
 pub mod facts;
 pub mod feed;
 pub mod model;
@@ -25,6 +24,3 @@ pub fn exact_text(model: &TableModel, row: usize, column: usize) -> String {
     facts::compose(model, row, column, None).copy()
 }
 
-pub fn default_sorted_keys(model: &TableModel) -> Vec<widget_data::model::RowKey> {
-    order::fresh(model, order::wanted(model, &None), &std::collections::BTreeMap::new()).lines.iter().filter(|l| l.is_row()).map(|l| l.key.clone()).collect()
-}

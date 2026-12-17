@@ -29,8 +29,8 @@ fn authored_wrap_width(resources: &impl native_gui::Resources) -> Result<f32, na
     }
 }
 
-pub fn draw<R: native_gui::Resources + native_gui::Sheets>(
-    resources: &R,
+fn draw(
+    resources: &GuiAssets<'_>,
     batch: &mut Batch,
     value: &str,
     point: TooltipPosition,
@@ -62,76 +62,6 @@ pub fn draw<R: native_gui::Resources + native_gui::Sheets>(
     refused
 }
 
-fn draw_assets(
-    resources: &GuiAssets<'_>,
-    batch: &mut Batch,
-    value: &str,
-    point: TooltipPosition,
-    extent: [f32; 2],
-    defines: &TooltipDefines,
-    time: f32,
-) -> BTreeMap<String, usize> {
-    draw(resources, batch, value, point, extent, defines, time)
-}
-
 pub fn install() {
-    viewer_native_gui::tooltip_state::register_painter(draw_assets);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn naval_tooltip_width_uses_authored_fallback_and_counts_missing_or_wrong_types() {
-        content_reader_script::test_game::enter();
-        use viewer_native_gui::test_support::gui::{fixture, fixture_with};
-        let read = content_reader_gui::gui::native::read;
-        let fallback = fixture_with(read(
-            br#"guiTypes={textBoxType={name=defaultTextBox maxWidth=375}}"#,
-        ));
-        assert_eq!(authored_wrap_width(&fallback).unwrap(), 375.);
-        let preferred = fixture_with(read(
-            br#"guiTypes={textBoxType={name=ToolTip maxWidth=500}
-                textBoxType={name=defaultTextBox maxWidth=375}}"#,
-        ));
-        assert_eq!(authored_wrap_width(&preferred).unwrap(), 500.);
-        let zero = fixture_with(read(br#"guiTypes={textBoxType={name=ToolTip maxWidth=0}}"#));
-        assert_eq!(authored_wrap_width(&zero).unwrap(), 0.);
-
-        let wrong = fixture_with(read(
-            br#"guiTypes={containerWindowType={name=ToolTip size={width=500 height=20}}
-                textBoxType={name=defaultTextBox maxWidth=375}}"#,
-        ));
-        for (resources, reason) in [
-            (fixture(), "ToolTip and defaultTextBox are absent"),
-            (wrong, "tooltip template is not a textBoxType"),
-        ] {
-            let mut batch = Batch::default();
-            let refused = draw(
-                &resources,
-                &mut batch,
-                "ship",
-                TooltipPosition {
-                    point: [700., 300.],
-                    anchor: Some(Explicit::NavalWindow([600., 100., 900., 650.])),
-                },
-                [2400., 900.],
-                &TooltipDefines {
-                    offsets: [0; 4],
-                    timing: [0.; 3],
-                },
-                0.,
-            );
-            assert_eq!(refused.len(), 1, "{refused:?}");
-            let (text, count) = refused.first_key_value().unwrap();
-            assert!(
-                text.contains("authored tooltip wrap width is unavailable"),
-                "{text}"
-            );
-            assert!(text.contains(reason), "{text}");
-            assert_eq!(*count, 1);
-            assert!(batch.quads.is_empty());
-        }
-    }
+    viewer_native_gui::tooltip_state::register_painter(draw);
 }

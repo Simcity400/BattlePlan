@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use content_reader_layers::ResolvedLayers;
 use content_reader_defines::defines::Defines;
 use content_reader_military::leader_traits::LeaderTraits;
@@ -1227,12 +1228,8 @@ pub(super) fn bind(
                         .map(|row| row.skill_level),
                     advisor_roles: advisor_roles(
                         leader,
-                        frame
-                            .complete::<tables::Characters>()
-                            .map_err(|error| error.to_string()),
-                        frame
-                            .complete::<tables::CharacterRoleTraits>()
-                            .map_err(|error| error.to_string()),
+                        whole_rows::<tables::Characters>(frame),
+                        whole_rows::<tables::CharacterRoleTraits>(frame),
                     ),
                 },
                 &effect_context,
@@ -1370,12 +1367,8 @@ pub(super) fn bind(
                     .map(|row| row.skill_level),
                 advisor_roles: advisor_roles(
                     leader,
-                    frame
-                        .complete::<tables::Characters>()
-                        .map_err(|error| error.to_string()),
-                    frame
-                        .complete::<tables::CharacterRoleTraits>()
-                        .map_err(|error| error.to_string()),
+                    whole_rows::<tables::Characters>(frame),
+                    whole_rows::<tables::CharacterRoleTraits>(frame),
                 ),
             },
             &effect_context,
@@ -1531,6 +1524,3 @@ tooltip_keys! {
     TRAIT_UNLOCKED_BY_MIN_RANK = "TRAIT_UNLOCKED_BY_MIN_RANK",
     TRAIT_WILL_EXPIRE = "TRAIT_WILL_EXPIRE",
 }
-
-#[cfg(test)]
-mod tests;

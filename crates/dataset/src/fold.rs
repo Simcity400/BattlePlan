@@ -135,50 +135,48 @@ pub trait Fold: Send {
         self.gap(reason);
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool;
+    fn table(&self) -> &dyn crate::ShownOut;
+
+    fn table_mut(&mut self) -> &mut dyn crate::ShownOut;
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.table_mut().take(out)
+    }
 
     fn take_changed(&mut self, out: &mut crate::Changed) -> bool {
-        let mut bytes = Vec::new();
-        if !self.take(&mut bytes) {
-            return false;
-        }
-        match crate::changed(&bytes, self.shown_view().columns().len()) {
-            Ok(changed) => {
-                *out = changed;
-                true
-            }
-            Err(_) => {
-                *out = crate::Changed { reset: true, ..crate::Changed::default() };
-                true
-            }
-        }
+        self.table_mut().take_changed(out)
     }
 
     fn settle(&mut self) -> bool {
-        self.take(&mut Vec::new())
+        self.table_mut().settle()
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool;
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.table_mut().take_day(out)
+    }
 
     fn settle_day(&mut self) {
-        let mut bytes = Vec::new();
-        let _ = self.take_day(&mut bytes);
+        self.table_mut().settle_day();
     }
 
-    fn fault(&self) -> Option<&str>;
+    fn fault(&self) -> Option<&str> {
+        self.table().fault()
+    }
 
     fn series(&mut self) -> Option<&mut crate::stream_out::SeriesOut> {
         None
     }
 
-    fn shown(&self) -> &State;
+    fn shown(&self) -> &State {
+        self.table().shown()
+    }
 
     fn shown_view(&self) -> crate::ShownView<'_> {
-        crate::ShownView::full(self.shown())
+        self.table().view()
     }
 
     fn state(&self) -> Arc<State> {
-        Arc::new(self.shown().clone())
+        self.table().state()
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
@@ -535,18 +533,6 @@ impl<'a> In<'a> {
         let bytes = self.src.list(column, slot)?;
         Some(if bytes.len() % 8 == 0 { List::<u64>::Encoded(bytes).to_vec() } else { Err(invalid_static("a list of u64 ends inside an item")) })
     }
-}
-
-#[cfg(test)]
-thread_local! {
-    pub(crate) static VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-pub(crate) fn visit(rows: usize) {
-    #[cfg(test)]
-    VISITS.with(|visits| visits.set(visits.get() + rows as u64));
-    #[cfg(not(test))]
-    let _ = rows;
 }
 
 const UNKNOWN: u32 = u32::MAX;
@@ -916,7 +902,6 @@ impl Holders {
         self.last = Some(hour);
         self.renamed = unresolved_changed || first_hour;
         if self.renamed || self.whole {
-            visit(self.holding.slots().count());
             self.countries.clear();
             for slot in self.holding.slots() {
                 if let Some(country) = country(&self.holding, identities, slot, hour) {
@@ -926,7 +911,6 @@ impl Holders {
             return;
         }
         if identity_changed {
-            visit(self.holding.slots().count());
             let mut any = false;
             for &slot in &self.changed {
                 if !self.holding.held(slot) && self.countries.remove(&slot).is_some() {
@@ -1053,6 +1037,14 @@ impl<F: Fold> Fold for Lent<F> {
     fn gap_at(&mut self, hour: i32, reason: &str) {
         self.own = None;
         self.fold.gap_at(hour, reason);
+    }
+
+    fn table(&self) -> &dyn crate::ShownOut {
+        self.fold.table()
+    }
+
+    fn table_mut(&mut self) -> &mut dyn crate::ShownOut {
+        self.fold.table_mut()
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {

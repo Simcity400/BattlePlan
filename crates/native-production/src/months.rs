@@ -939,10 +939,7 @@ impl Counting {
     }
 
     fn import_scalars(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the spending months' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the spending months' loose fields are not one record")?;
         let (month, month_first, observed, last_all, base_all, repairs_all, carried_all, continued) = handover::read("spending months' fields", bytes, |r| {
             Ok((r.opt(|r| r.i64())?, r.i64()?, r.opt(|r| r.i64())?, r.opt(|r| r.str())?, r.opt(|r| r.str())?, r.opt(|r| r.str())?, r.opt(|r| r.str())?, r.opt(|r| r.i64())?))
         })?;

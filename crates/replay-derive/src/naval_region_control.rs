@@ -64,7 +64,7 @@ pub fn regional_rows(frame: &DecodedFrame, region: u32) -> Fact<Vec<&NavalSuprem
     Ok(rows)
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub fn control_sums(
     frame: &DecodedFrame,
     viewer: u32,
@@ -305,7 +305,7 @@ impl<'w, 'a> ControlContext<'w, 'a> {
         Ok((ratio_friendly, ratio_enemy))
     }
 }
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 fn control_rows(
     frame: &DecodedFrame,
     viewer: u32,
@@ -480,171 +480,5 @@ pub fn canonical(links: &BTreeMap<u32, u32>, raw: u32) -> Fact<u32> {
             .get(&raw)
             .copied()
             .ok_or_else(|| format!("naval dominance raw country link {raw} is missing"))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn control_needs_both_ratio_and_minimum_while_zero_denominator_keeps_native_default() {
-        assert_eq!(control(100, 0, 100_000, 60_000).unwrap(), 0);
-        assert_eq!(control(300_000, 100_000, 100_000, 60_000).unwrap(), 1);
-        assert_eq!(control(100_000, 300_000, 100_000, 60_000).unwrap(), 2);
-        assert_eq!(quotient(3, 0).unwrap(), 100_000);
-        assert_eq!(quotient(i64::MIN, 1).unwrap(), 0xffff_ffff);
-    }
-    #[test]
-    fn an_empty_cached_region_needs_no_unreached_diplomacy_tables() {
-        use replay_data::{rows::TableId, rows::TableRows};
-        use replay_frame::frame::TableView;
-        let mut frame = DecodedFrame {
-            branch: 1,
-            hour: 25,
-            metrics: Default::default(),
-            tables: std::array::from_fn(|_| {
-                TableView::Unavailable {
-                    reason: "unreached".into(),
-                }
-                .into()
-            }),
-        };
-        frame.tables[TableId::NavalSupremacy.index()] = replay_frame::frame::SharedView::from(
-            TableView::Complete(TableRows::NavalSupremacy(vec![])),
-        )
-        .with_sampled_at(Some(24));
-        let links = BTreeMap::new();
-        let empty = Snapshot::read(&frame, 1, 7, 100_000, &links).unwrap();
-        assert_eq!(empty.control(100_000, 60_000).unwrap(), 0);
-        assert_eq!(empty.share().unwrap(), 0);
-        frame.hour = 48;
-        assert!(Snapshot::read(&frame, 1, 7, 100_000, &links).is_err());
-    }
-    #[test]
-    fn raw_rosters_use_ordinals_and_keep_alias_occurrences() {
-        use replay_data::{rows::TableId, rows::TableRows};
-        use replay_frame::frame::TableView;
-        let mut frame = DecodedFrame {
-            branch: 1,
-            hour: 1,
-            metrics: Default::default(),
-            tables: std::array::from_fn(|_| {
-                TableView::Unavailable {
-                    reason: "unreached".into(),
-                }
-                .into()
-            }),
-        };
-        frame.tables[TableId::AirCountryRelations.index()] =
-            TableView::Complete(TableRows::AirCountryRelations(vec![
-                AirCountryRelationRow {
-                    country: 1,
-                    kind: 2,
-                    ordinal: 1,
-                    other: 22,
-                },
-                AirCountryRelationRow {
-                    country: 1,
-                    kind: 2,
-                    ordinal: 0,
-                    other: 22,
-                },
-            ]))
-            .into();
-        assert_eq!(raw_roster(&frame, 1, 2).unwrap(), [22, 22]);
-        assert!(raw_roster(&frame, 1, 1).unwrap().is_empty());
-    }
-    #[test]
-    fn one_context_shares_every_region_as_a_fresh_one_does() {
-        use replay_data::rows::{FactionMemberRow, RelationTupleRow, TableId, TableRows};
-        use replay_frame::frame::{SharedView, TableView};
-        let mut frame = DecodedFrame {
-            branch: 1,
-            hour: 25,
-            metrics: Default::default(),
-            tables: std::array::from_fn(|_| {
-                TableView::Unavailable {
-                    reason: "unreached".into(),
-                }
-                .into()
-            }),
-        };
-        let current = |region, country, current| NavalSupremacyRow {
-            region,
-            country,
-            current,
-            ..Default::default()
-        };
-        frame.tables[TableId::NavalSupremacy.index()] =
-            SharedView::from(TableView::Complete(TableRows::NavalSupremacy(vec![
-                current(7, 101, 10),
-                current(7, 102, 5),
-                current(7, 103, 7),
-                current(7, 104, 3),
-                current(8, 102, 0),
-                current(8, 103, 4),
-                current(9, 103, 0),
-            ])))
-            .with_sampled_at(Some(24));
-        let links = BTreeMap::from([(101, 1), (102, 2), (103, 3), (104, 4)]);
-        let regions = [7, 8, 9];
-        let shares = |frame: &DecodedFrame| {
-            let shared = ControlContext::new(frame, 1, &links);
-            let once: Vec<_> = regions.iter().map(|&r| shared.share(r, 2)).collect();
-            let fresh: Vec<_> = regions
-                .iter()
-                .map(|&r| ControlContext::new(frame, 1, &links).share(r, 2))
-                .collect();
-            assert_eq!(once, fresh);
-            once
-        };
-        let refused = shares(&frame);
-        assert!(refused[0].is_err() && refused[1].is_err());
-        assert_eq!(refused[2], Ok((0, 2)));
-        frame.tables[TableId::AirCountryRelations.index()] =
-            TableView::Complete(TableRows::AirCountryRelations(vec![
-                AirCountryRelationRow {
-                    country: 1,
-                    kind: AirCountryRelationRow::ALLY,
-                    ordinal: 0,
-                    other: 102,
-                },
-                AirCountryRelationRow {
-                    country: 1,
-                    kind: AirCountryRelationRow::ENEMY,
-                    ordinal: 0,
-                    other: 103,
-                },
-            ]))
-            .into();
-        frame.tables[TableId::FactionMembers.index()] =
-            TableView::Complete(TableRows::FactionMembers(vec![])).into();
-        frame.tables[TableId::Subjects.index()] =
-            TableView::Complete(TableRows::Subjects(vec![])).into();
-        frame.tables[TableId::RelationTuples.index()] =
-            TableView::Complete(TableRows::RelationTuples(vec![RelationTupleRow {
-                type_id: engine_executable::fixed_tokens::FixedToken::NavalBlockadeRelation.id(),
-                first_country: 104,
-                second_country: 101,
-                ..Default::default()
-            }]))
-            .into();
-        assert_eq!(shares(&frame), [Ok((15, 10)), Ok((0, 4)), Ok((0, 2))]);
-        frame.tables[TableId::FactionMembers.index()] =
-            TableView::Complete(TableRows::FactionMembers(vec![
-                FactionMemberRow { country: 103, faction: 9, ordinal: 0 },
-                FactionMemberRow { country: 104, faction: 9, ordinal: 1 },
-            ]))
-            .into();
-        let world = World::new(&frame, &links);
-        for viewer in [1, 2, 3, 4, 5] {
-            let mut own = ControlContext::new(&frame, viewer, &links);
-            let mut shared = ControlContext::shared(&world, viewer);
-            for region in regions {
-                assert_eq!(shared.sums(region), own.sums(region), "viewer {viewer} region {region}");
-                assert_eq!(shared.share(region, 2), own.share(region, 2), "viewer {viewer} region {region}");
-            }
-        }
-        assert_eq!(ControlContext::shared(&world, 3).share(7, 2), Ok((10, 2)));
     }
 }

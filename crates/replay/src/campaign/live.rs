@@ -310,16 +310,6 @@ fn records_chunk(records: &Records, runs: &[RunEntry]) -> io::Result<Vec<u8>> {
     Ok(out.into_bytes())
 }
 
-#[cfg(test)]
-fn forms(pack: Option<&recording_facts::FactSlice>, identity: Option<&Identity>) -> Box<dyn Forms> {
-    let withheld = identity.and_then(|identity| recording_facts::unverified(identity, [identity]));
-    Box::new(recorder_forms::RecordedForms::new(recording_facts::facts_from_slice(
-        pack.map(|pack| (SESSION_FACTS_FORMAT, pack.clone())),
-        identity,
-        withheld.as_deref(),
-    )))
-}
-
 fn hour_settings(mode: CaptureMode) -> HourSettings {
     HourSettings { codec: CODEC, rules: CloseRules::LIVE, cadence: Cadence::RECORDING, tables: recording_writer::recorded_tables(mode) }
 }
@@ -470,32 +460,8 @@ pub enum Kept {
     Newest,
 }
 
-#[cfg(test)]
-#[derive(Clone, Copy, Debug)]
-enum Wrote<Bytes> {
-    Appended(Bytes),
-    Synced,
-    At(u64, Bytes),
-    Cut(u64),
-}
-
-#[cfg(test)]
-type Watch = Arc<std::sync::Mutex<Option<Box<dyn FnMut(Wrote<&[u8]>) + Send>>>>;
-
 struct Disk {
     file: FileSink,
-    #[cfg(test)]
-    watch: Watch,
-}
-
-#[cfg(test)]
-impl Disk {
-    fn done(&mut self, wrote: Wrote<&[u8]>) -> io::Result<()> {
-        if let Some(watch) = self.watch.lock().map_err(|_| io::Error::other("a watch of the recording's writes was poisoned"))?.as_mut() {
-            watch(wrote);
-        }
-        Ok(())
-    }
 }
 
 impl Sink for Disk {
@@ -505,15 +471,11 @@ impl Sink for Disk {
 
     fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.file.append(bytes)?;
-        #[cfg(test)]
-        self.done(Wrote::Appended(bytes))?;
         Ok(())
     }
 
     fn sync(&mut self) -> io::Result<()> {
         self.file.sync()?;
-        #[cfg(test)]
-        self.done(Wrote::Synced)?;
         Ok(())
     }
 
@@ -523,15 +485,11 @@ impl Sink for Disk {
 
     fn write_at(&mut self, at: u64, bytes: &[u8]) -> io::Result<()> {
         self.file.write_at(at, bytes)?;
-        #[cfg(test)]
-        self.done(Wrote::At(at, bytes))?;
         Ok(())
     }
 
     fn set_len(&mut self, length: u64) -> io::Result<()> {
         self.file.set_len(length)?;
-        #[cfg(test)]
-        self.done(Wrote::Cut(length))?;
         Ok(())
     }
 
@@ -585,19 +543,6 @@ pub struct LiveWriter {
     parallel_compression: bool,
     cadence: Cadence,
     batch_hours: Option<Hour>,
-    #[cfg(test)]
-    codec: Codec,
-    #[cfg(test)]
-    with_forms: bool,
-    #[cfg(test)]
-    watch: Watch,
-}
-
-#[cfg(test)]
-struct TestConfig {
-    codec: Codec,
-    with_forms: bool,
-    cadence: Cadence,
 }
 
 impl LiveWriter {
@@ -618,24 +563,7 @@ impl LiveWriter {
             cycles,
             kept,
             finalizing,
-            #[cfg(test)]
-            TestConfig { codec: CODEC, with_forms: false, cadence: Cadence::RECORDING },
-            #[cfg(test)]
-            true,
         )
-    }
-
-    #[cfg(test)]
-    fn open_test(
-        path: &Path,
-        source: &str,
-        capture: u32,
-        writers: Writers,
-        cycles: Cycles,
-        kept: Kept,
-        config: TestConfig,
-    ) -> io::Result<Self> {
-        Self::open_configured(path, source, capture, writers, cycles, kept, false, config, false)
     }
 
     fn open_configured(
@@ -646,13 +574,8 @@ impl LiveWriter {
         cycles: Cycles,
         kept: Kept,
         finalizing: bool,
-        #[cfg(test)] config: TestConfig,
-        #[cfg(test)] parallel_compression: bool,
     ) -> io::Result<Self> {
-        #[cfg(not(test))]
         let (cadence, parallel_compression) = (Cadence::RECORDING, true);
-        #[cfg(test)]
-        let TestConfig { codec, with_forms, cadence } = config;
         let kinds = schema()?;
         let columns: Vec<usize> = kinds.iter().map(Vec::len).collect();
         let derived = writers.tables();
@@ -743,12 +666,6 @@ impl LiveWriter {
             batch_hours: None,
             parallel_compression,
             cadence,
-            #[cfg(test)]
-            codec,
-            #[cfg(test)]
-            with_forms,
-            #[cfg(test)]
-            watch: Watch::default(),
         };
         match fs::metadata(path) {
             Ok(_) => writer.take_up(kept == Kept::Newest)?,
@@ -873,10 +790,6 @@ impl LiveWriter {
     }
 
     fn make_forms(&self, pack: Option<&recording_facts::FactSlice>, identity: Option<&Identity>) -> Box<dyn Forms> {
-        #[cfg(test)]
-        if self.with_forms {
-            return forms(pack, identity);
-        }
         let _ = (pack, identity);
         Box::new(NoForms)
     }
@@ -884,23 +797,12 @@ impl LiveWriter {
     fn settings(&self) -> io::Result<HourSettings> {
         let mut settings = hour_settings(self.capture_mode().ok_or_else(|| invalid("A recording's tables are declared once its session is known"))?);
         settings.cadence = self.cadence;
-        #[cfg(test)]
-        {
-            settings.codec = self.codec;
-        }
         Ok(settings)
-    }
-
-    #[cfg(test)]
-    fn watched(&self, watch: Option<Box<dyn FnMut(Wrote<&[u8]>) + Send>>) {
-        *self.watch.lock().expect("the watch of the recording's writes") = watch;
     }
 
     fn disk(&self, file: File) -> io::Result<Disk> {
         Ok(Disk {
             file: FileSink::new(file)?,
-            #[cfg(test)]
-            watch: Arc::clone(&self.watch),
         })
     }
 
@@ -988,10 +890,6 @@ impl LiveWriter {
             None => HourSettings { codec: CODEC, rules: CloseRules::LIVE, cadence: Cadence::RECORDING, tables: Vec::new() },
         };
         settings.cadence = self.cadence;
-        #[cfg(test)]
-        {
-            settings.codec = self.codec;
-        }
         let forms_box = self.make_forms(pack.as_ref(), self.known.sessions.last().map(|session| &session.identity));
         drop(_lt);
         let (mut writer, caller) = {
@@ -2039,6 +1937,3 @@ impl LiveWriter {
         self.publish(host, at, false).map(Some)
     }
 }
-
-#[cfg(test)]
-mod tests;

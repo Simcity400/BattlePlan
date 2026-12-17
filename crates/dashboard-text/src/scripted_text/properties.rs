@@ -41,123 +41,117 @@ impl<'a> ScriptedText<'a> {
     pub(super) fn party_support(&self, slot: u32) -> Result<String, String> {
         crate::triggers::inputs::query(
             || crate::triggers::inputs::Key::Text(TextQuery::PartySupport(slot)),
-            || self.party_support_unrecorded(slot),
+            || -> Result<String, String> {
+                let ruling = self
+                    .party(slot, Party::Ruling)?
+                    .ok_or("GetPartySupport: ruling-party pointer is absent")?;
+                let parties = self
+                    .frame
+                    .complete::<tables::PoliticalParties>(POPULARITY)
+                    .map_err(|e| e.to_string())?;
+                let mut total = 0_i64;
+                let mut ruling_popularity = 0_i64;
+                for party in each(parties) {
+                    let party = party?;
+                    let owner = self.scopes.slot(party.country).ok_or_else(|| {
+                        format!(
+                            "GetPartySupport: country link {} is unresolved",
+                            party.country
+                        )
+                    })?;
+                    if (party.country, party.id) == (ruling.country, ruling.id) {
+                        ruling_popularity = party.popularity;
+                    }
+                    if owner == slot {
+                        total = total.wrapping_add(party.popularity);
+                    }
+                }
+                let value = if total == 0 || !(i64::MIN + 2..=i64::MAX - 1).contains(&ruling_popularity) {
+                    0xffff_ffff
+                } else {
+                    ruling_popularity
+                        .wrapping_mul(100_000)
+                        .checked_div(total)
+                        .ok_or("GetPartySupport: native signed quotient overflows")?
+                };
+                Ok(content_reader_parser::fixed5::format_fixed5(
+                    value.wrapping_mul(100),
+                    true,
+                    5,
+                ))
+            },
         )
-    }
-
-    pub(crate) fn party_support_unrecorded(&self, slot: u32) -> Result<String, String> {
-        let ruling = self
-            .party(slot, Party::Ruling)?
-            .ok_or("GetPartySupport: ruling-party pointer is absent")?;
-        let parties = self
-            .frame
-            .complete::<tables::PoliticalParties>(POPULARITY)
-            .map_err(|e| e.to_string())?;
-        let mut total = 0_i64;
-        let mut ruling_popularity = 0_i64;
-        for party in each(parties) {
-            let party = party?;
-            let owner = self.scopes.slot(party.country).ok_or_else(|| {
-                format!(
-                    "GetPartySupport: country link {} is unresolved",
-                    party.country
-                )
-            })?;
-            if (party.country, party.id) == (ruling.country, ruling.id) {
-                ruling_popularity = party.popularity;
-            }
-            if owner == slot {
-                total = total.wrapping_add(party.popularity);
-            }
-        }
-        let value = if total == 0 || !(i64::MIN + 2..=i64::MAX - 1).contains(&ruling_popularity) {
-            0xffff_ffff
-        } else {
-            ruling_popularity
-                .wrapping_mul(100_000)
-                .checked_div(total)
-                .ok_or("GetPartySupport: native signed quotient overflows")?
-        };
-        Ok(content_reader_parser::fixed5::format_fixed5(
-            value.wrapping_mul(100),
-            true,
-            5,
-        ))
     }
 
     pub(super) fn manpower(&self, slot: u32) -> Result<i32, String> {
         crate::triggers::inputs::query(
             || crate::triggers::inputs::Key::Text(TextQuery::Manpower(slot)),
-            || self.manpower_unrecorded(slot),
-        )
-    }
-
-    pub(crate) fn manpower_unrecorded(&self, slot: u32) -> Result<i32, String> {
-        let (countries, gap) = rows::<tables::Countries>(self.frame, COUNTRY);
-        let mut country = None;
-        for row in each(countries) {
-            let row = row?;
-            if row.canonical_slot == slot {
-                country = Some(row);
-                break;
-            }
-        }
-        let country = country.ok_or_else(|| format!("GetManpower: countries: {gap}"))?;
-        let states = self
-            .frame
-            .complete::<tables::States>(MANPOWER)
-            .map_err(|e| format!("GetManpower: {e}"))?;
-        let provinces = self
-            .frame
-            .complete::<tables::Provinces>(PROVINCE)
-            .map_err(|e| format!("GetManpower: {e}"))?;
-        let mut populated = std::collections::BTreeSet::new();
-        for province in each(provinces) {
-            populated.insert(province?.state);
-        }
-        let mut total = country.manpower_residual;
-        for state in each(states) {
-            let state = state?;
-            if state.controller == 0 {
-                continue;
-            }
-            let controller = self.scopes.slot(state.controller).ok_or_else(|| {
-                format!(
-                    "GetManpower: state {}'s controller {} is unresolved",
-                    state.id, state.controller
-                )
-            })?;
-            if controller == slot {
-                if !populated.contains(&state.id) {
-                    return Err(format!(
-                        "GetManpower: no province names state {} as its state, so whether it is in the controlled-state array (states without provinces are excluded) is unknown",
-                        state.id
-                    ));
+            || -> Result<i32, String> {
+                let (countries, gap) = rows::<tables::Countries>(self.frame, COUNTRY);
+                let mut country = None;
+                for row in each(countries) {
+                    let row = row?;
+                    if row.canonical_slot == slot {
+                        country = Some(row);
+                        break;
+                    }
                 }
-                total = total.wrapping_add(state.manpower_available);
-            }
-        }
-        Ok(total)
+                let country = country.ok_or_else(|| format!("GetManpower: countries: {gap}"))?;
+                let states = self
+                    .frame
+                    .complete::<tables::States>(MANPOWER)
+                    .map_err(|e| format!("GetManpower: {e}"))?;
+                let provinces = self
+                    .frame
+                    .complete::<tables::Provinces>(PROVINCE)
+                    .map_err(|e| format!("GetManpower: {e}"))?;
+                let mut populated = std::collections::BTreeSet::new();
+                for province in each(provinces) {
+                    populated.insert(province?.state);
+                }
+                let mut total = country.manpower_residual;
+                for state in each(states) {
+                    let state = state?;
+                    if state.controller == 0 {
+                        continue;
+                    }
+                    let controller = self.scopes.slot(state.controller).ok_or_else(|| {
+                        format!(
+                            "GetManpower: state {}'s controller {} is unresolved",
+                            state.id, state.controller
+                        )
+                    })?;
+                    if controller == slot {
+                        if !populated.contains(&state.id) {
+                            return Err(format!(
+                                "GetManpower: no province names state {} as its state, so whether it is in the controlled-state array (states without provinces are excluded) is unknown",
+                                state.id
+                            ));
+                        }
+                        total = total.wrapping_add(state.manpower_available);
+                    }
+                }
+                Ok(total)
+            },
+        )
     }
 
     pub(super) fn agency(&self, slot: u32) -> Result<String, String> {
         crate::triggers::inputs::query(
             || crate::triggers::inputs::Key::Text(TextQuery::Agency(slot)),
-            || self.agency_unrecorded(slot),
+            || -> Result<String, String> {
+                let agency = self
+                    .country_row::<tables::IntelligenceAgencies>(slot, AGENCY)
+                    .map_err(|reason| format!("GetAgency: {reason}"))?
+                    .ok_or_else(|| {
+                        format!("GetAgency: country slot {slot} has no intelligence agencies row")
+                    })?;
+                if agency.created == 0 {
+                    return self.localise("AGENCY_NAME");
+                }
+                self.stored_text(&agency.name, "GetAgency: the agency's name")
+            },
         )
-    }
-
-    pub(crate) fn agency_unrecorded(&self, slot: u32) -> Result<String, String> {
-        let agency = self
-            .country_row::<tables::IntelligenceAgencies>(slot, AGENCY)
-            .map_err(|reason| format!("GetAgency: {reason}"))?
-            .ok_or_else(|| {
-                format!("GetAgency: country slot {slot} has no intelligence agencies row")
-            })?;
-        if agency.created == 0 {
-            return self.localise("AGENCY_NAME");
-        }
-        self.stored_text(&agency.name, "GetAgency: the agency's name")
     }
 
     pub(super) fn old_name(&self, slot: u32, entry: &str, suffix: &str) -> Result<String, String> {
@@ -200,45 +194,37 @@ impl<'a> ScriptedText<'a> {
     pub(super) fn character_gender(&self, id: u32) -> Result<u32, String> {
         crate::triggers::inputs::query(
             || crate::triggers::inputs::Key::Text(TextQuery::CharacterGender(id)),
-            || self.character_gender_unrecorded(id),
+            || -> Result<u32, String> {
+                let (characters, gap) = rows::<tables::Characters>(self.frame, CHARACTER);
+                keyed(&characters, u128::from(id))?
+                    .map(|row| row.gender)
+                    .ok_or_else(|| format!("character {id}'s gender: {}: {gap}", replay_data::rows::TableId::Characters.words()))
+            },
         )
-    }
-
-    pub(crate) fn character_gender_unrecorded(&self, id: u32) -> Result<u32, String> {
-        let (characters, gap) = rows::<tables::Characters>(self.frame, CHARACTER);
-        keyed(&characters, u128::from(id))?
-            .map(|row| row.gender)
-            .ok_or_else(|| format!("character {id}'s gender: {}: {gap}", replay_data::rows::TableId::Characters.words()))
     }
 
     pub(super) fn country_pronoun(&self, slot: u32, name: &str) -> Result<String, String> {
         crate::triggers::inputs::query(
             || crate::triggers::inputs::Key::Text(TextQuery::CountryPronoun(slot, name.to_owned())),
-            || self.country_pronoun_unrecorded(slot, name),
-        )
-    }
-
-    pub(crate) fn country_pronoun_unrecorded(
-        &self,
-        slot: u32,
-        name: &str,
-    ) -> Result<String, String> {
-        let mut female = false;
-        if let Some(party) = self.party(slot, Party::Ruling)? {
-            let (leaders, gap) = rows::<tables::PartyLeaders>(self.frame, PARTY_LEADER);
-            match keyed(&leaders, first_leader(&party))? {
-                Some(row) => {
-                    if let Some(id) = row.character {
-                        female = self.character_gender(id)? == 2;
+            || -> Result<String, String> {
+                let mut female = false;
+                if let Some(party) = self.party(slot, Party::Ruling)? {
+                    let (leaders, gap) = rows::<tables::PartyLeaders>(self.frame, PARTY_LEADER);
+                    match keyed(&leaders, first_leader(&party))? {
+                        Some(row) => {
+                            if let Some(id) = row.character {
+                                female = self.character_gender(id)? == 2;
+                            }
+                        }
+                        None if !complete::<tables::PartyLeaders>(self.frame) => {
+                            return Err(format!("{name}: party leaders: {gap}"));
+                        }
+                        None => {}
                     }
                 }
-                None if !complete::<tables::PartyLeaders>(self.frame) => {
-                    return Err(format!("{name}: party leaders: {gap}"));
-                }
-                None => {}
-            }
-        }
-        self.pronoun(name, female)
+                self.pronoun(name, female)
+            },
+        )
     }
 
     pub(super) fn pronoun(&self, name: &str, female: bool) -> Result<String, String> {
@@ -361,15 +347,13 @@ impl<'a> ScriptedText<'a> {
     pub(super) fn last_election(&self, slot: u32) -> Result<String, String> {
         crate::triggers::inputs::query(
             || crate::triggers::inputs::Key::Text(TextQuery::LastElection(slot)),
-            || self.last_election_unrecorded(slot),
+            || -> Result<String, String> {
+                let (politics, gap) = rows::<tables::Politics>(self.frame, POLITICS);
+                let row = first(&politics, |key| self.scopes.slot(key as u32) == Some(slot))?
+                    .ok_or_else(|| format!("GetLastElection: politics: {gap}"))?;
+                self.date_text(row.last_election)
+            },
         )
-    }
-
-    pub(crate) fn last_election_unrecorded(&self, slot: u32) -> Result<String, String> {
-        let (politics, gap) = rows::<tables::Politics>(self.frame, POLITICS);
-        let row = first(&politics, |key| self.scopes.slot(key as u32) == Some(slot))?
-            .ok_or_else(|| format!("GetLastElection: politics: {gap}"))?;
-        self.date_text(row.last_election)
     }
 
     fn first_party_leader(&self, slot: u32, which: Party<'_>) -> Result<String, String> {
@@ -392,12 +376,10 @@ impl<'a> ScriptedText<'a> {
     pub(super) fn date_property(&self, name: &str) -> Result<Option<String>, String> {
         crate::triggers::inputs::query(
             || crate::triggers::inputs::Key::Text(TextQuery::DateProperty(name.to_owned())),
-            || self.date_property_unrecorded(name),
+            || -> Result<Option<String>, String> {
+                date_property_at(self.frame.hour(), name, |key| self.localise(key))
+            },
         )
-    }
-
-    pub(crate) fn date_property_unrecorded(&self, name: &str) -> Result<Option<String>, String> {
-        date_property_at(self.frame.hour(), name, |key| self.localise(key))
     }
 
     pub fn date_text(&self, hour: i32) -> Result<String, String> {

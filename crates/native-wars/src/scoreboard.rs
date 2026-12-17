@@ -5,7 +5,7 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Holding, Hour, 
 use dataset::handover::{self, Kept};
 use dataset::rows::{Population, reason};
 use dataset::uncounted::Uncounted;
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, TAG};
 use replay_data::rows::{ProducedValueRow, TableId, TerritoryTotalRow};
 use widget_data::model::{Cell, CodecError, Column, Reader, Writer};
 use widget_data::{Bound, Fixed, Format, Value};
@@ -439,10 +439,7 @@ impl Fold for Scoreboard {
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         let parts: Vec<u8> = [SCALARS, handover::SHOWN].into_iter().chain(VALUES..UNCOUNTED + Uncounted::PARTS).collect();
         handover::claimed(records, &parts)?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the scoreboard's loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the scoreboard's loose fields are not one record")?;
         let (refused, refusals) = handover::read("scoreboard's fields", bytes, |r| {
             let refused = dataset::take_missing(r)?;
             let mut refusals: [Option<String>; MEASURES.len()] = Default::default();
@@ -494,27 +491,11 @@ impl Fold for Scoreboard {
         bank && uncounted
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 }

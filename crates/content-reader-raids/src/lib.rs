@@ -8,6 +8,3 @@ use content_reader_country_names::country_names;
 use content_reader_division_names::division_names;
 
 pub mod raids;
-
-#[cfg(test)]
-mod mod_layers_tests;

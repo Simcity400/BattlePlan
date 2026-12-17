@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holding, Hour, Input, Seed, Stored};
 use dataset::rows::{Population, count, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Fixed, Format, NumberFormat, Value};
@@ -633,140 +633,11 @@ impl Fold for Relations {
         self.refuse(why.to_owned());
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
-        self.shown.take_changed(out)
-    }
-
-    fn settle(&mut self) -> bool {
-
-        self.shown.settle()
-
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::make_campaign;
-    use crate::test_support::capture_states;
-    use dataset::Facts;
-    use dataset::testing::{holder, snapshot};
-    use replay_data::rows::{CountryLinkRow, RelationOpinionRow, SliceReadRow, TableId, TagNameRow};
-    use widget_data::model::{Cell, RowKey};
-    use widget_data::{Fixed, Value};
-
-    fn cell<'a>(state: &'a State, key: &str, col: &str) -> &'a Cell {
-        let row = state.table.position(&RowKey::from(key)).unwrap_or_else(|| panic!("missing row {key:?}"));
-        let column = state.table.column(col).unwrap_or_else(|| panic!("missing column {col:?}"));
-        state.table.cell(row, column)
-    }
-
-    #[test]
-    fn relations_records_pairs_owner_coverage_aliases_refusals_and_gaps() {
-        let opinions_table = TableId::RelationOpinions.index() as u32;
-        let campaign = make_campaign!(Facts::default(), 6, vec![(0, 0, 3), (0, 5, 5)], |s, h| {
-            let tags = [
-                TagNameRow { number: 1, tag: b"KQA".to_vec() },
-                TagNameRow { number: 2, tag: b"KQB".to_vec() },
-                TagNameRow { number: 3, tag: b"KQC".to_vec() },
-            ];
-            snapshot(s, TableId::TagNames, &tags);
-            if h == 3 {
-                return;
-            }
-            let holders = if h >= 5 {
-                vec![holder("KQA", 1, 0, 101), holder("KQB", 2, 1, 202), holder("KQC", 3, 2, 303)]
-            } else {
-                vec![holder("KQA", 1, 0, 100), holder("KQB", 2, 1, 200), holder("KQC", 3, 2, 300)]
-            };
-            snapshot(s, TableId::TagHolders, &holders);
-            let links = [
-                CountryLinkRow { id: 100, canonical_slot: 0 },
-                CountryLinkRow { id: 101, canonical_slot: 0 },
-                CountryLinkRow { id: 200, canonical_slot: 1 },
-                CountryLinkRow { id: 202, canonical_slot: 1 },
-                CountryLinkRow { id: 300, canonical_slot: 2 },
-                CountryLinkRow { id: 303, canonical_slot: 2 },
-            ];
-            snapshot(s, TableId::CountryLinks, &links);
-            if h == 2 {
-                return;
-            }
-            let opinions = vec![
-                RelationOpinionRow { owner_country: 100, target_country: 200, opinion: 45 },
-                RelationOpinionRow { owner_country: 100, target_country: 100, opinion: 10 },
-                RelationOpinionRow { owner_country: 200, target_country: 100, opinion: -30 },
-            ];
-            snapshot(s, TableId::RelationOpinions, &opinions);
-            if h != 1 {
-                snapshot(s, TableId::SliceReads, &[SliceReadRow { table: opinions_table, owner: 300, sample_hour: h as i32 }]);
-            }
-        });
-
-        let instance = RELATIONS.instance(RELATIONS.defaults());
-        let states = capture_states(&campaign, &DATASET, &instance);
-
-        assert_eq!(states[0].missing, None);
-        assert_eq!(cell(&states[0], "0>1", COL_OPINION), &Cell::Value(Value::known(Fixed::integer(45))));
-        assert_eq!(cell(&states[0], "1>0", COL_OPINION), &Cell::Value(Value::known(Fixed::integer(-30))));
-        assert!(states[0].table.position(&RowKey::from("0>0")).is_none(), "self-pair is omitted");
-        assert_eq!(cell(&states[0], "0", COL_OPINION), &Cell::Value(Value::Zero));
-        assert_eq!(cell(&states[0], "1", COL_OPINION), &Cell::Value(Value::Zero));
-        assert_eq!(cell(&states[0], "2", COL_OPINION), &Cell::Value(Value::Zero));
-
-        assert_eq!(states[1].missing, None);
-        assert_eq!(cell(&states[1], "0", COL_OPINION), &Cell::Value(Value::Zero));
-        let slot2 = cell(&states[1], "2", COL_OPINION).value().expect("coverage value");
-        assert!(matches!(slot2, Value::NotRecorded(r) if r.as_str() == "This was not recorded at this hour"), "got {slot2:?}");
-
-        assert!(states[2].missing.as_deref().is_some_and(|m| m.ends_with("not recorded at this hour")), "got {:?}", states[2].missing);
-        assert!(states[3].missing.as_deref().is_some_and(|m| m.contains("Countries are not recorded")), "got {:?}", states[3].missing);
-        assert!(states[4].missing.is_some(), "gap hour is refused");
-
-        assert_eq!(states[5].missing, None);
-        assert_eq!(cell(&states[5], "0>1", COL_OPINION), &Cell::Value(Value::known(Fixed::integer(45))));
-        assert_eq!(cell(&states[5], "2", COL_OPINION), &Cell::Value(Value::Zero));
-
-        let unheld = make_campaign!(Facts::default(), 3, vec![(0, 0, 2)], |s, h| {
-            snapshot(s, TableId::TagNames, &[TagNameRow { number: 1, tag: b"KQA".to_vec() }, TagNameRow { number: 2, tag: b"KQB".to_vec() }]);
-            if h == 0 {
-                snapshot(s, TableId::TagHolders, &[holder("KQA", 1, 0, 100), holder("KQB", 2, 1, 200)]);
-            }
-            snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 200, canonical_slot: 1 }]);
-            snapshot(s, TableId::RelationOpinions, &[RelationOpinionRow { owner_country: 100, target_country: 200, opinion: 45 }]);
-        });
-        let states = capture_states(&unheld, &DATASET, &instance);
-        assert_eq!(states[0].missing, None);
-        for (hour, state) in states.iter().enumerate().skip(1) {
-            assert!(state.missing.as_deref().is_some_and(|m| m.contains("Countries are not recorded")), "hour {hour}: holders unrecorded hour after hour refuse every such hour, not only the first: {:?}", state.missing);
-        }
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 }

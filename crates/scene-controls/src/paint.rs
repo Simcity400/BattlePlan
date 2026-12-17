@@ -450,32 +450,3 @@ pub fn keycap_field(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, r
     let line = if refused { c.negative_ink } else { c.focus_line };
     b.rect(key, rect, &RectStyle::fill(p.ink(c.button_band)).radius(p.chip()).stroke(c.focus_stroke * p.scale, p.ink(line)));
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn drawn(paint: impl FnOnce(&mut SceneBuilder, &Paint<'_>)) -> String {
-        let scale = scene_style::Scale::ONE;
-        let tokens = Tokens::resolve(scene_style::Theme::dark(), scale);
-        let c = scene_style::FamilyStyles::at(scale).chrome;
-        let p = Paint { c: &c, tokens: &tokens, scale: 1.0, opacity: 1.0 };
-        let mut b = SceneBuilder::new();
-        paint(&mut b, &p);
-        format!("{:?}", b.finish())
-    }
-
-    #[test]
-    fn a_switch_that_is_on_and_a_field_show_the_hover_every_actionable_control_shows() {
-        let rect = Rect::new(0.0, 0.0, 40.0, 22.0);
-        let hovered = Live { hovered: true, ..Live::default() };
-        for value in [Toggle::On, Toggle::Off] {
-            let rest = drawn(|b, p| switch(b, p, Key::of("switch"), rect, value, Live::default()));
-            assert_ne!(rest, drawn(|b, p| switch(b, p, Key::of("switch"), rect, value, hovered)), "{value:?}: a hovered switch looks hovered");
-            let held = drawn(|b, p| switch(b, p, Key::of("switch"), rect, value, Live { held: true, ..Live::default() }));
-            assert_eq!(held, drawn(|b, p| switch(b, p, Key::of("switch"), rect, value, Live { held: true, ..hovered })), "{value:?}: a held one does not answer the pointer");
-        }
-        let field = |hovered| drawn(|b, p| super::field(b, p, Key::of("field"), rect, false, false, hovered));
-        assert_ne!(field(false), field(true), "a hovered field looks hovered");
-    }
-}

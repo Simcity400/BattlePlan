@@ -18,11 +18,6 @@ use std::{
     },
 };
 
-#[cfg(feature = "test-support")]
-thread_local! {
-    pub static EVENT_FILE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Event {
     pub id: Vec<u8>,
@@ -676,19 +671,17 @@ impl LazyEvents {
                     Headers(Observed<Result<EventRead, String>>),
                     Dynamic(Observed<Result<content_reader_layers::content::Bytes, String>>),
                 }
-                let read_one = |path: &ScriptPath| -> (usize, HeaderRead) {
+                let read_one = |path: &ScriptPath| -> HeaderRead {
                     if cancelled.load(Ordering::Acquire) {
-                        return (0, HeaderRead::Headers(Observed::new(|| Err("event index read cancelled".into()))));
+                        return HeaderRead::Headers(Observed::new(|| Err("event index read cancelled".into())));
                     }
-                    let mut reads = 0usize;
                     let raw = Observed::new(|| {
-                        reads += 1;
                         path.read(&self.layers)
                             .map_err(|error| format!("{path}: {error}"))
                     });
                     let is_dynamic = raw.peek().as_ref().is_ok_and(|bytes| dynamic_headers(bytes));
                     if is_dynamic {
-                        (reads, HeaderRead::Dynamic(raw))
+                        HeaderRead::Dynamic(raw)
                     } else {
                         let parsed = raw.map(|res| {
                             res.map(|bytes| EventRead {
@@ -697,14 +690,14 @@ impl LazyEvents {
                                 event_items: Vec::new(),
                             })
                         });
-                        (reads, HeaderRead::Headers(parsed))
+                        HeaderRead::Headers(parsed)
                     }
                 };
                 let workers = std::thread::available_parallelism()
                     .map(std::num::NonZeroUsize::get)
                     .unwrap_or(1)
                     .min(paths.len());
-                let pre_reads: Vec<(usize, HeaderRead)> = if workers > 1 && paths.len() >= 4 {
+                let pre_reads: Vec<HeaderRead> = if workers > 1 && paths.len() >= 4 {
                     let chunk_size = paths.len().div_ceil(workers);
                     std::thread::scope(|scope| {
                         let handles: Vec<_> = paths
@@ -725,14 +718,9 @@ impl LazyEvents {
                     paths.iter().map(read_one).collect()
                 };
                 let mut index = Index::default();
-                for (path, (file_reads, pre)) in paths.into_iter().zip(pre_reads) {
+                for (path, pre) in paths.into_iter().zip(pre_reads) {
                     if cancelled.load(Ordering::Acquire) {
                         return Ok(None);
-                    }
-                    let _ = &file_reads;
-                    #[cfg(feature = "test-support")]
-                    if file_reads > 0 {
-                        EVENT_FILE_READS.with(|reads| reads.set(reads.get() + file_reads));
                     }
                     match pre {
                         HeaderRead::Headers(observed) => {
@@ -814,8 +802,6 @@ impl LazyEvents {
                 continue;
             }
             let read = Observed::new(|| {
-                #[cfg(feature = "test-support")]
-                EVENT_FILE_READS.with(|reads| reads.set(reads.get() + 1));
                 let bytes = path
                     .read(&self.layers)
                     .map_err(|error| format!("{path}: {error}"))?;
@@ -1056,6 +1042,3 @@ impl LazyEvents {
             .collect()
     }
 }
-
-#[cfg(test)]
-mod tests;

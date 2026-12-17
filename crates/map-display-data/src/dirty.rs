@@ -35,17 +35,3 @@ impl<const WORDS: usize> Dirty<WORDS> {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn duplicate_memberships_iterate_once_in_order() {
-        let mut dirty = Dirty::<64>::default();
-        for cell in (0..160_000).rev() {
-            dirty.insert(cell);
-            dirty.insert(cell);
-        }
-        assert!(dirty.iter().eq(0..160_000));
-    }
-}

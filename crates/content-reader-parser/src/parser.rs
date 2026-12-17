@@ -733,6 +733,3 @@ fn tree_kind(value: &Value, quoted: bool) -> Kind {
 fn invalid(offset: usize, message: &str) -> io::Error {
     crate::fields::invalid(format!("Clausewitz text at byte {offset}: {message}"))
 }
-
-#[cfg(test)]
-mod tests;

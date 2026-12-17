@@ -47,7 +47,7 @@ fn text_of(cell: &Cell) -> TextValue {
     }
 }
 
-fn who_of(labels: &Labels, cell: &Cell) -> Option<Who> {
+pub(crate) fn who_of(labels: &Labels, cell: &Cell) -> Option<Who> {
     match cell {
         Cell::Int(slot) => {
             let (name, paint, art) = labels.who(u64::try_from(*slot).ok()?);

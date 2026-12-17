@@ -5,7 +5,7 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input
 use dataset::handover::{self, Kept};
 use dataset::rows::{Population, reason};
 use dataset::uncounted::Uncounted;
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, TAG};
 use replay_data::rows::{BombingTotalRow, BuildingBombingDamageCause, TableId};
 
 use crate::bombing::MISSED_HOURS;
@@ -40,7 +40,7 @@ pub static BOMBING_TOTALS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "The hour is refused while TagHolders or BombingTotals is not complete; unattributed bombing totals (slot = u32::MAX) that name a country count for the slot that country holds, and those that name none mark every country's affected totals as at-least lower bounds (with Population.refused); an unsupported bombing cause marks affected totals as at-least lower bounds with its named reason; an overflowed or unrecorded total cell is not recorded; a held country with no aircraft bombing totals bombed and was bombed by nothing the recorder counted, so its totals are zero. The recorder counts BombingTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once BuildingBombingDamage has been complete in the branch, a gap, a missed hour at a load, an incomplete read, or an aircraft bombing event without complete country links makes all subsequent totals lower bounds. The reason names what it may miss and when: a load whose run starts at an hour its parent read and was not handed the parent's reading of it (a run handed it misses nothing, as the game runs no hour while paused, ADR 0904), hours not recorded, or hours read only in part",
+    missing: "The hour is refused while TagHolders or BombingTotals is not complete; unattributed bombing totals (slot = u32::MAX) that name a country count for the slot that country holds, and those that name none mark every country's affected totals as at-least lower bounds (with Population.refused); an unsupported bombing cause marks affected totals as at-least lower bounds with its named reason; an overflowed or unrecorded total cell is not recorded; a held country with no aircraft bombing totals bombed and was bombed by nothing the recorder counted, so its totals are zero. The recorder counts BombingTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once BuildingBombingDamage has been complete in the branch, a gap, a missed hour at a load, an incomplete read, or an aircraft bombing event without complete country links makes all subsequent totals lower bounds. The reason names what it may miss and when: a load whose run starts at an hour its parent read and was not handed the parent's reading of it (a run handed it misses nothing, as the game runs no hour while paused), hours not recorded, or hours read only in part",
 };
 
 const FIELDS: [&str; 2] = ["dealt", "taken"];
@@ -580,10 +580,7 @@ impl Fold for BombingTotals {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::SHOWN, RAW, BANK, BANK + 1, BANK + 2, UNCOUNTED, UNCOUNTED + 1])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the bombing totals' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the bombing totals' loose fields are not one record")?;
         (self.stale, self.refused, self.global_flags, self.events_read) =
             handover::read("bombing totals' fields", bytes, |r| Ok((r.bool()?, r.bool()?, (r.bool()?, r.bool()?, r.bool()?), r.bool()?)))?;
         self.seen_holders = u64::MAX;
@@ -612,27 +609,11 @@ impl Fold for BombingTotals {
         scalars && shown && raw && bank && uncounted
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 }

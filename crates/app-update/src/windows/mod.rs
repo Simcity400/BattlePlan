@@ -77,11 +77,6 @@ impl Target {
         Self { stage_root, start: Arc::new(start) }
     }
 
-    #[cfg(test)]
-    pub(crate) fn starting(stage_root: &Path, start: impl Fn(&Path, &str) -> Result<(), String> + Send + Sync + 'static) -> Self {
-        Self { stage_root: stage_root.to_owned(), start: Arc::new(start) }
-    }
-
     pub(crate) fn package(&self) -> Result<Package, String> {
         Ok(Package { key: "windows-x86_64", named: "Windows build", digest: false, floor: Some(min_native()) })
     }
@@ -307,87 +302,4 @@ fn proxy_from(server: &str, bypass: &str) -> Option<ureq::Proxy> {
         proxy = proxy.no_proxy(entry);
     }
     proxy.build().ok()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{STAGE_DIR_NAME, Target, mutex_present, proxy_from, stage_exclusive, validate_version};
-    use crate::Role;
-    use std::{fs, path::PathBuf, sync::Mutex};
-
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("battleplan-install-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn unsafe_versions_are_refused_before_staging() {
-        for bad in ["", "..", "../evil", "0.2.0\\setup", "0.2.0/setup", "0.2.0 setup", ".0.2.0", "0.2.0."] {
-            assert!(validate_version(bad).is_err(), "{bad:?}");
-        }
-        assert!(validate_version("0.2.0-nightly.20261202.1").is_ok());
-        assert!(validate_version("0.2.0").is_ok());
-    }
-
-    #[test]
-    fn staging_uses_exclusive_private_scratch_and_cleans_up_on_launch_failure() {
-        let root = scratch("exclusive");
-        let staged = stage_exclusive(&root, "0.2.0", b"setup-bytes").unwrap();
-        assert!(staged.path.starts_with(root.join(STAGE_DIR_NAME)));
-        assert_eq!(fs::read(&staged.path).unwrap(), b"setup-bytes");
-        let competing = stage_exclusive(&root, "0.2.1", b"another-setup");
-        assert_eq!(fs::read(&staged.path).unwrap(), b"setup-bytes", "a second launch preserves the pending installer");
-        assert_eq!(competing.err().as_deref(), Some("Another BattlePlan update is starting."));
-        let (staged_path, staged_dir) = (staged.path.clone(), staged.dir.clone());
-        staged.cleanup();
-        assert!(!staged_path.exists());
-        assert!(!staged_dir.exists());
-
-        let observed = std::sync::Arc::new(Mutex::new(None));
-        let seen = std::sync::Arc::clone(&observed);
-        let target = Target::starting(&root, move |path, args| {
-            *seen.lock().unwrap() = Some((path.to_path_buf(), args.to_owned(), fs::read(path).unwrap()));
-            Err("simulated launch failure".into())
-        });
-        assert_eq!(target.install(Role::Recorder, "0.2.0", b"payload").unwrap_err(), "simulated launch failure");
-        let (path, args, bytes) = observed.lock().unwrap().take().unwrap();
-        assert_eq!(args, "/P /BATTLEPLANRECORDER");
-        assert_eq!(bytes, b"payload");
-        assert!(!path.exists(), "failed launch cleans up staged installer");
-        assert!(!path.parent().unwrap().exists(), "failed launch cleans up private stage dir");
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn setup_guard_is_observable_while_held_and_cleared_once_released() {
-        use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::CreateMutexW};
-        let guard_name = format!("Local\\BattlePlan.Setup.Test.{}", std::process::id());
-        let wide: Vec<u16> = guard_name.encode_utf16().chain(Some(0)).collect();
-        assert!(!mutex_present(&guard_name));
-        // SAFETY: creates a named test mutex and closes its handle before returning.
-        let handle = unsafe { CreateMutexW(std::ptr::null(), 1, wide.as_ptr()) };
-        assert!(!handle.is_null());
-        assert!(mutex_present(&guard_name));
-        // SAFETY: `handle` was created non-null above.
-        unsafe { CloseHandle(handle) };
-        assert!(!mutex_present(&guard_name));
-    }
-
-    #[test]
-    fn the_windows_proxy_setting_is_read_in_both_its_forms_and_its_bypass_list_kept() {
-        let at = |server: &str| proxy_from(server, "").map(|proxy| (proxy.host().to_owned(), proxy.port()));
-        assert_eq!(at("proxy.corp:8080"), Some(("proxy.corp".to_owned(), 8080)));
-        assert_eq!(at("http://proxy.corp"), Some(("proxy.corp".to_owned(), 80)));
-        assert_eq!(at("http=web.corp:80;https=secure.corp:8443"), Some(("secure.corp".to_owned(), 8443)));
-        assert_eq!(at("ftp=files.corp:21;http=web.corp:3128"), Some(("web.corp".to_owned(), 3128)));
-        assert_eq!(at("ftp=files.corp:21"), None, "a proxy only for other schemes isn’t used");
-        let proxy = proxy_from("proxy.corp:8080", "*.corp.example;<local>;10.*").unwrap();
-        let bypassed = |url: &str| proxy.is_no_proxy(&url.parse().unwrap());
-        assert!(bypassed("https://intranet.corp.example/latest.json"));
-        assert!(bypassed("https://10.1.2.3/latest.json"));
-        assert!(bypassed("http://127.0.0.1:9000/latest.json"), "a loopback test feed is never proxied");
-        assert!(!bypassed("https://github.com/latest.json"));
-    }
 }

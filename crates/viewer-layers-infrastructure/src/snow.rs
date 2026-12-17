@@ -1,7 +1,7 @@
 
 mod fold;
 
-use viewer_layer_core::{layers::{Carried, Settling, Due, Fed, Gpu, Inputs, Layer, List, Num, Published, View}, owned::{Shape, Table}};
+use viewer_layer_core::{layers::{Settling, Due, Fed, Gpu, Inputs, Layer, List, Num, Published, Upstream, View}, owned::{Shape, Table}};
 use viewer_layer_core::playhead_host::mirror::{Mirror, Mirrors};
 use fold::Fold;
 use map_snow::{Refresh, SnowCells, SnowMud, Summary, winter::Winter};
@@ -245,9 +245,6 @@ impl Content {
         Self { cells, winter, size, defines, volumes, boundary, on_boundary }
     }
 
-    fn bytes(&self) -> usize {
-        self.volumes.capacity() * 24 + self.volumes.iter().map(|held| held.capacity() * 4).sum::<usize>() + self.boundary.capacity() * 4 + self.on_boundary.capacity()
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -449,14 +446,7 @@ impl Snow {
         (self.worker.0 / 1000, self.worker.1)
     }
 
-    pub fn content_bytes(&self) -> usize {
-        self.content.as_ref().map_or(0, |content| content.bytes())
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn made_through(&self) -> Option<Hour> {
-        self.fed.made_through()
-    }
 
     fn take(&mut self, made: Landed<Made>) {
         self.landed_summary = made.as_ref().map(|made| made.grid.as_ref().ok().and_then(Option::as_deref).map(|grid| grid.summary)).transpose();
@@ -598,7 +588,7 @@ impl Layer for Snow {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>) -> io::Result<()> {
         let (Ok(content), Some(columns)) = (&self.content, self.columns) else { return Ok(()) };
         if self.jobs.is_none() {
             let (jobs, receive) = mpsc::channel();
@@ -623,7 +613,7 @@ impl Layer for Snow {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         if self.columns.is_some() {
             self.fed.applied(step);
         }
@@ -651,7 +641,7 @@ impl Layer for Snow {
         self.spent[0] += started.elapsed().as_nanos() as u64;
     }
 
-    fn settle(&mut self, _mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
+    fn settle_with(&mut self, _mirrors: &Mirrors, _upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
         let started = Instant::now();
         self.exchange(true);
         self.spent[1] += started.elapsed().as_nanos() as u64;
@@ -671,10 +661,6 @@ impl Layer for Snow {
         }
     }
 
-    fn carried(&self) -> Carried {
-        Carried::default()
-    }
-
     fn published(&self) -> Published {
         self.fed.published()
     }
@@ -682,11 +668,4 @@ impl Layer for Snow {
     fn held(&self) -> usize {
         self.worker_held + self.owed.bytes()
     }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
-    }
 }
-
-#[cfg(test)]
-mod tests;

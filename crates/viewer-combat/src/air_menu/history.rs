@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{Chart, Content, DecodedFrame, State, Vision, bind_hover, loc, text};
 use crate::binding::Bindings;
 use content_reader_localisation::localisation::Argument;
@@ -69,9 +70,7 @@ fn window(
     region: u32,
     range: usize,
 ) -> Result<Option<AirMenuWindow>, String> {
-    let rows = frame
-        .complete::<tables::AirNavalPatrolHistories>()
-        .map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::AirNavalPatrolHistories>(frame)?;
     if rows
         .binary_search_by_key(&(ours, u32::MAX, 0, u32::MAX), |row| {
             (row.country, row.region, row.level, row.index)

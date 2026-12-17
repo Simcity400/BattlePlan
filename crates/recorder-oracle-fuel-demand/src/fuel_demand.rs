@@ -374,6 +374,3 @@ fn compare_wings(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

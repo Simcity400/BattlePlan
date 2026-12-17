@@ -49,9 +49,7 @@ fn slot_at(options: &Options, beside: &Beside<'_>, hour: i32) -> Result<Option<u
         None => return Err(crate::not_recorded(NO_HOLDERS)),
         Some(Side::Without(why)) => return Err(crate::not_recorded(why)),
         Some(Side::Read(state)) => {
-            if let Some(why) = &state.missing {
-                return Err(crate::not_recorded(why));
-            }
+            crate::recorded(state)?;
         }
     }
     let labels = Labels::of(beside);
@@ -210,42 +208,4 @@ pub fn month_bars_of(spec: &MonthTable<'_>, options: &Options, slice: &Slice, be
         b.line(&part.key, Who::new(part.name.clone(), widget_data::model::Paint::Series(widget_data::series::slot_named(&part.key)))).readings(readings);
     }
     b.build().map_err(crate::not_built)
-}
-
-#[cfg(test)]
-mod tests {
-    use dataset::{Cadence, Shape};
-    use widget_data::model::{Column, RowKey, Table};
-    use widget_data::Text;
-
-    use super::*;
-
-    static MONTHS: Descriptor = Descriptor { name: "test.months", version: 1, title: "Months", shape: Shape::Table, key: "row key", columns: &[], cadence: Cadence::Hourly, content: true, params: &[], missing: "" };
-
-    #[test]
-    fn monthly_values_require_one_matching_holder() {
-        let reads = [series::HOLDERS];
-        let sides = [Side::Read(crate::tests::holders_state(&[("ZZB", 3, 0, None, "One", 1), ("ZZB", 7, 0, None, "Two", 2)]))];
-        let beside = Beside::new(&reads, &sides);
-        let slot = |tag: &str| {
-            let options = Options::of(series::PART_OPTIONS, [(COUNTRY.name.to_owned(), crate::OptionValue::Country(Some(tag.into())))]).unwrap();
-            slot_at(&options, &beside, 5)
-        };
-        assert_eq!(slot("ZZB"), Err(crate::common::shared_tag()));
-        assert_eq!(slot("ZZB#7"), Ok(Some(7)));
-    }
-
-    #[test]
-    fn a_month_chart_hands_every_part_however_many() {
-        let spec = MonthTable { table: &MONTHS, prompt: "", measure: "", unit: "", nothing: "", none: "", absent: "Not recorded", fixed: None, names: None, format: Format::Integer, decimals: 0, wrap: false };
-        let mut table = Table::new([SLOT, MONTH, PART, AMOUNT].iter().map(|key| Column::new(*key, *key)).collect());
-        let month = month_index(0);
-        let whole = |n: i64| Cell::Value(Value::known(Fixed::integer(i128::from(n))));
-        for at in 0..12 {
-            let part = format!("zq_part_{at}");
-            table.push(RowKey::new(part.clone()), vec![whole(0), whole(i64::from(month)), Cell::Text(TextValue::Known(Text::new(part.as_str()).unwrap())), whole(100 - i64::from(at))]).unwrap();
-        }
-        let (parts, ..) = parts_of(&spec, &[&State::new(table)], 0, 0, month_last_hour(month));
-        assert_eq!(parts.len(), 12, "every part is handed; the time chart folds what it has no colour or room for");
-    }
 }

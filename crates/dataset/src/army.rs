@@ -12,7 +12,7 @@ use crate::factories::columns;
 use crate::later::Later;
 use crate::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use crate::rows::{Population, count, reason};
-use crate::state::{Shown, State};
+use crate::state::Shown;
 
 pub const PART: &str = "part:";
 pub const UNORDERED: Paint = Paint::Role(scene_style::ColourRole::Missing);
@@ -815,7 +815,6 @@ impl Army {
 
     fn piece_set(&mut self, holders: &Holders, inputs: &Inputs<'_>) -> Vec<Piece> {
         let slots: Vec<u32> = self.totals.keys().copied().filter(|&slot| holders.holding().held(slot)).collect();
-        fold::visit(slots.len());
         let mut keys: BTreeMap<String, Piece> = BTreeMap::new();
         match self.measure {
             Split::Without(_) => {}
@@ -878,7 +877,6 @@ impl Army {
     }
 
     fn unplaced(&self, holders: &Holders) -> (u32, Option<Reason>) {
-        fold::visit(self.totals.len());
         let count = u32::try_from(self.totals.keys().filter(|&&slot| !holders.holding().held(slot)).count()).unwrap_or(u32::MAX);
         (count, holders.holding().unresolved().map(|_| reason(UNPLACED_WHY)))
     }
@@ -1274,7 +1272,6 @@ impl Fold for Army {
             self.unplaced = Some(self.unplaced(held));
         }
         if all {
-            fold::visit(self.totals.len());
             touched.extend(self.shown.ids());
             touched.extend(self.totals.keys().copied());
         }
@@ -1313,40 +1310,12 @@ impl Fold for Army {
         self.refused = true;
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+    fn table(&self) -> &dyn crate::ShownOut {
+        &self.shown
     }
 
-    fn take_changed(&mut self, out: &mut crate::Changed) -> bool {
-        self.shown.take_changed(out)
-    }
-
-    fn settle(&mut self) -> bool {
-        self.shown.settle()
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> crate::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn crate::ShownOut {
+        &mut self.shown
     }
 
     fn pure_snapshot(&self) -> bool {

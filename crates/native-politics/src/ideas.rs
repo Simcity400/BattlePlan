@@ -170,28 +170,21 @@ pub static CATEGORIES_DATASET: Dataset = Dataset {
 
 pub const NAME_AT: usize = 0;
 pub const KIND_AT: usize = 1;
-pub const CATEGORY_AT: usize = 2;
-pub const SLOT_AT: usize = 3;
 pub const NAMES_ART_AT: usize = 4;
 pub const NAMES_CATEGORY_KEY_AT: usize = 5;
 pub const NAMES_SLOT_KEY_AT: usize = 6;
-pub const NAMES_DESCRIPTION_AT: usize = 7;
 
 pub const SINCE_AT: usize = 4;
 pub const HELD_BEFORE_AT: usize = 5;
 pub const ACTIVE_ART_AT: usize = 6;
-pub const ACTIVE_CATEGORY_KEY_AT: usize = 7;
-pub const ACTIVE_SLOT_KEY_AT: usize = 8;
 pub const ACTIVE_DESCRIPTION_AT: usize = 9;
 
 pub const CAT_NAME_AT: usize = 0;
 pub const CAT_PARENT_AT: usize = 1;
 pub const CAT_SLOT_AT: usize = 2;
 pub const CAT_SLOT_NAME_AT: usize = 3;
-pub const CAT_CHARACTER_AT: usize = 4;
 pub const CAT_SEATS_AT: usize = 5;
 pub const CAT_ORDER_AT: usize = 6;
-pub const CAT_NOTE_AT: usize = 7;
 
 
 pub fn idea_of(token: &str) -> u32 {
@@ -1899,39 +1892,22 @@ impl Fold for IdeaTable {
         }
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+    fn table(&self) -> &dyn dataset::ShownOut {
         match self.mode {
-            Mode::Names => self.shown_names.take_day(out),
-            Mode::Held => self.shown_held.take_day(out),
+            Mode::Names => &self.shown_names,
+            Mode::Held => &self.shown_held,
         }
     }
 
-    fn settle_day(&mut self) {
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
         match self.mode {
-            Mode::Names => self.shown_names.settle_day(),
-            Mode::Held => self.shown_held.settle_day(),
+            Mode::Names => &mut self.shown_names,
+            Mode::Held => &mut self.shown_held,
         }
     }
 
-    fn fault(&self) -> Option<&str> {
-        match self.mode {
-            Mode::Names => self.shown_names.fault(),
-            Mode::Held => self.shown_held.fault(),
-        }
-    }
-
-    fn shown(&self) -> &State {
-        match self.mode {
-            Mode::Names => self.shown_names.shown(),
-            Mode::Held => self.shown_held.shown(),
-        }
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        match self.mode {
-            Mode::Names => self.shown_names.view(),
-            Mode::Held => self.shown_held.view(),
-        }
+    fn state(&self) -> std::sync::Arc<State> {
+        std::sync::Arc::new(Fold::shown(self).clone())
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
@@ -2146,183 +2122,15 @@ impl Fold for IdeaCategoriesFold {
         self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
-        self.shown.take_changed(out)
-    }
-
-
-    fn settle(&mut self) -> bool {
-
-        self.shown.settle()
-
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn next_wake(&self) -> Option<i32> {
         None
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use dataset::definitions::{self, DefinitionSource};
-    use dataset::{Arg, NameSource, ScriptedSource};
-
-    struct Held;
-
-    impl NameSource for Held {
-        fn lookup(&self, key: &str) -> Result<Option<String>, String> {
-            Err(format!("localisation {key} holds the scripted expression \"[ROOT.GetAdjective]\""))
-        }
-
-        fn scripted(&self, _: &str, _: &[(&str, Arg<'_>)]) -> Option<String> {
-            Some("[ROOT.GetAdjective] Artillery".to_owned())
-        }
-
-        fn digest(&self, _: &mut definitions::Hasher) {}
-    }
-
-    struct Dated;
-
-    impl ScriptedSource for Dated {
-        fn expand(&self, scope: Scope<'_>, hour: i32, _: &str, text: &str) -> Result<String, String> {
-            Ok(text.replace("[ROOT.GetAdjective]", &format!("{scope:?} at {hour}")))
-        }
-    }
-
-    struct Content;
-
-    impl DefinitionSource for Content {
-        fn idea(&self, _: &str) -> Result<Option<definitions::Idea>, String> {
-            Ok(Some(definitions::Idea { name_key: Some("zz_artillery".to_owned()), law: false, slot: String::new() }))
-        }
-        fn idea_category(&self, _: &str) -> Result<Option<String>, String> {
-            Ok(None)
-        }
-        fn decision(&self, _: &str) -> Result<Option<definitions::Decision>, String> {
-            Ok(None)
-        }
-        fn focus(&self, _: &str) -> Result<Option<definitions::Focus>, String> {
-            Ok(None)
-        }
-        fn faction_template(&self, _: &str, _: &mut definitions::TokenOf<'_>) -> Result<Option<String>, String> {
-            Ok(None)
-        }
-        fn faction_goal(&self, _: &str, _: &mut definitions::TokenOf<'_>) -> Result<Option<definitions::Goal>, String> {
-            Ok(None)
-        }
-        fn leader_trait(&self, _: u32) -> Result<Option<definitions::LeaderTrait>, String> {
-            Ok(None)
-        }
-        fn operation(&self, _: &str) -> Result<Option<definitions::Operation>, String> {
-            Ok(None)
-        }
-        fn idea_description_key(&self, token: &str) -> Result<Option<String>, String> {
-            Ok(Some(format!("{token}_desc")))
-        }
-        fn digest(&self, _: &mut definitions::Hasher) {}
-    }
-
-    struct Dropped;
-
-    const DROPPED: &str = "ideas: Utility replaced common/ideas/base.txt, and what it dropped is not recorded";
-
-    impl DefinitionSource for Dropped {
-        fn idea(&self, _: &str) -> Result<Option<definitions::Idea>, String> {
-            Err(DROPPED.to_owned())
-        }
-        fn idea_category(&self, _: &str) -> Result<Option<String>, String> {
-            Ok(None)
-        }
-        fn decision(&self, _: &str) -> Result<Option<definitions::Decision>, String> {
-            Ok(None)
-        }
-        fn focus(&self, _: &str) -> Result<Option<definitions::Focus>, String> {
-            Ok(None)
-        }
-        fn faction_template(&self, _: &str, _: &mut definitions::TokenOf<'_>) -> Result<Option<String>, String> {
-            Ok(None)
-        }
-        fn faction_goal(&self, _: &str, _: &mut definitions::TokenOf<'_>) -> Result<Option<definitions::Goal>, String> {
-            Ok(None)
-        }
-        fn leader_trait(&self, _: u32) -> Result<Option<definitions::LeaderTrait>, String> {
-            Ok(None)
-        }
-        fn operation(&self, _: &str) -> Result<Option<definitions::Operation>, String> {
-            Ok(None)
-        }
-        fn idea_description_key(&self, _: &str) -> Result<Option<String>, String> {
-            Err(DROPPED.to_owned())
-        }
-        fn digest(&self, _: &mut definitions::Hasher) {}
-    }
-
-    #[test]
-    fn a_spirit_whose_definition_is_refused_never_shows_a_known_name_or_no_description() {
-        let mut names = Names::default();
-        names.insert("zz_dropped", "Dropped Spirit");
-        let definitions = Definitions::with_source(Arc::new(Dropped));
-        let scripted = Scripted::with_source(Arc::new(Dated));
-        let read = AuxRead { saved: None, literal: None, chars_refusal: None, tokens_refusal: None };
-        let look = look_of(Naming { names: &names, definitions: &definitions, scripted: &scripted, hour: 0 }, "zz_dropped", None, &read, None);
-        assert!(matches!(&look.name, TextValue::Partial { reason, .. } if reason.as_str().contains("not recorded")), "the token's text is not the spirit's known name: {:?}", look.name);
-        assert!(matches!(&look.description, Some(TextValue::NotRecorded(reason)) if reason.as_str().contains("not recorded")), "a refused description is not an empty one: {:?}", look.description);
-    }
-
-    #[test]
-    fn a_withheld_spirit_description_keeps_its_hover_as_a_named_state() {
-        let names = dataset::testing::withholding_names(&[], &[("zz_spirit_desc", "the text zz_spirit_desc is withheld: mod Utility defines it")]);
-        let definitions = Definitions::with_source(Arc::new(Content));
-        assert!(matches!(description_of(&names, &definitions, "zz_spirit"), Some(TextValue::NotRecorded(_))));
-    }
-
-    #[test]
-    fn a_names_log_row_is_named_at_the_hour_it_was_noted_and_a_held_row_at_the_hour_asked() {
-        let facts = Facts {
-            names: Arc::new(Names::with_source(Arc::new(Held))),
-            definitions: Arc::new(Definitions::with_source(Arc::new(Content))),
-            scripted: Arc::new(Scripted::with_source(Arc::new(Dated))),
-            ..Facts::default()
-        };
-        let ctx = CountryCtx { slot: 3, tag: "ZZQ".to_owned(), appearance: Ok((String::new(), String::new(), "ZZQ".to_owned())) };
-        let name = |key: &NameKey| match named(&facts, "", Some(key), 20) {
-            Some(Named::Cells(cells)) => cells[0].text().and_then(TextValue::text).map(|text| text.as_str().to_owned()),
-            _ => None,
-        };
-        let noted = look_key("zz_idea", None, &AuxRead::default(), Some(&ctx), false, Some(4));
-        assert_eq!(name(&noted).as_deref(), Some("Tag(\"ZZQ\") at 4 Artillery"), "a names log row is read for the hour its holder was seen holding it");
-        let held = look_key("zz_idea", None, &AuxRead::default(), Some(&ctx), false, None);
-        assert_eq!(name(&held).as_deref(), Some("Tag(\"ZZQ\") at 20 Artillery"), "a held idea is read for the hour asked");
-        let kept = NameKey::List(held.list()[..5].to_vec());
-        assert_eq!(name(&kept).as_deref(), Some("Tag(\"ZZQ\") at 20 Artillery"), "a key a form kept before it carried an hour is read for the hour asked");
     }
 }

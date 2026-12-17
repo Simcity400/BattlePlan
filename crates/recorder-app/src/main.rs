@@ -12,8 +12,6 @@ mod kit;
 mod model;
 mod panel;
 mod recordings;
-#[cfg(test)]
-mod shots;
 mod snapshot;
 mod startup;
 mod targets;

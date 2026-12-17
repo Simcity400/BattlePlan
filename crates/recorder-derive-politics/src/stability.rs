@@ -189,25 +189,3 @@ impl Writer for Stability {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_ceiling_without_its_command_power_row_is_not_recorded_never_zero() {
-        let read = CountryStabilityInputRow { base_max_command_power: 30_000_000, ..Default::default() };
-        let without = cells(&read, None);
-        assert_eq!(without[2], Value::Unrecorded);
-        let command = CountryCommandPowerRow {
-            max_command_power: Some(10_000_000),
-            max_command_power_factor: Some(0),
-            allocated_command_power_raw: 5_000_000,
-            ..Default::default()
-        };
-        assert_eq!(cells(&read, Some(&command))[2], Value::I64(35_000_000));
-        let unregistered = CountryCommandPowerRow { max_command_power: None, ..command };
-        assert_eq!(cells(&read, Some(&unregistered))[2], Value::Unrecorded);
-    }
-
-}

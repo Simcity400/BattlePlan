@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::layout::{self, Catalogue, Cell, Change, Layout, LayoutId, OptionValue, PageId, PagesDocument, Placement, PlacementId, PresetEntry, PresetId, ViewRef};
-use crate::machine::{table, Event, Ignored, Kind, Machine, Outcome, Refusal, Token, Transition};
+use crate::machine::{Event, Ignored, Machine, Outcome, Refusal, Token};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Panel {
@@ -81,53 +81,11 @@ pub enum PagesEffect {
     Save(PagesDocument),
 }
 
-impl Kind for PagesEvent {
-    fn kind(&self) -> &'static str {
-        match self {
-            PagesEvent::Show(_) => "show",
-            PagesEvent::AddPage => "add-page",
-            PagesEvent::BeginRename(_) => "begin-rename",
-            PagesEvent::MovePage(..) => "move-page",
-            PagesEvent::DeletePage(_) => "delete-page",
-            PagesEvent::ResetPages => "reset-pages",
-            PagesEvent::ResetOverrides(_) => "reset-overrides",
-            PagesEvent::Edit => "edit",
-            PagesEvent::Done => "done",
-            PagesEvent::Discard => "discard",
-            PagesEvent::Reset => "reset",
-            PagesEvent::Confirm => "confirm",
-            PagesEvent::Back => "back",
-            PagesEvent::Picker => "picker",
-            PagesEvent::Query(_) => "query",
-            PagesEvent::Pick(_) => "pick",
-            PagesEvent::Add(_) => "add",
-            PagesEvent::Move(..) => "move",
-            PagesEvent::Resize(..) => "resize",
-            PagesEvent::Remove(_) => "remove",
-            PagesEvent::Name(_) => "name",
-            PagesEvent::Save(_) => "save",
-            PagesEvent::Change(..) => "change",
-            PagesEvent::AddRooted { .. } => "add-rooted",
-            PagesEvent::AddDrawn(_) => "add-drawn",
-            PagesEvent::Collect { .. } => "collect",
-            PagesEvent::CommitAll => "commit-all",
-            PagesEvent::AddPreset(_) => "add-preset",
-        }
-    }
-}
-
 impl Event for PagesEvent {}
-
-impl Kind for PagesEffect {
-    fn kind(&self) -> &'static str {
-        "save"
-    }
-}
 
 pub const KEEP_A_PAGE: &str = "Keep at least one page";
 pub const NO_PAGE: &str = "That page no longer exists.";
 pub const NO_WIDGET: &str = "That widget is no longer on this layout.";
-pub const NAME_A_PAGE: &str = "Enter a page name.";
 
 fn rearranged(draft: Vec<Placement>, catalogue: &Catalogue, id: PlacementId, target: impl FnOnce(Cell) -> Cell) -> Option<Vec<Placement>> {
     let placement = draft.iter().find(|placement| placement.id == id)?;
@@ -634,9 +592,6 @@ impl Machine for Pages {
     type Event = PagesEvent;
     type Effect = PagesEffect;
 
-    const TABLE: &'static [Transition] = PAGES_TABLE;
-    const RESTING: &'static [&'static str] = &["viewing", "editing"];
-
     fn step(&mut self, event: PagesEvent) -> Outcome<PagesEffect> {
         let (editing, reset) = (self.edits.keys().cloned().collect::<std::collections::BTreeSet<_>>(), event == PagesEvent::ResetPages);
         let outcome = self.act(event);
@@ -744,77 +699,3 @@ impl Pages {
     }
 
 }
-
-const PAGES_TABLE: &[Transition] = table! {
-    "viewing", "add-page" => "renaming-page" ["save"];
-    "editing", "add-page" => "renaming-page" ["save"];
-    "viewing", "begin-rename" => "renaming-page";
-    "editing", "begin-rename" => "renaming-page";
-    "renaming-page", "name" => "renaming-page";
-    "renaming-page", "confirm" => "viewing" ["save"];
-    "renaming-page", "confirm" => "editing" ["save"];
-    "renaming-page", "confirm" => "viewing";
-    "renaming-page", "confirm" => "editing";
-    "renaming-page", "back" => "viewing";
-    "renaming-page", "back" => "editing";
-    "viewing", "delete-page" => "confirming-delete";
-    "editing", "delete-page" => "confirming-delete";
-    "confirming-delete", "confirm" => "viewing" ["save"];
-    "confirming-delete", "confirm" => "editing" ["save"];
-    "confirming-delete", "back" => "viewing";
-    "confirming-delete", "back" => "editing";
-    "viewing", "add" => "viewing" ["save"];
-    "editing", "add" => "editing";
-    "viewing", "add-rooted" => "viewing" ["save"];
-    "editing", "add-rooted" => "editing";
-    "confirming-discard", "back" => "editing";
-    "confirming-discard", "confirm" => "viewing";
-    "confirming-reset", "back" => "editing";
-    "confirming-reset", "confirm" => "editing";
-    "editing", "change" => "editing";
-    "editing", "discard" => "confirming-discard";
-    "editing", "discard" => "viewing";
-    "editing", "done" => "viewing" ["save"];
-    "editing", "done" => "viewing";
-    "editing", "save" => "viewing" ["save"];
-    "editing", "save" => "viewing";
-    "editing", "save" => "renaming-page" ["save"];
-    "editing", "move" => "editing";
-    "editing", "move-page" => "editing" ["save"];
-    "editing", "picker" => "picking";
-    "editing", "remove" => "editing";
-    "editing", "reset" => "confirming-reset";
-    "editing", "reset" => "editing";
-    "editing", "reset-pages" => "viewing" ["save"];
-    "editing", "resize" => "editing";
-    "editing", "show" => "editing" ["save"];
-    "editing", "show" => "viewing" ["save"];
-    "viewing", "commit-all" => "viewing" ["save"];
-    "viewing", "commit-all" => "viewing";
-    "editing", "commit-all" => "viewing" ["save"];
-    "editing", "commit-all" => "viewing";
-    "picking", "commit-all" => "viewing" ["save"];
-    "picking", "commit-all" => "viewing";
-    "confirming-discard", "commit-all" => "viewing" ["save"];
-    "confirming-reset", "commit-all" => "viewing" ["save"];
-    "renaming-page", "commit-all" => "viewing";
-    "renaming-page", "commit-all" => "viewing" ["save"];
-    "confirming-delete", "commit-all" => "viewing";
-    "confirming-delete", "commit-all" => "viewing" ["save"];
-    "picking", "add" => "picking";
-    "picking", "add-preset" => "picking";
-    "picking", "back" => "editing";
-    "picking", "pick" => "picking";
-    "picking", "query" => "picking";
-    "viewing", "change" => "viewing" ["save"];
-    "viewing", "edit" => "editing";
-    "viewing", "picker" => "picking";
-    "viewing", "move-page" => "viewing" ["save"];
-    "viewing", "reset-pages" => "viewing" ["save"];
-    "viewing", "reset-overrides" => "viewing" ["save"];
-    "viewing", "reset-overrides" => "viewing";
-    "editing", "reset-overrides" => "editing" ["save"];
-    "editing", "reset-overrides" => "editing";
-    "viewing", "show" => "editing" ["save"];
-    "viewing", "show" => "viewing" ["save"];
-};

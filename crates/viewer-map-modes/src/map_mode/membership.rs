@@ -292,10 +292,6 @@ impl Slots {
     pub(super) fn index(&self) -> &ValueIndex<u32, ()> {
         &self.0
     }
-    #[cfg(test)]
-    pub(super) fn shares(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
 }
 impl<'a> IntoIterator for &'a Slots {
     type Item = &'a u32;

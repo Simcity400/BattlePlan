@@ -1044,8 +1044,6 @@ fn compare_breakthroughs(
 }
 
 mod raids;
-#[cfg(test)]
-use raids::{PathVerdict, compare_scope, path_verdict};
 pub use raids::{RaidGraph, compare_raid_paths, compare_raid_tooltip_operands};
 use raids::{
     compare_raid_cooldowns, compare_raid_countries, compare_raid_equipment, compare_raid_player,
@@ -1150,6 +1148,3 @@ fn compare_conferences(
     report.limitation("peace current turn is reconstructed from bidding history, not a directly serialized scalar; completed saves truth rather than noncanonical finalized-byte bits; intermediate paused-hour turns and removed conferences are not event history", "PeaceConferences");
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

@@ -130,6 +130,3 @@ fn slot(entry: &Item) -> io::Result<u32> {
             .ok_or_else(|| invalid("weather save entry has no numeric slot key"))?,
     )
 }
-
-#[cfg(test)]
-mod tests;

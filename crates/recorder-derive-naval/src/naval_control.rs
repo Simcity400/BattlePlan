@@ -393,6 +393,3 @@ impl Writer for NavalControl {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

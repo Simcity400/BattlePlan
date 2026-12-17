@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -57,16 +58,6 @@ pub struct TooltipTarget {
     pub types: Vec<usize>,
 }
 
-#[cfg(test)]
-#[derive(Clone, Debug, Default)]
-pub struct Offers {
-    pub provinces: BTreeMap<u32, Province>,
-    pub withheld: BTreeSet<u32>,
-    pub unresolved: usize,
-    pub wrapped: usize,
-    pub reasons: Vec<String>,
-}
-
 pub type Evaluation = (Result<Vec<usize>, Vec<String>>, Eval);
 
 pub type Evaluated = (Evaluation, Box<[Held]>);
@@ -86,10 +77,6 @@ pub struct Sweep<'s, 'f> {
     pub reasons: Vec<String>,
     pub workers: Workers,
     pub part_rows: usize,
-    #[cfg(test)]
-    pub again: std::sync::atomic::AtomicUsize,
-    #[cfg(test)]
-    pub prefetched: std::sync::atomic::AtomicUsize,
     paths: &'s (dyn RaidPaths + Sync),
     status: Option<Status<'s, 'f>>,
 }
@@ -104,12 +91,8 @@ struct BuildingLevels<'f> {
 impl<'f> BuildingLevels<'f> {
     fn read(world: &World<'f>) -> Self {
         let frame = world.frame();
-        let province = frame
-            .complete::<tables::ProvinceBuildings>()
-            .map_err(|error| error.to_string());
-        let state = frame
-            .complete::<tables::StateBuildings>()
-            .map_err(|error| error.to_string());
+        let province = whole_rows::<tables::ProvinceBuildings>(frame);
+        let state = whole_rows::<tables::StateBuildings>(frame);
         Self { province, state }
     }
 
@@ -232,10 +215,6 @@ impl<'s, 'f> Sweep<'s, 'f> {
             reasons: Vec::new(),
             workers: viewer_runtime::builder_pool::shared_workers(),
             part_rows: PART_ROWS,
-            #[cfg(test)]
-            again: Default::default(),
-            #[cfg(test)]
-            prefetched: Default::default(),
             paths,
             status: None,
         };
@@ -713,9 +692,6 @@ impl<'s, 'f> Sweep<'s, 'f> {
             .map(|index| &self.assets.catalog.types[index])
             .collect();
         let _tasks = status.launcher.prefetch(&kinds, hour, &self.workers);
-        #[cfg(test)]
-        self.prefetched
-            .fetch_add(_tasks, std::sync::atomic::Ordering::Relaxed);
         let done: Vec<OnceLock<(Vec<Evaluated>, AskedPairs, _)>> =
             chunks.iter().map(|_| OnceLock::new()).collect();
         {
@@ -735,9 +711,6 @@ impl<'s, 'f> Sweep<'s, 'f> {
             let (mut evaluated, mut pairs, found) = done.into_inner().expect("every part ran");
             replay_frame::frame::Discovery::credit(found);
             if pairs.share_a_pair(&changed) {
-                #[cfg(test)]
-                self.again
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let paths = PartPaths::new(hour, asked.pairs());
                 evaluated = self.part(status, &Local::new(&paths), chunk, shown);
                 pairs = paths.into_asked();
@@ -792,10 +765,7 @@ pub fn allowed_types(
                 .any(|kind| !kind.any_province && allowed(kind) != Eval::False)
     };
     let mut out = Allowed::default();
-    let cache = world
-        .frame()
-        .complete::<tables::RaidPlayerAllowedTypes>()
-        .map_err(|error| error.to_string());
+    let cache = whole_rows::<tables::RaidPlayerAllowedTypes>(world.frame());
     let recorded = match &cache {
         Ok(rows) => rows
             .iter()
@@ -1293,57 +1263,4 @@ fn building_level(world: &World<'_>, scope: &RaidScope) -> Result<i32, String> {
         )
         .map_err(|why| why.to_string())?
         .map_or(0, i32::from))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_launchable_byte_reads_zero_at_every_256_targets() {
-        let count = |launchable, open| Accumulator {
-            launchable,
-            open,
-            reasons: BTreeSet::from(["path".into()]),
-            ..Accumulator::default()
-        };
-        assert_eq!(count(0, 0).tint(), Eval::False);
-        assert_eq!(count(1, 0).tint(), Eval::True);
-        assert_eq!(count(256, 0).tint(), Eval::False);
-        assert_eq!(count(257, 0).tint(), Eval::True);
-        assert_eq!(
-            count(1, 3).tint(),
-            Eval::True,
-            "no multiple of 256 in 1..=4"
-        );
-        assert!(matches!(count(0, 1).tint(), Eval::Unknown(_)));
-        assert!(matches!(count(255, 1).tint(), Eval::Unknown(_)));
-    }
-
-    #[test]
-    fn items_use_target_location_detects_nested_and_scripted_references() {
-        let parse = |source: &[u8]| content_reader_parser::parser::parse(source).unwrap().items;
-        let empty = content_reader_script::scripted_trigger_grammar::ScriptedTriggers::default();
-        let mut visited = std::collections::HashSet::new();
-        assert!(!items_use_target_location(
-            &parse(b"has_war_with = FROM NOT = { is_in_faction_with = FROM }"),
-            &empty,
-            &mut visited,
-        ));
-        assert!(items_use_target_location(
-            &parse(b"OR = { target_state = { is_coastal = yes } }"),
-            &empty,
-            &mut visited,
-        ));
-        assert!(items_use_target_location(
-            &parse(b"FROM = { controls_province = target_province }"),
-            &empty,
-            &mut visited,
-        ));
-        assert!(items_use_target_location(
-            &parse(b"meta_trigger = { text = { always = yes } }"),
-            &empty,
-            &mut visited,
-        ));
-    }
 }

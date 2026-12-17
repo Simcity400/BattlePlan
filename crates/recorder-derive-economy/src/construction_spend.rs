@@ -10,9 +10,6 @@ use replay_data::rows::{
 };
 use std::{collections::HashMap, io};
 
-#[cfg(test)]
-mod tests;
-
 const NONE: u32 = TagHolderRow::NONE;
 
 const OUTPUT: [usize; 11] = columns::<ConstructionLineOutputRow, 11>([

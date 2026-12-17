@@ -2,7 +2,7 @@ use super::*;
 use crate::value::value_struct;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct NameOperands {
     pub kind: i32,
     pub order: i32,
@@ -15,7 +15,7 @@ value_struct!(NameOperands { kind: i32, order: i32, ordered: u8, programmatic: u
 opaque_value!(Option<NameOperands>);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct ConstructionRise {
     pub hour: i32,
     pub count: u32,
@@ -24,7 +24,7 @@ value_struct!(ConstructionRise { hour: i32, count: u32 });
 impl OpaqueValue for ConstructionRise {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct LandEquipmentLoss {
     pub variant: u64,
     pub amount_raw: i64,
@@ -156,7 +156,7 @@ opaque_value!(Option<u8>);
 opaque_value!(Option<[Option<i64>; 2]>);
 opaque_value!(Option<[Option<i64>; 1]>);
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub fn round_trip<T: RowCodec + std::fmt::Debug + PartialEq>(row: &T) -> usize {
     let mut bytes = Vec::new();
     encode_row(row, 0, &mut bytes).unwrap();

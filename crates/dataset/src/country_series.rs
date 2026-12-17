@@ -273,7 +273,6 @@ impl Declared {
             }
         }
         let slots: BTreeSet<u32> = if listing {
-            fold::visit(self.readings.len() / parts.max(1));
             let all: BTreeSet<u32> = self.readings.keys().filter(|&&(_, part)| part == 0).flat_map(|&(id, _)| self.holding.slots_of_id(id)).filter(|&slot| self.holding.held(slot)).collect();
             let gone: Vec<u64> = self.out.keys().filter(|key| u32::try_from(self.series.slot_of(*key)).is_ok_and(|slot| !all.contains(&slot))).collect();
             for key in gone {

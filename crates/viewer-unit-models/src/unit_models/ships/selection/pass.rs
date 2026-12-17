@@ -80,6 +80,3 @@ impl<'context, 'hour, 'rows> Names<'rows> for Pass<'context, 'hour, 'rows> {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -21,22 +21,3 @@ impl app_update::Host for Host {
         Ok(receipt.replace(path, |out| std::io::Write::write_all(out, bytes))?.warning)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::Host;
-    use app_update::Host as _;
-    use std::sync::Arc;
-
-    #[test]
-    fn an_update_channel_change_asked_for_once_the_recorder_quits_is_refused_and_writes_nothing() {
-        let folder = std::env::temp_dir().join(format!("battleplan-recorder-channel-{}", std::process::id()));
-        let path = folder.join("update-channel");
-        let recorder = Arc::new(crate::worker::Recorder::default());
-        let host = Host(Arc::clone(&recorder));
-        recorder.commit_exit();
-        assert!(host.write_preference(&path, b"nightly").is_err(), "the channel writer is admitted by the recorder’s own exit");
-        assert!(!path.exists());
-        let _ = std::fs::remove_dir_all(&folder);
-    }
-}

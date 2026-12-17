@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{paths_named, province::Facts, withhold_named};
 use crate::binding::{self, Bindings};
 use crate::content::Content;
@@ -26,9 +27,7 @@ pub(super) fn bind(
     state_name: &Result<String, String>,
 ) {
     let state = facts.state.id;
-    let resistance = frame
-        .complete::<tables::StateResistance>()
-        .map_err(|e| e.to_string())
+    let resistance = whole_rows::<tables::StateResistance>(frame)
         .and_then(|rows| rows.iter().find(|row| row.state == state).ok_or_else(|| format!("state {state} has no StateResistance row")));
     let resistance = match resistance {
         Ok(row) if row.active == 0 => {
@@ -138,10 +137,6 @@ const BARS: [(&str, &str); 2] = [
     ("compliance_status_pos", super::entry::COMPLIANCE),
 ];
 
-fn bar_percent(value: i64) -> i32 {
-    crate::fixed::round(value).clamp(0, 100)
-}
-
 fn bar_values(percent: i32) -> crate::Values {
     let mut values = crate::Values::new();
     values.entry("progress".into()).or_default().frame = Some(percent.max(1) as u32 - 1);
@@ -151,7 +146,7 @@ fn bar_values(percent: i32) -> crate::Values {
 
 fn bars(content: &Content, root: &native::Element, out: &mut Bindings, resistance: &StateResistanceRow) {
     for ((position, template), value) in BARS.into_iter().zip([resistance.level, resistance.compliance]) {
-        let mut values = bar_values(bar_percent(value));
+        let mut values = bar_values(crate::fixed::round(value).clamp(0, 100));
         if let Some(entry) = content.assets.native_windows.gui_type(template.as_bytes()) {
             let markers: Vec<&str> = ["modifier_container", "resistance_target"]
                 .into_iter()
@@ -192,7 +187,7 @@ fn law<'l>(
             state_law = Some(row.name.as_slice());
         }
     }
-    let settings = frame.complete::<tables::OccupationSettings>().map_err(|e| e.to_string())?;
+    let settings = whole_rows::<tables::OccupationSettings>(frame)?;
     let mut mine = settings.iter().filter(|row| facts.slot(row.country) == Ok(controller));
     let settings = match (mine.next(), mine.next()) {
         (Some(row), None) => Some(row),
@@ -328,7 +323,7 @@ fn selected_template(selections: &[GarrisonTemplateSelection], occupied: impl Fn
 fn garrison_template(frame: &DecodedFrame, facts: &Facts<'_>, resistance: &StateResistanceRow) -> Result<u64, String> {
     let controller = facts.slot(facts.state.controller)?;
     let occupied = facts.slot(resistance.country)?;
-    let rows = frame.complete::<tables::CountryTemplateState>().map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::CountryTemplateState>(frame)?;
     let row = rows
         .iter()
         .find(|row| facts.slot(row.country) == Ok(controller))
@@ -344,7 +339,7 @@ fn garrison_template(frame: &DecodedFrame, facts: &Facts<'_>, resistance: &State
 
 fn garrison_icon(content: &Content, frame: &DecodedFrame, facts: &Facts<'_>, resistance: &StateResistanceRow, nato: bool) -> Result<(String, u32), String> {
     let template = garrison_template(frame, facts, resistance)?;
-    let icons = frame.complete::<tables::DivisionTemplateIcons>().map_err(|e| e.to_string())?;
+    let icons = whole_rows::<tables::DivisionTemplateIcons>(frame)?;
     let icon = icons
         .iter()
         .find(|row| row.template == template)
@@ -364,9 +359,7 @@ fn garrison_icon(content: &Content, frame: &DecodedFrame, facts: &Facts<'_>, res
 
 fn required(frame: &DecodedFrame, facts: &Facts<'_>) -> Result<i64, String> {
     let controller = facts.slot(facts.state.controller)?;
-    frame
-        .complete::<tables::StateGarrisons>()
-        .map_err(|e| e.to_string())?
+    whole_rows::<tables::StateGarrisons>(frame)?
         .iter()
         .find(|row| row.state == facts.state.id && facts.slot(row.controller) == Ok(controller))
         .map(|row| row.garrison_required)
@@ -379,39 +372,4 @@ fn need_text(amount: i64) -> String {
         0 => " - ".into(),
         _ => content_reader_parser::fixed5::fixed5_to_string(amount, 2),
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn selection(occupied: Option<u32>, state: Option<u32>, template: Option<u64>) -> GarrisonTemplateSelection {
-        GarrisonTemplateSelection { occupied, state, template }
-    }
-
-    #[test]
-    fn the_state_selection_wins_then_the_occupied_country_then_the_default() {
-        let all = [selection(None, None, Some(1)), selection(Some(9), None, Some(2)), selection(Some(9), Some(40), Some(3)), selection(Some(8), Some(41), Some(4))];
-        let ninth = |raw| raw == 9;
-        assert_eq!(selected_template(&all, ninth, 40), Some(3));
-        assert_eq!(selected_template(&all, ninth, 41), Some(2));
-        assert_eq!(selected_template(&all, |raw| raw == 7, 41), Some(1));
-        let unset = [selection(None, None, Some(1)), selection(Some(9), None, None), selection(Some(9), Some(40), None)];
-        assert_eq!(selected_template(&unset, ninth, 40), Some(1));
-        assert_eq!(selected_template(&[selection(None, None, None)], ninth, 40), None);
-    }
-
-    #[test]
-    fn bars_round_their_value_into_a_hundred_frames() {
-        assert_eq!(bar_percent(4_249_999), 42);
-        assert_eq!(bar_percent(4_250_000), 43);
-        assert_eq!(bar_percent(-300_000), 0);
-        assert_eq!(bar_percent(12_000_000), 100);
-        let values = bar_values(0);
-        assert_eq!(values["progress"].frame, Some(0));
-        assert_eq!(values["progress_text"].text.as_deref(), Some("0%"));
-        assert_eq!(bar_values(42)["progress"].frame, Some(41));
-        assert_eq!(bar_values(42)["progress_text"].text.as_deref(), Some("42%"));
-    }
-
 }

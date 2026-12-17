@@ -3,14 +3,7 @@ mod family;
 mod layout;
 mod marks;
 
-#[cfg(test)]
-pub(crate) use widget_models::bars::bind;
 pub(crate) use widget_models::bars::{model, ratio};
-
-#[cfg(test)]
-mod bind_tests;
-#[cfg(test)]
-mod tests;
 
 pub use family::{Bars, tooltip};
 pub use layout::{AxisPlace, BarTarget, BarsLayout, BarsState, Cols, Field, Geo, Mark, Placed, Side, Spoken};

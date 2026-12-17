@@ -65,7 +65,7 @@ impl Columns {
     }
 }
 
-fn known(words: &str) -> TextValue {
+pub(crate) fn known(words: &str) -> TextValue {
     Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason("Text could not be formatted")), TextValue::Known)
 }
 
@@ -82,9 +82,7 @@ fn days_note(days: &Value) -> TextValue {
 
 pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     if let Some(Side::Read(labels)) = beside.of(LABELS.dataset)
         && labels.missing.is_none()
         && holders(&labels.table, tag).next().is_none()
@@ -202,84 +200,3 @@ pub static DEFAULT: View = View {
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
     program: Program::Meter(project),
 };
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use views::{OptionValue, Side};
-    use widget_data::model::RowKey;
-    use widget_models::meter::col;
-
-    use super::*;
-    use crate::slots::tests::slots_campaign;
-    use crate::slots::{DATASET, FOLDERS_DATASET, NO_COVERAGE};
-
-    #[test]
-    fn active_research_view_shows_progress_days_left_idle_saved_days_and_stale_caption() {
-        assert_eq!(DEFAULT.hosted(), Ok(()));
-        let campaign = slots_campaign();
-        let start = campaign.span.first();
-        let slots = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&DATASET), &SLOTS.instance(SLOTS.defaults()));
-        let countries = dataset_fixtures::states(
-            &campaign,
-            dataset::Registration::Chain(&dataset::countries::DATASET),
-            &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()),
-        );
-        let folders = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&FOLDERS_DATASET), &FOLDERS.instance(FOLDERS.defaults()));
-
-        let project_with = |tag: Option<&str>, chosen: Vec<&str>, hour: i32| {
-            let mut entries = Vec::new();
-            if let Some(t) = tag {
-                entries.push(("country".to_owned(), OptionValue::Country(Some(Arc::from(t)))));
-            }
-            if !chosen.is_empty() {
-                entries.push(("folders".to_owned(), OptionValue::Rows(chosen.into_iter().map(Arc::from).collect())));
-            }
-            let options = DEFAULT.options(entries).unwrap();
-            let sides = [Side::Read(Arc::new(countries[&hour].clone())), Side::Read(Arc::new(folders[&hour].clone()))];
-            let beside = Beside::new(DEFAULT.beside(), &sides);
-            project(&options, &slots[&hour], &Population::default(), &beside, hour)
-        };
-        let project_at = |tag: Option<&str>, hour: i32| project_with(tag, Vec::new(), hour);
-
-        assert_eq!(project_at(None, start).unwrap_err(), views::common::choose_country());
-        assert!(project_at(Some("KZZ"), start).unwrap_err() == views::common::country_absent());
-        assert_eq!(project_at(Some("KQB"), start).unwrap_err(), views::not_recorded(NO_COVERAGE));
-
-        let m0 = project_at(Some("KQA"), start).unwrap();
-        let keys: Vec<&str> = m0.rows.rows().iter().map(|r| r.key.as_str()).collect();
-        assert_eq!(keys, ["researching", "KQA#0/s/0", "KQA#0/s/1"]);
-        let name_col = m0.rows.column(col::NAME).unwrap();
-        let sub_col = m0.rows.column(col::SUB).unwrap();
-        let note_col = m0.rows.column(col::NOTE).unwrap();
-        let action_col = m0.rows.column(col::ACTION).unwrap();
-        let caption_col = m0.rows.column(col::CAPTION).unwrap();
-        let count_col = m0.rows.column(col::COUNT).unwrap();
-        assert_eq!(m0.rows.cell(0, count_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("1 Of 2 Slots"));
-        assert_eq!(m0.rows.cell(0, caption_col), &Cell::Empty);
-        assert_eq!(m0.rows.cell(1, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Optic Relay Mk I"));
-        assert_eq!(m0.rows.cell(1, sub_col), &Cell::Empty, "a researching slot's line is its technology alone, with no slot number or folder under it");
-        assert_eq!(m0.rows.cell(1, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("2 Days Left"));
-        assert_eq!(m0.rows.cell(2, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Idle"));
-        assert_eq!(m0.rows.cell(2, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("12.5 Days Banked"));
-        assert_eq!(m0.rows.cell(2, action_col), &Cell::Empty);
-
-        let filtered = project_with(Some("KQA"), vec!["zz_optics_folder"], start).unwrap();
-        let f_keys: Vec<&str> = filtered.rows.rows().iter().map(|r| r.key.as_str()).collect();
-        assert_eq!(f_keys, ["researching", "KQA#0/s/0"]);
-        assert_eq!(filtered.rows.cell(0, caption_col).text().and_then(TextValue::text).map(Text::as_str), Some("0 Days Banked"), "the common zero reserve is visible once for a busy set of slots");
-        let filtered_other = project_with(Some("KQA"), vec!["zz_chassis_folder"], start).unwrap();
-        assert_eq!(filtered_other.rows.len(), 1);
-        assert!(project_with(Some("KQA"), vec!["zz_nonexistent"], start).unwrap_err() == views::choices::chosen_gone(&FOLDERS_OPTION, true), "folders the recording lacks are gone, with the folder chooser");
-
-        let m24 = project_at(Some("KQA"), start + 24).unwrap();
-        let row0 = m24.rows.position(&RowKey::from("KQA#0/s/0")).unwrap();
-        assert_eq!(m24.rows.cell(row0, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("2 Days Left"), "a read the collector carried unchanged past a day still stands, so its days left have not moved");
-        assert!(m24.rows.cell(0, caption_col).text().and_then(TextValue::text).is_some_and(|t| t.as_str().starts_with("As of ")));
-
-        let m25 = project_at(Some("KQA"), start + 25).unwrap();
-        assert_eq!(m25.rows.cell(row0, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("2.5 Days Banked"), "days banked while researching still show, without the slot number");
-        assert_eq!(m25.rows.cell(row0, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("1 Day Left"));
-    }
-}

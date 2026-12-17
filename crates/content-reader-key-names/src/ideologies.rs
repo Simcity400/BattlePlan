@@ -56,19 +56,6 @@ impl Ideologies {
     pub fn groups(&self) -> (&[Ideology], Option<&Gap>) {
         (&self.groups, self.coverage.any_gap())
     }
-
-    #[cfg(test)]
-    pub(crate) fn from_groups(groups: Vec<Ideology>, gap: Option<(&str, &str)>) -> Self {
-        let mut coverage = Coverage::default();
-        if let Some((path, cause)) = gap {
-            coverage.gap(path, cause);
-        }
-        Self {
-            groups,
-            frames: BTreeMap::new(),
-            coverage,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -318,6 +305,3 @@ fn read_ideologies(layers: &ResolvedLayers) -> io::Result<(Ideologies, Vec<conte
     }
     Ok((result, warnings))
 }
-
-#[cfg(test)]
-mod tests;

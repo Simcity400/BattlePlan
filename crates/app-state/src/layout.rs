@@ -75,11 +75,6 @@ pub enum Unset {
     Every,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RowChoice {
-    Unset(Unset),
-    Chosen { held: Vec<String>, gone: Vec<String> },
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cell {
@@ -580,21 +575,6 @@ impl Catalogue {
         }
     }
 
-    pub fn row_choice(&self, placement: &Placement, option: &str, present: Option<&dyn Fn(&str) -> bool>) -> Option<RowChoice> {
-        let entry = self.view(&placement.view)?.options.iter().find(|entry| entry.name == option)?;
-        let saved: Vec<String> = match (&entry.kind, placement.options.get(option)) {
-            (OptionKind::Row { .. }, Some(OptionValue::Row(Some(key)))) => vec![key.clone()],
-            (OptionKind::Rows { .. }, Some(OptionValue::Rows(keys))) => keys.clone(),
-            (OptionKind::Row { .. } | OptionKind::Rows { .. }, _) => Vec::new(),
-            _ => return None,
-        };
-        if saved.is_empty() {
-            let (OptionKind::Row { unset } | OptionKind::Rows { unset }) = entry.kind else { return None };
-            return Some(RowChoice::Unset(unset));
-        }
-        let (held, gone) = saved.into_iter().partition(|key| present.is_none_or(|present| present(key.as_str())));
-        Some(RowChoice::Chosen { held, gone })
-    }
 
     pub fn resolve_country(&self, placement: &Placement, header: crate::country::Followed<'_>, player: Option<&str>) -> Option<ResolvedCountry> {
         let entry = self.view(&placement.view)?;

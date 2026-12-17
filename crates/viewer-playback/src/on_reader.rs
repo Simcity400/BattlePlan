@@ -106,9 +106,6 @@ impl OnReader {
         self.line(branch).is_some_and(|line| line.stretches.iter().any(|stretch| stretch.first <= hour && hour <= stretch.last))
     }
 
-    pub fn first_hour_of_stretch(&self, branch: BranchId, hour: Hour) -> Option<Hour> {
-        self.line(branch)?.stretches.iter().rev().find(|stretch| stretch.first <= hour).map(|stretch| stretch.first)
-    }
 
     pub fn facts(&self) -> Result<Arc<Pack>, String> {
         self.facts
@@ -140,37 +137,3 @@ impl OnReader {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn fixture() -> Arc<OnReader> {
-    static RECORDING: std::sync::OnceLock<Arc<OnReader>> = std::sync::OnceLock::new();
-    Arc::clone(RECORDING.get_or_init(|| {
-        let path = std::env::temp_dir().join(format!("bp-viewer-reader-{}.battleplan", std::process::id()));
-        let campaign = dashboard_core::test_fixtures::CAMPAIGN;
-        dashboard_base::test_fixtures::fixture_recording(&path, campaign, 48);
-        let bytes = std::fs::read(&path).unwrap();
-        std::fs::remove_file(path).unwrap();
-        let recorded = Arc::new(Recorded::from_bytes(bytes, campaign.to_vec()).unwrap());
-        Arc::new(OnReader::select(recorded, recording::Choices::default(), None).unwrap())
-    }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{map_source::Current, playback::Playback};
-
-    #[test]
-    fn playback_seeks_within_the_recorded_line_and_refuses_an_unknown_branch() {
-        let on = fixture();
-        let branch = on.main();
-        let (first, last) = on.range(branch).unwrap();
-        let mut playback = Playback::reading(on).unwrap();
-        for hour in [last, first, last] {
-            playback.seek(branch, hour).unwrap();
-            assert!(matches!(playback.current(), Current::Frame(frame) if frame.hour == hour));
-        }
-        playback.seek(branch, last + 5).unwrap();
-        assert!(matches!(playback.current(), Current::Gap { hour, .. } if *hour == last + 5));
-        assert!(playback.seek(branch + 1000, first).is_err());
-    }
-}

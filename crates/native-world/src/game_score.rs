@@ -5,7 +5,7 @@ use dataset::rows::{label, reason};
 use views::common::{COUNTRIES, FOLLOW, TOP, contenders, countries};
 use views::series::{self, Lines, Look};
 use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
-use widget_models::bars::{BarsModel, Bind, Parts, Population as BarsPopulation};
+use widget_models::bars::{BarsModel, Bind, Parts};
 use dataset::factions::{FACTION, FACTION_NAME, FACTIONS};
 use widget_data::model::{Cell, RowKey, Table, Valid};
 use widget_data::body::{Empty, Pick};
@@ -15,6 +15,7 @@ use widget_models::time_chart::TimeChartModel;
 
 use crate::score::{ABSENT, PART_AIR, PART_ARMY, PART_INDUSTRY, PART_LAND, PART_NAVY, PART_TOTAL, SCORE, TOTAL};
 use crate::score_multipliers::{self, SCORE_MULTIPLIERS};
+use views::table::withheld;
 
 const MULTIPLIERS: Read = Read { dataset: &SCORE_MULTIPLIERS, params: &[] };
 const EVERY_COUNTRY: &str = "Every Country Scores 0";
@@ -185,9 +186,7 @@ fn matches_country(row_key: &str, wanted: &str) -> bool {
 }
 
 fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let ranking = Ranking::of(options, beside);
     let (by, label) = (ranking.by, measure(ranking.by).label);
     let t = &state.table;
@@ -222,8 +221,7 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
         nothing: ranking.nothing().cloned(),
         ..countries(base, options)
     };
-    let pop = BarsPopulation { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
-    widget_models::bars::project_population(&views::common::followed(bind, options, beside), &filtered, &pop, hour).map_err(views::not_built)
+    widget_models::bars::project_population(&views::common::followed(bind, options, beside), &filtered, population, hour).map_err(views::not_built)
 }
 
 pub static RACE: View = View {
@@ -238,15 +236,6 @@ pub static RACE: View = View {
     choose: None,
     program: Program::Stamped(views::Stamped::Bars(race)),
 };
-
-fn withheld(population: &Population) -> Option<String> {
-    match (&population.refused, population.unplaced) {
-        (Some(why), _) => Some(why.as_str().to_owned()),
-        (None, 0) => None,
-        (None, 1) => Some("The ranking is incomplete: 1 contender is not placed.".to_owned()),
-        (None, n) => Some(format!("The ranking is incomplete: {n} contenders are not placed.")),
-    }
-}
 
 const MULTIPLIERS_UNREAD: &str = "The score multipliers were not read beside the game scores";
 const MULTIPLIER_ABSENT: &str = "The recording holds no score multiplier at this hour";
@@ -336,9 +325,7 @@ fn multiplier_tips(beside: &Beside<'_>) -> Vec<TipLine> {
 }
 
 fn scores(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let tips = multiplier_tips(beside);
     let members = Members::of(beside);
     let grouped = options.toggle(BY_FACTION.name);

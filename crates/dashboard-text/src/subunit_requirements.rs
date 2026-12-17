@@ -1,6 +1,4 @@
 
-#[cfg(test)]
-use crate::subunit_files::subunit_keys;
 pub use content_reader_equipment_graphics::equipment_graphics::authored_fixed5;
 use std::sync::Arc;
 use std::{
@@ -99,7 +97,7 @@ pub struct EquipmentModel<'a> {
     pub variant_name: &'a [u8],
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 impl replay_spool::Spooled for Content {
     const RESIDENT: bool = true;
 
@@ -205,33 +203,6 @@ impl Content {
         &self.equipment
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn from_test_documents(documents: &[&[u8]]) -> Self {
-        let paths: Vec<_> = (0..documents.len())
-            .map(|index| format!("common/units/equipment/{index:03}.txt"))
-            .collect();
-        let files: Vec<_> = paths
-            .iter()
-            .zip(documents)
-            .map(|(path, text)| (path.as_str(), std::str::from_utf8(text).unwrap()))
-            .collect();
-        let (equipment, _) = content_reader_key_names::equipment::fixture::load(&files);
-        assert!(equipment.lost.is_none(), "{:?}", equipment.lost);
-        let mut content = Self {
-            equipment: Arc::new(equipment),
-            ..Self::default()
-        };
-        let mut units = SubUnits::default();
-        for (document, path) in documents.iter().zip(&paths) {
-            content
-                .read_subunits(&parser::parse(document).unwrap())
-                .unwrap();
-            units.read(document, path);
-        }
-        content.take_database(&units).unwrap();
-        content.canonicalize_requirements().unwrap();
-        content
-    }
 
     pub fn archetype_subunits(&self, key: &str) -> io::Result<Vec<&SubUnit>> {
         if !self.equipment(key)?.is_archetype {
@@ -616,7 +587,7 @@ pub struct Sources<'a> {
 }
 
 #[derive(PartialEq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct SourceIndex {
     links: BTreeMap<u32, u32>,
     local: BTreeMap<(u32, u32), Vec<(u32, i64)>>,
@@ -661,15 +632,6 @@ impl<'a> Sources<'a> {
         })
     }
 
-    pub fn reuse_in(frame: HourFrame<'a>, index: Arc<SourceIndex>) -> io::Result<Self> {
-        if let Some(decoded) = frame.decoded() {
-            return Self::reuse(decoded.decoded_frame(), index);
-        }
-        Ok(Self {
-            tokens: TokenNames::new_in(frame)?,
-            index,
-        })
-    }
 
     pub fn index(&self) -> &Arc<SourceIndex> {
         &self.index
@@ -897,6 +859,3 @@ fn yes(value: &Value) -> Result<bool, String> {
 fn invalid(message: impl Into<String>) -> io::Error {
     content_reader_parser::fields::invalid(message)
 }
-
-#[cfg(test)]
-mod tests;

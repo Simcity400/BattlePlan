@@ -96,6 +96,3 @@ pub fn settle(held: Option<PageRead>, waiting: &[Waiting], bar_taken: bool) -> (
     let note = read.as_ref().filter(|_| !bar_taken).and_then(|read| read.note(waiting));
     (read, note)
 }
-
-#[cfg(test)]
-mod tests;

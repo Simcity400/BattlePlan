@@ -677,7 +677,7 @@ impl SessionStart {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub mod test_fixtures {
     use super::*;
 
@@ -719,68 +719,5 @@ pub mod test_fixtures {
             collector_hash: [46; 32],
             verification: Verification::Unchecked,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::test_fixtures::identity as fixture;
-    use super::*;
-
-    #[test]
-    fn campaign_uuid_accepts_original_case_and_refuses_unsafe_paths() {
-        for (id, accepted) in [
-            (b"21b7cc84-3028-4f65-8e0d-adf2f37ca1a6".as_slice(), true),
-            (b"21B7CC84-3028-4F65-8E0D-ADF2F37CA1A6", true),
-            (b"21b7CC84-3028-4f65-8E0d-aDf2f37Ca1a6", true),
-            (b"00000000-0000-0000-0000-000000000000", true),
-            (b"", false),
-            (b"../campaign", false),
-            (b"21b7cc84-3028-4f65-8e0d-adf2f37ca1a", false),
-            (b"21b7cc84-3028-4f65-8e0d-adf2f37ca1a66", false),
-            (b"21b7cc843028-4f65-8e0d-adf2f37ca1a6-", false),
-            (b"21b7cc84_3028-4f65-8e0d-adf2f37ca1a6", false),
-            (b"21b7cc84-3028-4f65-8e0d-adf2f37ca1ag", false),
-            (b"21b7cc84-3028-4f65-8e0d-adf2f37ca1a/", false),
-            (b"21b7cc84-3028-4f65-8e0d-adf2f37ca1a\\", false),
-            (b"21b7cc84-3028-4f65-8e0d-adf2f37ca1a\0", false),
-            (b"21b7cc84-3028-4f65-8e0d-adf2f37ca1a\xff", false),
-        ] {
-            assert_eq!(is_campaign_uuid(id), accepted, "{id:?}");
-        }
-    }
-
-    #[test]
-    fn a_mod_id_is_a_number_so_two_spellings_of_one_are_one_layer() {
-        let mut identity = fixture();
-        identity.mods[1].id = "02819901234".into();
-        assert!(identity.validate().is_err());
-        assert!(Roster { dlc: Vec::new(), mods: vec!["99".into(), "0099".into()] }.validate().is_err());
-        assert!(Roster { dlc: Vec::new(), mods: vec!["99".into(), "098".into()] }.validate().is_ok());
-    }
-
-    #[test]
-    fn content_compatibility_excludes_tools_but_preserves_layer_order() {
-        let original = fixture();
-        let mut changed = original.clone();
-        changed.recorder_version = "new recorder".into();
-        changed.collector_hash = [99; 32];
-        let roster = changed.roster();
-        changed.verification = Verification::Verified {
-            launcher: roster.clone(),
-            memory: roster,
-        };
-        assert!(original.same_content(&changed));
-        changed.mods.reverse();
-        assert!(!original.same_content(&changed));
-        changed = original.clone();
-        changed.dlc[0].hash[0] ^= 1;
-        assert!(!original.same_content(&changed));
-        changed = original.clone();
-        changed.coverage_policy += 1;
-        assert!(!original.same_content(&changed));
-        changed = original.clone();
-        changed.language = "l_french".into();
-        assert!(!original.same_content(&changed));
     }
 }

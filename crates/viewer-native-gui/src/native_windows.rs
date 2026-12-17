@@ -123,13 +123,6 @@ impl NativeWindows {
         })))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn read(bytes: &[u8], viewport: [i32; 2]) -> io::Result<Self> {
-        Self::of(native::Guis::new(vec![(
-            MAPICONS_GUI.to_owned(),
-            native::read_at(bytes, viewport),
-        )]))
-    }
 
     fn named(&self, name: &str) -> &native::Element {
         self.guis
@@ -166,8 +159,8 @@ impl NativeWindows {
         self.guis.refusals()
     }
 
-    pub fn text_box_named(&self, name: &[u8]) -> bool {
-        self.guis.text_box_named(name)
+    pub fn guis(&self) -> &native::Guis {
+        &self.guis
     }
 
     pub fn same(&self, other: &Self) -> bool {
@@ -259,6 +252,3 @@ impl NativeWindows {
             .map(|result| native_gui::container_frame(result, Some(viewport)))
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -10,6 +10,7 @@ use widget_models::table::{Col, TableBuilder, TableModel, kind};
 
 use crate::casualty_totals::{self, CASUALTY_TOTALS};
 use crate::scoreboard::{self, COMMAND_POWER, MANPOWER, MEASURES, NUKES, PLANES, POLITICAL_POWER, PRODUCED, SCOREBOARD, SHIPS, STABILITY, STATES, WAR_SUPPORT};
+use views::table::withheld;
 
 pub const FACTORIES: &str = "factories";
 pub const FACTORIES_BUILT: &str = "factoriesBuilt";
@@ -239,15 +240,6 @@ fn join(state: &State, beside: &Beside<'_>) -> Result<State, String> {
     Ok(State::new(out))
 }
 
-fn withheld(population: &Population) -> Option<String> {
-    match (&population.refused, population.unplaced) {
-        (Some(why), _) => Some(why.as_str().to_owned()),
-        (None, 0) => None,
-        (None, 1) => Some("The ranking is incomplete: 1 contender is not placed.".to_owned()),
-        (None, n) => Some(format!("The ranking is incomplete: {n} contenders are not placed.")),
-    }
-}
-
 pub fn board(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let joined = join(state, beside).map_err(views::not_recorded)?;
     let t = &joined.table;
@@ -338,109 +330,3 @@ pub static TABLE: View = View {
     choose: None,
     program: Program::Stamped(views::Stamped::Table(board)),
 };
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use dataset::{ART, NAME, PAINT, State, TAG};
-    use views::{Beside, OptionValue, Population, Program, Side};
-    use widget_data::model::{Cell, Column, Paint, RowKey, Table};
-    use widget_data::{Direction, Fixed, Format, TextValue, Value};
-    use widget_models::table::TableCell;
-
-    use super::{FACTORIES_BUILT, TABLE};
-
-    fn text(value: &str) -> Cell {
-        Cell::Text(TextValue::from_option(Some(value), dataset::rows::reason("no name")))
-    }
-
-    fn num(value: i64) -> Cell {
-        Cell::Value(Value::known(Fixed::integer(i128::from(value))))
-    }
-
-    fn sample_states() -> (State, State, State) {
-        let mut board_t = Table::new(crate::scoreboard::table_columns());
-        for (key, name, tag, mp, st, pl, sh) in [
-            ("KAA#0", "Kandor", "KAA", 100_000, 12, 300, 10),
-            ("KBB#1", "Brelen", "KBB", 250_000, 8, 120, 40),
-        ] {
-            let mut cells = vec![text(name), Cell::Paint(Paint::Series(1)), Cell::Empty, text(tag), num(mp), num(st), num(pl), num(sh)];
-            cells.resize(4 + crate::scoreboard::MEASURES.len(), Cell::Empty);
-            board_t.push(RowKey::from(key), cells).unwrap();
-        }
-        let mut fac_cols: Vec<Column> = [NAME, PAINT, ART, TAG].iter().map(|c| Column::new(c.key, c.label)).collect();
-        fac_cols.extend(["all.available", "all.built"].iter().map(|k| Column::new(*k, *k).format(Format::Integer)));
-        let mut fac_t = Table::new(fac_cols);
-        fac_t.push(RowKey::from("KAA#0"), vec![text("Kandor"), Cell::Paint(Paint::Series(1)), Cell::Empty, text("KAA"), num(40), num(60)]).unwrap();
-        fac_t.push(RowKey::from("KBB#1"), vec![text("Brelen"), Cell::Paint(Paint::Series(2)), Cell::Empty, text("KBB"), num(30), num(80)]).unwrap();
-
-        let mut cas_cols: Vec<Column> = [NAME, PAINT, ART, TAG].iter().map(|c| Column::new(c.key, c.label)).collect();
-        cas_cols.extend(["dealt", "taken"].iter().map(|k| Column::new(*k, *k).format(Format::Integer)));
-        let mut cas_t = Table::new(cas_cols);
-        cas_t.push(RowKey::from("KAA#0"), vec![text("Kandor"), Cell::Paint(Paint::Series(1)), Cell::Empty, text("KAA"), num(9_000), num(4_000)]).unwrap();
-        cas_t.push(RowKey::from("KBB#1"), vec![text("Brelen"), Cell::Paint(Paint::Series(2)), Cell::Empty, text("KBB"), num(15_000), num(11_000)]).unwrap();
-        (State::new(board_t), State::new(fac_t), State::new(cas_t))
-    }
-
-    fn figure(model: &widget_models::table::TableModel, row: &str, column: &str) -> Option<Value> {
-        let at = model.rows().position(&RowKey::from(row))?;
-        match model.rows().cell(at, model.column(column)?) {
-            TableCell::Figure(figure) => Some(figure.value.clone()),
-            _ => None,
-        }
-    }
-
-    #[test]
-    fn scoreboard_configures_columns_ranks_by_selected_measure_and_carries_column_notes() {
-        let Program::Stamped(views::Stamped::Table(program)) = TABLE.program else { panic!("scoreboard is a table") };
-        let (board, factories, casualties) = sample_states();
-        let sides = [Side::Read(Arc::new(factories)), Side::Read(Arc::new(casualties))];
-        let beside = Beside::new(TABLE.beside(), &sides);
-
-        let custom = TABLE
-            .options([
-                ("showManpower".to_owned(), OptionValue::Toggle(false)),
-                ("showShips".to_owned(), OptionValue::Toggle(false)),
-                ("showFactoriesBuilt".to_owned(), OptionValue::Toggle(true)),
-                ("rankBy".to_owned(), OptionValue::Choice(Arc::from(FACTORIES_BUILT))),
-            ])
-            .unwrap()
-            .with_country_colours(Some(Arc::new([("KBB#1".into(), [30, 90, 160])].into())));
-        let model = program(&custom, &board, &Population::default(), &beside, 10).unwrap();
-        let at = model.rows().position(&RowKey::from("KBB#1")).unwrap();
-        let TableCell::Who(country) = model.rows().cell(at, model.column("country").unwrap()) else { panic!("a country row") };
-        assert_eq!(country.paint, Some(Paint::rgb([30, 90, 160])));
-        let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
-        assert_eq!(&keys[1..], ["country", "factories", "states", "dealt", "taken", "planes", FACTORIES_BUILT]);
-        let built_col = model.column(FACTORIES_BUILT).unwrap();
-        assert_eq!(model.spec().sort, Some((u16::try_from(built_col).unwrap(), Direction::Descending)));
-        assert_eq!(figure(&model, "KBB#1", FACTORIES_BUILT), Some(Value::known(Fixed::integer(80))));
-        assert_eq!(model.spec().looks[built_col].unit.as_deref(), None);
-
-        let rank_hidden = TABLE
-            .options([
-                ("showShips".to_owned(), OptionValue::Toggle(false)),
-                ("rankBy".to_owned(), OptionValue::Choice(Arc::from("ships"))),
-                ("top".to_owned(), OptionValue::Count(Some(1))),
-            ])
-            .unwrap();
-        let hidden_model = program(&rank_hidden, &board, &Population::default(), &beside, 10).unwrap();
-        let sort_col = hidden_model.column("sort:ships").expect("ranking by a hidden column adds a hidden sort key");
-        assert!(hidden_model.spec().looks[sort_col].hidden);
-        assert_eq!(hidden_model.spec().sort, Some((u16::try_from(sort_col).unwrap(), Direction::Descending)));
-
-        let none = TABLE
-            .options([
-                ("showFactories".to_owned(), OptionValue::Toggle(false)),
-                ("showManpower".to_owned(), OptionValue::Toggle(false)),
-                ("showStates".to_owned(), OptionValue::Toggle(false)),
-                ("showDealt".to_owned(), OptionValue::Toggle(false)),
-                ("showTaken".to_owned(), OptionValue::Toggle(false)),
-                ("showPlanes".to_owned(), OptionValue::Toggle(false)),
-                ("showShips".to_owned(), OptionValue::Toggle(false)),
-            ])
-            .unwrap();
-        assert!(program(&none, &board, &Population::default(), &beside, 10).is_err_and(|e| matches!(e, views::Blocked::Choose(ask) if ask.title.as_deref() == Some(super::NO_COLUMNS) && ask.control.as_ref().map(widget_data::body::Action::label) == Some(super::SHOW_FIRST))));
-    }
-}

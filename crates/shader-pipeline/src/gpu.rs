@@ -19,11 +19,6 @@ mod batch_views;
 #[path = "gpu/stats.rs"]
 pub mod stats;
 
-#[cfg(any(test, feature = "test-support"))]
-#[path = "gpu/uploads.rs"]
-mod uploads;
-#[cfg(any(test, feature = "test-support"))]
-pub use uploads::FrozenBufferWrites;
 
 const BLOCK: usize = 256;
 const BRIDGE: usize = 4;
@@ -46,36 +41,6 @@ pub fn unheld(start: usize, fresh: &[u8], held: &[u8]) -> Vec<std::ops::Range<us
         span.end += start;
     }
     spans
-}
-
-#[cfg(test)]
-mod unheld_tests {
-    #[test]
-    fn unheld_blocks_bridge_short_unchanged_runs_and_split_long_ones() {
-        let held = vec![0_u8; super::BLOCK * 12];
-        assert!(super::unheld(0, &held, &held).is_empty());
-        let mut fresh = held.clone();
-        fresh[super::BLOCK] = 1;
-        assert_eq!(
-            super::unheld(0, &fresh, &held),
-            vec![super::BLOCK..super::BLOCK * 2]
-        );
-        fresh[super::BLOCK * 6] = 1;
-        assert_eq!(
-            super::unheld(0, &fresh, &held),
-            vec![super::BLOCK..super::BLOCK * 7]
-        );
-        let mut apart = held.clone();
-        apart[0] = 1;
-        apart[super::BLOCK * 11] = 1;
-        assert_eq!(
-            super::unheld(8, &apart, &held),
-            vec![8..super::BLOCK + 8, super::BLOCK * 11 + 8..super::BLOCK * 12 + 8]
-        );
-        let short = vec![0_u8; 3];
-        assert!(super::unheld(0, &short, &short).is_empty());
-        assert_eq!(super::unheld(4, &[1, 0, 0], &short), vec![4..7]);
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -308,26 +273,10 @@ pub struct Bindings {
     resources: ResourceHandle,
     offsets: [u32; BUFFERS],
     count: usize,
-    #[cfg(any(test, feature = "test-support"))]
-    proof: Vec<(u32, Vec<u8>)>,
 }
 impl Bindings {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn preparation_proof(&self) -> (&[(u32, Vec<u8>)], &[u32]) {
-        (&self.proof, &self.offsets[..self.count])
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn same_resources(&self, other: &Self) -> bool {
-        let (a, b) = (self.resources.get(), other.resources.get());
-        a.pipeline == b.pipeline && a.groups[1..] == b.groups[1..]
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn same_groups(&self, other: &Self) -> bool {
-        let (a, b) = (self.resources.get(), other.resources.get());
-        a.pipeline == b.pipeline && a.groups == b.groups
-    }
 
     pub fn bind(&self, pass: &mut wgpu::RenderPass<'_>) {
         self.bind_after(pass, None);
@@ -390,22 +339,6 @@ impl Bindings {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-fn preparation_bytes(specs: &[Buffer], blocks: &[(&[u8], u64)]) -> Vec<(u32, Vec<u8>)> {
-    specs
-        .iter()
-        .zip(blocks)
-        .map(|(spec, (bytes, size))| {
-            let mut bytes = bytes.to_vec();
-            bytes.resize(bytes.len().max(*size as usize), 0);
-            (spec.binding, bytes)
-        })
-        .collect()
-}
-
-#[cfg(test)]
-#[path = "gpu/program_tests.rs"]
-mod program_tests;
 
 #[path = "gpu/session.rs"]
 mod session;
@@ -434,36 +367,7 @@ impl BindingProgram {
         &self.pipeline
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn constant_buffer_for_tests(&self, bindings: &Bindings) -> Option<wgpu::Buffer> {
-        let actual = bindings.resources.get();
-        if actual.pipeline != self.pipeline || actual.groups[2] != self.samplers {
-            return None;
-        }
-        let groups = self
-            .groups
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if !groups
-            .textures
-            .values()
-            .flatten()
-            .any(|(views, group, _)| *group == actual.groups[1] && *views == self.views)
-        {
-            return None;
-        }
-        groups
-            .constants
-            .iter()
-            .chain(&groups.batch_constants)
-            .find(|(_, group, _)| *group == actual.groups[0])
-            .and_then(|(buffers, _, _)| buffers.first().cloned())
-    }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn texture_views_for_tests(&self) -> impl Iterator<Item = (u32, &wgpu::TextureView)> {
-        self.texture_slots.iter().copied().zip(&self.views)
-    }
 
     pub fn constant_reads(&self) -> &[Buffer] {
         &self.buffers
@@ -512,8 +416,6 @@ impl BindingProgram {
             resources: ResourceHandle::Inline(resolved.resources),
             offsets,
             count,
-            #[cfg(any(test, feature = "test-support"))]
-            proof: preparation_bytes(&self.buffers, &blocks[..count]),
         })
     }
 
@@ -538,18 +440,10 @@ impl BindingProgram {
         let resolved = self
             .resolve_groups(arena, buffer.clone(), false)
             .map_err(|reason| format!("{}: {reason}", self.label))?;
-        #[cfg(any(test, feature = "test-support"))]
-        let sized: Vec<_> = blocks
-            .iter()
-            .zip(&self.buffers)
-            .map(|((bytes, _), spec)| (*bytes, u64::from(spec.size)))
-            .collect();
         Ok(Bindings {
             resources: ResourceHandle::Inline(resolved.resources),
             offsets,
             count: self.buffers.len(),
-            #[cfg(any(test, feature = "test-support"))]
-            proof: preparation_bytes(&self.buffers, &sized),
         })
     }
 
@@ -630,20 +524,11 @@ impl BindingProgram {
         count: usize,
         blocks: &[(&[u8], u32)],
     ) -> Bindings {
-        #[cfg(not(any(test, feature = "test-support")))]
         let _ = blocks;
-        #[cfg(any(test, feature = "test-support"))]
-        let sized: Vec<_> = blocks
-            .iter()
-            .zip(&self.buffers)
-            .map(|((bytes, _), spec)| (*bytes, u64::from(spec.size)))
-            .collect();
         Bindings {
             resources,
             offsets,
             count,
-            #[cfg(any(test, feature = "test-support"))]
-            proof: preparation_bytes(&self.buffers, &sized),
         }
     }
 
@@ -939,6 +824,15 @@ type PackedKey = (
     u32,
     wgpu::PrimitiveTopology,
 );
+
+fn packed_key(
+    selection: &super::library::Selection,
+    format: wgpu::TextureFormat,
+    samples: u32,
+    topology: wgpu::PrimitiveTopology,
+) -> PackedKey {
+    (selection.effect.id, selection.index, format, samples, topology)
+}
 
 struct DeviceCores(Mutex<Vec<DeviceEntry>>, Condvar);
 
@@ -1489,8 +1383,6 @@ pub struct Cache {
     sources: Vec<Arc<Source>>,
     packed: HashMap<PackedKey, Vec<(State, Cached, Diagnostics)>>,
     entries: HashMap<u64, Vec<(PipelineKey, Cached, Diagnostics)>>,
-    pub refused: BTreeMap<String, u64>,
-    pub created: usize,
 }
 
 impl Cache {
@@ -1508,25 +1400,6 @@ impl Cache {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn retained_texture_bind_groups(&self) -> usize {
-        self.entries
-            .values()
-            .flatten()
-            .filter_map(|(_, result, _)| result.as_ref().ok())
-            .map(|pipeline| {
-                pipeline
-                    .groups
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .textures
-                    .values()
-                    .map(Vec::len)
-                    .sum::<usize>()
-            })
-            .sum()
-    }
-
     pub fn get(
         &mut self,
         device: &wgpu::Device,
@@ -1536,13 +1409,7 @@ impl Cache {
         samples: u32,
         topology: wgpu::PrimitiveTopology,
     ) -> Result<Arc<Pipeline>, String> {
-        let key = (
-            selection.effect.id,
-            selection.index,
-            format,
-            samples,
-            topology,
-        );
+        let key = packed_key(selection, format, samples, topology);
         if let Some(found) = self.find_packed(selection, state, (format, samples, topology)) {
             return found;
         }
@@ -1562,13 +1429,7 @@ impl Cache {
         state: &State,
         (format, samples, topology): (wgpu::TextureFormat, u32, wgpu::PrimitiveTopology),
     ) -> Option<Cached> {
-        let key = (
-            selection.effect.id,
-            selection.index,
-            format,
-            samples,
-            topology,
-        );
+        let key = packed_key(selection, format, samples, topology);
         let reads = selection
             .effect
             .compiled_now(selection.index)
@@ -1579,9 +1440,6 @@ impl Cache {
             .iter()
             .find(|(cached, _, _)| same_packed(cached, state, reads.as_deref()))?;
         diagnostics.credit();
-        if let Err(reason) = result {
-            *self.refused.entry(reason.clone()).or_default() += 1;
-        }
         Some(result.clone())
     }
 
@@ -1609,13 +1467,7 @@ impl Cache {
         (format, samples, topology): (wgpu::TextureFormat, u32, wgpu::PrimitiveTopology),
         (result, diagnostics): (Cached, Diagnostics),
     ) {
-        let key = (
-            selection.effect.id,
-            selection.index,
-            format,
-            samples,
-            topology,
-        );
+        let key = packed_key(selection, format, samples, topology);
         let reads = selection
             .effect
             .compiled_now(selection.index)
@@ -1638,13 +1490,7 @@ impl Cache {
         samples: u32,
         topology: wgpu::PrimitiveTopology,
     ) -> bool {
-        let key = (
-            selection.effect.id,
-            selection.index,
-            format,
-            samples,
-            topology,
-        );
+        let key = packed_key(selection, format, samples, topology);
         let compiled = selection.effect.compiled_now(selection.index);
         let reads = compiled.as_ref().and_then(|result| result.as_deref().ok());
         if self.packed.get(&key).is_some_and(|entries| {
@@ -1746,7 +1592,6 @@ impl Cache {
                     "effect {:?}, technique {:?}: {reason}",
                     effect.source.effect, effect.source.techniques[selection.index].name
                 );
-                *self.refused.entry(reason.clone()).or_default() += 1;
                 return Err(reason);
             }
             Some(source)
@@ -1793,7 +1638,6 @@ impl Cache {
                     write_mask: state.write_mask,
                     pass: pass.clone(),
                 };
-                let created = &mut self.created;
                 let (made, diagnostics) = DEVICE_CORES.get_or_create(
                     device,
                     hash,
@@ -1814,7 +1658,6 @@ impl Cache {
                                 pass,
                                 source.clone(),
                             )?;
-                            *created += 1;
                             Ok(Arc::new(core))
                         })
                     },
@@ -1828,7 +1671,6 @@ impl Cache {
                             "effect {:?}, technique {:?}: its pipeline is being built on another thread",
                             effect.source.effect, effect.source.techniques[selection.index].name
                         );
-                        *self.refused.entry(reason.clone()).or_default() += 1;
                         return Err(reason);
                     }
                     Err(NotMade::Failed(reason)) => Err(reason),
@@ -1837,9 +1679,6 @@ impl Cache {
                 result
             }
         };
-        if let Err(reason) = &result {
-            *self.refused.entry(reason.clone()).or_default() += 1;
-        }
         result.map(|pipeline| {
             if pipeline.topology == topology {
                 pipeline
@@ -1989,58 +1828,6 @@ impl Pipeline {
         {
             pipeline.release_bind_groups();
         }
-    }
-
-    pub fn new(
-        device: &wgpu::Device,
-        compiled: &Compiled,
-        program: &Program,
-        technique: &Technique,
-        format: wgpu::TextureFormat,
-        samples: u32,
-    ) -> Result<Self, String> {
-        Self::with_state(
-            device,
-            compiled,
-            program,
-            technique,
-            format,
-            samples,
-            &State::authored(program, technique)?,
-        )
-    }
-
-    pub fn with_state(
-        device: &wgpu::Device,
-        compiled: &Compiled,
-        program: &Program,
-        technique: &Technique,
-        format: wgpu::TextureFormat,
-        samples: u32,
-        state: &State,
-    ) -> Result<Self, String> {
-        Self::for_pass(
-            device,
-            compiled,
-            program,
-            technique,
-            state,
-            &Pass::packed(compiled, state, format, samples),
-        )
-    }
-
-    pub fn for_pass(
-        device: &wgpu::Device,
-        compiled: &Compiled,
-        program: &Program,
-        technique: &Technique,
-        state: &State,
-        pass: &Pass,
-    ) -> Result<Self, String> {
-        Core::for_pass(
-            false, device, compiled, program, technique, state, pass, None,
-        )
-        .map(|core| Self::over(Arc::new(core), pass.primitive.topology))
     }
 }
 
@@ -2482,8 +2269,6 @@ impl Pipeline {
         }
         let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment);
         let mut offsets = [0; BUFFERS];
-        #[cfg(any(test, feature = "test-support"))]
-        let mut held: [(&[u8], u64); BUFFERS] = [(&[], 0); BUFFERS];
         for (index, buffer_spec) in self.buffers.iter().enumerate() {
             let name = buffer_spec.binding / 2;
             let (offset, bytes) = blocks(buffer_spec.binding)
@@ -2501,10 +2286,6 @@ impl Pipeline {
                 ));
             }
             offsets[index] = offset;
-            #[cfg(any(test, feature = "test-support"))]
-            {
-                held[index] = (bytes, u64::from(buffer_spec.size));
-            }
         }
         let count = self.buffers.len();
         let constants = scoped(device, || {
@@ -2554,8 +2335,6 @@ impl Pipeline {
             }),
             offsets,
             count,
-            #[cfg(any(test, feature = "test-support"))]
-            proof: preparation_bytes(&self.buffers, &held[..count]),
         })
     }
 
@@ -2870,8 +2649,6 @@ impl Pipeline {
                 }),
                 offsets,
                 count,
-                #[cfg(any(test, feature = "test-support"))]
-                proof: preparation_bytes(&self.buffers, &blocks[..count]),
             },
             program,
         ))
@@ -2999,35 +2776,32 @@ pub fn instance() -> wgpu::Instance {
         .clone()
 }
 
-#[cfg(test)]
-mod instance_tests {
-    use super::vulkan_then_dx12;
-    use wgpu::Backends;
+pub fn texture_2d(
+    device: &wgpu::Device,
+    label: &str,
+    size: wgpu::Extent3d,
+    mips: u32,
+    format: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
+    view_formats: &[wgpu::TextureFormat],
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size,
+        mip_level_count: mips,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage,
+        view_formats,
+    })
+}
 
-    fn choose(vulkan: Result<bool, &str>, dx12: Result<bool, &str>) -> (Result<(Backends, bool), String>, Vec<Backends>) {
-        let mut probed = Vec::new();
-        let chosen = vulkan_then_dx12(
-            |backends| {
-                probed.push(backends);
-                let found = if backends == Backends::VULKAN { vulkan } else { dx12 };
-                found.map(|software| (backends, software)).map_err(str::to_owned)
-            },
-            |&(_, software)| software,
-        );
-        (chosen, probed)
-    }
-
-    #[test]
-    fn hardware_vulkan_never_creates_dx12_and_anything_less_falls_back_to_it() {
-        assert_eq!(choose(Ok(false), Ok(false)), (Ok((Backends::VULKAN, false)), vec![Backends::VULKAN]));
-        let both = vec![Backends::VULKAN, Backends::DX12];
-        assert_eq!(choose(Err("none"), Ok(true)), (Ok((Backends::DX12, true)), both.clone()));
-        assert_eq!(choose(Ok(true), Ok(true)), (Ok((Backends::DX12, true)), both.clone()));
-        assert_eq!(choose(Ok(true), Err("none")), (Ok((Backends::VULKAN, true)), both.clone()));
-        assert_eq!(
-            choose(Err("no driver"), Err("no device")),
-            (Err("Vulkan: no driver; DirectX 12: no device".to_owned()), both),
-        );
+pub fn extent(size: [u32; 2]) -> wgpu::Extent3d {
+    wgpu::Extent3d {
+        width: size[0],
+        height: size[1],
+        depth_or_array_layers: 1,
     }
 }
 

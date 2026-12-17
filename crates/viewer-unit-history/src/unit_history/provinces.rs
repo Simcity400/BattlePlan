@@ -4,11 +4,7 @@ use std::{
     sync::Arc,
 };
 
-#[cfg(test)]
-mod tests;
-
 #[derive(Default)]
-#[cfg_attr(test, derive(Debug))]
 pub(super) struct Record {
     pub id: u32,
     pub province: Province,
@@ -47,7 +43,6 @@ impl Record {
 }
 
 #[derive(Default)]
-#[cfg_attr(test, derive(Debug))]
 pub(super) struct Indices(Vec<u64>);
 
 impl Indices {
@@ -88,16 +83,11 @@ impl Indices {
 }
 
 #[derive(Default)]
-#[cfg_attr(test, derive(Debug))]
 pub(super) struct Provinces {
     pub records: Vec<Record>,
     pub indices: BTreeMap<u32, usize>,
     pub populated: Indices,
-    #[cfg(test)]
-    pub lookup_join: Option<bool>,
     joined: Option<(Targets, Vec<u32>)>,
-    #[cfg(test)]
-    pub sparse_install: Option<bool>,
 }
 
 impl Provinces {
@@ -129,26 +119,8 @@ impl Provinces {
     }
 
     pub fn install_targets(&mut self, from: &Targets, to: &Targets) -> bool {
-        #[cfg(test)]
-        if self.sparse_install == Some(false) {
-            return self.install_full(from, to);
-        }
         let changed = self.ensure_ascending(to.0.provinces.keys().copied());
         self.install_lands(from, to);
-        changed
-    }
-
-    #[cfg(test)]
-    fn install_full(&mut self, from: &Targets, to: &Targets) -> bool {
-        for id in from.0.provinces.keys() {
-            if !to.0.provinces.contains_key(id) {
-                self.get_mut(id).unwrap().lands = Arc::default();
-            }
-        }
-        let changed = self.ensure(to.0.provinces.keys().copied());
-        for (&id, prepared) in &to.0.provinces {
-            self.get_mut(&id).unwrap().lands = Arc::clone(&prepared.lands);
-        }
         changed
     }
 
@@ -202,16 +174,6 @@ impl Provinces {
 
     pub fn prepare_inputs(&mut self, targets: &Targets, naval: &naval::History) {
         let _join_span = viewer_runtime::profiling::span("units_prepare_inputs");
-        #[cfg(test)]
-        if self.sparse_install == Some(false) {
-            self.joined = None;
-            if self.lookup_join == Some(true) {
-                self.join_by_lookup(targets, naval);
-            } else {
-                self.join_by_merge(targets, naval);
-            }
-            return;
-        }
         self.join_sparse(targets, naval);
     }
 
@@ -265,24 +227,8 @@ impl Provinces {
         self.joined = Some((targets.clone(), candidates));
     }
 
-    #[cfg(test)]
-    fn join_by_lookup(&mut self, targets: &Targets, naval: &naval::History) {
-        for record in &mut self.records {
-            let next = targets.0.provinces.get(&record.id);
-            record.install(next);
-            record.has_candidates = naval.has_candidates(record.id);
-        }
-    }
-
     pub fn get(&self, id: &u32) -> Option<&Province> {
         self.indices.get(id).map(|&at| &self.records[at].province)
-    }
-
-    #[cfg(test)]
-    pub fn get_mut(&mut self, id: &u32) -> Option<&mut Province> {
-        self.indices
-            .get(id)
-            .map(|&at| &mut self.records[at].province)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&u32, &Province)> {
@@ -330,26 +276,11 @@ impl Provinces {
             }
         }
     }
-
-    #[cfg(test)]
-    pub fn populated_ids(&self) -> BTreeSet<u32> {
-        self.populated
-            .iter()
-            .map(|at| self.records[at].id)
-            .collect()
-    }
 }
 
 impl std::ops::Index<&u32> for Provinces {
     type Output = Province;
     fn index(&self, id: &u32) -> &Self::Output {
         self.get(id).unwrap()
-    }
-}
-
-#[cfg(test)]
-impl PartialEq for Provinces {
-    fn eq(&self, other: &Self) -> bool {
-        self.iter().eq(other.iter())
     }
 }

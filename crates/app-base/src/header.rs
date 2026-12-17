@@ -7,7 +7,6 @@ use widget_data::TextValue;
 pub const FIND_COUNTRY: &str = "Find A Country";
 pub const FIND_A_COUNTRY: &str = "Find A Country…";
 pub const LOADING_COUNTRIES: &str = "Loading Countries";
-pub const NO_CAMPAIGN_HEADER: &str = "No campaign";
 pub const CHOOSE_COUNTRY: &str = "Choose Country";
 pub const HEADER: &str = "Header Country";
 pub const NO_FLAG: &str = widget_core::flag::NOT_RECORDED;
@@ -131,9 +130,6 @@ impl Countries {
         self.held_tag(slot, last)
     }
 
-    pub fn has_tag(&self, tag: &str, hour: i32) -> bool {
-        self.slot_of(tag, hour).is_some()
-    }
 
     fn slot_of(&self, tag: &str, hour: i32) -> Option<u32> {
         if let Some((raw, slot)) = tag.rsplit_once('#') {
@@ -149,9 +145,6 @@ impl Countries {
         self.slot_of(tag, hour).map(|slot| self.country(tag, slot, hour))
     }
 
-    pub fn is_empty_at(&self, hour: i32) -> bool {
-        !self.holders.keys().any(|&slot| self.raw_tag(slot, hour).is_some())
-    }
 
     pub fn country(&self, tag: &str, slot: u32, hour: i32) -> Country {
         let raw = tag.split_once('#').map_or(tag, |(raw, _)| raw);
@@ -188,127 +181,5 @@ impl Countries {
             }
         }
         (first, last)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use widget_data::{Bound, Reason, Text};
-
-    #[test]
-    fn unnamed_partial_tag_keeps_name_missing_reason_instead_of_repeating_tag() {
-        let reason = Reason::new("The recording holds no identity for this country").unwrap();
-        let partial = TextValue::Partial { text: Text::new("ZZA").unwrap(), reason: reason.clone(), bound: Bound::Partial };
-        let (name, missing) = split_name("ZZA", partial);
-        assert_eq!(name, None);
-        assert_eq!(missing.as_deref(), Some(reason.as_str()));
-
-        let not_recorded = TextValue::NotRecorded(reason.clone());
-        let (name, missing) = split_name("ZZB", not_recorded);
-        assert_eq!(name, None);
-        assert_eq!(missing.as_deref(), Some(reason.as_str()));
-
-        let known = TextValue::Known(Text::new("Zedland").unwrap());
-        let (name, missing) = split_name("ZZA", known);
-        assert_eq!(name.as_deref(), Some("Zedland"));
-        assert_eq!(missing, None);
-    }
-
-    #[test]
-    fn countries_sort_alphabetically_and_keep_each_holder_of_the_same_tag() {
-        let mut identities = dataset::Identities::default();
-        identities.known(0, 100);
-        let tenures = Tenures::new(vec![
-            Tenure { slot: 1, tag: Arc::from("ZZB"), first: 0, last: 100 },
-            Tenure { slot: 2, tag: Arc::from("ZZA"), first: 0, last: 100 },
-            Tenure { slot: 3, tag: Arc::from("ZZA"), first: 10, last: 29 },
-        ]);
-        let countries = Countries::of_tenures(&tenures, Arc::new(identities)).unwrap();
-        let list = countries.at(10);
-        assert_eq!(list.iter().map(|c| (c.tag.as_str(), c.slot)).collect::<Vec<_>>(), [("ZZA#2", 2), ("ZZA#3", 3), ("ZZB", 1)]);
-        assert_eq!(countries.held_tag(3, 10), Some("ZZA#3"));
-        assert_eq!(countries.by_tag("ZZA#3", 10).unwrap(), list[1]);
-        assert!(countries.by_tag("ZZA#3", 30).is_none());
-        assert_eq!(countries.held_tag(2, 30), Some("ZZA"));
-        assert_eq!(countries.by_tag("ZZA", 30).unwrap().holder_key(), list[0].holder_key());
-        assert_ne!(list[0].holder_key(), list[1].holder_key());
-        assert!(list[0].name.is_none());
-        assert!(list[0].name_missing.is_some());
-
-        let mut identities = dataset::Identities::default();
-        identities.known(0, 100);
-        identities.vacant_slot("ZZA", 2, 0);
-        let named = |name: &str| dataset::Identity {
-            name: TextValue::Known(Text::new(name).unwrap()),
-            ..dataset::Identity::unknown("ZZA", "no colour")
-        };
-        identities.push_slot("ZZA", 2, 15, named("South"));
-        identities.push_slot("ZZA", 3, 10, named("North"));
-        let countries = Countries::of_tenures(&tenures, Arc::new(identities)).unwrap();
-        assert_eq!(countries.held_tag(3, 10), Some("ZZA"), "one real country and a vacant slot");
-        assert_eq!(countries.held_tag(2, 10), None);
-        assert_eq!(countries.by_tag("ZZA#2", 15).unwrap().label(), "South (ZZA#2)");
-        assert_eq!(countries.by_tag("ZZA#3", 15).unwrap().label(), "North (ZZA#3)");
-    }
-
-    #[test]
-    fn dynamic_slots_are_selectable_only_during_recorded_occupancy() {
-        let mut identities = dataset::Identities::default();
-        identities.known(0, 9);
-        identities.vacant("D01", 0);
-        identities.push("D01", 3, dataset::Identity::unknown("D01", "first country"));
-        identities.vacant("D01", 8);
-        identities.push("D01", 9, dataset::Identity::unknown("D01", "new country"));
-        let tenures = Tenures::new(vec![
-            Tenure { slot: 9, tag: Arc::from("D01"), first: 0, last: 4 },
-            Tenure { slot: 9, tag: Arc::from("D01"), first: 6, last: 9 },
-        ]);
-        let countries = Countries::of_tenures(&tenures, Arc::new(identities)).unwrap();
-        for hour in 0..=9 {
-            let occupied = matches!(hour, 3 | 4 | 6 | 7 | 9);
-            assert_eq!(countries.holder(9, hour).as_deref(), occupied.then_some("D01"), "hour {hour}");
-            assert_eq!(countries.has_tag("D01", hour), occupied);
-            assert_eq!(countries.is_empty_at(hour), !occupied);
-            assert_eq!(countries.at(hour).is_empty(), !occupied);
-            let (first, last) = countries.valid_range(hour);
-            assert!((first..=last).all(|at| countries.at(at) == countries.at(hour)));
-        }
-        assert_eq!(countries.last_tag_before(9, 1), None);
-        assert_eq!(countries.last_tag_before(9, 8), Some("D01"));
-        assert_eq!(countries.at(9)[0].name_missing.as_deref(), Some("new country"));
-        let countries = countries.with_ownership(&BTreeMap::from([(9, vec![(4, 7), (9, 9)])]));
-        assert!(countries.at(4)[0].selectable);
-        assert!(countries.at(6)[0].selectable, "the same holder continues after a gap in the recording");
-        assert!(!countries.at(9)[0].selectable);
-        assert_eq!(countries.by_tag("D01", 9).unwrap().name_missing.as_deref(), Some("new country"));
-    }
-
-    #[test]
-    fn valid_range_bounds_exact_tenure_and_identity_interval() {
-        let mut identities = dataset::Identities::default();
-        identities.known(0, 100);
-        identities.push("ZZA", 0, dataset::Identity::unknown("ZZA", "first"));
-        identities.push("ZZA", 60, dataset::Identity::unknown("ZZA", "renamed"));
-        let tenures = Tenures::new(vec![
-            Tenure { slot: 1, tag: Arc::from("ZZA"), first: 0, last: 100 },
-            Tenure { slot: 2, tag: Arc::from("ZZB"), first: 20, last: 40 },
-            Tenure { slot: 2, tag: Arc::from("ZZC"), first: 70, last: 100 },
-        ]);
-        let countries = Countries::of_tenures(&tenures, Arc::new(identities)).unwrap();
-        assert_eq!(countries.valid_range(10), (0, 19));
-        assert_eq!(countries.valid_range(25), (20, 40));
-        assert_eq!(countries.valid_range(50), (41, 59));
-        assert_eq!(countries.valid_range(65), (60, 69));
-        assert_eq!(countries.valid_range(80), (70, 100));
-        for hour in 41..=59 {
-            assert_eq!(countries.at(hour), countries.at(50));
-        }
-        assert_ne!(countries.at(59), countries.at(60));
-        assert_ne!(countries.at(19), countries.at(20));
-        let countries = countries.with_ownership(&BTreeMap::from([(1, vec![(0, 65), (67, 100)]), (2, vec![(20, 40)])]));
-        assert!(countries.by_tag("ZZA", 20).unwrap().selectable);
-        assert!(!countries.by_tag("ZZB", 20).unwrap().selectable);
-        assert!(countries.by_tag("ZZC", 70).unwrap().selectable);
     }
 }

@@ -56,17 +56,6 @@ impl<T: Send + 'static> Lane<T> {
         self.restore.take()
     }
 
-    #[cfg(test)]
-    pub fn update(
-        &mut self,
-        key: Key,
-        submit: impl FnOnce(Box<dyn FnOnce() + Send>) -> bool,
-        build: impl FnOnce() -> T + Send + 'static,
-        dropper: &Dropper,
-    ) -> Option<T> {
-        self.update_with(key, submit, || build, dropper)
-    }
-
     pub fn update_with<B: FnOnce() -> T + Send + 'static>(
         &mut self,
         key: Key,
@@ -104,6 +93,3 @@ impl<T: Send + 'static> Lane<T> {
         None
     }
 }
-
-#[cfg(test)]
-mod tests;

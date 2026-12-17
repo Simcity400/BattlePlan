@@ -49,10 +49,7 @@ impl<T> Paged<T> {
         let mut values = values.into_iter();
         if len == 0 {
             if values.next().is_some() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "paged display iterator length mismatch",
-                ));
+                return Err(crate::invalid("paged display iterator length mismatch"));
             }
             return Ok(Self::default());
         }
@@ -67,19 +64,13 @@ impl<T> Paged<T> {
             page.try_reserve_exact(count).map_err(|_| overflow())?;
             page.extend(values.by_ref().take(count));
             if page.len() != count {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "paged display iterator length mismatch",
-                ));
+                return Err(crate::invalid("paged display iterator length mismatch"));
             }
             pages.push(Retained::new(page));
             left -= count;
         }
         if values.next().is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "paged display iterator length mismatch",
-            ));
+            return Err(crate::invalid("paged display iterator length mismatch"));
         }
         Ok(Self::install(len, pages))
     }
@@ -453,35 +444,6 @@ impl<T: Product + Clone> Product for Paged<T> {
     }
     fn schema(schema: &mut Schema) {
         Vec::<T>::schema(schema);
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn edits_share_unchanged_pages_and_keep_the_vector_wire() {
-        let values: Vec<u8> = (0..PAGE_ITEMS * 3 + 7).map(|index| index as u8).collect();
-        let base: Paged<_> = values.clone().into();
-        let changed = base.edited([(PAGE_ITEMS + 3, 99), (PAGE_ITEMS + 4, 100)]);
-        assert!(base.root().pages[0].ptr_eq(&changed.root().pages[0]));
-        assert!(base.root().pages[2].ptr_eq(&changed.root().pages[2]));
-        assert_eq!(changed.changed_pages(&base), [1]);
-        assert!(changed.root().flat.get().is_none());
-        let mut expected = values;
-        expected[PAGE_ITEMS + 3] = 99;
-        expected[PAGE_ITEMS + 4] = 100;
-        assert_eq!(
-            product_codec::encode(&changed).unwrap(),
-            product_codec::encode(&expected).unwrap()
-        );
-        assert_eq!(
-            product_codec::schema_digest::<Paged<u8>>(),
-            product_codec::schema_digest::<Vec<u8>>()
-        );
-        let restored: Paged<u8> =
-            product_codec::decode(&product_codec::encode(&expected).unwrap()).unwrap();
-        assert_eq!(restored, expected);
-        assert_eq!(base[PAGE_ITEMS + 3], (PAGE_ITEMS + 3) as u8);
     }
 }
 

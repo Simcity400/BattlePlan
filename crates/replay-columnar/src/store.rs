@@ -78,8 +78,6 @@ fn store_zstd_decompress_into(stored: &[u8], raw_len: usize, out: &mut Vec<u8>) 
 
 pub mod journal;
 pub mod lent;
-#[cfg(test)]
-mod tests;
 
 pub const PAGE: usize = 1024;
 
@@ -2654,10 +2652,6 @@ struct TextIndex {
 }
 
 fn text_digest(hasher: &foldhash::fast::RandomState, text: &[u8]) -> u64 {
-    #[cfg(test)]
-    if COLLIDING.get() {
-        return 0;
-    }
     std::hash::BuildHasher::hash_one(hasher, text)
 }
 
@@ -2686,11 +2680,6 @@ impl TextIndex {
             + self.more.capacity() * (size_of::<u64>() + size_of::<Vec<u32>>() + 1)
             + self.more.values().map(|ids| ids.capacity() * size_of::<u32>()).sum::<usize>()
     }
-}
-
-#[cfg(test)]
-thread_local! {
-    static COLLIDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[derive(Default)]
@@ -4498,32 +4487,5 @@ impl TableChanges<'_> {
             encoder.touch(self.table, slot);
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod frozen_block_tests {
-    use super::*;
-
-    #[test]
-    fn end_block_retains_strings_without_thawing_frozen_tables() {
-        let mut store = Store::new(vec![vec![Kind::Bytes]], vec![false]);
-        store.set_freezeable(vec![true]);
-        store.begin_run(1);
-        store.begin_hour(1, &[b"kept", b"orphan"]).expect("begin hour 1");
-        {
-            let mut changes = store.table(0).expect("table 0");
-            let slot = changes.insert(10).expect("insert");
-            changes.write(slot, 0, Cell::Bytes(0)).expect("write string 0");
-        }
-        store.settle();
-        store.clear_run_first();
-        store.trim_tables();
-        assert!(store.tables[0].frozen.is_some(), "table freezes after trim");
-
-        store.end_block();
-        assert!(store.tables[0].frozen.is_some(), "end_block leaves frozen table frozen");
-        assert_eq!(store.strings().get(0), Some(b"kept".as_slice()), "string referenced by frozen table is retained");
-        assert_eq!(store.strings().get(1), None, "unreferenced string is swept");
     }
 }

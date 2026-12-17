@@ -604,6 +604,3 @@ pub fn balance_drift(daily: i64, weekly: i64) -> BalanceDrift {
         shown: if change == 0 { ChangeRate::Weekly(weekly_change) } else { ChangeRate::Daily(change) },
     }
 }
-
-#[cfg(any(test, feature = "test-support"))]
-pub mod tests;

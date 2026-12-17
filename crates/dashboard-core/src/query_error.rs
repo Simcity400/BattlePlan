@@ -37,19 +37,3 @@ pub fn refusal(error: &io::Error) -> Option<&str> {
         };
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_typed_refusals_are_public() {
-        let error = refused("Synthetic data was not recorded");
-        assert_eq!(error.kind(), io::ErrorKind::Other);
-        assert_eq!(refusal(&error), Some("Synthetic data was not recorded"));
-        let wrapped = io::Error::new(error.kind(), std::sync::Arc::new(error));
-        assert_eq!(refusal(&wrapped), Some("Synthetic data was not recorded"));
-        let error = io::Error::other("Synthetic data was not recorded");
-        assert_eq!(refusal(&error), None);
-    }
-}

@@ -10,6 +10,6 @@ The timeline gives that hour to the parent and starts the session's stretch the 
 
 The timeline takes the parent's copy only when the recorded facts show that the save holds the parent's reading (`recording::links::rereads`). The session must begin at the join hour, the parent must have read no later hour, and the session must have witnessed no load of another hour. None of the save counters the link compares may be behind the parent's reading of that hour. Otherwise the hour stays the session's, refusals included. A session that witnessed a load of an earlier hour joins the hour after it, so the parent's copy of the join hour belongs to a history the load abandoned.
 
-Joins are worked out when a recording is read, so recordings made before this rule take the parent's copy too, and their stored facts are not rewritten. Derived forms that carry state across the join use the same rule to take up the parent's reading of the hour ([0904](0904-loss-ledgers-and-coverage.md)).
+Joins are worked out when a recording is read, so recordings made before this rule take the parent's copy too, and their stored facts are not rewritten. Derived forms that carry state across the join use the same rule to take up the parent's reading of the hour (0904).
 
-[Join evidence](../../crates/replay/src/campaign/live/tests/joins.rs) · [Timeline stitching](../../crates/recording/src/line.rs) · [The rule](../../crates/recording/src/links.rs)
+Join evidence · [Timeline stitching](../../crates/recording/src/line.rs) · [The rule](../../crates/recording/src/links.rs)

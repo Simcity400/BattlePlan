@@ -54,49 +54,7 @@ impl Content {
             )
         })
     }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn from_test_documents(documents: &[&[u8]]) -> Self {
-        Self(
-            shared::Content::from_test_documents(documents),
-            facts::Retained::default(),
-            model_facts::Retained::default(),
-        )
-    }
-    pub fn select_pair<'a>(
-        &'a self,
-        template: &Template<'a>,
-        model_category: Option<u64>,
-        excluded_variants: &[u64],
-        equipment: &[DivisionEquipmentRow],
-        variants: Variants<'a>,
-        tokens: &TokenNames<'_>,
-    ) -> io::Result<Option<SelectedPair<'a>>> {
-        self.select_pair_profiled(
-            template,
-            model_category,
-            excluded_variants,
-            equipment,
-            variants,
-            tokens,
-            &Stages::new(false),
-        )
-    }
 
-    #[expect(clippy::too_many_arguments, reason = "the template, its category and exclusions, the equipment and variants, the tokens and stages")]
-    pub(crate) fn select_pair_profiled<'a>(
-        &'a self,
-        template: &Template<'a>,
-        model_category: Option<u64>,
-        excluded_variants: &[u64],
-        equipment: &[DivisionEquipmentRow],
-        variants: Variants<'a>,
-        tokens: &TokenNames<'_>,
-        stages: &Stages,
-    ) -> io::Result<Option<SelectedPair<'a>>> {
-        self.select_pair_classified(
-            template, model_category, excluded_variants, equipment, variants, tokens, stages, None,
-        )
-    }
 
     #[expect(clippy::too_many_arguments, reason = "the template, its category and exclusions, the equipment and variants, the tokens, stages and facts")]
     pub(crate) fn select_pair_classified<'a>(
@@ -242,5 +200,3 @@ pub fn variant_country(variant: &VariantDefinitionRow, subunit: &SubUnit, fallba
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
-#[cfg(test)]
-mod tests;

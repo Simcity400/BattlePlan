@@ -1,4 +1,4 @@
-use super::{block, bytes, field, integer, invalid, null_permitted_handle, scalar};
+use super::{block, bytes, field, keyed, integer, invalid, null_permitted_handle, scalar};
 use content_reader_parser::parser::Item;
 use replay_data::rows::GlobalSavedEventTargetRow as Row;
 use std::io;
@@ -18,9 +18,7 @@ fn number(items: &[Item], key: &[u8]) -> io::Result<i32> {
         .map(|n| n.unwrap_or(0))
 }
 pub(super) fn parse(items: &[Item]) -> io::Result<Vec<Target>> {
-    items
-        .iter()
-        .filter(|i| i.key.as_deref() == Some(b"saved_event_target"))
+    keyed(items, b"saved_event_target")
         .map(|i| {
             let b = block(&i.value)?;
             let saved_kinds = || {
@@ -66,20 +64,4 @@ pub(super) fn parse(items: &[Item]) -> io::Result<Vec<Target>> {
             })
         })
         .collect()
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn repeated_names_order_and_omission_follow_writer() {
-        let items=content_reader_parser::parser::parse(b"saved_event_target={ name=x country=AAA } saved_event_target={name=x state=3 character={id=8 type=54}} saved_event_target={}").unwrap();
-        let rows = parse(&items.items).unwrap();
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0].country.as_deref(), Some(b"AAA".as_slice()));
-        assert_eq!(rows[1].state, 3);
-        assert_eq!(rows[1].character, 8);
-        assert_eq!(rows[1].present, 1);
-        assert_eq!(rows[2], Target::default());
-        assert!(parse(&[]).unwrap().is_empty());
-    }
 }

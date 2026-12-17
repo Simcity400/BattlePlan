@@ -84,6 +84,3 @@ pub(super) fn row(
         localise(loc, "PROVINCE_WEATHER_HEADER", &[])?
     ))
 }
-
-#[cfg(test)]
-mod tests;

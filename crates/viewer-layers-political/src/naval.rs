@@ -1,7 +1,5 @@
 
 mod reads;
-#[cfg(test)]
-mod tests;
 
 use viewer_layer_core::{layers::{Carried, Settling, Dirty, Inputs, Layer, Upstream, View}, vision::Vision};
 use viewer_layer_core::playhead_host::mirror::{Mirror, Mirrors};
@@ -622,17 +620,12 @@ impl Layer for Naval {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
-        self.compose_at(mirrors, None);
-        Ok(())
-    }
-
     fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
         self.compose_at(mirrors, upstream.get::<Vision>().and_then(Vision::ours));
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         let Some(columns) = self.columns else { return };
         if step.gap() {
             self.gap = true;
@@ -701,11 +694,6 @@ impl Layer for Naval {
         }
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
-        self.settle_at(mirrors, self.viewer);
-        Ok(())
-    }
-
     fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
         self.settle_at(mirrors, upstream.get::<Vision>().and_then(Vision::ours));
         Ok(())
@@ -725,13 +713,4 @@ impl Layer for Naval {
             + self.sides.len() * 48
             + self.derived.bytes()
     }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
 }
-

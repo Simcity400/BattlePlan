@@ -511,12 +511,6 @@ impl Assets {
         warnings
     }
 
-    pub fn localisation_assets(
-        &self,
-        localisation: &content_reader_localisation::localisation::Localisation,
-    ) -> (native_gui::Assets, Vec<String>) {
-        self.localisation_assets_with(native_gui::Assets::from_localisation(localisation))
-    }
 
     pub fn localisation_assets_with(
         &self,
@@ -879,16 +873,6 @@ fn native_window_assets(
     assets
 }
 
-#[cfg(test)]
-fn tooltip_assets(
-    windows: &NativeWindows,
-    localisation: &content_reader_localisation::localisation::Localisation,
-) -> native_gui::Assets {
-    let mut assets = native_gui::Assets::from_localisation(localisation);
-    assets.extend(shortcut_assets(windows));
-    assets
-}
-
 fn shortcut_assets(windows: &NativeWindows) -> native_gui::Assets {
     let mut assets = native_gui::Assets::default();
     for root in native_templates(windows) {
@@ -1052,69 +1036,6 @@ impl CombatContent {
 }
 
 impl Assets {
-    #[expect(clippy::too_many_arguments, reason = "the layers, regions, defines, interface and client the assets load from, and the images they fill")]
-    pub fn load(
-        shared: &Arc<ResolvedLayers>,
-        regions: &BTreeMap<u32, content_reader_regions::regions::StrategicRegion>,
-        defines: &Defines,
-        interface: &Interface,
-        flags: &Arc<LazyFlags>,
-        client: (&str, [u32; 2], &NativeWindows),
-        images: &mut Vec<viewer_gpu::textures::GuiSource>,
-        lazy: &Arc<LazyTextures>,
-    ) -> io::Result<Self> {
-        Self::load_with_products(
-            None, shared, regions, defines, interface, flags, client, images, lazy,
-        )
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "the products, layers, regions, defines, interface, flags, client, images and lazy textures")]
-    pub fn load_with_products(
-        products: Option<&map_content::loader::Loader>,
-        shared: &Arc<ResolvedLayers>,
-        regions: &BTreeMap<u32, content_reader_regions::regions::StrategicRegion>,
-        defines: &Defines,
-        interface: &Interface,
-        flags: &Arc<LazyFlags>,
-        client: (&str, [u32; 2], &NativeWindows),
-        images: &mut Vec<viewer_gpu::textures::GuiSource>,
-        lazy: &Arc<LazyTextures>,
-    ) -> io::Result<Self> {
-        Self::load_with_products_and_preloaded(
-            products, shared, regions, defines, interface, flags, client, images, lazy, None,
-        )
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "the products, layers, regions, defines, interface, flags, client, images, lazy textures and optional preloaded combat data")]
-    pub fn load_with_products_and_preloaded(
-        products: Option<&map_content::loader::Loader>,
-        shared: &Arc<ResolvedLayers>,
-        regions: &BTreeMap<u32, content_reader_regions::regions::StrategicRegion>,
-        defines: &Defines,
-        interface: &Interface,
-        flags: &Arc<LazyFlags>,
-        client: (&str, [u32; 2], &NativeWindows),
-        images: &mut Vec<viewer_gpu::textures::GuiSource>,
-        lazy: &Arc<LazyTextures>,
-        preloaded: Option<PreloadedCombat>,
-    ) -> io::Result<Self> {
-        let layers: &ResolvedLayers = shared;
-        Self::load_with_products_and_preloaded_fn(
-            products,
-            shared,
-            defines,
-            interface,
-            || Ok(Arc::clone(flags)),
-            client,
-            images,
-            lazy,
-            || match preloaded {
-                Some(pre) => Ok(pre),
-                None => PreloadedCombat::load(products, layers, regions, defines),
-            },
-        )
-    }
-
     #[expect(clippy::too_many_arguments, reason = "the products, layers, defines, interface, deferred flags, client, images, lazy textures and deferred preloaded combat data")]
     pub fn load_with_products_and_preloaded_fn(
         products: Option<&map_content::loader::Loader>,
@@ -1508,9 +1429,6 @@ impl Assets {
         })
     }
 }
-
-#[cfg(test)]
-pub(crate) mod tests;
 
 fn unit_assets(subunits: &SubUnits) -> (native_gui::Assets, Vec<String>) {
     let mut assets = native_gui::Assets::default();

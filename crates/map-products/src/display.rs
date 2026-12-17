@@ -2,10 +2,7 @@ use crate::{FogProduct, ProductHour};
 use map_display_data as data;
 use replay_data::rows::{TableId, tables};
 use replay_frame::frame::{DecodedFrame, TableView};
-use std::{
-    io,
-    sync::{Arc, Mutex},
-};
+use std::{io, sync::Arc};
 use viewer_foundation::tables::Limitations;
 
 fn weather_kind(row: &replay_data::rows::WeatherRegionRow) -> Option<usize> {
@@ -61,10 +58,7 @@ impl WeatherMemo {
                     io::Error::new(io::ErrorKind::InvalidData, "weather region key exceeds u32")
                 })?;
                 let index = rows.binary_search_by_key(&id, |row| row.id).map_err(|_| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "weather delta key absent from its certified result",
-                    )
+                    viewer_runtime::errors::invalid("weather delta key absent from its certified result")
                 })?;
                 let kind = weather_kind(&rows[index]);
                 if kinds.get(&id).copied() != kind {
@@ -142,106 +136,9 @@ impl FogProduct {
     }
 }
 
-#[derive(Default)]
-pub struct SnowMemo {
-    values: Mutex<Vec<std::sync::Weak<map_display_data::SnowMud>>>,
-}
-impl SnowMemo {
-    pub fn new() -> Self {
-        Self::default()
-    }
-    fn intern(&self, snow: map_display_data::SnowMud) -> Arc<map_display_data::SnowMud> {
-        self.intern_shared(Arc::new(snow))
-    }
-    fn intern_shared(&self, snow: Arc<map_display_data::SnowMud>) -> Arc<map_display_data::SnowMud> {
-        let mut values = self
-            .values
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        values.retain(|value| value.strong_count() != 0);
-        if let Some(value) = values
-            .iter()
-            .rev()
-            .filter_map(std::sync::Weak::upgrade)
-            .find(|value| Arc::ptr_eq(value, &snow) || **value == *snow)
-        {
-            return value;
-        }
-        values.push(Arc::downgrade(&snow));
-        snow
-    }
-}
-
 impl ProductHour<'_> {
-    pub(crate) fn country_maps(
-        &self,
-    ) -> io::Result<(
-        std::collections::BTreeMap<u32, u32>,
-        std::collections::BTreeMap<u32, String>,
-    )> {
-        let links = viewer_foundation::tables::core::<tables::CountryLinks>(self.frame)?
-            .iter()
-            .map(|r| (r.id, r.canonical_slot))
-            .collect();
-        let tags = viewer_foundation::tables::core::<tables::Countries>(self.frame)?
-            .iter()
-            .map(|r| {
-                (
-                    r.canonical_slot,
-                    String::from_utf8_lossy(&r.tag).into_owned(),
-                )
-            })
-            .collect();
-        Ok((links, tags))
-    }
-
-    pub fn seed_country(
-        &self,
-        choice: &viewer_foundation::perspective::Choice,
-        id: u32,
-        slot: u32,
-    ) -> io::Result<()> {
-        let (links, tags) = self.country_maps()?;
-        if !viewer_foundation::tables::core::<tables::Countries>(self.frame)?
-            .iter()
-            .any(|row| row.id == id && row.canonical_slot == slot)
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "country instance is not present this hour",
-            ));
-        }
-        let projected = viewer_runtime::memo::project(
-            self.frame,
-            viewer_foundation::perspective::VISION_TABLES,
-        );
-        let vision = viewer_foundation::perspective::Vision::read_resolved(
-            &projected,
-            &links,
-            &tags,
-            choice.fog,
-            (
-                slot,
-                viewer_foundation::perspective::Resolution::Requested,
-            ),
-            viewer_foundation::visibility::FogContent::loaded(&self.content.fog),
-        )?;
-        self.seed_vision(choice, Arc::new(vision));
-        Ok(())
-    }
-
     pub fn snow_grid(&self, cells: &map_snow::SnowCells) -> io::Result<map_display_data::SnowMud> {
         map_snow::grid_from_cells(cells, self.frame)
-    }
-
-    pub fn snow(
-        &self,
-        cells: &map_snow::SnowCells,
-        winter: &impl map_snow::winter::Factors,
-        memo: &SnowMemo,
-    ) -> io::Result<Arc<map_display_data::SnowMud>> {
-        let built = map_snow::build(cells, self.frame, winter)?;
-        Ok(memo.intern(built))
     }
 }
 
@@ -278,25 +175,12 @@ pub fn evidence(frame: &DecodedFrame, tables: &[TableId]) -> Vec<data::Evidence>
 }
 
 pub struct SnowContent {
-    fold: Mutex<map_snow::fold::Fold>,
     pub cells: map_snow::SnowCells,
     pub winter: map_snow::winter::Winter,
 }
 
 pub(crate) type SnowSource = Box<dyn Fn(&content_reader_map::map::MapData) -> io::Result<SnowContent> + Send + Sync>;
 impl SnowContent {
-    pub fn project(
-        &self,
-        frame: &DecodedFrame,
-        memo: &SnowMemo,
-    ) -> io::Result<Arc<map_display_data::SnowMud>> {
-        let projected = self
-            .fold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .project(&self.cells, frame, &self.winter)?;
-        Ok(memo.intern_shared(projected))
-    }
     pub fn new(
         map: &content_reader_map::map::MapData,
         permanent: &[bool],
@@ -306,11 +190,7 @@ impl SnowContent {
     }
 
     pub fn from_parts(cells: map_snow::SnowCells, winter: map_snow::winter::Winter) -> Self {
-        Self {
-            fold: Mutex::new(Default::default()),
-            cells,
-            winter,
-        }
+        Self { cells, winter }
     }
 }
 pub struct PreparedSnowCells {
@@ -396,23 +276,6 @@ struct PreparedSnowOk {
     packed_permanent: Box<[u8]>,
 }
 
-impl PreparedSnow {
-    pub fn prepare(value: io::Result<SnowContent>, permanent: &[bool]) -> Self {
-        let value = value.and_then(|snow| {
-            let (operand_length, operand_digest) =
-                map_content::witness::hash_operand_stream(|bytes| write_snow_identity(&snow, bytes))?;
-            let packed_permanent = pack_bools(permanent);
-            Ok(PreparedSnowOk {
-                snow,
-                operand_length,
-                operand_digest,
-                packed_permanent,
-            })
-        });
-        Self { value }
-    }
-}
-
 fn write_winter_identity(
     winter: &map_snow::winter::Winter,
     bytes: &mut impl io::Write,
@@ -445,9 +308,6 @@ impl crate::ProductContent {
     pub fn with_snow_loader(mut self, loader: crate::loader::Loader) -> Self {
         self.snow_loader = Some(loader);
         self
-    }
-    pub fn with_snow(self, value: io::Result<SnowContent>, permanent: &[bool]) -> Self {
-        self.with_prepared_snow(PreparedSnow::prepare(value, permanent))
     }
     pub fn with_prepared_snow(mut self, prepared: PreparedSnow) -> Self {
         let value = match prepared.value {
@@ -522,20 +382,13 @@ fn read_snow(loader: &crate::loader::Loader, map: &content_reader_map::map::MapD
             &layers.read(&format!("map/{}", defaults.terrain))?,
         )?;
         if [terrain.width, terrain.height] != [map.width, map.height] {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "snow terrain dimensions differ from map",
-            ));
+            return Err(viewer_runtime::errors::invalid("snow terrain dimensions differ from map"));
         }
         let cells =
             map_snow::SnowCells::new(map, &map_snow::permanent_mask(&definitions, &terrain))?;
         let defines = content_reader_defines::defines::read(layers)?;
         let regions = content_reader_regions::regions::read(layers)?.regions;
         let winter = map_snow::winter::Winter::load(layers, &defines, map, &regions)?;
-        Ok(SnowContent {
-            cells,
-            winter,
-            fold: Mutex::new(Default::default()),
-        })
+        Ok(SnowContent { cells, winter })
     })
 }

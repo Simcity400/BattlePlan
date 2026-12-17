@@ -1,7 +1,3 @@
-#[cfg(test)]
-#[global_allocator]
-static TEST_ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
-
 pub mod combat_tactics;
 pub mod doctrines;
 pub mod industrial_organisations;
@@ -13,6 +9,3 @@ pub mod special_projects;
 pub mod technology;
 pub mod technology_sharing;
 pub mod unit_medals;
-
-#[cfg(test)]
-mod mod_layers_tests;

@@ -230,6 +230,3 @@ fn past(from: f32, to: f32) -> f32 {
 fn surface(byte: u8) -> f32 {
     (f32::from(byte) * HEIGHT_SCALE).max(WATER_HEIGHT)
 }
-
-#[cfg(test)]
-mod tests;

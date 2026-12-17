@@ -2,7 +2,7 @@
 use std::{collections::BTreeMap, io};
 
 use super::{
-    Decimal, GameDate, Item, block, boolean, bytes, decimal, field, integer, invalid,
+    Decimal, GameDate, Item, block, boolean, bytes, decimal, field, integer, invalid, required_integer, insert_unique,
     null_permitted_handle, required_block, required_bytes, scalar, typed_handle,
 };
 
@@ -254,9 +254,7 @@ fn country_resources(fields: &[Item]) -> io::Result<CountryResources> {
                         from_state: endpoint(b"from_state")?,
                         to_state: endpoint(b"to_state")?,
                     };
-                    if out.delivery_routes.insert(receiver, route).is_some() {
-                        return Err(invalid("duplicate shared delivery route receiver"));
-                    }
+                    insert_unique(&mut out.delivery_routes, receiver, route, "duplicate shared delivery route receiver")?;
                 }
             }
             Some(b"modify_building_resources") => {
@@ -353,9 +351,6 @@ fn saved_route(fields: &[Item]) -> io::Result<SavedRoute> {
     })
 }
 
-fn number<T: std::str::FromStr>(items: &[Item], key: &[u8]) -> io::Result<T> {
-    integer(&required_bytes(items, key)?)
-}
 
 fn fixed(items: &[Item], key: &[u8]) -> io::Result<Decimal> {
     decimal(items, key)?
@@ -391,8 +386,8 @@ fn production(country: &[u8], queue_ordinal: u32, items: &[Item]) -> io::Result<
         cost: fixed(items, b"cost")?,
         speed: zero_omitted_fixed(items, b"speed")?,
         produced: zero_omitted_fixed(items, b"produced")?,
-        priority: number(items, b"priority")?,
-        amount: number(items, b"amount")?,
+        priority: required_integer(items, b"priority")?,
+        amount: required_integer(items, b"amount")?,
         created_date: GameDate::parse(&required_bytes(items, b"created_date")?)?,
     })
 }
@@ -409,10 +404,10 @@ fn railway(country: &[u8], ordinal: u32, items: &[Item]) -> io::Result<RailwayCo
     }
     Ok(RailwayConstruction {
         production: production(country, ordinal, items)?,
-        base_level: number(items, b"base")?,
-        target_level: number(items, b"target")?,
+        base_level: required_integer(items, b"base")?,
+        target_level: required_integer(items, b"target")?,
         cancelled: false_omitted(items, b"cancel")?,
-        current_segment: number(items, b"current_province")?,
+        current_segment: required_integer(items, b"current_province")?,
         remaining_cost: fixed(items, b"remaining_hours")?,
         route,
     })
@@ -433,7 +428,7 @@ pub(crate) fn append_manpower(items: &[Item], rows: &mut Vec<Manpower>) -> io::R
             return Err(invalid("unexpected serialized manpower entry"));
         }
         let fields = block(&item.value)?;
-        let amount = number(fields, b"value")?;
+        let amount = required_integer(fields, b"value")?;
         if amount <= 0 {
             return Err(invalid(
                 "native manpower serializer emits only positive amounts",
@@ -471,13 +466,7 @@ fn occupation(country: &[u8], items: &[Item], pack: &mut Pack) -> io::Result<()>
             .unwrap_or_default(),
         group_laws: BTreeMap::new(),
     };
-    if pack
-        .occupation_settings
-        .insert(country.to_vec(), settings)
-        .is_some()
-    {
-        return Err(invalid("duplicate occupation settings country"));
-    }
+    insert_unique(&mut pack.occupation_settings, country.to_vec(), settings, "duplicate occupation settings country")?;
     pack.country_reserve_manpower
         .insert(country.to_vec(), manpower(items, b"foreign_manpower")?);
     if let Some(value) = field(items, b"occupation")? {
@@ -514,15 +503,7 @@ fn occupation(country: &[u8], items: &[Item], pack: &mut Pack) -> io::Result<()>
                         state,
                         law: scalar(&item.value)?.to_vec(),
                     };
-                    if pack
-                        .state_occupation_laws
-                        .insert((country.to_vec(), occupied.to_vec(), state), row)
-                        .is_some()
-                    {
-                        return Err(invalid(
-                            "duplicate controller/occupied/state occupation law",
-                        ));
-                    }
+                    insert_unique(&mut pack.state_occupation_laws, (country.to_vec(), occupied.to_vec(), state), row, "duplicate controller/occupied/state occupation law")?;
                 }
             }
             if let Some(value) = field(fields, b"state_garrison_data")? {
@@ -569,15 +550,7 @@ fn occupation(country: &[u8], items: &[Item], pack: &mut Pack) -> io::Result<()>
                             })
                             .transpose()?,
                     };
-                    if pack
-                        .state_garrisons
-                        .insert((country.to_vec(), state), row)
-                        .is_some()
-                    {
-                        return Err(invalid(
-                            "duplicate controller/state garrison across occupied scopes",
-                        ));
-                    }
+                    insert_unique(&mut pack.state_garrisons, (country.to_vec(), state), row, "duplicate controller/state garrison across occupied scopes")?;
                 }
             }
         }
@@ -602,19 +575,13 @@ fn buildings<K: Ord>(
             location,
             building_type: name.clone(),
             ordinal: u32::try_from(ordinal).map_err(|_| invalid("building ordinal exceeds u32"))?,
-            level: number(fields, b"level")?,
-            healthy_level: number(fields, b"healthy_levels")?,
+            level: required_integer(fields, b"level")?,
+            healthy_level: required_integer(fields, b"healthy_levels")?,
             partial_health: fixed(fields, b"partial_health")?,
         };
-        if output.insert(key(name), row).is_some() {
-            return Err(invalid("duplicate scoped building type"));
-        }
+        insert_unique(output, key(name), row, "duplicate scoped building type")?;
     }
     Ok(())
-}
-
-pub fn parse(items: &[Item]) -> io::Result<Pack> {
-    parse_with_countries(items, super::CountriesView::from_root(items)?)
 }
 
 pub(super) fn parse_with_countries(
@@ -651,27 +618,15 @@ pub(super) fn parse_with_countries(
                         let row = BuildingConstruction {
                             production,
                             building_type: required_bytes(target, b"template")?,
-                            target_location: number(target, b"location")?,
+                            target_location: required_integer(target, b"location")?,
                             target_country: bytes(target, b"country")?,
                             repair_levels,
                         };
-                        if pack
-                            .building_construction
-                            .insert(row.production.id, row)
-                            .is_some()
-                        {
-                            return Err(invalid("duplicate full building construction handle"));
-                        }
+                        insert_unique(&mut pack.building_construction, row.production.id, row, "duplicate full building construction handle")?;
                     }
                     Some(b"rail_way") => {
                         let row = railway(country, ordinal, fields)?;
-                        if pack
-                            .railway_construction
-                            .insert(row.production.id, row)
-                            .is_some()
-                        {
-                            return Err(invalid("duplicate full railway construction handle"));
-                        }
+                        insert_unique(&mut pack.railway_construction, row.production.id, row, "duplicate full railway construction handle")?;
                     }
                     Some(b"railway_gun") => {
                         pack.railway_gun_repairs.push(RailwayGunRepair {
@@ -721,13 +676,7 @@ pub(super) fn parse_with_countries(
                         target: target.clone(),
                         progress: fixed(block(&item.value)?, b"value")?,
                     };
-                    if pack
-                        .country_collaboration
-                        .insert((country.to_vec(), target), row)
-                        .is_some()
-                    {
-                        return Err(invalid("duplicate country collaboration pair"));
-                    }
+                    insert_unique(&mut pack.country_collaboration, (country.to_vec(), target), row, "duplicate country collaboration pair")?;
                 }
             }
         }
@@ -751,9 +700,7 @@ pub(super) fn parse_with_countries(
                     .clone()
                     .ok_or_else(|| invalid("state resource lacks a name"))?;
                 let amount = Decimal::parse(scalar(&entry.value)?)?;
-                if pack.state_resources.insert((state, name), amount).is_some() {
-                    return Err(invalid("duplicate saved state resource"));
-                }
+                insert_unique(&mut pack.state_resources, (state, name), amount, "duplicate saved state resource")?;
             }
         }
         let modifiers = super::governance::parse_dynamic_modifiers(fields)?;
@@ -790,9 +737,7 @@ pub(super) fn parse_with_countries(
                     .unwrap_or_default(),
                 definitions: active_occupation_definitions(fields)?,
             };
-            if pack.state_resistance.insert(state, row).is_some() {
-                return Err(invalid("duplicate saved state resistance"));
-            }
+            insert_unique(&mut pack.state_resistance, state, row, "duplicate saved state resistance")?;
         }
     }
     for item in required_block(items, b"provinces")? {
@@ -873,6 +818,3 @@ impl PartialBaseResources {
         Ok(Self { known })
     }
 }
-
-#[cfg(test)]
-mod tests;

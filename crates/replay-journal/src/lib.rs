@@ -15,13 +15,13 @@ pub const FEATURES: &[&str] = if engine_allocation::labels::ENABLED {
     ]
 };
 
-#[cfg(any(test, feature = "journal"))]
+#[cfg(feature = "journal")]
 pub mod columnar_journal;
-#[cfg(any(test, feature = "recording"))]
+#[cfg(feature = "recording")]
 pub mod multiplied;
-#[cfg(any(test, feature = "journal"))]
+#[cfg(feature = "journal")]
 pub mod native_columns;
-#[cfg(any(test, feature = "journal"))]
+#[cfg(feature = "journal")]
 pub mod native_frame;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub mod synthetic;

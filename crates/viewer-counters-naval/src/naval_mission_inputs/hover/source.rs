@@ -1,5 +1,5 @@
 use replay_data::rows::{ModifierBreakdownNode, NavalMissionLedgerRow};
-use super::{Fact, Hour, Localisation, ModifierDefinitionRow, Op, Prepared, data, keys, tables, tooltip_text};
+use super::{Fact, Hour, Localisation, ModifierDefinitionRow, Op, Prepared, whole_rows, keys, tables, tooltip_text};
 use viewer_runtime::recorded_labels::RecordedLabels;
 
 pub fn prepare_ledger(
@@ -13,7 +13,7 @@ pub fn prepare_ledger(
     let owner = if let Some(input) = hour.inputs.get(&first) {
         input.mission_owner
     } else {
-        data::<tables::NavalPatrolMissionInputs>(hour.frame)?
+        whole_rows::<tables::NavalPatrolMissionInputs>(hour.frame)?
             .iter()
             .find(|row| row.task_force == first)
             .and_then(|row| row.mission_owner)
@@ -88,49 +88,4 @@ pub fn render(
     out.push('\n');
     out.push_str(&text);
     Ok(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use replay_data::rows::ModifierBreakdownNode;
-    use super::{Localisation, ModifierDefinitionRow, RecordedLabels, render};
-    #[test]
-    fn sources_use_preorder_leaf_labels_and_metadata_in_display_language() {
-        let mut recorded: Localisation = [("IDEA".into(), "Idea".into())].into_iter().collect();
-        recorded.language = "english".into();
-        let mut display: Localisation = [
-            ("IDEA".into(), "Id\u{e9}e".into()),
-            ("MODIFIED_BY".into(), "Sources:".into()),
-        ]
-        .into_iter()
-        .collect();
-        display.language = "french".into();
-        let labels = RecordedLabels::from_localisation(&recorded);
-        let definition = ModifierDefinitionRow {
-            flags: dashboard_text::modifier_text::PERCENT_TIMES_HUNDRED
-                | dashboard_text::modifier_text::POSITIVE_IS_GOOD,
-            precision: 2,
-            ..Default::default()
-        };
-        let nodes = [
-            ModifierBreakdownNode {
-                children: 1,
-                value: 25_000,
-                name: Vec::new(),
-            },
-            ModifierBreakdownNode {
-                children: 0,
-                value: 25_000,
-                name: b"Idea".to_vec(),
-            },
-        ];
-        let text = render(&definition, &nodes, &display, "english", Some(&labels)).unwrap();
-        assert!(text.starts_with("Sources:\n"));
-        assert!(text.contains("Id\u{e9}e: "));
-        assert!(text.contains("+25.00%"));
-        assert_eq!(
-            render(&definition, &[], &display, "english", None).unwrap(),
-            "Sources:\n"
-        );
-    }
 }

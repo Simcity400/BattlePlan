@@ -167,105 +167,66 @@ pub const BINDINGS: &[Binding] = &[
     Binding { key: Key::Names, names: &["countryNames"], values: SWITCHED },
 ];
 
-impl Key {
-    pub const ALL: [Key; 17] = [
-        Key::Footers,
-        Key::Highlight,
-        Key::AlwaysShow,
-        Key::Top,
-        Key::RankChanges,
-        Key::RowHeight,
-        Key::Bars,
-        Key::Legend,
-        Key::EndLabels,
-        Key::BarLabels,
-        Key::Area,
-        Key::Ratio,
-        Key::TimeAxis,
-        Key::Art,
-        Key::Ended,
-        Key::CountFor,
-        Key::Names,
-    ];
+struct Info {
+    id: &'static str,
+    label: &'static str,
+    values: &'static [(&'static str, &'static str)],
+    default: &'static str,
+    search: &'static str,
+    reaches: &'static str,
+}
 
-    pub fn id(self) -> &'static str {
-        match self {
-            Key::Footers => "footers",
-            Key::Highlight => "highlight",
-            Key::AlwaysShow => "always_show",
-            Key::Top => "top",
-            Key::RankChanges => "rank_changes",
-            Key::RowHeight => "row_height",
-            Key::Bars => "bars",
-            Key::Legend => "legend",
-            Key::EndLabels => "end_labels",
-            Key::BarLabels => "bar_labels",
-            Key::Area => "area",
-            Key::Ratio => "ratio",
-            Key::TimeAxis => "time_axis",
-            Key::Art => "art",
-            Key::Ended => "ended",
-            Key::CountFor => "count_for",
-            Key::Names => "country_names",
-        }
+static KEYS: [Info; 17] = [
+    Info { id: "footers", label: "Widget Footers", values: SWITCH, default: ON, search: "widgets.footers", reaches: "Counts, units and totals below each widget" },
+    Info { id: "highlight", label: "Highlight Selected Country", values: SWITCH, default: ON, search: "widgets.highlight", reaches: "Race, Mix, Butterfly, Tables, Lines" },
+    Info { id: "always_show", label: "Always Show", values: &[(SELECTED, "Selected Country"), (NONE, "None")], default: SELECTED, search: "widgets.always_show", reaches: "Race, Mix, Butterfly, Tables, Lines, Event Feed" },
+    Info { id: "top", label: "Countries Shown", values: &[("5", "5"), ("10", "10"), ("15", "15"), ("20", "20"), (ALL, "All")], default: "10", search: "widgets.top", reaches: "Race, Mix, Butterfly, Tables, Lines" },
+    Info { id: "rank_changes", label: "Rank Changes", values: &[(BARS_AND_TABLES, "Bars And Tables"), (BARS_ONLY, "Bars Only"), (OFF, "Off")], default: BARS_ONLY, search: "widgets.rank_changes", reaches: "Race, and Tables with Bars And Tables" },
+    Info { id: "row_height", label: "Row Height", values: &[("compact", "Compact"), ("default", "Default"), ("comfortable", "Comfortable")], default: "default", search: "widgets.row_height", reaches: "Tables" },
+    Info { id: "bars", label: "Bars Behind Figures", values: &[("every", "Every Column"), ("sorted", "Sorted Column"), (OFF, "Off")], default: "sorted", search: "widgets.bars", reaches: "Tables" },
+    Info { id: "legend", label: "Legend", values: &[("top", "Top"), ("bottom", "Bottom"), ("side", "Side")], default: "top", search: "widgets.legend", reaches: "Mix, Race splits, Lines, Breakdowns" },
+    Info { id: "end_labels", label: "End Labels", values: SWITCH, default: ON, search: "widgets.end_labels", reaches: "Lines" },
+    Info { id: "bar_labels", label: "Labels On Bars And Rings", values: SWITCH, default: ON, search: "widgets.bar_labels", reaches: "Bars, Parts, Rings" },
+    Info { id: "area", label: "Area Fill", values: SWITCH, default: ON, search: "widgets.area", reaches: "Fuel, Command Power, Lines with area" },
+    Info { id: "ratio", label: "Butterfly Ratio", values: SWITCH, default: ON, search: "widgets.ratio", reaches: "Butterfly" },
+    Info { id: "time_axis", label: "Time Axis", values: &[("fold", "Fold Unrecorded Months"), ("true-time", "True Time")], default: "fold", search: "widgets.time_axis", reaches: "Month charts" },
+    Info { id: "art", label: "Game Artwork", values: SWITCH, default: ON, search: "widgets.art", reaches: "Operations Log, Event Feeds, Idea Timeline" },
+    Info { id: "ended", label: "Ended Items", values: SWITCH, default: ON, search: "widgets.ended", reaches: "Civil Wars, Pacts, Subjects, Factions Timeline, Idea Timeline" },
+    Info { id: "count_for", label: "Expeditionary Forces Count For", values: &[("owner", "Owner"), ("host", "Host")], default: "owner", search: "widgets.count_for", reaches: "Army, Air Force, Navy" },
+    Info { id: "country_names", label: "Country Names", values: SWITCH, default: ON, search: "widgets.country_names", reaches: "Bars, Tables, Meters, Matrices, Timelines, Lines, Flows" },
+];
+
+impl Key {
+    fn info(self) -> &'static Info {
+        &KEYS[self as usize]
     }
 
-    pub fn of(id: &str) -> Option<Key> {
-        Key::ALL.into_iter().find(|key| key.id() == id)
+    pub fn id(self) -> &'static str {
+        self.info().id
     }
 
     pub fn label(self) -> &'static str {
-        match self {
-            Key::Footers => "Widget Footers",
-            Key::Highlight => "Highlight Selected Country",
-            Key::AlwaysShow => "Always Show",
-            Key::Top => "Countries Shown",
-            Key::RankChanges => "Rank Changes",
-            Key::RowHeight => "Row Height",
-            Key::Bars => "Bars Behind Figures",
-            Key::Legend => "Legend",
-            Key::EndLabels => "End Labels",
-            Key::BarLabels => "Labels On Bars And Rings",
-            Key::Area => "Area Fill",
-            Key::Ratio => "Butterfly Ratio",
-            Key::TimeAxis => "Time Axis",
-            Key::Art => "Game Artwork",
-            Key::Ended => "Ended Items",
-            Key::CountFor => "Expeditionary Forces Count For",
-            Key::Names => "Country Names",
-        }
+        self.info().label
     }
 
     pub fn values(self) -> &'static [(&'static str, &'static str)] {
-        match self {
-            Key::AlwaysShow => &[(SELECTED, "Selected Country"), (NONE, "None")],
-            Key::Top => &[("5", "5"), ("10", "10"), ("15", "15"), ("20", "20"), (ALL, "All")],
-            Key::RankChanges => &[(BARS_AND_TABLES, "Bars And Tables"), (BARS_ONLY, "Bars Only"), (OFF, "Off")],
-            Key::RowHeight => &[("compact", "Compact"), ("default", "Default"), ("comfortable", "Comfortable")],
-            Key::Bars => &[("every", "Every Column"), ("sorted", "Sorted Column"), (OFF, "Off")],
-            Key::Legend => &[("top", "Top"), ("bottom", "Bottom"), ("side", "Side")],
-            Key::TimeAxis => &[("fold", "Fold Unrecorded Months"), ("true-time", "True Time")],
-            Key::CountFor => &[("owner", "Owner"), ("host", "Host")],
-            Key::Footers | Key::Highlight | Key::EndLabels | Key::BarLabels | Key::Area | Key::Ratio | Key::Art | Key::Ended | Key::Names => SWITCH,
-        }
+        self.info().values
+    }
+
+    pub fn code_default(self) -> &'static str {
+        self.info().default
+    }
+
+    pub fn search_id(self) -> &'static str {
+        self.info().search
+    }
+
+    pub fn reaches(self) -> &'static str {
+        self.info().reaches
     }
 
     pub fn switched(self) -> bool {
         self.values() == SWITCH
-    }
-
-    pub fn code_default(self) -> &'static str {
-        match self {
-            Key::AlwaysShow => SELECTED,
-            Key::Top => "10",
-            Key::RankChanges => BARS_ONLY,
-            Key::RowHeight => "default",
-            Key::Bars => "sorted",
-            Key::Legend => "top",
-            Key::TimeAxis => "fold",
-            Key::CountFor => "owner",
-            Key::Footers | Key::Highlight | Key::EndLabels | Key::BarLabels | Key::Area | Key::Ratio | Key::Art | Key::Ended | Key::Names => ON,
-        }
     }
 
     pub fn value_label(self, token: &str) -> &'static str {
@@ -279,10 +240,6 @@ impl Key {
     pub fn value(self, option: &OptionEntry, token: &str) -> Option<OptionValue> {
         let (_, candidates) = self.binding()?.values.iter().find(|(at, _)| *at == token)?;
         candidates.iter().map(|candidate| candidate.value()).find(|value| option.kind.holds(value))
-    }
-
-    pub fn table(self) -> bool {
-        matches!(self, Key::RowHeight | Key::Bars | Key::RankChanges)
     }
 }
 

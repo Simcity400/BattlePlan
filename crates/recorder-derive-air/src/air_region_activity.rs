@@ -171,6 +171,3 @@ impl Writer for AirRegionActivity {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

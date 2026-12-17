@@ -19,7 +19,7 @@ pub mod tooltip;
 pub mod value;
 
 pub use art::{Art, ArtAtlas, ArtLook, NoArt};
-pub use body::{Body, BodyFacts, Subject, decide, decision_table};
+pub use body::{Body, BodyFacts, Subject, decide};
 pub use drill::{Drillable, Drilling};
 pub use fact::{Drawn, Fact, Share, Shown};
 pub use fixed::{Fixed, NumberError, Overflow, Ratio, Scale};

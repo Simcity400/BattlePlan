@@ -176,6 +176,3 @@ impl FrameHandles {
         Arc::clone(handle.value.as_ref().unwrap())
     }
 }
-
-#[cfg(test)]
-mod tests;

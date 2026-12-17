@@ -108,6 +108,3 @@ impl Writer for ThreatTotals {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -57,13 +57,6 @@ impl Playback {
         &self.current
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn frame(&self) -> Option<&DecodedFrame> {
-        match &self.current {
-            Current::Frame(frame) => Some(frame),
-            Current::Published | Current::Gap { .. } | Current::Refused { .. } => None,
-        }
-    }
 
     pub fn present(&mut self, branch: BranchId, hour: Hour, current: Current) -> Current {
         self.branch = branch;

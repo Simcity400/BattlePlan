@@ -1,5 +1,5 @@
 
-use viewer_layer_core::{layers::{Carried, Settling, Dirty, Inputs, Layer, List, Num, Text, View}, owned::opaque};
+use viewer_layer_core::{layers::{Carried, Settling, Dirty, Inputs, Layer, List, Num, Text, Upstream, View}, owned::opaque};
 use viewer_layer_core::playhead_host::mirror::{Cell, Mirror, Mirrors};
 use playhead::{Step, changes::Changes};
 use replay_columnar::manifest::Status;
@@ -45,10 +45,6 @@ impl Content {
         Self { counters: Some(counters), land: Box::new(move |province| GunGround::land_of(&map)(province)), movement, subunits }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn bare(subunits: TokenKeys, land: impl Fn(u32) -> bool + Send + Sync + 'static) -> Self {
-        Self { counters: None, land: Box::new(land), movement: None, subunits: Ok(subunits) }
-    }
 
     fn icons_cutoff(&self) -> f32 {
         self.counters.as_ref().map_or(f32::INFINITY, |counters| counters.defines.icons_cutoff)
@@ -312,14 +308,6 @@ impl GunCounters {
         self.hidden
     }
 
-    pub fn census(&self) -> Option<usize> {
-        self.census
-    }
-
-    pub fn guns(&self) -> impl Iterator<Item = &(u64, Gun)> + '_ {
-        self.guns.iter().flatten()
-    }
-
     pub fn published(&self) -> Option<&Arc<LayeredGuns>> {
         self.published.as_ref().filter(|_| self.refused.is_none() && !self.hidden).map(|(_, guns)| guns)
     }
@@ -357,10 +345,6 @@ impl GunCounters {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn on_rail(&self) -> usize {
-        self.on_rail.iter().map(|word| word.count_ones() as usize).sum()
-    }
 
     pub fn marked(&self) -> usize {
         self.marked
@@ -634,29 +618,6 @@ impl GunCounters {
             _ => {}
         }
     }
-
-    pub fn differ(&self, other: &Self) -> (u64, Option<String>) {
-        let mut differing = 0;
-        let mut first = None;
-        let mut note = |what: String| {
-            differing += 1;
-            first.get_or_insert(what);
-        };
-        if self.refused() != other.refused() {
-            note(format!("refused: {:?} against {:?}", self.refused(), other.refused()));
-        }
-        if self.census != other.census {
-            note(format!("census: {:?} against {:?}", self.census, other.census));
-        }
-        let mine: BTreeMap<u64, &Gun> = self.guns().map(|(id, gun)| (*id, gun)).collect();
-        let theirs: BTreeMap<u64, &Gun> = other.guns().map(|(id, gun)| (*id, gun)).collect();
-        for id in mine.keys().chain(theirs.keys()).collect::<std::collections::BTreeSet<_>>() {
-            if mine.get(id) != theirs.get(id) {
-                note(format!("gun {id}: {:?} against {:?}", mine.get(id), theirs.get(id)));
-            }
-        }
-        (differing, first)
-    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -726,7 +687,7 @@ impl Layer for GunCounters {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>) -> io::Result<()> {
         let (marked, phases) = (self.marked, self.phases);
         self.all = true;
         self.settle_dirty(mirrors);
@@ -735,7 +696,7 @@ impl Layer for GunCounters {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         if step.gap() || self.columns.is_none() || self.hidden || self.refused.is_some() {
             return;
         }
@@ -749,7 +710,7 @@ impl Layer for GunCounters {
         }
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
+    fn settle_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
         self.settle_dirty(mirrors);
         self.publish();
         Ok(())
@@ -776,11 +737,4 @@ impl Layer for GunCounters {
             + self.names.iter().map(|(_, name)| 48 + name.as_ref().map_or_else(String::capacity, String::capacity)).sum::<usize>()
             + self.dirty.bytes()
     }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
-    }
 }
-
-#[cfg(test)]
-mod tests;

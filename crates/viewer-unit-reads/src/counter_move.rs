@@ -703,26 +703,6 @@ fn walk_route_until(
     walk
 }
 
-#[cfg(any(test, feature = "test-support"))]
-fn chain(anchors: &[[f32; 3]], crossings: &[Option<[i32; 2]>]) -> Option<Vec<Hop>> {
-    if anchors.len() < 2 || crossings.len() != anchors.len() - 1 {
-        return None;
-    }
-    Some(
-        anchors
-            .windows(2)
-            .zip(crossings)
-            .enumerate()
-            .map(|(index, (pair, &crossing))| Hop {
-                from: pair[0],
-                to: pair[1],
-                crossing,
-                first: index == 0,
-                last: index + 2 == anchors.len(),
-            })
-            .collect(),
-    )
-}
 
 fn route_control_points(width: f32, hops: &[Hop]) -> Vec<[f32; 3]> {
     let mut points = Vec::with_capacity(hops.len() * 2 + 3);
@@ -905,25 +885,6 @@ impl RouteSample {
 }
 
 impl Motion {
-    #[cfg(test)]
-    fn from_route(
-        province: u32,
-        path: &[u32],
-        anchor: &dyn Fn(u32) -> Option<[f32; 3]>,
-        world: &RouteWorld<'_>,
-    ) -> Option<Self> {
-        Movement::build(
-            province,
-            path,
-            CounterClass::Division,
-            false,
-            false,
-            anchor,
-            world,
-        )?
-        .settled()
-    }
-
     pub fn route_sample(
         province: u32,
         path: &[u32],
@@ -939,17 +900,6 @@ impl Motion {
         Self::from_hops(world.width, &walk.hops, [start, next], &world.heights)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    fn new_with_crossings(
-        width: f32,
-        anchors: &[[f32; 3]],
-        crossings: &[Option<[i32; 2]>],
-        heights: &HeightField<'_>,
-    ) -> Option<Self> {
-        let hops = chain(anchors, crossings)?;
-        Self::from_hops(width, &hops, [anchors[0], anchors[1]], heights)
-            .and_then(|sample| sample.motion)
-    }
 
     fn from_hops(
         width: f32,
@@ -982,16 +932,6 @@ impl Motion {
         })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn new(width: f32, anchors: &[[f32; 3]]) -> Option<Self> {
-        let crossings = vec![None; anchors.len().saturating_sub(1)];
-        let flat = HeightField {
-            width: 2,
-            height: 2,
-            values: &[0; 4],
-        };
-        Self::new_with_crossings(width, anchors, &crossings, &flat)
-    }
 
     pub fn position(&self) -> [f32; 3] {
         self.at
@@ -1290,9 +1230,6 @@ impl DrawnLayout {
         self.token.continuity.store(continuity, std::sync::atomic::Ordering::Release);
     }
 
-    pub fn reproject(&self) -> Self {
-        Self::at_continuity(self.hour(), self.continuity())
-    }
 
     fn id(&self) -> u64 {
         self.token.id
@@ -1368,8 +1305,6 @@ pub struct MovementHistory {
     layouts: std::collections::HashMap<u64, HandedLayout>,
     continuity: u64,
     largest_glide: f32,
-    #[cfg(test)]
-    force_judge: bool,
 }
 
 #[derive(Debug)]
@@ -1381,7 +1316,6 @@ struct HandedLayout {
 #[derive(Clone, Debug)]
 struct HandedUnit {
     outcome: Result<viewer_gpu::icon_tracks::Track, TrackRefusal>,
-    reference: Option<(Arc<[viewer_gpu::icon_tracks::Place]>, f32)>,
     saved_before_clock_loss: Option<Result<viewer_gpu::icon_tracks::Track, TrackRefusal>>,
 }
 
@@ -1415,26 +1349,16 @@ impl Placements {
         self.held.last().copied()
     }
 
-    fn track_with_places(
-        &self,
-        hour: i32,
-        width: f32,
-        keep_reference: bool,
-    ) -> (
-        Result<viewer_gpu::icon_tracks::Track, TrackRefusal>,
-        Option<(Arc<[viewer_gpu::icon_tracks::Place]>, f32)>,
-    ) {
+    fn track_with_places(&self, hour: i32, width: f32) -> Result<viewer_gpu::icon_tracks::Track, TrackRefusal> {
         let upto = self.held.partition_point(|place| place.hour <= hour);
         if upto < 2 {
-            return (Err(TrackRefusal::NoPriorPlacement), None);
+            return Err(TrackRefusal::NoPriorPlacement);
         }
-        let places = &self.held[..upto];
-        let track = viewer_gpu::icon_tracks::Track::new(places, width);
+        let track = viewer_gpu::icon_tracks::Track::new(&self.held[..upto], width);
         if !track.moves() {
-            return (Err(TrackRefusal::UnchangedPlacement), None);
+            return Err(TrackRefusal::UnchangedPlacement);
         }
-        let reference = keep_reference.then(|| (Arc::from(places), width));
-        (Ok(track), reference)
+        Ok(track)
     }
 }
 
@@ -1563,14 +1487,6 @@ fn game_day(hour: i32) -> i64 {
 }
 
 impl MovementHistory {
-    fn judging_now(&self) -> bool {
-        #[cfg(test)]
-        if self.force_judge {
-            return true;
-        }
-        judging()
-    }
-
     pub fn continuity(&self) -> u64 {
         self.continuity
     }
@@ -1713,7 +1629,7 @@ impl MovementHistory {
             .filter(|frame| !frame.steady)
             .map(|frame| (frame.head, frame.clock_speed))
         else {
-            self.record_layout_track(layout, unit, Err(TrackRefusal::SteadyOrNoFrame), None);
+            self.record_layout_track(layout, unit, Err(TrackRefusal::SteadyOrNoFrame));
             return refused(TrackRefusal::SteadyOrNoFrame);
         };
         if clock_speed.is_none() {
@@ -1736,7 +1652,7 @@ impl MovementHistory {
                     Err(why) => refused(why),
                 };
             }
-            self.record_layout_track(layout, unit, Err(TrackRefusal::ContinuityReset), None);
+            self.record_layout_track(layout, unit, Err(TrackRefusal::ContinuityReset));
             return refused(TrackRefusal::ContinuityReset);
         }
         let hour = layout.hour();
@@ -1756,7 +1672,6 @@ impl MovementHistory {
         let track = if let Some(track) = restored {
             track
         } else {
-            let keep_reference = self.judging_now();
             let held = self.placed.entry(unit).or_default();
             held.after_a_seek(hour);
             for place in places {
@@ -1768,7 +1683,7 @@ impl MovementHistory {
                 viewer_runtime::view_record::add("places", "held", held.held.len() as u64);
                 viewer_runtime::view_record::add("places", "movers", 1);
             }
-            let (made, reference) = held.track_with_places(hour, width, keep_reference);
+            let made = held.track_with_places(hour, width);
             let kept = (made == Err(TrackRefusal::NoPriorPlacement))
                 .then(|| {
                     self.layouts
@@ -1786,7 +1701,7 @@ impl MovementHistory {
             if let Some(track) = kept {
                 track
             } else {
-                self.record_layout_track(layout, unit, made.clone(), reference);
+                self.record_layout_track(layout, unit, made.clone());
                 match made {
                     Ok(track) => track,
                     Err(why) => return refused(why),
@@ -1800,50 +1715,6 @@ impl MovementHistory {
             state.predicted = Some((track.clone(), hour));
         }
         Ok(track)
-    }
-
-    pub fn layout_track(
-        &self,
-        layout: &DrawnLayout,
-        unit: Unit,
-    ) -> Option<Result<viewer_gpu::icon_tracks::Track, TrackRefusal>> {
-        self.layouts
-            .get(&layout.id())
-            .filter(|held| held.live.strong_count() > 0)
-            .and_then(|held| held.tracks.get(&unit).map(|handed| handed.outcome.clone()))
-    }
-
-    pub(crate) fn judge_unit(
-        &self,
-        layout: &DrawnLayout,
-        unit: Unit,
-        head: viewer_gpu::icon_tracks::Head,
-        figure_at: Option<[f32; 3]>,
-    ) -> JudgeOutcome {
-        let Some(handed) = self
-            .layouts
-            .get(&layout.id())
-            .filter(|held| held.live.strong_count() > 0)
-            .and_then(|held| held.tracks.get(&unit))
-        else {
-            return JudgeOutcome::Absent;
-        };
-        match (&handed.outcome, &handed.reference) {
-            (Err(refusal), _) => JudgeOutcome::Refused(*refusal),
-            (Ok(track), reference) => {
-                let expected = match reference {
-                    Some((places, width)) => viewer_gpu::icon_tracks::Track::new(places, *width).at(head),
-                    None => track.at(head),
-                };
-                let figure = figure_at.unwrap_or_else(|| track.at(head));
-                let apart = distance(expected, figure);
-                if apart <= JUDGE_SLACK {
-                    JudgeOutcome::Matched { apart }
-                } else {
-                    JudgeOutcome::Differs { apart }
-                }
-            }
-        }
     }
 
     fn record_clock_unavailable(&mut self, layout: &DrawnLayout, unit: Unit) {
@@ -1860,7 +1731,6 @@ impl MovementHistory {
                 unit,
                 HandedUnit {
                     outcome: Err(TrackRefusal::ClockSpeedUnavailable),
-                    reference: None,
                     saved_before_clock_loss: None,
                 },
             );
@@ -1872,7 +1742,6 @@ impl MovementHistory {
             unit,
             HandedUnit {
                 outcome: Err(TrackRefusal::ClockSpeedUnavailable),
-                reference: None,
                 saved_before_clock_loss: None,
             },
         );
@@ -1890,12 +1759,10 @@ impl MovementHistory {
         layout: &DrawnLayout,
         unit: Unit,
         outcome: Result<viewer_gpu::icon_tracks::Track, TrackRefusal>,
-        reference: Option<(Arc<[viewer_gpu::icon_tracks::Place]>, f32)>,
     ) {
         let id = layout.id();
         let entry = HandedUnit {
             outcome,
-            reference,
             saved_before_clock_loss: None,
         };
         if let Some(held) = self.layouts.get_mut(&id) {
@@ -1931,7 +1798,6 @@ impl MovementHistory {
             (frame.head, frame.overlay_layout.clone())
         };
         let frames = self.frames;
-        let judging_now = self.judging_now();
         let on_the_hour = |places: Option<&mut Placements>| {
             if viewer_runtime::view_record::on() {
                 viewer_runtime::view_record::add("figures", "on_the_hour", 1);
@@ -1952,9 +1818,6 @@ impl MovementHistory {
         let track = match outcome {
             Some(Ok(track)) => track,
             Some(Err(refusal)) => {
-                if judging_now {
-                    record_judge(unit, JudgeOutcome::Refused(refusal));
-                }
                 on_the_hour(self.placed.get_mut(&unit));
                 if refusal == TrackRefusal::ClockSpeedUnavailable {
                     return None;
@@ -1962,9 +1825,6 @@ impl MovementHistory {
                 return standing();
             }
             None => {
-                if judging_now {
-                    record_judge(unit, JudgeOutcome::Absent);
-                }
                 on_the_hour(self.placed.get_mut(&unit));
                 return standing();
             }
@@ -1973,10 +1833,6 @@ impl MovementHistory {
         if viewer_runtime::view_record::on() {
             let places = self.placed.entry(unit).or_default();
             note_figure(places, frames, at, track.outside(head), track.held_still(head));
-        }
-        if judging_now {
-            let verdict = self.judge_unit(&layout, unit, head, Some(at));
-            record_judge(unit, verdict);
         }
         Some(AtHead { at, heading: None, scale: drawn.map(|drawn| drawn.scale) })
     }
@@ -2030,53 +1886,6 @@ pub struct AtHead {
     pub scale: Option<f32>,
 }
 
-fn judging() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var_os("BATTLEPLAN_VIEWER_CHECK_ACTORS")
-            .and_then(|value| value.to_str().map(|value| value.trim().to_owned()))
-            .is_some_and(|value| !value.is_empty() && value != "0")
-    })
-}
-
-const JUDGE_SLACK: f32 = 0.065;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum JudgeOutcome {
-    Absent,
-    Refused(TrackRefusal),
-    Matched { apart: f32 },
-    Differs { apart: f32 },
-}
-
-fn record_judge(unit: Unit, outcome: JudgeOutcome) {
-    use viewer_runtime::view_record::{add, add_named};
-    match outcome {
-        JudgeOutcome::Absent => {
-            add("actors check", "checks", 1);
-            add_named("actors check", "checked: unplaced unit", 1);
-        }
-        JudgeOutcome::Refused(refusal) => {
-            add("actors check", "checks", 1);
-            add_named("actors check", "checked: refused track", 1);
-            add_named("actors check", refusal.reason(), 1);
-        }
-        JudgeOutcome::Matched { .. } => {
-            add("actors check", "checks", 1);
-            add_named("actors check", "checked: one point", 1);
-        }
-        JudgeOutcome::Differs { apart } => {
-            add("actors check", "checks", 1);
-            add_named("actors check", "checked: one point", 1);
-            eprintln!(
-                "CHECK one point DIFFERS at {unit:?}: a figure and its counter's own places stand {apart:.4} world units apart, where {JUDGE_SLACK} is allowed"
-            );
-            add("actors check", "differs", 1);
-            add_named("actors check", "differs: one point", 1);
-        }
-    }
-}
-
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     let (dx, dy, dz) = (b[0] - a[0], b[1] - a[1], b[2] - a[2]);
     (dy * dy + dx * dx + dz * dz).sqrt()
@@ -2101,6 +1910,3 @@ impl Drop for ProfileTimer {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

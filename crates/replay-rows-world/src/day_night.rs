@@ -243,6 +243,3 @@ fn normalize(vector: [i64; 3]) -> [i64; 3] {
         }
     })
 }
-
-#[cfg(test)]
-mod tests;

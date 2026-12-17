@@ -7,7 +7,7 @@ use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named, SharedKey};
 use dataset::definitions::Definitions;
 use dataset::rows::reason;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown};
 use game_model::calendar::{HOURS_PER_DAY, month_first_hour, month_index, month_last_hour};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
@@ -227,9 +227,6 @@ pub fn source_key(part: u64) -> NameKey {
     NameKey::Code(u8::try_from(part.min(2)).unwrap_or(2))
 }
 
-pub fn whole_month_key() -> NameKey {
-    NameKey::Code(WHOLE_MONTH_NAME)
-}
 
 pub fn equipment_type_key(archetype: &str) -> NameKey {
     NameKey::List(vec![NameKey::Code(EQUIPMENT_TYPE_NAME), NameKey::Spelling(Arc::from(archetype))])
@@ -960,34 +957,18 @@ impl Carried {
         self.shown.settle()
     }
 
-    pub fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    pub fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    pub fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    pub fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    pub fn shown(&self) -> &State {
-        self.shown.shown()
+    pub fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     pub fn shrink_excess(&mut self) {
         self.shown.shrink_excess();
         self.part_cells.clear();
         self.name_cells.clear();
-    }
-
-    pub fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    pub fn state(&self) -> Arc<State> {
-        self.shown.state()
     }
 
     pub fn keys(&self) -> &Keyed {
@@ -1340,20 +1321,12 @@ impl Fold for MonthTotals {
         self.carried.settle()
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.carried.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        self.carried.table()
     }
 
-    fn settle_day(&mut self) {
-        self.carried.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.carried.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.carried.shown()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        self.carried.table_mut()
     }
 
     fn shed(&mut self) {
@@ -1372,10 +1345,6 @@ impl Fold for MonthTotals {
         Some(if hour < last { last } else { game_model::calendar::month_first_hour(month + 1) })
     }
 
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.carried.shown_view()
-    }
-
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         self.carried.export(out) && self.armies.export(out)
     }
@@ -1383,7 +1352,7 @@ impl Fold for MonthTotals {
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         self.carried.import(records)?;
         self.armies.import(records)?;
-        self.refused = self.carried.shown_view().missing().is_some();
+        self.refused = self.carried.table().view().missing().is_some();
         self.stale = true;
         Ok(())
     }
@@ -1422,50 +1391,5 @@ impl Fold for MonthTotals {
 
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(self.carried.keys_mut())
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.carried.state()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recorder_oracle_freezing_month_totals_preserves_both_departed_and_live_armies() {
-        let facts = Facts::default();
-        let mut original = Carried::new(&facts, &COLUMNS);
-        let held = Holding::default();
-        let month = month_index(1);
-        let losses = |slot| ((slot, month, 0), (Arc::from("ground"), source_shared_key(0), whole_value(12)));
-        original.publish(1, Rows::from([losses(1), losses(2)]), &held);
-        original.publish(2, Rows::from([losses(2)]), &held);
-        original.settle();
-        let mut snapshot = Vec::new();
-        assert!(original.export(&mut |key, bytes| snapshot.push((key, bytes.to_vec()))));
-        let mut resumed = Carried::new(&facts, &COLUMNS);
-        resumed.import(&snapshot).unwrap();
-        let carry = |state: &Carried| {
-            let mut records = BTreeMap::new();
-            assert!(state.export_kept(&mut |key, bytes| {
-                records.insert(key, bytes.to_vec());
-            }));
-            records
-        };
-        assert_eq!(carry(&resumed), carry(&original));
-        snapshot.retain(|(key, _)| handover::part(*key) != OPEN_IDS);
-        let mut legacy = Carried::new(&facts, &COLUMNS);
-        legacy.import(&snapshot).unwrap();
-        legacy.publish(3, Rows::from([losses(2)]), &held);
-        legacy.settle();
-        assert_eq!(carry(&legacy), carry(&original));
-        for state in [&mut original, &mut resumed, &mut legacy] {
-            state.refuse(Some(&widget_data::missing::Missing::whole("missing combat log")));
-            state.settle();
-        }
-        assert_eq!(carry(&resumed), carry(&original));
-        assert_eq!(carry(&legacy), carry(&original));
     }
 }

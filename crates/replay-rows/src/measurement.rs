@@ -99,7 +99,7 @@ impl Counter {
 }
 #[inline]
 pub fn enabled() -> bool {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     if OBSERVATION.with(|value| value.borrow().is_some()) {
         return true;
     }
@@ -130,7 +130,7 @@ pub fn table(table: impl Table) -> TableScope {
 #[inline]
 pub fn count(counter: Counter, value: usize) {
     if enabled() && value != 0 {
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(feature = "test-support")]
         if OBSERVATION.with(|observation| {
             let mut observation = observation.borrow_mut();
             let Some(observation) = observation.as_mut() else {
@@ -155,7 +155,7 @@ pub fn count(counter: Counter, value: usize) {
 pub fn source<T: Table>(target: T, source: T, mask: u64) {
     if enabled() && mask != 0 {
         let _table = table(target);
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(feature = "test-support")]
         let captured = OBSERVATION.with(|observation| {
             let mut observation = observation.borrow_mut();
             let Some(observation) = observation.as_mut() else {
@@ -167,7 +167,7 @@ pub fn source<T: Table>(target: T, source: T, mask: u64) {
                 .or_default() |= mask;
             true
         });
-        #[cfg(not(any(test, feature = "test-support")))]
+        #[cfg(not(feature = "test-support"))]
         let captured = false;
         if !captured {
             SOURCES.get().unwrap()
@@ -218,13 +218,13 @@ pub fn source_masks<T: Table>() -> Vec<(T, T, u64)> {
         .collect()
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 thread_local! {
     static OBSERVATION: std::cell::RefCell<Option<Observation>> =
         const { std::cell::RefCell::new(None) };
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[derive(Default)]
 #[doc(hidden)]
 pub struct Observation {
@@ -232,7 +232,7 @@ pub struct Observation {
     sources: std::collections::HashMap<(usize, usize), u64>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 impl Observation {
     pub fn counter(&self, table: impl Table, counter: Counter) -> u64 {
         self.counts
@@ -249,7 +249,7 @@ impl Observation {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn capture<T>(work: impl FnOnce() -> T) -> (T, Observation) {
     struct Restore(Option<Observation>);

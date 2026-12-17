@@ -1,6 +1,4 @@
 
-#[cfg(test)]
-use crate::section::Changes;
 use crate::{
     invalid_static,
     leaf::varint_len,
@@ -19,9 +17,6 @@ use std::{
     io,
     sync::atomic::{AtomicU64, Ordering},
 };
-
-#[cfg(test)]
-mod tests;
 
 type Hasher = foldhash::fast::RandomState;
 
@@ -2221,12 +2216,6 @@ pub struct TableWriter {
     touched: Vec<u32>,
     removed: Vec<u128>,
     new_keys: Vec<u128>,
-    #[cfg(test)]
-    changes: Changes,
-    #[cfg(test)]
-    fill_merge_slots: Vec<u32>,
-    #[cfg(test)]
-    fill_merge_masks: Vec<u64>,
     texts: Box<[usize]>,
     slots: Vec<u32>,
     insert_rows: Vec<u32>,
@@ -2324,12 +2313,6 @@ impl TableWriter {
             touched: Vec::new(),
             removed: Vec::new(),
             new_keys: Vec::new(),
-            #[cfg(test)]
-            changes: Changes::default(),
-            #[cfg(test)]
-            fill_merge_slots: Vec::new(),
-            #[cfg(test)]
-            fill_merge_masks: Vec::new(),
             texts: engine_allocation::boxed_slice(texts)?,
             slots: Vec::new(),
             insert_rows: Vec::new(),
@@ -2674,12 +2657,6 @@ impl TableWriter {
             columns,
             parts,
             dirty,
-            #[cfg(test)]
-            changes,
-            #[cfg(test)]
-            fill_merge_slots,
-            #[cfg(test)]
-            fill_merge_masks,
             ..
         } = self;
         let ColumnScratch {
@@ -2688,11 +2665,6 @@ impl TableWriter {
             unrecorded,
             ..
         } = &**columns.as_ref().expect("column scratch prepared");
-        #[cfg(test)]
-        {
-            changes.fill_slots.clear();
-            changes.fill_masks.clear();
-        }
         let extent = table.slots();
         table.delete(&parts.deleted)?;
         if !parts.inserted.is_empty() {
@@ -2723,15 +2695,6 @@ impl TableWriter {
                         "A partly read table fills a slot it did not read",
                     ));
                 }
-                #[cfg(test)]
-                section::union(
-                    &mut changes.fill_slots,
-                    &mut changes.fill_masks,
-                    apply_slots,
-                    section::column_bit(column),
-                    fill_merge_slots,
-                    fill_merge_masks,
-                )?;
             }
             if !column_runs.set_positions.is_empty() {
                 apply_slots.clear();

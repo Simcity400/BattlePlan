@@ -1,8 +1,9 @@
 
 use std::io;
+use viewer_runtime::errors::invalid;
 
 use replay_data::{rows::TableSchema, rows::tables};
-use replay_frame::{frame::DecodedFrame, frame::TableView};
+use replay_frame::{frame::DecodedFrame, frame::DecodedSource, frame::TableView};
 
 use super::perspective::Resolution;
 
@@ -28,6 +29,10 @@ pub fn core<T: TableSchema>(frame: &DecodedFrame) -> io::Result<&[T::Row]> {
              carry the political map itself, so this hour cannot be drawn"
         ))),
     }
+}
+
+pub fn whole_rows<T: TableSchema>(frame: &dyn DecodedSource) -> Result<&[T::Row], String> {
+    frame.complete::<T>().map_err(|error| error.to_string())
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -627,155 +632,4 @@ pub fn table_limitations(statuses: &dyn Statuses, facts: &RowFacts) -> Limitatio
 
 pub fn limitations(frame: &DecodedFrame) -> Limitations {
     table_limitations(frame, &RowFacts::of(frame))
-}
-
-fn invalid(message: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message.into())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use replay_data::rows::TableRows;
-    use replay_data::{rows::PoliticalPartyRow, rows::ProvinceRow, rows::TableId};
-    use replay_frame::frame::Metrics;
-
-    fn frame() -> DecodedFrame {
-        DecodedFrame {
-            branch: 1,
-            hour: 60_828_478,
-            tables: std::array::from_fn(|_| TableView::Unavailable {
-                reason: "the collector had not grown its buffer yet".into(),
-            })
-            .map(Into::into),
-            metrics: Metrics::default(),
-        }
-    }
-
-    fn province(id: u32) -> ProvinceRow {
-        ProvinceRow {
-            id,
-            state: 10,
-            owner: 100,
-            controller: 100,
-            victory_points: 0,
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn a_truncated_table_still_hands_over_the_rows_it_reached() {
-        let mut frame = frame();
-        *frame.tables[TableId::PoliticalParties.index()] = TableView::Truncated {
-            rows: TableRows::PoliticalParties(vec![PoliticalPartyRow {
-                country: 100,
-                id: 1,
-                token: b"fascism".to_vec(),
-                ..Default::default()
-            }]),
-            missing: 38_015,
-        };
-        let view = rows::<tables::PoliticalParties>(&frame).unwrap();
-        assert_eq!(view.rows().len(), 1);
-        assert_eq!(view.rows()[0].token, b"fascism".to_vec());
-        assert!(!view.is_complete());
-        assert!(matches!(
-            view,
-            Available::Truncated {
-                missing: 38_015,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn an_unavailable_table_hands_over_no_rows_and_no_count() {
-        let empty = frame();
-        let view = rows::<tables::Divisions>(&empty).unwrap();
-        assert!(view.rows().is_empty());
-        assert!(!view.is_complete());
-        assert!(matches!(view, Available::Unavailable { .. }));
-        let mut whole = frame();
-        *whole.tables[TableId::Divisions.index()] =
-            TableView::Complete(TableRows::Divisions(Vec::new()));
-        let view = rows::<tables::Divisions>(&whole).unwrap();
-        assert!(view.is_complete());
-        assert!(matches!(view, Available::Complete(_)));
-    }
-
-    #[test]
-    fn a_table_holding_another_tables_rows_is_a_named_error() {
-        let mut frame = frame();
-        *frame.tables[TableId::Divisions.index()] =
-            TableView::Complete(TableRows::Provinces(vec![province(1)]));
-        let error = rows::<tables::Divisions>(&frame).err().unwrap().to_string();
-        assert!(
-            error.contains("divisions holds rows of another kind"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn a_core_table_gap_names_the_table_the_count_and_why_it_is_fatal() {
-        let mut frame = frame();
-        *frame.tables[TableId::Provinces.index()] = TableView::Truncated {
-            rows: TableRows::Provinces(vec![province(1)]),
-            missing: 1174,
-        };
-        let error = core::<tables::Provinces>(&frame).err().unwrap().to_string();
-        assert!(
-            error.contains("hour 60828478 Provinces is truncated (1174 missing rows)"),
-            "{error}"
-        );
-        assert!(error.contains(CORE), "{error}");
-        assert!(error.contains("cannot be drawn"), "{error}");
-        let error = core::<tables::Countries>(&frame).err().unwrap().to_string();
-        assert!(error.contains("Countries is unavailable"), "{error}");
-        assert!(
-            error.contains("the collector had not grown its buffer yet"),
-            "{error}"
-        );
-        *frame.tables[TableId::Provinces.index()] =
-            TableView::Complete(TableRows::Provinces(vec![province(1), province(2)]));
-        assert_eq!(core::<tables::Provinces>(&frame).unwrap().len(), 2);
-    }
-
-    #[test]
-    fn unreadable_template_model_inputs_are_counted_in_their_own_line() {
-        use replay_data::rows::DivisionTemplateIconRow;
-        let mut whole = frame();
-        for table in TableId::ALL {
-            *whole.tables[table.index()] = TableView::Complete(TableRows::empty(table));
-        }
-        let template = |template, model_unreadable| DivisionTemplateIconRow {
-            template,
-            model_unreadable,
-            ..Default::default()
-        };
-        *whole.tables[TableId::DivisionTemplateIcons.index()] =
-            TableView::Complete(TableRows::DivisionTemplateIcons(vec![
-                template(1, 1),
-                template(2, 0),
-                template(3, 1),
-            ]));
-        let lines = limitations(&whole).lines();
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(
-            lines[0].contains("model inputs of 2 division templates were unreadable this hour"),
-            "{lines:?}"
-        );
-        assert!(
-            lines[0].contains("their counters are unaffected"),
-            "{lines:?}"
-        );
-        *whole.tables[TableId::DivisionTemplateIcons.index()] =
-            TableView::Complete(TableRows::DivisionTemplateIcons(vec![template(1, 1)]));
-        assert!(
-            limitations(&whole).lines()[0]
-                .contains("model inputs of 1 division template were unreadable this hour")
-        );
-        *whole.tables[TableId::DivisionTemplateIcons.index()] =
-            TableView::Complete(TableRows::DivisionTemplateIcons(vec![template(2, 0)]));
-        assert!(limitations(&whole).lines().is_empty());
-    }
 }

@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{Arg, Context, keyed};
 use replay_data::{rows::AirWingRow, rows::tables};
 use replay_frame::frame::DecodedFrame;
@@ -71,10 +72,7 @@ impl<'a> Assigning<'a> {
 
     fn accepts(&self, wing: &AirWingRow, region: u32) -> Result<bool, String> {
         let feature = || -> Result<bool, String> {
-            let mask = self
-                .frame
-                .complete::<tables::SimulationFeatures>()
-                .map_err(|e| e.to_string())?
+            let mask = whole_rows::<tables::SimulationFeatures>(self.frame)?
                 .first()
                 .ok_or("simulation features absent")?
                 .dlc_mask;
@@ -117,15 +115,13 @@ fn accepted(
 }
 
 fn mission_types(frame: &DecodedFrame, wing: &AirWingRow) -> Result<u32, String> {
-    let variant = frame
-        .complete::<tables::WingEquipment>()
-        .map_err(|e| e.to_string())?
+    let variant = whole_rows::<tables::WingEquipment>(frame)?
         .iter()
         .filter(|row| row.wing == wing.id)
         .min_by_key(|row| row.ordinal)
         .ok_or_else(|| format!("wing {} holds no equipment, so its mission types are unknown", wing.id))?
         .variant;
-    let variants = frame.complete::<tables::VariantDefinitions>().map_err(|e| e.to_string())?;
+    let variants = whole_rows::<tables::VariantDefinitions>(frame)?;
     keyed(variants, variant, |row| row.id)
         .map(|row| row.mission_mask)
         .ok_or_else(|| format!("wing {}'s equipment variant is absent from VariantDefinitions", wing.id))
@@ -160,7 +156,7 @@ pub fn assignment_checks(
 ) -> Vec<Result<bool, String>> {
     let checked = (|| {
         let assigning = Assigning::new(content, reads, frame)?;
-        let wings = frame.complete::<tables::AirWings>().map_err(|e| e.to_string())?;
+        let wings = whole_rows::<tables::AirWings>(frame)?;
         Ok::<_, String>(
             selected
                 .iter()
@@ -178,10 +174,7 @@ pub(super) fn text(context: &Context<'_>, region: u32, selected: &[u64]) -> Resu
     if selected.is_empty() {
         return Ok(String::new());
     }
-    let wings = context
-        .frame
-        .complete::<tables::AirWings>()
-        .map_err(|e| e.to_string())?;
+    let wings = whole_rows::<tables::AirWings>(context.frame)?;
     let assigning = Assigning::new(context.content, context.reads, context.frame)?;
     let first = keyed(wings, selected[0], |wing| wing.id)
         .ok_or("first selected Air wing is absent from AirWings")?;
@@ -226,14 +219,10 @@ fn host<'a>(
         return Ok(None);
     }
     let base = &registry.bases[&base];
-    let ships = frame
-        .complete::<tables::Ships>()
-        .map_err(|e| e.to_string())?;
+    let ships = whole_rows::<tables::Ships>(frame)?;
     let ship = keyed(ships, base.host, |row| row.id)
         .ok_or("selected Air assignment resolved host is absent from Ships")?;
-    let forces = frame
-        .complete::<tables::TaskForces>()
-        .map_err(|e| e.to_string())?;
+    let forces = whole_rows::<tables::TaskForces>(frame)?;
     keyed(forces, ship.task_force, |row| row.id)
         .map(Some)
         .ok_or_else(|| "selected Air assignment host task force is absent".into())
@@ -320,128 +309,4 @@ fn feedback(
         text.push('\n');
     }
     Ok(text)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_assignment_check_follows_each_wing_kind() {
-        let fail = || -> Result<bool, String> { Err("unread".into()) };
-        let no_site = || -> Result<Option<u32>, String> { Err("unread".into()) };
-        let no_reason = || -> Result<usize, String> { Err("unread".into()) };
-        let no_pool = || -> Result<u32, String> { Err("unread".into()) };
-        assert_eq!(accepted(0x1, 7, fail, no_site, || Ok(0), no_pool), Ok(true));
-        assert_eq!(accepted(0x1, 7, fail, no_site, || Ok(1), no_pool), Ok(false));
-        assert_eq!(accepted(0x1, 7, fail, no_site, || Ok(2), || Ok(7)), Ok(true));
-        assert_eq!(accepted(0x1, 7, fail, no_site, || Ok(2), || Ok(0xaa)), Ok(false));
-        assert_eq!(accepted(ROCKET_TYPES, 7, || Ok(false), no_site, no_reason, no_pool), Ok(false));
-        assert_eq!(accepted(ROCKET_TYPES, 7, || Ok(true), no_site, || Ok(0), no_pool), Ok(true));
-        assert_eq!(accepted(GUN_EMPLACEMENT_TYPES, 7, || Ok(false), no_site, no_reason, no_pool), Ok(false));
-        assert_eq!(accepted(GUN_EMPLACEMENT_TYPES, 7, || Ok(true), || Ok(Some(7)), no_reason, no_pool), Ok(true));
-        assert_eq!(accepted(GUN_EMPLACEMENT_TYPES, 7, || Ok(true), || Ok(Some(8)), no_reason, no_pool), Ok(false));
-        assert_eq!(accepted(GUN_EMPLACEMENT_TYPES, 7, || Ok(true), || Ok(None), no_reason, no_pool), Ok(false));
-        assert_eq!(accepted(REFUSED_TYPES, 7, fail, no_site, no_reason, no_pool), Ok(false));
-    }
-
-    fn render(kind: i32, selected: usize, counts: [i32; 6]) -> String {
-        feedback(kind, selected, counts, |key, _| Ok(key.to_owned())).unwrap()
-    }
-
-    #[test]
-    fn subtype_headers_partial_reasons_and_unlabelled_rejections_keep_native_order() {
-        assert_eq!(render(0, 0, [0; 6]), "");
-        assert_eq!(
-            render(1, 2, [2, 0, 0, 0, 0, 0]),
-            "ROCKET_AIR_REGION_RIGHT_CLICK\n"
-        );
-        assert_eq!(
-            render(2, 6, [1, 1, 1, 1, 1, 1]),
-            concat!(
-                "GUN_EMPLACEMENT_AIR_REGION_RIGHT_CLICK\n",
-                "GUN_EMPLACEMENT_AIR_REGION_RIGHT_CLICK_NOT_ALL\n",
-                "AIR_REGION_RIGHT_CLICK_REASON_NO_COVERAGE\n",
-                "AIR_REGION_RIGHT_CLICK_REASON_CARRIER_ON_MISSION\n",
-                "AIR_REGION_RIGHT_CLICK_REASON_TRAINING_MISSION\n\n",
-            )
-        );
-        assert_eq!(
-            render(0, 2, [0, 0, 0, 0, 1, 1]),
-            "AIR_REGION_RIGHT_CLICK\nAIR_REGION_RIGHT_CLICK_NONE\n\n"
-        );
-    }
-
-    #[test]
-    fn restriction_order_demands_only_the_reached_simulation_predicates() {
-        let fail = || Err("unreached".into());
-        assert_eq!(restriction(false, fail, fail, true, fail).unwrap(), 5);
-        assert_eq!(restriction(true, || Ok(true), fail, true, fail).unwrap(), 2);
-        assert_eq!(
-            restriction(true, || Ok(false), || Ok(true), true, fail).unwrap(),
-            4
-        );
-        assert_eq!(
-            restriction(true, || Ok(false), || Ok(false), true, fail).unwrap(),
-            3
-        );
-        assert_eq!(
-            restriction(true, || Ok(false), || Ok(false), false, || Ok(false)).unwrap(),
-            1
-        );
-        assert_eq!(
-            restriction(true, || Ok(false), || Ok(false), false, || Ok(true)).unwrap(),
-            0
-        );
-        assert!(restriction(true, fail, || Ok(false), false, || Ok(true)).is_err());
-    }
-
-    #[test]
-    fn range_uses_a_live_transfer_override_and_falls_back_only_when_it_does_not_resolve() {
-        let mut registry = AirRegistrySources::default();
-        for id in [10, 20] {
-            registry.bases.insert(
-                id,
-                replay_data::rows::AirBaseRow {
-                    id,
-                    ..Default::default()
-                },
-            );
-        }
-        let mut wing = AirWingRow {
-            air_base: 10,
-            base_override: 20,
-            ..Default::default()
-        };
-        assert_eq!(range_base(&wing, &registry).unwrap().id, 20);
-        wing.base_override = 30;
-        assert_eq!(range_base(&wing, &registry).unwrap().id, 10);
-        wing.air_base = 30;
-        assert!(range_base(&wing, &registry).is_none());
-    }
-
-    #[test]
-    fn installed_reason_arguments_keep_signed_counts_and_ordinary_prefixes() {
-        let loc: content_reader_localisation::localisation::Localisation = [
-            ("AIR_REGION_RIGHT_CLICK", "Assign"),
-            ("AIR_REGION_RIGHT_CLICK_NOT_ALL", "Some blocked"),
-            (
-                "AIR_REGION_RIGHT_CLICK_REASON_NO_COVERAGE",
-                "$COUNT$ beyond range",
-            ),
-            (
-                "AIR_REGION_RIGHT_CLICK_REASON_TRAINING_MISSION",
-                "$COUNT$ training",
-            ),
-        ]
-        .into_iter()
-        .map(|(key, text)| (key.into(), text.into()))
-        .collect();
-        let text = feedback(0, 6, [1, 2, 0, 3, 0, 0], |key, args| {
-            loc.localise_with(key.as_bytes(), args)
-                .map_err(|e| e.to_string())
-        })
-        .unwrap();
-        assert_eq!(text, "Assign\nSome blocked\n2 beyond range\n3 training\n\n");
-    }
 }

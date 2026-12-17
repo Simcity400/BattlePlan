@@ -671,6 +671,3 @@ fn compare_supremacy(
     report.limitation("the save serializes runtime region slots; authored region IDs are retained in the recording but not independently serialized here", "NavalSupremacy.region");
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

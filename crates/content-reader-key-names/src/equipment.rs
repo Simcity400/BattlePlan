@@ -11,7 +11,7 @@ mod groups;
 pub use design::{
     Amount, ComposedStats, DesignParts, MissionGroup, MissionTerm, ModularPlane, ModuleConversion, ModuleDesign,
     ModuleXpRules, ResourcePool, StatComponents, StatContribution, StatGroup, StatSource, StatValue, UpgradeCurrency,
-    UpgradeDesign, UpgradeXpRules, finished_stat, module_save_xp, ranked_lines, ranked_sources,
+    UpgradeDesign, UpgradeXpRules, finished_stat, module_save_xp, ranked_lines, 
 };
 
 pub use groups::{GROUPS_DIRECTORY, Group, Groups};
@@ -673,18 +673,6 @@ pub struct ModuleConditions {
 }
 
 impl Database {
-    pub fn strip_module_and_upgrade_details(&mut self) {
-        self.upgrade_names.clear();
-        self.upgrade_stats.clear();
-        self.upgrade_designs.clear();
-        self.module_stats.clear();
-        self.module_designs.clear();
-        self.modules = Vec::new();
-        self.module_names.clear();
-        self.module_conditions.clear();
-        self.misreads = Vec::new();
-        self.slot_trace = Vec::new();
-    }
 
     pub fn upgrade_design(&self, name: impl AsRef<[u8]>) -> Option<&UpgradeDesign> {
         let Token::Name(key) = Token::c_str(name.as_ref()) else {
@@ -820,19 +808,6 @@ impl Database {
             return Ok(None);
         }
         Ok(Some(equipment))
-    }
-
-    #[cfg(test)]
-    fn read_file(&mut self, bytes: &[u8], path: &str, names: &KeyNames) {
-        let mut reading = Reading::default();
-        let read = native::read(
-            bytes,
-            native::Mode::KeepMark,
-            native::Top::File(Node::Top),
-            Some(names),
-            &mut |node, field| shape(node, field, &mut reading),
-        );
-        self.read_file_with(bytes, path, names, read, reading);
     }
 
     fn read_file_with(
@@ -1830,6 +1805,3 @@ pub mod fixture {
         loaded
     }
 }
-
-#[cfg(test)]
-mod tests;

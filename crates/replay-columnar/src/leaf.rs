@@ -2,9 +2,6 @@
 use crate::invalid;
 use std::io;
 
-#[cfg(test)]
-mod tests;
-
 pub trait Le: Copy + Default {
     const WIDTH: usize;
     fn put(self, out: &mut Vec<u8>);

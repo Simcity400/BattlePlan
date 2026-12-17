@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use app_harness::capture::{
+use app_capture::capture::{
     BudgetLedger, CapturedShot, CompletionHold, EXPORT_MEMORY_BUDGET_BYTES, ExportPhase, FrameKey, FrameKeyKind, Work, GpuResourceKind,
     PollMode, ReadbackPoll, ReadbackSlot, ReadbackState, RenderTarget, RGBA8_4K_TIGHT_BYTES, STILL_4K_BASE_GPU_BYTES,
     UHD_4K_SIZE,
@@ -586,7 +586,7 @@ impl PreparedPass for SolidTilePass {
     }
 }
 
-fn pixel_rgb(shot: &app_harness::Shot, x: u32, y: u32) -> [u8; 3] {
+fn pixel_rgb(shot: &app_capture::Shot, x: u32, y: u32) -> [u8; 3] {
     let idx = ((y * shot.width + x) * 4) as usize;
     [shot.rgba[idx], shot.rgba[idx + 1], shot.rgba[idx + 2]]
 }

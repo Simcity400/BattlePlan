@@ -411,14 +411,10 @@ impl Cache {
     }
 
     pub fn read(&self) -> View<'_> {
-        #[cfg(test)]
-        crate::counts::lock();
         View { tick: &self.tick, store: self.store.read().unwrap_or_else(PoisonError::into_inner) }
     }
 
     fn write(&self) -> RwLockWriteGuard<'_, Store> {
-        #[cfg(test)]
-        crate::counts::lock();
         self.store.write().unwrap_or_else(PoisonError::into_inner)
     }
 

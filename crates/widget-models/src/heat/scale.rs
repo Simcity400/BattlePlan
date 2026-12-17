@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use widget_data::model::{Codec, CodecError, Paint, Reader, Refusal, Writer};
+use widget_data::model::{Paint, Refusal};
 use widget_data::{Fixed, Format, Value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -11,21 +11,11 @@ pub enum Ramp {
     Status,
 }
 
-const RAMPS: &[Ramp] = &[Ramp::Sequential, Ramp::Diverging, Ramp::Status];
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Range {
     Data,
     Fixed { low: Fixed, high: Fixed },
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RangeTag {
-    Data,
-    Fixed,
-}
-
-const RANGES: &[RangeTag] = &[RangeTag::Data, RangeTag::Fixed];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scale {
@@ -144,61 +134,3 @@ pub fn check_categories(all: &[Category]) -> Result<(), Refusal> {
     Ok(())
 }
 
-pub fn tag<T: PartialEq>(all: &[T], v: &T) -> u8 {
-    all.iter().position(|x| x == v).and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX)
-}
-
-pub fn pick<T: Clone>(all: &[T], t: u8) -> Result<T, CodecError> {
-    all.get(usize::from(t)).cloned().ok_or(CodecError::BadTag(t))
-}
-
-pub fn i32_of(v: i64) -> Result<i32, CodecError> {
-    i32::try_from(v).map_err(|_| CodecError::BadNumber)
-}
-
-impl Codec for Scale {
-    fn encode(&self, w: &mut Writer) {
-        w.u8(tag(RAMPS, &self.ramp));
-        match self.range {
-            Range::Data => w.u8(tag(RANGES, &RangeTag::Data)),
-            Range::Fixed { low, high } => {
-                w.u8(tag(RANGES, &RangeTag::Fixed));
-                low.encode(w);
-                high.encode(w);
-            }
-        }
-        self.midpoint.encode(w);
-        self.format.encode(w);
-        w.opt(&self.unit, |w, u| w.str(u));
-        w.bool(self.reversed);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let ramp = pick(RAMPS, r.u8()?)?;
-        let range = match pick(RANGES, r.u8()?)? {
-            RangeTag::Data => Range::Data,
-            RangeTag::Fixed => Range::Fixed { low: Fixed::decode(r)?, high: Fixed::decode(r)? },
-        };
-        Ok(Scale { ramp, range, midpoint: Fixed::decode(r)?, format: Format::decode(r)?, unit: r.opt(Reader::str)?, reversed: r.bool()? })
-    }
-}
-
-impl Codec for Category {
-    fn encode(&self, w: &mut Writer) {
-        w.str(&self.key);
-        w.str(&self.label);
-        w.opt(&self.paint, |w, p| p.encode(w));
-        w.opt(&self.ramp, |w, (r, at)| {
-            w.u8(tag(RAMPS, r));
-            at.encode(w);
-        });
-        w.opt(&self.short, |w, t| w.str(t));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let (key, label, paint) = (r.str()?, r.str()?, r.opt(Paint::decode)?);
-        let ramp = r.opt(|r| Ok((pick(RAMPS, r.u8()?)?, Fixed::decode(r)?)))?;
-        let short = r.opt(Reader::str)?;
-        Ok(Category { key, label, paint, ramp, short })
-    }
-}

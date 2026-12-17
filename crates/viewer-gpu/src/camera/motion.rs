@@ -117,18 +117,6 @@ impl CameraLaw {
                 || x >= width - EDGE_PIXELS)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn test() -> Self {
-        Self::new(
-            [50.0, 0.02, 6.0, 0.19],
-            Speeds {
-                zoom_speed: 50.0,
-                camera_speed: 50.0,
-                scroll_speed: 22.0,
-                edge_scrolling: true,
-            },
-        )
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -428,7 +416,3 @@ fn normalize(v: [f32; 3]) -> [f32; 3] {
 fn invalid(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
-
-#[cfg(test)]
-#[path = "motion_tests.rs"]
-mod tests;

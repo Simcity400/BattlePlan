@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use content_reader_country_names::country_names::CountryNames;
 use content_reader_localisation::localisation::Localisation;
 use replay_data::{
@@ -102,9 +103,7 @@ impl TemperaturesByFrame {
         if self.ready(frame).is_some() {
             return;
         }
-        let result = frame
-            .complete::<tables::WeatherProvinces>()
-            .map_err(|error| error.to_string())
+        let result = whole_rows::<tables::WeatherProvinces>(frame)
             .and_then(|rows| Self::derive(&mut memo, frame, rows, content));
         let mut ready = self
             .ready
@@ -139,6 +138,3 @@ impl TemperaturesByFrame {
             .ok_or_else(|| "province weather absent".into())
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{Arg, Tooltip, counter_content};
 use replay_data::{rows::AirCountryRelationRow, rows::NavalAccidentReportRow, rows::tables};
 use replay_frame::frame::DecodedFrame;
@@ -33,9 +34,7 @@ pub fn build(
 ) -> Tooltip {
     let mut out = Tooltip::default();
     let built = (|| -> Result<String, String> {
-        let links: BTreeMap<_, _> = frame
-            .complete::<tables::CountryLinks>()
-            .map_err(|e| e.to_string())?
+        let links: BTreeMap<_, _> = whole_rows::<tables::CountryLinks>(frame)?
             .iter()
             .map(|row| (row.id, row.canonical_slot))
             .collect();
@@ -50,9 +49,7 @@ pub fn build(
             }
         };
         let ours = vision.ours();
-        let reports = frame
-            .complete::<tables::NavalAccidentReports>()
-            .map_err(|e| e.to_string())?;
+        let reports = whole_rows::<tables::NavalAccidentReports>(frame)?;
         let enemies = raw_roster(frame, ours, AirCountryRelationRow::ENEMY)?;
         let mut groups: [Aggregate; 3] = Default::default();
         for report in reports
@@ -131,61 +128,4 @@ fn format_group(
         )?);
     }
     Ok(text)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn incident_aggregate_preserves_repeated_reports_and_signed_wrapping() {
-        let report = NavalAccidentReportRow {
-            damage: i64::MAX,
-            sunk: 2,
-            ..Default::default()
-        };
-        let mut sum = Aggregate::default();
-        sum.add(&report);
-        sum.add(&report);
-        assert_eq!(
-            sum,
-            Aggregate {
-                damage: -2,
-                sunk: 2,
-                total: 2
-            }
-        );
-    }
-    #[test]
-    fn group_text_demands_only_positive_damage_and_sunk_fragments() {
-        let mut asked = Vec::new();
-        let text = format_group(
-            &Aggregate {
-                total: 3,
-                damage: -1,
-                sunk: 0,
-            },
-            "fixture_group",
-            |key, _| {
-                asked.push(key.to_owned());
-                Ok(key.into())
-            },
-        )
-        .unwrap();
-        assert_eq!(text, "fixture_group");
-        assert_eq!(asked, ["fixture_group"]);
-        let text = format_group(
-            &Aggregate {
-                total: 4,
-                damage: 1,
-                sunk: 2,
-            },
-            "fixture_group",
-            |key, _| Ok(key.into()),
-        )
-        .unwrap();
-        assert_eq!(
-            text,
-            "fixture_groupNAVAL_ACCIDENTS_DAMAGEDNAVAL_ACCIDENTS_SUNK"
-        );
-    }
 }

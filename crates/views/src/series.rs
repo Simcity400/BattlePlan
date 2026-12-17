@@ -55,7 +55,6 @@ pub const LABELS: crate::Read = crate::Read { dataset: &dataset::countries::COUN
 pub const HOLDERS: crate::Read = crate::Read { dataset: &dataset::holders::HOLDERS, params: &[] };
 pub const OPTIONS: &[crate::OptionSpec] = &[TOP, FOLLOW, COUNTRIES];
 pub const PART_OPTIONS: &[crate::OptionSpec] = &[COUNTRY];
-pub const EACH_OPTIONS: &[crate::OptionSpec] = &[COUNTRIES, COUNTRY];
 
 fn paired_label(names: &Descriptor, part: u32) -> Option<String> {
     names.columns.get(usize::try_from(part).unwrap_or(usize::MAX)).map(|c| if c.label.is_empty() { c.key.to_owned() } else { c.label.to_owned() })
@@ -162,6 +161,7 @@ impl Parts {
 
 pub use crate::labels::{Holding, Labels, Tenancy};
 use crate::labels::{NO_HISTORY, NO_NAME, UNNAMED};
+use crate::history::data_paint;
 
 pub const WORLD: u64 = 0;
 
@@ -169,13 +169,6 @@ pub const VALUE: &str = "value";
 pub const SLOT: &str = "slot";
 pub const PART: &str = "part";
 pub const KEY: &str = "key";
-
-fn data_paint(paint: Option<Paint>) -> Option<Paint> {
-    match paint {
-        Some(Paint::Role(_)) | None => None,
-        Some(other) => Some(other),
-    }
-}
 
 fn value_column(descriptor: &Descriptor) -> Column {
     match descriptor.columns.first() {
@@ -431,9 +424,7 @@ fn part_specs(look: &MixLook, parts: &[u32], beside: &Beside<'_>) -> Vec<PartSpe
 }
 
 pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, crate::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(crate::not_recorded(why));
-    }
+    crate::recorded(state)?;
     let t = &state.table;
     let key_col = t.column(KEY).ok_or(NOT_SERIES_STATE).map_err(crate::not_recorded)?;
     let val_col = t.columns().iter().position(|c| ![dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, SLOT, PART, KEY].contains(&&*c.key)).ok_or(NOT_SERIES_STATE).map_err(crate::not_recorded)?;
@@ -681,12 +672,6 @@ pub fn scope(options: &Options, labels: &Labels) -> String {
     }
 }
 
-pub fn scope_on(options: &Options, labels: &Labels, hour: i32) -> String {
-    match hour {
-        crate::stamp::UNSTAMPED => scope(options, labels),
-        hour => format!("{} \u{b7} {}", scope(options, labels), widget_data::date::format_day(hour)),
-    }
-}
 
 const EVERY_COUNTRY: &str = "Every Country";
 const CHOSEN_COUNTRIES: &str = "Chosen Countries";
@@ -830,9 +815,6 @@ impl Lines {
         allowed.contains(id) || each_of(id).is_some_and(|(country, part)| self.family_part(part) && allowed.contains(country))
     }
 
-    pub fn with_named_facts(self, named: &'static Named) -> Lines {
-        Lines { named: Some(named), ..self }
-    }
 
     pub fn banded(self, band: PartBand) -> Lines {
         Lines { band: Some(band), ..self }
@@ -2538,15 +2520,7 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
     b.build().map_err(crate::not_built)
 }
 
-#[cfg(test)]
-thread_local! {
-    pub(crate) static KEY_PROBES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
 fn probe<T>(cost: u64, found: T) -> T {
-    #[cfg(test)]
-    KEY_PROBES.with(|p| p.set(p.get() + cost));
-    #[cfg(not(test))]
     let _ = cost;
     found
 }
@@ -2859,39 +2833,4 @@ fn step_scaled_with(
         delta
     };
     model.apply(&delta).map_err(|e| e.to_string())
-}
-
-#[cfg(test)]
-mod kept_tests {
-    use super::*;
-    use dataset::chart_read::Read;
-    use dataset::closed::ClosedChunk;
-    use dataset::level::{Held, RECORDED};
-    use timeline::Span;
-
-    #[test]
-    fn kept_lines_cache_stays_bounded_and_clears() {
-        let span = Span::new(0, 128).unwrap();
-        let mut init = vec![(RECORDED, Held::Value(1))];
-        for k in 1..=(MAX_KEPT_LINES as u64 + 16) {
-            init.push((k, Held::Value(k as i64)));
-        }
-        let changes = vec![(0, init)];
-        let chunks = ClosedChunk::from_changes(span, 0, &changes, 2, 0..16, false).unwrap();
-        let closed_buckets = dataset::closed::ClosedBuckets::from_slices(
-            chunks.into_iter().map(|(_, c)| { let n = c.len() as u8; (c, 0, n) }).collect(),
-        );
-        let read = Read::assembled(2, 0, closed_buckets, BTreeMap::new(), 64, 64);
-        let kept = Kept::default();
-        {
-            let mut closed = Closed::of(&read, Scale::ONE, Some(&kept));
-            for k in 1..=(MAX_KEPT_LINES as u64 + 16) {
-                let _ = closed.summed(0, k);
-            }
-        }
-        assert!(kept.lock().lines.len() <= MAX_KEPT_LINES, "kept lines exceeded bound");
-        assert!(kept.held() > 0);
-        kept.clear();
-        assert_eq!(kept.held(), 0);
-    }
 }

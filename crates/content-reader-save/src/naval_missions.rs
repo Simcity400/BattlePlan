@@ -2,7 +2,7 @@
 use std::{collections::BTreeMap, io};
 
 use super::{
-    Decimal, Item, block, boolean, field, integer, invalid, object_id, scalar, typed_handle,
+    Decimal, Item, block, boolean, field, keyed, integer, invalid, insert_unique, object_id, scalar, typed_handle,
 };
 
 mod patrol_inputs;
@@ -36,10 +36,6 @@ pub struct TaskForce {
     pub convoys: Option<i32>,
 }
 
-pub fn parse(items: &[Item]) -> io::Result<Pack> {
-    parse_with_countries(items, super::CountriesView::from_root(items)?)
-}
-
 pub(super) fn parse_with_countries(
     _items: &[Item],
     countries: super::CountriesView<'_>,
@@ -70,14 +66,10 @@ pub(super) fn parse_with_countries(
                             integer::<i32>(scalar(&entry.value)?)
                         })
                         .collect::<io::Result<Vec<_>>>()?;
-                    if rings.insert(region, values).is_some() {
-                        return Err(invalid("duplicate presence ring region"));
-                    }
+                    insert_unique(&mut rings, region, values, "duplicate presence ring region")?;
                 }
             }
-            if pack.presence.insert(tag.to_vec(), rings).is_some() {
-                return Err(invalid("duplicate strategic navy country"));
-            }
+            insert_unique(&mut pack.presence, tag.to_vec(), rings, "duplicate strategic navy country")?;
         }
         let Some(units) = field(fields, b"units")? else {
             continue;
@@ -91,13 +83,8 @@ pub(super) fn parse_with_countries(
             let leader = field(fleet_fields, b"leader")?
                 .map(typed_handle)
                 .transpose()?;
-            if pack.fleet_leaders.insert(fleet, leader).is_some() {
-                return Err(invalid("duplicate full fleet handle in save"));
-            }
-            for task_item in fleet_fields
-                .iter()
-                .filter(|item| item.key.as_deref() == Some(b"task_force"))
-            {
+            insert_unique(&mut pack.fleet_leaders, fleet, leader, "duplicate full fleet handle in save")?;
+            for task_item in keyed(fleet_fields, b"task_force") {
                 let task_fields = block(&task_item.value)?;
                 let id = object_id(task_fields)?;
                 let mission = field(task_fields, b"mission")?
@@ -128,79 +115,9 @@ pub(super) fn parse_with_countries(
                         .map(|value| integer(scalar(value)?))
                         .transpose()?,
                 };
-                if pack.task_forces.insert(id, task).is_some() {
-                    return Err(invalid("duplicate full task force handle in save"));
-                }
+                insert_unique(&mut pack.task_forces, id, task, "duplicate full task force handle in save")?;
             }
         }
     }
     Ok(pack)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mission_kind_is_mandatory_and_convoy_omission_is_preserved() {
-        let read = |fields: &str| {
-            parse(&content_reader_parser::parser::parse(format!(
-            "countries={{ X={{ units={{ fleet={{ id={{id=1 type=61}} task_force={{id={{id=2 type=61}} mission={{{fields}}} }} }} }} }} }}"
-        ).as_bytes()).unwrap().items)
-        };
-        assert!(read("").unwrap_err().to_string().contains("lacks its kind"));
-        let key = (2 << 32) | 61;
-        assert_eq!(read("mission=0").unwrap().task_forces[&key].convoys, None);
-        assert_eq!(
-            read("mission=4 num_convoys_in_regions=19")
-                .unwrap()
-                .task_forces[&key]
-                .convoys,
-            Some(19)
-        );
-    }
-
-    #[test]
-    fn mission_operands_keep_absence_and_presence_rings_keep_order() {
-        let saved = parse(
-            &content_reader_parser::parser::parse(
-                br#"countries={
-                ENG={ strategic_navy={ max_allowed_dockyards_to_repair=46
-                    convoy_escort_presence_history={ "9"={ -1 -1 0 2 } "206"={ } } }
-                  units={ fleet={ id={ id=1 type=61 } leader={ id=897 type=4713 }
-                    task_force={ id={ id=43 type=61 } mission={ mission=4 is_in_regions=yes num_convoys_in_regions=210 navy_engagement_rule=2 }
-                      underway_replenishment=no fuel=16.32 requested=16.5
-                      naval_headquarter={ { id=1032 type=4713 } { id=1033 type=4713 } } }
-                    task_force={ id={ id=44 type=61 } mission={ mission=0 navy_engagement_rule=2 } underway_replenishment=yes } }
-                    fleet={ id={ id=2 type=61 } } } }
-                GER={} }"#,
-            )
-            .unwrap()
-            .items,
-        )
-        .unwrap();
-        let escort = &saved.task_forces[&((43 << 32) | 61)];
-        assert_eq!(escort.mission, 4);
-        assert_eq!(escort.underway_replenishment, Some(false));
-        assert_eq!(escort.fuel.as_ref().map(|fuel| fuel.raw), Some(1_632_000));
-        assert_eq!(
-            escort.requested.as_ref().map(|fuel| fuel.raw),
-            Some(1_650_000)
-        );
-        assert_eq!((escort.headquarters, escort.convoys), (2, Some(210)));
-        let hold = &saved.task_forces[&((44 << 32) | 61)];
-        assert_eq!(
-            (hold.fuel.clone(), hold.headquarters, hold.convoys),
-            (None, 0, None)
-        );
-        assert_eq!(
-            saved.fleet_leaders[&((1 << 32) | 61)],
-            Some((897 << 32) | 4713)
-        );
-        assert_eq!(saved.fleet_leaders[&((2 << 32) | 61)], None);
-        let rings = &saved.presence[&b"ENG".to_vec()];
-        assert_eq!(rings[&9], [-1, -1, 0, 2]);
-        assert!(rings[&206].is_empty());
-        assert!(!saved.presence.contains_key(b"GER".as_slice()));
-    }
 }

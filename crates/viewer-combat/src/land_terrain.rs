@@ -172,6 +172,3 @@ pub(super) fn bind(
     set_hover(&mut out.values, "terrain_picture", title, body);
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

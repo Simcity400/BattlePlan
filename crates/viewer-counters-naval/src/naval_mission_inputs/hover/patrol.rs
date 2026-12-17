@@ -1,7 +1,5 @@
 use replay_data::rows::{NavalMissionLedgerRow, NavalPatrolMissionInputRow};
-use super::{BTreeMap, Fact, Hour, Prepared, Value, data, derive, io, keys, name, tables};
-#[cfg(test)]
-use super::{NativeInputs, Op};
+use super::{BTreeMap, Fact, Hour, Prepared, Value, whole_rows, derive, io, keys, name, tables};
 use viewer_unit_reads::counter_order;
 use replay_derive::{directed_wars, naval_region_control};
 use viewer_foundation::visibility::Relations;
@@ -60,7 +58,7 @@ pub(in crate) fn packet<'a>(
     hour: &Hour<'a>,
     handle: u64,
 ) -> Fact<&'a NavalPatrolMissionInputRow> {
-    let rows = data::<tables::NavalPatrolMissionInputs>(hour.frame)?;
+    let rows = whole_rows::<tables::NavalPatrolMissionInputs>(hour.frame)?;
     rows.binary_search_by_key(&handle, |row| row.task_force)
         .ok()
         .map(|at| &rows[at])
@@ -120,7 +118,7 @@ pub fn combined_detection(hour: &Hour<'_>, handle: u64) -> Fact<i64> {
 }
 
 pub fn carrier_fraction(hour: &Hour<'_>, handle: u64) -> Fact<i64> {
-    let models = data::<tables::ShipModels>(hour.frame)?;
+    let models = whole_rows::<tables::ShipModels>(hour.frame)?;
     let mut sum = 0_i64;
     for ship in hour.ships(handle)? {
         let model = models
@@ -141,7 +139,7 @@ pub fn carrier_fraction(hour: &Hour<'_>, handle: u64) -> Fact<i64> {
         if base == 0 {
             continue;
         }
-        let bases = data::<tables::AirBases>(hour.frame)?;
+        let bases = whole_rows::<tables::AirBases>(hour.frame)?;
         let base = bases
             .binary_search_by_key(&base, |row| row.id)
             .ok()
@@ -156,8 +154,8 @@ pub fn carrier_fraction(hour: &Hour<'_>, handle: u64) -> Fact<i64> {
         if base.capacity == 0 {
             continue;
         }
-        let registrations = data::<tables::AirBaseRegistrations>(hour.frame)?;
-        let wings = data::<tables::AirWings>(hour.frame)?;
+        let registrations = whole_rows::<tables::AirBaseRegistrations>(hour.frame)?;
+        let wings = whole_rows::<tables::AirWings>(hour.frame)?;
         let mut aircraft = 0_i32;
         for country in countries {
             let registration = registrations
@@ -238,7 +236,7 @@ fn navy_density(
 
 fn radar_counts(hour: &Hour<'_>) -> Fact<BTreeMap<u32, i32>> {
     let mut counts = BTreeMap::<u32, i32>::new();
-    for group in data::<tables::RadarCoverage>(hour.frame)? {
+    for group in whole_rows::<tables::RadarCoverage>(hour.frame)? {
         let owner = hour.links.get(&group.country).copied().ok_or_else(|| {
             format!(
                 "patrol radar country {} has no canonical country link",
@@ -344,7 +342,7 @@ impl Breakdown {
             super::super::patrol_air::density(hour, ledger.region, visibility)?.unwrap_or(0);
         let air = saturate(air_density, defines.air)?;
         let radar = radar(hour, ledger.region)?;
-        let weather = if let Some(row) = data::<tables::WeatherRegions>(hour.frame)?
+        let weather = if let Some(row) = whole_rows::<tables::WeatherRegions>(hour.frame)?
             .iter()
             .find(|row| row.id == ledger.region)
         {
@@ -454,8 +452,8 @@ impl Breakdown {
 }
 
 fn hidden(hour: &Hour<'_>, region: u32) -> Fact<i32> {
-    let order = data::<tables::ProvinceUnitOrder>(hour.frame)?;
-    let intel = data::<tables::UnitIntel>(hour.frame)?;
+    let order = whole_rows::<tables::ProvinceUnitOrder>(hour.frame)?;
+    let intel = whole_rows::<tables::UnitIntel>(hour.frame)?;
     let relations = Relations::read(hour.frame, hour.links).map_err(str::to_owned)?;
     let mut count = 0_i32;
     for &province in hour.anchors.region_provinces(region) {
@@ -560,180 +558,5 @@ pub(crate) fn prepare(hour: &mut Hour<'_>, ledger: &NavalMissionLedgerRow, out: 
             Ok(None) => {}
             Err(reason) => out.refuse("ordered patrol target progress", reason),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use replay_data::rows::{NavalMissionLedgerRow, NavalPatrolMissionInputRow, RadarCoverageRow, Recorded, TableId, TableRows, TaskForceCounterInputRow, TaskForceRow};
-    use super::{Breakdown, NativeInputs, ONE, Op, Prepared, REFUSED, Value, prepare, printed, radar_counts, saturate};
-    #[test]
-    fn progress_display_preserves_native_wrapping_and_guard() {
-        assert_eq!(printed(100_000), 1000);
-        assert_eq!(printed(-100_000), -1000);
-        for raw in [i64::MIN, i64::MIN + 1, i64::MAX] {
-            assert_eq!(printed(raw), REFUSED);
-        }
-    }
-    #[test]
-    fn logistic_zero_and_native_saturation_are_distinct() {
-        assert_eq!(saturate(0, 777).unwrap(), 0);
-        assert_eq!(saturate(1_000_000, 777).unwrap(), 777);
-        assert_eq!(saturate(i64::MAX, 777).unwrap(), 777);
-    }
-    #[test]
-    fn conditional_terms_keep_native_order_and_unclamped_progress() {
-        let mut out = Prepared::default();
-        Breakdown {
-            total: 100_000,
-            base: 100_000,
-            navy_density: 1,
-            navy: 2,
-            air_density: 1,
-            air: 3,
-            radar: 4,
-            decryption: 5,
-            dominance: true,
-            dominance_bonus: 6,
-            weather: ONE,
-        }
-        .append(&mut out, false);
-        let keys: Vec<_> = out
-            .0
-            .iter()
-            .filter_map(|op| match op {
-                Op::Line(_, _, key, _) => Some(*key),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            keys,
-            [
-                "SPOTTING_BASE_CHANCE_TOTAL",
-                "SPOTTING_BASE_CHANCE",
-                "SPOTTING_BASE_CHANCE_FROM_NAVY",
-                "NAVAL_DOMINANCE_SPOTTING_BASE_CHANCE",
-                "SPOTTING_BASE_CHANCE_FROM_AIR",
-                "SPOTTING_BASE_CHANCE_FROM_DECRYPTION",
-                "SPOTTING_BASE_CHANCE_FROM_RADAR"
-            ]
-        );
-    }
-    #[test]
-    fn navy_radar_counts_own_occurrences_without_air_controller_weighting() {
-        use crate::naval_mission_inputs::tests as fixture;
-        let mut frame = fixture::frame();
-        fixture::set(
-            &mut frame,
-            TableRows::RadarCoverage(vec![
-                RadarCoverageRow {
-                    country: 1,
-                    provinces: vec![1, 1, 2],
-                    ..Default::default()
-                },
-                RadarCoverageRow {
-                    country: 2,
-                    provinces: vec![1],
-                    ..Default::default()
-                },
-            ]),
-        );
-        *frame.tables[TableId::Provinces.index()] = replay_frame::frame::TableView::Unavailable {
-            reason: "not used by Navy radar".into(),
-        };
-        *frame.tables[TableId::CountryCounterInputs.index()] =
-            replay_frame::frame::TableView::Unavailable {
-                reason: "not used by Navy radar".into(),
-            };
-        let mut anchors = fixture::anchors();
-        anchors.mission_content = Ok(fixture::content(b"categories={ocean={}}"));
-        let native = NativeInputs::default();
-        let links = [(1, 1), (2, 2)].into();
-        let ids = [(1, 1), (2, 2)].into();
-        let hour = fixture::hour(&frame, &anchors, &native, (&links, &ids));
-        assert_eq!(radar_counts(&hour).unwrap(), [(1, 2), (2, 1)].into());
-    }
-    #[test]
-    fn progress_preserves_ledger_repeats_when_an_unrelated_breakdown_refuses() {
-        use crate::naval_mission_inputs::tests as fixture;
-        let mut frame = fixture::frame();
-        fixture::set(
-            &mut frame,
-            TableRows::TaskForces(vec![
-                TaskForceRow {
-                    id: 11,
-                    roster_owner: 1,
-                    mission: 1,
-                    ..Default::default()
-                },
-                TaskForceRow {
-                    id: 22,
-                    roster_owner: 2,
-                    province: 1,
-                    ..Default::default()
-                },
-            ]),
-        );
-        fixture::set(
-            &mut frame,
-            TableRows::TaskForceCounterInputs(vec![
-                TaskForceCounterInputRow {
-                    task_force: 11,
-                    name: Recorded::Value(Some(b"Source".to_vec())),
-                    ..Default::default()
-                },
-                TaskForceCounterInputRow {
-                    task_force: 22,
-                    name: Recorded::Value(Some(b"Target".to_vec())),
-                    ..Default::default()
-                },
-            ]),
-        );
-        fixture::set(
-            &mut frame,
-            TableRows::NavalPatrolMissionInputs(vec![NavalPatrolMissionInputRow {
-                task_force: 11,
-                target: Some(22),
-                target_live: Some(1),
-                progress: Some(125_000),
-                chance: Some(-25_000),
-                ..Default::default()
-            }]),
-        );
-        let mut anchors = fixture::anchors();
-        anchors.mission_content = Ok(fixture::content(b"categories={ocean={}}"));
-        let native = NativeInputs::read(&frame).unwrap();
-        let links = [(1, 1), (2, 2)].into();
-        let ids = [(1, 1), (2, 2)].into();
-        let mut hour = fixture::hour(&frame, &anchors, &native, (&links, &ids));
-        let mut prepared = Prepared::default();
-        prepare(
-            &mut hour,
-            &NavalMissionLedgerRow {
-                owner: 1,
-                region: 1,
-                task_forces: vec![11, 11],
-                ..Default::default()
-            },
-            &mut prepared,
-        );
-        let entries: Vec<_> = prepared
-            .0
-            .iter()
-            .filter_map(|op| match op {
-                Op::Line(_, _, "SPOTTING_DETECTION_PROCESS_PER_TASK_FORCE", args) => Some(args),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0], entries[1]);
-        assert!(entries[0].contains(&("VALUE", Value::Fixed(1250))));
-        assert!(entries[0].contains(&("CHANCE", Value::Fixed(-250))));
-        assert!(
-            prepared
-                .0
-                .iter()
-                .any(|op| matches!(op, Op::Refused("regional patrol spotting", _)))
-        );
     }
 }

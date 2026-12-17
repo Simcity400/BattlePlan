@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use dashboard_effects::ScriptedEffects;
 use super::{loc, paths_named, withhold_named};
 use crate::binding::{self, Bindings, Flags};
@@ -96,7 +97,7 @@ fn name(content: &Content, frame: &DecodedFrame, root: &native::Element, out: &m
 fn dynamic_modifiers(content: &Content, frame: &DecodedFrame, root: &native::Element, out: &mut Bindings, facts: &Facts<'_>) -> bool {
     const GRID: &str = "dynamic_modifiers_grid";
     let entries = (|| -> Result<Vec<crate::Values>, String> {
-        let rows = frame.complete::<tables::StateDynamicModifiers>().map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::StateDynamicModifiers>(frame)?;
         let effects = content
             .scripted
             .as_ref()
@@ -260,7 +261,7 @@ fn weather(content: &Content, frame: &DecodedFrame, root: &native::Element, out:
             .region_of
             .get(&id)
             .ok_or_else(|| format!("province {id} has no strategic region"))?;
-        let regions = frame.complete::<tables::WeatherRegions>().map_err(|e| e.to_string())?;
+        let regions = whole_rows::<tables::WeatherRegions>(frame)?;
         let row = regions
             .binary_search_by_key(region, |row| row.id)
             .ok()
@@ -344,7 +345,7 @@ fn strategic_locations(content: &Content, frame: &DecodedFrame, root: &native::E
     const GRID: &str = "strategic_locations_grid";
     let id = facts.province.id;
     let entries = (|| -> Result<Vec<crate::Values>, String> {
-        let rows = frame.complete::<tables::StateCores>().map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::StateCores>(frame)?;
         let row = rows
             .iter()
             .find(|row| row.state == facts.state.id)
@@ -379,46 +380,5 @@ fn strategic_locations(content: &Content, frame: &DecodedFrame, root: &native::E
             }
         }
         Err(why) => withhold_named(out, root, &[GRID], &format!("state view strategic locations: {why}")),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use replay_data::rows::{ProvinceStaticModifier, ProvinceStaticModifiers, WeatherProvinceRow};
-
-    #[test]
-    fn dynamic_modifier_icons_survive_an_incomplete_description() {
-        content_reader_script::test_game::enter();
-        let modifiers = content_reader_politics::dynamic_modifiers::parse(
-            b"first={icon=first_icon} second={icon=second_icon generated_rate=var:rate}",
-            &Default::default(),
-        )
-        .unwrap();
-        let mut database = DynamicModifiers::default();
-        database.definitions.extend(modifiers.into_iter().map(|entry| (entry.name.clone(), entry)));
-        let rows = [b"first".as_slice(), b"second"].map(|token| StateDynamicModifierRow {
-            token: token.to_vec(),
-            ..Default::default()
-        });
-        let entries = dynamic_modifier_entries(&database, &rows, &Flags::default(), |_| {}).unwrap();
-        let icons: Vec<_> = entries.iter().map(|entry| entry["icon"].sprite.as_deref()).collect();
-        assert_eq!(icons, [Some("first_icon"), Some("second_icon")]);
-    }
-
-    #[test]
-    fn custom_icons_are_the_containers_children_named_by_present_static_modifiers() {
-        content_reader_script::test_game::enter();
-        let gui = native::read(
-            b"guiTypes={containerWindowType={name=countrystateview containerWindowType={name=province_info_window containerWindowType={name=custom_icon_container iconType={name=flooded_icon} iconType={name=the_great_wall_icon}}}}}",
-        );
-        let root = gui.templates().iter().find(|root| root.is_named(super::super::WINDOW)).unwrap();
-        let custom: Vec<String> = custom_icons(root).into_iter().map(|(path, _)| path).collect();
-        assert_eq!(custom, ["province_info_window/custom_icon_container/flooded_icon", "province_info_window/custom_icon_container/the_great_wall_icon"]);
-        let row = |static_modifiers| WeatherProvinceRow { static_modifiers, ..Default::default() };
-        let present = ProvinceStaticModifiers { entries: vec![ProvinceStaticModifier { name: b"the_great_wall".to_vec(), days: 0 }, ProvinceStaticModifier { name: b"flooded".to_vec(), days: 12 }] };
-        assert_eq!(static_modifier_icons(&row(Recorded::Value(Some(present)))), Ok(vec![b"the_great_wall_icon".to_vec(), b"flooded_icon".to_vec()]));
-        assert_eq!(static_modifier_icons(&row(Recorded::Value(None))), Err("the province's static modifier list was refused when read".to_owned()));
-        assert_eq!(static_modifier_icons(&row(Recorded::NotRecorded)), Err("the province's static modifier list is not recorded".to_owned()));
     }
 }

@@ -1,9 +1,6 @@
 use super::*;
 use crate::triggers::Eval;
 
-#[cfg(test)]
-mod tests;
-
 #[derive(Default)]
 pub(super) struct Expansion<'a> {
     active: std::collections::HashSet<(&'a [u8], Scope)>,

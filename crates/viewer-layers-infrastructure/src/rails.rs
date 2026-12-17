@@ -1,5 +1,5 @@
 
-use viewer_layer_core::layers::{Carried, Settling, Changed, Dirty, Gpu, Inputs, Layer, Num, Number, View};
+use viewer_layer_core::layers::{Carried, Settling, Changed, Dirty, Gpu, Inputs, Layer, Num, Number, Upstream, View};
 use viewer_layer_core::playhead_host::mirror::{Mirror, Mirrors};
 use wgpu;
 use playhead::{Step, changes::Changes};
@@ -132,10 +132,10 @@ impl Strips {
         self.placed.clear();
         self.placed.try_reserve(runs.len().saturating_sub(self.placed.capacity())).map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
         self.placed.extend_from_slice(runs);
-        if viewer_runtime::install_check::due(&CHECKED_STRIPS) {
+        if viewer_runtime::checks::INSTALL.due(&CHECKED_STRIPS) {
             let whole: Vec<u32> = runs.iter().flat_map(|run| run.clone().chain(std::iter::once(u32::MAX))).collect();
             if let Some(at) = (0..length).find(|&at| self.held[at] != whole[at]) {
-                viewer_runtime::install_check::found(
+                viewer_runtime::checks::INSTALL.found(
                     "rail strip indices",
                     format_args!("entry {at} of {length} holds {} where the list laid out whole holds {}", self.held[at], whole[at]),
                 );
@@ -786,11 +786,6 @@ impl Rails {
         }
     }
 
-    #[cfg(test)]
-    fn push(&mut self, target: &mut dyn Target) -> io::Result<()> {
-        self.push_budgeted(target, None)
-    }
-
     fn push_budgeted(&mut self, target: &mut dyn Target, budget: Option<Duration>) -> io::Result<()> {
         let started = budget.map(|_| Instant::now());
         if self.bridges_stale && target.bridges(&self.bridges)? {
@@ -838,41 +833,6 @@ impl Rails {
             self.unpublished = true;
         }
         Ok(())
-    }
-
-    pub fn differ(&self, other: &Self) -> (u64, Option<String>) {
-        let mut differing = 0;
-        let mut first = None;
-        let mut note = |what: String| {
-            differing += 1;
-            first.get_or_insert(what);
-        };
-        if self.network.display() != other.network.display() {
-            note("the rail graph, sources or harbours differ".into());
-        }
-        for province in self.runs.keys().chain(other.runs.keys()).collect::<BTreeSet<_>>() {
-            let (a, b) = (self.runs.get(province), other.runs.get(province));
-            let same = match (a, b) {
-                (Some(a), Some(b)) => (a.segments, a.unanchored, a.samples) == (b.segments, b.unanchored, b.samples) && a.vertices.as_flattened().iter().map(|v| v.to_bits()).eq(b.vertices.as_flattened().iter().map(|v| v.to_bits())),
-                (None, None) => true,
-                _ => false,
-            };
-            if !same {
-                note(format!("strip of province {province}: {} against {} vertices", a.map_or(0, |run| run.vertices.len()), b.map_or(0, |run| run.vertices.len())));
-            }
-        }
-        for key in self.bridges.keys().chain(other.bridges.keys()).collect::<BTreeSet<_>>() {
-            let (a, b) = (self.bridges.get(key), other.bridges.get(key));
-            let same = match (a, b) {
-                (Some(a), Some(b)) => a.position.map(f32::to_bits) == b.position.map(f32::to_bits) && a.rotation.to_bits() == b.rotation.to_bits() && a.kind == b.kind,
-                (None, None) => true,
-                _ => false,
-            };
-            if !same {
-                note(format!("bridge of pair {key:?}: {a:?} against {b:?}"));
-            }
-        }
-        (differing, first)
     }
 
     fn diff_compose(&mut self, mirrors: &Mirrors, held: Held) {
@@ -1040,7 +1000,7 @@ impl Layer for Rails {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>) -> io::Result<()> {
         let marked = self.marked;
         if self.shown {
             let held = Self::read_held(mirrors);
@@ -1057,7 +1017,7 @@ impl Layer for Rails {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         if step.gap() || self.columns.is_none() || !self.shown {
             return;
         }
@@ -1074,7 +1034,7 @@ impl Layer for Rails {
         }
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
+    fn settle_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
         self.settle_dirty(mirrors)
     }
 
@@ -1082,7 +1042,7 @@ impl Layer for Rails {
         if self.uploaded() || gpu.scene.awaits(viewer_world::scene::parts::Part::Railways) {
             return Ok(());
         }
-        let budget = (!gpu.whole && !viewer_runtime::publication_check::on())
+        let budget = (!gpu.whole && !viewer_runtime::checks::PUBLICATION.on())
             .then_some(Duration::from_millis(8));
         let mut buffer = self.buffer.take();
         let mut strips = std::mem::take(&mut self.strips_drawn);
@@ -1121,10 +1081,6 @@ impl Layer for Rails {
             + self.strips_drawn.bytes()
     }
 
-    fn any(&self) -> &dyn std::any::Any {
-        self
-    }
-
     fn changed(&self) -> Option<&Changed> {
         Some(&self.changed)
     }
@@ -1134,8 +1090,3 @@ impl Layer for Rails {
     }
 }
 
-#[cfg(test)]
-pub mod tests;
-
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support;

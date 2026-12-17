@@ -159,9 +159,7 @@ fn held_levels(seen: &Seen) -> Vec<Value> {
 
 fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<UpgradesModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let t = &state.table;
     let c = Column(state);
     let at = |key: &str| c.at(key);

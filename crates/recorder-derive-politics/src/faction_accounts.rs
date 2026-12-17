@@ -267,7 +267,3 @@ impl Writer for FactionAccounts {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "faction_accounts/tests.rs"]
-mod tests;

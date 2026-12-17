@@ -17,23 +17,7 @@ impl BitMask {
         }
     }
 
-    pub fn empty_ref() -> &'static Self {
-        static EMPTY: BitMask = BitMask::empty();
-        &EMPTY
-    }
 
-    pub fn from_bools(values: &[bool]) -> Self {
-        let mut bits = vec![0u8; values.len().div_ceil(8)];
-        for (i, &v) in values.iter().enumerate() {
-            if v {
-                bits[i >> 3] |= 1 << (i & 7);
-            }
-        }
-        Self {
-            bits,
-            len: values.len(),
-        }
-    }
 
     pub fn from_packed(bits: Vec<u8>, len: usize) -> Option<Self> {
         (bits.len() == len.div_ceil(8)).then_some(Self { bits, len })
@@ -103,9 +87,6 @@ pub fn world_from_pixel(map_height: u32, x: f32, y: f32) -> (f32, f32) {
     (x, map_height as f32 - 1.0 - y)
 }
 
-pub fn pixel_from_world(map_height: u32, x: f32, z: f32) -> (f32, f32) {
-    (x, map_height as f32 - 1.0 - z)
-}
 
 #[derive(Clone, Copy, Debug)]
 pub struct HeightField<'a> {
@@ -217,18 +198,6 @@ impl HeightField<'_> {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn height_at_world(&self, x: f32, z: f32) -> f32 {
-        let (column, row) = pixel_from_world(self.height, x, z);
-        let column = ((column + 0.5).floor() as i64).rem_euclid(i64::from(self.width)) as usize;
-        let row = ((row + 0.5).floor() as i64).clamp(0, i64::from(self.height) - 1) as usize;
-        let sample = self
-            .values
-            .get(row * (self.width as usize) + column)
-            .copied()
-            .unwrap_or(0);
-        f32::from(sample) * HEIGHT_SCALE
-    }
 }
 
 pub fn pixel(width: u32, height: u32, x: f32, z: f32) -> Option<usize> {
@@ -257,9 +226,6 @@ impl ProvinceMap<'_> {
             .filter(|id| *id != 0)
     }
 }
-
-#[cfg(test)]
-mod tests;
 
 impl ProvinceMap<'_> {
     pub fn is_well_formed(&self) -> bool {

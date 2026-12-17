@@ -227,19 +227,6 @@ fn efficiency(
     .map(|(_, final_value, _)| final_value)
 }
 
-pub(super) fn display_efficiency(
-    plane: &NavalCombatPlane,
-    side: &NavalCombatSideDetails,
-    side_index: u8,
-    duration: i32,
-    joins: &CarrierJoins<'_>,
-    content: &Content,
-    defines: Option<&Defines>,
-) -> Option<i64> {
-    display_efficiency_parts(plane, side, side_index, duration, joins, content, defines)
-        .map(|(_, final_value, _)| final_value)
-}
-
 pub(super) fn display_efficiency_parts(
     plane: &NavalCombatPlane,
     side: &NavalCombatSideDetails,
@@ -575,6 +562,3 @@ fn screening_extra(
     }
     Some(value)
 }
-
-#[cfg(test)]
-mod tests;

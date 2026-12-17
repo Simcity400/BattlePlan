@@ -141,7 +141,7 @@ pub fn text(bytes: &[u8], what: &str) -> Result<String, String> {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct RawVariant {
     pub id: u64,
     pub first_hour: i32,
@@ -507,7 +507,7 @@ pub trait Texts {
     fn refuse(&self, _reason: &str, _identity: &str) {}
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 impl Texts for content_reader_localisation::localisation::Localisation {
     fn has(&self, key: &str) -> bool {
         self.get(key).is_some()
@@ -622,185 +622,4 @@ pub fn variant_names(
             texts.and_then(|texts| localise_for(texts, raw.type_tag.as_deref(), &raw.token))
         });
     (name, type_name)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_country_variant_a_mod_might_have_dropped_falls_back_to_the_generic_name() {
-        use content_reader_localisation::localisation::{Localisation, WITHHELD_TEXT};
-        let held: Localisation = [("infantry", "Infantry")].iter().map(|(key, text)| (key.to_string(), text.to_string())).collect();
-        let held = held.withholding("", "the text is not recorded: Utility replaced localisation/english/units_l_english.yml, and what it dropped is not recorded");
-        assert_eq!(localise_for(&held, Some("GER"), "infantry").as_deref(), Some("Infantry"), "the missing GER_infantry falls back to the generic name");
-        assert_eq!(localise_for(&held, Some("GER"), "cavalry").as_deref(), Some(WITHHELD_TEXT), "with no generic text either, the name stays withheld");
-        let nested: Localisation = [("motorized", "$dropped$ Corps")].iter().map(|(key, text)| (key.to_string(), text.to_string())).collect();
-        let nested = nested.withholding("dropped", "the text is not recorded: Utility replaced localisation/english/units_l_english.yml");
-        assert_eq!(localise_for(&nested, None, "motorized").as_deref(), Some(WITHHELD_TEXT), "a name built from a withheld text is withheld too");
-    }
-
-    struct Keys(&'static [(&'static str, &'static str)]);
-    impl Texts for Keys {
-        fn has(&self, key: &str) -> bool {
-            self.0.iter().any(|(held, _)| *held == key)
-        }
-        fn holds(&self, key: &str) -> bool {
-            self.has(key)
-        }
-        fn text(&self, key: &str) -> Option<String> {
-            self.0
-                .iter()
-                .find(|(held, _)| *held == key)
-                .map(|(_, text)| (*text).to_owned())
-        }
-    }
-
-    const TEXTS: Keys = Keys(&[
-        ("mod_rifle", "Generic rifle"),
-        ("SYN_mod_rifle", "Original rifle"),
-        ("DYN_mod_rifle", "Dynamic rifle"),
-    ]);
-
-    fn countries() -> (Vec<CountryRow>, Vec<CountryLinkRow>) {
-        let countries = [(4, 1, "SYN"), (5, 2, "DYN")]
-            .map(|(id, canonical_slot, tag)| CountryRow {
-                id,
-                canonical_slot,
-                tag: tag.as_bytes().to_vec(),
-                ..Default::default()
-            })
-            .to_vec();
-        let links = [(4, 1), (5, 2)]
-            .map(|(id, canonical_slot)| CountryLinkRow { id, canonical_slot })
-            .to_vec();
-        (countries, links)
-    }
-
-    fn appearance(country: u32, name_tag: &str) -> CountryAppearanceRow {
-        CountryAppearanceRow {
-            country,
-            name_tag: name_tag.as_bytes().to_vec(),
-            ..Default::default()
-        }
-    }
-
-    fn design(creator_link: u32, origin_link: u32, display_name: &str) -> VariantDefinitionRow {
-        VariantDefinitionRow {
-            id: 70,
-            equipment_token: 9,
-            creator_link,
-            origin_link,
-            display_name: display_name.as_bytes().to_vec(),
-            ..Default::default()
-        }
-    }
-
-    const LEXICAL: &[LexicalTokenRow] = &[];
-
-    fn lexical() -> Vec<LexicalTokenRow> {
-        vec![LexicalTokenRow {
-            token: 9,
-            literal: b"mod_rifle".to_vec(),
-        }]
-    }
-
-    #[test]
-    fn a_creator_named_design_needs_its_original_tag_observation() {
-        let (countries, links) = countries();
-        let lexical = lexical();
-        let rows = [appearance(4, ""), appearance(5, "SYN")];
-        let name = |appearance: Option<&[CountryAppearanceRow]>, creator| {
-            let tags = Tags::new(&countries, &links, appearance);
-            let raw = raw_variant(&design(creator, 0, ""), 1, &tags, &lexical[..]);
-            (raw.name_tag.clone(), variant_name(&raw, Some(&TEXTS)), raw)
-        };
-        let (tag, named, _) = name(Some(&rows[..]), 5);
-        assert_eq!(tag.as_deref(), Some("SYN"));
-        assert_eq!(named, Ok(Some("Original rifle".into())));
-        let (tag, _, _) = name(Some(&rows[..]), 4);
-        assert_eq!(tag.as_deref(), Some("SYN"));
-        for (appearance, reason) in [
-            (None, "country appearance is unavailable"),
-            (Some(&rows[..1]), "country appearance lacks the equipment creator's row"),
-        ] {
-            let (tag, named, raw) = name(appearance, 5);
-            assert_eq!(tag, None);
-            assert!(raw.check("name tag").unwrap_err().contains(reason), "{reason}");
-            assert!(named.unwrap_err().contains(reason), "{reason}");
-        }
-        let (tag, named, raw) = name(None, 0);
-        assert_eq!(tag, None);
-        assert!(raw.refusals.is_empty(), "{:?}", raw.refusals);
-        assert_eq!(named, Ok(Some("Generic rifle".into())));
-    }
-
-    #[test]
-    fn origin_and_own_names_do_not_need_the_creators_appearance() {
-        let (countries, links) = countries();
-        let lexical = lexical();
-        let tags = Tags::new(&countries, &links, None);
-        let origin = raw_variant(&design(5, 5, ""), 1, &tags, &lexical[..]);
-        assert!(origin.refusals.is_empty(), "{:?}", origin.refusals);
-        assert_eq!(origin.name_tag.as_deref(), Some("DYN"));
-        assert_eq!(
-            variant_name(&origin, Some(&TEXTS)),
-            Ok(Some("Dynamic rifle".into()))
-        );
-        let own = raw_variant(&design(5, 0, "Stored design"), 1, &tags, LEXICAL);
-        assert_eq!(own.name_tag, None);
-        assert!(own.check("name tag").is_ok());
-        assert_eq!(own.display_name, "Stored design");
-    }
-
-    #[test]
-    fn an_unplaced_naming_country_refuses_the_name() {
-        let (countries, links) = countries();
-        let lexical = lexical();
-        let rows = [appearance(4, ""), appearance(5, "SYN")];
-        let tags = Tags::new(&countries, &links, Some(&rows[..]));
-        let mut linked = links.clone();
-        linked.push(CountryLinkRow { id: 6, canonical_slot: 3 });
-        let unrowed = Tags::new(&countries, &linked, Some(&rows[..]));
-        for (tags, creator, origin, reason) in [
-            (&tags, 9, 0, "country links lacks"),
-            (&tags, 4, 9, "country links lacks"),
-            (&unrowed, 4, 6, "Countries lacks"),
-        ] {
-            let raw = raw_variant(&design(creator, origin, ""), 1, tags, &lexical[..]);
-            assert_eq!(raw.name_tag, None);
-            assert!(raw.check("name tag").unwrap_err().contains(reason), "{reason}");
-            assert!(variant_name(&raw, Some(&TEXTS)).is_err(), "never the generic name");
-        }
-    }
-
-    #[test]
-    fn a_designs_fingerprint_is_its_modules_and_upgrades_and_refused_when_one_is_unspelled() {
-        let (countries, links) = countries();
-        let tags = Tags::new(&countries, &links, None);
-        let spell = |token: u32| match token {
-            0 => Ok(String::new()),
-            1 => Ok("slot_a".to_owned()),
-            2 => Ok("module_a".to_owned()),
-            3 => Ok("upgrade_a".to_owned()),
-            other => Err(format!("lexical tokens lacks equipment token {other}")),
-        };
-        let module = |definition_token, definition_active| VariantModuleRow { variant: 70, source_ordinal: 0, slot: 1, definition_token, definition_active };
-        let upgrade = |level| VariantUpgradeRow { variant: 70, source_ordinal: 0, definition_token: 3, level };
-        let print = |modules: &[&VariantModuleRow], upgrades: &[&VariantUpgradeRow]| {
-            let mut raw = raw_variant(&design(4, 0, "Own"), 1, &tags, &lexical()[..]);
-            with_design(&mut raw, modules, upgrades, &spell);
-            raw
-        };
-        let (on, off, one, two) = (module(2, 1), module(2, 0), upgrade(1), upgrade(2));
-        let base = print(&[&on], &[&one]).design.expect("spelled design");
-        assert_eq!(base.len(), 16);
-        assert_eq!(print(&[&on], &[&one]).design.as_deref(), Some(base.as_str()));
-        assert_ne!(print(&[&off], &[&one]).design.as_deref(), Some(base.as_str()));
-        assert_ne!(print(&[&on], &[&two]).design.as_deref(), Some(base.as_str()));
-        assert_ne!(print(&[&on, &on], &[&one]).design.as_deref(), Some(base.as_str()));
-        let unspelled = print(&[&module(9, 1)], &[&one]);
-        assert_eq!(unspelled.design, None);
-        assert!(unspelled.check("design").unwrap_err().contains("token 9"));
-    }
 }

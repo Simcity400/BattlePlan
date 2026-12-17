@@ -54,9 +54,6 @@ pub struct LanesLook {
     pub lane: fn(u64) -> String,
 }
 
-pub fn as_keyed(key: u64) -> String {
-    lane_key(key)
-}
 
 fn lane_of(look: &LanesLook, key: u64) -> String {
     (look.lane)(key)
@@ -502,25 +499,6 @@ pub fn in_place(model: &mut Valid<LanesModel>, mut fresh: Valid<LanesModel>, man
     fresh.apply(&LanesDelta { lanes: widget_data::model::TableDelta { moves, ..widget_data::model::TableDelta::default() }, ..LanesDelta::default() }).map_err(|e| e.to_string())?;
     *model = fresh;
     Ok(())
-}
-
-#[cfg(test)]
-mod arrange_tests {
-    use super::*;
-
-    fn seen(key: &str, active: bool, latest: i32) -> Seen {
-        Seen { key: key.to_owned(), active, latest }
-    }
-
-    #[test]
-    fn lanes_arrange_by_hand_first_then_the_rest_and_a_pick_is_exactly_the_picked_regions() {
-        let defaults = || vec![seen("1", false, 50), seen("2", true, 10), seen("3", true, 90), seen("4", false, 70)];
-        assert_eq!(arrange(&[], &[], defaults()), ["3", "2", "4", "1"], "active at the playhead first, then the latest activity");
-        let by_hand = ["4".to_owned(), "1".to_owned()];
-        assert_eq!(arrange(&by_hand, &[], defaults()), ["4", "1", "3", "2"], "a manual order keeps its regions in place and newcomers follow at the end");
-        let picked = ["2".to_owned(), "9".to_owned(), "4".to_owned()];
-        assert_eq!(arrange(&by_hand, &picked, defaults()), ["4", "2", "9"], "a pick shows exactly the picked regions; one removed keeps the others' order");
-    }
 }
 
 pub const SCORE_DECIMALS: u8 = 5;

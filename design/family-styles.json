@@ -590,7 +590,6 @@
   "feedTitleFont": "type-body-strong"
  },
  "timeChart": {
-  "yAxisWidth": 44,
   "xAxisHeight": 22,
   "plotPadTop": 10,
   "plotGap": 8,
@@ -604,7 +603,6 @@
   "restStroke": "stroke-series-rest",
   "endDotRadius": 3.6,
   "endDotRing": 2,
-  "endLabelWidth": 132,
   "endLabelHeight": 15,
   "endLabelGap": 2,
   "edgeFadePx": 24,
@@ -1152,13 +1150,6 @@
   "fillInkDark": "fill-ink-dark",
   "fillInkLight": "fill-ink-light",
   "trackGround": "bar-track",
-  "emptyMark": {
-   "role": "text-tertiary",
-   "on": [
-    "panel",
-    "hoverBand"
-   ]
-  },
   "blankGround": "grid",
   "ownMark": "text-tertiary"
  },
@@ -2022,7 +2013,6 @@
   "exportNumberWidth": 72,
   "exportProgressHeight": 4,
   "menuWidth": 240,
-  "pickerWidth": 520,
   "pickerHeight": 420,
   "noticePadX": 12,
   "noticePadY": 10,

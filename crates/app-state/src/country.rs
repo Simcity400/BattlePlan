@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Token, Transition};
+use crate::machine::{Event, Ignored, Machine, Mint, Outcome, Token};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Check {
@@ -57,33 +57,11 @@ impl<'a> Followed<'a> {
     }
 }
 
-impl Kind for HeaderEvent {
-    fn kind(&self) -> &'static str {
-        match self {
-            HeaderEvent::Pick { .. } => "pick",
-            HeaderEvent::Choose { .. } => "choose",
-            HeaderEvent::Follow => "follow",
-            HeaderEvent::At { .. } => "at",
-            HeaderEvent::Resolved { .. } => "resolved",
-            HeaderEvent::Reset => "reset",
-        }
-    }
-}
-
 impl Event for HeaderEvent {
     fn reply(&self) -> Option<Token> {
         match self {
             HeaderEvent::Resolved { token, .. } => Some(*token),
             _ => None,
-        }
-    }
-}
-
-impl Kind for HeaderEffect {
-    fn kind(&self) -> &'static str {
-        match self {
-            HeaderEffect::Resolve { .. } => "resolve",
-            HeaderEffect::Dropped { .. } => "dropped",
         }
     }
 }
@@ -131,32 +109,6 @@ impl HeaderCountry {
 impl Machine for Header {
     type Event = HeaderEvent;
     type Effect = HeaderEffect;
-
-    const TABLE: &'static [Transition] = table! {
-        "player", "choose" => "choosing" ["resolve"];
-        "picked", "choose" => "choosing" ["resolve"];
-        "gone", "choose" => "choosing" ["resolve"];
-        "choosing", "choose" => "choosing" ["resolve"];
-        "choosing", "at" => "choosing";
-        "choosing", "resolved" => "picked";
-        "choosing", "resolved" => "picked" ["resolve"];
-        "choosing", "resolved" => "player" ["dropped"];
-        "choosing", "resolved" => "picked" ["dropped", "resolve"];
-        "choosing", "resolved" => "gone" ["dropped", "resolve"];
-        "choosing", "follow" => "player";
-        "choosing", "reset" => "player";
-        "picked", "follow" => "player";
-        "gone", "follow" => "player";
-        "picked", "at" => "picked" ["resolve"];
-        "gone", "at" => "gone" ["resolve"];
-        "picked", "resolved" => "picked";
-        "picked", "resolved" => "gone";
-        "gone", "resolved" => "picked";
-        "gone", "resolved" => "gone";
-        "picked", "reset" => "player";
-        "gone", "reset" => "player";
-    };
-    const RESTING: &'static [&'static str] = &["player", "picked", "gone"];
 
     fn step(&mut self, event: HeaderEvent) -> Outcome<HeaderEffect> {
         if let Some(token) = event.reply() {

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::campaign::Start;
-use dataset::categories;
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, categories};
 use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, Seam, Seed, Stored};
@@ -10,7 +10,6 @@ use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::rows::{Population, label, reason};
 use dataset::uncounted::Uncounted;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{ConversionSource, OutputPurpose, TableId};
 use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
@@ -573,28 +572,12 @@ impl Fold for Conversions {
         self.shown.settle()
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn takes_up_load_hour(&self) -> bool {
@@ -618,10 +601,7 @@ impl Fold for Conversions {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[handover::SHOWN, handover::KEYS, RUNS, SCALARS, LINES_SEEN, UNCOUNTED, UNCOUNTED + 1, START])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the conversions' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the conversions' loose fields are not one record")?;
         let (stale, refused) = handover::read("conversions' fields", bytes, |r| Ok((r.opt(|r| Ok(r.str()?.to_string()))?, r.bool()?)))?;
         self.stale = stale;
         self.refused = refused;

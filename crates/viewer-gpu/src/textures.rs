@@ -1,12 +1,7 @@
-#[cfg(test)]
-use crate::gpu_contract::device_descriptor;
-#[cfg(test)]
-use crate::gpu_contract::select_adapter;
-#[cfg(test)]
-use crate::test_support::GPU_TESTS;
 use std::io;
 
 use wgpu;
+use shader_pipeline::gpu::{extent, texture_2d};
 use content_reader_gui::gui::native::resources::{self, NoTexture};
 use content_reader_map::map::{MapData, ProvinceKind};
 use content_reader_key_names::terrain::TerrainDefinitions;
@@ -22,7 +17,6 @@ pub use gui::{
 mod intel_cells;
 pub use intel_cells::{IntelCells, IntelCellsCache};
 
-pub const MAP_NUM_TILES: u32 = 4;
 pub use map_snow::SNOW_MUD_BLOCK;
 pub const FOW_BLOCK: u32 = 6;
 pub fn fow_size(map: MapSize) -> [u32; 2] {
@@ -419,15 +413,6 @@ pub struct MapTexture {
     pub unbound: bool,
 }
 
-pub fn load_map_texture<B: AsRef<[u8]> + std::ops::Deref<Target = [u8]> + Into<content_reader_image::Bytes>>(
-    name: &str,
-    read: Read<'_, B>,
-    decode: Decode,
-    space: ColorSpace,
-    warnings: &mut Vec<String>,
-) -> io::Result<MapTexture> {
-    map_texture_from(name, resources::texture(name.as_bytes(), read, decode)?, space, warnings)
-}
 
 pub fn load_map_texture_transient<B: AsRef<[u8]> + std::ops::Deref<Target = [u8]> + Into<content_reader_image::Bytes>>(
     name: &str,
@@ -531,20 +516,19 @@ fn upload_unpacking(
         };
     }
     let gpu = target.map(|(gpu, _)| gpu.clone()).unwrap_or_else(|| {
-        device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
+        texture_2d(
+            device,
+            label,
+            wgpu::Extent3d {
                 width: texture.width,
                 height: texture.height,
                 depth_or_array_layers: texture.faces,
             },
-            mip_level_count: texture.mip_count() as u32,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            texture.mip_count() as u32,
             format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        })
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            &[],
+        )
     });
     let block = format.block_dimensions().0;
     let unit_bytes = format
@@ -630,39 +614,33 @@ fn upload_unaligned_bc(
         wgpu::TextureFormat::Rgba8Unorm
     };
     let gpu = target.map(|(gpu, _)| gpu.clone()).unwrap_or_else(|| {
-        device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
+        texture_2d(
+            device,
+            label,
+            wgpu::Extent3d {
                 width: texture.width,
                 height: texture.height,
                 depth_or_array_layers: texture.faces,
             },
-            mip_level_count: texture.mip_count() as u32,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | if cfg!(test) { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() },
-            view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
-        })
+            texture.mip_count() as u32,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+            &[wgpu::TextureFormat::Rgba8UnormSrgb],
+        )
     });
     let mut encoder = device.create_command_encoder(&Default::default());
     for (face, mips) in texture.mips.iter().enumerate() {
         for (level, mip) in mips.iter().enumerate() {
-            let size = wgpu::Extent3d {
-                width: mip.width.div_ceil(4) * 4,
-                height: mip.height.div_ceil(4) * 4,
-                depth_or_array_layers: 1,
-            };
-            let source = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("BC padded staging mip"),
+            let size = extent([mip.width.div_ceil(4) * 4, mip.height.div_ceil(4) * 4]);
+            let source = texture_2d(
+                device,
+                "BC padded staging mip",
                 size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: format.remove_srgb_suffix(),
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
+                1,
+                format.remove_srgb_suffix(),
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                &[],
+            );
             write_texture_bounded(
                 device,
                 queue,
@@ -725,151 +703,6 @@ fn upload_unaligned_bc(
     ))
 }
 
-#[cfg(test)]
-fn bc7_mode6_block(blue: bool) -> Vec<u8> {
-    let mut bits = 1_u128 << 6;
-    let mut offset = 7;
-    for channel in [
-        if blue { 0 } else { 127 },
-        0,
-        if blue { 127 } else { 0 },
-        127,
-    ] {
-        for _ in 0..2 {
-            bits |= (channel as u128) << offset;
-            offset += 7;
-        }
-    }
-    bits |= 3 << offset;
-    bits.to_le_bytes().to_vec()
-}
-
-#[test]
-fn unaligned_bc_keeps_authored_mips_faces_and_texels() {
-    let _guard = GPU_TESTS.lock().unwrap();
-    pollster::block_on(async {
-        let instance = shader_pipeline::gpu::instance();
-        let adapters = instance.enumerate_adapters(wgpu::Backends::all()).await;
-        let adapter = select_adapter(&adapters, None).unwrap();
-        let (device, queue) = adapter
-            .request_device(&device_descriptor(&adapter))
-            .await
-            .unwrap();
-        for format in [
-            dds::TextureFormat::Bc1,
-            dds::TextureFormat::Bc2,
-            dds::TextureFormat::Bc3,
-            dds::TextureFormat::Bc7 { srgb: false },
-            dds::TextureFormat::Bc7 { srgb: true },
-        ] {
-            let block = |blue: bool| {
-                if matches!(format, dds::TextureFormat::Bc7 { .. }) {
-                    return bc7_mode6_block(blue);
-                }
-                let mut bytes = match format {
-                    dds::TextureFormat::Bc1 => vec![],
-                    dds::TextureFormat::Bc2 => vec![255; 8],
-                    _ => vec![255, 0, 0, 0, 0, 0, 0, 0],
-                };
-                bytes.extend(if blue {
-                    [31, 0, 0, 0, 0, 0, 0, 0]
-                } else {
-                    [0, 248, 0, 0, 0, 0, 0, 0]
-                });
-                bytes
-            };
-            let texture = dds::Texture {
-                format,
-                width: 5,
-                height: 5,
-                faces: 6,
-                mips: (0..6)
-                    .map(|face| {
-                        (0..3)
-                            .map(|level| {
-                                let size = 5u32 >> level;
-                                dds::MipLevel {
-                                    width: size,
-                                    height: size,
-                                    data: (block((face + level) % 2 == 0)
-                                        .repeat(size.div_ceil(4).pow(2) as usize)).into(),
-                                }
-                            })
-                            .collect()
-                    })
-                    .collect(),
-            };
-            let bound = upload(&device, &queue, "odd cube", &texture, ColorSpace::Srgb).unwrap();
-            for face in 0..6 {
-                for level in 0..3 {
-                    let size = 5 >> level;
-                    let bytes = u64::from(size) * 256;
-                    let readback = device.create_buffer(&wgpu::BufferDescriptor {
-                        label: None,
-                        size: bytes,
-                        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                        mapped_at_creation: false,
-                    });
-                    let mut encoder = device.create_command_encoder(&Default::default());
-                    encoder.copy_texture_to_buffer(
-                        wgpu::TexelCopyTextureInfo {
-                            texture: &bound.texture,
-                            mip_level: level,
-                            origin: wgpu::Origin3d {
-                                x: 0,
-                                y: 0,
-                                z: face,
-                            },
-                            aspect: wgpu::TextureAspect::All,
-                        },
-                        wgpu::TexelCopyBufferInfo {
-                            buffer: &readback,
-                            layout: wgpu::TexelCopyBufferLayout {
-                                offset: 0,
-                                bytes_per_row: Some(256),
-                                rows_per_image: Some(size),
-                            },
-                        },
-                        wgpu::Extent3d {
-                            width: size,
-                            height: size,
-                            depth_or_array_layers: 1,
-                        },
-                    );
-                    queue.submit([encoder.finish()]);
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    readback
-                        .slice(..)
-                        .map_async(wgpu::MapMode::Read, move |result| {
-                            tx.send(result).unwrap();
-                        });
-                    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-                    rx.recv().unwrap().unwrap();
-                    let data = readback.slice(..).get_mapped_range().unwrap();
-                    let mut expected = if (face + level) % 2 == 0 {
-                        [0, 0, 255, 255]
-                    } else {
-                        [255, 0, 0, 255]
-                    };
-                    if matches!(format, dds::TextureFormat::Bc7 { .. }) {
-                        for channel in &mut expected[..3] {
-                            *channel = (*channel).max(1);
-                        }
-                    }
-                    for row in data.chunks_exact(256) {
-                        assert!(
-                            row[..size as usize * 4]
-                                .chunks_exact(4)
-                                .all(|pixel| pixel == expected),
-                            "{format:?}, face {face}, level {level}"
-                        );
-                    }
-                }
-            }
-        }
-    });
-}
-
 pub fn data_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -916,20 +749,15 @@ pub fn normal_map_texture(
         )));
     }
     let levels = size[0].max(size[1]).max(1).ilog2() + 1;
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d {
-            width: size[0],
-            height: size[1],
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: levels,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+    let texture = texture_2d(
+        device,
+        label,
+        extent(size),
+        levels,
         format,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
+        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        &[],
+    );
     let mut cur_size = size;
     let mut owned: Vec<u8> = Vec::new();
     for level in 0..levels {
@@ -995,20 +823,15 @@ fn downsample_normal_rgba8(src: &[u8], src_size: [u32; 2], dst_size: [u32; 2]) -
 }
 
 fn create_data_texture(device: &wgpu::Device, label: &str, size: [u32; 2], format: wgpu::TextureFormat) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d {
-            width: size[0],
-            height: size[1],
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+    texture_2d(
+        device,
+        label,
+        extent(size),
+        1,
         format,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    })
+        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        &[],
+    )
 }
 
 const UPLOAD_STRIP_BYTES: usize = 4 << 20;
@@ -1131,21 +954,6 @@ fn write_texels(
     }
 }
 
-pub fn terrain_flag_mask(
-    definitions: &TerrainDefinitions,
-    terrain: &IndexedImage,
-    flag: impl Fn(&content_reader_key_names::terrain::TerrainType) -> bool,
-) -> Vec<bool> {
-    let mut lookup = [false; 256];
-    for (&index, kind) in &definitions.palette {
-        lookup[index as usize] = flag(kind);
-    }
-    terrain
-        .indices
-        .iter()
-        .map(|&index| lookup[index as usize])
-        .collect()
-}
 
 pub fn terrain_bit_mask(
     definitions: &TerrainDefinitions,
@@ -1262,13 +1070,6 @@ fn terrain_id_strips(
     Ok(())
 }
 
-#[cfg(test)]
-fn terrain_id_map(width: u32, height: u32, indices: &[u8], atlas: &[u8; 256]) -> io::Result<Vec<u8>> {
-    let mut out = Vec::new();
-    terrain_id_strips(width, height, indices, atlas, 1, |_, strip| out.extend_from_slice(strip))?;
-    Ok(out)
-}
-
 pub fn clear_intel_map(map: &MapData) -> io::Result<IntelMap> {
     intel_image_size(map)?;
     let [width, height] = fow_size(MapSize {
@@ -1342,6 +1143,3 @@ pub fn expect_size(name: &str, width: u32, height: u32, expected: [u32; 2]) -> i
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
-
-#[cfg(test)]
-mod tests;

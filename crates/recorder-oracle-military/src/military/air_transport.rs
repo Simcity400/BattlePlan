@@ -200,6 +200,3 @@ fn raid(
         None => report.limitation("the air-wing writer omits null and stale raid references; a save certifies non-resolution but not their exact raw bits. A matched independent native read witness is required for those bits", format!("{label}.raid_reference.raw={}", reference.raw)),
     }
 }
-
-#[cfg(test)]
-mod tests;

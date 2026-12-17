@@ -150,18 +150,6 @@ pub fn write_journal(
     write_journal_with(directory, capture, campaign_id, segments, finish, UNIT_ORDINALS)
 }
 
-#[cfg(test)]
-pub fn write_journal_every(
-    directory: &Path,
-    capture: u32,
-    campaign_id: &[u8],
-    segments: &[Vec<Record>],
-    finish: bool,
-    unit_ordinals: u32,
-) -> io::Result<()> {
-    write_journal_with(directory, capture, campaign_id, segments, finish, unit_ordinals)
-}
-
 fn write_journal_with(
     directory: &Path,
     capture: u32,

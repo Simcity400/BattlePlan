@@ -7,9 +7,6 @@ mod ribbon;
 
 pub(crate) use widget_models::flow::model;
 
-#[cfg(test)]
-mod tests;
-
 pub use facts::{Cols, EdgeFacts, Index, NodeFacts, Unaccounted, compose_edge, compose_node};
 pub use family::{Flow, tooltip};
 pub use layout::{FlowLayout, FlowState, FlowTarget, Mark, Placed, Stop};

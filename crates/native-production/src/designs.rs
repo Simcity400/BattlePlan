@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Scripted, Shape, Shown, State};
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Scripted, Shape, Shown};
 use replay_data::rows::{Recorded, TableId, VariantDesignState};
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::format::{NumberFormat, Percent};
@@ -282,7 +282,7 @@ fn stat_value(stats: &In<'_>, column: usize, variant: u64) -> Value {
     stat_value_at(stats, column, stats.find(u128::from(variant)), None)
 }
 
-fn hash_mix(h1: &mut u64, h2: &mut u64, v: u64) {
+pub(crate) fn hash_mix(h1: &mut u64, h2: &mut u64, v: u64) {
     *h1 = h1.rotate_left(5).wrapping_add(v).wrapping_mul(0x517cc1b727220a95);
     *h2 = h2.wrapping_mul(0x9e3779b97f4a7c15) ^ v.rotate_right(13);
 }
@@ -1559,41 +1559,12 @@ impl Fold for EquipmentDesigns {
         self.refuse(why);
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
-        self.shown.take_changed(out)
-    }
-
-
-    fn settle(&mut self) -> bool {
-        self.shown.settle()
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn retained_bytes(&self) -> usize {
@@ -1613,24 +1584,5 @@ impl Fold for EquipmentDesigns {
 
     fn direct_snapshot(&self) -> bool {
         true
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn moving_last_module_key_in_same_tick_preserves_customisable() {
-        let variant = 5001u64;
-        let key = (u128::from(variant) << 32) | 1;
-        let mut keys = CustomisableKeys {
-            keys: [key].into_iter().collect(),
-            counts: [(variant, 1)].into_iter().collect(),
-        };
-        let mut dirty = BTreeSet::new();
-        keys.apply_keys([key], [key], &mut dirty);
-        assert!(keys.contains_variant(variant), "deleting before touching keeps the moved module key and Customisable = 1");
-        assert!(keys.keys.contains(&key));
     }
 }

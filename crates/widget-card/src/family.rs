@@ -25,7 +25,6 @@ impl Family for Card {
     type State = CardState;
     type Layout = CardLayout;
     type Target = CardTarget;
-    type Hover = Option<CardTarget>;
 
     fn expanded(state: &mut CardState, on: bool) -> bool {
         std::mem::replace(&mut state.every, on) != on
@@ -49,12 +48,8 @@ impl Family for Card {
         Some(crate::model::CardDelta { hour: Some(hour), meters: crate::meter::MeterDelta { hour: Some(hour), ..crate::meter::MeterDelta::default() }, ..crate::model::CardDelta::default() })
     }
 
-    fn layout(model: &CardModel, next: Option<&CardModel>, state: &CardState, body: Rect, cx: &Ctx<'_>) -> CardLayout {
-        layout::layout(model, next, state, body, cx)
-    }
-
-    fn relayout(model: &CardModel, next: Option<&CardModel>, state: &CardState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, Card>) -> CardLayout {
-        layout::relayout(model, next, state, body, cx, previous)
+    fn layout(model: &CardModel, next: Option<&CardModel>, state: &CardState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Card>>) -> CardLayout {
+        layout::layout(model, next, state, body, cx, previous)
     }
 
     fn marks(model: &CardModel, layout: &CardLayout, state: &CardState, cx: &Ctx<'_>, out: &mut Out<CardTarget>) {
@@ -86,34 +81,16 @@ impl Family for Card {
         (CardState { list, folded, every: state.every }, intents)
     }
 
-    fn hover(state: &CardState) -> Option<CardTarget> {
-        state.list.hover.clone()
-    }
-
-    fn hovered(state: &CardState, hover: Option<CardTarget>) -> CardState {
-        let mut state = state.clone();
-        state.list.hover = hover;
-        state
-    }
-
-    fn rest(_: &CardModel, _: &CardLayout, _: &Option<CardTarget>, rest: &widget_core::Rest<CardTarget>) -> Option<CardTarget> {
-        rest.over.as_ref().map(|h| h.target.clone())
+    fn list(state: &mut CardState) -> Option<&mut widget_core::ListState<CardTarget>> {
+        Some(&mut state.list)
     }
 
     fn pointed(model: &CardModel, state: &CardState, layout: &CardLayout) -> Option<CardTarget> {
         state.list.pointed(&layout.rows(model))
     }
 
-    fn scroll(state: &mut CardState) -> Option<&mut widget_core::Scroll> {
-        Some(&mut state.list.scroll)
-    }
-
     fn settle(model: &CardModel, layout: &CardLayout, state: &CardState) -> CardState {
         CardState { list: state.list.settled(&layout.rows(model)), folded: state.folded.clone(), every: state.every }
-    }
-
-    fn says_nothing(model: &CardModel, layout: &CardLayout) -> bool {
-        crate::marks::says_nothing(model, layout)
     }
 
     fn natural(model: &CardModel, layout: &CardLayout, _: &CardState) -> Option<widget_core::natural::Natural> {

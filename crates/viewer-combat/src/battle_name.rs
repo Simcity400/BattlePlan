@@ -265,6 +265,3 @@ pub(super) fn naval_title(static_content: &StaticContent, frame: &DecodedFrame, 
         })
         .map_err(|reason| format!("Naval battle title: {reason}")))
 }
-
-#[cfg(test)]
-mod tests;

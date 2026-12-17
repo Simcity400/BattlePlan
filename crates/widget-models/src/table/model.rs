@@ -1,11 +1,9 @@
 use std::sync::Arc;
 
 use scene_style::Density;
-use widget_data::model::{Codec, CodecError, Column, DeltaError, Log, LogDelta, Model, Paint, Reader, RowKey, Spec, Table, TableDelta, Writer};
+use widget_data::model::{Column, DeltaError, Log, LogDelta, Model, Paint, RowKey, Spec, Table, TableDelta};
 use widget_data::value::{Bound, Direction, Reason};
 use widget_data::{Art, Fixed, Format, Ratio, Text, TextValue, Value};
-
-use super::codec::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -27,26 +25,6 @@ pub enum Kind {
     Pair,
     Mark,
 }
-
-const KINDS: &[Kind] = &[
-    Kind::Figure,
-    Kind::OutOf,
-    Kind::Track,
-    Kind::Share,
-    Kind::TwoWay,
-    Kind::Shaded,
-    Kind::Skill,
-    Kind::Text,
-    Kind::Who,
-    Kind::Flags,
-    Kind::Icons,
-    Kind::Date,
-    Kind::WinRate,
-    Kind::Status,
-    Kind::Action,
-    Kind::Pair,
-    Kind::Mark,
-];
 
 impl Kind {
     pub fn numeric(self) -> bool {
@@ -86,8 +64,6 @@ pub enum Tone {
     Grey,
 }
 
-const TONES: &[Tone] = &[Tone::Plain, Tone::Secondary, Tone::Muted, Tone::Accent, Tone::Positive, Tone::Negative, Tone::Warning, Tone::Grey];
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Narrow {
     #[default]
@@ -96,8 +72,6 @@ pub enum Narrow {
     Primary,
     Total,
 }
-
-const NARROWS: &[Narrow] = &[Narrow::Keep, Narrow::Hide, Narrow::Primary, Narrow::Total];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Width {
@@ -108,8 +82,6 @@ pub enum Width {
     Wide,
     Cut,
 }
-
-const WIDTHS: &[Width] = &[Width::Auto, Width::Slim, Width::Text, Width::Wide, Width::Cut];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Part {
@@ -208,8 +180,6 @@ impl Order {
     }
 }
 
-const ORDERS: &[Order] = &[Order::Sorted, Order::Product, Order::ProductTies, Order::Stored];
-
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Stored {
     pub option: Arc<str>,
@@ -232,8 +202,6 @@ pub enum Ranks {
     Markers,
 }
 
-const RANKS: &[Ranks] = &[Ranks::Off, Ranks::On, Ranks::Markers];
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum BarsMode {
     Off,
@@ -242,19 +210,12 @@ pub enum BarsMode {
     All,
 }
 
-const BARS: &[BarsMode] = &[BarsMode::Off, BarsMode::Sorted, BarsMode::All];
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum NarrowMode {
     #[default]
     Hide,
     Scroll,
 }
-
-const NARROW_MODES: &[NarrowMode] = &[NarrowMode::Hide, NarrowMode::Scroll];
-
-const DENSITIES: &[Density] = &[Density::Compact, Density::Normal, Density::Comfortable];
-const DIRECTIONS: &[Direction] = &[Direction::Ascending, Direction::Descending];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Group {
@@ -290,8 +251,6 @@ pub enum Feed {
     Day,
     Cards,
 }
-
-pub const FEEDS: &[Feed] = &[Feed::Day, Feed::Cards];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Empty {
@@ -383,8 +342,6 @@ pub enum TipTone {
     Muted,
 }
 
-const TIP_TONES: &[TipTone] = &[TipTone::Default, TipTone::Positive, TipTone::Negative, TipTone::Muted];
-
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TipFigure {
     Value(Value, Format),
@@ -407,35 +364,6 @@ pub enum Restates {
     Column(Arc<str>),
     Note(Arc<str>),
     Sub,
-}
-
-const RESTATES_COLUMN: u8 = 0;
-const RESTATES_NOTE: u8 = RESTATES_COLUMN + 1;
-const RESTATES_SUB: u8 = RESTATES_NOTE + 1;
-
-impl Restates {
-    fn encode(&self, w: &mut Writer) {
-        match self {
-            Restates::Column(column) => {
-                w.u8(RESTATES_COLUMN);
-                w.str(column);
-            }
-            Restates::Note(column) => {
-                w.u8(RESTATES_NOTE);
-                w.str(column);
-            }
-            Restates::Sub => w.u8(RESTATES_SUB),
-        }
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        match r.u8()? {
-            RESTATES_COLUMN => Ok(Restates::Column(r.str()?)),
-            RESTATES_NOTE => Ok(Restates::Note(r.str()?)),
-            RESTATES_SUB => Ok(Restates::Sub),
-            tag => Err(CodecError::BadTag(tag)),
-        }
-    }
 }
 
 impl TipLine {
@@ -615,8 +543,6 @@ pub enum BandPart {
     Middle,
     Last,
 }
-
-const BAND_PARTS: &[BandPart] = &[BandPart::Single, BandPart::First, BandPart::Middle, BandPart::Last];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Band {
@@ -801,8 +727,6 @@ pub enum StatusMark {
     Lost,
 }
 
-const STATUS_MARKS: &[StatusMark] = &[StatusMark::Dot, StatusMark::Outline, StatusMark::Fill, StatusMark::Half, StatusMark::Cross, StatusMark::Dash, StatusMark::Won, StatusMark::Lost];
-
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Status {
     pub word: TextValue,
@@ -817,8 +741,6 @@ pub enum Glyph {
     Loss,
     Transfer,
 }
-
-const GLYPHS: &[Glyph] = &[Glyph::Helmet, Glyph::Place, Glyph::Loss, Glyph::Transfer];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Mark {
@@ -1332,645 +1254,3 @@ impl TableModel {
     }
 }
 
-impl Codec for Kind {
-    fn encode(&self, w: &mut Writer) {
-        put_tag(w, KINDS, self);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        read_tag(r, KINDS)
-    }
-}
-
-impl Codec for Part {
-    fn encode(&self, w: &mut Writer) {
-        w.str(&self.label);
-        opt_str(w, &self.operator);
-        w.opt(&self.missing, |w, m| m.encode(w));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Part { label: r.str()?, operator: read_opt_str(r)?, missing: r.opt(Reason::decode)? })
-    }
-}
-
-impl Codec for HeadGroup {
-    fn encode(&self, w: &mut Writer) {
-        match self {
-            HeadGroup::ShortOver => w.u8(0),
-            HeadGroup::Pair(a, b) => {
-                w.u8(1);
-                w.str(a);
-                w.str(b);
-            }
-            HeadGroup::Parts(p) => {
-                w.u8(u8::MAX);
-                list(w, p);
-            }
-        }
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(match r.u8()? {
-            0 => HeadGroup::ShortOver,
-            1 => HeadGroup::Pair(r.str()?, r.str()?),
-            u8::MAX => HeadGroup::Parts(arc_list(r)?),
-            t => return Err(CodecError::BadTag(t)),
-        })
-    }
-}
-
-impl Codec for Look {
-    fn encode(&self, w: &mut Writer) {
-        self.kind.encode(w);
-        put_u16(w, self.priority);
-        for b in [self.pinned, self.hideable, self.sortable, self.bars, self.hidden, self.grow, self.names, self.optional, self.led] {
-            w.bool(b);
-        }
-        opt_str(w, &self.short);
-        w.list(&self.widest, |w, s| w.str(s));
-        opt_str(w, &self.unit);
-        put_tag(w, TONES, &self.tone);
-        w.opt(&self.head, |w, h| h.encode(w));
-        put_tag(w, NARROWS, &self.narrow);
-        put_tag(w, WIDTHS, &self.width);
-        w.opt(&self.icon, |w, a| a.encode(w));
-        w.opt(&self.missing, |w, m| m.encode(w));
-        w.opt(&self.partial, |w, m| m.encode(w));
-        w.opt(&self.sort_by, |w, c| put_u16(w, *c));
-        w.opt(&self.subject, |w, s| s.encode(w));
-        opt_str(w, &self.inapplicable);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let kind = Kind::decode(r)?;
-        let priority = u16_of(r)?;
-        let (pinned, hideable, sortable, bars, hidden, grow, names, optional, led) = (r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?);
-        let short = read_opt_str(r)?;
-        let widest = r.list(Reader::str)?.into();
-        Ok(Look {
-            kind,
-            priority,
-            pinned,
-            hideable,
-            sortable,
-            bars,
-            hidden,
-            optional,
-            led,
-            short,
-            grow,
-            names,
-            widest,
-            unit: read_opt_str(r)?,
-            tone: read_tag(r, TONES)?,
-            head: r.opt(HeadGroup::decode)?,
-            narrow: read_tag(r, NARROWS)?,
-            width: read_tag(r, WIDTHS)?,
-            icon: r.opt(Art::decode)?,
-            missing: r.opt(Reason::decode)?,
-            partial: r.opt(Reason::decode)?,
-            sort_by: r.opt(u16_of)?,
-            subject: r.opt(Subject::decode)?,
-            inapplicable: read_opt_str(r)?,
-        })
-    }
-}
-
-impl Codec for Subject {
-    fn encode(&self, w: &mut Writer) {
-        w.opt(&self.art, |w, a| a.encode(w));
-        w.opt(&self.flag, |w, a| a.encode(w));
-        opt_str(w, &self.sub);
-        opt_str(w, &self.short);
-        opt_str(w, &self.mark);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Subject { art: r.opt(Art::decode)?, flag: r.opt(Art::decode)?, sub: read_opt_str(r)?, short: read_opt_str(r)?, mark: read_opt_str(r)? })
-    }
-}
-
-impl Codec for Group {
-    fn encode(&self, w: &mut Writer) {
-        w.str(&self.key);
-        self.label.encode(w);
-        w.i64(self.order);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Group { key: r.str()?, label: TextValue::decode(r)?, order: r.i64()? })
-    }
-}
-
-impl Codec for Pane {
-    fn encode(&self, w: &mut Writer) {
-        w.str(&self.key);
-        self.title.encode(w);
-        w.opt(&self.art, |w, a| a.encode(w));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Pane { key: r.str()?, title: TextValue::decode(r)?, art: r.opt(Art::decode)? })
-    }
-}
-
-impl Codec for Gap {
-    fn encode(&self, w: &mut Writer) {
-        put_i32(w, self.first);
-        put_i32(w, self.last);
-        self.kind.encode(w);
-        self.reason.encode(w);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Gap { first: i32_of(r)?, last: i32_of(r)?, kind: widget_data::model::Darkness::decode(r)?, reason: Reason::decode(r)? })
-    }
-}
-
-impl Codec for Empty {
-    fn encode(&self, w: &mut Writer) {
-        w.str(&self.message);
-        w.bool(self.unavailable);
-        w.opt(&self.unfiltered, |w, message| w.str(message));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Empty { message: r.str()?, unavailable: r.bool()?, unfiltered: r.opt(Reader::str)? })
-    }
-}
-
-impl Codec for TableSpec {
-    fn encode(&self, w: &mut Writer) {
-        list(w, &self.looks);
-        w.opt(&self.sort, |w, (c, d)| {
-            put_u16(w, *c);
-            put_tag(w, DIRECTIONS, d);
-        });
-        put_tag(w, ORDERS, &self.order);
-        put_tag(w, RANKS, &self.ranks);
-        put_tag(w, DENSITIES, &self.density);
-        put_tag(w, BARS, &self.bars);
-        put_tag(w, NARROW_MODES, &self.narrow);
-        w.bool(self.media);
-        w.bool(self.head);
-        w.opt(&self.top, |w, t| put_u32(w, *t));
-        list(w, &self.groups);
-        list(w, &self.panes);
-        w.opt(&self.log, |w, l| {
-            w.bool(l.by_date);
-            w.opt(&l.feed, |w, f| put_tag(w, FEEDS, f));
-        });
-        list(w, &self.gaps);
-        w.opt(&self.followed, |w, k| k.encode(w));
-        w.bool(self.emphasis);
-        w.list(&self.warnings, |w, s| w.str(s));
-        w.opt(&self.empty, |w, e| e.encode(w));
-        w.opt(&self.refused, |w, why| why.encode(w));
-        opt_str(w, &self.end_note);
-        opt_str(w, &self.title);
-        w.opt(&self.paged, |w, p| {
-            w.u64(p.newer);
-            w.u64(p.older);
-        });
-        w.opt(&self.noun, |w, (one, many)| {
-            w.str(one);
-            w.str(many);
-        });
-        opt_str(w, &self.foot_unit);
-        w.opt(&self.drill, |w, d| d.encode(w));
-        w.opt(&self.total, |w, t| t.encode(w));
-        w.list(&self.counts, |w, (key, n)| {
-            w.str(key);
-            w.u64(*n);
-        });
-        opt_str(w, &self.picks);
-        w.opt(&self.stored, |w, s| {
-            w.str(&s.option);
-            w.str(&s.reverse);
-            w.bool(s.reversed);
-            w.list(&s.columns, |w, (key, choice)| {
-                w.str(key);
-                w.str(choice);
-            });
-        });
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(TableSpec {
-            looks: arc_list(r)?,
-            sort: r.opt(|r| Ok((u16_of(r)?, read_tag(r, DIRECTIONS)?)))?,
-            order: read_tag(r, ORDERS)?,
-            ranks: read_tag(r, RANKS)?,
-            density: read_tag(r, DENSITIES)?,
-            bars: read_tag(r, BARS)?,
-            narrow: read_tag(r, NARROW_MODES)?,
-            media: r.bool()?,
-            head: r.bool()?,
-            top: r.opt(u32_of)?,
-            groups: arc_list(r)?,
-            panes: arc_list(r)?,
-            log: r.opt(|r| Ok(LogLook { by_date: r.bool()?, feed: r.opt(|r| read_tag(r, FEEDS))? }))?,
-            gaps: arc_list(r)?,
-            followed: r.opt(RowKey::decode)?,
-            emphasis: r.bool()?,
-            warnings: r.list(Reader::str)?.into(),
-            empty: r.opt(Empty::decode)?,
-            refused: r.opt(widget_data::missing::Missing::decode)?,
-            end_note: read_opt_str(r)?,
-            title: read_opt_str(r)?,
-            paged: r.opt(|r| Ok(Paged { newer: r.u64()?, older: r.u64()? }))?,
-            noun: r.opt(|r| Ok((r.str()?, r.str()?)))?,
-            foot_unit: read_opt_str(r)?,
-            drill: r.opt(widget_data::Drillable::decode)?,
-            total: r.opt(widget_data::frame::Total::decode)?,
-            counts: r.list(|r| Ok((r.str()?, r.u64()?)))?.into(),
-            picks: read_opt_str(r)?,
-            stored: r.opt(|r| Ok(Stored { option: r.str()?, reverse: r.str()?, reversed: r.bool()?, columns: r.list(|r| Ok((r.str()?, r.str()?)))?.into() }))?,
-        })
-    }
-}
-
-impl Codec for TipFigure {
-    fn encode(&self, w: &mut Writer) {
-        match self {
-            TipFigure::Value(v, f) => {
-                w.bool(false);
-                v.encode(w);
-                f.encode(w);
-            }
-            TipFigure::Text(t) => {
-                w.bool(true);
-                t.encode(w);
-            }
-        }
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(if r.bool()? { TipFigure::Text(TextValue::decode(r)?) } else { TipFigure::Value(Value::decode(r)?, Format::decode(r)?) })
-    }
-}
-
-impl Codec for TipLine {
-    fn encode(&self, w: &mut Writer) {
-        w.str(&self.label);
-        self.figure.encode(w);
-        put_tag(w, TIP_TONES, &self.tone);
-        w.bool(self.indent);
-        w.bool(self.divider);
-        w.bool(self.strong);
-        w.opt(&self.restates, |w, restates| restates.encode(w));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(TipLine { label: r.str()?, figure: TipFigure::decode(r)?, tone: read_tag(r, TIP_TONES)?, indent: r.bool()?, divider: r.bool()?, strong: r.bool()?, restates: r.opt(Restates::decode)? })
-    }
-}
-
-impl Codec for RowInfo {
-    fn encode(&self, w: &mut Writer) {
-        self.name.encode(w);
-        w.opt(&self.parent, |w, k| k.encode(w));
-        for b in [self.branch, self.open, self.total, self.muted, self.live] {
-            w.bool(b);
-        }
-        w.opt(&self.group, |w, g| put_u16(w, *g));
-        w.opt(&self.pane, |w, g| put_u16(w, *g));
-        w.opt(&self.hour, |w, h| put_i32(w, *h));
-        w.opt(&self.reveal, |w, h| put_i32(w, *h));
-        w.opt(&self.detail, |w, d| {
-            w.str(&d.detail);
-            w.str(&d.name);
-            w.str(&d.subject);
-        });
-        opt_str(w, &self.country);
-        opt_str(w, &self.tip_title);
-        opt_str(w, &self.tip_note);
-        list(w, &self.tips);
-        w.opt(&self.band, |w, names| w.list(names, |w, name| w.str(name)));
-        w.opt(&self.collect, |w, c| {
-            w.str(&c.into);
-            w.str(&c.option);
-        });
-        w.opt(&self.fold, |w, fold| match fold {
-            Fold::More(shown) => {
-                w.u8(0);
-                put_u16(w, *shown);
-            }
-            Fold::Fewer => w.u8(1),
-        });
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let name = TextValue::decode(r)?;
-        let parent = r.opt(RowKey::decode)?;
-        let (branch, open, total, muted, live) = (r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?);
-        Ok(RowInfo {
-            name,
-            parent,
-            branch,
-            open,
-            total,
-            muted,
-            live,
-            group: r.opt(u16_of)?,
-            pane: r.opt(u16_of)?,
-            hour: r.opt(i32_of)?,
-            reveal: r.opt(i32_of)?,
-            detail: r.opt(|r| Ok(Detail { detail: r.str()?, name: r.str()?, subject: r.str()? }))?,
-            country: read_opt_str(r)?,
-            tip_title: read_opt_str(r)?,
-            tip_note: read_opt_str(r)?,
-            tips: arc_list(r)?,
-            band: r.opt(|r| r.list(Reader::str).map(Arc::from))?,
-            collect: r.opt(|r| Ok(Collect { into: r.str()?, option: r.str()? }))?,
-            fold: r.opt(|r| match r.u8()? {
-                0 => Ok(Fold::More(u16_of(r)?)),
-                1 => Ok(Fold::Fewer),
-                tag => Err(CodecError::BadTag(tag)),
-            })?,
-        })
-    }
-}
-
-impl Codec for Who {
-    fn encode(&self, w: &mut Writer) {
-        self.name.encode(w);
-        w.opt(&self.paint, |w, p| p.encode(w));
-        w.opt(&self.art, |w, a| a.encode(w));
-        opt_text(w, &self.note);
-        w.opt(&self.sub, |w, s| s.encode(w));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Who { name: TextValue::decode(r)?, paint: r.opt(Paint::decode)?, art: r.opt(Art::decode)?, note: read_opt_text(r)?, sub: r.opt(TextValue::decode)? })
-    }
-}
-
-impl Codec for Segment {
-    fn encode(&self, w: &mut Writer) {
-        self.share.encode(w);
-        self.paint.encode(w);
-        w.bool(self.hatched);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Segment { share: Fixed::decode(r)?, paint: Paint::decode(r)?, hatched: r.bool()? })
-    }
-}
-
-impl Codec for Figure {
-    fn encode(&self, w: &mut Writer) {
-        self.value.encode(w);
-        for v in [&self.of, &self.bar, &self.sort] {
-            w.opt(v, |w, v| v.encode(w));
-        }
-        w.opt(&self.paint, |w, p| p.encode(w));
-        opt_text(w, &self.note);
-        opt_text(w, &self.prefix);
-        w.opt(&self.art, |w, a| a.encode(w));
-        list(w, &self.split);
-        list(w, &self.tips);
-        w.bool(self.alert);
-        w.bool(self.strong);
-        put_tag(w, TONES, &self.note_tone);
-        w.opt(&self.mark, |w, t| put_tag(w, TONES, t));
-        w.opt(&self.band, |w, b| {
-            put_tag(w, BAND_PARTS, &b.part);
-            w.bool(b.label);
-        });
-        w.opt(&self.format, |w, f| f.encode(w));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Figure {
-            value: Value::decode(r)?,
-            of: r.opt(Value::decode)?,
-            bar: r.opt(Value::decode)?,
-            sort: r.opt(Value::decode)?,
-            paint: r.opt(Paint::decode)?,
-            note: read_opt_text(r)?,
-            prefix: read_opt_text(r)?,
-            art: r.opt(Art::decode)?,
-            split: arc_list(r)?,
-            tips: arc_list(r)?,
-            alert: r.bool()?,
-            strong: r.bool()?,
-            note_tone: read_tag(r, TONES)?,
-            mark: r.opt(|r| read_tag(r, TONES))?,
-            band: r.opt(|r| Ok(Band { part: read_tag(r, BAND_PARTS)?, label: r.bool()? }))?,
-            format: r.opt(Format::decode)?,
-        })
-    }
-}
-
-impl Codec for Icon {
-    fn encode(&self, w: &mut Writer) {
-        self.art.encode(w);
-        text(w, &self.name);
-        w.opt(&self.count, |w, c| put_u32(w, *c));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Icon { art: Art::decode(r)?, name: read_text(r)?, count: r.opt(u32_of)? })
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CellTag {
-    Info,
-    Blank,
-    Figure,
-    Text,
-    Who,
-    Flags,
-    Icons,
-    IconsAbsent,
-    Hour,
-    WinRate,
-    Status,
-    Action,
-    Pair,
-    MarkArt,
-    MarkTile,
-    MarkGlyph,
-    FlagsAbsent,
-}
-
-const CELL_TAGS: &[CellTag] = &[
-    CellTag::Info,
-    CellTag::Blank,
-    CellTag::Figure,
-    CellTag::Text,
-    CellTag::Who,
-    CellTag::Flags,
-    CellTag::Icons,
-    CellTag::IconsAbsent,
-    CellTag::Hour,
-    CellTag::WinRate,
-    CellTag::Status,
-    CellTag::Action,
-    CellTag::Pair,
-    CellTag::MarkArt,
-    CellTag::MarkTile,
-    CellTag::MarkGlyph,
-    CellTag::FlagsAbsent,
-];
-
-impl Codec for TableCell {
-    fn encode(&self, w: &mut Writer) {
-        let t = match self {
-            TableCell::Info(_) => CellTag::Info,
-            TableCell::Blank => CellTag::Blank,
-            TableCell::Figure(_) => CellTag::Figure,
-            TableCell::Text(..) => CellTag::Text,
-            TableCell::Who(_) => CellTag::Who,
-            TableCell::Flags(FlagList::Listed(..)) => CellTag::Flags,
-            TableCell::Flags(FlagList::Absent(_)) => CellTag::FlagsAbsent,
-            TableCell::Icons(Icons::Listed(..)) => CellTag::Icons,
-            TableCell::Icons(Icons::Absent(_)) => CellTag::IconsAbsent,
-            TableCell::Hour(_) => CellTag::Hour,
-            TableCell::WinRate(_) => CellTag::WinRate,
-            TableCell::Status(_) => CellTag::Status,
-            TableCell::Action(_) => CellTag::Action,
-            TableCell::Pair(_) => CellTag::Pair,
-            TableCell::Mark(Mark::Art(_)) => CellTag::MarkArt,
-            TableCell::Mark(Mark::Tile(_)) => CellTag::MarkTile,
-            TableCell::Mark(Mark::Glyph(_)) => CellTag::MarkGlyph,
-        };
-        put_tag(w, CELL_TAGS, &t);
-        match self {
-            TableCell::Info(i) => i.encode(w),
-            TableCell::Blank => {}
-            TableCell::Figure(f) => f.encode(w),
-            TableCell::Text(t, n) => {
-                t.encode(w);
-                opt_text(w, n);
-            }
-            TableCell::Who(who) => who.encode(w),
-            TableCell::Flags(FlagList::Listed(f, partial)) => {
-                list(w, f);
-                w.opt(partial, |w, r| r.encode(w));
-            }
-            TableCell::Flags(FlagList::Absent(v)) | TableCell::Icons(Icons::Absent(v)) => v.encode(w),
-            TableCell::Icons(Icons::Listed(i, partial)) => {
-                list(w, i);
-                w.opt(partial, |w, r| r.encode(w));
-            }
-            TableCell::Hour(v) => v.encode(w),
-            TableCell::WinRate(r) => {
-                r.won.encode(w);
-                r.lost.encode(w);
-            }
-            TableCell::Status(s) => {
-                s.word.encode(w);
-                put_tag(w, STATUS_MARKS, &s.mark);
-                put_tag(w, TONES, &s.tone);
-            }
-            TableCell::Action(t) => text(w, t),
-            TableCell::Pair(p) => {
-                p.a.encode(w);
-                p.b.encode(w);
-                list(w, &p.split);
-            }
-            TableCell::Mark(Mark::Art(a) | Mark::Tile(a)) => a.encode(w),
-            TableCell::Mark(Mark::Glyph(g)) => put_tag(w, GLYPHS, g),
-        }
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(match read_tag(r, CELL_TAGS)? {
-            CellTag::Info => TableCell::Info(Box::new(RowInfo::decode(r)?)),
-            CellTag::Blank => TableCell::Blank,
-            CellTag::Figure => TableCell::Figure(Box::new(Figure::decode(r)?)),
-            CellTag::Text => TableCell::Text(TextValue::decode(r)?, read_opt_text(r)?),
-            CellTag::Who => TableCell::Who(Box::new(Who::decode(r)?)),
-            CellTag::Flags => TableCell::Flags(FlagList::Listed(arc_list(r)?, r.opt(Reason::decode)?)),
-            CellTag::FlagsAbsent => TableCell::Flags(FlagList::Absent(Value::decode(r)?)),
-            CellTag::Icons => TableCell::Icons(Icons::Listed(arc_list(r)?, r.opt(Reason::decode)?)),
-            CellTag::IconsAbsent => TableCell::Icons(Icons::Absent(Value::decode(r)?)),
-            CellTag::Hour => TableCell::Hour(Value::decode(r)?),
-            CellTag::WinRate => TableCell::WinRate(Box::new(WinRate::new(Value::decode(r)?, Value::decode(r)?))),
-            CellTag::Status => TableCell::Status(Box::new(Status { word: TextValue::decode(r)?, mark: read_tag(r, STATUS_MARKS)?, tone: read_tag(r, TONES)? })),
-            CellTag::Action => TableCell::Action(read_text(r)?),
-            CellTag::Pair => TableCell::Pair(Box::new(PairCell { a: Value::decode(r)?, b: Value::decode(r)?, split: arc_list(r)? })),
-            CellTag::MarkArt => TableCell::Mark(Mark::Art(Art::decode(r)?)),
-            CellTag::MarkTile => TableCell::Mark(Mark::Tile(Art::decode(r)?)),
-            CellTag::MarkGlyph => TableCell::Mark(Mark::Glyph(read_tag(r, GLYPHS)?)),
-        })
-    }
-}
-
-impl Codec for Store {
-    fn encode(&self, w: &mut Writer) {
-        match self {
-            Store::Keyed(t) => {
-                w.bool(false);
-                t.encode(w);
-            }
-            Store::Tail(l) => {
-                w.bool(true);
-                l.encode(w);
-            }
-        }
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(if r.bool()? { Store::Tail(Log::decode(r)?) } else { Store::Keyed(Table::decode(r)?) })
-    }
-}
-
-impl Codec for StoreDelta {
-    fn encode(&self, w: &mut Writer) {
-        match self {
-            StoreDelta::Keyed(d) => {
-                w.u8(0);
-                d.encode(w);
-            }
-            StoreDelta::Tail(d) => {
-                w.u8(1);
-                d.encode(w);
-            }
-            StoreDelta::Reset(s) => {
-                w.u8(u8::MAX);
-                s.encode(w);
-            }
-        }
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(match r.u8()? {
-            0 => StoreDelta::Keyed(TableDelta::decode(r)?),
-            1 => StoreDelta::Tail(LogDelta::decode(r)?),
-            u8::MAX => StoreDelta::Reset(Store::decode(r)?),
-            t => return Err(CodecError::BadTag(t)),
-        })
-    }
-}
-
-impl Codec for TableModel {
-    fn encode(&self, w: &mut Writer) {
-        put_i32(w, self.hour);
-        self.spec.encode(w);
-        self.rows.encode(w);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let hour = i32_of(r)?;
-        let spec = TableSpec::decode(r)?;
-        let rows = Store::decode(r)?;
-        Ok(TableModel::new(hour, spec, rows))
-    }
-}
-
-impl Codec for TableModelDelta {
-    fn encode(&self, w: &mut Writer) {
-        w.opt(&self.hour, |w, h| put_i32(w, *h));
-        w.opt(&self.spec, |w, s| s.encode(w));
-        w.opt(&self.rows, |w, d| d.encode(w));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(TableModelDelta { hour: r.opt(i32_of)?, spec: r.opt(TableSpec::decode)?, rows: r.opt(StoreDelta::decode)? })
-    }
-}

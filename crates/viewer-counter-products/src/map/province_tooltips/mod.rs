@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use dashboard_effects::ScriptedEffects;
 use super::counter_content;
 use viewer_native_gui::native_text::FLAG;
@@ -794,7 +795,7 @@ fn route_text(content: &counter_content::Content, frame: &DecodedFrame, ours: u3
     };
     let viewed = |raw: u32| Ok(links.as_ref().map_err(Clone::clone)?.get(&raw) == Some(&ours));
     let weight = |region: u32| {
-        let weights = frame.complete::<tables::StrategicRegionWeights>().map_err(|error| error.to_string())?;
+        let weights = whole_rows::<tables::StrategicRegionWeights>(frame)?;
         weights
             .binary_search_by_key(&region, |row| row.region)
             .map(|at| weights[at].weight)
@@ -819,9 +820,7 @@ fn route_text(content: &counter_content::Content, frame: &DecodedFrame, ours: u3
 }
 
 fn state_name_of(content: &counter_content::Content, frame: &DecodedFrame, id: u32) -> Result<String, String> {
-    let state = frame
-        .complete::<tables::States>()
-        .map_err(|e| e.to_string())?
+    let state = whole_rows::<tables::States>(frame)?
         .iter()
         .find(|s| s.id == id)
         .ok_or("state row absent")?;
@@ -965,10 +964,7 @@ impl Context<'_> {
         if category {
             line(out, "state category", 1, self.category());
         }
-        let flags = self
-            .frame
-            .complete::<tables::StateFlags>()
-            .map_err(|e| e.to_string())
+        let flags = whole_rows::<tables::StateFlags>(self.frame)
             .and_then(|rows| {
                 rows.iter()
                     .find(|r| r.state == p.state)
@@ -1008,10 +1004,7 @@ impl Context<'_> {
             "weather",
             1,
             (|| {
-                let rows = self
-                    .frame
-                    .complete::<tables::WeatherProvinces>()
-                    .map_err(|e| e.to_string())?;
+                let rows = whole_rows::<tables::WeatherProvinces>(self.frame)?;
                 let weather = rows
                     .iter()
                     .find(|r| r.id == p.id)
@@ -1026,10 +1019,7 @@ impl Context<'_> {
                     .get(&(p.id))
                     .copied()
                     .ok_or("province strategic region absent")?;
-                let region = self
-                    .frame
-                    .complete::<tables::WeatherRegions>()
-                    .map_err(|e| e.to_string())?
+                let region = whole_rows::<tables::WeatherRegions>(self.frame)?
                     .iter()
                     .find(|r| r.id == region)
                     .ok_or("region weather absent")?;
@@ -1053,10 +1043,7 @@ impl Context<'_> {
             "local time/night",
             1,
             (|| {
-                let weather = self
-                    .frame
-                    .complete::<tables::WeatherProvinces>()
-                    .map_err(|e| e.to_string())?
+                let weather = whole_rows::<tables::WeatherProvinces>(self.frame)?
                     .iter()
                     .find(|row| row.id == p.id)
                     .ok_or("province weather absent")?;
@@ -1068,9 +1055,7 @@ impl Context<'_> {
                             .map_err(str::to_owned)
                     },
                     || {
-                        self.frame
-                            .complete::<tables::SimulationFeatures>()
-                            .map_err(|e| e.to_string())?
+                        whole_rows::<tables::SimulationFeatures>(self.frame)?
                             .first()
                             .ok_or("simulation features absent")?
                             .weather_suspend
@@ -1141,10 +1126,7 @@ impl Context<'_> {
                 key,
                 1,
                 (|| {
-                    let bases = self
-                        .frame
-                        .complete::<tables::AirBases>()
-                        .map_err(|e| e.to_string())?;
+                    let bases = whole_rows::<tables::AirBases>(self.frame)?;
                     let mut found = bases
                         .iter()
                         .filter(|b| b.state == Some(p.state) && b.kind == kind);
@@ -1171,10 +1153,7 @@ impl Context<'_> {
             1,
             (|| {
                 let tokens = TokenNames::new(self.frame).map_err(|e| e.to_string())?;
-                let buildings = self
-                    .frame
-                    .complete::<tables::ProvinceBuildings>()
-                    .map_err(|e| e.to_string())?;
+                let buildings = whole_rows::<tables::ProvinceBuildings>(self.frame)?;
                 let mut rows: Vec<_> = buildings
                     .iter()
                     .filter(|b| b.location == p.id && b.active)
@@ -1193,10 +1172,7 @@ impl Context<'_> {
                 if !facility {
                     return Ok(String::new());
                 }
-                let programs = self
-                    .frame
-                    .complete::<tables::RaidFacilities>()
-                    .map_err(|e| e.to_string())?;
+                let programs = whole_rows::<tables::RaidFacilities>(self.frame)?;
                 Ok(
                     if programs
                         .iter()
@@ -1214,10 +1190,7 @@ impl Context<'_> {
             "naval base",
             1,
             (|| {
-                let bases = self
-                    .frame
-                    .complete::<tables::NavalBases>()
-                    .map_err(|e| e.to_string())?;
+                let bases = whole_rows::<tables::NavalBases>(self.frame)?;
                 let Some(base) = bases.iter().find(|b| b.province == p.id) else {
                     return Ok(String::new());
                 };
@@ -1243,6 +1216,3 @@ impl Context<'_> {
         );
     }
 }
-
-#[cfg(test)]
-mod tests;

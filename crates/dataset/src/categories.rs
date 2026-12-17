@@ -96,7 +96,6 @@ pub const CATEGORY_ART: ColumnSpec = ColumnSpec::new("category-art", CellKind::A
 pub const CATEGORY_KEY: ColumnSpec = ColumnSpec::new("category-key", CellKind::Text, "The game's interface_category token of the category, for grouping in any language; the six follow the game's order");
 
 pub const COLUMNS: [ColumnSpec; 4] = [FACTORY, CATEGORY, CATEGORY_ART, CATEGORY_KEY];
-pub const TEXT_KEYS: [&str; 3] = [FACTORY.key, CATEGORY.key, CATEGORY_KEY.key];
 
 fn known(text: &str) -> TextValue {
     Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason("This text is blank in the recording")), TextValue::Known)
