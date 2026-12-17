@@ -177,17 +177,41 @@ pub fn lines(side: &MapSide) -> Option<Vec<String>> {
     cached_lines(side, &mut Default::default())
 }
 
+const FACT_READS: [(TableId, &[&str]); 7] = [
+    (TableId::NavalBases, &["countries_unreadable"]),
+    (TableId::DivisionTemplateIcons, &["model_unreadable"]),
+    (TableId::ShipModels, &["counter"]),
+    (TableId::WeatherRegions, &["light_rain", "heavy_rain", "snow", "blizzard", "sandstorm"]),
+    (TableId::WeatherProvinces, &["display"]),
+    (TableId::Divisions, &[]),
+    (TableId::TaskForces, &[]),
+];
+
+type Fed = Vec<Option<(bool, Option<replay_data::Hour>, bool)>>;
+
+fn fed(side: &MapSide) -> Fed {
+    let mirrors = side.parts().map(|(mirrors, _)| mirrors);
+    FACT_READS
+        .iter()
+        .map(|&(table, fields)| {
+            let mirror = mirrors?.get(table)?;
+            let held = fields.iter().all(|&field| column(table, field).is_some_and(|at| mirror.holds(at)));
+            Some((mirror.complete(), mirror.head(), held))
+        })
+        .collect()
+}
+
 #[derive(Default)]
 pub(crate) struct FactsCache {
-    at: Option<(replay_data::Hour, u64)>,
+    at: Option<(replay_data::Hour, u64, Fed)>,
     findings: (RowFacts, Vec<String>),
 }
 
 pub(crate) fn cached_lines(side: &MapSide, cache: &mut FactsCache) -> Option<Vec<String>> {
     let hour = side.applied()?;
     let head = Head { side, hour };
-    let at = (hour, side.clock().epoch());
-    if cache.at != Some(at) {
+    let at = (hour, side.clock().epoch(), fed(side));
+    if cache.at.as_ref() != Some(&at) {
         cache.findings = facts(side);
         cache.at = Some(at);
     }

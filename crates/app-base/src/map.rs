@@ -240,6 +240,10 @@ impl MapView {
         self.held.as_ref()?.map.follow_provinces()
     }
 
+    pub fn report(&self) -> Option<embed::Report> {
+        self.held.as_ref()?.map.report()
+    }
+
     pub fn visual_mod_notes(&self) -> Vec<String> {
         self.held.as_ref().and_then(|held| held.map.visual_mod_notes()).unwrap_or_default()
     }

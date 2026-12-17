@@ -1999,19 +1999,19 @@ impl Document {
                     });
                     let map_and_regions = {
                         let _stage = viewer_runtime::load_record::stage("content.map");
-                        let (map, regions) = map_cache.map_and_regions(|| {
+                        map_cache.map_and_regions(|| {
                             let map = product_loader.map()?;
                             let regions = content_reader_regions::regions::read(&content.layers)?;
                             Ok((map, regions))
-                        })?;
-                        product_loader
-                            .reads
-                            .operand_bytes(b"cached/map", &map_cache.recorded_key().0);
-                        (Arc::new(map), regions)
+                        })
                     };
-                    let terrain = content_reader_layers::parallel::join(h_terrain)?;
-                    let defines = Arc::new(content_reader_layers::parallel::join(h_defines)?);
-                    Ok((map_and_regions, terrain, defines))
+                    let terrain = content_reader_layers::parallel::join(h_terrain);
+                    let defines = content_reader_layers::parallel::join(h_defines);
+                    let (map, regions) = map_and_regions?;
+                    product_loader
+                        .reads
+                        .operand_bytes(b"cached/map", &map_cache.recorded_key().0);
+                    Ok(((Arc::new(map), regions), terrain?, Arc::new(defines?)))
                 })?;
             for reason in &terrain.skipped {
                 warnings.push(format!(
@@ -2261,11 +2261,16 @@ impl Document {
                             )
                         })
                     });
-                    viewer_world::map_assets::load_with_products_and_bitmaps(
+                    let bitmaps = std::cell::Cell::new(Some(bitmaps));
+                    let loaded = viewer_world::map_assets::load_with_products_and_bitmaps(
                         layers, &defines, &art_defines, size, &default_map,
-                        || content_reader_layers::parallel::join(bitmaps),
+                        || content_reader_layers::parallel::join(bitmaps.take().expect("the asset bitmaps are joined once")),
                         &mut joined_warnings, texture_quality, decode,
-                    )
+                    );
+                    if let Some(unjoined) = bitmaps.take() {
+                        let _ = content_reader_layers::parallel::join(unjoined);
+                    }
+                    loaded
                 })?
             };
             let assets = Arc::new(assets);
@@ -3488,11 +3493,11 @@ impl Document {
                     let _s = viewer_runtime::load_record::stage("rest.with_snow");
                     products.with_prepared_snow(snow_content.finish(assets.post.volumes.winter()))
                 };
-                let map_modes = content_reader_layers::parallel::join(h_modes)?;
+                let map_modes = content_reader_layers::parallel::join(h_modes);
                 content_reader_layers::parallel::join(h_labels_anchors);
                 let (naval_dominance, naval_battle_names, defines_tuple) =
                     content_reader_layers::parallel::join(h_naval);
-                Ok((map_modes, naval_dominance, naval_battle_names, defines_tuple, products))
+                Ok((map_modes?, naval_dominance, naval_battle_names, defines_tuple, products))
             })?;
             let icons = MapIcons {
                 combat: Arc::new(combat_assets),

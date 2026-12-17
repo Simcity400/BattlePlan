@@ -7,7 +7,7 @@ pub const NOT_READ_BY_THE_MAP: &str = "not read by the map's layers here";
 
 pub fn seen_in(mirrors: Option<&Mirrors>, table: TableId, hour: Hour) -> Seen {
     let Some(mirror) = mirrors.and_then(|mirrors| mirrors.get(table)).filter(|mirror| mirror.head() == Some(hour)) else {
-        return Seen::Unavailable(NOT_READ_BY_THE_MAP.to_owned());
+        return Seen::NotRead;
     };
     match mirror.status() {
         Some(Status::Complete) => Seen::Complete,

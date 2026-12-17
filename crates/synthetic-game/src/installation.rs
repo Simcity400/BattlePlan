@@ -10,6 +10,7 @@ pub struct Installation {
     dlcs: Vec<Dlc>,
     mods: Vec<Mod>,
     user: Vec<(String, Vec<u8>)>,
+    settings: Vec<(String, String)>,
 }
 
 pub struct Dlc {
@@ -58,7 +59,13 @@ impl Installation {
             dlcs: Vec::new(),
             mods: Vec::new(),
             user: Vec::new(),
+            settings: Vec::new(),
         }
+    }
+
+    pub fn setting(mut self, key: &str, value: &str) -> Self {
+        self.settings.push((key.to_owned(), value.to_owned()));
+        self
     }
 
     pub fn file(mut self, path: &str, contents: impl AsRef<[u8]>) -> Self {
@@ -129,6 +136,7 @@ impl Installation {
         let game = &built.game_dir;
         let user = &built.user_dir;
         write(game, "hoi4.exe", &self.executable);
+        std::fs::create_dir_all(game.join("dlc")).expect("synthetic dlc folder");
         for (path, contents) in &self.game {
             write(game, path, contents);
         }
@@ -180,11 +188,11 @@ impl Installation {
                 enabled_mods.push(quoted(&descriptor));
             }
         }
-        write(
-            user,
-            "settings.txt",
-            format!("language={}", self.language).as_bytes(),
-        );
+        let mut settings = format!("language={}", self.language);
+        for (key, value) in &self.settings {
+            write!(settings, "\n{key}={value}").expect("writing to a String cannot fail");
+        }
+        write(user, "settings.txt", settings.as_bytes());
         write(
             user,
             "dlc_load.json",

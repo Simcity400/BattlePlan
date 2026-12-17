@@ -1,0 +1,517 @@
+## modes
+default: MAPMODE_DEFAULT_NAME
+strategic_air: MAPMODE_STRATEGIC_AIR_NAME
+strategic_navy: MAPMODE_STRATEGIC_NAVY_NAME
+operatives: MAPMODE_OPERATIVES_NAME
+states: MAPMODE_STATES_NAME
+supply: MAPMODE_SUPPLY_MAP_MODE_NAME (unavailable: Not in this recording: supply sources and hub amounts)
+resistance: MAPMODE_RESISTANCE_NAME
+compliance: MAPMODE_COMPLIANCE_NAME
+resources: MAPMODE_RESOURCES_NAME
+diplomacy: MAPMODE_DIPLOMACY_NAME
+factions: MAPMODE_FACTIONS_NAME
+players: MAPMODE_PLAYERS_NAME
+infrastructure: MAPMODE_INFRASTRUCTURE_NAME
+manpower: MAPMODE_MANPOWER_NAME
+ideology: MAPMODE_IDEOLOGY_NAME
+terrain: MAPMODE_TERRAIN_NAME
+raids: MAPMODE_RAIDS_NAME
+## layers
+political, mode_fills, vision, scripts at the head, intel, radar, weather, snow, sounds, strikes, map_text, convoys, ships, aircraft, units, orders, buildings, naval, engagements, intel icons, resource_icons, occupation_marks, relations, counters, land_markers, naval_markers, base_counters, gun_counters, air_mission_counters, rails, trains, names, labels
+## warnings, each with the hours, modes and views it appears in
+[everywhere] 1 2D reflection texture (map/terrain/reflection.dds): cube samples reproduce the native hardware GPU's zero result; native D3D11 software-driver results are device-dependent.
+[everywhere] 1 map-name font refusal: no bitmapfont is declared for tahoma_60; country and state names are not drawn.
+[everywhere] 4 provinces author neither a victory-point nor a defending unit stack, so their label stands at the engine's seeded default, the integer pixel centroid.
+[everywhere] A division's model follows the engine's own ladder: the template's saved model, then the equipment pair's saved model, authored graphic pools and conventional candidates, else the viewing country's fallback queues, then the recorded model number and sub-unit key under the cosmetic tag, tag, graphical culture and bare name, then the recorded camouflage. Template composition and model choices are recorded hourly, so a template edit reaches its figures within the hour; a template whose model inputs were unreadable that hour draws no model for its divisions, and its counters are unaffected. Equipment is recorded daily, with an hourly record of divisions deployed since; an existing division's mid-day equipment change reaches its figure at the next daily refresh; the country's stored best-variant candidates are daily too. A no-pair fallback whose rows name different entities takes the second row of the game's labelled option list, its labels built in the display language from the recorded variant names and country tags; a label that cannot be built refuses the figure by name. The window advances authored state clips and attachment transforms with presentation seed 0x414e494d XOR the unit handle; original clocks and RNG ordering are unrecorded. A time-zero dump preserves the default first pose. A standing figure's facing is a hash, because nothing records the heading the engine last turned it to.
+[everywhere] A naval counter draws both bars full. The engine averages each task force's own ratio over the fleet's visible members. Strength ratios need a maximum bounded below by 100, and organisation ratios need a live modifier-derived maximum; the Ships table records the two current values and neither maximum, so a damaged fleet's bars are drawn full rather than guessed against the fleet's own best ship. The capital-ship diamond is drawn, but nonempty capital counts, type icons, carrier air bases and supply crates require unrecorded ship flags, sprite keys, carrier registration and mission/supply state.
+[everywhere] Air ranges: 1 refused pass: maparrows declares no air_range symbolType
+[everywhere] Air transfer progress: 1 refused pass: maparrows declares no air_transfer_progress symbolType
+[everywhere] An air base draws no count beside it, and neither does a naval base. The engine fills the air base's wings_count with the planes based there over the base's capacity, and the naval base's txt_capacity with its own pair, but both blocks sit behind the map-mode selector — 2 for the air map mode and 1 for the naval one — and its other branch hides both boxes. The ordinary map mode hides both base count boxes. What the air box would say is computed and reported: the planes, the capacity, and whether the viewing country is shown the box at all, which needs a container at that base (recorded as AirBaseRegistrations), a state that is not demilitarised (recorded as StateFlags) and a positive container capacity word (recorded with the registration).
+[everywhere] Artwork, fonts and sounds come from the game installed now, not from the recording; names, numbers and the map are the recording's own, except text a chosen visual mod replaces on the map.
+[everywhere] Battle-plan arrows and their textures are read from gfx/maparrows, which is outside the content coverage policy and is not hash-verified.
+[everywhere] Battle-plan labels are not drawn: no bitmapfont is declared.
+[everywhere] Content: 3 file(s) read outside the recorded content coverage policy 1; these bytes are not hash-verified: gfx/maparrows/maparrows.txt, gfx/models/supply/railroad.dds, gfx/models/supply/railroad.shader.
+[everywhere] Counter items use the first admitted division. Source icons are province/visual buckets, and geographic columns rebuild their unit lists with the engine's first-fit predicate. Province occupant order and alternate templates use recorded inputs. Missing rows and unrecorded presentation insertion history can change plate order, grouping, flags and icons.
+[everywhere] Counters: their button sounds are not played: unit_counter_navy has no count_bg button
+[everywhere] Cursor: not shown: add_units: cursor slot binding is not verified for this build
+[everywhere] Cursor: not shown: assign_air: cursor slot binding is not verified for this build
+[everywhere] Cursor: not shown: attack_move: cursor slot binding is not verified for this build
+[everywhere] Cursor: not shown: chain_move: cursor slot binding is not verified for this build
+[everywhere] Cursor: not shown: chain_move_naval: cursor slot binding is not verified for this build
+[everywhere] Cursor: not shown: dragselect: cursor slot binding is not verified for this build
+[everywhere] Cursor: not shown: friendly_move: cursor slot binding is not verified for this build
+[everywhere] Cursor: not shown: move_to_enemy_province: cursor slot binding is not verified for this build
+[everywhere] Cursor: not shown: no_move: cursor slot binding is not verified for this build
+[everywhere] Cursor: not shown: normal: cursor slot binding is not verified for this build
+[everywhere] Cursor: not shown: ping_defensive: cursor slot binding is not verified for this build
+[everywhere] Cursor: not shown: ping_offensive: cursor slot binding is not verified for this build
+[everywhere] Faction-theatre hover outline is unavailable: FACTION_THEATER_HIGHLIGHT_COLOR_INDEX names no complete custom RGBA quad
+[everywhere] Field Counter presentation: Units follow recorded province occupant order. Columns are the native rebuild from cursor 0 over the camera-admitted sources in province and slot order: the game's own source array and cursor are presentation history of one client, so its column order, and the flag of a mixed-country plate (its first admitted division's), can differ from what the recording player saw. Order resolution, group colours and portrait directory operands are used when available. The NATO counter and counter colour options are the viewer's (from the user folder's settings.txt, switchable), not the recording player's, which no recording holds. Generated culture portraits remain unavailable; absent ArmyIconInputs rows use the true template.
+[everywhere] Field Map objects (fog of war on): a second building slot kind hides below 150, but no table records the kind, so those slots stay drawn. A slot with no province under its authored position is kept without a byte to judge it by. Hidden counts differ by pass: buildings count every fogged slot, air bases only the on-screen icons
+[everywhere] Field Naval counter presentation: Naval counters use recorded occupant and roster order, ship flags and maxima, mission and repair operands, fleet marker colours and naval pride references. Bars use the native strength and organisation formulas over visible members at sea and all members in port. Missing rows keep their stated per-table gaps; unknown reserve status does not merge fleets or draw a sea marker. Task forces at sea share their province's sources with land units and first-fit across the column's sources; a moving one stands at the settled route point, and one in combat has no counter. Uncertain: hull ties between equal-strength variants and port approximate-intel text. Unknown engagement-rule operands suppress order glyphs.
+[everywhere] Field ShipModels formation: The capital slot takes the first recorded roster ship with flag bit 6 or 22; support slots take bit 8 then bits 7/39 in roster order. The formation stands where its task force's counter does. Named locators, retained slots, node RNG, the formation's facing and earlier explicit graphical variant selection are unrecorded. Models use deterministic handle phase and authored default animation pose.
+[everywhere] GFX_leader_unknown is not drawn on recorded counters: interface/*.gfx declares no sprite GFX_leader_unknown
+[everywhere] GFX_mapicon_rocket_site is not drawn on recorded counters: interface/*.gfx declares no sprite GFX_mapicon_rocket_site
+[everywhere] GFX_onmap_unit_counter_empty is not drawn on map icons: interface/*.gfx declares no sprite GFX_onmap_unit_counter_empty
+[everywhere] HQ portraits: 0 character tokens, 0 distinct authored textures, decoded when a counter first draws them and kept while drawn; a texture that cannot be decoded is not drawn. Portrait textures outside the content coverage roots remain unverified. Formats before 23 draw the authored token and do not preserve runtime character portrait overrides or non-character portrait strings; format 23 resolves a recorded sprite identity against every declared sprite and a recorded texture path against this authored set only.
+[everywhere] Impact effect entity missile_explosion_entity is not available: its impacts have no effect
+[everywhere] Impact effect entity missile_explosion_entity_small is not available: its impacts have no effect
+[everywhere] Impact effect entity nuke_big_entity is not available: its impacts have no effect
+[everywhere] Impact effect entity nuke_entity is not available: its impacts have no effect
+[everywhere] Map buildings keep the destroyed-mesh hysteresis, and stay drawn above the update distance once created below it, from this viewer's own camera history since the last seek; a seek starts every slot healthy and uncreated, as a freshly loaded game does. A dump has no camera history unless --building-camera supplies it. Popup growth and the shared model creation allowance run on the viewer's frame clock; native capture-time presentation remains unrecorded.
+[everywhere] Map coasts: 1 refused coarse-terrain shore cap, so zoomed-out coasts can show the sea floor: gfx/FX/pdxmap.shader declares no static const float WATER_HEIGHT
+[everywhere] Map mode picker: the content stack declares no MapmodesInterface_Ingame template
+[everywhere] Map shader demilitarized: 1 refused pass: Map shader borders: 1 refused pass: border technique absent; retained program unavailable
+[everywhere] Map shader land borders: 1 refused pass: Map shader borders: 1 refused pass: border technique absent; retained program unavailable
+[everywhere] Map shader pass "aircraft" (gfx/FX/pdxmesh.shader): 0 differing source(s) []; 1 source error(s): missing shader gfx/FX/pdxmesh.shader; compiled content shader; binding and compilation failures are reported by the pass.
+[everywhere] Map shader pass "bridges" (gfx/FX/pdxmesh.shader): 0 differing source(s) []; 1 source error(s): missing shader gfx/FX/pdxmesh.shader; compiled content shader; binding and compilation failures are reported by the pass.
+[everywhere] Map shader pass "city sprawl" (gfx/FX/pdxmesh.shader): 0 differing source(s) []; 1 source error(s): missing shader gfx/FX/pdxmesh.shader; compiled content shader; binding and compilation failures are reported by the pass.
+[everywhere] Map shader pass "demilitarized borders" (gfx/FX/border.shader): 0 differing source(s) []; 1 source error(s): missing shader gfx/FX/border.shader; compiled content shader; binding and compilation failures are reported by the pass.
+[everywhere] Map shader pass "land borders" (gfx/FX/border.shader): 0 differing source(s) []; 1 source error(s): missing shader gfx/FX/border.shader; compiled content shader; binding and compilation failures are reported by the pass.
+[everywhere] Map shader pass "map arrows" (gfx/FX/zz_arrows.shader): 0 differing source(s) []; 1 source error(s): missing shader gfx/FX/zz_arrows.shader; compiled content shader; binding and compilation failures are reported by the pass.
+[everywhere] Map shader pass "map buildings" (gfx/FX/pdxmesh.shader): 0 differing source(s) []; 1 source error(s): missing shader gfx/FX/pdxmesh.shader; compiled content shader; binding and compilation failures are reported by the pass.
+[everywhere] Map shader pass "map frame" (gfx/FX/pdxmesh.shader): 0 differing source(s) []; 1 source error(s): missing shader gfx/FX/pdxmesh.shader; compiled content shader; binding and compilation failures are reported by the pass.
+[everywhere] Map shader pass "mesh shadow casters" (gfx/FX/pdxmesh.shader): 0 differing source(s) []; 1 source error(s): missing shader gfx/FX/pdxmesh.shader; compiled content shader; binding and compilation failures are reported by the pass.
+[everywhere] Map shader pass "railways" (gfx/models/supply/railroad.shader): 0 differing source(s) []; 1 source error(s): missing shader gfx/models/supply/railroad.shader; compiled content shader; binding and compilation failures are reported by the pass.
+[everywhere] Map shader pass "rivers" (gfx/FX/river.shader): 0 differing source(s) []; 1 source error(s): missing shader gfx/FX/river.shader; compiled content shader; binding and compilation failures are reported by the pass.
+[everywhere] Map shader pass "sea borders" (gfx/FX/border.shader): 0 differing source(s) []; 1 source error(s): missing shader gfx/FX/border.shader; compiled content shader; binding and compilation failures are reported by the pass.
+[everywhere] Map shader pass "sky" (gfx/FX/sky.shader): 0 differing source(s) []; 1 source error(s): missing shader gfx/FX/sky.shader; compiled content shader; binding and compilation failures are reported by the pass.
+[everywhere] Map shader pass "straits" (gfx/FX/strait.shader): 0 differing source(s) []; 1 source error(s): missing shader gfx/FX/strait.shader; compiled content shader; binding and compilation failures are reported by the pass.
+[everywhere] Map shader pass "terrain refraction" (gfx/FX/pdxmap.shader): 0 differing source(s) []; 1 source error(s): missing shader gfx/FX/pdxmap.shader; compiled content shader; binding and compilation failures are reported by the pass.
+[everywhere] Map shader pass "terrain shadow receiver" (gfx/FX/pdxmap.shader): 0 differing source(s) []; 1 source error(s): missing shader gfx/FX/pdxmap.shader; compiled content shader; binding and compilation failures are reported by the pass.
+[everywhere] Map shader pass "terrain" (gfx/FX/pdxmap.shader): 0 differing source(s) []; 1 source error(s): missing shader gfx/FX/pdxmap.shader; compiled content shader; binding and compilation failures are reported by the pass.
+[everywhere] Map shader pass "trains" (gfx/FX/pdxmesh.shader): 0 differing source(s) []; 1 source error(s): missing shader gfx/FX/pdxmesh.shader; compiled content shader; binding and compilation failures are reported by the pass.
+[everywhere] Map shader pass "tree shadow caster" (gfx/FX/tree.shader): 0 differing source(s) []; 1 source error(s): missing shader gfx/FX/tree.shader; compiled content shader; binding and compilation failures are reported by the pass.
+[everywhere] Map shader pass "tree shadow receiver" (gfx/FX/tree.shader): 0 differing source(s) []; 1 source error(s): missing shader gfx/FX/tree.shader; compiled content shader; binding and compilation failures are reported by the pass.
+[everywhere] Map shader pass "trees" (gfx/FX/tree.shader): 0 differing source(s) []; 1 source error(s): missing shader gfx/FX/tree.shader; compiled content shader; binding and compilation failures are reported by the pass.
+[everywhere] Map shader pass "unit models" (gfx/FX/pdxmesh.shader): 0 differing source(s) []; 1 source error(s): missing shader gfx/FX/pdxmesh.shader; compiled content shader; binding and compilation failures are reported by the pass.
+[everywhere] Map shader pass "water" (gfx/FX/pdxwater.shader): 0 differing source(s) []; 1 source error(s): missing shader gfx/FX/pdxwater.shader; compiled content shader; binding and compilation failures are reported by the pass.
+[everywhere] Map shader pass "weather and entity particles" (gfx/FX/particle.shader): 0 differing source(s) []; 1 source error(s): missing shader gfx/FX/particle.shader; compiled content shader; binding and compilation failures are reported by the pass.
+[everywhere] Map shader railways: 1 refused pass: skipped: output of land borders is unavailable
+[everywhere] Map shader rivers: 1 refused pass: skipped: output of land borders is unavailable
+[everywhere] Map shader sea borders: 1 refused pass: Map shader borders: 1 refused pass: border technique absent; retained program unavailable
+[everywhere] Map shader sky: 1 refused pass: Map shader sky: 1 refused pass: sky technique absent; retained program unavailable
+[everywhere] Map shader source audit: 24/35 affected passes, 0 distinct differing source/include file(s); all map passes use compiled content shaders; comparison is with the installed base game. 0 source/include file(s) are outside recorded content hash coverage and are not hash-verified.
+[everywhere] Map shader straits: 1 refused pass: Map shader straits: 1 refused pass: strait technique absent; retained program unavailable
+[everywhere] Map shader terrain: 1 refused pass: Map shader terrain: 1 refused pass: terrain absent; retained program unavailable
+[everywhere] Map shader underwater: 1 refused pass: Map shader terrain: 1 refused pass: underwater absent; retained program unavailable
+[everywhere] Map shader water: 1 refused pass: skipped: output of underwater is unavailable
+[everywhere] Meshes, animations and textures are read from gfx/models and gfx/entities, which are outside the content coverage policy and are not hash-verified; their .gfx and .asset descriptors are verified.
+[everywhere] Radar symbols: 1 refused pass: maparrows declares no radar symbolType
+[everywhere] Raid map icons are rebuilt for the viewing country from the recorded raids, raid target statuses, allowed raid types (the recorded player cache list, for the cache's own country; every other country's `allowed` evaluated at the shown hour, where an undecided one draws its offers grey and counted) and used ones, cooldowns and the raid scripts' inputs, as the game rebuilds its player cache when the player changes. An icon whose script input is unrecorded or unsupported is withheld and counted, and an offer is drawn enabled only when its launch gate is proved from recorded command power, stockpiles, units, sources and ranges; an offer the gate cannot decide, such as one waiting on an army or naval path search, is drawn grey and counted. A table the recorder reads daily or by slice is read as the recording last holds it. Offers are the player cache's rows: each built hour evaluates the next NRaids.MAX_TARGETS_TO_UPDATE_PER_FRAME targets from a rolling cursor, a paused hour one batch per frame until every target is current, and every other target shows its last evaluation. A seek, a step back, a branch change, a new recording or viewing country starts the cycle again at row 0, and a target not evaluated since draws nothing.
+[everywhere] Railway geography limitations: tied crossing inputs and the initial tied-pixel collection order are unrecorded. Province visibility history and the railway manager's hash-table draw order are unrecorded; strips use all provinces in ascending order. Port selection uses recorded naval-base levels instead of strategic-navy membership. Custom adjacency overrides and the transient rail fade are not reconstructed; matching native geography and presentation snapshots would settle these cases.
+[everywhere] Rivers are withheld and draw nothing: NDefines.NGraphics.RIVER_FADE_FROM (1) must exceed NDefines.NGraphics.RIVER_FADE_TO (1)
+[everywhere] Selected arrow routes use viewer-local selection and animation; particle retained state follows the viewer's submitted world, arrows, labels and meshes.
+[everywhere] Unit counter counts are not drawn: no bitmapfont is declared.
+[everywhere] Unit counters are drawn for the viewing country: with fog of war on, a stack it cannot see carries the game's own question-mark icon, a question mark in place of its count and no bars. Which stacks those are is decided from the recorded faction, war, subject and UnitIntel tables, and for a land stack from the greater of its detection level and the province byte the viewer rebuilds for the viewing country from the recorded simulation. An hour missing a unit-sight table, or whose province fog cannot be rebuilt, states so and draws those stacks in full. --fog off, the game's fow console switch, draws every stack in full, still as the viewing country.
+[everywhere] Unit models: not drawn: no land unit model is drawn at this view
+[everywhere] Unrecognised game build: this release was made for version 1.20.2.1 (hoi4.exe of 56600184 bytes, SHA-256 d4584fdaf659…), but the game is synthetic (hoi4.exe of 24 bytes, SHA-256 46916164cbb3…). Parts that fail their own checks on this build are withheld.
+[everywhere] Viewing country ZZA: as asked, whoever the recording's own player was, so allegiance colours, the battle plan, aircraft and what the map shows are ZZA's; fog of war on, so a stack ZZA has no intelligence on carries the game's own question mark and no bars, as the game draws it
+[everywhere] gfx/maparrows/maparrows.txt declares no arrowType active_raid_air; raid arrows that would use it are not drawn.
+[everywhere] gfx/maparrows/maparrows.txt declares no arrowType active_raid_ballistic; raid arrows that would use it are not drawn.
+[everywhere] gfx/maparrows/maparrows.txt declares no arrowType active_raid_land; raid arrows that would use it are not drawn.
+[everywhere] gfx/maparrows/maparrows.txt declares no arrowType active_raid_line; raid arrows that would use it are not drawn.
+[everywhere] gfx/maparrows/maparrows.txt declares no arrowType active_raid_naval; raid arrows that would use it are not drawn.
+[everywhere] gfx/maparrows/maparrows.txt declares no arrowType ag_child_defence_line; battle-plan orders that would use it are not drawn.
+[everywhere] gfx/maparrows/maparrows.txt declares no arrowType ag_defence_line; battle-plan orders that would use it are not drawn.
+[everywhere] gfx/maparrows/maparrows.txt declares no arrowType ag_defence_line_no_child; battle-plan orders that would use it are not drawn.
+[everywhere] gfx/maparrows/maparrows.txt declares no arrowType ag_move_thick; battle-plan orders that would use it are not drawn.
+[everywhere] gfx/maparrows/maparrows.txt declares no arrowType ag_offence_line; battle-plan orders that would use it are not drawn.
+[everywhere] gfx/maparrows/maparrows.txt declares no arrowType air_mission_direction; battle-plan orders that would use it are not drawn.
+[everywhere] gfx/maparrows/maparrows.txt declares no arrowType blitz; battle-plan orders that would use it are not drawn.
+[everywhere] gfx/maparrows/maparrows.txt declares no arrowType blitz_line; battle-plan orders that would use it are not drawn.
+[everywhere] gfx/maparrows/maparrows.txt declares no arrowType defence_line; battle-plan orders that would use it are not drawn.
+[everywhere] gfx/maparrows/maparrows.txt declares no arrowType fallback_line; battle-plan orders that would use it are not drawn.
+[everywhere] gfx/maparrows/maparrows.txt declares no arrowType invasion; battle-plan orders that would use it are not drawn.
+[everywhere] gfx/maparrows/maparrows.txt declares no arrowType move_thick; battle-plan orders that would use it are not drawn.
+[everywhere] gfx/maparrows/maparrows.txt declares no arrowType offence_line; battle-plan orders that would use it are not drawn.
+[everywhere] gfx/maparrows/maparrows.txt declares no arrowType paradrop; battle-plan orders that would use it are not drawn.
+[everywhere] gfx/maparrows/maparrows.txt declares no arrowType traderoute; trade-route lines are not drawn.
+[everywhere] gfx/maparrows/maparrows.txt declares no arrowType virtual_line; battle-plan orders that would use it are not drawn.
+[everywhere] gfx/maparrows/maparrows.txt declares no arrowType withdraw; battle-plan orders that would use it are not drawn.
+[everywhere] gfx/maparrows/maparrows.txt declares no arrowType withdraw_line; battle-plan orders that would use it are not drawn.
+[hours 0, 23] 2 country areas carry no name because the engine's placement has no line to fit (ZZA (2 provinces), ZZB (1 provinces))
+[hours 0, 23] Fog of war: 36 map cells use the viewing country's recorded visibility.
+[hours 23, 24, 48] Map icons: 1 x land_combat_mapicon is not drawn: land_combat_mapicon.combat_progress (null_read): names font "", and the content registers no bitmapfont: the font lookup returns null, which the text object constructor calls through.
+[hours 23, 24, 48] Map window art: font  is unavailable (1 missing_font).
+[hours 24, 48] 2 country areas carry no name because the engine's placement has no line to fit (ZZA (1 provinces), ZZB (2 provinces))
+[hours 24, 48] Fog of war: 60 map cells use the viewing country's recorded visibility.
+[modes diplomacy, states, terrain] 2 group names are not drawn (state 1: state content name absent; state 2: state content name absent)
+[modes states] The states map mode leaves 2 states unfilled whose category read was refused
+[modes terrain] The terrain map mode leaves 1 provinces unfilled: provinces without a terrain record
+## 0 | default | whole map
+shown hour 0 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
+layers drawn at hour 0: 33 of 33 ready; holding an hour: political 0
+province under the camera: 2, owner 701 controller 701
+counters at hour 0: 2 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+  counter: division 1, ours
+  counter: division 2, ours
+  counter: task force 11, ours
+## 0 | default | province:1
+shown hour 0 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
+layers drawn at hour 0: 33 of 33 ready; holding an hour: political 0
+province under the camera: 1, owner 701 controller 701
+counters in view at hour 0: division 1, ours
+## 0 | default | province:3
+shown hour 0 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
+layers drawn at hour 0: 33 of 33 ready; holding an hour: political 0
+province under the camera: 3, owner 801 controller 801
+counters in view at hour 0: division 1, ours; division 3; task force 11, ours
+## 0 | default | province:4
+shown hour 0 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
+layers drawn at hour 0: 33 of 33 ready; holding an hour: political 0
+province under the camera: 4, owner none controller none
+counters in view at hour 0: division 2, ours; task force 11, ours
+## 0 | states | whole map
+shown hour 0 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
+layers drawn at hour 0: 33 of 33 ready
+province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
+counters at hour 0: 2 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+  counter: division 1, ours
+  counter: division 2, ours
+  counter: task force 11, ours
+## 0 | states | province:1
+shown hour 0 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
+layers drawn at hour 0: 33 of 33 ready
+province under the camera: 1, painted by the mode: country key 8, colour #3f7fbf, state 1
+counters in view at hour 0: division 1, ours
+## 0 | states | province:3
+shown hour 0 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
+layers drawn at hour 0: 33 of 33 ready
+province under the camera: 3, painted by the mode: country key 9, colour #bf593f, state 2
+counters in view at hour 0: division 1, ours; division 3; task force 11, ours
+## 0 | states | province:4
+shown hour 0 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
+layers drawn at hour 0: 33 of 33 ready
+province under the camera: 4, painted by the mode: country key 0, no colour, state 0
+counters in view at hour 0: division 2, ours; task force 11, ours
+## 0 | terrain | whole map
+shown hour 0 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
+layers drawn at hour 0: 33 of 33 ready
+province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
+counters at hour 0: 2 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+  counter: division 1, ours
+  counter: division 2, ours
+  counter: task force 11, ours
+## 0 | terrain | province:1
+shown hour 0 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
+layers drawn at hour 0: 33 of 33 ready
+province under the camera: 1, painted by the mode: country key 8, colour #3f7fbf, state 1
+counters in view at hour 0: division 1, ours
+## 0 | terrain | province:3
+shown hour 0 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
+layers drawn at hour 0: 33 of 33 ready
+province under the camera: 3, painted by the mode: country key 9, colour #bf593f, state 2
+counters in view at hour 0: division 1, ours; division 3; task force 11, ours
+## 0 | terrain | province:4
+shown hour 0 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
+layers drawn at hour 0: 33 of 33 ready
+province under the camera: 4, painted by the mode: country key 0, no colour, state 0
+counters in view at hour 0: division 2, ours; task force 11, ours
+## 0 | diplomacy | whole map
+shown hour 0 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
+layers drawn at hour 0: 33 of 33 ready
+province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
+counters at hour 0: 2 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+  counter: division 1, ours
+  counter: division 2, ours
+  counter: task force 11, ours
+## 0 | diplomacy | province:1
+shown hour 0 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
+layers drawn at hour 0: 33 of 33 ready
+province under the camera: 1, painted by the mode: country key 8, colour #3f7fbf, state 1
+counters in view at hour 0: division 1, ours
+## 0 | diplomacy | province:3
+shown hour 0 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
+layers drawn at hour 0: 33 of 33 ready
+province under the camera: 3, painted by the mode: country key 9, colour #bf593f, state 2
+counters in view at hour 0: division 1, ours; division 3; task force 11, ours
+## 0 | diplomacy | province:4
+shown hour 0 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
+layers drawn at hour 0: 33 of 33 ready
+province under the camera: 4, painted by the mode: country key 0, no colour, state 0
+counters in view at hour 0: division 2, ours; task force 11, ours
+## 23 | default | whole map
+shown hour 23 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
+layers drawn at hour 23: 33 of 33 ready; holding an hour: political 23
+province under the camera: 2, owner 701 controller 701
+counters at hour 23: 2 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+  counter: division 1, ours
+  counter: division 2, ours
+  counter: task force 11, ours
+## 23 | default | province:1
+shown hour 23 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
+layers drawn at hour 23: 33 of 33 ready; holding an hour: political 23
+province under the camera: 1, owner 701 controller 701
+counters in view at hour 23: division 1, ours
+## 23 | default | province:3
+shown hour 23 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
+layers drawn at hour 23: 33 of 33 ready; holding an hour: political 23
+province under the camera: 3, owner 801 controller 801
+counters in view at hour 23: division 1, ours; division 3; task force 11, ours
+## 23 | default | province:4
+shown hour 23 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
+layers drawn at hour 23: 33 of 33 ready; holding an hour: political 23
+province under the camera: 4, owner none controller none
+counters in view at hour 23: division 2, ours; task force 11, ours
+## 23 | states | whole map
+shown hour 23 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
+layers drawn at hour 23: 33 of 33 ready
+province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
+counters at hour 23: 2 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+  counter: division 1, ours
+  counter: division 2, ours
+  counter: task force 11, ours
+## 23 | states | province:1
+shown hour 23 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
+layers drawn at hour 23: 33 of 33 ready
+province under the camera: 1, painted by the mode: country key 8, colour #3f7fbf, state 1
+counters in view at hour 23: division 1, ours
+## 23 | states | province:3
+shown hour 23 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
+layers drawn at hour 23: 33 of 33 ready
+province under the camera: 3, painted by the mode: country key 9, colour #bf593f, state 2
+counters in view at hour 23: division 1, ours; division 3; task force 11, ours
+## 23 | states | province:4
+shown hour 23 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
+layers drawn at hour 23: 33 of 33 ready
+province under the camera: 4, painted by the mode: country key 0, no colour, state 0
+counters in view at hour 23: division 2, ours; task force 11, ours
+## 23 | terrain | whole map
+shown hour 23 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
+layers drawn at hour 23: 33 of 33 ready
+province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
+counters at hour 23: 2 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+  counter: division 1, ours
+  counter: division 2, ours
+  counter: task force 11, ours
+## 23 | terrain | province:1
+shown hour 23 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
+layers drawn at hour 23: 33 of 33 ready
+province under the camera: 1, painted by the mode: country key 8, colour #3f7fbf, state 1
+counters in view at hour 23: division 1, ours
+## 23 | terrain | province:3
+shown hour 23 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
+layers drawn at hour 23: 33 of 33 ready
+province under the camera: 3, painted by the mode: country key 9, colour #bf593f, state 2
+counters in view at hour 23: division 1, ours; division 3; task force 11, ours
+## 23 | terrain | province:4
+shown hour 23 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
+layers drawn at hour 23: 33 of 33 ready
+province under the camera: 4, painted by the mode: country key 0, no colour, state 0
+counters in view at hour 23: division 2, ours; task force 11, ours
+## 23 | diplomacy | whole map
+shown hour 23 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
+layers drawn at hour 23: 33 of 33 ready
+province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
+counters at hour 23: 2 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+  counter: division 1, ours
+  counter: division 2, ours
+  counter: task force 11, ours
+## 23 | diplomacy | province:1
+shown hour 23 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
+layers drawn at hour 23: 33 of 33 ready
+province under the camera: 1, painted by the mode: country key 8, colour #3f7fbf, state 1
+counters in view at hour 23: division 1, ours
+## 23 | diplomacy | province:3
+shown hour 23 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
+layers drawn at hour 23: 33 of 33 ready
+province under the camera: 3, painted by the mode: country key 9, colour #bf593f, state 2
+counters in view at hour 23: division 1, ours; division 3; task force 11, ours
+## 23 | diplomacy | province:4
+shown hour 23 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
+layers drawn at hour 23: 33 of 33 ready
+province under the camera: 4, painted by the mode: country key 0, no colour, state 0
+counters in view at hour 23: division 2, ours; task force 11, ours
+## 24 | default | whole map
+shown hour 24 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
+layers drawn at hour 24: 33 of 33 ready; holding an hour: political 24
+province under the camera: 2, owner 701 controller 701
+counters at hour 24: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+  counter: division 3
+  counter: division 2, ours
+  counter: division 1, ours
+  counter: task force 11, ours
+## 24 | default | province:1
+shown hour 24 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
+layers drawn at hour 24: 33 of 33 ready; holding an hour: political 24
+province under the camera: 1, owner 701 controller 801
+counters in view at hour 24: division 3
+## 24 | default | province:3
+shown hour 24 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
+layers drawn at hour 24: 33 of 33 ready; holding an hour: political 24
+province under the camera: 3, owner 801 controller 801
+counters in view at hour 24: division 3; task force 11, ours
+## 24 | default | province:4
+shown hour 24 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
+layers drawn at hour 24: 33 of 33 ready; holding an hour: political 24
+province under the camera: 4, owner none controller none
+counters in view at hour 24: division 2, ours; division 1, ours; task force 11, ours
+## 24 | states | whole map
+shown hour 24 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
+layers drawn at hour 24: 33 of 33 ready
+province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
+counters at hour 24: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+  counter: division 3
+  counter: division 2, ours
+  counter: division 1, ours
+  counter: task force 11, ours
+## 24 | states | province:1
+shown hour 24 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
+layers drawn at hour 24: 33 of 33 ready
+province under the camera: 1, painted by the mode: country key 9, colour #bf593f, state 1
+counters in view at hour 24: division 3
+## 24 | states | province:3
+shown hour 24 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
+layers drawn at hour 24: 33 of 33 ready
+province under the camera: 3, painted by the mode: country key 9, colour #bf593f, state 2
+counters in view at hour 24: division 3; task force 11, ours
+## 24 | states | province:4
+shown hour 24 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
+layers drawn at hour 24: 33 of 33 ready
+province under the camera: 4, painted by the mode: country key 0, no colour, state 0
+counters in view at hour 24: division 2, ours; division 1, ours; task force 11, ours
+## 24 | terrain | whole map
+shown hour 24 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
+layers drawn at hour 24: 33 of 33 ready
+province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
+counters at hour 24: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+  counter: division 3
+  counter: division 2, ours
+  counter: division 1, ours
+  counter: task force 11, ours
+## 24 | terrain | province:1
+shown hour 24 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
+layers drawn at hour 24: 33 of 33 ready
+province under the camera: 1, painted by the mode: country key 9, colour #bf593f, state 1
+counters in view at hour 24: division 3
+## 24 | terrain | province:3
+shown hour 24 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
+layers drawn at hour 24: 33 of 33 ready
+province under the camera: 3, painted by the mode: country key 9, colour #bf593f, state 2
+counters in view at hour 24: division 3; task force 11, ours
+## 24 | terrain | province:4
+shown hour 24 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
+layers drawn at hour 24: 33 of 33 ready
+province under the camera: 4, painted by the mode: country key 0, no colour, state 0
+counters in view at hour 24: division 2, ours; division 1, ours; task force 11, ours
+## 24 | diplomacy | whole map
+shown hour 24 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
+layers drawn at hour 24: 33 of 33 ready
+province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
+counters at hour 24: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+  counter: division 3
+  counter: division 2, ours
+  counter: division 1, ours
+  counter: task force 11, ours
+## 24 | diplomacy | province:1
+shown hour 24 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
+layers drawn at hour 24: 33 of 33 ready
+province under the camera: 1, painted by the mode: country key 9, colour #bf593f, state 1
+counters in view at hour 24: division 3
+## 24 | diplomacy | province:3
+shown hour 24 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
+layers drawn at hour 24: 33 of 33 ready
+province under the camera: 3, painted by the mode: country key 9, colour #bf593f, state 2
+counters in view at hour 24: division 3; task force 11, ours
+## 24 | diplomacy | province:4
+shown hour 24 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
+layers drawn at hour 24: 33 of 33 ready
+province under the camera: 4, painted by the mode: country key 0, no colour, state 0
+counters in view at hour 24: division 2, ours; division 1, ours; task force 11, ours
+## 48 | default | whole map
+shown hour 48 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
+layers drawn at hour 48: 33 of 33 ready; holding an hour: political 48
+province under the camera: 2, owner 701 controller 701
+counters at hour 48: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+  counter: division 3
+  counter: division 2, ours
+  counter: division 1, ours
+  counter: task force 11, ours
+## 48 | default | province:1
+shown hour 48 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
+layers drawn at hour 48: 33 of 33 ready; holding an hour: political 48
+province under the camera: 1, owner 701 controller 801
+counters in view at hour 48: division 3
+## 48 | default | province:3
+shown hour 48 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
+layers drawn at hour 48: 33 of 33 ready; holding an hour: political 48
+province under the camera: 3, owner 801 controller 801
+counters in view at hour 48: division 3; task force 11, ours
+## 48 | default | province:4
+shown hour 48 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
+layers drawn at hour 48: 33 of 33 ready; holding an hour: political 48
+province under the camera: 4, owner none controller none
+counters in view at hour 48: division 2, ours; division 1, ours; task force 11, ours
+## 48 | states | whole map
+shown hour 48 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
+layers drawn at hour 48: 33 of 33 ready
+province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
+counters at hour 48: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+  counter: division 3
+  counter: division 2, ours
+  counter: division 1, ours
+  counter: task force 11, ours
+## 48 | states | province:1
+shown hour 48 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
+layers drawn at hour 48: 33 of 33 ready
+province under the camera: 1, painted by the mode: country key 9, colour #bf593f, state 1
+counters in view at hour 48: division 3
+## 48 | states | province:3
+shown hour 48 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
+layers drawn at hour 48: 33 of 33 ready
+province under the camera: 3, painted by the mode: country key 9, colour #bf593f, state 2
+counters in view at hour 48: division 3; task force 11, ours
+## 48 | states | province:4
+shown hour 48 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
+layers drawn at hour 48: 33 of 33 ready
+province under the camera: 4, painted by the mode: country key 0, no colour, state 0
+counters in view at hour 48: division 2, ours; division 1, ours; task force 11, ours
+## 48 | terrain | whole map
+shown hour 48 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
+layers drawn at hour 48: 33 of 33 ready
+province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
+counters at hour 48: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+  counter: division 3
+  counter: division 2, ours
+  counter: division 1, ours
+  counter: task force 11, ours
+## 48 | terrain | province:1
+shown hour 48 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
+layers drawn at hour 48: 33 of 33 ready
+province under the camera: 1, painted by the mode: country key 9, colour #bf593f, state 1
+counters in view at hour 48: division 3
+## 48 | terrain | province:3
+shown hour 48 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
+layers drawn at hour 48: 33 of 33 ready
+province under the camera: 3, painted by the mode: country key 9, colour #bf593f, state 2
+counters in view at hour 48: division 3; task force 11, ours
+## 48 | terrain | province:4
+shown hour 48 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
+layers drawn at hour 48: 33 of 33 ready
+province under the camera: 4, painted by the mode: country key 0, no colour, state 0
+counters in view at hour 48: division 2, ours; division 1, ours; task force 11, ours
+## 48 | diplomacy | whole map
+shown hour 48 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
+layers drawn at hour 48: 33 of 33 ready
+province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
+counters at hour 48: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+  counter: division 3
+  counter: division 2, ours
+  counter: division 1, ours
+  counter: task force 11, ours
+## 48 | diplomacy | province:1
+shown hour 48 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
+layers drawn at hour 48: 33 of 33 ready
+province under the camera: 1, painted by the mode: country key 9, colour #bf593f, state 1
+counters in view at hour 48: division 3
+## 48 | diplomacy | province:3
+shown hour 48 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
+layers drawn at hour 48: 33 of 33 ready
+province under the camera: 3, painted by the mode: country key 9, colour #bf593f, state 2
+counters in view at hour 48: division 3; task force 11, ours
+## 48 | diplomacy | province:4
+shown hour 48 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
+layers drawn at hour 48: 33 of 33 ready
+province under the camera: 4, painted by the mode: country key 0, no colour, state 0
+counters in view at hour 48: division 2, ours; division 1, ours; task force 11, ours

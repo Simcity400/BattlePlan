@@ -131,7 +131,7 @@ impl Limitations {
 
     pub fn note_seen(&mut self, statuses: &dyn Statuses, table: replay_data::rows::TableId, affected: &str) {
         match statuses.seen(table) {
-            Seen::Complete => {}
+            Seen::Complete | Seen::NotRead => {}
             Seen::Truncated(missing) => self.push(format!("Table {table:?} truncated ({missing} missing rows): {affected}")),
             Seen::Unavailable(reason) => self.push(format!("Table {table:?} unavailable: {reason}: {affected}")),
             Seen::NotRecorded(Some(mode)) => self.push(format!("Table {table:?} not recorded in a {mode} recording: {affected}")),
@@ -272,6 +272,7 @@ pub struct Perspective {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Seen {
     Complete,
+    NotRead,
     Truncated(u32),
     Unavailable(String),
     NotRecorded(Option<replay_data::scope::CaptureMode>),

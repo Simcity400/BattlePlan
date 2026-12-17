@@ -423,6 +423,55 @@ impl Operator<'_> {
         (pictured, waiting)
     }
 
+    fn choose_map_mode(&mut self, request: &Request, token: &str) -> Result<(), Failure> {
+        let modes = &self.frames.view().app.map().feedback().modes;
+        let Some(choice) = modes.iter().find(|mode| mode.token == token) else {
+            let listed: Vec<&str> = modes.iter().map(|mode| mode.token.as_str()).collect();
+            let failure = Failure::usage("map.modeUnknown", format!("The map lists no mode {token}.")).details(json!({ "modes": listed }));
+            return Err(if listed.is_empty() { failure.hint("The map lists its modes once it has loaded; `app wait --pictured` first.") } else { failure });
+        };
+        if let Some(why) = &choice.unavailable {
+            return Err(Failure::usage("map.modeUnavailable", format!("The map can't show {}: {}", choice.label, viewer::embed::plain(why))));
+        }
+        self.turn(0.0, vec![AppEvent::Map(app_state::map::MapSurface::Page, app_state::map::MapEvent::Mode(token.to_owned()))], Vec::new())?;
+        let timeout = request.number("timeout").unwrap_or(10.0).clamp(0.0, 600.0);
+        let deadline = Instant::now() + Duration::from_secs_f64(timeout);
+        self.without_drawing(|this| loop {
+            let shown = this.frames.view().map.report().and_then(|report| report.mode_shown);
+            if shown.as_deref() == Some(token) {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(Failure::timeout(format!("The map's layers didn't show {token} within {timeout} seconds.")).details(json!({ "shown": shown })));
+            }
+            this.turn(1.0 / 60.0, vec![AppEvent::Tick(0.0)], Vec::new())?;
+            this.breathe();
+        })
+    }
+
+    fn map_report(&self) -> Value {
+        let shell = self.frames.view();
+        let Some(report) = shell.map.report() else { return Value::Null };
+        let modes: Vec<Value> = shell.app.map().feedback().modes.iter().map(|mode| json!({ "token": mode.token, "label": mode.label, "unavailable": mode.unavailable.as_deref().map(viewer::embed::plain) })).collect();
+        json!({
+            "shown": report.shown.map(|shown| json!({ "branch": shown.branch, "hour": data::time(shown.hour), "stale": shown.stale })),
+            "loaded": report.loaded,
+            "waiting": report.waiting,
+            "side": report.side,
+            "mode": report.mode,
+            "modeShown": report.mode_shown,
+            "modeLine": report.mode_line,
+            "modes": modes,
+            "layersHour": report.layers_hour,
+            "layers": report.layers.iter().map(|layer| json!({ "name": layer.name, "ready": layer.ready, "hour": layer.hour, "refused": layer.refused })).collect::<Vec<_>>(),
+            "province": report.province.map(|province| json!({ "id": province.id, "owner": province.owner, "controller": province.controller, "painted": province.painted })),
+            "counters": { "hour": report.counters.hour, "land": report.counters.land, "naval": report.counters.naval, "landCombats": report.counters.land_combats, "navalCombats": report.counters.naval_combats, "questionMarked": report.counters.question_marked, "unplaced": report.counters.unplaced, "units": report.counters.units },
+            "refused": shell.map.refused,
+            "layersRefused": shell.map.layers_refused,
+            "warnings": report.warnings,
+        })
+    }
+
     fn without_drawing<T>(&mut self, body: impl FnOnce(&mut Self) -> T) -> T {
         if self.frames.window() {
             return body(self);
@@ -1050,8 +1099,13 @@ impl Operator<'_> {
             }
             "app map" => {
                 let moving = request.str("move").is_some() || request.str("frame").is_some();
-                if moving && self.frames.view().app.location() != Location::Map {
+                let mode = request.str("mode");
+                if (moving || mode.is_some()) && self.frames.view().app.location() != Location::Map {
                     return Err(Failure::usage("map.notOpen", "The map isn't showing.").hint("`app show map` first."));
+                }
+                if let Some(token) = mode {
+                    self.choose_map_mode(request, token)?;
+                    out.insert("mode".into(), json!(token));
                 }
                 let mut moved = None;
                 if let Some(text) = request.str("move") {
@@ -1072,12 +1126,18 @@ impl Operator<'_> {
                         self.turn(1.0 / 60.0, Vec::new(), Vec::new())?;
                     }
                 }
+                let settled = if moving || mode.is_some() {
+                    self.settle(request)?
+                } else {
+                    let (pictured, waiting) = self.pictured();
+                    Settled { settled: true, pictured, waiting }
+                };
                 out.insert("open".into(), json!(self.frames.view().map.is_open()));
                 out.insert("camera".into(), moved.unwrap_or_else(|| self.frames.view().map.camera().map_or(Value::Null, |place| json!({ "x": place.x, "z": place.z, "height": place.height }))));
-                if !moving {
-                    let (pictured, waiting) = self.pictured();
-                    return self.with_observations(request, out, Settled { settled: true, pictured, waiting });
+                if request.flag("report") {
+                    out.insert("report".into(), self.map_report());
                 }
+                return self.with_observations(request, out, settled);
             }
             "app hover" => {
                 self.hands_off()?;

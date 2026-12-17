@@ -584,28 +584,51 @@ impl Stages {
     pub const NAMES: [&str; 8] = ["views", "take", "apply", "settles", "joins", "in_view", "stage", "shown"];
 }
 
-pub struct Doing(AtomicU8);
+pub struct Doing {
+    stage: AtomicU8,
+    since: Mutex<Instant>,
+    layer: Mutex<Option<(&'static str, Instant)>>,
+}
 
 impl Doing {
     const IDLE: u8 = 0;
     const WHOLE: u8 = Stages::NAMES.len() as u8 + 1;
 
     pub fn name(&self) -> &'static str {
-        match self.0.load(Ordering::Relaxed) {
+        match self.stage.load(Ordering::Relaxed) {
             Self::IDLE => "between publications",
             Self::WHOLE => "a whole settle",
             stage => Stages::NAMES.get(stage as usize - 1).copied().unwrap_or("a stage of its own"),
         }
     }
 
+    pub fn describe(&self) -> String {
+        let since = lock(&self.since).elapsed().as_secs_f64();
+        let at = match self.stage.load(Ordering::Relaxed) {
+            Self::IDLE => format!("between publications for {since:.1} s"),
+            Self::WHOLE => format!("in a whole settle for {since:.1} s"),
+            _ => format!("in its \"{}\" step for {since:.1} s", self.name()),
+        };
+        match *lock(&self.layer) {
+            Some((layer, entered)) => format!("{at}, inside the layer {layer} for {:.1} s", entered.elapsed().as_secs_f64()),
+            None => at,
+        }
+    }
+
     fn set(&self, doing: u8) {
-        self.0.store(doing, Ordering::Relaxed);
+        self.stage.store(doing, Ordering::Relaxed);
+        *lock(&self.since) = Instant::now();
+        *lock(&self.layer) = None;
+    }
+
+    fn at_layer(&self, layer: Option<&'static str>) {
+        *lock(&self.layer) = layer.map(|layer| (layer, Instant::now()));
     }
 }
 
 impl Default for Doing {
     fn default() -> Self {
-        Self(AtomicU8::new(Self::IDLE))
+        Self { stage: AtomicU8::new(Self::IDLE), since: Mutex::new(Instant::now()), layer: Mutex::new(None) }
     }
 }
 
@@ -1624,6 +1647,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                 }
                 continue;
             }
+            self.doing.at_layer(Some(self.names[at]));
             let (settling, bound) = self.layer_settling(at, layer_settle_mode);
             let (before, rest) = self.layers.split_at_mut(at);
             let (layer, upstream) = (&mut rest[0], Upstream::new(before));
@@ -1719,6 +1743,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                 if !joins[at] {
                     continue;
                 }
+                self.doing.at_layer(Some(self.names[at]));
                 let (settling, bound) = self.layer_settling(at, layer_settle_mode);
                 let (before, rest) = self.layers.split_at_mut(at);
                 let (layer, upstream) = (&mut rest[0], Upstream::new(before));
@@ -1769,6 +1794,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                         continue;
                     }
                     let started = Instant::now();
+                    self.doing.at_layer(Some(self.names[at]));
                     self.layers[at].stage()?;
                     frame.layers[at].stage_ns = started.elapsed().as_nanos() as u64;
                     let now = replay_frame::cpu::thread_cycles();
@@ -2064,6 +2090,57 @@ impl<P: PlaybackProducts> MapSide<P> {
             self.feed.tables().hour(),
             self.composing,
         )
+    }
+
+    pub fn waits(&self) -> Vec<String> {
+        let table = |index: usize| format!("{:?}", TableId::ALL[index]);
+        let mut waits = Vec::new();
+        if let Some(failure) = &self.failure {
+            waits.push(format!("the playhead stopped: {failure}"));
+        }
+        if self.composing {
+            let finished = if self.compose_ready() { ", which has finished and waits to be taken" } else { ", which is still working" };
+            waits.push(format!("the layers are away with the compose worker{finished}"));
+        } else if self.superseded {
+            waits.push("a superseded composition waits for the reader to stand at the head again".to_owned());
+        }
+        waits.push(format!("{}, the last {} in a row; layers applied at {:?}, drawn at {:?}", self.feed.waiting(), self.feed.late_run(), self.applied, self.drawn));
+        let behind: Vec<String> = self.feed.tables().behind().into_iter().map(table).collect();
+        if !behind.is_empty() {
+            waits.push(format!("the reader has not read these tables at its hour: {}", behind.join(", ")));
+        }
+        for (at, name) in self.names.iter().enumerate() {
+            let tables = match &self.reads[at] {
+                Err(why) => {
+                    waits.push(format!("{name} is refused: {why}"));
+                    continue;
+                }
+                Ok(_) if self.ready[at] => continue,
+                Ok(tables) => tables,
+            };
+            let unmirrored: Vec<String> = tables
+                .iter()
+                .filter(|&&index| self.mirrors.as_deref().is_some_and(|mirrors| mirrors.get(TableId::ALL[index]).is_none()))
+                .map(|&index| table(index))
+                .collect();
+            let held = self.mirrors.as_deref().is_none_or(|mirrors| self.declared_each[at].as_ref().is_some_and(|(declared, _)| reads_held(mirrors, declared)));
+            let upstream: Vec<&str> = self.upstream[at].iter().filter(|&&upper| !self.ready[upper]).map(|&upper| self.names[upper]).collect();
+            let why = if self.parked[at] {
+                "is parked: a table it reads is behind the reader's hour".to_owned()
+            } else if !unmirrored.is_empty() {
+                format!("has no mirror of {}", unmirrored.join(", "))
+            } else if !held {
+                "reads columns its mirrors don't hold yet".to_owned()
+            } else if !upstream.is_empty() {
+                format!("waits on {}", upstream.join(", "))
+            } else if self.recompose[at] {
+                "waits to be composed".to_owned()
+            } else {
+                "is not composed".to_owned()
+            };
+            waits.push(format!("{name} {why}"));
+        }
+        waits
     }
 
     fn overlay_whole(&mut self, head: Hour, preasked_tables: bool) -> io::Result<bool> {

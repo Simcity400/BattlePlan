@@ -139,11 +139,7 @@ impl PickerState {
 
     pub fn mode_line(&self, token: &str) -> Option<String> {
         let labels = self.labels.as_ref()?;
-        let button = labels.modes.iter().chain(&labels.slots).find(|button| button.token == token)?;
-        Some(match button.unavailable.as_ref().or(button.hint.as_ref()) {
-            Some(why) => format!("Map mode: {}. {why}", button.name),
-            None => format!("Map mode: {}", button.name),
-        })
+        labels.modes.iter().chain(&labels.slots).find(|button| button.token == token).map(mode_line)
     }
 
     pub fn pointing(&self) -> bool {
@@ -330,6 +326,13 @@ pub fn zoom_hints(document: &Document, camera: Option<viewer_gpu::camera::Placem
         })
     });
     if hidden { vec![(resources.token(), RESOURCES_HIDDEN.to_owned())] } else { Vec::new() }
+}
+
+pub fn mode_line(button: &ModeButton) -> String {
+    match button.unavailable.as_ref().or(button.hint.as_ref()) {
+        Some(why) => format!("Map mode: {}. {why}", button.name),
+        None => format!("Map mode: {}", button.name),
+    }
 }
 
 pub fn mode_button(document: &Document, mode: &MapMode) -> ModeButton {

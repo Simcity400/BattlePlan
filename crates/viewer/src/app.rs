@@ -71,6 +71,7 @@ pub(crate) mod laid_proof;
 pub(crate) mod map_hits;
 mod hover_report;
 pub(crate) mod map_keys;
+mod map_report;
 mod observe;
 mod switch_trace;
 pub(crate) mod hover_rows;
@@ -714,6 +715,7 @@ pub struct Viewer {
     combat_rows: combat_rows::CombatRows,
     tooltip_refused: BTreeMap<String, usize>,
     counter_report: Arc<CounterReport>,
+    reported: std::sync::atomic::AtomicBool,
     combat_painted: combat::Footprint,
     pane_cut: Option<String>,
     overlay_hits: crate::document::OverlayHits,
@@ -1428,6 +1430,7 @@ impl Viewer {
             combat_rows: Default::default(),
             tooltip_refused: Default::default(),
             counter_report: Arc::default(),
+            reported: std::sync::atomic::AtomicBool::new(false),
             combat_painted: Default::default(),
             pane_cut: None,
             overlay_hits: Default::default(),
@@ -2050,6 +2053,10 @@ impl Viewer {
 
     fn diagnostics_shown(&self) -> bool {
         self.diagnostics
+    }
+
+    fn warnings_wanted(&self) -> bool {
+        builds_warnings(self.diagnostics || self.reported.load(std::sync::atomic::Ordering::Relaxed), self.capture.as_ref())
     }
 
     pub(crate) fn configure(&mut self, options: &dashboard_core::protocol::MapOptions) {
@@ -2760,6 +2767,8 @@ impl Viewer {
         if self.camera != Some(placement) || !self.camera_manual {
             self.camera = Some(placement);
             self.camera_manual = true;
+            self.zoom.reset();
+            self.zoom_moving = false;
         }
     }
 
@@ -4870,7 +4879,7 @@ impl Viewer {
             let stepped = (!for_export && matches!(at, crate::playhead_host::Head::Stepped(_))).then(|| self.side_ask(document));
             let live_ask = (!for_export && stepped.is_none() && self.hosted.is_some() && !self.dashboard_map && matches!(at, crate::playhead_host::Head::Sample(..)))
                 .then(|| self.side_ask(document));
-            let wanted = builds_warnings(self.diagnostics_shown(), self.capture.as_ref());
+            let wanted = self.warnings_wanted();
             let saved = self.saves_a_frame();
             let for_export = self.for_export();
             let camera_can_present_base = self.camera_can_present_base();
@@ -5140,7 +5149,7 @@ impl Viewer {
         laps.lap("hour_misc");
         drop(_other_cost);
         let _other_cost = replay_frame::cpu::scope("frame.camera", Some("other"));
-        let build_warnings = builds_warnings(self.diagnostics_shown(), self.capture.as_ref());
+        let build_warnings = self.warnings_wanted();
         let slot = lay.slot(size);
         let rect = slot.rect;
         let map_size = MapSize::of(&document.map);
