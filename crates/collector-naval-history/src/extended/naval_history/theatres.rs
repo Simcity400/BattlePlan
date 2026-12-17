@@ -971,25 +971,7 @@ fn copy_oob_root(
         Some(array) => array,
         None => return true,
     };
-    let walked = take_oob_entries(
-        log,
-        memory,
-        &members,
-        OOB_MEMBER_WORST,
-        |log, member, batched| {
-            if let Some(unit) = member.checked_sub(engine_native::corders_group_member::HOST_OFFSET)
-            {
-                let backlink = member.checked_add(engine_native::corders_group_member::GROUP);
-                if batched {
-                    take_oob_member(log, memory, unit, backlink);
-                } else {
-                    let _ = nspan(log, memory, Some(unit), 32, OOB_MASK);
-                    let _ = nspan(log, memory, backlink, 8, OOB_MASK);
-                }
-            }
-            !log.overflowed
-        },
-    );
+    let walked = take_oob_members_batched(log, memory, &members);
     if !walked {
         return false;
     }
@@ -1007,10 +989,7 @@ fn copy_oob_root(
         let mut children_raw = [0u8; 16];
         children_raw.copy_from_slice(&log.bytes[children_header..children_header + 16]);
         if let Some(children) = Array::from_header(children_raw, 8) {
-            let walked = take_oob_entries(log, memory, &children, (1, 16), |log, child, _| {
-                let _ = nspan(log, memory, Some(child), 16, OOB_MASK);
-                !log.overflowed
-            });
+            let walked = take_oob_children_batched(log, memory, &children);
             if !walked {
                 return false;
             }
@@ -1038,24 +1017,51 @@ fn copy_oob_root(
 
 const OOB_MEMBER_WORST: (usize, usize) = (2, 40);
 
-fn take_oob_entries<M: engine_native_memory::Memory>(
+const OOB_MEMBER_FIELDS: [engine_native_memory::memory::RecordField; 2] = [
+    engine_native_memory::memory::RecordField {
+        source_offset: 0,
+        destination_offset: 0,
+        len: 32,
+    },
+    engine_native_memory::memory::RecordField {
+        source_offset: engine_native::corders_group_member::HOST_OFFSET
+            + engine_native::corders_group_member::GROUP,
+        destination_offset: 32,
+        len: 8,
+    },
+];
+const OOB_MEMBER_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
+    engine_native_memory::memory::RecordLayout::new(&OOB_MEMBER_FIELDS, 40)
+        .expect("valid oob member layout");
+
+const OOB_CHILD_FIELDS: [engine_native_memory::memory::RecordField; 1] = [
+    engine_native_memory::memory::RecordField {
+        source_offset: 0,
+        destination_offset: 0,
+        len: 16,
+    },
+];
+const OOB_CHILD_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
+    engine_native_memory::memory::RecordLayout::new(&OOB_CHILD_FIELDS, 16)
+        .expect("valid oob child layout");
+
+fn take_oob_members_batched<M: engine_native_memory::Memory>(
     log: &mut RawLog<NAVAL_PACK_N>,
     memory: &M,
     array: &Array,
-    visit_worst: (usize, usize),
-    mut visit: impl FnMut(&mut RawLog<NAVAL_PACK_N>, usize, bool) -> bool,
 ) -> bool {
     let count = array.count as usize;
     let mut pointers = [0usize; 64];
+    let mut units = [0usize; 64];
+    let mut members_for_units = [0usize; 64];
     let mut index = 0;
     while index < count {
         let run = (count - index).min(pointers.len());
         let Some(address) = array.data.checked_add(index.saturating_mul(8)) else {
             return true;
         };
-        let (visit_spans, visit_bytes) = visit_worst;
-        let worst_spans = run + 1 + run * visit_spans;
-        let worst_bytes = run * (8 + visit_bytes);
+        let worst_spans = run + 1 + run * OOB_MEMBER_WORST.0 + 1;
+        let worst_bytes = run * (8 + OOB_MEMBER_WORST.1);
         let batched = if log.fits(worst_spans, worst_bytes) {
             log.take_array_entries(memory, address, 8, run, OOB_MASK)
         } else {
@@ -1066,15 +1072,37 @@ fn take_oob_entries<M: engine_native_memory::Memory>(
                 let pointer = nspan(log, memory, address.checked_add(slot * 8), 8, OOB_MASK)
                     .and_then(|start| usize::try_from(npool_u64(log, start)).ok())
                     .unwrap_or(0);
-                if pointer != 0 && !visit(log, pointer, false) {
+                if pointer != 0
+                    && let Some(unit) =
+                        pointer.checked_sub(engine_native::corders_group_member::HOST_OFFSET)
+                {
+                    let backlink = pointer.checked_add(engine_native::corders_group_member::GROUP);
+                    let _ = nspan(log, memory, Some(unit), 32, OOB_MASK);
+                    let _ = nspan(log, memory, backlink, 8, OOB_MASK);
+                }
+                if log.overflowed {
                     return false;
                 }
             }
             index += run;
             continue;
         };
+        let mut valid_units = 0usize;
         for (slot, pointer) in pointers[..completed].iter_mut().enumerate() {
-            *pointer = usize::try_from(npool_u64(log, start + slot * 8)).unwrap_or(0);
+            let member = usize::try_from(npool_u64(log, start + slot * 8)).unwrap_or(0);
+            *pointer = member;
+            if member != 0
+                && let Some(unit) =
+                    member.checked_sub(engine_native::corders_group_member::HOST_OFFSET)
+                && unit != 0
+                && member
+                    .checked_add(engine_native::corders_group_member::GROUP)
+                    .is_some()
+            {
+                units[valid_units] = unit;
+                members_for_units[valid_units] = member;
+                valid_units += 1;
+            }
         }
         let stopped = completed < run;
         if stopped {
@@ -1082,10 +1110,133 @@ fn take_oob_entries<M: engine_native_memory::Memory>(
                 engine_native_memory::batch_fallback::Batch::OrderOfBattle,
             );
         }
-        for &pointer in &pointers[..completed] {
-            if pointer != 0 && !visit(log, pointer, true) {
-                return false;
+        if valid_units != 0 {
+            match log.take_records(
+                memory,
+                engine_native_memory::memory::RecordSources::Pointers(&units[..valid_units]),
+                &OOB_MEMBER_LAYOUT,
+                OOB_MASK,
+            ) {
+                Some((_, done_fields)) if done_fields == valid_units * 2 => {}
+                Some((_, done_fields)) => {
+                    engine_native_memory::batch_fallback::record(
+                        engine_native_memory::batch_fallback::Batch::OrderOfBattle,
+                    );
+                    let first_incomplete = done_fields / 2;
+                    let partial = done_fields % 2;
+                    if partial == 0 && first_incomplete < valid_units {
+                        let backlink = members_for_units[first_incomplete]
+                            .checked_add(engine_native::corders_group_member::GROUP);
+                        let _ = nspan(log, memory, backlink, 8, OOB_MASK);
+                    }
+                    for i in (first_incomplete + 1)..valid_units {
+                        let unit = units[i];
+                        let backlink = members_for_units[i]
+                            .checked_add(engine_native::corders_group_member::GROUP);
+                        take_oob_member(log, memory, unit, backlink);
+                        if log.overflowed {
+                            return false;
+                        }
+                    }
+                }
+                None => {
+                    for i in 0..valid_units {
+                        let unit = units[i];
+                        let backlink = members_for_units[i]
+                            .checked_add(engine_native::corders_group_member::GROUP);
+                        take_oob_member(log, memory, unit, backlink);
+                        if log.overflowed {
+                            return false;
+                        }
+                    }
+                }
             }
+        }
+        if log.overflowed {
+            return false;
+        }
+        index += completed + usize::from(stopped);
+    }
+    true
+}
+
+fn take_oob_children_batched<M: engine_native_memory::Memory>(
+    log: &mut RawLog<NAVAL_PACK_N>,
+    memory: &M,
+    array: &Array,
+) -> bool {
+    let count = array.count as usize;
+    let mut children = [0usize; 64];
+    let mut index = 0;
+    while index < count {
+        let run = (count - index).min(children.len());
+        let Some(address) = array.data.checked_add(index.saturating_mul(8)) else {
+            return true;
+        };
+        let worst_spans = run + 1 + run + 1;
+        let worst_bytes = run * (8 + 16);
+        let batched = if log.fits(worst_spans, worst_bytes) {
+            log.take_array_entries(memory, address, 8, run, OOB_MASK)
+        } else {
+            None
+        };
+        let Some((start, completed)) = batched else {
+            for slot in 0..run {
+                let child = nspan(log, memory, address.checked_add(slot * 8), 8, OOB_MASK)
+                    .and_then(|start| usize::try_from(npool_u64(log, start)).ok())
+                    .unwrap_or(0);
+                if child != 0 {
+                    let _ = nspan(log, memory, Some(child), 16, OOB_MASK);
+                }
+                if log.overflowed {
+                    return false;
+                }
+            }
+            index += run;
+            continue;
+        };
+        let mut valid = 0usize;
+        for slot in 0..completed {
+            let child = usize::try_from(npool_u64(log, start + slot * 8)).unwrap_or(0);
+            if child != 0 {
+                children[valid] = child;
+                valid += 1;
+            }
+        }
+        let stopped = completed < run;
+        if stopped {
+            engine_native_memory::batch_fallback::record(
+                engine_native_memory::batch_fallback::Batch::OrderOfBattle,
+            );
+        }
+        if valid != 0 {
+            match log.take_records(
+                memory,
+                engine_native_memory::memory::RecordSources::Pointers(&children[..valid]),
+                &OOB_CHILD_LAYOUT,
+                OOB_MASK,
+            ) {
+                Some((_, done)) if done == valid => {}
+                Some((_, done)) => {
+                    for &child in &children[(done + 1).min(valid)..valid] {
+                        let _ = nspan(log, memory, Some(child), 16, OOB_MASK);
+                        if log.overflowed {
+                            return false;
+                        }
+                    }
+                }
+                None => {
+                    for &child in &children[..valid] {
+                        let _ = nspan(log, memory, Some(child), 16, OOB_MASK);
+                        if log.overflowed {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        if log.overflowed {
+            return false;
         }
         index += completed + usize::from(stopped);
     }

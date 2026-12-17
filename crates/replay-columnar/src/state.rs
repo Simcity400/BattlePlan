@@ -11,6 +11,7 @@ mod paged;
 mod tests;
 
 pub use paged::{Bools, Lists, PAGE, Paged, PagedBits};
+pub(crate) use paged::{ListPage, PageRef, SHIFT};
 use paged::{WeakLists, WeakPaged};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +52,7 @@ impl Bits {
         &self.words
     }
 
+    #[inline]
     pub fn get(&self, bit: u32) -> bool {
         self.words
             .get(bit as usize / 64)
@@ -1264,20 +1266,57 @@ impl Slots {
         if self.max_slot && keys.get(EMPTY as usize) == Some(key) {
             return Some(EMPTY);
         }
-        if self.buckets.is_empty() {
+        let len = self.buckets.len();
+        if len == 0 {
             return None;
         }
-        let mask = self.buckets.len() - 1;
+        let mask = len - 1;
         let mut at = tag(key) as usize & mask;
-        loop {
-            let slot = self.buckets[at];
-            if slot == EMPTY {
-                return None;
+        let mut page_idx = at >> SHIFT;
+        let mut page = self.buckets.page_ref(page_idx)?;
+        match keys {
+            Keys::U64(k64) => {
+                if key > u128::from(u64::MAX) {
+                    return None;
+                }
+                let want = key as u64;
+                loop {
+                    let next_page = at >> SHIFT;
+                    if next_page != page_idx {
+                        page_idx = next_page;
+                        page = self.buckets.page_ref(page_idx)?;
+                    }
+                    let slot = match page {
+                        PageRef::Uniform(v) => v,
+                        PageRef::Dense(items) => items[at & (PAGE - 1)],
+                    };
+                    if slot == EMPTY {
+                        return None;
+                    }
+                    if k64.get(slot as usize) == Some(&want) {
+                        return Some(slot);
+                    }
+                    at = (at + 1) & mask;
+                }
             }
-            if keys.get(slot as usize) == Some(key) {
-                return Some(slot);
-            }
-            at = (at + 1) & mask;
+            Keys::U128(k128) => loop {
+                let next_page = at >> SHIFT;
+                if next_page != page_idx {
+                    page_idx = next_page;
+                    page = self.buckets.page_ref(page_idx)?;
+                }
+                let slot = match page {
+                    PageRef::Uniform(v) => v,
+                    PageRef::Dense(items) => items[at & (PAGE - 1)],
+                };
+                if slot == EMPTY {
+                    return None;
+                }
+                if k128.get(slot as usize) == Some(&key) {
+                    return Some(slot);
+                }
+                at = (at + 1) & mask;
+            },
         }
     }
 
@@ -1727,6 +1766,7 @@ impl Table {
         &self.live
     }
 
+    #[inline]
     pub fn key(&self, slot: u32) -> Option<u128> {
         self.live.get(slot).then(|| self.keys.at(slot as usize))
     }

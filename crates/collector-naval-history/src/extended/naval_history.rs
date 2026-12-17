@@ -253,6 +253,7 @@ pub struct RailPart {
     rail_hour: Option<i32>,
     edges: CaptureRows<rail_neighbor::Row>,
     rail_clean: Option<std::sync::Arc<rail_store::CleanRails>>,
+    rail_transient_released: bool,
     rail_witness: Option<Witness>,
     ticks: u64,
 }
@@ -267,6 +268,7 @@ impl RailPart {
             rail_hour: None,
             edges: CaptureRows::new(0),
             rail_clean: None,
+            rail_transient_released: false,
             rail_witness: None,
             ticks: 0,
         }
@@ -438,6 +440,7 @@ pub struct Captured {
     rail_hour: Option<i32>,
     edges: CaptureRows<rail_neighbor::Row>,
     rail_clean: Option<std::sync::Arc<rail_store::CleanRails>>,
+    rail_transient_released: bool,
     rail_witness: Option<Witness>,
     pub land: CaptureRows<ctheatre::Row>,
     reserved_land_count: Option<u32>,
@@ -557,6 +560,7 @@ impl Captured {
             rail_hour: None,
             edges: CaptureRows::new(capacity.rows[3]),
             rail_clean: None,
+            rail_transient_released: false,
             rail_witness: None,
             land: CaptureRows::new(capacity.rows[4]),
             reserved_land_count: None,
@@ -687,15 +691,33 @@ impl Captured {
             + self.wing_sources.allocated_bytes()
     }
 
+    pub fn release_transient(&mut self) {
+        if self.rail_clean.is_some() {
+            self.cooldowns.rows = Vec::new();
+            self.rail_buildings.rows = Vec::new();
+            self.rail_levels.first = Vec::new();
+            self.edges.rows = Vec::new();
+            self.rail_transient_released = true;
+        }
+    }
+
     pub fn grow(&mut self, capacity: &mut Capacities) {
         self.supremacy.grow(&mut capacity.rows[0]);
         self.convoys.grow(&mut capacity.rows[1]);
         grow_capacity(&mut capacity.rows[2], self.rail_buildings_required);
-        self.cooldowns.grow(&mut capacity.rows[2]);
-        self.rail_buildings.grow(&mut capacity.rows[2]);
-        grow_vec(&mut self.cooldowns.rows, capacity.rows[2]);
-        self.rail_levels.grow(&mut capacity.rail_levels);
-        self.edges.grow(&mut capacity.rows[3]);
+        let skip_rails = self.rail_transient_released
+            && !matches!(self.cooldowns.outcome, Outcome::Truncated { .. })
+            && !matches!(self.rail_buildings.outcome, Outcome::Truncated { .. })
+            && !matches!(self.edges.outcome, Outcome::Truncated { .. })
+            && self.rail_levels.required == 0;
+        if !skip_rails {
+            self.rail_transient_released = false;
+            self.cooldowns.grow(&mut capacity.rows[2]);
+            self.rail_buildings.grow(&mut capacity.rows[2]);
+            grow_vec(&mut self.cooldowns.rows, capacity.rows[2]);
+            self.rail_levels.grow(&mut capacity.rail_levels);
+            self.edges.grow(&mut capacity.rows[3]);
+        }
         let positive_demand = match self.land.outcome {
             Outcome::Rows { len } => len,
             Outcome::Truncated { len, unread_rows } => len.saturating_add(unread_rows as usize),
@@ -1353,6 +1375,10 @@ impl Captured {
         std::mem::swap(&mut self.rail_hour, &mut part.rail_hour);
         std::mem::swap(&mut self.edges, &mut part.edges);
         std::mem::swap(&mut self.rail_clean, &mut part.rail_clean);
+        std::mem::swap(
+            &mut self.rail_transient_released,
+            &mut part.rail_transient_released,
+        );
         std::mem::swap(&mut self.rail_witness, &mut part.rail_witness);
     }
 

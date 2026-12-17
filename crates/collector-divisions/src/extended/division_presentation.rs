@@ -4,7 +4,7 @@ use collector_primitives::{
 };
 use collector_production::production::Sources;
 use collector_projection::{
-    projection::{Projection, ledger_table, ledger_table_masked, project_table, scalar_table},
+    projection::{Projection, ledger_table, ledger_table_masked, scalar_table},
     table_conversion::unavailable,
 };
 use engine_allocation::{copy_vec, owned_vec};
@@ -34,7 +34,87 @@ pub use naming::{NamingCarry, NamingPart};
 pub use status_work::StatusWork;
 
 pub const MAX_STATUS_PARTS: usize = collector_workers::acquisition::MAX_WORKERS;
-const STATUS_PART_ENTRIES: usize = 128;
+const STATUS_PART_ENTRIES: usize = 384;
+
+#[derive(Default)]
+pub struct PartsShelf {
+    naming: Option<Vec<NamingPart>>,
+    prep: Option<Vec<collector_division_parts::attack_stats::PreparationPart>>,
+    status: Option<Vec<carmy::StatusPart>>,
+    attack: Option<Vec<collector_division_parts::attack_stats::AttackPart>>,
+    geometry: Option<cprovince::GeometryPacket>,
+}
+
+pub type PartsHome = engine_allocation::SharedBox<std::sync::Mutex<PartsShelf>>;
+
+pub fn new_parts_home() -> std::io::Result<PartsHome> {
+    engine_allocation::shared(std::sync::Mutex::default())
+}
+
+pub fn home_allocated_bytes(home: &PartsHome) -> usize {
+    let guard = home
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.naming.as_ref().map_or(0, |parts| {
+        parts.capacity() * size_of::<NamingPart>()
+            + parts.iter().map(NamingPart::allocated_bytes).sum::<usize>()
+    }) + guard.prep.as_ref().map_or(0, |parts| {
+        parts.capacity() * size_of::<collector_division_parts::attack_stats::PreparationPart>()
+            + parts
+                .iter()
+                .map(collector_division_parts::attack_stats::PreparationPart::allocated_bytes)
+                .sum::<usize>()
+    }) + guard.status.as_ref().map_or(0, |parts| {
+        parts.capacity() * size_of::<carmy::StatusPart>()
+            + parts.iter().map(carmy::StatusPart::allocated_bytes).sum::<usize>()
+    }) + guard.attack.as_ref().map_or(0, |parts| {
+        parts.capacity() * size_of::<collector_division_parts::attack_stats::AttackPart>()
+            + parts
+                .iter()
+                .map(collector_division_parts::attack_stats::AttackPart::allocated_bytes)
+                .sum::<usize>()
+    }) + guard
+        .geometry
+        .as_ref()
+        .map_or(0, cprovince::GeometryPacket::allocated_bytes)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn deposit_status_parts_for_test(home: &PartsHome, count: usize) {
+    let mut parts = Vec::with_capacity(count);
+    for _ in 0..count {
+        parts.push(carmy::StatusPart::vacant());
+    }
+    return_pooled_parts(&Some(home.clone()), |shelf| &mut shelf.status, parts);
+}
+
+fn take_pooled_parts<T>(
+    home: &Option<PartsHome>,
+    slot: impl FnOnce(&mut PartsShelf) -> &mut Option<Vec<T>>,
+) -> Vec<T> {
+    home.as_ref()
+        .and_then(|pool| pool.try_lock().ok())
+        .and_then(|mut guard| slot(&mut guard).take())
+        .unwrap_or_default()
+}
+
+fn return_pooled_parts<T>(
+    home: &Option<PartsHome>,
+    slot: impl FnOnce(&mut PartsShelf) -> &mut Option<Vec<T>>,
+    parts: Vec<T>,
+) {
+    if parts.is_empty() {
+        return;
+    }
+    if let Some(pool) = home.as_ref()
+        && let Ok(mut guard) = pool.lock()
+    {
+        let dest = slot(&mut guard);
+        if dest.as_ref().is_none_or(|cur| cur.len() < parts.len()) {
+            *dest = Some(parts);
+        }
+    }
+}
 
 pub fn status_parts_for(divisions: usize, workers: usize) -> usize {
     divisions
@@ -160,6 +240,104 @@ struct PanelInputs {
     stamp: u64,
     max_hp: i64,
     max_org: i64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MovementInputs {
+    source: u32,
+    target: u32,
+    numerator: i64,
+    retreat: u8,
+    strategic_redeployment: u8,
+    naval_transfer: u8,
+    combat_count: u32,
+    path_total: u32,
+    alternate_total: u32,
+    combat_role: u8,
+    combat_province: u32,
+    map_entity: u8,
+    strategic_action: replay_data::rows::StrategicAction,
+    withdrawal: Option<u8>,
+    movement_priority: Option<i32>,
+    order_transport: Option<replay_data::rows::DivisionOrderTransportInputs>,
+    fuel: Option<i64>,
+    transport_speed: Option<i64>,
+    own_base_speed: Option<Option<i64>>,
+    queued_actions: Option<i32>,
+    has_combat_refs: bool,
+}
+
+impl MovementInputs {
+    fn keep_mask(prev: &Self, cur: &Self, same_bytes: bool) -> u64 {
+        let mut mask = 0_u64;
+        if prev.source == cur.source {
+            mask |= 1 << 0;
+        }
+        if prev.target == cur.target {
+            mask |= 1 << 1;
+        }
+        if prev.numerator == cur.numerator {
+            mask |= 1 << 2;
+        }
+        if prev.retreat == cur.retreat {
+            mask |= 1 << 3;
+        }
+        if prev.strategic_redeployment == cur.strategic_redeployment {
+            mask |= 1 << 4;
+        }
+        if prev.naval_transfer == cur.naval_transfer {
+            mask |= 1 << 5;
+        }
+        if prev.combat_count == cur.combat_count {
+            mask |= 1 << 6;
+        }
+        if prev.path_total == cur.path_total {
+            mask |= 1 << 7;
+        }
+        if same_bytes {
+            mask |= (1 << 8) | (1 << 10);
+            if prev.combat_count == cur.combat_count && prev.has_combat_refs == cur.has_combat_refs {
+                mask |= 1 << 18;
+            }
+        }
+        if prev.alternate_total == cur.alternate_total {
+            mask |= 1 << 9;
+        }
+        if prev.combat_role == cur.combat_role {
+            mask |= 1 << 11;
+        }
+        if prev.combat_province == cur.combat_province {
+            mask |= 1 << 12;
+        }
+        if prev.map_entity == cur.map_entity {
+            mask |= 1 << 13;
+        }
+        if prev.strategic_action == cur.strategic_action {
+            mask |= 1 << 14;
+        }
+        if prev.withdrawal == cur.withdrawal {
+            mask |= 1 << 15;
+        }
+        if prev.movement_priority == cur.movement_priority {
+            mask |= 1 << 16;
+        }
+        if prev.order_transport == cur.order_transport {
+            mask |= 1 << 17;
+        }
+        if prev.fuel == cur.fuel {
+            mask |= 1 << 19;
+        }
+        if prev.transport_speed == cur.transport_speed {
+            mask |= 1 << 20;
+        }
+        if prev.own_base_speed == cur.own_base_speed {
+            mask |= 1 << 21;
+        }
+        if prev.queued_actions == cur.queued_actions {
+            mask |= 1 << 22;
+        }
+        mask
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -881,12 +1059,14 @@ pub struct Captured {
     member_index: Vec<(u64, u32, u32)>,
     member_keys: Vec<u64>,
     geometry: cprovince::GeometryPacket,
+    geometry_required: cprovince::GeometryCapacities,
     status_packet: carmy::StatusPacket,
     daily_status: daily_status::DailyStatus,
     prepared_status: Option<Arc<carmy::StatusPacket>>,
     status_parts: Vec<carmy::StatusPart>,
     attack_parts: Vec<collector_division_parts::attack_stats::AttackPart>,
     preparation_parts: Vec<collector_division_parts::attack_stats::PreparationPart>,
+    parts_home: Option<PartsHome>,
     preparation_store: Option<Arc<collector_division_parts::attack_stats::ArmyStatStore>>,
     preparation_store_loaned: bool,
     prefetching: bool,
@@ -957,12 +1137,17 @@ impl Captured {
             member_index: Vec::new(),
             member_keys: Vec::new(),
             geometry: cprovince::GeometryPacket::vacant(),
+            geometry_required: cprovince::GeometryCapacities {
+                provinces: 0,
+                neighbour_entries: 0,
+            },
             status_packet: carmy::StatusPacket::vacant(),
             daily_status: Default::default(),
             prepared_status: None,
             status_parts: Vec::new(),
             attack_parts: Vec::new(),
             preparation_parts: Vec::new(),
+            parts_home: None,
             preparation_store: None,
             preparation_store_loaned: false,
             prefetching: false,
@@ -1020,12 +1205,14 @@ impl Captured {
             member_keys: Vec::new(),
             geometry: cprovince::GeometryPacket::try_with_capacities(c.geometry)
                 .unwrap_or_default(),
+            geometry_required: c.geometry,
             status_packet: status_packet(c),
             daily_status: Default::default(),
             prepared_status: None,
             status_parts: Vec::new(),
             attack_parts: Vec::new(),
             preparation_parts: Vec::new(),
+            parts_home: None,
             preparation_store: None,
             preparation_store_loaned: false,
             prefetching: false,
@@ -1054,6 +1241,75 @@ impl Captured {
         }
     }
 
+    pub fn share_parts_home(&mut self, home: &PartsHome) {
+        self.parts_home = Some(engine_allocation::SharedBox::clone(home));
+        let local = std::mem::replace(&mut self.geometry, cprovince::GeometryPacket::vacant());
+        if local.allocated_bytes() > 0 {
+            self.return_geometry(local);
+        }
+    }
+
+    fn take_geometry(&mut self) -> cprovince::GeometryPacket {
+        let mut geometry = self
+            .parts_home
+            .as_ref()
+            .and_then(|pool| pool.try_lock().ok())
+            .and_then(|mut guard| guard.geometry.take())
+            .unwrap_or_else(|| {
+                std::mem::replace(&mut self.geometry, cprovince::GeometryPacket::vacant())
+            });
+        if self.geometry_required.provinces > 0 || self.geometry_required.neighbour_entries > 0 {
+            let _ = geometry.grow(self.geometry_required);
+        }
+        geometry
+    }
+
+    fn return_geometry(&self, geometry: cprovince::GeometryPacket) {
+        if let Some(pool) = self.parts_home.as_ref()
+            && let Ok(mut guard) = pool.lock()
+        {
+            if guard
+                .geometry
+                .as_ref()
+                .is_none_or(|cur| cur.allocated_bytes() < geometry.allocated_bytes())
+            {
+                guard.geometry = Some(geometry);
+            }
+        }
+    }
+
+    fn take_naming_parts(&self) -> Vec<NamingPart> {
+        take_pooled_parts(&self.parts_home, |s| &mut s.naming)
+    }
+
+    fn return_naming_parts(&self, parts: Vec<NamingPart>) {
+        return_pooled_parts(&self.parts_home, |s| &mut s.naming, parts);
+    }
+
+    fn take_prep_parts(&self) -> Vec<collector_division_parts::attack_stats::PreparationPart> {
+        take_pooled_parts(&self.parts_home, |s| &mut s.prep)
+    }
+
+    fn return_prep_parts(&self, parts: Vec<collector_division_parts::attack_stats::PreparationPart>) {
+        return_pooled_parts(&self.parts_home, |s| &mut s.prep, parts);
+    }
+
+    fn take_status_parts(&self) -> Vec<carmy::StatusPart> {
+        take_pooled_parts(&self.parts_home, |s| &mut s.status)
+    }
+
+    fn return_status_parts(&self, parts: Vec<carmy::StatusPart>) {
+        return_pooled_parts(&self.parts_home, |s| &mut s.status, parts);
+    }
+
+    fn take_attack_parts(&self) -> Vec<collector_division_parts::attack_stats::AttackPart> {
+        take_pooled_parts(&self.parts_home, |s| &mut s.attack)
+    }
+
+    fn return_attack_parts(&self, parts: Vec<collector_division_parts::attack_stats::AttackPart>) {
+        return_pooled_parts(&self.parts_home, |s| &mut s.attack, parts);
+    }
+
     pub fn reset(&mut self) {
         self.land.reset();
         self.land_ticks = 0;
@@ -1062,6 +1318,8 @@ impl Captured {
         self.dig_in.reset();
         self.speed_terms.reset();
         self.movement_owned_pending = false;
+        let prep = std::mem::take(&mut self.preparation_parts);
+        self.return_prep_parts(prep);
         self.reset_status();
     }
 
@@ -1091,6 +1349,12 @@ impl Captured {
         self.order_transport.reset();
         self.decode_pending = false;
         self.status_omitted = false;
+        let naming = std::mem::take(&mut self.naming_parts);
+        let status = std::mem::take(&mut self.status_parts);
+        let attack = std::mem::take(&mut self.attack_parts);
+        self.return_naming_parts(naming);
+        self.return_status_parts(status);
+        self.return_attack_parts(attack);
     }
 
     pub fn allocated_bytes(&self) -> usize {
@@ -1179,13 +1443,23 @@ impl Captured {
         self.paths.grow(&mut c.paths);
         self.names.grow(&mut c.name_bytes);
         self.cached_names.grow(&mut c.cached_name_bytes);
-        let geometry_required = self.geometry.required_capacities();
+        let local_req = self.geometry.required_capacities();
+        let geometry_required = cprovince::GeometryCapacities {
+            provinces: self.geometry_required.provinces.max(local_req.provinces),
+            neighbour_entries: self
+                .geometry_required
+                .neighbour_entries
+                .max(local_req.neighbour_entries),
+        };
         grow_capacity(&mut c.geometry.provinces, geometry_required.provinces);
         grow_capacity(
             &mut c.geometry.neighbour_entries,
             geometry_required.neighbour_entries,
         );
-        let _ = self.geometry.grow(c.geometry);
+        self.geometry_required = c.geometry;
+        if self.parts_home.is_none() {
+            let _ = self.geometry.grow(c.geometry);
+        }
         let _ = self.movement_packet.reserve(c.movement, c.paths);
         grow_capacity(
             &mut c.combat_references,
@@ -1230,7 +1504,7 @@ impl Captured {
             ),
             transport: std::mem::take(&mut self.transport),
             transport_inputs: std::mem::take(&mut self.transport_inputs),
-            geometry: std::mem::replace(&mut self.geometry, cprovince::GeometryPacket::vacant()),
+            geometry: self.take_geometry(),
             dig_in: std::mem::replace(
                 &mut self.dig_in,
                 collector_division_parts::dig_in::Captured::new(0),
@@ -1263,7 +1537,17 @@ impl Captured {
         self.movement_packet = movement_packet;
         self.transport = transport;
         self.transport_inputs = transport_inputs;
-        self.geometry = geometry;
+        let req = geometry.required_capacities();
+        self.geometry_required.provinces = self.geometry_required.provinces.max(req.provinces);
+        self.geometry_required.neighbour_entries = self
+            .geometry_required
+            .neighbour_entries
+            .max(req.neighbour_entries);
+        if self.parts_home.is_some() {
+            self.return_geometry(geometry);
+        } else {
+            self.geometry = geometry;
+        }
         self.dig_in = dig_in;
         self.movement_owned_pending = owned_pending;
         self.phase_ticks[1] = dig_in_ticks;
@@ -1644,6 +1928,9 @@ impl Captured {
             self.status_prepared = true;
             return true;
         }
+        if self.preparation_parts.is_empty() {
+            self.preparation_parts = self.take_prep_parts();
+        }
         let additional = count.saturating_sub(self.preparation_parts.len());
         if engine_allocation::advisory(|| {
             engine_allocation::reserve(&mut self.preparation_parts, additional)
@@ -1796,8 +2083,12 @@ impl Captured {
                 self.status_packet
                     .prepare_status_stitch(&self.status_parts[..self.status_part_count])
             } else {
-                self.status_packet
-                    .stitch_status_parts(&self.status_parts[..self.status_part_count])
+                let outcome = self
+                    .status_packet
+                    .stitch_status_parts(&self.status_parts[..self.status_part_count]);
+                let status_parts = std::mem::take(&mut self.status_parts);
+                self.return_status_parts(status_parts);
+                outcome
             };
             let named = qpc();
             let mut naming = std::mem::take(&mut self.naming_parts);
@@ -1807,7 +2098,7 @@ impl Captured {
                 self.status.outcome.len(),
                 army_stats.as_deref_mut(),
             );
-            self.naming_parts = naming;
+            self.return_naming_parts(naming);
             if !self.owned_settlement
                 && let Some(store) = army_stats
             {
@@ -1931,6 +2222,12 @@ impl Captured {
             },
         );
         self.attack_ready = false;
+        if !self.sources_deferred && !self.attack.has_owned_certification() {
+            let prep = std::mem::take(&mut self.preparation_parts);
+            self.return_prep_parts(prep);
+        }
+        let attack = std::mem::take(&mut self.attack_parts);
+        self.return_attack_parts(attack);
     }
 
     fn capture_bans(
@@ -2011,6 +2308,14 @@ impl Captured {
         self.speed_terms.fail(reason);
         self.decode_pending = false;
         self.status_omitted = false;
+        let naming = std::mem::take(&mut self.naming_parts);
+        let prep = std::mem::take(&mut self.preparation_parts);
+        let status = std::mem::take(&mut self.status_parts);
+        let attack = std::mem::take(&mut self.attack_parts);
+        self.return_naming_parts(naming);
+        self.return_prep_parts(prep);
+        self.return_status_parts(status);
+        self.return_attack_parts(attack);
         CaptureReport::default()
     }
 
@@ -2106,6 +2411,7 @@ impl Captured {
         self.sources_deferred = self.owned_settlement
             && ready
             && !rows.is_empty()
+            && !probes.is_empty()
             && army_stats
                 .as_deref()
                 .is_some_and(|store| store.sources.can_settle_owned())
@@ -2193,6 +2499,9 @@ impl Captured {
                 self.phase_ticks[22] = native_finished.saturating_sub(sources_finished).max(0) as u64;
             }
             let count = status_parts_for(rows.len(), self.status_workers);
+            if self.status_parts.is_empty() {
+                self.status_parts = self.take_status_parts();
+            }
             let additional = count.saturating_sub(self.status_parts.len());
             if engine_allocation::reserve(&mut self.status_parts, additional).is_err() {
                 self.fail_owned_capture("presentation part allocation failed");
@@ -2200,6 +2509,9 @@ impl Captured {
             }
             while self.status_parts.len() < count {
                 self.status_parts.push(carmy::StatusPart::vacant());
+            }
+            if self.attack_parts.is_empty() {
+                self.attack_parts = self.take_attack_parts();
             }
             let additional = count.saturating_sub(self.attack_parts.len());
             if engine_allocation::advisory(|| {
@@ -2218,9 +2530,14 @@ impl Captured {
             for (part, work) in self.status_parts[..count].iter_mut().enumerate() {
                 work.range = admitted * part / count..admitted * (part + 1) / count;
             }
+            if self.naming_parts.is_empty() {
+                self.naming_parts = self.take_naming_parts();
+            }
             if let Err(reason) =
                 self.arm_naming(admitted, count, hour.expect("status preparation hour"))
             {
+                let naming = std::mem::take(&mut self.naming_parts);
+                self.return_naming_parts(naming);
                 self.fail_owned_capture(reason);
                 return 0;
             }
@@ -2347,7 +2664,8 @@ impl Captured {
             .as_deref()
             .expect("owned presentation sources");
         let seeds = &inputs.seeds()[..inputs.outcome().len()];
-        let parts = &self.preparation_parts[..self.status_part_count];
+        let parts =
+            &self.preparation_parts[..self.status_part_count.min(self.preparation_parts.len())];
         let part_cursor = std::cell::Cell::new(0usize);
         let locate_part = |index: usize| {
             let cur = part_cursor.get();
@@ -2450,11 +2768,15 @@ impl Captured {
             );
         }
         self.phase_ticks[17] = qpc().saturating_sub(started).max(0) as u64;
+        let prep = std::mem::take(&mut self.preparation_parts);
+        self.return_prep_parts(prep);
         let started = qpc();
         if std::mem::take(&mut self.stitch_deferred) {
             self.status.outcome = self
                 .status_packet
                 .finish_status_stitch(&self.status_parts[..self.status_part_count]);
+            let status_parts = std::mem::take(&mut self.status_parts);
+            self.return_status_parts(status_parts);
         }
         self.phase_ticks[16] = qpc().saturating_sub(started).max(0) as u64;
         let started = qpc();
@@ -2493,6 +2815,8 @@ impl Captured {
                 },
             );
             self.attack_ready = false;
+            let attack_parts = std::mem::take(&mut self.attack_parts);
+            self.return_attack_parts(attack_parts);
         }
         self.phase_ticks[15] = qpc().saturating_sub(started).max(0) as u64;
         if let (Some(store), Some(inputs), Some(context)) = (
@@ -3118,82 +3442,75 @@ impl Captured {
             ];
         }
         [
-            project_table::<tables::DivisionMovement, _>(
+            ledger_table_masked::<tables::DivisionMovement, _, MovementInputs>(
                 projection,
                 movement,
                 &self.movement.rows,
                 |r| u128::from(r.division),
-                |r, previous| {
-                    let DivisionMovementRow {
-                        division,
-                        source,
-                        target,
-                        numerator,
-                        retreat,
-                        strategic_redeployment,
-                        naval_transfer,
-                        combat_count,
-                        path_total,
-                        path,
-                        alternate_total,
-                        alternate_path,
-                        combat_role,
-                        combat_province,
-                        map_entity,
-                        strategic_action,
-                        withdrawal,
-                        movement_priority,
-                        order_transport,
-                        combat_references,
-                        fuel,
-                        transport_speed,
-                        own_base_speed: prev_own_base_speed,
-                        queued_actions,
-                    } = previous;
-                    if *division != r.division
-                        || *numerator != r.numerator
-                        || *source != r.source
-                        || *target != r.target
-                        || *path_total != r.path_total
-                        || *combat_count != r.combat_count
-                        || *fuel != Recorded::Value(r.fuel)
-                        || *retreat != r.retreat
-                        || *strategic_redeployment != r.strategic_redeployment
-                        || *naval_transfer != r.naval_transfer
-                        || *alternate_total != r.alternate_total
-                        || *combat_role != r.combat_role
-                        || *combat_province != r.combat_province
-                        || *map_entity != r.map_entity
-                        || *strategic_action != Recorded::Value(r.strategic_action)
-                        || *withdrawal != Recorded::Value(r.withdrawal)
-                        || *movement_priority != Recorded::Value(r.movement_priority)
-                        || *transport_speed != Recorded::Value(r.transport_speed)
-                        || *queued_actions != Recorded::Value(r.queued_actions)
-                    {
-                        return false;
+                |at, r, record| {
+                    let p = span(r.path_start, r.path_len)?;
+                    let alt = span(r.alternate_start, r.alternate_len)?;
+                    record.word(p.len() as i64);
+                    for &v in p {
+                        record.word(i64::from(v));
                     }
-                    let at = position(&self.movement.rows, r);
-                    *order_transport == Recorded::Value(self.order_transport(at, r.division))
-                        && *prev_own_base_speed == own_base_speed(at, r)
-                        && span(r.path_start, r.path_len) == Some(path.as_slice())
-                        && span(r.alternate_start, r.alternate_len)
-                            == Some(alternate_path.as_slice())
-                        && collector_division_parts::unit_combat_references::matches(
-                            request,
-                            self.movement_packet.combat_references(r),
-                            r.combat_count,
-                            combat_references,
-                        )
+                    record.word(alt.len() as i64);
+                    for &v in alt {
+                        record.word(i64::from(v));
+                    }
+                    let refs = request.and_then(|_| {
+                        let entries = self.movement_packet.combat_references(r)?;
+                        (entries.len() == r.combat_count as usize
+                            && entries.iter().all(|e| e.combat != 0 && e.kind <= 2))
+                        .then_some(entries)
+                    });
+                    if let Some(entries) = refs {
+                        record.word(entries.len() as i64);
+                        for entry in entries {
+                            record.word(entry.combat as i64);
+                            record.word(i64::from(entry.kind));
+                        }
+                    } else {
+                        record.word(-1);
+                    }
+                    Some(MovementInputs {
+                        source: r.source,
+                        target: r.target,
+                        numerator: r.numerator,
+                        retreat: r.retreat,
+                        strategic_redeployment: r.strategic_redeployment,
+                        naval_transfer: r.naval_transfer,
+                        combat_count: r.combat_count,
+                        path_total: r.path_total,
+                        alternate_total: r.alternate_total,
+                        combat_role: r.combat_role,
+                        combat_province: r.combat_province,
+                        map_entity: r.map_entity,
+                        strategic_action: r.strategic_action,
+                        withdrawal: r.withdrawal,
+                        movement_priority: r.movement_priority,
+                        order_transport: self.order_transport(at, r.division),
+                        fuel: r.fuel,
+                        transport_speed: r.transport_speed,
+                        own_base_speed: own_base_speed(at, r),
+                        queued_actions: r.queued_actions,
+                        has_combat_refs: refs.is_some(),
+                    })
                 },
-                |r| {
+                MovementInputs::keep_mask,
+                |r, kept| {
                     let at = position(&self.movement.rows, r);
                     DivisionMovementRow {
                         combat_references: Recorded::Value(
-                            collector_division_parts::unit_combat_references::project(
-                                request,
-                                self.movement_packet.combat_references(r),
-                                r.combat_count,
-                            ),
+                            if kept & (1 << 18) != 0 && r.combat_count == 0 {
+                                None
+                            } else {
+                                collector_division_parts::unit_combat_references::project(
+                                    request,
+                                    self.movement_packet.combat_references(r),
+                                    r.combat_count,
+                                )
+                            },
                         ),
                         division: r.division,
                         source: r.source,
@@ -3204,21 +3521,37 @@ impl Captured {
                         strategic_action: replay_data::rows::Recorded::Value(r.strategic_action),
                         withdrawal: Recorded::Value(r.withdrawal),
                         movement_priority: Recorded::Value(r.movement_priority),
-                        order_transport: Recorded::Value(self.order_transport(at, r.division)),
+                        order_transport: Recorded::Value(if kept & (1 << 17) != 0 {
+                            None
+                        } else {
+                            self.order_transport(at, r.division)
+                        }),
                         naval_transfer: r.naval_transfer,
                         combat_count: r.combat_count,
                         path_total: r.path_total,
-                        path: owned_vec(copy_vec(span(r.path_start, r.path_len).unwrap())),
+                        path: if kept & (1 << 8) != 0 {
+                            Vec::new()
+                        } else {
+                            owned_vec(copy_vec(span(r.path_start, r.path_len).unwrap()))
+                        },
                         combat_role: r.combat_role,
                         combat_province: r.combat_province,
                         map_entity: r.map_entity,
                         alternate_total: r.alternate_total,
-                        alternate_path: owned_vec(copy_vec(
-                            span(r.alternate_start, r.alternate_len).unwrap(),
-                        )),
+                        alternate_path: if kept & (1 << 10) != 0 {
+                            Vec::new()
+                        } else {
+                            owned_vec(copy_vec(
+                                span(r.alternate_start, r.alternate_len).unwrap(),
+                            ))
+                        },
                         fuel: Recorded::Value(r.fuel),
                         transport_speed: Recorded::Value(r.transport_speed),
-                        own_base_speed: own_base_speed(at, r),
+                        own_base_speed: if kept & (1 << 21) != 0 {
+                            None
+                        } else {
+                            own_base_speed(at, r)
+                        },
                         queued_actions: Recorded::Value(r.queued_actions),
                     }
                 },
@@ -4880,6 +5213,12 @@ pub mod tests {
                     &split_changes,
                 );
                 split.capture_attack(&memory, context, sources(), Some(&mut split_store));
+                if split.sources_deferred {
+                    assert!(
+                        !split.preparation_parts.is_empty(),
+                        "deferred owned settlement keeps its preparation parts (workers={workers}, hour={hour})"
+                    );
+                }
                 serial.decode_inputs();
                 let returned = split.retain_owned_settlement(
                     split_store,

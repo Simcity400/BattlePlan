@@ -11,7 +11,7 @@ use engine_native_parts::cair_wing_pool;
 use engine_native::ccountry;
 use engine_native_air::{cair_base, ccountry_air_container as container};
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use super::{FastMap, FastSet};
 
 #[derive(Debug, Default)]
 pub struct Packet {
@@ -44,17 +44,25 @@ struct Base {
 }
 #[derive(Debug, Default)]
 pub struct Store {
-    bases: HashMap<u64, Base>,
+    bases: FastMap<u64, Base>,
     resolved: Vec<cair_base::ResolvedLink>,
-    visited: HashSet<u64>,
+    visited: FastSet<u64>,
     index: Vec<SnapshotSpan>,
     index_scratch: Vec<SnapshotSpan>,
     fuel_pointers: Vec<usize>,
     fuel_words: Vec<u8>,
+    cached_rows: Vec<CarrierRegistration>,
+    cached_pools: Vec<CarrierPool>,
+    cached_count: usize,
+    cached_valid: bool,
 }
 impl Store {
     pub fn clear(&mut self) {
         self.bases.clear();
+        self.cached_rows.clear();
+        self.cached_pools.clear();
+        self.cached_count = 0;
+        self.cached_valid = false;
     }
 
     pub(super) fn install_precomputed(
@@ -63,6 +71,7 @@ impl Store {
         segment: u64,
         containers: Result<Vec<Container>, &'static str>,
     ) {
+        self.cached_valid = false;
         if engine_allocation::advisory(|| engine_allocation::reserve_map(&mut self.bases, 1))
             .is_ok()
         {
@@ -77,6 +86,8 @@ impl Store {
             + self.index_scratch.capacity() * std::mem::size_of::<SnapshotSpan>()
             + self.fuel_pointers.capacity() * std::mem::size_of::<usize>()
             + self.fuel_words.capacity()
+            + self.cached_rows.capacity() * std::mem::size_of::<CarrierRegistration>()
+            + self.cached_pools.capacity() * std::mem::size_of::<CarrierPool>()
             + self
                 .bases
                 .values()
@@ -112,6 +123,35 @@ impl Store {
                 .get(&segment.handle)
                 .is_none_or(|base| base.segment != segment.id)
         });
+        if !changed
+            && self.cached_valid
+            && segments.len() == self.bases.len()
+            && segments.len() == self.cached_count
+        {
+            engine_allocation::reserve(&mut output.rows, self.cached_rows.len())
+                .map_err(|_| "state air-base input row storage unavailable")?;
+            engine_allocation::reserve(&mut output.pools, self.cached_pools.len())
+                .map_err(|_| "state air-base pool storage unavailable")?;
+            output.rows.extend_from_slice(&self.cached_rows);
+            output.pools.extend_from_slice(&self.cached_pools);
+            let words = self.fuel_pointers.len() * FUEL_LAYOUT_BYTES;
+            let missing = words.saturating_sub(self.fuel_words.len());
+            if engine_allocation::reserve(&mut self.fuel_words, missing).is_ok() {
+                self.fuel_words.resize(words, 0);
+                gather_fuel(
+                    live,
+                    &self.fuel_pointers,
+                    &mut self.fuel_words,
+                    &mut output.rows,
+                );
+            } else {
+                for (row, &pointer) in output.rows.iter_mut().zip(&self.fuel_pointers) {
+                    row.fuel = update_fuel(live, pointer);
+                }
+            }
+            return Ok(());
+        }
+        self.cached_valid = false;
         let needs_snapshot = changed
             && segments.iter().any(|segment| {
                 segment.carried_raw.is_none()
@@ -226,6 +266,20 @@ impl Store {
             }
         }
         self.bases.retain(|handle, _| self.visited.contains(handle));
+        self.cached_rows.clear();
+        self.cached_pools.clear();
+        if self.bases.len() == segments.len()
+            && engine_allocation::advisory(|| {
+                engine_allocation::reserve(&mut self.cached_rows, output.rows.len())?;
+                engine_allocation::reserve(&mut self.cached_pools, output.pools.len())
+            })
+            .is_ok()
+        {
+            self.cached_rows.extend_from_slice(&output.rows);
+            self.cached_pools.extend_from_slice(&output.pools);
+            self.cached_count = segments.len();
+            self.cached_valid = true;
+        }
         let words = self.fuel_pointers.len() * FUEL_LAYOUT_BYTES;
         let missing = words.saturating_sub(self.fuel_words.len());
         if engine_allocation::reserve(&mut self.fuel_words, missing).is_ok() {
@@ -547,7 +601,7 @@ fn read_membership<M: Memory>(
     let indexed = array(recorded, segment.pointer, cair_base::COUNTRY_CONTAINERS)?;
     let mut result = engine_allocation::vec(dense.count as usize)
         .map_err(|_| "state air-base metadata storage unavailable")?;
-    let mut seen = HashSet::new();
+    let mut seen = FastSet::default();
     engine_allocation::reserve_set(&mut seen, dense.count as usize)
         .map_err(|_| "state air-base metadata storage unavailable")?;
     for ordinal in 0..dense.count {

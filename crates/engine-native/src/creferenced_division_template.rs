@@ -1042,6 +1042,7 @@ pub fn clean_roster_digest(
     base: usize,
     state: usize,
 ) -> Result<RosterDigest, &'static str> {
+    const ID_BATCH: usize = 64;
     let countries = ccountry::Reader::new(memory, base, state)?;
     let vtable = engine_sites::at(base, VTABLE_RVA)
         .ok_or("division template module address overflow")? as u64;
@@ -1053,7 +1054,42 @@ pub fn clean_roster_digest(
     let mut country_ptrs = [0usize; BATCH];
     let mut country_buf = [0u8; BATCH * COUNTRY_CLEAN_RECORD];
     let mut templates = [0usize; BATCH];
-    let mut identities = [0u8; BATCH * IDENTITY];
+    let mut pending_ptrs = [0usize; ID_BATCH];
+    let mut pending_meta = [(0u32, 0u32); ID_BATCH];
+    let mut pending_len = 0usize;
+    let mut identities = [0u8; ID_BATCH * IDENTITY];
+    let flush = |pending_len: &mut usize,
+                 pending_ptrs: &[usize; ID_BATCH],
+                 pending_meta: &[(u32, u32); ID_BATCH],
+                 identities: &mut [u8; ID_BATCH * IDENTITY],
+                 roster_hash: &mut u64,
+                 icon_count: &mut usize|
+     -> Result<(), &'static str> {
+        let len = *pending_len;
+        if len == 0 {
+            return Ok(());
+        }
+        let batch_ptrs = &pending_ptrs[..len];
+        if memory.copy_records(
+            RecordSources::Pointers(batch_ptrs),
+            &IDENTITY_LAYOUT,
+            &mut identities[..len * IDENTITY],
+        ) < len
+        {
+            return Err("template fields unreadable");
+        }
+        for (idx, identity) in identities[..len * IDENTITY]
+            .chunks_exact(IDENTITY)
+            .enumerate()
+        {
+            authentic(identity, vtable)?;
+            let (owner, ordinal) = pending_meta[idx];
+            *roster_hash = hash_template(*roster_hash, word(identity, 8), batch_ptrs[idx], owner, ordinal);
+            *icon_count += 1;
+        }
+        *pending_len = 0;
+        Ok(())
+    };
     let total_slots = countries.count();
     let mut slot = 1u32;
     while slot < total_slots {
@@ -1102,31 +1138,33 @@ pub fn clean_roster_digest(
             for first in (0..roster.count).step_by(BATCH) {
                 let batch = ((roster.count - first) as usize).min(BATCH);
                 pointers(memory, roster, first, &mut templates[..batch])?;
-                let batch_ptrs = &templates[..batch];
-                for &at in batch_ptrs {
+                for (index, &at) in templates[..batch].iter().enumerate() {
                     memory.prefetch(at, IDENTITY);
-                }
-                if memory.copy_records(
-                    RecordSources::Pointers(batch_ptrs),
-                    &IDENTITY_LAYOUT,
-                    &mut identities[..batch * IDENTITY],
-                ) < batch
-                {
-                    return Err("template fields unreadable");
-                }
-                for (index, (&at, identity)) in batch_ptrs
-                    .iter()
-                    .zip(identities[..batch * IDENTITY].chunks_exact(IDENTITY))
-                    .enumerate()
-                {
-                    authentic(identity, vtable)?;
-                    roster_hash =
-                        hash_template(roster_hash, word(identity, 8), at, owner, first + index as u32);
-                    icon_count += 1;
+                    pending_ptrs[pending_len] = at;
+                    pending_meta[pending_len] = (owner, first + index as u32);
+                    pending_len += 1;
+                    if pending_len == ID_BATCH {
+                        flush(
+                            &mut pending_len,
+                            &pending_ptrs,
+                            &pending_meta,
+                            &mut identities,
+                            &mut roster_hash,
+                            &mut icon_count,
+                        )?;
+                    }
                 }
             }
         }
     }
+    flush(
+        &mut pending_len,
+        &pending_ptrs,
+        &pending_meta,
+        &mut identities,
+        &mut roster_hash,
+        &mut icon_count,
+    )?;
     if country_count == 0 {
         return Err("template census contains no countries");
     }

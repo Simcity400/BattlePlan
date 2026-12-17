@@ -679,6 +679,7 @@ unsafe impl Sync for Owner {}
 impl Owner {
     fn new(base: usize, store: Store) -> Arc<Self> {
         crate::event_feed_history::decisions::discard_power_updates();
+        crate::event_feed_history::decisions::discard_quiet_passes();
         Arc::new(Self {
             base,
             decision_sites: DecisionSites::resolve(base),
@@ -987,6 +988,36 @@ impl Owner {
             }
             if crate::event_feed_history::decisions::power_updates_pending() >= 1024 {
                 store.decisions.drain_power_updates();
+            }
+            if crate::event_feed_history::decisions::quiet_passes_pending() != 0 {
+                let mut drained = false;
+                let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
+                crate::event_feed_history::decisions::drain_quiet_passes(|item| {
+                    if item.owner_serial != self.serial {
+                        return;
+                    }
+                    if FAULT.load(Ordering::SeqCst) != 0 || !store.decisions.matches(item.generation) {
+                        return;
+                    }
+                    let generation = item.generation;
+                    drained = true;
+                    if let Err(reason) = store.decision_pass_quiet_resolved(
+                        &memory,
+                        self.base,
+                        generation,
+                        item.country,
+                        item.identity,
+                        item.hour,
+                        item.container,
+                        item.ordinal,
+                    ) {
+                        store.decisions.invalidate();
+                        store.reject(reason);
+                    }
+                });
+                if drained {
+                    script_demands(store);
+                }
             }
             let out = apply(store);
             let staged_epoch = store.staged_epoch();
@@ -1824,9 +1855,24 @@ pub fn presize(slots: usize) {
     engine_allocation::advisory(|| presize_storage(slots));
 }
 
+pub fn drop_retired() -> bool {
+    if let Ok(mut retired) = RETIRED.try_lock() {
+        retired.take().is_some()
+    } else {
+        false
+    }
+}
+
 fn staging_capacity(current: usize, required: usize) -> usize {
-    let required = current.max(required);
-    required.checked_next_power_of_two().unwrap_or(required)
+    if required <= current {
+        return current;
+    }
+    if required <= 16_384 {
+        required.checked_next_power_of_two().unwrap_or(required)
+    } else {
+        let padded = required.saturating_add(required / 4);
+        padded.checked_next_multiple_of(8_192).unwrap_or(padded)
+    }
 }
 
 fn presize_storage(slots: usize) {
@@ -1859,22 +1905,22 @@ fn presize_storage(slots: usize) {
         staging_capacity(
             SCRIPT_CAPACITY[0].load(Ordering::Acquire),
             slots
-                .saturating_mul(1024)
-                .max(512 * 1024)
+                .saturating_mul(32)
+                .max(8192)
                 .max(SCRIPT_TOKEN_DEMAND.load(Ordering::Relaxed)),
         ),
         staging_capacity(
             SCRIPT_CAPACITY[1].load(Ordering::Acquire),
             slots
-                .saturating_mul(64)
-                .max(8192)
+                .saturating_mul(8)
+                .max(1024)
                 .max(SCRIPT_SCOPE_DEMAND.load(Ordering::Relaxed)),
         ),
         staging_capacity(
             SCRIPT_CAPACITY[2].load(Ordering::Acquire),
             slots
-                .saturating_mul(16)
-                .max(2048)
+                .saturating_mul(4)
+                .max(512)
                 .max(SCRIPT_GRAPH_DEMAND.load(Ordering::Relaxed)),
         ),
     ];

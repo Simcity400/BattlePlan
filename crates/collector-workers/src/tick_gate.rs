@@ -70,6 +70,7 @@ pub fn game_ticking() -> bool {
 
 struct Gate {
     ticking: AtomicU32,
+    waiters: AtomicU32,
     waits: AtomicU64,
     wait_ns: AtomicU64,
     capped: AtomicU64,
@@ -81,6 +82,7 @@ impl Gate {
     const fn new() -> Self {
         Self {
             ticking: AtomicU32::new(0),
+            waiters: AtomicU32::new(0),
             waits: AtomicU64::new(0),
             wait_ns: AtomicU64::new(0),
             capped: AtomicU64::new(0),
@@ -95,8 +97,10 @@ impl Gate {
 
     fn leave(&self) {
         self.ticking.store(0, Ordering::SeqCst);
-        // SAFETY: an aligned u32 that outlives every waiter on it.
-        unsafe { WakeByAddressAll(self.ticking.as_ptr().cast()) };
+        if self.waiters.load(Ordering::SeqCst) != 0 {
+            // SAFETY: an aligned u32 that outlives every waiter on it.
+            unsafe { WakeByAddressAll(self.ticking.as_ptr().cast()) };
+        }
     }
 
     fn wait(&self, cap: Duration) {
@@ -106,6 +110,7 @@ impl Gate {
         }
         #[cfg(test)]
         self.entered.fetch_add(1, Ordering::SeqCst);
+        self.waiters.fetch_add(1, Ordering::SeqCst);
         let started = Instant::now();
         let busy = 1_u32;
         while self.ticking.load(Ordering::SeqCst) == 1 {
@@ -126,6 +131,7 @@ impl Gate {
                 )
             };
         }
+        self.waiters.fetch_sub(1, Ordering::SeqCst);
         self.waits.fetch_add(1, Ordering::Relaxed);
         self.wait_ns.fetch_add(
             u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),

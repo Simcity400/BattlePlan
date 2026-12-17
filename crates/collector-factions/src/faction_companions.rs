@@ -263,10 +263,10 @@ impl List for Variables {
         for (ordinal, entry) in self.entries[..len].iter().enumerate() {
             let value = &mut output[ordinal + 1];
             value.name.clear();
-            allocation::reserve(&mut value.name, entry.name_len)
+            allocation::reserve(&mut value.name, entry.len())
                 .map_err(|_| "faction variable name allocation failed")?;
             value.name.extend_from_slice(
-                &self.names[entry.name_start..entry.name_start + entry.name_len],
+                &self.names[entry.start()..entry.start() + entry.len()],
             );
             value.value_raw = entry.value_raw;
             value.seed = None;

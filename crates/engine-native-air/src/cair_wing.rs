@@ -309,64 +309,41 @@ pub fn resolve_pending_names(
     name_failure_reasons: &mut [usize],
 ) {
     use crate::raid_tooltip_operands::NameReadError;
-    const CHUNK: usize = 16;
+    const CHUNK: usize = 32;
+    const MAX_INLINE: usize = 127;
+    let mut scratch = [[0_u8; MAX_INLINE + 1]; CHUNK];
     for chunk in pending.chunks(CHUNK) {
         let count = chunk.len();
-        let mut addrs = [0_usize; CHUNK * 2];
-        let mut terms = [[0_u8; 1]; CHUNK];
-        let mut slices: [&mut [u8]; CHUNK * 2] = std::array::from_fn(|_| &mut [][..]);
         let names_len = names.len();
-        let mut rest = &mut *names;
-        let mut offset = 0usize;
-        let mut term_rest = &mut terms[..];
-        let mut valid_layout = true;
-        for (i, item) in chunk.iter().enumerate() {
-            if item.start < offset || item.start.saturating_add(item.len) > names_len {
-                valid_layout = false;
-                break;
-            }
-            let (_, after_skip) = rest.split_at_mut(item.start - offset);
-            let (dest, next_rest) = after_skip.split_at_mut(item.len);
-            rest = next_rest;
-            offset = item.start + item.len;
-            let (term_slot, next_terms) = term_rest.split_first_mut().unwrap();
-            term_rest = next_terms;
-            addrs[i * 2] = item.source;
-            addrs[i * 2 + 1] = item.source + item.len;
-            slices[i * 2] = dest;
-            slices[i * 2 + 1] = &mut term_slot[..];
-        }
-        let needed = count * 2;
-        if valid_layout && count == CHUNK {
-            let copied = memory.copy_scattered(addrs, &mut slices);
-            if copied == needed {
-                for (i, item) in chunk.iter().enumerate() {
-                    if terms[i][0] != 0 {
-                        if let Some(row) = rows.get_mut(item.row_index) {
-                            row.name = None;
-                        }
-                        let failure = NameFailure::Native(NameReadError::Terminator);
-                        *name_failures = name_failures.saturating_add(1);
-                        name_failure_reasons[failure.index()] += 1;
-                    }
-                }
-                continue;
-            }
-        } else if valid_layout {
+        let all_small = chunk
+            .iter()
+            .all(|item| item.len <= MAX_INLINE && item.start.saturating_add(item.len) <= names_len);
+        if all_small && count > 0 {
             let anchor = chunk[0].source;
-            for addr in &mut addrs[needed..] {
-                *addr = anchor;
-            }
-            let copied = memory.copy_scattered(addrs, &mut slices);
-            if copied == CHUNK * 2 {
+            let mut addrs = [anchor; CHUNK];
+            let mut scratch_iter = scratch.iter_mut();
+            let mut slices: [&mut [u8]; CHUNK] = std::array::from_fn(|i| {
+                let buf = scratch_iter.next().unwrap();
+                if i < count {
+                    addrs[i] = chunk[i].source;
+                    &mut buf[..chunk[i].len + 1]
+                } else {
+                    &mut buf[..0]
+                }
+            });
+            let copied = memory.copy_scattered_prefetched(addrs, &mut slices);
+            if copied == CHUNK {
                 for (i, item) in chunk.iter().enumerate() {
-                    if terms[i][0] != 0 {
+                    if scratch[i][item.len] != 0 {
                         if let Some(row) = rows.get_mut(item.row_index) {
                             row.name = None;
                         }
                         let failure = NameFailure::Native(NameReadError::Terminator);
                         *name_failures = name_failures.saturating_add(1);
                         name_failure_reasons[failure.index()] += 1;
+                    } else {
+                        names[item.start..item.start + item.len]
+                            .copy_from_slice(&scratch[i][..item.len]);
                     }
                 }
                 continue;
@@ -1322,6 +1299,13 @@ fn walk_projected(
             const AIR_HEADER_LAYOUT: RecordLayout<'static> =
                 RecordLayout::new(&AIR_HEADER_FIELDS, AIR_HEADER_STRIDE)
                     .expect("valid strategic air header layout");
+            const SINGLE_PTR_FIELDS: [RecordField; 1] = [RecordField {
+                source_offset: 0,
+                destination_offset: 0,
+                len: 8,
+            }];
+            const SINGLE_PTR_LAYOUT: RecordLayout<'static> =
+                RecordLayout::new(&SINGLE_PTR_FIELDS, 8).expect("valid single pointer layout");
             let mut owner_ptrs_raw = [0_u8; ROW_BATCH * 8];
             let mut owner_addrs = [0_usize; ROW_BATCH];
             let mut owner_hdr_idx = [usize::MAX; ROW_BATCH];
@@ -1329,6 +1313,17 @@ fn walk_projected(
             let mut owner_hdr_copied = 0_usize;
             let mut owner_batch_start = u32::MAX;
             let mut owner_batch_len = 0_u32;
+            let mut owner_flat_pool_range = [None::<(usize, usize)>; ROW_BATCH];
+            let mut flat_pool_addrs = [0_usize; ROW_BATCH];
+            let mut flat_pool_buf = [0_u8; ROW_BATCH * cair_wing_pool::SIZE];
+            let mut flat_pool_copied = 0_usize;
+            let mut flat_single_wing = [None::<usize>; ROW_BATCH];
+            let mut single_pool_addrs = [0_usize; ROW_BATCH];
+            let mut single_pool_meta = [(0_usize, 0_usize); ROW_BATCH];
+            let mut single_pool_buf = [0_u8; ROW_BATCH * 8];
+            let mut single_wing_addrs = [0_usize; ROW_BATCH];
+            let mut single_wing_pool_idx = [0_usize; ROW_BATCH];
+            let mut single_wing_buf = [0_u8; ROW_BATCH * 8];
             let end_slot = slots.end.min(owners.count);
             for slot in slots.start..end_slot {
                 if slot < owner_batch_start
@@ -1342,7 +1337,9 @@ fn walk_projected(
                         owner_batch_start = slot;
                         owner_batch_len = run;
                         owner_hdr_copied = 0;
-                        if air_vtable.is_some() {
+                        owner_flat_pool_range.fill(None);
+                        flat_pool_copied = 0;
+                        if let Some(expected_air) = air_vtable {
                             let mut non_null = 0usize;
                             for i in 0..run as usize {
                                 let ptr = usize::try_from(u64::from_le_bytes(
@@ -1364,11 +1361,160 @@ fn walk_projected(
                                     &mut owner_hdr_buf[..non_null * AIR_HEADER_STRIDE],
                                 ) / AIR_HEADER_FIELDS.len();
                             }
+                            if let Some(expected_pool) = pool_vtable
+                                && owner_hdr_copied > 0
+                            {
+                                let mut flat_len = 0_usize;
+                                let mut single_len = 0_usize;
+                                for hi in 0..owner_hdr_copied {
+                                    let rec = &owner_hdr_buf
+                                        [hi * AIR_HEADER_STRIDE..(hi + 1) * AIR_HEADER_STRIDE];
+                                    if u64::from_le_bytes(rec[0..8].try_into().unwrap())
+                                        != expected_air
+                                    {
+                                        continue;
+                                    }
+                                    let Some(pools) =
+                                        Array::from_header(rec[12..28].try_into().unwrap(), 8)
+                                    else {
+                                        continue;
+                                    };
+                                    let count = pools.count as usize;
+                                    if count == 0 {
+                                        owner_flat_pool_range[hi] = Some((flat_len, flat_len));
+                                        continue;
+                                    }
+                                    if flat_len + count > ROW_BATCH {
+                                        continue;
+                                    }
+                                    if count == 1 {
+                                        let Some(addr) = pools.element(0, 8) else {
+                                            continue;
+                                        };
+                                        single_pool_addrs[single_len] = addr;
+                                        single_pool_meta[single_len] = (hi, flat_len);
+                                        single_len += 1;
+                                        owner_flat_pool_range[hi] = Some((flat_len, flat_len + 1));
+                                        flat_len += 1;
+                                    } else if pools.element(0, 8).is_some_and(|at| {
+                                        memory.copy(at, &mut pool_ptrs[..count * 8])
+                                    }) {
+                                        let mut all_valid = true;
+                                        for k in 0..count {
+                                            let raw = u64::from_le_bytes(
+                                                pool_ptrs[k * 8..k * 8 + 8].try_into().unwrap(),
+                                            );
+                                            match usize::try_from(raw) {
+                                                Ok(addr) if addr != 0 => {
+                                                    flat_pool_addrs[flat_len + k] = addr;
+                                                }
+                                                _ => {
+                                                    all_valid = false;
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        if all_valid {
+                                            owner_flat_pool_range[hi] =
+                                                Some((flat_len, flat_len + count));
+                                            flat_len += count;
+                                        }
+                                    }
+                                }
+                                if single_len > 0 {
+                                    let copied = memory.copy_records(
+                                        RecordSources::Pointers(&single_pool_addrs[..single_len]),
+                                        &SINGLE_PTR_LAYOUT,
+                                        &mut single_pool_buf[..single_len * 8],
+                                    );
+                                    let mut truncate_slot = None;
+                                    for k in 0..single_len {
+                                        let (_, flat_slot) = single_pool_meta[k];
+                                        if k >= copied {
+                                            truncate_slot = Some(flat_slot);
+                                            break;
+                                        }
+                                        let raw = u64::from_le_bytes(
+                                            single_pool_buf[k * 8..k * 8 + 8].try_into().unwrap(),
+                                        );
+                                        match usize::try_from(raw) {
+                                            Ok(addr) if addr != 0 => {
+                                                flat_pool_addrs[flat_slot] = addr;
+                                            }
+                                            _ => {
+                                                truncate_slot = Some(flat_slot);
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if let Some(limit) = truncate_slot {
+                                        flat_len = limit;
+                                        for r in &mut owner_flat_pool_range[..owner_hdr_copied] {
+                                            if let Some((_, end)) = *r
+                                                && end > limit
+                                            {
+                                                *r = None;
+                                            }
+                                        }
+                                    }
+                                }
+                                if flat_len > 0 {
+                                    flat_pool_copied = memory.copy_records(
+                                        RecordSources::Pointers(&flat_pool_addrs[..flat_len]),
+                                        &POOL_LAYOUT,
+                                        &mut flat_pool_buf[..flat_len * cair_wing_pool::SIZE],
+                                    );
+                                    flat_single_wing[..flat_len].fill(None);
+                                    let mut sw_len = 0_usize;
+                                    for pi in 0..flat_pool_copied {
+                                        let bytes = &flat_pool_buf[pi * cair_wing_pool::SIZE
+                                            ..(pi + 1) * cair_wing_pool::SIZE];
+                                        if u64::from_le_bytes(bytes[0..8].try_into().unwrap())
+                                            != expected_pool
+                                        {
+                                            continue;
+                                        }
+                                        let header: [u8; 16] = bytes
+                                            [cair_wing_pool::WINGS..cair_wing_pool::WINGS + 16]
+                                            .try_into()
+                                            .unwrap();
+                                        if let Some(wings) = Array::from_header(header, 8)
+                                            && wings.count == 1
+                                            && let Some(addr) = wings.element(0, 8)
+                                        {
+                                            single_wing_addrs[sw_len] = addr;
+                                            single_wing_pool_idx[sw_len] = pi;
+                                            sw_len += 1;
+                                        }
+                                    }
+                                    if sw_len > 0 {
+                                        let copied = memory.copy_records(
+                                            RecordSources::Pointers(&single_wing_addrs[..sw_len]),
+                                            &SINGLE_PTR_LAYOUT,
+                                            &mut single_wing_buf[..sw_len * 8],
+                                        );
+                                        for k in 0..copied {
+                                            let raw = u64::from_le_bytes(
+                                                single_wing_buf[k * 8..k * 8 + 8]
+                                                    .try_into()
+                                                    .unwrap(),
+                                            );
+                                            if let Ok(w) = usize::try_from(raw)
+                                                && w != 0
+                                            {
+                                                flat_single_wing[single_wing_pool_idx[k]] = Some(w);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     } else {
                         owner_batch_start = u32::MAX;
                         owner_batch_len = 0;
                         owner_hdr_copied = 0;
+                        owner_flat_pool_range.fill(None);
+                        flat_pool_copied = 0;
                     }
                 }
                 let owner_pointer = if owner_batch_len != 0 {
@@ -1461,71 +1607,83 @@ fn walk_projected(
                     slot,
                     entry: Some(owner_pointer),
                 });
+                let owner_flat = batched_hdr.and_then(|hi| owner_flat_pool_range[hi]);
                 let mut pool_ordinal = 0_u32;
                 let mut pool_batch_start = u32::MAX;
                 let mut pool_batch_len = 0_u32;
                 let mut pool_batch_copied = 0_usize;
                 for pool_index in 0..pools.count {
-                    if pool_index < pool_batch_start
-                        || pool_index >= pool_batch_start.saturating_add(pool_batch_len)
-                    {
-                        let run = (pools.count - pool_index).min(ROW_BATCH as u32);
-                        let slice = &mut pool_ptrs[..run as usize * 8];
-                        if pools
-                            .element(pool_index, 8)
-                            .is_some_and(|at| memory.copy(at, slice))
+                    let flat_idx = owner_flat.map(|(fp_start, _)| fp_start + pool_index as usize);
+                    let (pool, pooled_slice) = if let Some(fp_idx) = flat_idx {
+                        let pool = flat_pool_addrs[fp_idx];
+                        let slice = (fp_idx < flat_pool_copied).then(|| {
+                            &flat_pool_buf
+                                [fp_idx * cair_wing_pool::SIZE..(fp_idx + 1) * cair_wing_pool::SIZE]
+                        });
+                        (pool, slice)
+                    } else {
+                        if pool_index < pool_batch_start
+                            || pool_index >= pool_batch_start.saturating_add(pool_batch_len)
                         {
-                            pool_batch_start = pool_index;
-                            pool_batch_len = run;
-                            let mut all_valid = true;
-                            for i in 0..run as usize {
-                                let raw = u64::from_le_bytes(
-                                    pool_ptrs[i * 8..i * 8 + 8].try_into().unwrap(),
-                                );
-                                match usize::try_from(raw) {
-                                    Ok(addr) if addr != 0 => pool_addrs[i] = addr,
-                                    _ => {
-                                        all_valid = false;
-                                        break;
+                            let run = (pools.count - pool_index).min(ROW_BATCH as u32);
+                            let slice = &mut pool_ptrs[..run as usize * 8];
+                            if pools
+                                .element(pool_index, 8)
+                                .is_some_and(|at| memory.copy(at, slice))
+                            {
+                                pool_batch_start = pool_index;
+                                pool_batch_len = run;
+                                let mut all_valid = true;
+                                for i in 0..run as usize {
+                                    let raw = u64::from_le_bytes(
+                                        pool_ptrs[i * 8..i * 8 + 8].try_into().unwrap(),
+                                    );
+                                    match usize::try_from(raw) {
+                                        Ok(addr) if addr != 0 => pool_addrs[i] = addr,
+                                        _ => {
+                                            all_valid = false;
+                                            break;
+                                        }
                                     }
                                 }
-                            }
-                            pool_batch_copied = if all_valid && pool_vtable.is_some() {
-                                memory.copy_records(
-                                    RecordSources::Pointers(&pool_addrs[..run as usize]),
-                                    &POOL_LAYOUT,
-                                    &mut pool_batch_buf[..run as usize * cair_wing_pool::SIZE],
-                                )
+                                pool_batch_copied = if all_valid && pool_vtable.is_some() {
+                                    memory.copy_records(
+                                        RecordSources::Pointers(&pool_addrs[..run as usize]),
+                                        &POOL_LAYOUT,
+                                        &mut pool_batch_buf[..run as usize * cair_wing_pool::SIZE],
+                                    )
+                                } else {
+                                    0
+                                };
                             } else {
-                                0
-                            };
-                        } else {
-                            pool_batch_start = u32::MAX;
-                            pool_batch_len = 0;
-                            pool_batch_copied = 0;
+                                pool_batch_start = u32::MAX;
+                                pool_batch_len = 0;
+                                pool_batch_copied = 0;
+                            }
                         }
-                    }
-                    let batch_idx = if pool_index >= pool_batch_start
-                        && pool_index < pool_batch_start.saturating_add(pool_batch_len)
-                    {
-                        Some((pool_index - pool_batch_start) as usize)
-                    } else {
-                        None
+                        let batch_idx = if pool_index >= pool_batch_start
+                            && pool_index < pool_batch_start.saturating_add(pool_batch_len)
+                        {
+                            Some((pool_index - pool_batch_start) as usize)
+                        } else {
+                            None
+                        };
+                        let pool = if let Some(idx) = batch_idx {
+                            usize::try_from(u64::from_le_bytes(
+                                pool_ptrs[idx * 8..idx * 8 + 8].try_into().unwrap(),
+                            ))
+                            .map_err(|_| "air wing pointer address overflow")?
+                        } else {
+                            reader.element(pools, pool_index)?
+                        };
+                        let slice = batch_idx
+                            .filter(|&idx| idx < pool_batch_copied)
+                            .map(|idx| {
+                                &pool_batch_buf
+                                    [idx * cair_wing_pool::SIZE..(idx + 1) * cair_wing_pool::SIZE]
+                            });
+                        (pool, slice)
                     };
-                    let pool = if let Some(idx) = batch_idx {
-                        usize::try_from(u64::from_le_bytes(
-                            pool_ptrs[idx * 8..idx * 8 + 8].try_into().unwrap(),
-                        ))
-                        .map_err(|_| "air wing pointer address overflow")?
-                    } else {
-                        reader.element(pools, pool_index)?
-                    };
-                    let pooled_slice = batch_idx
-                        .filter(|&idx| idx < pool_batch_copied)
-                        .map(|idx| {
-                            &pool_batch_buf
-                                [idx * cair_wing_pool::SIZE..(idx + 1) * cair_wing_pool::SIZE]
-                        });
                     let (wings, air_base, pool_definition) = if let Some(expected_vtable) = pool_vtable
                         && let Some(bytes) = pooled_slice.or_else(|| {
                             memory.copy(pool, &mut pool_buf).then_some(&pool_buf[..])
@@ -1585,6 +1743,27 @@ fn walk_projected(
                         return Ok(false);
                     }
                     let air_base = air_base.unwrap_or(0);
+                    if wings.count == 1
+                        && let Some(fp_idx) = flat_idx
+                        && fp_idx < flat_pool_copied
+                        && let Some(wing) = flat_single_wing[fp_idx]
+                    {
+                        let ordinal = pool_ordinal;
+                        pool_ordinal = pool_ordinal
+                            .checked_add(1)
+                            .ok_or("air wing pool ordinal overflow")?;
+                        queue!(Step::Wing {
+                            wing,
+                            pool,
+                            pool_definition,
+                            owner,
+                            owner_pointer: owner_country.pointer,
+                            owner_slot,
+                            ordinal,
+                            air_base,
+                        });
+                        continue;
+                    }
                     memory.prefetch(wings.data, (wings.count as usize).saturating_mul(8));
                     let mut next = 0_u32;
                     while next < wings.count {

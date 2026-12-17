@@ -493,6 +493,13 @@ impl Captured {
             // consuming it.
             unsafe { extended::Captured::frame(extended_capacities) }
         };
+        let core_caps = if parked {
+            &INITIAL_CAPACITIES
+        } else {
+            capacities
+        };
+        let empty_map = MapCapacities::default();
+        let map_caps = if parked { &empty_map } else { map_capacities };
         let frame = Self {
             world_generation: collector_lifetime::world_lifetime::generation(),
             capture_seq: 0,
@@ -500,7 +507,7 @@ impl Captured {
             map:
             // SAFETY: These are session-measured map capacities or capacities owned by an isolated
             // fixture.
-            unsafe { MapCaptured::with_capacities(map_capacities) },
+            unsafe { MapCaptured::with_capacities(map_caps) },
             extended,
             country_cache_status: SeedStatus::Unavailable {
                 reason: "clock unavailable",
@@ -510,31 +517,31 @@ impl Captured {
             clock: None,
             clock_spare: Owned::default(),
             counters: None,
-            countries: engine_allocation::default_vec::<ccountry::Row>(capacities[0])?,
+            countries: engine_allocation::default_vec::<ccountry::Row>(core_caps[0])?,
             provinces: cprovince::Capture::try_with_capacity(
-                capacities[1],
-                capacities[9],
-                capacities[10],
+                core_caps[1],
+                core_caps[9],
+                core_caps[10],
             )?,
-            states: engine_allocation::default_vec::<cstate::Row>(capacities[3])?,
-            state_inputs: acquisition_states::Inputs::with_capacity(capacities[3])?,
-            state_names: engine_allocation::default_vec(capacities[11])?,
+            states: engine_allocation::default_vec::<cstate::Row>(core_caps[3])?,
+            state_inputs: acquisition_states::Inputs::with_capacity(core_caps[3])?,
+            state_names: engine_allocation::default_vec(core_caps[11])?,
             state_names_len: 0,
             state_names_required: 0,
-            divisions: engine_allocation::default_vec::<carmy::Row>(capacities[4])?,
-            wars: engine_allocation::default_vec::<cwar_relation::Row>(capacities[5])?,
-            wars_snapshot: cwar_relation::OwnedSnapshotScratch::try_with_capacity(capacities[0])?,
+            divisions: engine_allocation::default_vec::<carmy::Row>(core_caps[4])?,
+            wars: engine_allocation::default_vec::<cwar_relation::Row>(core_caps[5])?,
+            wars_snapshot: cwar_relation::OwnedSnapshotScratch::try_with_capacity(core_caps[0])?,
             wars_snapshot_sampled: false,
-            factions: engine_allocation::default_vec::<cfaction::Row>(capacities[6])?,
-            faction_names: engine_allocation::default_vec(capacities[8])?,
+            factions: engine_allocation::default_vec::<cfaction::Row>(core_caps[6])?,
+            faction_names: engine_allocation::default_vec(core_caps[8])?,
             faction_goals: Default::default(),
             faction_companions: Default::default(),
             faction_names_len: 0,
             faction_names_required: 0,
             faction_members: engine_allocation::default_vec::<cfaction_system::MemberRow>(
-                capacities[7],
+                core_caps[7],
             )?,
-            links: engine_allocation::default_vec::<ccountry::LinkRow>(capacities[2])?,
+            links: engine_allocation::default_vec::<ccountry::LinkRow>(core_caps[2])?,
             countries_result: unavailable,
             provinces_result: unavailable,
             states_result: unavailable,
@@ -688,7 +695,29 @@ impl Captured {
         engine_allocation::advisory(|| self.grow_hints(capacities));
     }
 
+    fn park_core_buffers(&mut self) {
+        self.countries = Vec::new();
+        self.provinces.park_buffers();
+        self.states = Vec::new();
+        if let Ok(empty) = acquisition_states::Inputs::with_capacity(0) {
+            self.state_inputs = empty;
+        }
+        self.state_names = Vec::new();
+        self.divisions = Vec::new();
+        self.wars = Vec::new();
+        if let Ok(empty) = cwar_relation::OwnedSnapshotScratch::try_with_capacity(0) {
+            self.wars_snapshot = empty;
+        }
+        self.factions = Vec::new();
+        self.faction_names = Vec::new();
+        self.faction_members = Vec::new();
+        self.links = Vec::new();
+    }
+
     fn grow_hints(&mut self, capacities: &mut [usize; 12]) {
+        if self.extended.is_parked() {
+            return;
+        }
         fn resize<T: Default + Clone>(rows: &mut Vec<T>, outcome: Outcome, capacity: &mut usize) {
             match outcome {
                 Outcome::Rows { len } => grow_capacity(capacity, len),
@@ -941,12 +970,16 @@ pub struct Shared {
     pub(crate) country_intel: collector_intel::daily_intel::Home,
     pub(crate) template_home: collector_division_templates::extended::division_templates::Home,
     pub(crate) naval_combat_home: collector_naval_details::naval_combat_sources::Home,
+    pub(crate) presentation_parts_home:
+        collector_divisions::extended::division_presentation::PartsHome,
+    pub(crate) stability_parts_home: collector_stability::country_stability::PartsHome,
     pub(crate) weather_temperature: Mutex<collector_weather::weather::temperature::Tracker>,
     parked_packs: Mutex<Vec<Box<extended::ParkedPacks>>>,
     retired_parked: Mutex<Vec<Box<extended::ParkedPacks>>>,
     parked_total_bytes: AtomicU64,
     unparked_frames: AtomicUsize,
     retired_parked_pending: AtomicBool,
+    large_frame_pool_latched: AtomicBool,
     pub(crate) builder_waker: OnceLock<std::thread::Thread>,
     #[cfg(test)]
     pub(crate) clock_frame_seam: OnceLock<Box<dyn Fn() + Send + Sync>>,
@@ -1116,6 +1149,22 @@ impl Shared {
     }
 
     /// # Safety
+    /// Use this home only for the originating session's sizing and capture, with no competing
+    /// teardown.
+    pub unsafe fn presentation_parts_home(
+        &self,
+    ) -> &collector_divisions::extended::division_presentation::PartsHome {
+        &self.presentation_parts_home
+    }
+
+    /// # Safety
+    /// Use this home only for the originating session's sizing and capture, with no competing
+    /// teardown.
+    pub unsafe fn stability_parts_home(&self) -> &collector_stability::country_stability::PartsHome {
+        &self.stability_parts_home
+    }
+
+    /// # Safety
     /// Only the native callback may advance this counter. The status writer may read it, and
     /// isolated fixtures may seed it before publication.
     pub unsafe fn native_tick_calls(&self) -> &AtomicU64 {
@@ -1251,6 +1300,8 @@ impl Shared {
             country_intel,
             templates: template_home,
             naval_combat: naval_combat_home,
+            presentation_parts: presentation_parts_home,
+            stability_parts: stability_parts_home,
         } = extended::Homes::new(&sizing.extended)?;
         let air = &sizing.extended.air;
         let mut raid_air_scores =
@@ -1528,12 +1579,15 @@ impl Shared {
             country_intel,
             template_home,
             naval_combat_home,
+            presentation_parts_home,
+            stability_parts_home,
             weather_temperature: Mutex::new(Default::default()),
             parked_packs: Mutex::new(Vec::new()),
             retired_parked: Mutex::new(Vec::new()),
             parked_total_bytes: AtomicU64::new(0),
             unparked_frames: AtomicUsize::new(0),
             retired_parked_pending: AtomicBool::new(false),
+            large_frame_pool_latched: AtomicBool::new(false),
             builder_waker: OnceLock::new(),
                     #[cfg(test)]
             clock_frame_seam: OnceLock::new(),
@@ -1593,6 +1647,9 @@ impl Shared {
             self.unparked_frames.fetch_add(1, Ordering::AcqRel);
         }
         self.frames.install(index, frame);
+        if !unparked {
+            self.frames.set_parked(index, true);
+        }
         if ahead {
             self.frames.built_ahead(index);
         }
@@ -1666,8 +1723,15 @@ impl Shared {
             }?,
         )?;
         if !parked {
+            frame.extended.release_transient();
             frame.extended.share_country_intel(&self.country_intel);
             frame.extended.share_template_home(&self.template_home);
+            frame
+                .extended
+                .share_presentation_parts_home(&self.presentation_parts_home);
+            frame
+                .extended
+                .share_stability_parts_home(&self.stability_parts_home);
         }
         frame
             .extended
@@ -1736,10 +1800,12 @@ impl Shared {
             if stop.load(Ordering::Acquire) || self.acquisition_failed() {
                 return Ok(());
             }
-            if crate::frame_pool::builds_ahead(
-                self.frames.len(),
-                self.frames.spool_stalled() || self.at_frame_limit(),
-            ) {
+            let build_paused = || {
+                self.frames.spool_stalled()
+                    || self.at_frame_limit()
+                    || (self.large_frame_pool() && self.frames.live() >= self.steady_frame_target())
+            };
+            if crate::frame_pool::builds_ahead(self.frames.len(), build_paused()) {
                 if !grace.is_zero() && self.frames.live() >= crate::frame_pool::STEADY {
                     let deadline = std::time::Instant::now() + grace;
                     loop {
@@ -1755,10 +1821,7 @@ impl Shared {
                         if stop.load(Ordering::Acquire) || self.acquisition_failed() {
                             return Ok(());
                         }
-                        if !crate::frame_pool::builds_ahead(
-                            self.frames.len(),
-                            self.frames.spool_stalled() || self.at_frame_limit(),
-                        ) {
+                        if !crate::frame_pool::builds_ahead(self.frames.len(), build_paused()) {
                             break;
                         }
                     }
@@ -1766,10 +1829,7 @@ impl Shared {
                     if stop.load(Ordering::Acquire) || self.acquisition_failed() {
                         return Ok(());
                     }
-                    if !crate::frame_pool::builds_ahead(
-                        self.frames.len(),
-                        self.frames.spool_stalled() || self.at_frame_limit(),
-                    ) {
+                    if !crate::frame_pool::builds_ahead(self.frames.len(), build_paused()) {
                         continue;
                     }
                 }
@@ -1836,7 +1896,17 @@ impl Shared {
             self.frames.spool_stalled(),
             self.at_frame_limit(),
         ) {
-            HourFrame::Free(index) => return finish_free(index),
+            HourFrame::Free(index) => {
+                if self.frames.is_parked(index)
+                    && self.unparked_frames.load(Ordering::Acquire) >= 1
+                    && let Some(hot) = self.frames.pop_unparked()
+                {
+                    let restored = self.frames.restore(index);
+                    debug_assert!(restored.is_ok());
+                    return finish_free(hot);
+                }
+                return finish_free(index);
+            }
             HourFrame::DropStalled => {
                 self.frames.drop_stalled();
                 return None;
@@ -1896,8 +1966,11 @@ impl Shared {
         parked: Box<extended::ParkedPacks>,
     ) {
         const MAX_RETIRED_PARKED: usize = 1;
+        const LARGE_PARKED_DIRECT_RETIRE_BYTES: u64 = 16 * 1024 * 1024;
         let parked_bytes = parked.allocated_bytes() as u64;
-        let retired = if let Ok(mut slots) = self.parked_packs.lock() {
+        let retired = if parked_bytes >= LARGE_PARKED_DIRECT_RETIRE_BYTES {
+            Some(parked)
+        } else if let Ok(mut slots) = self.parked_packs.lock() {
             if slots.is_empty() && engine_allocation::reserve(&mut slots, 1).is_ok() {
                 slots.push(parked);
                 self.parked_total_bytes
@@ -1937,8 +2010,11 @@ impl Shared {
     }
 
     fn park_pack_with_prior(&self, parked: Box<extended::ParkedPacks>, prior_bytes: u64) {
+        const LARGE_PARKED_DIRECT_RETIRE_BYTES: u64 = 16 * 1024 * 1024;
         let after = parked.allocated_bytes() as u64;
-        let retired = if let Ok(mut slots) = self.parked_packs.lock() {
+        let retired = if after >= LARGE_PARKED_DIRECT_RETIRE_BYTES {
+            Some(parked)
+        } else if let Ok(mut slots) = self.parked_packs.lock() {
             if slots.is_empty() && engine_allocation::reserve(&mut slots, 1).is_ok() {
                 slots.push(parked);
                 self.adjust_parked_bytes(prior_bytes, after);
@@ -1984,6 +2060,27 @@ impl Shared {
         self.retired_parked_pending.load(Ordering::Acquire)
     }
 
+    const LARGE_FRAME_PARK_BYTES: u64 = 88 * 1024 * 1024;
+
+    pub fn large_frame_pool(&self) -> bool {
+        if self.large_frame_pool_latched.load(Ordering::Relaxed) {
+            return true;
+        }
+        if self.frames.max_slot_bytes() >= Self::LARGE_FRAME_PARK_BYTES {
+            self.large_frame_pool_latched.store(true, Ordering::Relaxed);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn steady_frame_target(&self) -> usize {
+        if self.large_frame_pool() {
+            2
+        } else {
+            crate::frame_pool::STEADY
+        }
+    }
+
     pub fn needs_steady_park(&self) -> bool {
         self.unparked_frames.load(Ordering::Acquire) >= crate::frame_pool::STEADY
             && self.frames.steady_park_ready()
@@ -1993,13 +2090,17 @@ impl Shared {
         if !self.needs_steady_park() {
             return false;
         }
-        let Some(index) = self.frames.take_oldest_idle(crate::frame_pool::AHEAD) else {
+        let keep = crate::frame_pool::AHEAD;
+        let Some(index) = self.frames.take_oldest_idle(keep) else {
             return false;
         };
         // SAFETY: `take_oldest_idle` claimed exclusive `HELD` ownership of this frame slot.
         let frame = unsafe { &mut *self.frames[index].load(Ordering::Acquire) };
         let parked = frame.extended.take_parked_packs();
         if parked.is_some() {
+            frame.park_core_buffers();
+            // SAFETY: `take_oldest_idle` holds exclusive ownership of this parked slot.
+            unsafe { frame.map.park_buffers() };
             self.unparked_frames.fetch_sub(1, Ordering::AcqRel);
             self.frames.set_parked(index, true);
             self.set_frame_bytes(index, frame.allocated_bytes() as u64);
@@ -2119,18 +2220,31 @@ impl Shared {
         }
         if let Some((parked, bytes)) = self.take_parked_pack() {
             frame.extended.install_parked_packs(parked);
+            let mut capacities = self.frame_capacities.published();
+            frame.grow(&mut capacities.core);
+            // SAFETY: caller exclusively owns this frame while observer storage stays live.
+            unsafe { frame.map.grow(&mut capacities.map) };
             self.unparked_frames.fetch_add(1, Ordering::AcqRel);
             self.frames.set_parked(index, false);
             let after = frame.allocated_bytes() as u64;
             self.parked_total_bytes.fetch_sub(bytes, Ordering::Relaxed);
             self.frames
                 .transfer_slot_bytes(index, after, 0_u64.wrapping_sub(bytes));
-            true
+            !collector_memory::terminal::failed()
         } else {
-            let capacities = self.frame_capacities.published();
+            let mut capacities = self.frame_capacities.published();
             frame.extended.hydrate_parked_packs(&capacities.extended);
+            frame.grow(&mut capacities.core);
+            // SAFETY: caller exclusively owns this frame while observer storage stays live.
+            unsafe { frame.map.grow(&mut capacities.map) };
             frame.extended.share_country_intel(&self.country_intel);
             frame.extended.share_template_home(&self.template_home);
+            frame
+                .extended
+                .share_presentation_parts_home(&self.presentation_parts_home);
+            frame
+                .extended
+                .share_stability_parts_home(&self.stability_parts_home);
             if !frame.extended.is_parked() {
                 self.unparked_frames.fetch_add(1, Ordering::AcqRel);
                 self.frames.set_parked(index, false);
@@ -2213,6 +2327,11 @@ impl Shared {
     /// Only the active sizing owner may take an idle frame to grow it. Return the slot exactly once
     /// before releasing the sizing pass.
     pub unsafe fn take_idle_frame_for_growth(&self, index: usize) -> bool {
+        if !self.frames.is_parked(index)
+            && self.unparked_frames.load(Ordering::Acquire) <= crate::frame_pool::AHEAD
+        {
+            return false;
+        }
         if !self.frames.take(index, crate::frame_pool::AHEAD) {
             return false;
         }
@@ -2259,22 +2378,34 @@ impl Shared {
     /// The caller must exclusively own the installed slot at index, with no outstanding decode,
     /// spool, sizing or helper borrow, and give up that claim on return to the pool.
     pub unsafe fn prepare_frame_for_reuse(&self, index: usize) {
+        // SAFETY: Caller satisfies the same exclusive-ownership contract for this slot.
+        unsafe { self.prepare_frame_for_reuse_steady(index, true) };
+    }
+
+    /// # Safety
+    /// The caller must exclusively own the installed slot at index, with no outstanding decode,
+    /// spool, sizing or helper borrow, and give up that claim on return to the pool.
+    pub unsafe fn prepare_frame_for_reuse_steady(&self, index: usize, recount: bool) {
         let frame = unsafe { &mut *self.frames[index].load(Ordering::Acquire) };
         let before = self.frames.slot(index).bytes.load(Ordering::Relaxed);
         frame.reset_verdicts();
         frame.verdicts_reset = true;
         frame.extended.release_transient();
+        let keep_unparked = crate::frame_pool::STEADY;
         let parked = if !frame.extended.is_parked()
             && self.frames.len() >= crate::frame_pool::AHEAD
             && self
                 .unparked_frames
                 .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                    (count > crate::frame_pool::STEADY).then_some(count - 1)
+                    (count > keep_unparked).then_some(count - 1)
                 })
                 .is_ok()
         {
             match frame.extended.take_parked_packs() {
                 Some(parked) => {
+                    frame.park_core_buffers();
+                    // SAFETY: Caller exclusively owns this frame slot during reuse preparation.
+                    unsafe { frame.map.park_buffers() };
                     self.frames.set_parked(index, true);
                     Some(parked)
                 }
@@ -2287,14 +2418,16 @@ impl Shared {
             None
         };
         let result = frame.prepare_clock(self.clock_required());
-        let after = frame.allocated_bytes() as u64;
         if let Some(parked) = parked {
+            let after = frame.allocated_bytes() as u64;
             self.park_pack_from_frame(index, after, parked);
-        } else if after != before || before == 0 {
-            self.set_frame_bytes(index, after);
+        } else if recount || before == 0 {
+            let after = frame.allocated_bytes() as u64;
+            if after != before || before == 0 {
+                self.set_frame_bytes(index, after);
+            }
         }
         collector_workers::private_heap::PRIVATE_HEAP.maybe_flush_thread_cache();
-        collector_workers::private_heap::PRIVATE_HEAP.trim_large_if_needed();
         if result.is_err() {
             self.recording.store(false, Ordering::Release);
         }
@@ -2361,7 +2494,7 @@ impl Shared {
         }
         // SAFETY: This stage owns the installed frame slot.
         unsafe { self.frame_stage(index, FrameStage::Free) };
-        if how == Return::Newest && self.frames.surplus() {
+        if how == Return::Newest && self.frames.surplus_for(self.steady_frame_target()) {
             // SAFETY: This caller exclusively owns the frame slot before vacating or returning it.
             let is_parked = unsafe { (*self.frames[index].load(Ordering::Acquire)).extended.is_parked() };
             if !is_parked
@@ -3281,8 +3414,16 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                     Some(report) => Ok(*report),
                     None => {
                         let buffer = unsafe { &mut *shared.fixed_layout_buffer.get() };
-                        engine_fixed_layout::fixed_layout::check(&memory, shared.base, buffer)
-                            .inspect(|report| _ = shared.fixed_layout.set(*report))
+                        let checked = engine_fixed_layout::fixed_layout::check(
+                            &memory,
+                            shared.base,
+                            buffer,
+                        );
+                        if let Ok(report) = &checked {
+                            let _ = shared.fixed_layout.set(*report);
+                            *buffer = Vec::new();
+                        }
+                        checked
                     }
                 });
             });
@@ -3536,7 +3677,7 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                     None,
                 );
                 request.inputs = None;
-                request.captured.status_workers = acquisition.worker_count();
+                request.captured.status_workers = acquisition.active_workers();
                 if !status_recorded {
                     return batch.arm_presentation_inputs(request, split, None, true);
                 }
@@ -3877,7 +4018,7 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                 *pending = Some(queue!(acquisition::Job::AirWing(acquisition::RawRequest {
                     countries: engine_allocation::SharedBox::clone(&country_snapshot),
                     context: collector_air::extended::air::AirWingCopyContext {
-                        limits: [0; 3],
+                        limits: air_ctx.limits.map(|n| n.div_ceil(air_split + 1)),
                         ..air_ctx
                     },
                     payload,
@@ -4971,7 +5112,10 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                         let inputs_ok = inputs_ok && !input_request.payload.overflowed;
                         unsafe {
                             let (starts, split) = &mut *shared.division_part_starts.get();
-                            *split = input_request.payload.census.part_starts(starts);
+                            *split = input_request
+                                .payload
+                                .census
+                                .part_starts_within(starts, acquisition.active_workers());
                             *shared.division_join_capacity.get() =
                                 input_request.payload.census.join_capacity();
                         }
@@ -5022,7 +5166,7 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                             }
                             presentation_request.inputs = inputs.clone();
                             presentation_request.captured.status_workers =
-                                acquisition.worker_count();
+                                acquisition.active_workers();
                             let mut movement_request = presentation_request.take_movement();
                             if !status_recorded {
                                 movement_request.pass.omit_status();
@@ -5044,7 +5188,7 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                                 });
                             let split = collector_divisions::extended::division_presentation::status_parts_for(
                                     divisions,
-                                    acquisition.worker_count(),
+                                    acquisition.active_workers(),
                                 ) > 1;
                             let presentation_pending = if split {
                                 batch.arm_presentation(&mut presentation_request);
@@ -5327,10 +5471,12 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                                 }
                             }
                             if air_failure.is_none()
-                                && let Some(split) = collector_air::extended::air::part_starts(
-                                    &air_request.payload,
-                                    active,
-                                )
+                                && let Some(split) =
+                                    collector_air::extended::air::part_starts_within(
+                                        &air_request.payload,
+                                        active,
+                                        acquisition.active_workers(),
+                                    )
                             {
                                 let current = unsafe { *shared.air_wing_part_starts.get() };
                                 let rebalanced = if current.1 != split.1 || current.1 == 0 {
@@ -5740,15 +5886,24 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                                 force_full,
                             )
                         )));
-                        for (part, pending) in air_histories_pending.iter_mut().enumerate() {
-                            *pending = Some(queue!(acquisition::Job::AirHistories(
-                                frame.extended.take_air_histories_request(
-                                    &country_snapshot,
-                                    shared.base,
-                                    state,
-                                    part,
-                                )
-                            )));
+                        if frame.extended.air_histories_all_quiet() {
+                            frame.extended.stage_air_histories_inline(
+                                &memory,
+                                &country_snapshot,
+                                shared.base,
+                                state,
+                            );
+                        } else {
+                            for (part, pending) in air_histories_pending.iter_mut().enumerate() {
+                                *pending = Some(queue!(acquisition::Job::AirHistories(
+                                    frame.extended.take_air_histories_request(
+                                        &country_snapshot,
+                                        shared.base,
+                                        state,
+                                        part,
+                                    )
+                                )));
+                            }
                         }
                     }
                     EarlyStep::FinalInputs => {

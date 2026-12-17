@@ -1,6 +1,6 @@
 pub use collector_observers::air_base_carry_changes::registration::Counts;
 use collector_raw::raw::Span;
-use std::collections::HashMap;
+use super::FastMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -91,7 +91,7 @@ struct Held {
 
 #[derive(Debug, Default)]
 pub struct RegistrationStore {
-    held: HashMap<u64, Held>,
+    held: FastMap<u64, Held>,
     pass: u64,
     counts: Counts,
     visited: usize,

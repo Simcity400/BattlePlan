@@ -56,17 +56,25 @@ static __forceinline void copy_other_bytes(unsigned char *dst,
             _mm_storeu_si128((__m128i *)(dst + len - 16), d);
             return;
         }
-        if (len <= 256) {
+        if (len <= 1024) {
             size_t offset = 0;
-            while (offset + 32 < len) {
+            while (offset + 64 < len) {
                 __m128i a = _mm_loadu_si128((const __m128i *)(src + offset));
                 __m128i b = _mm_loadu_si128((const __m128i *)(src + offset + 16));
+                __m128i c = _mm_loadu_si128((const __m128i *)(src + offset + 32));
+                __m128i d = _mm_loadu_si128((const __m128i *)(src + offset + 48));
                 _mm_storeu_si128((__m128i *)(dst + offset), a);
                 _mm_storeu_si128((__m128i *)(dst + offset + 16), b);
-                offset += 32;
+                _mm_storeu_si128((__m128i *)(dst + offset + 32), c);
+                _mm_storeu_si128((__m128i *)(dst + offset + 48), d);
+                offset += 64;
             }
+            __m128i a = _mm_loadu_si128((const __m128i *)(src + len - 64));
+            __m128i b = _mm_loadu_si128((const __m128i *)(src + len - 48));
             __m128i c = _mm_loadu_si128((const __m128i *)(src + len - 32));
             __m128i d = _mm_loadu_si128((const __m128i *)(src + len - 16));
+            _mm_storeu_si128((__m128i *)(dst + len - 64), a);
+            _mm_storeu_si128((__m128i *)(dst + len - 48), b);
             _mm_storeu_si128((__m128i *)(dst + len - 32), c);
             _mm_storeu_si128((__m128i *)(dst + len - 16), d);
             return;
@@ -317,7 +325,36 @@ typedef struct {
     size_t len;
 } CopySpan;
 
-size_t seh_guarded_copy_scattered(const CopySpan *spans, size_t count) {
+static int scattered_any_fault(EXCEPTION_POINTERS *ep, const CopySpan *spans,
+                               size_t count) {
+    DWORD code = ep->ExceptionRecord->ExceptionCode;
+    if (code != EXCEPTION_ACCESS_VIOLATION && code != STATUS_GUARD_PAGE_VIOLATION &&
+        code != EXCEPTION_IN_PAGE_ERROR) {
+        return 0;
+    }
+    if (ep->ExceptionRecord->NumberParameters < 2) {
+        return 0;
+    }
+    uintptr_t address = (uintptr_t)ep->ExceptionRecord->ExceptionInformation[1];
+    if (address == (uintptr_t)-1) {
+        return 1;
+    }
+    for (size_t index = 0; index < count; ++index) {
+        const CopySpan *span = &spans[index];
+        if (span->len != 0 &&
+            (address - (uintptr_t)span->src < span->len ||
+             address - (uintptr_t)span->dst < span->len)) {
+            if (code == STATUS_GUARD_PAGE_VIOLATION) {
+                rearm_guard_page(address);
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static __declspec(noinline) size_t
+seh_guarded_copy_scattered_slow(const CopySpan *spans, size_t count) {
     volatile size_t completed = 0;
     __try {
         for (size_t index = 0; index < count; ++index) {
@@ -333,6 +370,21 @@ size_t seh_guarded_copy_scattered(const CopySpan *spans, size_t count) {
                     ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
     }
     return completed;
+}
+
+size_t seh_guarded_copy_scattered(const CopySpan *spans, size_t count) {
+    __try {
+        for (size_t index = 0; index < count; ++index) {
+            const CopySpan *span = &spans[index];
+            if (span->len != 0) {
+                copy_bytes(span->dst, span->src, span->len);
+            }
+        }
+        return count;
+    } __except (scattered_any_fault(GetExceptionInformation(), spans, count)
+                    ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        return seh_guarded_copy_scattered_slow(spans, count);
+    }
 }
 
 static __forceinline void hint_copy_span(const CopySpan *span) {
@@ -347,7 +399,6 @@ static __forceinline void hint_copy_span(const CopySpan *span) {
 }
 
 size_t seh_guarded_copy_scattered_prefetched(const CopySpan *spans, size_t count) {
-    volatile size_t completed = 0;
     __try {
         size_t hinted = 0;
         while (hinted < 4 && hinted < count) {
@@ -361,14 +412,12 @@ size_t seh_guarded_copy_scattered_prefetched(const CopySpan *spans, size_t count
             if (span->len != 0) {
                 copy_bytes(span->dst, span->src, span->len);
             }
-            completed = index + 1;
         }
-    } __except (completed < count &&
-                        copy_fault(GetExceptionInformation(), spans[completed].src,
-                                   spans[completed].len, spans[completed].dst)
+        return count;
+    } __except (scattered_any_fault(GetExceptionInformation(), spans, count)
                     ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        return seh_guarded_copy_scattered_slow(spans, count);
     }
-    return completed;
 }
 
 typedef struct {
@@ -412,14 +461,6 @@ static __forceinline void hint_record_fields(const uintptr_t *pointers,
     }
 }
 
-static __forceinline void hint_pointer_record(uintptr_t pointer) {
-    uintptr_t last = pointer + 7;
-    _mm_prefetch((const char *)pointer, _MM_HINT_T0);
-    if ((pointer >> 6) != (last >> 6)) {
-        _mm_prefetch((const char *)last, _MM_HINT_T0);
-    }
-}
-
 static __forceinline void hint_packed_field(uintptr_t address, size_t len) {
     uintptr_t last = address + len - 1;
     _mm_prefetch((const char *)address, _MM_HINT_T0);
@@ -435,11 +476,57 @@ static __forceinline void hint_packed_five_record(uintptr_t pointer,
                                                 size_t source0, size_t source1,
                                                 size_t source2, size_t source3,
                                                 size_t source4) {
-    hint_packed_field(pointer + source0, 12);
-    hint_packed_field(pointer + source1, 16);
-    hint_packed_field(pointer + source2, 8);
-    hint_packed_field(pointer + source3, 8);
-    hint_packed_field(pointer + source4, 8);
+    uintptr_t p0 = pointer + source0;
+    uintptr_t last_line = p0 >> 6;
+    _mm_prefetch((const char *)p0, _MM_HINT_T0);
+    uintptr_t e0 = (p0 + 11) >> 6;
+    if (e0 != last_line) {
+        _mm_prefetch((const char *)(p0 + 11), _MM_HINT_T0);
+        last_line = e0;
+    }
+    uintptr_t p1 = pointer + source1;
+    uintptr_t l1 = p1 >> 6;
+    if (l1 != last_line) {
+        _mm_prefetch((const char *)p1, _MM_HINT_T0);
+        last_line = l1;
+    }
+    uintptr_t e1 = (p1 + 15) >> 6;
+    if (e1 != last_line) {
+        _mm_prefetch((const char *)(p1 + 15), _MM_HINT_T0);
+        last_line = e1;
+    }
+    uintptr_t p2 = pointer + source2;
+    uintptr_t l2 = p2 >> 6;
+    if (l2 != last_line) {
+        _mm_prefetch((const char *)p2, _MM_HINT_T0);
+        last_line = l2;
+    }
+    uintptr_t e2 = (p2 + 7) >> 6;
+    if (e2 != last_line) {
+        _mm_prefetch((const char *)(p2 + 7), _MM_HINT_T0);
+        last_line = e2;
+    }
+    uintptr_t p3 = pointer + source3;
+    uintptr_t l3 = p3 >> 6;
+    if (l3 != last_line) {
+        _mm_prefetch((const char *)p3, _MM_HINT_T0);
+        last_line = l3;
+    }
+    uintptr_t e3 = (p3 + 7) >> 6;
+    if (e3 != last_line) {
+        _mm_prefetch((const char *)(p3 + 7), _MM_HINT_T0);
+        last_line = e3;
+    }
+    uintptr_t p4 = pointer + source4;
+    uintptr_t l4 = p4 >> 6;
+    if (l4 != last_line) {
+        _mm_prefetch((const char *)p4, _MM_HINT_T0);
+        last_line = l4;
+    }
+    uintptr_t e4 = (p4 + 7) >> 6;
+    if (e4 != last_line) {
+        _mm_prefetch((const char *)(p4 + 7), _MM_HINT_T0);
+    }
 }
 
 static __forceinline int is_packed_five_layout(const RecordField *fields) {
@@ -452,8 +539,24 @@ static __forceinline int is_packed_five_layout(const RecordField *fields) {
 
 static __forceinline void hint_packed_two_record(uintptr_t pointer,
                                                size_t source0, size_t source1) {
-    hint_packed_field(pointer + source0, 2);
-    hint_packed_field(pointer + source1, 8);
+    uintptr_t p0 = pointer + source0;
+    uintptr_t last_line = p0 >> 6;
+    _mm_prefetch((const char *)p0, _MM_HINT_T0);
+    uintptr_t e0 = (p0 + 1) >> 6;
+    if (e0 != last_line) {
+        _mm_prefetch((const char *)(p0 + 1), _MM_HINT_T0);
+        last_line = e0;
+    }
+    uintptr_t p1 = pointer + source1;
+    uintptr_t l1 = p1 >> 6;
+    if (l1 != last_line) {
+        _mm_prefetch((const char *)p1, _MM_HINT_T0);
+        last_line = l1;
+    }
+    uintptr_t e1 = (p1 + 7) >> 6;
+    if (e1 != last_line) {
+        _mm_prefetch((const char *)(p1 + 7), _MM_HINT_T0);
+    }
 }
 
 static __forceinline int is_packed_two_layout(const RecordField *fields) {
@@ -487,57 +590,279 @@ static int record_copy_fault(EXCEPTION_POINTERS *ep, const uintptr_t *pointers,
                       destination + row * row_stride + field->destination_offset);
 }
 
-size_t seh_guarded_copy_records(const uintptr_t *pointers,
-                               uintptr_t source_base, size_t source_stride,
-                               size_t validated_field_count,
-                               const RecordField *fields, size_t field_count,
-                               size_t row_stride, unsigned char *destination) {
+static int record_any_fault(EXCEPTION_POINTERS *ep, const uintptr_t *pointers,
+                            uintptr_t source_base, size_t source_stride,
+                            size_t validated_field_count, const RecordField *fields,
+                            size_t field_count, size_t row_stride,
+                            unsigned char *destination) {
+    DWORD code = ep->ExceptionRecord->ExceptionCode;
+    if (code != EXCEPTION_ACCESS_VIOLATION && code != STATUS_GUARD_PAGE_VIOLATION &&
+        code != EXCEPTION_IN_PAGE_ERROR) {
+        return 0;
+    }
+    if (ep->ExceptionRecord->NumberParameters < 2 || field_count == 0) {
+        return 0;
+    }
+    uintptr_t address = (uintptr_t)ep->ExceptionRecord->ExceptionInformation[1];
+    if (address == (uintptr_t)-1) {
+        return 1;
+    }
+    size_t index = 0;
+    for (size_t row = 0; index < validated_field_count; ++row) {
+        size_t remaining = validated_field_count - index;
+        size_t row_fields = remaining < field_count ? remaining : field_count;
+        uintptr_t pointer = record_pointer(pointers, source_base, source_stride, row);
+        uintptr_t row_dst = (uintptr_t)(destination + row * row_stride);
+        for (size_t fi = 0; fi < row_fields; ++fi) {
+            const RecordField *field = &fields[fi];
+            if (field->len != 0) {
+                if (pointer != 0 && field->source_offset <= UINTPTR_MAX - pointer) {
+                    uintptr_t src = pointer + field->source_offset;
+                    if (field->len <= UINTPTR_MAX - src &&
+                        address - src < field->len) {
+                        if (code == STATUS_GUARD_PAGE_VIOLATION) {
+                            rearm_guard_page(address);
+                        }
+                        return 1;
+                    }
+                }
+                uintptr_t dst = row_dst + field->destination_offset;
+                if (address - dst < field->len) {
+                    if (code == STATUS_GUARD_PAGE_VIOLATION) {
+                        rearm_guard_page(address);
+                    }
+                    return 1;
+                }
+            }
+            ++index;
+        }
+    }
+    return 0;
+}
+
+static __declspec(noinline) size_t
+seh_guarded_copy_records_slow(const uintptr_t *pointers,
+                              uintptr_t source_base, size_t source_stride,
+                              size_t validated_field_count,
+                              const RecordField *fields, size_t field_count,
+                              size_t row_stride, unsigned char *destination) {
     volatile size_t completed = 0;
     __try {
-        if (validated_field_count != 0 && field_count == 1 && row_stride == 8 &&
-            fields[0].source_offset == 0 && fields[0].destination_offset == 0 &&
-            fields[0].len == 8) {
-            size_t hinted = 0;
-            while (hinted < 16 && hinted < validated_field_count) {
-                hint_pointer_record(record_pointer(pointers, source_base, source_stride, hinted));
-                ++hinted;
-            }
-            for (size_t index = 0; index < validated_field_count; ++index) {
-                if (hinted < validated_field_count) {
-                    hint_pointer_record(record_pointer(pointers, source_base, source_stride, hinted));
-                    ++hinted;
+        size_t index = 0;
+        unsigned char *target = destination;
+        for (size_t row = 0; index < validated_field_count; ++row) {
+            size_t remaining = validated_field_count - index;
+            size_t row_fields = remaining < field_count ? remaining : field_count;
+            uintptr_t pointer = record_pointer(pointers, source_base, source_stride, row);
+            for (size_t field_index = 0; field_index < row_fields; ++field_index) {
+                const RecordField *field = &fields[field_index];
+                if (field->len != 0) {
+                    uintptr_t address = pointer + field->source_offset;
+                    copy_bytes(target + field->destination_offset,
+                               (const unsigned char *)address, field->len);
                 }
-                memcpy(destination + index * 8,
-                       (const unsigned char *)record_pointer(pointers, source_base, source_stride, index), 8);
-                completed = index + 1;
+                completed = ++index;
             }
-        } else if (validated_field_count != 0 && field_count == 1 &&
-                   fields[0].len != 0 && fields[0].destination_offset == 0) {
+            target += row_stride;
+        }
+    } __except (record_copy_fault(GetExceptionInformation(), pointers, source_base, source_stride, validated_field_count,
+                                  fields, field_count, row_stride, destination,
+                                  completed)
+                    ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+    }
+    return completed;
+}
+
+static __forceinline size_t build_prefetch_offsets(const RecordField *fields,
+                                                   size_t field_count,
+                                                   size_t *out, size_t cap) {
+    size_t count = 0;
+    for (size_t fi = 0; fi < field_count && count < cap; ++fi) {
+        size_t len = fields[fi].len;
+        if (len == 0) {
+            continue;
+        }
+        size_t start_line = fields[fi].source_offset & ~(size_t)63;
+        size_t end_line = (fields[fi].source_offset + len - 1) & ~(size_t)63;
+        for (size_t line = start_line; line <= end_line && count < cap; line += 64) {
+            int seen = 0;
+            for (size_t j = 0; j < count; ++j) {
+                if (out[j] == line) {
+                    seen = 1;
+                    break;
+                }
+            }
+            if (!seen) {
+                out[count++] = line;
+            }
+            if (line > SIZE_MAX - 64) {
+                break;
+            }
+        }
+    }
+    return count;
+}
+
+static __forceinline void hint_precomputed(uintptr_t pointer,
+                                           const size_t *offsets,
+                                           size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        _mm_prefetch((const char *)(pointer + offsets[i]), _MM_HINT_T0);
+    }
+}
+
+static __forceinline int is_packed_clock_layout(const RecordField *fields) {
+    return fields[0].len == 8 && fields[0].destination_offset == 0 &&
+           fields[1].len == 4 && fields[1].destination_offset == 8;
+}
+
+#define COPY_SINGLE_STRIDED_LOOP(COPY_EXPR)                                     \
+    do {                                                                        \
+        const unsigned char *src =                                              \
+            (const unsigned char *)(source_base + source_offset);               \
+        unsigned char *dst = destination;                                       \
+        if (source_stride > 256) {                                              \
+            size_t hinted = 0;                                                  \
+            while (hinted < 16 && hinted < validated_field_count) {             \
+                hint_packed_field(                                              \
+                    source_base + hinted * source_stride + source_offset, len); \
+                ++hinted;                                                       \
+            }                                                                   \
+            for (size_t index = 0; index < validated_field_count; ++index) {    \
+                if (hinted < validated_field_count) {                           \
+                    hint_packed_field(                                          \
+                        source_base + hinted * source_stride + source_offset,   \
+                        len);                                                   \
+                    ++hinted;                                                   \
+                }                                                               \
+                COPY_EXPR;                                                      \
+                src += source_stride;                                           \
+                dst += row_stride;                                              \
+            }                                                                   \
+        } else {                                                                \
+            for (size_t index = 0; index < validated_field_count; ++index) {    \
+                COPY_EXPR;                                                      \
+                src += source_stride;                                           \
+                dst += row_stride;                                              \
+            }                                                                   \
+        }                                                                       \
+    } while (0)
+
+#define COPY_SINGLE_POINTERS_LOOP(COPY_EXPR)                                    \
+    do {                                                                        \
+        unsigned char *dst = destination;                                       \
+        size_t hinted = 0;                                                      \
+        while (hinted < 16 && hinted < validated_field_count) {                 \
+            hint_packed_field(pointers[hinted] + source_offset, len);           \
+            ++hinted;                                                           \
+        }                                                                       \
+        for (size_t index = 0; index < validated_field_count; ++index) {        \
+            if (hinted < validated_field_count) {                               \
+                hint_packed_field(pointers[hinted] + source_offset, len);       \
+                ++hinted;                                                       \
+            }                                                                   \
+            const unsigned char *src =                                          \
+                (const unsigned char *)(pointers[index] + source_offset);       \
+            COPY_EXPR;                                                          \
+            dst += row_stride;                                                  \
+        }                                                                       \
+    } while (0)
+
+size_t seh_guarded_copy_records(const uintptr_t *__restrict pointers,
+                               uintptr_t source_base, size_t source_stride,
+                               size_t validated_field_count,
+                               const RecordField *__restrict fields, size_t field_count,
+                               size_t row_stride, unsigned char *__restrict destination) {
+    if (validated_field_count == 0) {
+        return 0;
+    }
+    __try {
+        if (field_count == 1 &&
+            fields[0].len != 0 && fields[0].destination_offset == 0) {
             const size_t source_offset = fields[0].source_offset;
             const size_t len = fields[0].len;
-            size_t hinted = 0;
-            while (hinted < 16 && hinted < validated_field_count) {
-                hint_packed_field(
-                    record_pointer(pointers, source_base, source_stride, hinted) + source_offset,
-                    len);
-                ++hinted;
-            }
-            for (size_t index = 0; index < validated_field_count; ++index) {
-                if (hinted < validated_field_count) {
-                    hint_packed_field(
-                        record_pointer(pointers, source_base, source_stride, hinted) + source_offset,
-                        len);
-                    ++hinted;
+            if (pointers == NULL) {
+                switch (len) {
+                case 1:
+                    COPY_SINGLE_STRIDED_LOOP(*dst = *src);
+                    break;
+                case 2:
+                    COPY_SINGLE_STRIDED_LOOP(memcpy(dst, src, 2));
+                    break;
+                case 4:
+                    COPY_SINGLE_STRIDED_LOOP(memcpy(dst, src, 4));
+                    break;
+                case 8:
+                    COPY_SINGLE_STRIDED_LOOP(memcpy(dst, src, 8));
+                    break;
+                case 16:
+                    COPY_SINGLE_STRIDED_LOOP(
+                        _mm_storeu_si128((__m128i *)dst,
+                                         _mm_loadu_si128((const __m128i *)src)));
+                    break;
+                case 24:
+                    COPY_SINGLE_STRIDED_LOOP({
+                        __m128i head = _mm_loadu_si128((const __m128i *)src);
+                        uint64_t tail;
+                        memcpy(&tail, src + 16, 8);
+                        _mm_storeu_si128((__m128i *)dst, head);
+                        memcpy(dst + 16, &tail, 8);
+                    });
+                    break;
+                case 32:
+                    COPY_SINGLE_STRIDED_LOOP({
+                        __m128i a = _mm_loadu_si128((const __m128i *)src);
+                        __m128i b = _mm_loadu_si128((const __m128i *)(src + 16));
+                        _mm_storeu_si128((__m128i *)dst, a);
+                        _mm_storeu_si128((__m128i *)(dst + 16), b);
+                    });
+                    break;
+                default:
+                    COPY_SINGLE_STRIDED_LOOP(copy_other_bytes(dst, src, len));
+                    break;
                 }
-                copy_bytes(
-                    destination + index * row_stride,
-                    (const unsigned char *)(record_pointer(pointers, source_base, source_stride,
-                                                           index) +
-                                            source_offset),
-                    len);
-                completed = index + 1;
+            } else {
+                switch (len) {
+                case 1:
+                    COPY_SINGLE_POINTERS_LOOP(*dst = *src);
+                    break;
+                case 2:
+                    COPY_SINGLE_POINTERS_LOOP(memcpy(dst, src, 2));
+                    break;
+                case 4:
+                    COPY_SINGLE_POINTERS_LOOP(memcpy(dst, src, 4));
+                    break;
+                case 8:
+                    COPY_SINGLE_POINTERS_LOOP(memcpy(dst, src, 8));
+                    break;
+                case 16:
+                    COPY_SINGLE_POINTERS_LOOP(
+                        _mm_storeu_si128((__m128i *)dst,
+                                         _mm_loadu_si128((const __m128i *)src)));
+                    break;
+                case 24:
+                    COPY_SINGLE_POINTERS_LOOP({
+                        __m128i head = _mm_loadu_si128((const __m128i *)src);
+                        uint64_t tail;
+                        memcpy(&tail, src + 16, 8);
+                        _mm_storeu_si128((__m128i *)dst, head);
+                        memcpy(dst + 16, &tail, 8);
+                    });
+                    break;
+                case 32:
+                    COPY_SINGLE_POINTERS_LOOP({
+                        __m128i a = _mm_loadu_si128((const __m128i *)src);
+                        __m128i b = _mm_loadu_si128((const __m128i *)(src + 16));
+                        _mm_storeu_si128((__m128i *)dst, a);
+                        _mm_storeu_si128((__m128i *)(dst + 16), b);
+                    });
+                    break;
+                default:
+                    COPY_SINGLE_POINTERS_LOOP(copy_other_bytes(dst, src, len));
+                    break;
+                }
             }
-        } else if (validated_field_count != 0 && field_count == 5 &&
+        } else if (field_count == 5 &&
                    row_stride == 52 && validated_field_count % 5 == 0 &&
                    is_packed_five_layout(fields)) {
             const size_t source0 = fields[0].source_offset;
@@ -546,96 +871,182 @@ size_t seh_guarded_copy_records(const uintptr_t *pointers,
             const size_t source3 = fields[3].source_offset;
             const size_t source4 = fields[4].source_offset;
             const size_t rows = validated_field_count / 5;
-            size_t hinted = 0;
-            while (hinted < 16 && hinted < rows) {
-                hint_packed_five_record(record_pointer(pointers, source_base, source_stride, hinted), source0, source1,
-                                       source2, source3, source4);
-                ++hinted;
-            }
-            size_t index = 0;
-            for (size_t row = 0; row < rows; ++row) {
-                if (hinted < rows) {
-                    hint_packed_five_record(record_pointer(pointers, source_base, source_stride, hinted), source0, source1,
-                                           source2, source3, source4);
+            unsigned char *target = destination;
+            if (pointers != NULL) {
+                size_t hinted = 0;
+                while (hinted < 16 && hinted < rows) {
+                    hint_packed_five_record(pointers[hinted], source0, source1,
+                                            source2, source3, source4);
                     ++hinted;
                 }
-                uintptr_t pointer = record_pointer(pointers, source_base, source_stride, row);
-                unsigned char *target = destination + row * 52;
-                memcpy(target, (const unsigned char *)(pointer + source0), 12);
-                completed = ++index;
-                memcpy(target + 12, (const unsigned char *)(pointer + source1), 16);
-                completed = ++index;
-                memcpy(target + 28, (const unsigned char *)(pointer + source2), 8);
-                completed = ++index;
-                memcpy(target + 36, (const unsigned char *)(pointer + source3), 8);
-                completed = ++index;
-                memcpy(target + 44, (const unsigned char *)(pointer + source4), 8);
-                completed = ++index;
+                for (size_t row = 0; row < rows; ++row) {
+                    if (hinted < rows) {
+                        hint_packed_five_record(pointers[hinted], source0, source1,
+                                                source2, source3, source4);
+                        ++hinted;
+                    }
+                    uintptr_t pointer = pointers[row];
+                    memcpy(target, (const unsigned char *)(pointer + source0), 12);
+                    memcpy(target + 12, (const unsigned char *)(pointer + source1), 16);
+                    memcpy(target + 28, (const unsigned char *)(pointer + source2), 8);
+                    memcpy(target + 36, (const unsigned char *)(pointer + source3), 8);
+                    memcpy(target + 44, (const unsigned char *)(pointer + source4), 8);
+                    target += 52;
+                }
+            } else {
+                const int do_prefetch = source_stride > 256;
+                size_t hinted = 0;
+                if (do_prefetch) {
+                    while (hinted < 16 && hinted < rows) {
+                        hint_packed_five_record(source_base + hinted * source_stride,
+                                                source0, source1, source2, source3, source4);
+                        ++hinted;
+                    }
+                }
+                uintptr_t pointer = source_base;
+                for (size_t row = 0; row < rows; ++row) {
+                    if (do_prefetch && hinted < rows) {
+                        hint_packed_five_record(source_base + hinted * source_stride,
+                                                source0, source1, source2, source3, source4);
+                        ++hinted;
+                    }
+                    memcpy(target, (const unsigned char *)(pointer + source0), 12);
+                    memcpy(target + 12, (const unsigned char *)(pointer + source1), 16);
+                    memcpy(target + 28, (const unsigned char *)(pointer + source2), 8);
+                    memcpy(target + 36, (const unsigned char *)(pointer + source3), 8);
+                    memcpy(target + 44, (const unsigned char *)(pointer + source4), 8);
+                    pointer += source_stride;
+                    target += 52;
+                }
             }
-        } else if (validated_field_count != 0 && field_count == 2 &&
+        } else if (field_count == 2 &&
                    row_stride == 16 && validated_field_count % 2 == 0 &&
                    is_packed_two_layout(fields)) {
             const size_t source0 = fields[0].source_offset;
             const size_t source1 = fields[1].source_offset;
             const size_t rows = validated_field_count / 2;
-            size_t hinted = 0;
-            while (hinted < 16 && hinted < rows) {
-                hint_packed_two_record(record_pointer(pointers, source_base, source_stride, hinted),
-                                       source0, source1);
-                ++hinted;
-            }
-            size_t index = 0;
-            for (size_t row = 0; row < rows; ++row) {
-                if (hinted < rows) {
-                    hint_packed_two_record(record_pointer(pointers, source_base, source_stride, hinted),
-                                           source0, source1);
+            unsigned char *target = destination;
+            if (pointers != NULL) {
+                size_t hinted = 0;
+                while (hinted < 16 && hinted < rows) {
+                    hint_packed_two_record(pointers[hinted], source0, source1);
                     ++hinted;
                 }
-                uintptr_t pointer = record_pointer(pointers, source_base, source_stride, row);
-                unsigned char *target = destination + row * 16;
-                memcpy(target, (const unsigned char *)(pointer + source0), 2);
-                completed = ++index;
-                memcpy(target + 8, (const unsigned char *)(pointer + source1), 8);
-                completed = ++index;
+                for (size_t row = 0; row < rows; ++row) {
+                    if (hinted < rows) {
+                        hint_packed_two_record(pointers[hinted], source0, source1);
+                        ++hinted;
+                    }
+                    uintptr_t pointer = pointers[row];
+                    memcpy(target, (const unsigned char *)(pointer + source0), 2);
+                    memcpy(target + 8, (const unsigned char *)(pointer + source1), 8);
+                    target += 16;
+                }
+            } else {
+                const int do_prefetch = source_stride > 256;
+                size_t hinted = 0;
+                if (do_prefetch) {
+                    while (hinted < 16 && hinted < rows) {
+                        hint_packed_two_record(source_base + hinted * source_stride,
+                                               source0, source1);
+                        ++hinted;
+                    }
+                }
+                uintptr_t pointer = source_base;
+                for (size_t row = 0; row < rows; ++row) {
+                    if (do_prefetch && hinted < rows) {
+                        hint_packed_two_record(source_base + hinted * source_stride,
+                                               source0, source1);
+                        ++hinted;
+                    }
+                    memcpy(target, (const unsigned char *)(pointer + source0), 2);
+                    memcpy(target + 8, (const unsigned char *)(pointer + source1), 8);
+                    pointer += source_stride;
+                    target += 16;
+                }
+            }
+        } else if (field_count == 2 &&
+                   row_stride == 12 && validated_field_count % 2 == 0 &&
+                   is_packed_clock_layout(fields) && pointers == NULL) {
+            const size_t source0 = fields[0].source_offset;
+            const size_t source1 = fields[1].source_offset;
+            const size_t rows = validated_field_count / 2;
+            const int do_prefetch = source_stride > 256;
+            const int same_line = (source0 >> 6) == ((source1 + 3) >> 6);
+            size_t hinted = 0;
+            if (do_prefetch) {
+                while (hinted < 16 && hinted < rows) {
+                    uintptr_t p = source_base + hinted * source_stride;
+                    _mm_prefetch((const char *)(p + source0), _MM_HINT_T0);
+                    if (!same_line) {
+                        _mm_prefetch((const char *)(p + source1), _MM_HINT_T0);
+                    }
+                    ++hinted;
+                }
+            }
+            uintptr_t pointer = source_base;
+            unsigned char *target = destination;
+            for (size_t row = 0; row < rows; ++row) {
+                if (do_prefetch && hinted < rows) {
+                    uintptr_t p = source_base + hinted * source_stride;
+                    _mm_prefetch((const char *)(p + source0), _MM_HINT_T0);
+                    if (!same_line) {
+                        _mm_prefetch((const char *)(p + source1), _MM_HINT_T0);
+                    }
+                    ++hinted;
+                }
+                memcpy(target, (const unsigned char *)(pointer + source0), 8);
+                memcpy(target + 8, (const unsigned char *)(pointer + source1), 4);
+                pointer += source_stride;
+                target += 12;
             }
         } else {
-            size_t hinted_fields = 0;
+            const int do_prefetch = pointers != NULL || source_stride > 256;
+            size_t pf_offsets[32];
+            size_t pf_count = do_prefetch
+                ? build_prefetch_offsets(fields, field_count, pf_offsets, 32)
+                : 0;
+            size_t total_rows = (validated_field_count + field_count - 1) / field_count;
             size_t hinted_rows = 0;
-            while (hinted_rows < 16 && hinted_fields < validated_field_count) {
-                size_t remaining = validated_field_count - hinted_fields;
-                size_t count = remaining < field_count ? remaining : field_count;
-                hint_record_fields(pointers, source_base, source_stride, hinted_rows, fields, count);
-                hinted_fields += count;
-                ++hinted_rows;
-            }
-            size_t index = 0;
-            for (size_t row = 0; index < validated_field_count; ++row) {
-                if (hinted_fields < validated_field_count) {
-                    size_t remaining = validated_field_count - hinted_fields;
-                    size_t count = remaining < field_count ? remaining : field_count;
-                    hint_record_fields(pointers, source_base, source_stride, hinted_rows, fields, count);
-                    hinted_fields += count;
+            if (pf_count != 0) {
+                while (hinted_rows < 16 && hinted_rows < total_rows) {
+                    hint_precomputed(
+                        record_pointer(pointers, source_base, source_stride, hinted_rows),
+                        pf_offsets, pf_count);
                     ++hinted_rows;
                 }
-                unsigned char *target = destination + row * row_stride;
+            }
+            size_t index = 0;
+            unsigned char *target = destination;
+            for (size_t row = 0; index < validated_field_count; ++row) {
+                if (pf_count != 0 && hinted_rows < total_rows) {
+                    hint_precomputed(
+                        record_pointer(pointers, source_base, source_stride, hinted_rows),
+                        pf_offsets, pf_count);
+                    ++hinted_rows;
+                }
                 size_t remaining = validated_field_count - index;
                 size_t row_fields = remaining < field_count ? remaining : field_count;
                 uintptr_t pointer = record_pointer(pointers, source_base, source_stride, row);
                 for (size_t field_index = 0; field_index < row_fields; ++field_index) {
                     const RecordField *field = &fields[field_index];
                     if (field->len != 0) {
-                        uintptr_t address = pointer + field->source_offset;
                         copy_bytes(target + field->destination_offset,
-                                   (const unsigned char *)address, field->len);
+                                   (const unsigned char *)(pointer + field->source_offset),
+                                   field->len);
                     }
-                    completed = ++index;
                 }
+                index += row_fields;
+                target += row_stride;
             }
         }
-    } __except (record_copy_fault(GetExceptionInformation(), pointers, source_base, source_stride, validated_field_count,
-                                  fields, field_count, row_stride, destination,
-                                  completed)
+        return validated_field_count;
+    } __except (record_any_fault(GetExceptionInformation(), pointers, source_base, source_stride,
+                                 validated_field_count, fields, field_count, row_stride,
+                                 destination)
                     ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        return seh_guarded_copy_records_slow(pointers, source_base, source_stride,
+                                             validated_field_count, fields, field_count,
+                                             row_stride, destination);
     }
-    return completed;
 }

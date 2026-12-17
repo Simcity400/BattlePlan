@@ -249,36 +249,47 @@ pub(crate) fn read_counter_inputs(
             .ok_or("task force address overflow")
     };
     let root = at(NAVAL_MISSION)?;
-    let header = read::<[u8; 16]>(memory, root).ok_or("naval mission identity unreadable")?;
-    authenticate_mission(&header, base, task)?;
-    let mut status = [0; 8];
-    let mut region = [0; 8];
-    let mut links = [0; 16];
-    let mut detached = [0; 4];
-    let mut supply = [0; 8];
-    let mut headquarters = [0; 4];
-    if memory.copy_scattered(
+    let mut header = [0_u8; 16];
+    let mut status = [0_u8; 8];
+    let mut region = [0_u8; 8];
+    let mut links = [0_u8; 16];
+    let mut detached = [0_u8; 4];
+    let mut supply = [0_u8; 8];
+    let mut headquarters = [0_u8; 4];
+    let mut accessible = [0_u8; 16];
+    let copied = memory.copy_scattered_prefetched(
         [
+            root,
             root + mission::IS_IN_REGIONS,
             root + mission::BOMBARDMENT_REGION,
             at(REPAIR_PARENT)?,
             at(REPAIR_LAST_MISSION)?,
             at(cunit::RECEIVED_SUPPLY_RATIO)?,
             at(ATTACHED_HEADQUARTERS + 0xc)?,
+            root + mission::ACCESSIBLE_REGIONS,
         ],
         &mut [
+            &mut header,
             &mut status,
             &mut region,
             &mut links,
             &mut detached,
             &mut supply,
             &mut headquarters,
+            &mut accessible,
         ],
-    ) != 6
-    {
+    );
+    if copied < 1 {
+        return Err("naval mission identity unreadable");
+    }
+    authenticate_mission(&header, base, task)?;
+    if copied < 7 {
         return Err("naval counter fields unreadable");
     }
-    let regions = Array::read(memory, root + mission::ACCESSIBLE_REGIONS, 8)
+    if copied < 8 {
+        return Err("naval mission accessible regions invalid");
+    }
+    let regions = Array::from_header(accessible, 8)
         .ok_or("naval mission accessible regions invalid")?;
     let region =
         usize::try_from(u64::from_le_bytes(region)).map_err(|_| "naval region pointer invalid")?;

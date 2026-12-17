@@ -807,7 +807,7 @@ fn weather_certificate(
     country: usize,
 ) -> Option<[(u64, u64); 2]> {
     Some([
-        changes.sequence(weather.region())?,
+        changes.weather_sequence(weather.region())?,
         changes.tree_sequence(country)?,
     ])
 }
@@ -850,6 +850,11 @@ pub struct Captured {
     unchanged_rows: usize,
     witness: Option<u64>,
     night_factors: Vec<(usize, Option<u64>)>,
+    unique_tasks: Vec<usize>,
+    unique_night_addrs: Vec<usize>,
+    gathered_tasks: Vec<Option<cship::TaskForceFields>>,
+    census_tasks: Vec<(usize, cship::TaskForceFields)>,
+    shared_census_tasks: Option<Arc<Vec<(usize, cship::TaskForceFields)>>>,
 }
 
 #[derive(Default)]
@@ -891,18 +896,27 @@ impl Captured {
         })
     }
     pub fn with_capacities(capacity: &Capacities) -> Self {
+        let active_parts = parts_for(capacity.rows);
         let share = Capacities {
             rows: part_rows(capacity.rows),
             modifiers: SnapshotCapacity {
-                nodes: capacity.modifiers.nodes.div_ceil(2),
-                entries: capacity.modifiers.entries.div_ceil(2),
+                nodes: capacity.modifiers.nodes.div_ceil(active_parts),
+                entries: capacity.modifiers.entries.div_ceil(active_parts),
             },
+        };
+        let idle = Capacities {
+            rows: if capacity.rows <= 64 {
+                part_rows(capacity.rows)
+            } else {
+                0
+            },
+            modifiers: SnapshotCapacity::default(),
         };
         Self {
             extra: owned_vec(engine_allocation::collect_vec((1..MAX_PARTS).map(
                 |range| Self {
                     range,
-                    ..Self::part(&share)
+                    ..Self::part(if range < active_parts { &share } else { &idle })
                 },
             ))),
             ..Self::part(capacity)
@@ -947,6 +961,11 @@ impl Captured {
             unchanged_rows: 0,
             witness: None,
             night_factors: Vec::new(),
+            unique_tasks: Vec::new(),
+            unique_night_addrs: Vec::new(),
+            gathered_tasks: Vec::new(),
+            census_tasks: Vec::new(),
+            shared_census_tasks: None,
         }
     }
     pub fn reset(&mut self) {
@@ -965,6 +984,8 @@ impl Captured {
         self.part_len = 0;
         self.oversized = false;
         self.release_seed_pointers();
+        self.census_tasks.clear();
+        self.shared_census_tasks = None;
         self.terminal_failure = None;
         self.rows.reset();
         self.modifiers.get_mut().clear();
@@ -1025,8 +1046,15 @@ impl Captured {
         {
             return;
         }
+        let active_parts = parts_for(capacity.rows);
         let rows = part_rows(capacity.rows);
         for part in &mut self.extra {
+            if part.range >= active_parts
+                && part.rows.rows.is_empty()
+                && part.required_modifiers == SnapshotCapacity::default()
+            {
+                continue;
+            }
             let mut own = Capacities {
                 rows: rows.max(part.rows.rows.len()),
                 modifiers: part.required_modifiers,
@@ -1045,6 +1073,8 @@ impl Captured {
         self.terminal_failure = None;
         self.context = None;
         self.release_seed_pointers();
+        self.census_tasks.clear();
+        self.shared_census_tasks = None;
         self.seed_len = 0;
         self.detail_len = 0;
         self.split = 1;
@@ -1052,6 +1082,14 @@ impl Captured {
         self.oversized = false;
         self.missing = 0;
         self.parent = super::MISSING;
+    }
+    pub fn visit_task(&mut self, fields: cship::TaskForceFields) {
+        if self.terminal_failure.is_some() {
+            return;
+        }
+        if engine_allocation::advisory(|| reserve(&mut self.census_tasks, 1)).is_ok() {
+            self.census_tasks.push((fields.pointer, fields));
+        }
     }
     pub fn visit_source(&mut self, pointer: usize, source: &cship::Row) {
         if self.terminal_failure.is_some() {
@@ -1086,8 +1124,12 @@ impl Captured {
         {
             self.terminal_failure = Some("ship model version allocation failed");
         }
+        let active_parts = parts_for(self.seed_len);
         let rows = part_rows(self.seed_len);
         for part in &mut self.extra {
+            if part.range >= active_parts && part.rows.rows.is_empty() {
+                continue;
+            }
             for result in [
                 engine_native_memory::walk::Buffer::Growing(&mut part.seeds).ensure(rows),
                 engine_native_memory::walk::Buffer::Growing(&mut part.rows.rows).ensure(rows),
@@ -1103,6 +1145,10 @@ impl Captured {
             }
         }
         self.parent = parent;
+        if !self.census_tasks.is_empty() {
+            self.census_tasks.sort_unstable_by_key(|&(ptr, _)| ptr);
+            self.census_tasks.dedup_by_key(|(ptr, _)| *ptr);
+        }
         let unread = match parent {
             Outcome::Truncated { unread_rows, .. } => unread_rows as usize,
             _ => 0,
@@ -1164,12 +1210,24 @@ impl Captured {
         }
         self.split = parts;
         self.detail_len = bounds[1];
+        let shared_tasks = if parts > 1 && !self.census_tasks.is_empty() {
+            let mut copy = Vec::new();
+            if engine_allocation::advisory(|| reserve(&mut copy, self.census_tasks.len())).is_ok() {
+                copy.extend_from_slice(&self.census_tasks);
+                Some(Arc::new(copy))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         for part in 1..parts {
             let (first, end) = (bounds[part], bounds[part + 1]);
             let capture = &mut self.extra[part - 1];
             capture.begin_sources();
             capture.context = self.context;
             capture.split = parts;
+            capture.shared_census_tasks = shared_tasks.as_ref().map(Arc::clone);
             capture.required_rows = capture.required_rows.max(end - first);
             if end - first > capture.seeds.len().min(capture.rows.rows.len()) {
                 capture.oversized = true;
@@ -1223,6 +1281,10 @@ impl Captured {
     }
 
     fn begin_details(&mut self) {
+        self.begin_details_keeping(false, false);
+    }
+
+    fn begin_details_keeping(&mut self, keep_nights: bool, keep_tasks: bool) {
         self.len = 0;
         self.unchanged_rows = 0;
         self.failure = None;
@@ -1230,11 +1292,164 @@ impl Captured {
         self.optional_refusals = [0; OPTIONAL_REFUSAL_REASONS.len()];
         self.doctrine.reset_hour();
         self.model.reset();
-        self.night_factors.clear();
+        if !keep_nights {
+            self.night_factors.clear();
+        }
+        if !keep_nights && !keep_tasks {
+            self.unique_tasks.clear();
+        }
+        if !keep_tasks {
+            self.gathered_tasks.clear();
+        }
+    }
+
+    fn pre_gather_fallback(
+        &mut self,
+        memory: &impl Memory,
+        fields: &mut cship::ShipFields,
+        keep_nights: bool,
+        keep_tasks: bool,
+    ) {
+        if keep_nights && keep_tasks {
+            return;
+        }
+        let count = self.detail_len.min(self.seed_len);
+        if count == 0 || self.store.hot.is_empty() || self.store.tasks.is_empty() {
+            return;
+        }
+        if !keep_nights && !keep_tasks {
+            self.unique_tasks.clear();
+            let mut last_task = 0usize;
+            for i in 0..count {
+                let seed = &self.seeds[i];
+                let Some(hot) = self.store.hot.get(i).filter(|hot| {
+                    hot.pointer == seed.pointer
+                        && hot.ship == seed.row.id
+                        && hot.task_force == seed.row.task_force
+                        && hot.task != 0
+                }) else {
+                    continue;
+                };
+                let task_ptr = hot.task;
+                if task_ptr == last_task {
+                    continue;
+                }
+                last_task = task_ptr;
+                if engine_allocation::advisory(|| {
+                    engine_allocation::reserve(&mut self.unique_tasks, 1)
+                })
+                .is_err()
+                {
+                    break;
+                }
+                self.unique_tasks.push(task_ptr);
+            }
+            self.unique_tasks.sort_unstable();
+            self.unique_tasks.dedup();
+        }
+        if !keep_nights {
+            self.unique_night_addrs.clear();
+            for &task_ptr in &self.unique_tasks {
+                if let Some(held_task) = self.store.task(task_ptr)
+                    && let Some((weather, _, _)) = held_task.weather
+                {
+                    let addr = weather.night_factor();
+                    if engine_allocation::advisory(|| {
+                        engine_allocation::reserve(&mut self.unique_night_addrs, 1)
+                    })
+                    .is_ok()
+                    {
+                        self.unique_night_addrs.push(addr);
+                    }
+                }
+            }
+            self.unique_night_addrs.sort_unstable();
+            self.unique_night_addrs.dedup();
+            if !self.unique_night_addrs.is_empty()
+                && engine_allocation::advisory(|| {
+                    engine_allocation::reserve(
+                        &mut self.night_factors,
+                        self.unique_night_addrs.len(),
+                    )
+                })
+                .is_ok()
+            {
+                const NF_FIELDS: [engine_native_memory::memory::RecordField; 1] =
+                    [engine_native_memory::memory::RecordField {
+                        source_offset: 0,
+                        destination_offset: 0,
+                        len: 8,
+                    }];
+                const NF_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
+                    engine_native_memory::memory::RecordLayout::new(&NF_FIELDS, 8)
+                        .expect("valid night factor layout");
+                let mut nf_bytes = [0u8; 64 * 8];
+                let mut nf_complete = [false; 64];
+                for chunk in self.unique_night_addrs.chunks(64) {
+                    engine_native_memory::memory::gather_records_once(
+                        memory,
+                        chunk,
+                        &NF_LAYOUT,
+                        &mut nf_bytes[..chunk.len() * 8],
+                        &mut nf_complete[..chunk.len()],
+                        engine_native_memory::batch_fallback::Batch::TaskForceGathers,
+                    );
+                    for (j, &addr) in chunk.iter().enumerate() {
+                        let val = if nf_complete[j] {
+                            Some(u64::from_le_bytes(
+                                nf_bytes[j * 8..(j + 1) * 8].try_into().unwrap(),
+                            ))
+                        } else {
+                            engine_native_memory::read::<u64>(memory, addr)
+                        };
+                        self.night_factors.push((addr, val));
+                    }
+                }
+            }
+        }
+        if !keep_tasks {
+            if !self.unique_tasks.is_empty()
+                && engine_allocation::advisory(|| {
+                    engine_allocation::resize(
+                        &mut self.gathered_tasks,
+                        self.unique_tasks.len(),
+                        None,
+                    )
+                })
+                .is_ok()
+            {
+                let census_slice: &[(usize, cship::TaskForceFields)] = self
+                    .shared_census_tasks
+                    .as_deref()
+                    .map_or(self.census_tasks.as_slice(), Vec::as_slice);
+                let mut all_from_census = !census_slice.is_empty();
+                if all_from_census {
+                    for (&task_ptr, dst) in
+                        self.unique_tasks.iter().zip(self.gathered_tasks.iter_mut())
+                    {
+                        if let Ok(pos) = census_slice.binary_search_by_key(&task_ptr, |&(p, _)| p) {
+                            *dst = Some(census_slice[pos].1);
+                        } else {
+                            all_from_census = false;
+                            break;
+                        }
+                    }
+                }
+                if all_from_census {
+                    fields.ensure_globals(memory);
+                } else {
+                    fields.gather_task_forces(memory, &self.unique_tasks, &mut self.gathered_tasks);
+                }
+            } else {
+                self.unique_tasks.clear();
+                self.gathered_tasks.clear();
+            }
+        }
     }
     fn begin_task(
         &mut self,
         memory: &impl Memory,
+        base: usize,
         task: cship::TaskForceFields,
         carrying: &mut Carrying<'_>,
     ) {
@@ -1250,12 +1465,19 @@ impl Captured {
             .flatten();
         let night_factor = held.and_then(|held| held.weather).and_then(|(weather, _, _)| {
             let addr = weather.night_factor();
-            if let Some(&(_, cached)) = self.night_factors.iter().find(|&&(a, _)| a == addr) {
-                cached
-            } else {
-                let val = engine_native_memory::read::<u64>(memory, addr);
-                self.night_factors.push((addr, val));
-                val
+            match self.night_factors.binary_search_by_key(&addr, |&(a, _)| a) {
+                Ok(pos) => self.night_factors[pos].1,
+                Err(pos) => {
+                    let val = engine_native_memory::read::<u64>(memory, addr);
+                    if engine_allocation::advisory(|| {
+                        engine_allocation::reserve(&mut self.night_factors, 1)
+                    })
+                    .is_ok()
+                    {
+                        self.night_factors.insert(pos, (addr, val));
+                    }
+                    val
+                }
             }
         });
         carrying.task_modifiers = None;
@@ -1265,7 +1487,9 @@ impl Captured {
         let mut weather_ok = task.location == 0;
         let mut location_ok = task.location == 0;
         let mut fleet_ok = false;
+        let mut updated_night_factor: Option<u64> = None;
         if let Some(held) = held {
+            let country_tree = carrying.changes.tree_sequence(held.country);
             if let Some(entries) = held.modifiers.as_ref()
                 && held.mine_exposure == task.mine_exposure
             {
@@ -1274,15 +1498,14 @@ impl Captured {
                 modifiers_ok = true;
             }
             if let Some((certificate, terms)) = held.country_terms
-                && carrying.changes.tree_sequence(held.country) == Some(certificate)
+                && country_tree == Some(certificate)
             {
                 self.doctrine.hold_country(held.country, terms);
                 carrying.counts.task_terms_carried += 1;
                 country_ok = true;
             }
             if let Some((certificate, contribution)) = held.doctrine
-                && doctrine_certificate(carrying.changes, sequence, held.country)
-                    == Some(certificate)
+                && sequence.zip(country_tree).map(|(s, c)| [s, c]) == Some(certificate)
             {
                 self.doctrine.hold_doctrine(task.pointer, contribution);
                 carrying.counts.task_terms_carried += 1;
@@ -1290,13 +1513,26 @@ impl Captured {
             }
             if let Some((weather, certificate, factor)) = held.weather
                 && held.mine_exposure == task.mine_exposure
-                && night_factor == Some(factor)
-                && weather_certificate(carrying.changes, &weather, held.country)
+                && carrying
+                    .changes
+                    .weather_sequence(weather.region())
+                    .zip(country_tree)
+                    .map(|(w, c)| [w, c])
                     == Some(certificate)
             {
-                self.doctrine.hold_weather(weather);
-                carrying.counts.task_terms_carried += 1;
-                weather_ok = task.location != 0;
+                let weather_matches = night_factor == Some(factor)
+                    || (night_factor.is_some()
+                        && weather.province_weather_unchanged(memory, base, &self.doctrine));
+                if weather_matches {
+                    if let Some(v) = night_factor
+                        && v != factor
+                    {
+                        updated_night_factor = Some(v);
+                    }
+                    self.doctrine.hold_weather(weather);
+                    carrying.counts.task_terms_carried += 1;
+                    weather_ok = task.location != 0;
+                }
             }
             if let Some((epoch, location, definition, terrain)) = held.location
                 && location == task.location
@@ -1325,6 +1561,11 @@ impl Captured {
             && fleet_ok
             && (task.location != 0
                 || held.is_some_and(|held| held.weather.is_none() && held.location.is_none()));
+        if let (Some(v), Some(at)) = (updated_night_factor, held_index)
+            && let Some((_, _, held_factor)) = &mut self.store.tasks[at].weather
+        {
+            *held_factor = v;
+        }
         carrying.task = Some(TaskState {
             fields: task,
             sequence,
@@ -1457,7 +1698,25 @@ impl Captured {
         if carrying.terms.as_ref().map(|(task, _)| *task) == Some(task_pointer) {
             return;
         }
-        let Some(task) = fields.task_force_at(memory, task_pointer) else {
+        let census_slice: &[(usize, cship::TaskForceFields)] = self
+            .shared_census_tasks
+            .as_deref()
+            .map_or(self.census_tasks.as_slice(), Vec::as_slice);
+        let prefetched = self
+            .unique_tasks
+            .binary_search(&task_pointer)
+            .ok()
+            .and_then(|pos| self.gathered_tasks.get(pos).copied().flatten())
+            .or_else(|| {
+                census_slice
+                    .binary_search_by_key(&task_pointer, |&(p, _)| p)
+                    .ok()
+                    .map(|pos| {
+                        fields.ensure_globals(memory);
+                        census_slice[pos].1
+                    })
+            });
+        let Some(task) = prefetched.or_else(|| fields.task_force_at(memory, task_pointer)) else {
             return;
         };
         if carrying.task.as_ref().map(|state| state.fields.pointer) != Some(task.pointer) {
@@ -1467,7 +1726,7 @@ impl Captured {
             {
                 carrying.variant_quiet = None;
             }
-            self.begin_task(memory, task, carrying);
+            self.begin_task(memory, base, task, carrying);
         }
         if let Some(state) = carrying.task.as_ref()
             && state.all_carried
@@ -1496,6 +1755,14 @@ impl Captured {
                 }
             }
         }
+        let task = if prefetched.is_some() {
+            let Some(task) = fields.task_force_at(memory, task_pointer) else {
+                return;
+            };
+            task
+        } else {
+            task
+        };
         if self.doctrine.location_source(task.location).is_none() {
             fields.visit_location(memory);
         }
@@ -1555,19 +1822,28 @@ impl Captured {
         }
         let same_terms = hot.terms_identity == carrying.terms_identity;
         let guard_matches = if same_terms {
-            match cship::organisation_modifier_guard_matches(
-                memory,
-                base,
-                hot.modifier_guard,
-                &mut self.doctrine,
-            ) {
-                Ok(matches) => matches,
-                Err(_) => {
-                    carrying.guard_fallback = true;
-                    engine_native_memory::batch_fallback::record(
-                        engine_native_memory::batch_fallback::Batch::ShipModelGuards,
-                    );
-                    return false;
+            if let Some((cached_guard, cached_ok)) = carrying.last_modifier_guard
+                && cached_guard == hot.modifier_guard
+            {
+                cached_ok
+            } else {
+                match cship::organisation_modifier_guard_matches(
+                    memory,
+                    base,
+                    hot.modifier_guard,
+                    &mut self.doctrine,
+                ) {
+                    Ok(matches) => {
+                        carrying.last_modifier_guard = Some((hot.modifier_guard, matches));
+                        matches
+                    }
+                    Err(_) => {
+                        carrying.guard_fallback = true;
+                        engine_native_memory::batch_fallback::record(
+                            engine_native_memory::batch_fallback::Batch::ShipModelGuards,
+                        );
+                        return false;
+                    }
                 }
             }
         } else {
@@ -2193,7 +2469,7 @@ impl Captured {
                 && let Some(task) = fields.task_force()
                 && carrying.task.as_ref().map(|state| state.fields.pointer) != Some(task.pointer)
             {
-                this.begin_task(memory, task, carrying);
+                this.begin_task(memory, base, task, carrying);
             }
             let gathered = fields.memory(memory);
             let suffix_memory = &gathered;
@@ -2432,6 +2708,474 @@ impl Captured {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "fast quiet carry takes memory, base, fields, carrying, quiet epochs and pre-gather flags"
+    )]
+    fn try_carry_quiet_part(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        fields: &mut cship::ShipFields,
+        carrying: &mut Carrying<'_>,
+        expected_quiet: Option<(u64, u64)>,
+        expected_variant_quiet: (u64, u64),
+        reused_pregather: &mut (bool, bool),
+    ) -> Option<CaptureReport> {
+        if !carrying.store || self.terminal_failure.is_some() || self.oversized {
+            return None;
+        }
+        let count = self.detail_len.min(self.seed_len);
+        if count == 0
+            || count != self.store.hot.len()
+            || count != self.store.held.len()
+            || count > self.rows.rows.len()
+            || count > self.row_versions.len()
+        {
+            return None;
+        }
+        if !self
+            .store
+            .variants
+            .iter()
+            .all(|variant| variant.certificate.is_some())
+        {
+            return None;
+        }
+        let global_quiet = expected_quiet
+            .is_some_and(|quiet| carrying.changes.quiet() == Some(quiet));
+        for i in 0..count {
+            let seed = &self.seeds[i];
+            let hot = self.store.hot[i];
+            if hot.pointer != seed.pointer
+                || hot.ship != seed.row.id
+                || hot.task_force != seed.row.task_force
+                || hot.terms_identity == 0
+                || hot.row_version == 0
+            {
+                return None;
+            }
+            let Some(held) = self.store.held[i].as_deref() else {
+                return None;
+            };
+            if (self.row_versions[i] != hot.row_version || self.rows.rows[i].ship != hot.ship)
+                && held.row.is_none()
+            {
+                return None;
+            }
+        }
+
+        let vtable = engine_sites::at(base, engine_native::ctask_force::VTABLE_RVA)? as u64;
+        let mut checked_task = 0usize;
+        for i in 0..count {
+            let task_ptr = self.store.hot[i].task;
+            if task_ptr == checked_task {
+                continue;
+            }
+            let held_task = self.store.task(task_ptr)?;
+            if held_task.modifiers.is_none()
+                || held_task.weather.is_some() != held_task.location.is_some()
+            {
+                return None;
+            }
+            let (country_cert, _) = held_task.country_terms?;
+            if carrying.changes.tree_sequence(held_task.country) != Some(country_cert) {
+                return None;
+            }
+            let sequence = carrying.changes.sequence(task_ptr);
+            let (doc_cert, _) = held_task.doctrine?;
+            if doctrine_certificate(carrying.changes, sequence, held_task.country)
+                != Some(doc_cert)
+            {
+                return None;
+            }
+            let fleet = held_task.fleet?;
+            let fleet_seq = (fleet.fleet != 0)
+                .then(|| carrying.changes.sequence(fleet.fleet))
+                .flatten();
+            if fleet_certificate(carrying.changes, fleet_seq, fleet.leader)
+                != Some(fleet.certificate)
+            {
+                return None;
+            }
+            if let Some((weather, weather_cert, _)) = held_task.weather
+                && weather_certificate(carrying.changes, &weather, held_task.country)
+                    != Some(weather_cert)
+            {
+                return None;
+            }
+            if let Some((epoch, _, _, _)) = held_task.location
+                && !sequence.is_some_and(|(cur, _)| cur == epoch)
+            {
+                return None;
+            }
+            let (terms, identity) = held_task.terms?;
+            if identity == 0
+                || terms.0.owner().2 != held_task.country
+                || terms.0.support() != [0; 4]
+            {
+                return None;
+            }
+            let leader = match terms.0.leader() {
+                Some(leader) => carrying.changes.tree_sequence(leader).map(Some),
+                None => Some(None),
+            };
+            if leader != Some(terms.1) {
+                return None;
+            }
+            if self.store.hot[i].terms_identity != identity {
+                return None;
+            }
+            checked_task = task_ptr;
+        }
+
+        let _reads = crate::read_accounting::table(TableId::ShipModels);
+        let started = qpc();
+        self.begin_details();
+        self.unique_tasks.clear();
+        self.unique_night_addrs.clear();
+        let mut checked_night_task = 0usize;
+        for i in 0..count {
+            let task_ptr = self.store.hot[i].task;
+            if task_ptr == checked_night_task {
+                continue;
+            }
+            checked_night_task = task_ptr;
+            engine_allocation::advisory(|| engine_allocation::reserve(&mut self.unique_tasks, 1))
+                .ok()?;
+            self.unique_tasks.push(task_ptr);
+        }
+        self.unique_tasks.sort_unstable();
+        self.unique_tasks.dedup();
+        for &task_ptr in &self.unique_tasks {
+            let Some(held_task) = self.store.task(task_ptr) else {
+                return None;
+            };
+            if let Some((weather, _, _)) = held_task.weather {
+                engine_allocation::advisory(|| {
+                    engine_allocation::reserve(&mut self.unique_night_addrs, 1)
+                })
+                .ok()?;
+                self.unique_night_addrs.push(weather.night_factor());
+            }
+        }
+        self.unique_night_addrs.sort_unstable();
+        self.unique_night_addrs.dedup();
+        if !self.unique_night_addrs.is_empty() {
+            const NF_FIELDS: [engine_native_memory::memory::RecordField; 1] =
+                [engine_native_memory::memory::RecordField {
+                    source_offset: 0,
+                    destination_offset: 0,
+                    len: 8,
+                }];
+            const NF_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
+                engine_native_memory::memory::RecordLayout::new(&NF_FIELDS, 8)
+                    .expect("valid night factor layout");
+            let mut nf_bytes = [0u8; 64 * 8];
+            let mut nf_complete = [false; 64];
+            engine_allocation::advisory(|| {
+                engine_allocation::reserve(&mut self.night_factors, self.unique_night_addrs.len())
+            })
+            .ok()?;
+            for chunk in self.unique_night_addrs.chunks(64) {
+                engine_native_memory::memory::gather_records_once(
+                    memory,
+                    chunk,
+                    &NF_LAYOUT,
+                    &mut nf_bytes[..chunk.len() * 8],
+                    &mut nf_complete[..chunk.len()],
+                    engine_native_memory::batch_fallback::Batch::TaskForceGathers,
+                );
+                for (j, &addr) in chunk.iter().enumerate() {
+                    let val = if nf_complete[j] {
+                        Some(u64::from_le_bytes(nf_bytes[j * 8..(j + 1) * 8].try_into().unwrap()))
+                    } else {
+                        engine_native_memory::read::<u64>(memory, addr)
+                    };
+                    self.night_factors.push((addr, val));
+                }
+            }
+        }
+        reused_pregather.0 = true;
+        let mut weather_checked: [(usize, bool); 16] = [(0, false); 16];
+        let mut weather_checked_len = 0_usize;
+        for &task_ptr in &self.unique_tasks {
+            let Some(held_index) = self.store.task_index(task_ptr) else {
+                return None;
+            };
+            if let Some((weather, _, factor)) = self.store.tasks[held_index].weather {
+                let addr = weather.night_factor();
+                let night_factor = self
+                    .night_factors
+                    .binary_search_by_key(&addr, |&(a, _)| a)
+                    .ok()
+                    .and_then(|pos| self.night_factors[pos].1);
+                match night_factor {
+                    Some(v) if v == factor => {}
+                    Some(v) => {
+                        let unchanged = if let Some(&(_, ok)) = weather_checked
+                            [..weather_checked_len]
+                            .iter()
+                            .find(|&&(a, _)| a == addr)
+                        {
+                            ok
+                        } else {
+                            let ok =
+                                weather.province_weather_unchanged(memory, base, &self.doctrine);
+                            if weather_checked_len < weather_checked.len() {
+                                weather_checked[weather_checked_len] = (addr, ok);
+                                weather_checked_len += 1;
+                            }
+                            ok
+                        };
+                        if !unchanged {
+                            return None;
+                        }
+                        if let Some((_, _, held_factor)) = &mut self.store.tasks[held_index].weather
+                        {
+                            *held_factor = v;
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        if !global_quiet {
+            for i in 0..count {
+                let hot = &mut self.store.hot[i];
+                let (cert, slots) = carrying
+                    .changes
+                    .certificate_at(hot.receivers, hot.slots)?;
+                if cert != hot.certificate {
+                    return None;
+                }
+                hot.slots = slots;
+            }
+        }
+        self.gathered_tasks.clear();
+        engine_allocation::advisory(|| {
+            engine_allocation::resize(&mut self.gathered_tasks, self.unique_tasks.len(), None)
+        })
+        .ok()?;
+        let census_slice: &[(usize, cship::TaskForceFields)] = self
+            .shared_census_tasks
+            .as_deref()
+            .map_or(self.census_tasks.as_slice(), Vec::as_slice);
+        let mut all_from_census = !census_slice.is_empty();
+        if all_from_census {
+            for (&task_ptr, dst) in self.unique_tasks.iter().zip(self.gathered_tasks.iter_mut()) {
+                if let Ok(pos) = census_slice.binary_search_by_key(&task_ptr, |&(p, _)| p) {
+                    *dst = Some(census_slice[pos].1);
+                } else {
+                    all_from_census = false;
+                    break;
+                }
+            }
+        }
+        if all_from_census {
+            fields.ensure_globals(memory);
+        } else {
+            fields.gather_task_forces(memory, &self.unique_tasks, &mut self.gathered_tasks);
+        }
+        reused_pregather.1 = true;
+        let mut last_task = 0usize;
+        let mut last_terms_identity = 0u64;
+        let mut last_modifier_guard = None;
+        let mut ok = true;
+        for i in 0..count {
+            let hot = self.store.hot[i];
+            if hot.task != last_task {
+                let Some(held_index) = self.store.task_index(hot.task) else {
+                    ok = false;
+                    break;
+                };
+                let Some(task) = self
+                    .unique_tasks
+                    .binary_search(&hot.task)
+                    .ok()
+                    .and_then(|pos| self.gathered_tasks[pos])
+                else {
+                    ok = false;
+                    break;
+                };
+                let held_task = &self.store.tasks[held_index];
+                let Some((_, country_terms)) = held_task.country_terms else {
+                    ok = false;
+                    break;
+                };
+                let Some((_, doc_contrib)) = held_task.doctrine else {
+                    ok = false;
+                    break;
+                };
+                let Some(fleet) = held_task.fleet else {
+                    ok = false;
+                    break;
+                };
+                let Some((terms, identity)) = held_task.terms else {
+                    ok = false;
+                    break;
+                };
+                if held_task.handle != task.handle
+                    || held_task.roster_owner != task.roster_owner
+                    || held_task.mine_exposure != task.mine_exposure
+                    || fleet.fleet != task.fleet
+                    || task.influences_count != Some(0)
+                    || task.vtable != vtable
+                    || fields.game_state() != Some(terms.0.owner().0)
+                    || terms.0.owner().1 != task.roster_owner
+                {
+                    ok = false;
+                    break;
+                }
+                if task.location == 0 {
+                    if held_task.weather.is_some() || held_task.location.is_some() {
+                        ok = false;
+                        break;
+                    }
+                } else {
+                    let Some((_, loc, definition, terrain)) = held_task.location else {
+                        ok = false;
+                        break;
+                    };
+                    let Some((weather, _, _)) = held_task.weather else {
+                        ok = false;
+                        break;
+                    };
+                    if loc != task.location {
+                        ok = false;
+                        break;
+                    }
+                    self.doctrine.hold_weather(weather);
+                    self.doctrine.hold_location(loc, definition, terrain);
+                    carrying.counts.task_terms_carried += 2;
+                }
+                if self.doctrine.read_pride(memory, held_task.country) != Some(terms.0.pride()) {
+                    ok = false;
+                    break;
+                }
+                self.doctrine.hold_country(held_task.country, country_terms);
+                self.doctrine.hold_doctrine(task.pointer, doc_contrib);
+                self.doctrine
+                    .hold_fleet(fleet.fleet, fleet.leader, fleet.terms);
+                self.doctrine.hold_owner(terms.0.owner());
+                self.doctrine.hold_support(task.pointer, [0; 4]);
+                carrying.counts.task_terms_carried += 4;
+                if self.doctrine.task_terms(&task) != Some(terms.0) {
+                    ok = false;
+                    break;
+                }
+                last_task = hot.task;
+                last_terms_identity = identity;
+            }
+            if hot.terms_identity != last_terms_identity {
+                ok = false;
+                break;
+            }
+            if last_modifier_guard != Some(hot.modifier_guard) {
+                if !matches!(
+                    cship::organisation_modifier_guard_matches(
+                        memory,
+                        base,
+                        hot.modifier_guard,
+                        &mut self.doctrine,
+                    ),
+                    Ok(true)
+                ) {
+                    ok = false;
+                    break;
+                }
+                last_modifier_guard = Some(hot.modifier_guard);
+            }
+            if hot.receivers[2] != 0 {
+                let Some(held_row) = self.store.held[i]
+                    .as_deref()
+                    .and_then(|held| held.row.as_ref())
+                    .map(|(row, _)| row)
+                else {
+                    ok = false;
+                    break;
+                };
+                let kind = self.air_capacity.capture(
+                    memory,
+                    base,
+                    hot.pointer,
+                    held_row,
+                    carrying.changes,
+                );
+                if kind != held_row.air_capacity_kind {
+                    ok = false;
+                    break;
+                }
+                if held_row.carrier_air_base != 0
+                    && held_row.formation_flags & 0x80 == 0
+                    && kind.is_none()
+                {
+                    self.optional_refusals[13] += 1;
+                }
+            }
+        }
+        carrying.task = None;
+        carrying.task_modifiers = None;
+        if !ok
+            || expected_quiet.is_some_and(|quiet| carrying.changes.quiet() != Some(quiet))
+            || carrying.changes.variant_quiet() != Some(expected_variant_quiet)
+        {
+            return None;
+        }
+        let mut unchanged = 0usize;
+        let mut copied_any = false;
+        for i in 0..count {
+            let ordinal = self.seeds[i].row.roster_ordinal;
+            let hot = &mut self.store.hot[i];
+            let needs_copy =
+                self.row_versions[i] != hot.row_version || self.rows.rows[i].ship != hot.ship;
+            if needs_copy {
+                #[cfg(any(test, feature = "test-support"))]
+                carry_cost(|cost| cost.row_clones += 1);
+                let mut row = self.store.held[i]
+                    .as_deref()
+                    .and_then(|held| held.row.as_ref())
+                    .expect("verified held row")
+                    .0
+                    .clone();
+                row.roster_ordinal = ordinal;
+                self.rows.rows[i] = row;
+                self.row_versions[i] = hot.row_version;
+                copied_any = true;
+            }
+            self.rows.rows[i].roster_ordinal = ordinal;
+            if hot.roster_ordinal == ordinal {
+                unchanged += 1;
+            } else {
+                hot.roster_ordinal = ordinal;
+                if let Some(held) = self.store.held[i].as_deref_mut()
+                    && let Some((kept, _)) = held.row.as_mut()
+                {
+                    kept.roster_ordinal = ordinal;
+                }
+            }
+        }
+        if copied_any {
+            self.row_heap_bytes.take();
+        }
+        self.len = count;
+        self.unchanged_rows = unchanged;
+        carrying.counts.rows_carried += count as u64;
+        carrying.counts.variants_carried += self.store.variants.len() as u64;
+        if self.split <= 1 {
+            self.finish_details(self.parent);
+        } else {
+            self.part_len = self.len;
+            self.rows.outcome = Outcome::Rows { len: self.len };
+        }
+        if !self.defer_owned {
+            self.release_sources();
+        }
+        Some(CaptureReport {
+            ticks: [qpc().saturating_sub(started).max(0) as u64],
+        })
+    }
+
     fn capture_carrying(
         &mut self,
         memory: &impl Memory,
@@ -2476,64 +3220,107 @@ impl Captured {
             variant_quiet: variant_quiet.filter(|quiet| Some(*quiet) == self.store.variant_quiet),
             guard_fallback: false,
             revalidated: false,
+            last_modifier_guard: None,
         });
-        self.store.next.clear();
-        self.store.next_hot.clear();
-        self.store.next_tasks.clear();
-        self.store.next_variants.clear();
-        self.store.next_variant_head.clear();
-        for variant in &mut self.store.variants {
-            variant.unchanged = None;
-            variant.next = None;
-        }
         #[cfg(any(test, feature = "test-support"))]
         CARRY_COST.set(CarryCost::default());
-        let report = self.capture_with(
-            |this, seed| {
-                let carrying = &mut carrying.borrow_mut();
-                let sampled = this.len.is_multiple_of(ship_model_changes::PATH_SAMPLE);
-                let before = [
-                    carrying.counts.rows_carried,
-                    carrying.counts.models_carried,
-                    carrying.counts.carried,
-                    carrying.counts.read,
-                    carrying.counts.revalidated,
-                ];
-                let started = if sampled { qpc() } else { 0 };
-                this.visit_detail(memory, context.base, seed, &mut fields, carrying);
-                if sampled {
-                    let ticks = qpc().saturating_sub(started).max(0) as u64;
-                    let counts = &mut carrying.counts;
-                    let after = [
-                        counts.rows_carried,
-                        counts.models_carried,
-                        counts.carried,
-                        counts.read,
-                        counts.revalidated,
-                    ];
-                    let path = if after[0] != before[0] {
-                        Some(0)
-                    } else if after[1] != before[1] {
-                        Some(1)
-                    } else if after[2] != before[2] {
-                        Some(2)
-                    } else if after[3] != before[3] {
-                        Some(3)
-                    } else {
-                        None
-                    };
-                    for path in path.into_iter().chain((after[4] != before[4]).then_some(4)) {
-                        counts.path_samples[path] += 1;
-                        counts.path_ticks[path] += ticks;
-                    }
+        let quiet_args = {
+            let c = carrying.borrow();
+            c.variant_quiet.map(|vq| (c.quiet, vq))
+        };
+        let mut reused_pregather = (false, false);
+        let fast_report = quiet_args.and_then(|(expected_quiet, expected_variant_quiet)| {
+            let mut c = carrying.borrow_mut();
+            let report = self.try_carry_quiet_part(
+                memory,
+                context.base,
+                &mut fields,
+                &mut c,
+                expected_quiet,
+                expected_variant_quiet,
+                &mut reused_pregather,
+            );
+            if report.is_none() {
+                self.air_capacity.begin(self.detail_len);
+                c.counts = Counts::default();
+                c.task = None;
+                c.task_modifiers = None;
+                c.terms = None;
+                c.terms_identity = 0;
+                c.guard_fallback = false;
+                c.revalidated = false;
+            }
+            report
+        });
+        let kept_in_place = fast_report.is_some();
+        let report = match fast_report {
+            Some(report) => report,
+            None => {
+                self.store.next.clear();
+                self.store.next_hot.clear();
+                self.store.next_tasks.clear();
+                self.store.next_variants.clear();
+                self.store.next_variant_head.clear();
+                for variant in &mut self.store.variants {
+                    variant.unchanged = None;
+                    variant.next = None;
                 }
-            },
-            |this| {
-                if this.failure.is_none() {
-                    this.finish_task(memory, &mut carrying.borrow_mut());
-                }
-            },
-        );
+                let (keep_nights, keep_tasks) = reused_pregather;
+                self.capture_with_pregather_keeping(
+                    &mut fields,
+                    keep_nights,
+                    keep_tasks,
+                    |this, fields| {
+                        this.pre_gather_fallback(memory, fields, keep_nights, keep_tasks)
+                    },
+                    |this, fields, seed| {
+                        let carrying = &mut carrying.borrow_mut();
+                        let sampled = this.len.is_multiple_of(ship_model_changes::PATH_SAMPLE);
+                        let before = [
+                            carrying.counts.rows_carried,
+                            carrying.counts.models_carried,
+                            carrying.counts.carried,
+                            carrying.counts.read,
+                            carrying.counts.revalidated,
+                        ];
+                        let started = if sampled { qpc() } else { 0 };
+                        this.visit_detail(memory, context.base, seed, fields, carrying);
+                        if sampled {
+                            let ticks = qpc().saturating_sub(started).max(0) as u64;
+                            let counts = &mut carrying.counts;
+                            let after = [
+                                counts.rows_carried,
+                                counts.models_carried,
+                                counts.carried,
+                                counts.read,
+                                counts.revalidated,
+                            ];
+                            let path = if after[0] != before[0] {
+                                Some(0)
+                            } else if after[1] != before[1] {
+                                Some(1)
+                            } else if after[2] != before[2] {
+                                Some(2)
+                            } else if after[3] != before[3] {
+                                Some(3)
+                            } else {
+                                None
+                            };
+                            for path in path.into_iter().chain((after[4] != before[4]).then_some(4))
+                            {
+                                counts.path_samples[path] += 1;
+                                counts.path_ticks[path] += ticks;
+                            }
+                        }
+                    },
+                    |this| {
+                        if this.failure.is_none() {
+                            this.finish_task(memory, &mut carrying.borrow_mut());
+                        }
+                    },
+                )
+            }
+        };
         if naval_power_certificate() != power_certificate {
             for row in &mut self.rows.rows[..self.len] {
                 self.optional_refusals[14] += u64::from(row.naval_power.take().is_some());
@@ -2550,9 +3337,16 @@ impl Captured {
         if complete {
             self.air_capacity.finish();
             carriers = self.air_capacity.len();
-            self.store
-                .certify_variants(changes, variant_quiet, carrying.variant_quiet.is_some());
-            if self.store.hold() {
+            if !kept_in_place {
+                self.store.certify_variants(
+                    changes,
+                    variant_quiet,
+                    carrying.variant_quiet.is_some(),
+                );
+                if self.store.hold() {
+                    self.store.quiet = quiet;
+                }
+            } else if changes.quiet() == quiet {
                 self.store.quiet = quiet;
             }
             self.store.rows = (self.store.held.len() == self.len).then(|| match held_rows {
@@ -2590,9 +3384,30 @@ impl Captured {
         report
     }
 
+    #[cfg(test)]
     fn capture_with(
         &mut self,
         mut visit: impl FnMut(&mut Self, Seed),
+        finish: impl FnOnce(&mut Self),
+    ) -> CaptureReport {
+        let mut unit = ();
+        self.capture_with_pregather_keeping(
+            &mut unit,
+            false,
+            false,
+            |_, _| {},
+            |this, _, seed| visit(this, seed),
+            finish,
+        )
+    }
+
+    fn capture_with_pregather_keeping<C>(
+        &mut self,
+        ctx: &mut C,
+        keep_nights: bool,
+        keep_tasks: bool,
+        pregather: impl FnOnce(&mut Self, &mut C),
+        mut visit: impl FnMut(&mut Self, &mut C, Seed),
         finish: impl FnOnce(&mut Self),
     ) -> CaptureReport {
         if self.terminal_failure.is_some() {
@@ -2602,9 +3417,10 @@ impl Captured {
         }
         let _reads = crate::read_accounting::table(TableId::ShipModels);
         let started = qpc();
-        self.begin_details();
+        self.begin_details_keeping(keep_nights, keep_tasks);
+        pregather(self, ctx);
         for index in 0..self.detail_len.min(self.seed_len) {
-            visit(self, self.seeds[index]);
+            visit(self, ctx, self.seeds[index]);
         }
         finish(self);
         if self.split <= 1 {
@@ -2626,6 +3442,7 @@ impl Captured {
             ticks: [qpc().saturating_sub(started).max(0) as u64],
         }
     }
+
     pub fn fail_owned_capture(&mut self, reason: &'static str) -> CaptureReport {
         self.terminal_failure = Some(reason);
         self.forget_stores();
@@ -2808,6 +3625,7 @@ struct Carrying<'a> {
     variant_quiet: Option<(u64, u64)>,
     guard_fallback: bool,
     revalidated: bool,
+    last_modifier_guard: Option<(u16, bool)>,
 }
 
 fn hull_variant_inputs(value: cship::HullVariantInputs) -> replay_data::rows::HullVariantInputs {

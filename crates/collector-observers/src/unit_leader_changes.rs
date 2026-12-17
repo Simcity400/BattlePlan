@@ -30,7 +30,7 @@ const LIFETIMES: [&str; 3] = ["construct", "copy_construct", "destroy"];
 
 pub struct Watches {
     registry: WatchRegistry,
-    calls: [AtomicU64; SITES],
+    calls: collector_primitives::asymmetric::CallCounters<SITES>,
     lifetimes: [AtomicU64; LIFETIMES.len()],
 }
 
@@ -44,13 +44,13 @@ impl Watches {
     pub const fn new() -> Self {
         Self {
             registry: WatchRegistry::new(),
-            calls: [const { AtomicU64::new(0) }; SITES],
+            calls: collector_primitives::asymmetric::CallCounters::new(),
             lifetimes: [const { AtomicU64::new(0) }; LIFETIMES.len()],
         }
     }
 
     pub fn notify(&self, leader: usize, site: usize) -> Notification<'_> {
-        self.calls[site].fetch_add(1, Ordering::Relaxed);
+        self.calls.bump(site);
         if site == EXILE_GENERATION || site == EXILE_REMOVAL {
             self.registry.notify_every()
         } else {
@@ -339,8 +339,8 @@ mod tests {
         drop(watches.notify(0, EXILE_REMOVAL));
         assert_ne!(held(0x1000), first);
         assert_ne!(held(0x2000), second);
-        assert_eq!(watches.calls[0].load(Ordering::Relaxed), 1);
-        assert_eq!(watches.calls[EXILE_REMOVAL].load(Ordering::Relaxed), 1);
+        assert_eq!(watches.calls.load(0), 1);
+        assert_eq!(watches.calls.load(EXILE_REMOVAL), 1);
         assert_eq!(
             watches.lifetimes[Lifetime::Destroy as usize].load(Ordering::Relaxed),
             1

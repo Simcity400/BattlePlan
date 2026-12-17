@@ -220,6 +220,7 @@ fn processor() -> (Processor, Arc<Mutex<Store>>) {
         unpublished_families: 0,
         helpers: Vec::new(),
         backlogged: false,
+        last_hour_ns: 0,
         comparison: Box::default(),
         writer: writer(&store),
         journal_thread: crate::columnar::JournalThread::start().unwrap(),

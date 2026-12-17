@@ -22,7 +22,7 @@ use std::{
 pub(crate) struct ContributionsDelta {
     pub(crate) prev_generation: u64,
     pub(crate) generation: u64,
-    pub(crate) dirty_owners: Vec<u32>,
+    pub(crate) touched_keys: Option<Vec<u128>>,
     pub(crate) dirty_rows: Vec<rows::IntelContributionRow>,
     pub(crate) all_owners: Vec<engine_allocation::SharedBox<Vec<rows::IntelContributionRow>>>,
     pub(crate) total_len: usize,
@@ -70,7 +70,10 @@ impl AcquiredRows {
             Self::Propaganda(rows) => rows.capacity() * size_of::<crate::propaganda_changes::Row>(),
             Self::Contributions(rows) => rows.capacity() * size_of::<rows::IntelContributionRow>(),
             Self::ContributionsDelta(delta) => {
-                delta.dirty_owners.capacity() * size_of::<u32>()
+                delta
+                    .touched_keys
+                    .as_ref()
+                    .map_or(0, |keys| keys.capacity() * size_of::<u128>())
                     + delta.dirty_rows.capacity() * size_of::<rows::IntelContributionRow>()
                     + delta.all_owners.capacity()
                         * size_of::<engine_allocation::SharedBox<Vec<rows::IntelContributionRow>>>()
@@ -216,36 +219,42 @@ impl Snapshot {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if let Some(AcquiredRows::ContributionsDelta(delta)) = guard.as_ref()
-                        && !delta.dirty_owners.is_empty()
-                        && delta.dirty_owners.windows(2).all(|pair| pair[0] < pair[1])
-                        && delta
-                            .dirty_rows
-                            .windows(2)
-                            .all(|pair| pair[0].key() < pair[1].key())
+                        && let Some(touched) = &delta.touched_keys
                     {
-                        let mut ranges = Vec::new();
-                        let mut rows = Vec::new();
-                        if engine_allocation::reserve_exact(&mut ranges, delta.dirty_owners.len())
-                            .is_ok()
-                            && engine_allocation::reserve_exact(&mut rows, delta.dirty_rows.len())
-                                .is_ok()
-                        {
-                            for &owner in &delta.dirty_owners {
-                                let lo = u128::from(owner) << 72;
-                                ranges.push(lo..(lo + (1_u128 << 72)));
-                            }
-                            rows.extend_from_slice(&delta.dirty_rows);
+                        if touched.is_empty() && delta.dirty_rows.is_empty() {
                             drop(guard);
-                            let update = SliceUpdate::ranged(
-                                ranges,
-                                TableRows::IntelContributions(rows),
-                            );
-                            if update.fits_meta(TableId::IntelContributions) {
-                                *held = Some((token.destination(), generation));
-                                return TableInput::SliceUpdate {
-                                    token,
-                                    update: Arc::new(update),
-                                };
+                            *held = Some((token.destination(), generation));
+                            return TableInput::ComparedEqual(token);
+                        }
+                        if touched.windows(2).all(|pair| pair[0] < pair[1])
+                            && delta
+                                .dirty_rows
+                                .windows(2)
+                                .all(|pair| pair[0].key() < pair[1].key())
+                        {
+                            let mut keys = Vec::new();
+                            let mut rows = Vec::new();
+                            if engine_allocation::reserve_exact(&mut keys, touched.len()).is_ok()
+                                && engine_allocation::reserve_exact(
+                                    &mut rows,
+                                    delta.dirty_rows.len(),
+                                )
+                                .is_ok()
+                            {
+                                keys.extend_from_slice(touched);
+                                rows.extend_from_slice(&delta.dirty_rows);
+                                drop(guard);
+                                let update = SliceUpdate::keyed(
+                                    keys,
+                                    TableRows::IntelContributions(rows),
+                                );
+                                if update.fits_meta(TableId::IntelContributions) {
+                                    *held = Some((token.destination(), generation));
+                                    return TableInput::SliceUpdate {
+                                        token,
+                                        update: Arc::new(update),
+                                    };
+                                }
                             }
                         }
                     }
@@ -267,7 +276,7 @@ impl Snapshot {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(AcquiredRows::ContributionsDelta(delta)) = guard.as_mut() {
                 let recycled = std::mem::take(&mut delta.dirty_rows);
-                delta.dirty_owners.clear();
+                delta.touched_keys = None;
                 self.acquired_bytes
                     .store(guard.as_ref().map_or(0, AcquiredRows::bytes), Ordering::Relaxed);
                 return (!recycled.is_empty()).then_some(AcquiredRows::Contributions(recycled));

@@ -57,24 +57,125 @@ fn next_runtime_serial() -> u64 {
 #[derive(Default)]
 struct Held {
     pointer: usize,
-    stamp: Option<(u64, u64)>,
+    stamp_val: (u64, u64),
+    pending_stamp_val: (u64, u64),
+    quiet_token_val: (u64, u64),
+    runtime_serial: u64,
     pending_raw: Option<Box<PendingRaw>>,
     recorded_variables: Option<std::sync::Arc<rows::ProjectVariableStore>>,
     recorded_bytes: u32,
+    pending_val: u32,
+    pending_ordinal_val: u32,
+    iterations: i32,
     variables_known: bool,
     freeze_pending: bool,
     queued: bool,
     pending_known: bool,
-    pending: Option<u32>,
-    pending_ordinal: Option<u32>,
-    pending_stamp: Option<(u64, u64)>,
-    iterations: i32,
-    runtime_serial: u64,
-    quiet_token: Option<(u64, u64)>,
+    has_stamp: bool,
+    has_pending_stamp: bool,
+    has_quiet_token: bool,
+    has_pending: bool,
+    has_pending_ordinal: bool,
 }
 
 impl Held {
-    fn freeze(&mut self) {
+    #[inline]
+    fn stamp(&self) -> Option<(u64, u64)> {
+        self.has_stamp.then_some(self.stamp_val)
+    }
+
+    #[inline]
+    fn set_stamp(&mut self, value: Option<(u64, u64)>) {
+        self.has_stamp = value.is_some();
+        self.stamp_val = value.unwrap_or_default();
+    }
+
+    #[inline]
+    fn pending_stamp(&self) -> Option<(u64, u64)> {
+        self.has_pending_stamp.then_some(self.pending_stamp_val)
+    }
+
+    #[inline]
+    fn set_pending_stamp(&mut self, value: Option<(u64, u64)>) {
+        self.has_pending_stamp = value.is_some();
+        self.pending_stamp_val = value.unwrap_or_default();
+    }
+
+    #[inline]
+    fn quiet_token(&self) -> Option<(u64, u64)> {
+        self.has_quiet_token.then_some(self.quiet_token_val)
+    }
+
+    #[inline]
+    fn set_quiet_token(&mut self, value: Option<(u64, u64)>) {
+        self.has_quiet_token = value.is_some();
+        self.quiet_token_val = value.unwrap_or_default();
+    }
+
+    #[inline]
+    fn pending(&self) -> Option<u32> {
+        self.has_pending.then_some(self.pending_val)
+    }
+
+    #[inline]
+    fn set_pending(&mut self, value: Option<u32>) {
+        self.has_pending = value.is_some();
+        self.pending_val = value.unwrap_or_default();
+    }
+
+    #[inline]
+    fn pending_ordinal(&self) -> Option<u32> {
+        self.has_pending_ordinal.then_some(self.pending_ordinal_val)
+    }
+
+    #[inline]
+    fn set_pending_ordinal(&mut self, value: Option<u32>) {
+        self.has_pending_ordinal = value.is_some();
+        self.pending_ordinal_val = value.unwrap_or_default();
+    }
+}
+
+fn hash_raw_project_variables(
+    seed: u32,
+    entries: &[engine_scripts::cvariables::Row],
+    names: &[u8],
+) -> Option<u64> {
+    let mut hasher = KeyHasher(0xcbf2_9ce4_8422_2325);
+    hasher.write_u32(seed);
+    hasher.write_u32(entries.len() as u32);
+    for entry in entries {
+        let end = entry.start().checked_add(entry.len())?;
+        let name = names.get(entry.start()..end)?;
+        hasher.write_u32(name.len() as u32);
+        hasher.write(name);
+        hasher.write(&entry.value_raw.to_le_bytes());
+    }
+    Some(hasher.finish())
+}
+
+fn matches_raw_project_variables(
+    store: &rows::ProjectVariableStore,
+    seed: u32,
+    entries: &[engine_scripts::cvariables::Row],
+    names: &[u8],
+) -> bool {
+    store.seed == seed
+        && store.entries.len() == entries.len()
+        && store.entries.iter().zip(entries).all(|(a, b)| {
+            a.value_raw == b.value_raw
+                && b.start()
+                    .checked_add(b.len())
+                    .and_then(|end| names.get(b.start()..end))
+                    == Some(a.name.as_slice())
+        })
+}
+
+impl Held {
+    fn freeze(
+        &mut self,
+        empty_stores: &mut FastMap<u32, std::sync::Arc<rows::ProjectVariableStore>>,
+        shared_stores: &mut FastMap<u64, std::sync::Weak<rows::ProjectVariableStore>>,
+    ) {
         if !std::mem::take(&mut self.freeze_pending) {
             return;
         }
@@ -83,13 +184,63 @@ impl Held {
             self.variables_known = false;
             return;
         };
-        let value = freeze_project_variables(
-            &raw.entries[..raw.entries_len],
-            &raw.names,
-            raw.seed.unwrap(),
-        );
+        let seed = raw.seed.unwrap();
+        if raw.entries_len == 0 {
+            if let Some(shared) = empty_stores.get(&seed) {
+                self.recorded_bytes = 0;
+                self.recorded_variables = Some(std::sync::Arc::clone(shared));
+                return;
+            }
+            match freeze_project_variables(&[], &[], seed) {
+                Ok(value) => {
+                    if empty_stores.len() < 4096
+                        && engine_allocation::advisory(|| {
+                            engine_allocation::reserve_map(empty_stores, 1)
+                        })
+                        .is_ok()
+                    {
+                        empty_stores.insert(seed, std::sync::Arc::clone(&value));
+                        self.recorded_bytes = 0;
+                    } else {
+                        self.recorded_bytes = u32::try_from(
+                            size_of::<rows::ProjectVariableStore>() + 2 * size_of::<usize>(),
+                        )
+                        .unwrap_or(u32::MAX);
+                    }
+                    self.recorded_variables = Some(value);
+                }
+                Err(_) => self.variables_known = false,
+            }
+            return;
+        }
+        let raw_entries = &raw.entries[..raw.entries_len];
+        let hash = hash_raw_project_variables(seed, raw_entries, &raw.names);
+        if let Some(hash) = hash
+            && let Some(existing) = shared_stores
+                .get(&hash)
+                .and_then(std::sync::Weak::upgrade)
+                .filter(|store| matches_raw_project_variables(store, seed, raw_entries, &raw.names))
+        {
+            self.recorded_bytes = 0;
+            self.recorded_variables = Some(existing);
+            return;
+        }
+        let value = freeze_project_variables(raw_entries, &raw.names, seed);
         match value {
             Ok(value) => {
+                if let Some(hash) = hash {
+                    if shared_stores.len() >= 16_384 {
+                        shared_stores.retain(|_, weak| weak.strong_count() > 0);
+                    }
+                    if shared_stores.len() < 16_384
+                        && engine_allocation::advisory(|| {
+                            engine_allocation::reserve_map(shared_stores, 1)
+                        })
+                        .is_ok()
+                    {
+                        shared_stores.insert(hash, std::sync::Arc::downgrade(&value));
+                    }
+                }
                 let bytes = size_of::<rows::ProjectVariableStore>()
                     + 2 * size_of::<usize>()
                     + value.entries.capacity() * size_of::<rows::ProjectVariable>()
@@ -134,8 +285,96 @@ impl Snapshot {
 }
 
 #[derive(Default)]
+struct EntryList(Vec<(u32, Held)>);
+
+impl EntryList {
+    #[inline]
+    fn get(&self, id: &u32) -> Option<&Held> {
+        self.0
+            .binary_search_by_key(id, |entry| entry.0)
+            .ok()
+            .map(|idx| &self.0[idx].1)
+    }
+
+    #[inline]
+    fn get_mut(&mut self, id: &u32) -> Option<&mut Held> {
+        self.0
+            .binary_search_by_key(id, |entry| entry.0)
+            .ok()
+            .map(|idx| &mut self.0[idx].1)
+    }
+
+    #[inline]
+    fn contains_key(&self, id: &u32) -> bool {
+        self.0.binary_search_by_key(id, |entry| entry.0).is_ok()
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    #[inline]
+    fn capacity(&self) -> usize {
+        self.0.capacity()
+    }
+
+    fn reserve_exact_additional(&mut self, additional: usize) -> std::io::Result<()> {
+        if self.0.capacity() - self.0.len() < additional {
+            engine_allocation::reserve_exact(&mut self.0, additional)?;
+        }
+        Ok(())
+    }
+
+    fn insert(&mut self, id: u32, held: Held) -> Option<Held> {
+        match self.0.binary_search_by_key(&id, |entry| entry.0) {
+            Ok(idx) => Some(std::mem::replace(&mut self.0[idx].1, held)),
+            Err(idx) => {
+                self.0.insert(idx, (id, held));
+                None
+            }
+        }
+    }
+
+    fn entry_or_default(&mut self, id: u32) -> Result<(&mut Held, bool), std::io::Error> {
+        match self.0.binary_search_by_key(&id, |entry| entry.0) {
+            Ok(idx) => Ok((&mut self.0[idx].1, false)),
+            Err(idx) => {
+                if self.0.len() == self.0.capacity() {
+                    engine_allocation::reserve(&mut self.0, 1)?;
+                }
+                self.0.insert(idx, (id, Held::default()));
+                Ok((&mut self.0[idx].1, true))
+            }
+        }
+    }
+
+    fn retain(&mut self, mut f: impl FnMut(&u32, &mut Held) -> bool) {
+        self.0.retain_mut(|(id, held)| f(id, held));
+    }
+
+    #[cfg(test)]
+    fn values(&self) -> impl Iterator<Item = &Held> {
+        self.0.iter().map(|(_, held)| held)
+    }
+}
+
+impl IntoIterator for EntryList {
+    type Item = (u32, Held);
+    type IntoIter = std::vec::IntoIter<(u32, Held)>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+#[derive(Default)]
 struct OwnerBucket {
-    entries: FastMap<u32, Held>,
+    entries: EntryList,
     heap_bytes: usize,
 }
 
@@ -145,6 +384,8 @@ pub(super) struct Runtime {
     held_len: usize,
     heap_bytes: usize,
     pending: Vec<(u32, u32)>,
+    empty_stores: FastMap<u32, std::sync::Arc<rows::ProjectVariableStore>>,
+    shared_stores: FastMap<u64, std::sync::Weak<rows::ProjectVariableStore>>,
 }
 
 impl Runtime {
@@ -166,6 +407,8 @@ impl Runtime {
         self.by_owner.clear();
         self.held_len = 0;
         self.pending.clear();
+        self.empty_stores.clear();
+        self.shared_stores.clear();
         self.heap_bytes = 0;
     }
 
@@ -211,12 +454,12 @@ impl Runtime {
                             && held.pending_known
                             && held.variables_known
                             && held.iterations == row.state.iterations
-                            && ((quiet.is_some() && held.quiet_token == quiet)
+                            && ((quiet.is_some() && held.quiet_token() == quiet)
                                 || row_stamp.is_some_and(|(s, p)| {
                                     s.is_some()
-                                        && s == held.stamp
+                                        && s == held.stamp()
                                         && p.is_some()
-                                        && p == held.pending_stamp
+                                        && p == held.pending_stamp()
                                 }))
                     });
                     if !hit {
@@ -279,7 +522,9 @@ impl Runtime {
             .map_err(|_| "project runtime join allocation failed")?;
         for (owner, bucket) in other.by_owner.drain() {
             if let Some(existing) = self.by_owner.get_mut(&owner) {
-                engine_allocation::reserve_map(&mut existing.entries, bucket.entries.len())
+                existing
+                    .entries
+                    .reserve_exact_additional(bucket.entries.len())
                     .map_err(|_| "project runtime join allocation failed")?;
                 for (id, held) in bucket.entries {
                     let bytes = held.allocated_bytes();
@@ -348,7 +593,7 @@ impl Runtime {
             let before = held.allocated_bytes();
             bucket.heap_bytes -= before;
             self.heap_bytes -= before;
-            held.freeze();
+            held.freeze(&mut self.empty_stores, &mut self.shared_stores);
             if !held.variables_known {
                 PROJECT_VARIABLE_REFUSALS.fetch_add(1, Relaxed);
             }
@@ -376,7 +621,7 @@ impl Runtime {
                 if let Some(bucket) = self.by_owner.get_mut(&chunk[0].owner) {
                     for row in chunk {
                         if let Some(held) = bucket.entries.get_mut(&row.local_id) {
-                            held.quiet_token = None;
+                            held.set_quiet_token(None);
                         }
                     }
                 }
@@ -411,18 +656,23 @@ impl Runtime {
                 self.by_owner.insert(owner, OwnerBucket::default());
             }
             let bucket = self.by_owner.get_mut(&owner).unwrap();
+            if bucket.entries.is_empty() && !chunk.is_empty() {
+                let _ = bucket.entries.reserve_exact_additional(chunk.len());
+            }
             for row in chunk {
                 let key = (row.owner, row.local_id);
-                let held = if let Some(held) = bucket.entries.get_mut(&row.local_id) {
-                    held
-                } else {
-                    if engine_allocation::reserve_map(&mut bucket.entries, 1).is_err() {
+                let held = match bucket.entries.entry_or_default(row.local_id) {
+                    Ok((held, inserted)) => {
+                        if inserted {
+                            self.held_len += 1;
+                        }
+                        held
+                    }
+                    Err(_) => {
                         PROJECT_VARIABLE_REFUSALS.fetch_add(1, Relaxed);
                         PROJECT_REWARD_REFUSALS.fetch_add(1, Relaxed);
                         continue;
                     }
-                    self.held_len += 1;
-                    bucket.entries.entry(row.local_id).or_default()
                 };
                 let pointer = row.source_pointer;
                 if !force
@@ -431,7 +681,7 @@ impl Runtime {
                     && held.variables_known
                     && row.state.iterations == held.iterations
                 {
-                    if quiet_before.is_some() && held.quiet_token == quiet_before {
+                    if quiet_before.is_some() && held.quiet_token() == quiet_before {
                         skipped_quiet = true;
                         continue;
                     }
@@ -443,12 +693,12 @@ impl Runtime {
                         && let Some((stamp, pending_stamp)) =
                             r.stamps(store, row.owner, row.local_id)
                         && stamp.is_some()
-                        && stamp == held.stamp
+                        && stamp == held.stamp()
                         && pending_stamp.is_some()
-                        && pending_stamp == held.pending_stamp
+                        && pending_stamp == held.pending_stamp()
                     {
                         if quiet_before.is_some() {
-                            held.quiet_token = quiet_before;
+                            held.set_quiet_token(quiet_before);
                             stamped_quiet = true;
                         }
                         continue;
@@ -460,8 +710,8 @@ impl Runtime {
                 let prev_state = (
                     held.pointer,
                     held.pending_known,
-                    held.pending,
-                    held.pending_ordinal,
+                    held.pending(),
+                    held.pending_ordinal(),
                     held.variables_known,
                     held.freeze_pending,
                 );
@@ -473,7 +723,7 @@ impl Runtime {
                             ..Default::default()
                         };
                     }
-                    held.quiet_token = None;
+                    held.set_quiet_token(None);
                     let Some(store) = pointer.checked_add(nproject_cproject::VARIABLES) else {
                         held.variables_known = false;
                         held.pending_known = false;
@@ -501,7 +751,7 @@ impl Runtime {
                         PROJECT_REWARD_REFUSALS.fetch_add(1, Relaxed);
                     } else if force
                         || !held.pending_known
-                        || pending_stamp != held.pending_stamp
+                        || pending_stamp != held.pending_stamp()
                         || row.state.iterations != held.iterations
                     {
                         let pending = pointer
@@ -511,8 +761,8 @@ impl Runtime {
                         held.pending_known = false;
                         if let Some(pending) = pending {
                             if pending == 0 {
-                                held.pending = None;
-                                held.pending_ordinal = None;
+                                held.set_pending(None);
+                                held.set_pending_ordinal(None);
                                 held.pending_known = true;
                             } else if let Some(header) =
                                 engine_native_memory::read::<[u8; 12]>(memory, pending).filter(
@@ -526,14 +776,16 @@ impl Runtime {
                                 )
                             {
                                 let token = nproject_cproject::REWARD_TOKEN;
-                                held.pending = Some(u32::from_le_bytes(
+                                held.set_pending(Some(u32::from_le_bytes(
                                     header[token..token + 4].try_into().unwrap(),
-                                ));
-                                held.pending_ordinal = nproject_cproject::pending_reward_ordinal(
-                                    memory, base, pointer, pending,
-                                )
-                                .ok();
-                                held.pending_known = held.pending_ordinal.is_some();
+                                )));
+                                held.set_pending_ordinal(
+                                    nproject_cproject::pending_reward_ordinal(
+                                        memory, base, pointer, pending,
+                                    )
+                                    .ok(),
+                                );
+                                held.pending_known = held.has_pending_ordinal;
                             }
                         }
                         let current_pending = reader
@@ -542,7 +794,7 @@ impl Runtime {
                             .map(|(_, pending)| pending)
                             .unwrap_or_else(|| project_variable_changes::pending_stamp(store));
                         held.pending_known &= pending_stamp == current_pending;
-                        held.pending_stamp = pending_stamp;
+                        held.set_pending_stamp(pending_stamp);
                         held.iterations = row.state.iterations;
                         if !held.pending_known {
                             PROJECT_REWARD_REFUSALS.fetch_add(1, Relaxed);
@@ -554,7 +806,7 @@ impl Runtime {
                         PROJECT_VARIABLE_REFUSALS.fetch_add(1, Relaxed);
                         return;
                     }
-                    if !force && held.variables_known && stamp == held.stamp {
+                    if !force && held.variables_known && stamp == held.stamp() {
                         return;
                     }
                     held.variables_known = false;
@@ -593,7 +845,7 @@ impl Runtime {
                         };
                         held.variables_known =
                             seed.is_some() && stamp.is_some() && stamp == after_stamp;
-                        held.stamp = stamp;
+                        held.set_stamp(stamp);
                         if held.variables_known {
                             if defer && !held.queued {
                                 if engine_allocation::reserve_push_batch(&mut self.pending, 1)
@@ -609,7 +861,7 @@ impl Runtime {
                             }
                             held.freeze_pending = true;
                             if !defer {
-                                held.freeze();
+                                held.freeze(&mut self.empty_stores, &mut self.shared_stores);
                             }
                         }
                     }
@@ -621,10 +873,10 @@ impl Runtime {
                 if quiet_before.is_some()
                     && held.pending_known
                     && held.variables_known
-                    && held.stamp.is_some()
-                    && held.pending_stamp.is_some()
+                    && held.has_stamp
+                    && held.has_pending_stamp
                 {
-                    held.quiet_token = quiet_before;
+                    held.set_quiet_token(quiet_before);
                     stamped_quiet = true;
                 }
                 if held.runtime_serial == 0
@@ -632,8 +884,8 @@ impl Runtime {
                         != (
                             held.pointer,
                             held.pending_known,
-                            held.pending,
-                            held.pending_ordinal,
+                            held.pending(),
+                            held.pending_ordinal(),
                             held.variables_known,
                             held.freeze_pending,
                         )
@@ -654,7 +906,7 @@ impl Runtime {
                     if let Some(bucket) = self.by_owner.get_mut(&chunk[0].owner) {
                         for row in chunk {
                             if let Some(held) = bucket.entries.get_mut(&row.local_id) {
-                                held.quiet_token = None;
+                                held.set_quiet_token(None);
                             }
                         }
                     }
@@ -776,8 +1028,8 @@ impl Runtime {
         };
         rows::Recorded::Value(rows::ProjectRuntime {
             pending_known: held.pending_known,
-            pending_reward: held.pending_known.then_some(held.pending).flatten(),
-            pending_ordinal: held.pending_known.then_some(held.pending_ordinal).flatten(),
+            pending_reward: held.pending_known.then_some(held.pending()).flatten(),
+            pending_ordinal: held.pending_known.then_some(held.pending_ordinal()).flatten(),
             variables: (held.variables_known && !held.freeze_pending)
                 .then(|| std::sync::Arc::clone(held.recorded_variables.as_ref().unwrap())),
         })
@@ -798,8 +1050,8 @@ impl Runtime {
                     Some(held) => Snapshot {
                         runtime_serial: held.runtime_serial,
                         pending_known: held.pending_known,
-                        pending_reward: held.pending_known.then_some(held.pending).flatten(),
-                        pending_ordinal: held.pending_known.then_some(held.pending_ordinal).flatten(),
+                        pending_reward: held.pending_known.then_some(held.pending()).flatten(),
+                        pending_ordinal: held.pending_known.then_some(held.pending_ordinal()).flatten(),
                         variables: (held.variables_known && !held.freeze_pending)
                             .then(|| std::sync::Arc::clone(held.recorded_variables.as_ref().unwrap())),
                     },
@@ -843,7 +1095,7 @@ impl Runtime {
             by_owner: FastMap::from_iter([(
                 5_000,
                 OwnerBucket {
-                    entries: FastMap::from_iter([(9, held)]),
+                    entries: EntryList(vec![(9, held)]),
                     heap_bytes: bytes,
                 },
             )]),
@@ -861,6 +1113,12 @@ impl Runtime {
                 .sum::<usize>()
             + self.heap_bytes
             + self.pending.capacity() * size_of::<(u32, u32)>()
+            + self.empty_stores.capacity()
+                * (size_of::<u32>() + size_of::<std::sync::Arc<rows::ProjectVariableStore>>())
+            + self.empty_stores.len()
+                * (size_of::<rows::ProjectVariableStore>() + 2 * size_of::<usize>())
+            + self.shared_stores.capacity()
+                * (size_of::<u64>() + size_of::<std::sync::Weak<rows::ProjectVariableStore>>())
     }
 }
 #[cfg(test)]
@@ -898,8 +1156,10 @@ mod tests {
             variables_known: true,
             freeze_pending: true,
             pending_known: true,
-            pending: Some(42),
-            pending_ordinal: Some(3),
+            pending_val: 42,
+            has_pending: true,
+            pending_ordinal_val: 3,
+            has_pending_ordinal: true,
             ..Default::default()
         };
         let encode = |value| {
@@ -913,7 +1173,9 @@ mod tests {
             bytes
         };
         let mut eager = make();
-        eager.freeze();
+        let mut empty_stores = FastMap::default();
+        let mut shared_stores = FastMap::default();
+        eager.freeze(&mut empty_stores, &mut shared_stores);
         let eager_bytes = eager.allocated_bytes();
         let eager = Runtime {
             heap_bytes: eager_bytes,
@@ -921,7 +1183,7 @@ mod tests {
             by_owner: FastMap::from_iter([(
                 row.owner,
                 OwnerBucket {
-                    entries: FastMap::from_iter([(row.local_id, eager)]),
+                    entries: EntryList(vec![(row.local_id, eager)]),
                     heap_bytes: eager_bytes,
                 },
             )]),
@@ -936,7 +1198,7 @@ mod tests {
             by_owner: FastMap::from_iter([(
                 row.owner,
                 OwnerBucket {
-                    entries: FastMap::from_iter([(row.local_id, held)]),
+                    entries: EntryList(vec![(row.local_id, held)]),
                     heap_bytes: held_bytes,
                 },
             )]),
@@ -984,8 +1246,10 @@ mod tests {
                     variables_known: true,
                     freeze_pending: true,
                     pending_known: true,
-                    pending: Some(42),
-                    pending_ordinal: Some(1),
+                    pending_val: 42,
+                    has_pending: true,
+                    pending_ordinal_val: 1,
+                    has_pending_ordinal: true,
                     recorded_variables: Some(
                         rows::ProjectVariableStore {
                             seed: 8,
@@ -1002,7 +1266,7 @@ mod tests {
                     by_owner: FastMap::from_iter([(
                         row.owner,
                         OwnerBucket {
-                            entries: FastMap::from_iter([(row.local_id, held)]),
+                            entries: EntryList(vec![(row.local_id, held)]),
                             heap_bytes: held_bytes,
                         },
                     )]),
@@ -1448,7 +1712,13 @@ mod tests {
                 .values()
                 .map(|bucket| bucket.entries.capacity() * (size_of::<u32>() + size_of::<Held>()))
                 .sum::<usize>()
-            + runtime.pending.capacity() * size_of::<(u32, u32)>();
+            + runtime.pending.capacity() * size_of::<(u32, u32)>()
+            + runtime.empty_stores.capacity()
+                * (size_of::<u32>() + size_of::<std::sync::Arc<rows::ProjectVariableStore>>())
+            + runtime.empty_stores.len()
+                * (size_of::<rows::ProjectVariableStore>() + 2 * size_of::<usize>())
+            + runtime.shared_stores.capacity()
+                * (size_of::<u64>() + size_of::<std::sync::Weak<rows::ProjectVariableStore>>());
         assert_eq!(runtime.allocated_bytes(), expected);
         let unread = SliceSelection::for_test(1, false, &[]).with_census(&[row.owner]);
         assert!(unread.live(row.owner) && !unread.contains(row.owner));
@@ -1509,7 +1779,8 @@ mod cold_join_tests {
                 let held = Held {
                     pointer: owner as usize,
                     pending_known: true,
-                    pending: Some(owner),
+                    pending_val: owner,
+                    has_pending: true,
                     variables_known: true,
                     recorded_variables: Some(std::sync::Arc::clone(&variables)),
                     recorded_bytes,
@@ -1519,7 +1790,7 @@ mod cold_join_tests {
                 runtime.by_owner.insert(
                     owner,
                     OwnerBucket {
-                        entries: FastMap::from_iter([(7, held)]),
+                        entries: EntryList(vec![(7, held)]),
                         heap_bytes: bytes,
                     },
                 );

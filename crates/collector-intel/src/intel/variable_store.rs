@@ -11,37 +11,73 @@ use engine_scripts::{
     cvariables::ScopeWalk, cvariables::Store, cvariables::VariableCarry,
 };
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 const SCOPE_CHUNK: usize = 64;
+static NEXT_NAMES_ID: AtomicU64 = AtomicU64::new(1);
+
+#[inline]
+fn next_names_id() -> u64 {
+    NEXT_NAMES_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 #[derive(Clone, Debug)]
 pub struct HeldScope {
     pub scope: Scope,
     pub seed: Option<u32>,
     pub entries: Vec<Row>,
-    pub names: Vec<u8>,
+    pub names: SharedBox<Vec<u8>>,
+    pub bytes_len: usize,
+    pub names_id: u64,
 }
 
 impl HeldScope {
-    fn from_normalized(
+    pub(crate) fn from_normalized(
         scope: Scope,
         seed: Option<u32>,
         entries: &[Row],
         names: &[u8],
     ) -> Option<SharedBox<Self>> {
-        if !entries
-            .iter()
-            .all(|entry| entry.name_start.checked_add(entry.name_len).is_some_and(|end| end <= names.len()))
-        {
-            return None;
+        let mut bytes_len = 0_usize;
+        for entry in entries {
+            let end = entry.start().checked_add(entry.len())?;
+            if end > names.len() {
+                return None;
+            }
+            bytes_len = bytes_len.checked_add(entry.len())?;
         }
         allocation::advisory(|| {
             let entries = allocation::copy_vec(entries).ok()?;
-            let names = allocation::copy_vec(names).ok()?;
+            let names = allocation::shared(allocation::copy_vec(names).ok()?).ok()?;
             allocation::shared(Self {
                 scope,
                 seed,
                 entries,
                 names,
+                bytes_len,
+                names_id: next_names_id(),
+            })
+            .ok()
+        })
+    }
+
+    fn from_shared_names(
+        scope: Scope,
+        seed: Option<u32>,
+        entries: &[Row],
+        names: SharedBox<Vec<u8>>,
+        bytes_len: usize,
+        names_id: u64,
+    ) -> Option<SharedBox<Self>> {
+        allocation::advisory(|| {
+            let entries = allocation::copy_vec(entries).ok()?;
+            allocation::shared(Self {
+                scope,
+                seed,
+                entries,
+                names,
+                bytes_len,
+                names_id,
             })
             .ok()
         })
@@ -55,119 +91,175 @@ impl HeldScope {
     ) -> Option<SharedBox<Self>> {
         let mut total_bytes = 0_usize;
         for entry in raw_entries {
-            let end = entry.name_start.checked_add(entry.name_len)?;
+            let end = entry.start().checked_add(entry.len())?;
             if end > all_names.len() {
                 return None;
             }
-            total_bytes = total_bytes.checked_add(entry.name_len)?;
+            total_bytes = total_bytes.checked_add(entry.len())?;
         }
         allocation::advisory(|| {
             let mut entries = allocation::vec(raw_entries.len()).ok()?;
             let mut names = allocation::vec(total_bytes).ok()?;
             for entry in raw_entries {
-                let rel_start = names.len();
+                let rel_start = u32::try_from(names.len()).ok()?;
                 names.extend_from_slice(
-                    &all_names[entry.name_start..entry.name_start + entry.name_len],
+                    &all_names[entry.start()..entry.start() + entry.len()],
                 );
                 entries.push(Row {
                     name_start: rel_start,
                     ..*entry
                 });
             }
+            let names = allocation::shared(names).ok()?;
             allocation::shared(Self {
                 scope,
                 seed,
                 entries,
                 names,
+                bytes_len: total_bytes,
+                names_id: next_names_id(),
+            })
+            .ok()
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_normalized_with_id(
+        scope: Scope,
+        seed: Option<u32>,
+        raw_entries: &[Row],
+        all_names: &[u8],
+        names_id: u64,
+    ) -> Option<SharedBox<Self>> {
+        let mut total_bytes = 0usize;
+        for entry in raw_entries {
+            total_bytes = total_bytes.checked_add(entry.len())?;
+        }
+        allocation::advisory(|| {
+            let mut entries = allocation::vec(raw_entries.len()).ok()?;
+            let mut names = allocation::vec(total_bytes).ok()?;
+            for entry in raw_entries {
+                let rel_start = u32::try_from(names.len()).ok()?;
+                names.extend_from_slice(
+                    &all_names[entry.start()..entry.start() + entry.len()],
+                );
+                entries.push(Row {
+                    name_start: rel_start,
+                    ..*entry
+                });
+            }
+            let names = allocation::shared(names).ok()?;
+            allocation::shared(Self {
+                scope,
+                seed,
+                entries,
+                names,
+                bytes_len: total_bytes,
+                names_id,
             })
             .ok()
         })
     }
 
     fn allocated_bytes(&self) -> usize {
-        size_of::<Self>()
-            + self.entries.capacity() * size_of::<Row>()
-            + self.names.capacity()
+        let owned_names = if SharedBox::strong_count(&self.names) == 1 {
+            size_of::<Vec<u8>>() + self.names.capacity()
+        } else {
+            0
+        };
+        size_of::<Self>() + self.entries.capacity() * size_of::<Row>() + owned_names
     }
 }
 
-#[derive(Debug, Default)]
-struct FlatBase {
-    rows: Vec<ScopeRow>,
-    name_spans: Vec<(usize, usize)>,
+#[derive(Debug)]
+pub(crate) struct FlatBase {
+    pub(crate) rows: Vec<ScopeRow>,
+    name_lens: Vec<usize>,
+    name_ids: Vec<u64>,
     entries: Vec<Row>,
-    names: Vec<u8>,
+    pub(crate) names: SharedBox<Vec<u8>>,
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325_u64;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
 }
 
 impl FlatBase {
-    fn from_flat(
+    fn intern_name(
+        pool: &mut Vec<u8>,
+        seen: &mut std::collections::HashMap<u64, Vec<(usize, usize)>>,
+        name: &[u8],
+    ) -> Option<usize> {
+        if name.is_empty() {
+            return Some(0);
+        }
+        let hash = fnv1a(name);
+        if let Some(bucket) = seen.get(&hash) {
+            for &(start, len) in bucket {
+                if len == name.len() && &pool[start..start + len] == name {
+                    return Some(start);
+                }
+            }
+        }
+        let start = pool.len();
+        allocation::reserve(pool, name.len()).ok()?;
+        pool.extend_from_slice(name);
+        if let Some(bucket) = seen.get_mut(&hash) {
+            allocation::reserve(bucket, 1).ok()?;
+            bucket.push((start, name.len()));
+        } else {
+            allocation::reserve_map(seen, 1).ok()?;
+            let mut bucket = allocation::vec(1).ok()?;
+            bucket.push((start, name.len()));
+            seen.insert(hash, bucket);
+        }
+        Some(start)
+    }
+
+    pub(crate) fn from_flat(
         rows: &[ScopeRow],
         all_entries: &[Row],
         all_names: &[u8],
     ) -> Option<SharedBox<Self>> {
         let mut total_entries = 0_usize;
-        let mut total_bytes = 0_usize;
         for row in rows {
             let end = row.entries_start.checked_add(row.entries_len)?;
             let slice = all_entries.get(row.entries_start..end)?;
             total_entries = total_entries.checked_add(slice.len())?;
             for entry in slice {
-                let entry_end = entry.name_start.checked_add(entry.name_len)?;
+                let entry_end = entry.start().checked_add(entry.len())?;
                 if entry_end > all_names.len() {
                     return None;
                 }
-                total_bytes = total_bytes.checked_add(entry.name_len)?;
             }
         }
         allocation::advisory(|| {
             let mut out_rows = allocation::vec(rows.len()).ok()?;
-            let mut name_spans = allocation::vec(rows.len()).ok()?;
+            let mut name_lens = allocation::vec(rows.len()).ok()?;
+            let mut name_ids = allocation::vec(rows.len()).ok()?;
             let mut out_entries = allocation::vec(total_entries).ok()?;
-            let mut out_names = allocation::vec(total_bytes).ok()?;
+            let mut pool = Vec::<u8>::new();
+            let mut seen = std::collections::HashMap::<u64, Vec<(usize, usize)>>::new();
             for row in rows {
                 let slice = &all_entries[row.entries_start..row.entries_start + row.entries_len];
                 let entry_start = out_entries.len();
-                let name_base = out_names.len();
-                if !slice.is_empty() {
-                    let first_start = slice[0].name_start;
-                    let last = slice[slice.len() - 1];
-                    let contiguous_end = last.name_start + last.name_len;
-                    let mut contiguous = first_start <= contiguous_end
-                        && contiguous_end <= all_names.len();
-                    if contiguous {
-                        let mut expected = first_start;
-                        for entry in slice {
-                            if entry.name_start != expected {
-                                contiguous = false;
-                                break;
-                            }
-                            expected += entry.name_len;
-                        }
-                        contiguous &= expected == contiguous_end;
-                    }
-                    if contiguous {
-                        out_names.extend_from_slice(&all_names[first_start..contiguous_end]);
-                        for entry in slice {
-                            out_entries.push(Row {
-                                name_start: entry.name_start - first_start,
-                                ..*entry
-                            });
-                        }
-                    } else {
-                        for entry in slice {
-                            let rel_start = out_names.len() - name_base;
-                            out_names.extend_from_slice(
-                                &all_names[entry.name_start..entry.name_start + entry.name_len],
-                            );
-                            out_entries.push(Row {
-                                name_start: rel_start,
-                                ..*entry
-                            });
-                        }
-                    }
+                let mut scope_bytes = 0_usize;
+                for entry in slice {
+                    let bytes = &all_names[entry.start()..entry.start() + entry.len()];
+                    let start = u32::try_from(Self::intern_name(&mut pool, &mut seen, bytes)?).ok()?;
+                    scope_bytes += entry.len();
+                    out_entries.push(Row {
+                        name_start: start,
+                        ..*entry
+                    });
                 }
-                let name_len = out_names.len() - name_base;
-                name_spans.push((name_base, name_len));
+                name_lens.push(scope_bytes);
+                name_ids.push(next_names_id());
                 out_rows.push(ScopeRow {
                     scope: row.scope,
                     entries_start: entry_start,
@@ -175,11 +267,18 @@ impl FlatBase {
                     seed: row.seed,
                 });
             }
+            let pool = if pool.capacity() > pool.len().saturating_add(4096) {
+                allocation::copy_vec(&pool).ok().unwrap_or(pool)
+            } else {
+                pool
+            };
+            let names = allocation::shared(pool).ok()?;
             allocation::shared(Self {
                 rows: out_rows,
-                name_spans,
+                name_lens,
+                name_ids,
                 entries: out_entries,
-                names: out_names,
+                names,
             })
             .ok()
         })
@@ -187,17 +286,29 @@ impl FlatBase {
 
     fn get(&self, ordinal: usize) -> Option<(Scope, Option<u32>, &[Row], &[u8])> {
         let row = self.rows.get(ordinal)?;
-        let (n_start, n_len) = *self.name_spans.get(ordinal)?;
         let entries = &self.entries[row.entries_start..row.entries_start + row.entries_len];
-        let names = &self.names[n_start..n_start + n_len];
-        Some((row.scope, row.seed, entries, names))
+        Some((row.scope, row.seed, entries, self.names.as_slice()))
+    }
+
+    fn get_with_id(&self, ordinal: usize) -> Option<(Scope, Option<u32>, &[Row], &[u8], u64)> {
+        let (scope, seed, entries, names) = self.get(ordinal)?;
+        let id = *self.name_ids.get(ordinal)?;
+        Some((scope, seed, entries, names, id))
+    }
+
+    fn shared_names(&self, ordinal: usize) -> Option<(SharedBox<Vec<u8>>, usize, u64)> {
+        let bytes_len = *self.name_lens.get(ordinal)?;
+        let id = *self.name_ids.get(ordinal)?;
+        Some((SharedBox::clone(&self.names), bytes_len, id))
     }
 
     fn allocated_bytes(&self) -> usize {
         size_of::<Self>()
             + self.rows.capacity() * size_of::<ScopeRow>()
-            + self.name_spans.capacity() * size_of::<(usize, usize)>()
+            + self.name_lens.capacity() * size_of::<usize>()
+            + self.name_ids.capacity() * size_of::<u64>()
             + self.entries.capacity() * size_of::<Row>()
+            + size_of::<Vec<u8>>()
             + self.names.capacity()
     }
 }
@@ -214,6 +325,8 @@ enum ScopeChunk {
     Owned(SharedBox<Vec<ScopeSlot>>),
 }
 
+const COMPACT_OVERRIDE_NAME_BYTES: usize = 6 * 1024 * 1024;
+
 #[derive(Clone, Debug, Default)]
 pub struct VariableSnapshot {
     base: Option<SharedBox<FlatBase>>,
@@ -222,6 +335,7 @@ pub struct VariableSnapshot {
     entries_len: usize,
     bytes_len: usize,
     override_count: usize,
+    override_owned_name_bytes: usize,
 }
 
 impl VariableSnapshot {
@@ -242,7 +356,162 @@ impl VariableSnapshot {
     }
 
     fn can_shallow_carry(&self) -> bool {
-        self.base.is_some() && self.override_count <= (self.len / 2).max(2048)
+        self.base.is_some() && self.override_count <= (self.len / 3).max(64)
+    }
+
+    fn override_name_bytes(base: Option<&SharedBox<FlatBase>>, held: &HeldScope) -> usize {
+        let shared_with_base = base
+            .is_some_and(|flat| std::ptr::eq(&raw const *held.names, &raw const *flat.names));
+        if shared_with_base {
+            0
+        } else {
+            held.names.capacity()
+        }
+    }
+
+    fn should_compact(&self) -> bool {
+        self.base.is_some()
+            && (self.override_count >= (self.len / 3).max(64)
+                || self.override_owned_name_bytes >= COMPACT_OVERRIDE_NAME_BYTES)
+    }
+
+    pub(crate) fn compact(&mut self) {
+        let len = self.len;
+        let entries_len = self.entries_len;
+        let base_names = self.base.as_ref().map(|flat| SharedBox::clone(&flat.names));
+        let all_share_base = base_names.is_some() && self.override_owned_name_bytes == 0;
+        let reuse_base_prefix = !all_share_base
+            && base_names.as_ref().is_some_and(|names| {
+                names.len().saturating_add(self.override_owned_name_bytes) <= 24 * 1024 * 1024
+            });
+        let flat = allocation::advisory(|| {
+            let mut out_rows = allocation::vec(len).ok()?;
+            let mut name_lens = allocation::vec(len).ok()?;
+            let mut name_ids = allocation::vec(len).ok()?;
+            let mut out_entries = allocation::vec(entries_len).ok()?;
+            let names = if all_share_base {
+                let base_names = base_names.as_ref()?;
+                let base_ptr = &raw const **base_names;
+                for ordinal in 0..len {
+                    let (scope, seed, entries, scope_names, names_id) =
+                        self.get_with_id(ordinal)?;
+                    if !std::ptr::eq(scope_names.as_ptr(), base_names.as_ptr())
+                        || scope_names.len() != base_names.len()
+                    {
+                        let _ = base_ptr;
+                        return None;
+                    }
+                    let entry_start = out_entries.len();
+                    let scope_bytes = self.scope_bytes_len(ordinal)?;
+                    out_entries.extend_from_slice(entries);
+                    name_lens.push(scope_bytes);
+                    name_ids.push(names_id);
+                    out_rows.push(ScopeRow {
+                        scope,
+                        entries_start: entry_start,
+                        entries_len: entries.len(),
+                        seed,
+                    });
+                }
+                SharedBox::clone(base_names)
+            } else if reuse_base_prefix {
+                let base_names = base_names.as_ref()?;
+                let mut pool = allocation::vec(
+                    base_names
+                        .len()
+                        .saturating_add(self.override_owned_name_bytes),
+                )
+                .ok()?;
+                pool.extend_from_slice(base_names);
+                let mut seen = std::collections::HashMap::<u64, Vec<(usize, usize)>>::new();
+                for ordinal in 0..len {
+                    let (scope, seed, entries, scope_names, names_id) =
+                        self.get_with_id(ordinal)?;
+                    let entry_start = out_entries.len();
+                    if std::ptr::eq(scope_names.as_ptr(), base_names.as_ptr())
+                        && scope_names.len() == base_names.len()
+                    {
+                        let scope_bytes = self.scope_bytes_len(ordinal)?;
+                        out_entries.extend_from_slice(entries);
+                        name_lens.push(scope_bytes);
+                    } else {
+                        let mut scope_bytes = 0_usize;
+                        for entry in entries {
+                            let bytes =
+                                scope_names.get(entry.start()..entry.start() + entry.len())?;
+                            let start =
+                                u32::try_from(FlatBase::intern_name(&mut pool, &mut seen, bytes)?)
+                                    .ok()?;
+                            scope_bytes += entry.len();
+                            out_entries.push(Row {
+                                name_start: start,
+                                ..*entry
+                            });
+                        }
+                        name_lens.push(scope_bytes);
+                    }
+                    name_ids.push(names_id);
+                    out_rows.push(ScopeRow {
+                        scope,
+                        entries_start: entry_start,
+                        entries_len: entries.len(),
+                        seed,
+                    });
+                }
+                let pool = if pool.capacity() > pool.len().saturating_add(4096) {
+                    allocation::copy_vec(&pool).ok().unwrap_or(pool)
+                } else {
+                    pool
+                };
+                allocation::shared(pool).ok()?
+            } else {
+                let mut pool = Vec::<u8>::new();
+                let mut seen = std::collections::HashMap::<u64, Vec<(usize, usize)>>::new();
+                for ordinal in 0..len {
+                    let (scope, seed, entries, names, names_id) = self.get_with_id(ordinal)?;
+                    let entry_start = out_entries.len();
+                    let mut scope_bytes = 0_usize;
+                    for entry in entries {
+                        let bytes = names.get(entry.start()..entry.start() + entry.len())?;
+                        let start =
+                            u32::try_from(FlatBase::intern_name(&mut pool, &mut seen, bytes)?)
+                                .ok()?;
+                        scope_bytes += entry.len();
+                        out_entries.push(Row {
+                            name_start: start,
+                            ..*entry
+                        });
+                    }
+                    name_lens.push(scope_bytes);
+                    name_ids.push(names_id);
+                    out_rows.push(ScopeRow {
+                        scope,
+                        entries_start: entry_start,
+                        entries_len: entries.len(),
+                        seed,
+                    });
+                }
+                let pool = if pool.capacity() > pool.len().saturating_add(4096) {
+                    allocation::copy_vec(&pool).ok().unwrap_or(pool)
+                } else {
+                    pool
+                };
+                allocation::shared(pool).ok()?
+            };
+            allocation::shared(FlatBase {
+                rows: out_rows,
+                name_lens,
+                name_ids,
+                entries: out_entries,
+                names,
+            })
+            .ok()
+        });
+        if let Some(flat) = flat
+            && let Some(rebuilt) = Self::from_base(flat)
+        {
+            *self = rebuilt;
+        }
     }
 
     fn slot(&self, ordinal: usize) -> Option<ScopeSlot> {
@@ -269,6 +538,11 @@ impl VariableSnapshot {
     }
 
     pub fn get(&self, ordinal: usize) -> Option<(Scope, Option<u32>, &[Row], &[u8])> {
+        let (scope, seed, entries, names, _) = self.get_with_id(ordinal)?;
+        Some((scope, seed, entries, names))
+    }
+
+    pub fn get_with_id(&self, ordinal: usize) -> Option<(Scope, Option<u32>, &[Row], &[u8], u64)> {
         let chunk = self.chunks.get(ordinal / SCOPE_CHUNK)?;
         let slot = ordinal % SCOPE_CHUNK;
         match chunk {
@@ -276,13 +550,51 @@ impl VariableSnapshot {
                 if slot >= *count {
                     return None;
                 }
-                self.base.as_ref()?.get(start + slot)
+                self.base.as_ref()?.get_with_id(start + slot)
             }
             ScopeChunk::Owned(slots) => match slots.get(slot)? {
-                ScopeSlot::Base(base_index) => self.base.as_ref()?.get(*base_index),
+                ScopeSlot::Base(base_index) => self.base.as_ref()?.get_with_id(*base_index),
                 ScopeSlot::Override(held) => {
-                    Some((held.scope, held.seed, &held.entries, &held.names))
+                    Some((held.scope, held.seed, &held.entries, &held.names, held.names_id))
                 }
+            },
+        }
+    }
+
+    fn shared_names(&self, ordinal: usize) -> Option<(SharedBox<Vec<u8>>, usize, u64)> {
+        let chunk = self.chunks.get(ordinal / SCOPE_CHUNK)?;
+        let slot = ordinal % SCOPE_CHUNK;
+        match chunk {
+            ScopeChunk::Base(start, count) => {
+                if slot >= *count {
+                    return None;
+                }
+                self.base.as_ref()?.shared_names(start + slot)
+            }
+            ScopeChunk::Owned(slots) => match slots.get(slot)? {
+                ScopeSlot::Base(base_index) => self.base.as_ref()?.shared_names(*base_index),
+                ScopeSlot::Override(held) => {
+                    Some((SharedBox::clone(&held.names), held.bytes_len, held.names_id))
+                }
+            },
+        }
+    }
+
+    fn scope_bytes_len(&self, ordinal: usize) -> Option<usize> {
+        let chunk = self.chunks.get(ordinal / SCOPE_CHUNK)?;
+        let slot = ordinal % SCOPE_CHUNK;
+        match chunk {
+            ScopeChunk::Base(start, count) => {
+                if slot >= *count {
+                    return None;
+                }
+                self.base.as_ref()?.name_lens.get(start + slot).copied()
+            }
+            ScopeChunk::Owned(slots) => match slots.get(slot)? {
+                ScopeSlot::Base(base_index) => {
+                    self.base.as_ref()?.name_lens.get(*base_index).copied()
+                }
+                ScopeSlot::Override(held) => Some(held.bytes_len),
             },
         }
     }
@@ -294,9 +606,10 @@ impl VariableSnapshot {
         self.entries_len = 0;
         self.bytes_len = 0;
         self.override_count = 0;
+        self.override_owned_name_bytes = 0;
     }
 
-    fn shallow_clone(&self) -> Option<Self> {
+    pub(crate) fn shallow_clone(&self) -> Option<Self> {
         let chunks = allocation::advisory(|| {
             let mut out = allocation::vec(self.chunks.len()).ok()?;
             out.extend(self.chunks.iter().cloned());
@@ -309,13 +622,14 @@ impl VariableSnapshot {
             entries_len: self.entries_len,
             bytes_len: self.bytes_len,
             override_count: self.override_count,
+            override_owned_name_bytes: self.override_owned_name_bytes,
         })
     }
 
-    fn from_base(base: SharedBox<FlatBase>) -> Option<Self> {
+    pub(crate) fn from_base(base: SharedBox<FlatBase>) -> Option<Self> {
         let len = base.rows.len();
         let entries_len = base.entries.len();
-        let bytes_len = base.names.len();
+        let bytes_len: usize = base.name_lens.iter().copied().sum();
         let chunk_count = len.div_ceil(SCOPE_CHUNK);
         let chunks = allocation::advisory(|| {
             let mut chunks = allocation::vec(chunk_count).ok()?;
@@ -334,6 +648,7 @@ impl VariableSnapshot {
             entries_len,
             bytes_len,
             override_count: 0,
+            override_owned_name_bytes: 0,
         })
     }
 
@@ -354,6 +669,7 @@ impl VariableSnapshot {
         let mut entries_len = 0_usize;
         let mut bytes_len = 0_usize;
         let mut override_count = 0_usize;
+        let mut override_owned_name_bytes = 0_usize;
         let mut chunk_start = 0_usize;
         while chunk_start < len {
             let count = (len - chunk_start).min(SCOPE_CHUNK);
@@ -377,7 +693,7 @@ impl VariableSnapshot {
                 for offset in 0..count {
                     let b = base_start + offset;
                     entries_len += base.rows[b].entries_len;
-                    bytes_len += base.name_spans[b].1;
+                    bytes_len += base.name_lens[b];
                 }
                 chunks.push(ScopeChunk::Base(base_start, count));
             } else {
@@ -388,26 +704,40 @@ impl VariableSnapshot {
                     let plan = &plans[j];
                     if let Some(read) = &plan.read {
                         entries_len += read.scope.entries.len();
-                        bytes_len += read.scope.names.len();
+                        bytes_len += read.scope.bytes_len;
                         override_count += 1;
+                        override_owned_name_bytes +=
+                            Self::override_name_bytes(Some(base), &read.scope);
                         slots.push(ScopeSlot::Override(SharedBox::clone(&read.scope)));
                     } else if plan.carried {
                         let old_idx = plan.held? as usize;
-                        let (old_scope, old_seed, old_entries, old_names) = self.get(old_idx)?;
+                        let (old_scope, old_seed, old_entries, _) = self.get(old_idx)?;
+                        let old_bytes = self.scope_bytes_len(old_idx)?;
                         if old_scope == row.scope && old_seed == row.seed {
                             let slot = self.slot(old_idx)?;
-                            if matches!(slot, ScopeSlot::Override(_)) {
+                            if let ScopeSlot::Override(held) = &slot {
                                 override_count += 1;
+                                override_owned_name_bytes +=
+                                    Self::override_name_bytes(Some(base), held);
                             }
                             entries_len += old_entries.len();
-                            bytes_len += old_names.len();
+                            bytes_len += old_bytes;
                             slots.push(slot);
                         } else {
-                            let held =
-                                HeldScope::from_normalized(row.scope, row.seed, old_entries, old_names)?;
+                            let (shared_names, shared_bytes, names_id) = self.shared_names(old_idx)?;
+                            let held = HeldScope::from_shared_names(
+                                row.scope,
+                                row.seed,
+                                old_entries,
+                                shared_names,
+                                shared_bytes,
+                                names_id,
+                            )?;
                             override_count += 1;
+                            override_owned_name_bytes +=
+                                Self::override_name_bytes(Some(base), &held);
                             entries_len += held.entries.len();
-                            bytes_len += held.names.len();
+                            bytes_len += held.bytes_len;
                             slots.push(ScopeSlot::Override(held));
                         }
                     } else {
@@ -415,8 +745,9 @@ impl VariableSnapshot {
                         let raw_entries = entries.get(row.entries_start..end)?;
                         let held = HeldScope::from_raw(row.scope, row.seed, raw_entries, names)?;
                         override_count += 1;
+                        override_owned_name_bytes += Self::override_name_bytes(Some(base), &held);
                         entries_len += held.entries.len();
-                        bytes_len += held.names.len();
+                        bytes_len += held.bytes_len;
                         slots.push(ScopeSlot::Override(held));
                     }
                 }
@@ -432,19 +763,21 @@ impl VariableSnapshot {
             entries_len,
             bytes_len,
             override_count,
+            override_owned_name_bytes,
         })
     }
 
-    fn replace(&mut self, ordinal: usize, scope: SharedBox<HeldScope>) -> Option<()> {
-        let (old_entries, old_bytes) = {
-            let (_, _, entries, names) = self.get(ordinal)?;
-            (entries.len(), names.len())
-        };
+    pub(crate) fn replace(&mut self, ordinal: usize, scope: SharedBox<HeldScope>) -> Option<()> {
+        let old_entries = self.get(ordinal)?.2.len();
+        let old_bytes = self.scope_bytes_len(ordinal)?;
         let new_entries = scope.entries.len();
-        let new_bytes = scope.names.len();
+        let new_bytes = scope.bytes_len;
+        let new_owned = Self::override_name_bytes(self.base.as_ref(), &scope);
+        let base_ref = self.base.as_ref();
         let chunk_ref = self.chunks.get_mut(ordinal / SCOPE_CHUNK)?;
         let slot = ordinal % SCOPE_CHUNK;
         let added_override;
+        let old_owned;
         match chunk_ref {
             ScopeChunk::Base(start, count) => {
                 if slot >= *count {
@@ -465,12 +798,17 @@ impl VariableSnapshot {
                 })?;
                 *chunk_ref = ScopeChunk::Owned(next);
                 added_override = true;
+                old_owned = 0;
             }
             ScopeChunk::Owned(chunk_arc) => {
                 if slot >= chunk_arc.len() {
                     return None;
                 }
                 added_override = matches!(chunk_arc[slot], ScopeSlot::Base(_));
+                old_owned = match &chunk_arc[slot] {
+                    ScopeSlot::Base(_) => 0,
+                    ScopeSlot::Override(held) => Self::override_name_bytes(base_ref, held),
+                };
                 if let Some(chunk) = SharedBox::get_mut(chunk_arc) {
                     chunk[slot] = ScopeSlot::Override(scope);
                 } else {
@@ -487,6 +825,10 @@ impl VariableSnapshot {
         if added_override {
             self.override_count += 1;
         }
+        self.override_owned_name_bytes = self
+            .override_owned_name_bytes
+            .saturating_sub(old_owned)
+            .saturating_add(new_owned);
         self.entries_len = self.entries_len - old_entries + new_entries;
         self.bytes_len = self.bytes_len - old_bytes + new_bytes;
         Some(())
@@ -530,7 +872,6 @@ impl VariableSnapshot {
         for ordinal in 0..self.len {
             let (scope, seed, scope_entries, scope_names) = self.get(ordinal)?;
             let count = scope_entries.len();
-            let bytes = scope_names.len();
             rows[row_at] = ScopeRow {
                 scope,
                 entries_start: entry_at,
@@ -541,15 +882,17 @@ impl VariableSnapshot {
                 .iter_mut()
                 .zip(scope_entries)
             {
+                let start = u32::try_from(byte_at).ok()?;
+                let slice = scope_names.get(entry.start()..entry.start() + entry.len())?;
+                names[byte_at..byte_at + entry.len()].copy_from_slice(slice);
+                byte_at += entry.len();
                 *target = Row {
-                    name_start: entry.name_start + byte_at,
+                    name_start: start,
                     ..*entry
                 };
             }
-            names[byte_at..byte_at + bytes].copy_from_slice(scope_names);
             row_at += 1;
             entry_at += count;
-            byte_at += bytes;
         }
         Some(ScopeWalk {
             outcome: Outcome::Rows { len: row_at },
@@ -675,6 +1018,7 @@ struct ScopeRead {
     scope: Scope,
     seed: Option<u32>,
     previous: Option<usize>,
+    value_only: bool,
     captured: Option<ScopeResult>,
 }
 
@@ -688,11 +1032,48 @@ impl VariableShard {
     pub fn capture(&mut self, memory: &impl Memory, base: usize) {
         let _reads = crate::read_accounting::table(super::TABLES[8]);
         for read in &mut self.reads {
+            if read.value_only
+                && let Some(at) = read.previous
+                && let Some((_, _, old_entries, _, _)) = self.snapshot.get_with_id(at)
+                && !old_entries.is_empty()
+            {
+                let mut entries = Vec::new();
+                if allocation::advisory(|| allocation::resize_default(&mut entries, old_entries.len()))
+                    .is_ok()
+                    && let Ok(changed) = cvariables::walk_values_only(
+                        memory,
+                        base,
+                        read.head,
+                        old_entries,
+                        &mut entries,
+                    )
+                {
+                    let Some((names, bytes_len, names_id)) = self.snapshot.shared_names(at) else {
+                        return;
+                    };
+                    let held = HeldScope {
+                        scope: read.scope,
+                        seed: read.seed,
+                        entries,
+                        names,
+                        bytes_len,
+                        names_id,
+                    };
+                    let Ok(scope) = allocation::advisory(|| allocation::shared(held)) else {
+                        return;
+                    };
+                    read.captured = Some(ScopeResult {
+                        scope,
+                        same_entries: !changed,
+                    });
+                    continue;
+                }
+            }
             let mut entries = Vec::new();
             let mut names = Vec::new();
             let previous = read.previous.and_then(|at| self.snapshot.get(at));
-            if let Some((_, _, _, old_names)) = previous {
-                let _ = allocation::advisory(|| allocation::reserve(&mut names, old_names.len()));
+            if let Some(old_bytes) = read.previous.and_then(|at| self.snapshot.scope_bytes_len(at)) {
+                let _ = allocation::advisory(|| allocation::reserve(&mut names, old_bytes));
             }
             let walk = allocation::advisory(|| {
                 cvariables::walk_head_buffer(
@@ -709,7 +1090,36 @@ impl VariableShard {
             let same_entries = previous.is_some_and(|(_, _, old_entries, old_names)| {
                 same_entries(&entries, &names, old_entries, old_names)
             });
-            let held = HeldScope { scope: read.scope, seed: read.seed, entries, names };
+            let (entries, shared_names, bytes_len, names_id) = if let Some(at) = read.previous
+                && let Some((_, _, old_entries, old_names)) = previous
+                && entries.len() == old_entries.len()
+                && entries.iter().zip(old_entries).all(|(left, right)| {
+                    left.name_len == right.name_len
+                        && names.get(left.start()..left.start() + left.len())
+                            == old_names.get(right.start()..right.start() + right.len())
+                })
+                && let Some((shared_names, shared_bytes, names_id)) =
+                    self.snapshot.shared_names(at)
+            {
+                for (new_row, old_row) in entries.iter_mut().zip(old_entries) {
+                    new_row.name_start = old_row.name_start;
+                }
+                (entries, shared_names, shared_bytes, names_id)
+            } else {
+                let bytes_len = walk.bytes_len;
+                let Ok(shared_names) = allocation::advisory(|| allocation::shared(names)) else {
+                    return;
+                };
+                (entries, shared_names, bytes_len, next_names_id())
+            };
+            let held = HeldScope {
+                scope: read.scope,
+                seed: read.seed,
+                entries,
+                names: shared_names,
+                bytes_len,
+                names_id,
+            };
             let Ok(scope) = allocation::advisory(|| allocation::shared(held)) else { return };
             read.captured = Some(ScopeResult { scope, same_entries });
         }
@@ -925,6 +1335,8 @@ pub struct VariableStore {
     hour: Hour,
     marked: Vec<usize>,
     marked_bloom: [u64; 8],
+    structural_marked: Vec<usize>,
+    structural_complete: bool,
     witness: Witness,
     plans: Vec<Plan>,
     visits: Vec<(u32, bool)>,
@@ -1006,6 +1418,9 @@ impl VariableStore {
         });
         self.marked.sort_unstable();
         self.marked.dedup();
+        self.structural_complete = changes.take_structural(&mut self.structural_marked);
+        self.structural_marked.sort_unstable();
+        self.structural_marked.dedup();
         self.hour = Hour {
             taken,
             roster: changes.roster(),
@@ -1013,6 +1428,19 @@ impl VariableStore {
             marks: complete,
             witness: false,
         };
+    }
+
+    #[inline]
+    fn can_walk_values_only(&self, container: usize, index: usize, head: &cvariables::Head) -> bool {
+        self.structural_complete
+            && self.hour.taken.is_some()
+            && self.hour.taken == self.held.taken
+            && self
+                .held
+                .meta
+                .get(index)
+                .is_some_and(|meta| meta.container == container && meta.header == head.header())
+            && self.structural_marked.binary_search(&container).is_err()
     }
 
     #[inline]
@@ -1152,7 +1580,7 @@ impl VariableStore {
     fn measure(&mut self) {
         self.bytes = self.held.measure()
             + self.witness.measure()
-            + self.marked.capacity() * size_of::<usize>()
+            + (self.marked.capacity() + self.structural_marked.capacity()) * size_of::<usize>()
             + self.plans.capacity() * size_of::<Plan>()
             + self.visits.capacity() * size_of::<(u32, bool)>()
             + (self.changed.capacity() + self.seed_only.capacity()) * size_of::<u32>()
@@ -1178,8 +1606,8 @@ fn same_entries(left: &[Row], left_names: &[u8], right: &[Row], right_names: &[u
     left.iter().zip(right).all(|(left, right)| {
         left.value_raw == right.value_raw
             && left.name_len == right.name_len
-            && left_names.get(left.name_start..left.name_start + left.name_len)
-                == right_names.get(right.name_start..right.name_start + right.name_len)
+            && left_names.get(left.start()..left.start() + left.len())
+                == right_names.get(right.start()..right.start() + right.len())
     })
 }
 
@@ -1213,7 +1641,7 @@ impl<'a> VariableReuse<'a> {
             .filter_map(|index| store.held.snapshot.get(index))
             .map(|(_, _, entries, _)| entries.len())
             .sum();
-        let count = lanes.min(store.marked.len()).min(rows.div_ceil(16_384));
+        let count = lanes.min(store.marked.len()).min(rows.div_ceil(2_048));
         if count > 1 {
             self.prepare_shards(count, dispatch);
         }
@@ -1340,6 +1768,186 @@ impl<'a> VariableReuse<'a> {
                     let (scope, _, _, _) = self.store.held.snapshot.get(at)?;
                     let container = containers[j];
                     self.store.visiting = Some((index, marked));
+                    if self.shards.is_empty()
+                        && marked
+                        && self.store.can_walk_values_only(container, at, &heads[j])
+                        && let Some(store_ref) = heads[j].store(base, scope, container)
+                        && let Some((_, old_seed, old_entries, _, _)) =
+                            self.store.held.snapshot.get_with_id(at)
+                        && !old_entries.is_empty()
+                    {
+                        let old_len = old_entries.len();
+                        let (token, carry_dims) = self.plan(&store_ref);
+                        if self.store.plans.len() != visit + 1 {
+                            self.store.visiting = None;
+                            return None;
+                        }
+                        if let Some((carried_rows, _)) = carry_dims {
+                            self.store.visiting = None;
+                            self.store.plans[token].carried = true;
+                            self.store.counts.reused += 1;
+                            self.store.counts.reused_rows += carried_rows as u64;
+                            let seed = heads[j].seed();
+                            if old_seed != seed {
+                                let (_, _, old_entries, _) = self.store.held.snapshot.get(at)?;
+                                let (shared_names, shared_bytes, names_id) =
+                                    self.store.held.snapshot.shared_names(at)?;
+                                let next = HeldScope::from_shared_names(
+                                    scope,
+                                    seed,
+                                    old_entries,
+                                    shared_names,
+                                    shared_bytes,
+                                    names_id,
+                                )?;
+                                allocation::advisory(|| {
+                                    allocation::reserve(&mut pending_updates, 1)
+                                })
+                                .ok()?;
+                                pending_updates.push((at, next));
+                                self.store.renewed = true;
+                                self.store.seed_change(index);
+                            }
+                            continue;
+                        }
+                        let walked_changed = if allocation::advisory(|| {
+                            allocation::resize_default(&mut scratch_entries, old_len)
+                        })
+                        .is_ok()
+                        {
+                            self.store
+                                .held
+                                .snapshot
+                                .get(at)
+                                .and_then(|(_, _, old_entries, _)| {
+                                    cvariables::walk_values_only(
+                                        memory,
+                                        base,
+                                        heads[j],
+                                        old_entries,
+                                        &mut scratch_entries[..old_len],
+                                    )
+                                    .ok()
+                                })
+                        } else {
+                            None
+                        };
+                        let values_ok = if let Some(changed) = walked_changed {
+                            self.store.counts.read += 1;
+                            self.store.counts.read_rows += old_len as u64;
+                            let seed = heads[j].seed();
+                            let same = old_seed == seed && !changed;
+                            if same {
+                                true
+                            } else if let Some((shared_names, shared_bytes, names_id)) =
+                                self.store.held.snapshot.shared_names(at)
+                                && let Some(next) = HeldScope::from_shared_names(
+                                    scope,
+                                    seed,
+                                    &scratch_entries[..old_len],
+                                    shared_names,
+                                    shared_bytes,
+                                    names_id,
+                                )
+                                && allocation::advisory(|| {
+                                    allocation::reserve(&mut pending_updates, 1)
+                                })
+                                .is_ok()
+                            {
+                                pending_updates.push((at, next));
+                                self.store.renewed = true;
+                                if !changed {
+                                    self.store.seed_change(index);
+                                } else {
+                                    self.store.change(index);
+                                }
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        self.store.visiting = None;
+                        if values_ok {
+                            continue;
+                        }
+                        let walk = cvariables::walk_head_buffer(
+                            memory,
+                            base,
+                            heads[j],
+                            Buffer::Growing(&mut scratch_entries),
+                            Buffer::Growing(&mut scratch_names),
+                        );
+                        let Outcome::Rows { len: count } = walk.outcome else {
+                            return None;
+                        };
+                        self.read(
+                            token,
+                            walk.outcome,
+                            &scratch_entries[..count],
+                            &scratch_names[..walk.bytes_len],
+                        );
+                        let seed = heads[j].seed();
+                        let (_, old_seed, old_entries, old_names) =
+                            self.store.held.snapshot.get(at)?;
+                        let entries_same = scratch_entries
+                            .get(..count)
+                            .zip(scratch_names.get(..walk.bytes_len))
+                            .is_some_and(|(entries, names)| {
+                                same_entries(entries, names, old_entries, old_names)
+                            });
+                        if old_seed != seed || !entries_same {
+                            let new_entries = scratch_entries.get(..count)?;
+                            let new_names = scratch_names.get(..walk.bytes_len)?;
+                            let names_same = new_entries.len() == old_entries.len()
+                                && new_entries.iter().zip(old_entries).all(|(left, right)| {
+                                    left.name_len == right.name_len
+                                        && new_names
+                                            .get(left.start()..left.start() + left.len())
+                                            == old_names.get(
+                                                right.start()
+                                                    ..right.start() + right.len(),
+                                            )
+                                });
+                            let next = if names_same {
+                                let (shared_names, shared_bytes, names_id) =
+                                    self.store.held.snapshot.shared_names(at)?;
+                                let mut remapped = allocation::advisory(|| {
+                                    allocation::vec(new_entries.len()).ok()
+                                })?;
+                                for (new_row, old_row) in new_entries.iter().zip(old_entries) {
+                                    remapped.push(Row {
+                                        name_start: old_row.name_start,
+                                        ..*new_row
+                                    });
+                                }
+                                allocation::advisory(|| {
+                                    allocation::shared(HeldScope {
+                                        scope,
+                                        seed,
+                                        entries: remapped,
+                                        names: shared_names,
+                                        bytes_len: shared_bytes,
+                                        names_id,
+                                    })
+                                    .ok()
+                                })?
+                            } else {
+                                HeldScope::from_normalized(scope, seed, new_entries, new_names)?
+                            };
+                            allocation::advisory(|| allocation::reserve(&mut pending_updates, 1))
+                                .ok()?;
+                            pending_updates.push((at, next));
+                            self.store.renewed = true;
+                            if entries_same {
+                                self.store.seed_change(index);
+                            } else {
+                                self.store.change(index);
+                            }
+                        }
+                        continue;
+                    }
                     let read = cvariables::read_store_carried_with_head(
                         memory,
                         base,
@@ -1371,16 +1979,25 @@ impl<'a> VariableReuse<'a> {
                             });
                     let same = old_seed == seed && entries_same;
                     if !same {
-                        let (entries_slice, names_slice) = if self.store.plans[visit].carried {
-                            (old_entries, old_names)
+                        let next = if self.store.plans[visit].carried {
+                            let (shared_names, shared_bytes, names_id) =
+                                self.store.held.snapshot.shared_names(at)?;
+                            HeldScope::from_shared_names(
+                                scope,
+                                seed,
+                                old_entries,
+                                shared_names,
+                                shared_bytes,
+                                names_id,
+                            )?
                         } else {
-                            (
+                            HeldScope::from_normalized(
+                                scope,
+                                seed,
                                 scratch_entries.get(..count)?,
                                 scratch_names.get(..walk.bytes_len)?,
-                            )
+                            )?
                         };
-                        let next =
-                            HeldScope::from_normalized(scope, seed, entries_slice, names_slice)?;
                         allocation::advisory(|| allocation::reserve(&mut pending_updates, 1))
                             .ok()?;
                         pending_updates.push((at, next));
@@ -1437,6 +2054,9 @@ impl<'a> VariableReuse<'a> {
         if !applied {
             store.held.clear();
             return None;
+        }
+        if store.held.snapshot.should_compact() {
+            store.held.snapshot.compact();
         }
         let Some(snapshot) = store.held.snapshot.shallow_clone() else {
             store.held.clear();
@@ -1549,7 +2169,7 @@ impl<'a> VariableReuse<'a> {
         entries: &[Row],
         names: &[u8],
         delta: &mut VariableDelta,
-    ) {
+    ) -> Option<VariableSnapshot> {
         let store = self.store;
         delta.clear();
         if complete {
@@ -1592,11 +2212,15 @@ impl<'a> VariableReuse<'a> {
                 store.held.clear();
             }
         }
+        let snapshot = (complete && delta.generation.is_some())
+            .then(|| store.held.snapshot.shallow_clone())
+            .flatten();
         store.plans.clear();
         store.visits.clear();
         store.counts.quiet = store.quiet;
         store.measure();
         crate::variable_changes::record(&store.counts, complete.then_some(rows.len()));
+        snapshot
     }
 }
 
@@ -1647,8 +2271,9 @@ impl VariableCarry for VariableReuse<'_> {
             if state.shallow_carry && state.visiting.is_none() {
                 Some((0, 0))
             } else {
-                let (_, _, row_entries, row_names) = held.snapshot.get(index)?;
-                Some((row_entries.len(), row_names.len()))
+                let (_, _, row_entries, _) = held.snapshot.get(index)?;
+                let scope_bytes = held.snapshot.scope_bytes_len(index)?;
+                Some((row_entries.len(), scope_bytes))
             }
         });
         let plans = &mut state.plans;
@@ -1682,11 +2307,14 @@ impl VariableCarry for VariableReuse<'_> {
             self.store.broken = true;
             return false;
         }
+        let container = self.store.plans[token].meta.container;
         let previous = self.store.visiting.map(|(at, _)| at as usize)
-            .or_else(|| self.store.held.find(self.store.plans[token].meta.container));
+            .or_else(|| self.store.held.find(container));
+        let value_only = previous
+            .is_some_and(|at| self.store.can_walk_values_only(container, at, &head));
         shard.rows += previous.and_then(|at| shard.snapshot.get(at))
             .map_or(1, |(_, _, entries, _)| entries.len().max(1));
-        shard.reads.push(ScopeRead { token, head, scope, seed, previous, captured: None });
+        shard.reads.push(ScopeRead { token, head, scope, seed, previous, value_only, captured: None });
         self.deferred += 1;
         true
     }
@@ -1704,8 +2332,16 @@ impl VariableCarry for VariableReuse<'_> {
         };
         plan.carried = true;
         if !(state.shallow_carry && state.visiting.is_none()) {
-            entries.copy_from_slice(held_entries);
-            names.copy_from_slice(held_names);
+            let mut cursor = 0usize;
+            for (dst, src) in entries.iter_mut().zip(held_entries) {
+                let slice = &held_names[src.start()..src.start() + src.len()];
+                names[cursor..cursor + slice.len()].copy_from_slice(slice);
+                *dst = Row {
+                    name_start: cursor as u32,
+                    ..*src
+                };
+                cursor += slice.len();
+            }
         }
         state.counts.reused += 1;
         state.counts.reused_rows += held_entries.len() as u64;

@@ -3849,6 +3849,8 @@ pub(crate) fn retire_and_reacquire_two_carrier_jobs_for_test(
     reclaim_payloads();
     assert!(retired.is_empty());
     assert_eq!(AIR_BASES_JOB_POOL.lock().unwrap().len(), 2);
+    super::pools::trim_idle_job_pools();
+    assert_eq!(AIR_BASES_JOB_POOL.lock().unwrap().len(), 2);
     let second = acquire_air_bases_job();
     let first = acquire_air_bases_job();
     assert!(AIR_BASES_JOB_POOL.lock().unwrap().is_empty());

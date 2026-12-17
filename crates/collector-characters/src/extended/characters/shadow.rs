@@ -1,19 +1,32 @@
 use super::*;
 use engine_allocation::reserve;
 
-#[derive(Default)]
-pub(super) struct NativeShadow<R> {
+pub(super) struct NativeShadow<R, K = ()> {
     pub(super) rows: Vec<R>,
     pub(super) bytes: Vec<u8>,
     required: usize,
+    key: Option<K>,
     pub(super) output: Weak<TableRows>,
 }
 
-impl<R> NativeShadow<R> {
+impl<R, K> Default for NativeShadow<R, K> {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            bytes: Vec::new(),
+            required: 0,
+            key: None,
+            output: Weak::new(),
+        }
+    }
+}
+
+impl<R, K> NativeShadow<R, K> {
     fn clear(&mut self) {
         self.rows.clear();
         self.bytes.clear();
         self.required = 0;
+        self.key = None;
         self.output = Weak::new();
     }
 }
@@ -22,10 +35,10 @@ impl<R> NativeShadow<R> {
 pub struct CharacterShadow {
     branch: Option<BranchId>,
     pub(super) training: Option<((u64, u64), Weak<TableRows>)>,
-    pub(super) characters: NativeShadow<ccharacter::Row>,
+    pub(super) characters: NativeShadow<ccharacter::Row, quiet::RowsKey>,
     pub(super) leaders: NativeShadow<ccountry_leader::Row>,
     pub(super) advisors: NativeShadow<cadvisor::Row>,
-    pub(super) traits: NativeShadow<cunit_leader::TraitRow>,
+    pub(super) traits: NativeShadow<cunit_leader::TraitRow, (u64, u64)>,
 }
 
 pub struct CharacterConversion<'a> {
@@ -51,11 +64,13 @@ impl<'a> CharacterConversion<'a> {
     }
 }
 
-pub(super) fn shadow_input<R: Copy + PartialEq>(
+pub(super) fn shadow_input<R: Copy + PartialEq, K: Copy + PartialEq>(
     table: TableId,
     buffer: &Buffer<R>,
-    shadow: &mut NativeShadow<R>,
+    shadow: &mut NativeShadow<R, K>,
     cached: Option<&Arc<TableRows>>,
+    key: Option<K>,
+    key_trusted: bool,
     valid_row: impl Fn(&R, &[u8]) -> bool,
     convert: impl FnOnce() -> TableView,
 ) -> TableInput {
@@ -69,11 +84,17 @@ pub(super) fn shadow_input<R: Copy + PartialEq>(
         && cached.table() == table
         && let Some(previous) = shadow.output.upgrade()
         && Arc::ptr_eq(cached, &previous)
-        && shadow.rows == rows
         && shadow.required == buffer.bytes.required
-        && shadow.bytes == bytes
     {
-        return TableInput::SharedComplete(Arc::clone(cached));
+        let fast_match = key_trusted
+            && key.is_some()
+            && shadow.key == key
+            && shadow.rows.len() == rows.len()
+            && shadow.bytes.len() == bytes.len();
+        if fast_match || (shadow.rows == rows && shadow.bytes == bytes) {
+            shadow.key = key;
+            return TableInput::SharedComplete(Arc::clone(cached));
+        }
     }
     let skipped = matches!(
         buffer.rows.outcome,
@@ -95,6 +116,7 @@ pub(super) fn shadow_input<R: Copy + PartialEq>(
             shadow.rows.extend_from_slice(rows);
             shadow.bytes.extend_from_slice(bytes);
             shadow.required = buffer.bytes.required;
+            shadow.key = key;
             shadow.output = Arc::downgrade(&output);
             TableInput::SharedComplete(output)
         }

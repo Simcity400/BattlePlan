@@ -407,10 +407,10 @@ pub fn capture_selected(
         for (output, entry) in row.variables.entries.iter_mut().zip(entries.iter()) {
             let bytes = names
                 .get(
-                    entry.name_start
+                    entry.start()
                         ..entry
-                            .name_start
-                            .checked_add(entry.name_len)
+                            .start()
+                            .checked_add(entry.len())
                             .ok_or("organisation variable name overflow")?,
                 )
                 .ok_or("organisation variable name outside arena")?;

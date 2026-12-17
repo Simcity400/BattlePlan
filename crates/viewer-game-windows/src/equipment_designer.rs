@@ -1235,7 +1235,7 @@ fn made(
         .map_err(GameWindowError::refused)?;
     let tag = resolve_variant_tag(&frame, definition);
     let (design_state, design_state_reason) = match &definition.design {
-        Recorded::Value(state) => (Some(state), None),
+        Recorded::Value(state) => (Some(state.as_ref()), None),
         Recorded::NotRecorded => (
             None,
             Some("Not recorded: variant design state is not recorded in this recording.".to_owned()),

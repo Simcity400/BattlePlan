@@ -1209,8 +1209,9 @@ fn held_fleet_terms_follow_the_leader_binding_and_tree_certificates() {
             variant_quiet: None,
             guard_fallback: false,
             revalidated: false,
+            last_modifier_guard: None,
         };
-        capture.begin_task(&world, task, &mut carrying);
+        capture.begin_task(&world, 0, task, &mut carrying);
         capture.doctrine.fleet_source(task.fleet)
     };
     let held = certificate();

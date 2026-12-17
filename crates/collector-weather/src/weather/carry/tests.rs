@@ -374,7 +374,7 @@ struct Capture {
     regions: Vec<u8>,
     provinces: Vec<u8>,
     combat: Vec<Option<RegionModifiers>>,
-    province_modifiers: ProvinceModifiers,
+    province_modifiers: Option<ProvinceModifiers>,
     province_statics: Option<ProvinceStatics>,
     custom_sea: super::super::entries::CustomSea,
     log: Vec<u8>,
@@ -404,7 +404,7 @@ fn run(
         regions: job.regions.bytes[..regions].to_vec(),
         provinces: job.provinces.bytes[..provinces].to_vec(),
         combat: job.combat.clone(),
-        province_modifiers: job.province_modifiers.clone(),
+        province_modifiers: job.province_modifiers.as_deref().cloned(),
         province_statics: job.province_statics.as_deref().cloned(),
         custom_sea: job.custom_sea.clone(),
         log: job.log.bytes.to_vec(),
@@ -627,7 +627,10 @@ fn an_unfollowed_province_hour_reads_every_province_modifier_entry() {
         .map(|slot| world.province_entry(slot, key, i64::from(slot)))
         .collect();
     let (carry, _) = hour(&world, carry(), 1, false, Some(0));
-    assert_eq!(carry.province_modifiers.len(), provinces as usize);
+    assert_eq!(
+        carry.province_modifiers.as_deref().map(ProvinceModifiers::len),
+        Some(provinces as usize)
+    );
     let (_, window) = next_windows(&world);
     world.pass(1);
     let entry = (0..provinces).find(|&slot| !in_window(slot, window, provinces)).unwrap();

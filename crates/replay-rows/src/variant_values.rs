@@ -82,5 +82,6 @@ macro_rules! design_value {
 design_value!(VariantDesignState, Vec<u64>);
 design_value!(NativeVariantDesignState, Vec<VariantBonusSource>);
 opaque_value!(VariantDesignState);
+opaque_value!(std::sync::Arc<VariantDesignState>);
 
 opaque_value!(VariantBonusSource);

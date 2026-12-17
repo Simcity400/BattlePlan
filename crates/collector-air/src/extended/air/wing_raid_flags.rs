@@ -21,6 +21,10 @@ struct Entry {
 pub struct Store {
     previous: Vec<Entry>,
     current: Vec<Entry>,
+    previous_index: Vec<(usize, u32)>,
+    previous_index_ready: bool,
+    previous_unique: bool,
+    in_order: bool,
     cursor: usize,
     last_quiet: Option<(u64, u64)>,
     current_quiet: Option<(u64, u64)>,
@@ -45,13 +49,64 @@ impl Store {
         if invalidate {
             self.current.clear();
             self.last_quiet = None;
+            self.previous_unique = false;
         }
         std::mem::swap(&mut self.current, &mut self.previous);
         self.current.clear();
+        self.previous_index_ready = false;
+        self.in_order = true;
         self.cursor = 0;
         self.current_quiet = None;
         self.all_quiet = false;
         self.ensure_capacity(wings);
+    }
+    fn find_previous(&mut self, pointer: usize) -> Option<Entry> {
+        if let Some(entry) = self.previous.get(self.cursor)
+            && entry.pointer == pointer
+        {
+            self.cursor += 1;
+            return Some(*entry);
+        }
+        self.in_order = false;
+        if self.previous.is_empty() {
+            return None;
+        }
+        if !self.previous_index_ready {
+            self.previous_index.clear();
+            let need = self.previous.len();
+            if need <= self.previous_index.capacity()
+                || allocation::advisory(|| allocation::reserve(&mut self.previous_index, need))
+                    .is_ok()
+            {
+                self.previous_index.extend(
+                    self.previous
+                        .iter()
+                        .enumerate()
+                        .map(|(i, row)| (row.pointer, i as u32)),
+                );
+                self.previous_index.sort_unstable_by_key(|&(p, _)| p);
+                self.previous_index_ready = true;
+            }
+        }
+        if self.previous_index_ready {
+            self.previous_index
+                .binary_search_by_key(&pointer, |&(p, _)| p)
+                .ok()
+                .map(|pos| {
+                    let idx = self.previous_index[pos].1 as usize;
+                    self.cursor = idx + 1;
+                    self.previous[idx]
+                })
+        } else {
+            self.previous
+                .iter()
+                .enumerate()
+                .find(|(_, row)| row.pointer == pointer)
+                .map(|(idx, row)| {
+                    self.cursor = idx + 1;
+                    *row
+                })
+        }
     }
     pub fn ensure_capacity(&mut self, wings: usize) -> bool {
         if wings <= self.current.capacity() {
@@ -61,32 +116,66 @@ impl Store {
         allocation::advisory(|| allocation::reserve(&mut self.current, additional)).is_ok()
     }
     pub fn finish(&mut self) {
-        if !self
-            .current
-            .windows(2)
-            .all(|pair| pair[0].pointer < pair[1].pointer)
-        {
-            self.current.sort_unstable_by_key(|row| row.pointer);
-            let mut at = 0;
-            while at < self.current.len() {
-                let mut end = at + 1;
-                while end < self.current.len()
-                    && self.current[end].pointer == self.current[at].pointer
-                {
-                    end += 1;
-                }
-                if end > at + 1 {
-                    self.current.drain(at..end);
-                } else {
+        if !(self.in_order && self.previous_unique) && self.current.len() > 1 {
+            self.previous_index.clear();
+            self.previous_index_ready = false;
+            let need = self.current.len();
+            if need <= self.previous_index.capacity()
+                || allocation::advisory(|| allocation::reserve(&mut self.previous_index, need))
+                    .is_ok()
+            {
+                self.previous_index.extend(
+                    self.current
+                        .iter()
+                        .enumerate()
+                        .map(|(i, row)| (row.pointer, i as u32)),
+                );
+                self.previous_index.sort_unstable_by_key(|&(p, _)| p);
+                let mut has_dup = false;
+                let mut at = 0;
+                while at < self.previous_index.len() {
+                    let mut end = at + 1;
+                    while end < self.previous_index.len()
+                        && self.previous_index[end].0 == self.previous_index[at].0
+                    {
+                        end += 1;
+                    }
+                    if end > at + 1 {
+                        has_dup = true;
+                        for &(_, idx) in &self.previous_index[at..end] {
+                            self.current[idx as usize].pointer = 0;
+                        }
+                    }
                     at = end;
+                }
+                if has_dup {
+                    self.current.retain(|row| row.pointer != 0);
+                }
+            } else {
+                self.current.sort_unstable_by_key(|row| row.pointer);
+                let mut at = 0;
+                while at < self.current.len() {
+                    let mut end = at + 1;
+                    while end < self.current.len()
+                        && self.current[end].pointer == self.current[at].pointer
+                    {
+                        end += 1;
+                    }
+                    if end > at + 1 {
+                        self.current.drain(at..end);
+                    } else {
+                        at = end;
+                    }
                 }
             }
         }
+        self.previous_unique = true;
         self.last_quiet = self.current_quiet;
         self.previous.clear();
     }
     pub fn allocated_bytes(&self) -> u64 {
-        ((self.previous.capacity() + self.current.capacity()) * size_of::<Entry>()) as u64
+        ((self.previous.capacity() + self.current.capacity()) * size_of::<Entry>()
+            + self.previous_index.capacity() * size_of::<(usize, u32)>()) as u64
     }
     pub fn capture(
         &mut self,
@@ -195,20 +284,7 @@ impl Store {
             return None;
         }
         let receiver = pointer.checked_add(engine_sites::after_strength(sites::RAID_REFERENCE))?;
-        let found = if let Some(entry) = self.previous.get(self.cursor)
-            && entry.pointer == pointer
-        {
-            self.cursor += 1;
-            Some(*entry)
-        } else {
-            self.previous
-                .binary_search_by_key(&pointer, |row| row.pointer)
-                .ok()
-                .map(|at| {
-                    self.cursor = at + 1;
-                    self.previous[at]
-                })
-        };
+        let found = self.find_previous(pointer);
         if self.all_quiet
             && let Some(held) = found
             && held.wing == wing

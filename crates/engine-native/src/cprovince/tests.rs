@@ -1669,6 +1669,30 @@ fn a_quiet_hour_reads_no_carried_province_and_equals_a_full_read() {
     assert_full_read(&capture, &memory, 67);
 }
 
+#[test]
+fn park_rehydrate_and_quiet_carry_repopulates_rows_from_store() {
+    let bytes = carry_fixture();
+    let memory = traced(&bytes);
+    let mut capture = carrying();
+    modifier_take(&mut capture, Some(1));
+    let (outcome, _) = carry_hour(&mut capture, &memory, TAKE);
+    assert_eq!(outcome, Outcome::Rows { len: 67 });
+    assert_ne!(capture.copied_generation(), 0);
+
+    capture.park_buffers();
+    assert!(capture.rows.is_empty());
+    assert_eq!(capture.copied_generation(), 0);
+    capture.rows.resize(67, Row::default());
+
+    modifier_take(&mut capture, Some(1));
+    let (outcome, counts) = carry_hour(&mut capture, &memory, TAKE);
+    assert_eq!(outcome, Outcome::Rows { len: 67 });
+    assert_eq!((counts.carried, counts.refreshed), (67, 0));
+    assert!(counts.quiet);
+    assert_ne!(capture.copied_generation(), 0);
+    assert_full_read(&capture, &memory, 67);
+}
+
 fn modifier_take(capture: &mut Capture, take: Option<u64>) {
     *capture.province_store.as_mut().unwrap().modifier_marks_mut().1 = take;
 }

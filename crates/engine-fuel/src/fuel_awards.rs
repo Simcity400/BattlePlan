@@ -107,6 +107,26 @@ fn fields<const N: usize>(
 pub struct Located {
     pub owner: usize,
     pub country: engine_native_memory::country_identity::Country,
+    game_state: usize,
+    countries_data: usize,
+    links_data: usize,
+    consumers_data: usize,
+}
+
+impl Located {
+    pub const fn new(
+        owner: usize,
+        country: engine_native_memory::country_identity::Country,
+    ) -> Self {
+        Self {
+            owner,
+            country,
+            game_state: 0,
+            countries_data: 0,
+            links_data: 0,
+            consumers_data: 0,
+        }
+    }
 }
 
 pub fn start(memory: &impl Memory, base: usize, status: usize) -> Result<Started, &'static str> {
@@ -180,8 +200,131 @@ pub fn start_held(
     let singleton = sites
         .and_then(|s| s.game_state)
         .or_else(|| engine_sites::at(base, cgame_state::SINGLETON_RVA));
+    let expected_country = sites
+        .and_then(|s| s.country_vtable)
+        .or_else(|| engine_sites::at(base, ccountry::VTABLE_RVA))
+        .map(|at| at as u64);
     let mut status_block = [0_u8; fuel::COUNTRY + 8];
     let mut singleton_bytes = [0_u8; 8];
+    if let (Some(singleton), Some(held)) = (singleton, held)
+        && held.owner != 0
+        && held.game_state != 0
+        && held.countries_data != 0
+        && held.links_data != 0
+        && held.country.id != 0
+        && let (
+            Some(backlink_addr),
+            Some(surrender_addr),
+            Some(id_addr),
+            Some(countries_addr),
+            Some(links_addr),
+            Some(link_slot_addr),
+            Some(country_slot_addr),
+        ) = (
+            held.owner.checked_add(ccountry::FUEL_STATUS),
+            held.owner.checked_add(ccountry::SURRENDER_TARGET),
+            held.owner.checked_add(ccountry::ID),
+            held.game_state.checked_add(cgame_state::COUNTRIES),
+            held.game_state.checked_add(cgame_state::COUNTRY_LINKS),
+            held.links_data
+                .checked_add((held.country.id as usize).wrapping_mul(4)),
+            held.countries_data
+                .checked_add((held.country.canonical_slot as usize).wrapping_mul(8)),
+        )
+    {
+        let mut owner_vtable = [0_u8; 8];
+        let mut backlink = [0_u8; 8];
+        let mut surrender = [0_u8; 4];
+        let mut owner_id = [0_u8; 4];
+        let mut countries_header = [0_u8; 16];
+        let mut links_header = [0_u8; 16];
+        let mut link_slot_bytes = [0_u8; 4];
+        let mut country_slot_bytes = [0_u8; 8];
+        if memory.copy_scattered_prefetched(
+            [
+                status,
+                singleton,
+                held.owner,
+                backlink_addr,
+                surrender_addr,
+                id_addr,
+                countries_addr,
+                links_addr,
+                link_slot_addr,
+                country_slot_addr,
+            ],
+            &mut [
+                &mut status_block[..],
+                &mut singleton_bytes[..],
+                &mut owner_vtable[..],
+                &mut backlink[..],
+                &mut surrender[..],
+                &mut owner_id[..],
+                &mut countries_header[..],
+                &mut links_header[..],
+                &mut link_slot_bytes[..],
+                &mut country_slot_bytes[..],
+            ],
+        ) == 10
+        {
+            let u64_at =
+                |offset: usize| u64::from_le_bytes(status_block[offset..offset + 8].try_into().unwrap());
+            let i64_at =
+                |offset: usize| i64::from_le_bytes(status_block[offset..offset + 8].try_into().unwrap());
+            let i32_at =
+                |offset: usize| i32::from_le_bytes(status_block[offset..offset + 4].try_into().unwrap());
+            if u64_at(0) == expected as u64
+                && u64_at(fuel::COUNTRY) as usize == held.owner
+                && u64::from_le_bytes(singleton_bytes) as usize == held.game_state
+                && expected_country == Some(u64::from_le_bytes(owner_vtable))
+                && u32::from_le_bytes(owner_id) == held.country.id
+                && u64::from_le_bytes(backlink) == status as u64
+                && let Some(countries) = Array::from_header(countries_header, 8)
+                && let Some(links) = Array::from_header(links_header, 4)
+                && countries.data == held.countries_data
+                && links.data == held.links_data
+                && held.country.canonical_slot < countries.count
+                && held.country.id < links.count
+                && u32::from_le_bytes(link_slot_bytes) == held.country.canonical_slot
+                && u64::from_le_bytes(country_slot_bytes) == held.owner as u64
+            {
+                let consumers_data = Array::from_header(
+                    status_block[fuel::CONSUMERS..fuel::CONSUMERS + 16]
+                        .try_into()
+                        .unwrap(),
+                    crate::fuel_consumer_data::STRIDE,
+                )
+                .filter(|a| a.count == fuel::MAX_CONSUMERS)
+                .map_or(0, |a| a.data);
+                let started = Started {
+                    status,
+                    country: held.country.id,
+                    country_instance: u32::from_le_bytes(surrender),
+                    pending_gain: i64_at(0x68),
+                    pending_consumed: i64_at(0x70),
+                    pending_other: i64_at(0x90),
+                    base: i64_at(fuel::GAIN),
+                    states: i64_at(fuel::GAIN_FROM_STATES),
+                    cost: i64_at(fuel::COST),
+                    lend_lease_in: i64_at(fuel::LEND_LEASE_GAIN),
+                    history_index: i32_at(fuel::HISTORY_INDEX),
+                    remaining_hours: i32_at(fuel::REMAINING_HOURS),
+                };
+                return Ok((
+                    started,
+                    Located {
+                        owner: held.owner,
+                        country: held.country,
+                        game_state: held.game_state,
+                        countries_data: countries.data,
+                        links_data: links.data,
+                        consumers_data,
+                    },
+                    true,
+                ));
+            }
+        }
+    }
     let status_ok = singleton.is_some_and(|singleton| {
         memory.copy_scattered_prefetched(
             [status, singleton],
@@ -209,7 +352,18 @@ pub fn start_held(
         }
         let country_instance = value(memory, owner, ccountry::SURRENDER_TARGET)?;
         let started = payload(memory, status, country.id, country_instance)?;
-        return Ok((started, Located { owner, country }, taken));
+        return Ok((
+            started,
+            Located {
+                owner,
+                country,
+                game_state,
+                countries_data: 0,
+                links_data: 0,
+                consumers_data: 0,
+            },
+            taken,
+        ));
     }
     let u64_at = |offset: usize| u64::from_le_bytes(status_block[offset..offset + 8].try_into().unwrap());
     let i64_at = |offset: usize| i64::from_le_bytes(status_block[offset..offset + 8].try_into().unwrap());
@@ -219,7 +373,15 @@ pub fn start_held(
     }
     let owner = u64_at(fuel::COUNTRY) as usize;
     let game_state = u64::from_le_bytes(singleton_bytes) as usize;
-    let (country, taken, country_instance) = {
+    let consumers_data = Array::from_header(
+        status_block[fuel::CONSUMERS..fuel::CONSUMERS + 16]
+            .try_into()
+            .unwrap(),
+        crate::fuel_consumer_data::STRIDE,
+    )
+    .filter(|a| a.count == fuel::MAX_CONSUMERS)
+    .map_or(0, |a| a.data);
+    let (country, taken, country_instance, countries_data, links_data) = {
         let expected_country = sites
             .and_then(|s| s.country_vtable)
             .or_else(|| engine_sites::at(base, ccountry::VTABLE_RVA))
@@ -230,17 +392,46 @@ pub fn start_held(
         let mut owner_id = [0_u8; 4];
         let mut countries_header = [0_u8; 16];
         let mut links_header = [0_u8; 16];
-        let second_ok = (|| -> Option<()> {
-            let addresses = [
-                owner,
-                owner.checked_add(ccountry::FUEL_STATUS)?,
-                owner.checked_add(ccountry::SURRENDER_TARGET)?,
-                owner.checked_add(ccountry::ID)?,
-                game_state.checked_add(cgame_state::COUNTRIES)?,
-                game_state.checked_add(cgame_state::COUNTRY_LINKS)?,
-            ];
-            (memory.copy_scattered_prefetched(
-                addresses,
+        let mut fast_hit = None;
+        if let Some(held) = held
+            && held.owner == owner
+            && held.game_state == game_state
+            && held.countries_data != 0
+            && held.links_data != 0
+            && held.country.id != 0
+            && let (
+                Some(backlink_addr),
+                Some(surrender_addr),
+                Some(id_addr),
+                Some(countries_addr),
+                Some(links_addr),
+                Some(link_slot_addr),
+                Some(country_slot_addr),
+            ) = (
+                owner.checked_add(ccountry::FUEL_STATUS),
+                owner.checked_add(ccountry::SURRENDER_TARGET),
+                owner.checked_add(ccountry::ID),
+                game_state.checked_add(cgame_state::COUNTRIES),
+                game_state.checked_add(cgame_state::COUNTRY_LINKS),
+                held.links_data
+                    .checked_add((held.country.id as usize).wrapping_mul(4)),
+                held.countries_data
+                    .checked_add((held.country.canonical_slot as usize).wrapping_mul(8)),
+            )
+        {
+            let mut link_slot_bytes = [0_u8; 4];
+            let mut country_slot_bytes = [0_u8; 8];
+            if memory.copy_scattered_prefetched(
+                [
+                    owner,
+                    backlink_addr,
+                    surrender_addr,
+                    id_addr,
+                    countries_addr,
+                    links_addr,
+                    link_slot_addr,
+                    country_slot_addr,
+                ],
                 &mut [
                     &mut owner_vtable[..],
                     &mut backlink[..],
@@ -248,72 +439,129 @@ pub fn start_held(
                     &mut owner_id[..],
                     &mut countries_header[..],
                     &mut links_header[..],
+                    &mut link_slot_bytes[..],
+                    &mut country_slot_bytes[..],
                 ],
-            ) == 6)
-                .then_some(())
-        })()
-        .is_some();
-        if second_ok {
-            let authenticated = memory.authenticated_countries(base, game_state).is_some();
-            let countries = if authenticated {
-                ccountry::Reader::new(memory, base, game_state)?
-            } else {
-                let countries = Array::from_header(countries_header, 8)
-                    .ok_or("country array unreadable or invalid")?;
-                let links = Array::from_header(links_header, 4)
-                    .ok_or("country links unreadable or invalid")?;
-                ccountry::Reader::from_arrays(memory, base, game_state, [countries, links])?
-            };
-            let vtable_ok = expected_country == Some(u64::from_le_bytes(owner_vtable));
-            let id = u32::from_le_bytes(owner_id);
-            let (country, taken) = match held {
-                Some(held)
-                    if held.owner == owner
-                        && (authenticated || vtable_ok)
-                        && id == held.country.id
-                        && countries.verify_canonical_pointer(owner, held.country.id)
-                            == Some(held.country) =>
+            ) == 8
+            {
+                let vtable_ok = expected_country == Some(u64::from_le_bytes(owner_vtable));
+                let id = u32::from_le_bytes(owner_id);
+                if vtable_ok
+                    && id == held.country.id
+                    && u64::from_le_bytes(backlink) == status as u64
+                    && let Some(countries) = Array::from_header(countries_header, 8)
+                    && let Some(links) = Array::from_header(links_header, 4)
+                    && countries.data == held.countries_data
+                    && links.data == held.links_data
+                    && held.country.canonical_slot < countries.count
+                    && held.country.id < links.count
+                    && u32::from_le_bytes(link_slot_bytes) == held.country.canonical_slot
+                    && u64::from_le_bytes(country_slot_bytes) == owner as u64
                 {
-                    (held.country, true)
+                    fast_hit = Some((
+                        held.country,
+                        true,
+                        u32::from_le_bytes(surrender),
+                        countries.data,
+                        links.data,
+                    ));
                 }
-                _ => {
-                    let country = if authenticated || vtable_ok {
-                        match (id != 0)
-                            .then(|| countries.verify_canonical_pointer(owner, id))
-                            .flatten()
-                        {
-                            Some(country) => country,
-                            None => countries.of_pointer(owner)?,
-                        }
-                    } else {
-                        countries.of_pointer(owner)?
-                    };
-                    (country, false)
-                }
-            };
-            if u64::from_le_bytes(backlink) != status as u64 {
-                return Err("fuel award owner backlink mismatch");
             }
-            (country, taken, u32::from_le_bytes(surrender))
+        }
+        if let Some(hit) = fast_hit {
+            hit
         } else {
-            let countries = ccountry::Reader::new(memory, base, game_state)?;
-            let (country, taken) = match held {
-                Some(held)
-                    if held.owner == owner
-                        && value::<u32>(memory, owner, ccountry::ID).ok() == Some(held.country.id)
-                        && countries.verify_canonical_pointer(owner, held.country.id)
-                            == Some(held.country) =>
-                {
-                    (held.country, true)
+            let second_ok = (|| -> Option<()> {
+                let addresses = [
+                    owner,
+                    owner.checked_add(ccountry::FUEL_STATUS)?,
+                    owner.checked_add(ccountry::SURRENDER_TARGET)?,
+                    owner.checked_add(ccountry::ID)?,
+                    game_state.checked_add(cgame_state::COUNTRIES)?,
+                    game_state.checked_add(cgame_state::COUNTRY_LINKS)?,
+                ];
+                (memory.copy_scattered_prefetched(
+                    addresses,
+                    &mut [
+                        &mut owner_vtable[..],
+                        &mut backlink[..],
+                        &mut surrender[..],
+                        &mut owner_id[..],
+                        &mut countries_header[..],
+                        &mut links_header[..],
+                    ],
+                ) == 6)
+                    .then_some(())
+            })()
+            .is_some();
+            if second_ok {
+                let authenticated = memory.authenticated_countries(base, game_state).is_some();
+                let (countries, c_data, l_data) = if authenticated {
+                    (ccountry::Reader::new(memory, base, game_state)?, 0, 0)
+                } else {
+                    let countries = Array::from_header(countries_header, 8)
+                        .ok_or("country array unreadable or invalid")?;
+                    let links = Array::from_header(links_header, 4)
+                        .ok_or("country links unreadable or invalid")?;
+                    let (c_data, l_data) = (countries.data, links.data);
+                    (
+                        ccountry::Reader::from_arrays(memory, base, game_state, [countries, links])?,
+                        c_data,
+                        l_data,
+                    )
+                };
+                let vtable_ok = expected_country == Some(u64::from_le_bytes(owner_vtable));
+                let id = u32::from_le_bytes(owner_id);
+                let (country, taken) = match held {
+                    Some(held)
+                        if held.owner == owner
+                            && (authenticated || vtable_ok)
+                            && id == held.country.id
+                            && countries.verify_canonical_pointer(owner, held.country.id)
+                                == Some(held.country) =>
+                    {
+                        (held.country, true)
+                    }
+                    _ => {
+                        let country = if authenticated || vtable_ok {
+                            match (id != 0)
+                                .then(|| countries.verify_canonical_pointer(owner, id))
+                                .flatten()
+                            {
+                                Some(country) => country,
+                                None => countries.of_pointer(owner)?,
+                            }
+                        } else {
+                            countries.of_pointer(owner)?
+                        };
+                        (country, false)
+                    }
+                };
+                if u64::from_le_bytes(backlink) != status as u64 {
+                    return Err("fuel award owner backlink mismatch");
                 }
-                _ => (countries.of_pointer(owner)?, false),
-            };
-            if value::<u64>(memory, owner, ccountry::FUEL_STATUS)? != status as u64 {
-                return Err("fuel award owner backlink mismatch");
+                (country, taken, u32::from_le_bytes(surrender), c_data, l_data)
+            } else {
+                let countries = ccountry::Reader::new(memory, base, game_state)?;
+                let (country, taken) = match held {
+                    Some(held)
+                        if held.owner == owner
+                            && value::<u32>(memory, owner, ccountry::ID).ok()
+                                == Some(held.country.id)
+                            && countries.verify_canonical_pointer(owner, held.country.id)
+                                == Some(held.country) =>
+                    {
+                        (held.country, true)
+                    }
+                    _ => (countries.of_pointer(owner)?, false),
+                };
+                if value::<u64>(memory, owner, ccountry::FUEL_STATUS)? != status as u64 {
+                    return Err("fuel award owner backlink mismatch");
+                }
+                let country_instance =
+                    value(memory, owner, ccountry::SURRENDER_TARGET).map_err(|_| UNREADABLE)?;
+                (country, taken, country_instance, 0, 0)
             }
-            let country_instance =
-                value(memory, owner, ccountry::SURRENDER_TARGET).map_err(|_| UNREADABLE)?;
-            (country, taken, country_instance)
         }
     };
     let started = Started {
@@ -330,7 +578,18 @@ pub fn start_held(
         history_index: i32_at(fuel::HISTORY_INDEX),
         remaining_hours: i32_at(fuel::REMAINING_HOURS),
     };
-    Ok((started, Located { owner, country }, taken))
+    Ok((
+        started,
+        Located {
+            owner,
+            country,
+            game_state,
+            countries_data,
+            links_data,
+            consumers_data,
+        },
+        taken,
+    ))
 }
 fn payload(
     memory: &impl Memory,
@@ -396,12 +655,32 @@ pub fn settle_held(
     held: Option<&Located>,
 ) -> Result<(Settled, bool), &'static str> {
     const SETTLE_SPAN: usize = fuel::REMAINING_HOURS + 4 - fuel::CURRENT;
-    if held.is_some()
+    if let Some(held) = held
         && status == begun.status
         && let Some(start_addr) = status.checked_add(fuel::CURRENT)
     {
         let mut block = [0_u8; SETTLE_SPAN];
-        if engine_native_memory::read_slice(memory, start_addr, &mut block) {
+        let mut receipts_block = [0_u8; 3 * crate::fuel_consumer_data::STRIDE];
+        let (block_ok, receipts_ok) = if held.consumers_data != 0 {
+            let copied = memory.copy_scattered_prefetched(
+                [start_addr, held.consumers_data],
+                &mut [&mut block[..], &mut receipts_block[..]],
+            );
+            if copied == 2 {
+                (true, true)
+            } else {
+                (
+                    copied == 1 || engine_native_memory::read_slice(memory, start_addr, &mut block),
+                    false,
+                )
+            }
+        } else {
+            (
+                engine_native_memory::read_slice(memory, start_addr, &mut block),
+                false,
+            )
+        };
+        if block_ok {
             let i64_at = |offset: usize| {
                 let at = offset - fuel::CURRENT;
                 i64::from_le_bytes(block[at..at + 8].try_into().unwrap())
@@ -448,7 +727,15 @@ pub fn settle_held(
             let consumers = Array::from_header(header, crate::fuel_consumer_data::STRIDE)
                 .filter(|a| a.count == fuel::MAX_CONSUMERS)
                 .ok_or("fuel award consumers unreadable or invalid")?;
-            let received = read_consumer_receipts(memory, consumers.data)?;
+            let received = if receipts_ok && consumers.data == held.consumers_data {
+                std::array::from_fn(|index| {
+                    let at =
+                        index * crate::fuel_consumer_data::STRIDE + crate::fuel_consumer_data::RECEIVED;
+                    i64::from_le_bytes(receipts_block[at..at + 8].try_into().unwrap())
+                })
+            } else {
+                read_consumer_receipts(memory, consumers.data)?
+            };
             let settled = Settled {
                 gains: [begun.base, begun.states, oil, cost_gain],
                 own_gain,
@@ -603,6 +890,225 @@ pub struct UnitHint {
 pub struct AirHint {
     pub cell: usize,
     pub slot_at: usize,
+}
+
+#[inline]
+fn finish_hinted_name_into<'b>(
+    memory: &impl Memory,
+    address: usize,
+    header: [u8; msvc_string::STRIDE],
+    hint_heap_data: usize,
+    hint_heap_span: usize,
+    name_buf: &'b mut [u8; EAGER_NAME_BYTES],
+) -> (Result<LoadedName<'b>, &'static str>, usize, usize) {
+    let len_u64 = u64::from_le_bytes(
+        header[msvc_string::LENGTH..msvc_string::LENGTH + 8]
+            .try_into()
+            .unwrap(),
+    );
+    let cap_u64 = u64::from_le_bytes(
+        header[msvc_string::CAPACITY..msvc_string::CAPACITY + 8]
+            .try_into()
+            .unwrap(),
+    );
+    if cap_u64 == msvc_string::INLINE_CAPACITY && len_u64 <= msvc_string::INLINE_CAPACITY {
+        let len = len_u64 as usize;
+        if header[len] != 0 {
+            return (Err("string terminator unreadable or invalid"), 0, 0);
+        }
+        name_buf[..len].copy_from_slice(&header[..len]);
+        return (Ok(LoadedName::Loaded(&name_buf[..len])), 0, 0);
+    }
+    if let Some((source, span)) = msvc_string::heap_span(&header)
+        && span <= EAGER_NAME_BYTES
+    {
+        if source == hint_heap_data && span == hint_heap_span {
+            let len = span - 1;
+            if name_buf[len] != 0 {
+                return (Err("string terminator unreadable or invalid"), source, span);
+            }
+            return (Ok(LoadedName::Loaded(&name_buf[..len])), source, span);
+        }
+        let len = span - 1;
+        if engine_native_memory::memory::read_slice(memory, source, &mut name_buf[..span]) {
+            if name_buf[len] != 0 {
+                return (Err("string terminator unreadable or invalid"), source, span);
+            }
+            return (Ok(LoadedName::Loaded(&name_buf[..len])), source, span);
+        }
+        return (
+            msvc_string::Descriptor::from_header(memory, address, header).map(LoadedName::Deferred),
+            source,
+            span,
+        );
+    }
+    (
+        msvc_string::Descriptor::from_header(memory, address, header).map(LoadedName::Deferred),
+        0,
+        0,
+    )
+}
+
+pub fn unit_with_name_hinted_into<'b>(
+    memory: &impl Memory,
+    base: usize,
+    pointer: usize,
+    kind: u32,
+    mut registry: Option<&mut Registry>,
+    mut hint: Option<&mut UnitHint>,
+    name_buf: &'b mut [u8; EAGER_NAME_BYTES],
+) -> Result<(Recipient, Result<LoadedName<'b>, &'static str>, bool), &'static str> {
+    if let Some(hint) = hint.as_deref_mut()
+        && let Some(registry) = registry.as_deref_mut()
+        && pointer != 0
+        && hint.cell != 0
+        && (kind == 0 || kind == 2)
+    {
+        let class = if kind == 0 { 0_u32 } else { 1_u32 };
+        let sites = cached_sites(base);
+        let expected_vtable = if class == 0 {
+            sites
+                .and_then(|s| s.army_vtable)
+                .or_else(|| engine_sites::at(base, engine_native::carmy::VTABLE_RVA))
+        } else {
+            sites
+                .and_then(|s| s.task_force_vtable)
+                .or_else(|| engine_sites::at(base, engine_native::ctask_force::VTABLE_RVA))
+        }
+        .ok_or("counter unit module overflow")? as u64;
+        if let Some(owner_addr) = pointer.checked_add(cunit::ROSTER_OWNER) {
+            let mut header = [0_u8; 32];
+            let mut owner_bytes = [0_u8; 4];
+            let mut bucket = [0_u8; 24];
+            let mut desc = [0_u8; msvc_string::STRIDE];
+            let want_heap = hint.heap_data != 0
+                && hint.heap_span > 0
+                && hint.heap_span <= EAGER_NAME_BYTES;
+            let spec_ok = if kind == 0 {
+                let mut member_bytes = [0_u8; 8];
+                if hint.name_at != 0
+                    && let Some(member_addr) =
+                        pointer.checked_add(engine_native::carmy_combat_inputs::NAME_GROUP_MEMBER)
+                {
+                    let copied = if want_heap {
+                        memory.copy_scattered_prefetched(
+                            [
+                                pointer,
+                                owner_addr,
+                                member_addr,
+                                hint.cell,
+                                hint.name_at,
+                                hint.heap_data,
+                            ],
+                            &mut [
+                                &mut header[..],
+                                &mut owner_bytes[..],
+                                &mut member_bytes[..],
+                                &mut bucket[..],
+                                &mut desc[..],
+                                &mut name_buf[..hint.heap_span],
+                            ],
+                        ) == 6
+                    } else {
+                        memory.copy_scattered_prefetched(
+                            [pointer, owner_addr, member_addr, hint.cell, hint.name_at],
+                            &mut [
+                                &mut header[..],
+                                &mut owner_bytes[..],
+                                &mut member_bytes[..],
+                                &mut bucket[..],
+                                &mut desc[..],
+                            ],
+                        ) == 5
+                    };
+                    copied.then(|| {
+                        (u64::from_le_bytes(member_bytes) as usize)
+                            .checked_add(engine_native::cname_group_member::CACHED_NAME)
+                    })
+                } else {
+                    None
+                }
+            } else if let Some(name_addr) = pointer.checked_add(TASK_FORCE_NAME) {
+                let copied = if want_heap {
+                    memory.copy_scattered_prefetched(
+                        [pointer, owner_addr, name_addr, hint.cell, hint.heap_data],
+                        &mut [
+                            &mut header[..],
+                            &mut owner_bytes[..],
+                            &mut desc[..],
+                            &mut bucket[..],
+                            &mut name_buf[..hint.heap_span],
+                        ],
+                    ) == 5
+                } else {
+                    memory.copy_scattered_prefetched(
+                        [pointer, owner_addr, name_addr, hint.cell],
+                        &mut [
+                            &mut header[..],
+                            &mut owner_bytes[..],
+                            &mut desc[..],
+                            &mut bucket[..],
+                        ],
+                    ) == 4
+                };
+                copied.then_some(Some(name_addr))
+            } else {
+                None
+            };
+            if let Some(Some(actual_name_at)) = spec_ok {
+                let vtable = u64::from_le_bytes(header[..8].try_into().unwrap());
+                let actual_class = u32::from_le_bytes(header[8..12].try_into().unwrap());
+                let handle = u64::from_le_bytes(header[24..32].try_into().unwrap());
+                if actual_class == class
+                    && handle >> 32 != 0
+                    && vtable == expected_vtable
+                    && (kind == 2 || actual_name_at == hint.name_at)
+                    && let Ok(Some((reg_header, expected_cell, taken))) =
+                        registry.0.first_cell(memory, base, handle)
+                    && expected_cell == hint.cell
+                    && let Ok(resolved) =
+                        registry.0.resolve_gathered(memory, reg_header, handle, bucket)
+                    && resolved == pointer.checked_add(0x10)
+                {
+                    let (name, new_heap_data, new_heap_span) = finish_hinted_name_into(
+                        memory,
+                        actual_name_at,
+                        desc,
+                        if want_heap { hint.heap_data } else { 0 },
+                        if want_heap { hint.heap_span } else { 0 },
+                        name_buf,
+                    );
+                    hint.name_at = actual_name_at;
+                    hint.heap_data = new_heap_data;
+                    hint.heap_span = new_heap_span;
+                    return Ok((
+                        Recipient {
+                            kind,
+                            reference: handle,
+                            owner: u32::from_le_bytes(owner_bytes),
+                            host: 0,
+                        },
+                        name,
+                        taken,
+                    ));
+                }
+            }
+        }
+        registry.0.clear();
+    }
+    let (recipient, stored, taken) =
+        unit_with_name_capture_hint(memory, base, pointer, kind, registry, hint)?;
+    let loaded = match stored {
+        Ok(stored) => Ok(match stored.0 {
+            StoredNameInner::Deferred(desc) => LoadedName::Deferred(desc),
+            StoredNameInner::Loaded { bytes, len } => {
+                name_buf[..len].copy_from_slice(&bytes[..len]);
+                LoadedName::Loaded(&name_buf[..len])
+            }
+        }),
+        Err(reason) => Err(reason),
+    };
+    Ok((recipient, loaded, taken))
 }
 
 #[inline]
@@ -809,6 +1315,7 @@ pub fn unit_with_name_hinted(
                 }
             }
         }
+        registry.0.clear();
     }
     unit_with_name_capture_hint(memory, base, pointer, kind, registry, hint)
 }
@@ -1132,6 +1639,7 @@ pub fn air_held_with_hinted(
                 ));
             }
         }
+        registry.0.clear();
     }
     air_held_with_capture_hint(memory, base, pointer, container, consuming, held, registry, hint)
 }
@@ -1331,7 +1839,53 @@ pub struct Demand {
     pub name_stride: usize,
 }
 
-const EAGER_NAME_BYTES: usize = 128;
+pub const EAGER_NAME_BYTES: usize = 128;
+
+pub enum LoadedName<'a> {
+    Loaded(&'a [u8]),
+    Deferred(msvc_string::Descriptor),
+}
+
+impl<'a> LoadedName<'a> {
+    #[inline]
+    pub fn byte_len(&self) -> usize {
+        match self {
+            Self::Loaded(bytes) => bytes.len(),
+            Self::Deferred(desc) => desc.len,
+        }
+    }
+    #[inline]
+    pub fn loaded_bytes(&self) -> Option<&'a [u8]> {
+        match self {
+            Self::Loaded(bytes) => Some(bytes),
+            Self::Deferred(_) => None,
+        }
+    }
+    #[inline]
+    pub fn copy(&self, memory: &impl Memory, output: &mut [u8]) -> Result<(), &'static str> {
+        match self {
+            Self::Loaded(bytes) => {
+                let output = output.get_mut(..bytes.len()).ok_or("string output too short")?;
+                output.copy_from_slice(bytes);
+                Ok(())
+            }
+            Self::Deferred(desc) => desc.copy(memory, output),
+        }
+    }
+    pub fn to_stored(&self) -> StoredName {
+        match self {
+            Self::Deferred(desc) => StoredName(StoredNameInner::Deferred(*desc)),
+            Self::Loaded(src) => {
+                let mut bytes = [0_u8; EAGER_NAME_BYTES];
+                bytes[..src.len()].copy_from_slice(src);
+                StoredName(StoredNameInner::Loaded {
+                    bytes,
+                    len: src.len(),
+                })
+            }
+        }
+    }
+}
 
 enum StoredNameInner {
     Deferred(msvc_string::Descriptor),
@@ -1354,6 +1908,12 @@ impl StoredName {
         match &self.0 {
             StoredNameInner::Deferred(_) => None,
             StoredNameInner::Loaded { bytes, len } => Some(&bytes[..*len]),
+        }
+    }
+    pub fn as_loaded(&self) -> LoadedName<'_> {
+        match &self.0 {
+            StoredNameInner::Deferred(desc) => LoadedName::Deferred(*desc),
+            StoredNameInner::Loaded { bytes, len } => LoadedName::Loaded(&bytes[..*len]),
         }
     }
     pub fn copy(&self, memory: &impl Memory, output: &mut [u8]) -> Result<(), &'static str> {

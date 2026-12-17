@@ -247,7 +247,7 @@ impl NamingPart {
                         pointers[slot] = pointer;
                     }
                 }
-                batch.capture(memory, &pointers[..end - local]);
+                batch.capture_with_cached_names(memory, base, &pointers[..end - local]);
             }
             *row = NamingRead {
                 division: seed.division,
@@ -413,14 +413,25 @@ impl NamingPart {
                     self.cached.len,
                     &mut self.cached.required,
                 ),
-                (Ok((_, Ok(span))), _, _) => cname_group_member::cached_name_from_member(
-                    memory,
-                    base,
-                    &span,
-                    &mut self.cached.first,
-                    &mut self.cached.len,
-                    &mut self.cached.required,
-                ),
+                (Ok((_, Ok(span))), _, _) => {
+                    if let Some(prefetched) = batch.prefetched_cached_name(local % 64) {
+                        cname_group_member::held_cached_name(
+                            prefetched,
+                            &mut self.cached.first,
+                            self.cached.len,
+                            &mut self.cached.required,
+                        )
+                    } else {
+                        cname_group_member::cached_name_from_member(
+                            memory,
+                            base,
+                            &span,
+                            &mut self.cached.first,
+                            &mut self.cached.len,
+                            &mut self.cached.required,
+                        )
+                    }
+                }
                 _ => seed
                     .name_member
                     .ok_or("division cached name member pointer unreadable")
@@ -603,47 +614,56 @@ impl Captured {
         let Some((first, rest)) = parts.split_first_mut() else {
             return;
         };
-        std::mem::swap(&mut self.naming.first, &mut first.rows);
-        std::mem::swap(&mut self.names.first, &mut first.names.first);
-        std::mem::swap(&mut self.cached_names.first, &mut first.cached.first);
-        self.naming.len = first.len.min(len);
-        self.names.len = first.names.len;
-        self.names.required = first.names.required;
-        self.cached_names.len = first.cached.len;
-        self.cached_names.required = first.cached.required;
-        let names = rest.iter().map(|part| part.names.len).sum::<usize>();
-        let cached = rest.iter().map(|part| part.cached.len).sum::<usize>();
-        if !grow_vec(&mut self.naming.first, len)
-            || !grow_vec(&mut self.names.first, self.names.len + names)
-            || !grow_vec(&mut self.cached_names.first, self.cached_names.len + cached)
+        let total_names = first.names.len + rest.iter().map(|part| part.names.len).sum::<usize>();
+        let total_cached =
+            first.cached.len + rest.iter().map(|part| part.cached.len).sum::<usize>();
+        if rest.is_empty()
+            && (self.naming.first.capacity() < len
+                || self.names.first.capacity() < total_names
+                || self.cached_names.first.capacity() < total_cached)
+            && first.rows.len() >= first.len.min(len)
         {
-            self.naming.len = 0;
-            return;
-        }
-        for part in rest.iter() {
-            let (names_at, cached_at) = (self.names.len, self.cached_names.len);
-            self.names.first[names_at..names_at + part.names.len]
-                .copy_from_slice(&part.names.first[..part.names.len]);
-            self.cached_names.first[cached_at..cached_at + part.cached.len]
-                .copy_from_slice(&part.cached.first[..part.cached.len]);
-            self.names.len += part.names.len;
-            self.names.required += part.names.required;
-            self.cached_names.len += part.cached.len;
-            self.cached_names.required += part.cached.required;
-            for row in &part.rows[..part.len] {
-                if self.naming.len >= len {
-                    break;
+            std::mem::swap(&mut self.naming.first, &mut first.rows);
+            std::mem::swap(&mut self.names.first, &mut first.names.first);
+            std::mem::swap(&mut self.cached_names.first, &mut first.cached.first);
+            self.naming.len = first.len.min(len);
+            self.names.len = first.names.len;
+            self.names.required = first.names.required;
+            self.cached_names.len = first.cached.len;
+            self.cached_names.required = first.cached.required;
+        } else {
+            if !grow_vec(&mut self.naming.first, len)
+                || !grow_vec(&mut self.names.first, total_names)
+                || !grow_vec(&mut self.cached_names.first, total_cached)
+            {
+                self.naming.len = 0;
+                return;
+            }
+            for part in std::iter::once(&*first).chain(rest.iter()) {
+                let (names_at, cached_at) = (self.names.len, self.cached_names.len);
+                self.names.first[names_at..names_at + part.names.len]
+                    .copy_from_slice(&part.names.first[..part.names.len]);
+                self.cached_names.first[cached_at..cached_at + part.cached.len]
+                    .copy_from_slice(&part.cached.first[..part.cached.len]);
+                self.names.len += part.names.len;
+                self.names.required += part.names.required;
+                self.cached_names.len += part.cached.len;
+                self.cached_names.required += part.cached.required;
+                for row in &part.rows[..part.len] {
+                    if self.naming.len >= len {
+                        break;
+                    }
+                    let mut row = *row;
+                    if let Some(inputs) = row.inputs.as_mut() {
+                        inputs.custom.0 += names_at;
+                        inputs.group.0 += names_at;
+                    }
+                    if let Some(span) = row.cached_name.as_mut() {
+                        span.0 += cached_at;
+                    }
+                    self.naming.first[self.naming.len] = row;
+                    self.naming.len += 1;
                 }
-                let mut row = *row;
-                if let Some(inputs) = row.inputs.as_mut() {
-                    inputs.custom.0 += names_at;
-                    inputs.group.0 += names_at;
-                }
-                if let Some(span) = row.cached_name.as_mut() {
-                    span.0 += cached_at;
-                }
-                self.naming.first[self.naming.len] = row;
-                self.naming.len += 1;
             }
         }
         self.attack.status_counts.names_reused += self.naming.first[..self.naming.len]
