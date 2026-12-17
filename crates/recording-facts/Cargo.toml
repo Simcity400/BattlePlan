@@ -33,6 +33,7 @@ content-reader-script.workspace = true
 content-reader-states.workspace = true
 content-reader-wargoals.workspace = true
 dataset.workspace = true
+recording-line.workspace = true
 engine-executable.workspace = true
 recording.workspace = true
 replay-capture-spool.workspace = true

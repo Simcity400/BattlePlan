@@ -59,7 +59,7 @@ png.workspace = true
 recording.workspace = true
 recording-facts.workspace = true
 recording-format.workspace = true
-replay = { workspace = true, features = ["recorded"] }
+replay.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
 replay-recording.workspace = true
@@ -116,7 +116,7 @@ app-update.workspace = true
 dashboard-base = { workspace = true, features = ["test-support"] }
 dashboard-core = { workspace = true, features = ["test-support"] }
 recorder-derive.workspace = true
-replay = { workspace = true, features = ["test-support"] }
+replay-live = { workspace = true, features = ["test-support"] }
 replay-capture-spool.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]

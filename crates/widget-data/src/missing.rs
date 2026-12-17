@@ -122,7 +122,6 @@ pub const RECORDING_GAP: &str = "Recording Gap";
 pub const AT_HOUR_NOT_RECORDED: &str = "not recorded at this hour";
 pub const AT_HOUR_IN_PART: &str = "only partly recorded at this hour";
 pub const AT_HOUR_NOT_AVAILABLE: &str = "not available at this hour";
-pub const HOUR_NOT_RECORDED: &str = "This hour was not recorded";
 
 pub fn made_before(what: &str) -> String {
     format!("This recording was made before the recorder kept {what}")

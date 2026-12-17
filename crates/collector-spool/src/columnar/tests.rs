@@ -1,8 +1,6 @@
 use super::*;
-use replay::campaign::{
-    live::{Admit, Asked, Host, LiveWriter, Progress},
-    recorded::{Recorded as Recording, Span},
-};
+use replay::campaign::recorded::{Recorded as Recording, Span};
+use replay_live::{Admit, Asked, Host, LiveWriter, Progress};
 use replay_journal::columnar_journal::{Journal, Record as Journaled, Source};
 use replay_journal::native_frame::{OneThread, RowFrame};
 use std::fs;

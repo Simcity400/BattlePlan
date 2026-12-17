@@ -1,0 +1,35 @@
+[package]
+name = "replay-live"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+test = false
+bench = false
+
+[features]
+test-support = ["replay-journal/test-support", "replay-frame/test-support"]
+
+[dependencies]
+engagement-fold.workspace = true
+engine-allocation.workspace = true
+recorder-derive-framework.workspace = true
+recording.workspace = true
+recording-facts.workspace = true
+recording-format.workspace = true
+recording-writer.workspace = true
+replay.workspace = true
+replay-capture-spool = { workspace = true, features = ["journal"] }
+replay-columnar.workspace = true
+replay-data.workspace = true
+replay-frame.workspace = true
+replay-journal = { workspace = true, features = ["recording"] }
+replay-recording.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

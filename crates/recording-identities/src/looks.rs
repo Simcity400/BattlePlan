@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use dataset::Identities;
-use dataset::live::{At, Generation};
+use recording_line::{At, Generation};
 use recording::{Cell, ColumnId, Field, Hour, Key, Keys, Line, Reader, Scalar, TableId};
 use replay_data::rows::TableId as Recorded;
 use replay_looks::Look;

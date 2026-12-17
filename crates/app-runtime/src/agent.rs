@@ -258,21 +258,20 @@ fn cache_root_for(request: &Request) -> Option<PathBuf> {
 }
 
 fn recording_details(request: &Request) -> Result<Reply, Failure> {
-    use replay::campaign::recorded::{Recorded, Threads};
     let path = recording_of(request)?;
     let cache_root = cache_root_for(request);
-    let recorded = Recorded::open_path_immediate_in(&path, Threads::Global, cache_root.as_deref()).map_err(|error| data::open_failure(&path, &error.to_string(), data::Unopened::of(&error)))?;
+    let viewed = recorder_forms::recorded::open_immediate(&path, replay::campaign::recorded::Threads::Global, cache_root.as_deref()).map_err(|error| data::open_failure(&path, &error.to_string(), data::Unopened::of(&error)))?;
     let result = if request.command.name == "recording info" {
-        recording_info(request, &path, &recorded)
+        recording_info(request, &path, &viewed.recorded, &viewed.views)
     } else {
-        recording_branches(request, &path, &recorded)
+        recording_branches(request, &path, &viewed.recorded)
     };
     let mut reply = result.map_or_else(Reply::failed, Reply::ok);
-    reply.warnings.extend(data::reader::damage_warning(&recorded));
+    reply.warnings.extend(data::reader::damage_warning(&viewed.recorded));
     Ok(reply)
 }
 
-fn recording_info(request: &Request, path: &Path, recorded: &replay::campaign::recorded::Recorded) -> Result<Value, Failure> {
+fn recording_info(request: &Request, path: &Path, recorded: &replay::campaign::recorded::Recorded, views: &recorder_forms::recorded::Views) -> Result<Value, Failure> {
     let reader = recorded.reader();
     let choices = data::reader::chosen(&reader.branches().runs, &BTreeMap::new()).unwrap_or_default();
     let lines = data::reader::lines(reader, &choices).map_err(|why| data::open_failure(path, &why, data::Unopened::Unreadable))?;
@@ -295,7 +294,7 @@ fn recording_info(request: &Request, path: &Path, recorded: &replay::campaign::r
         "mainBranch": main,
         "contentVerified": recorded.content_verified(),
         "contentWithheld": recording_facts::partly_withheld(&recorded.identity, recorded.sessions.iter().map(|session| &session.identity)),
-        "analytics": analytics(&recorded.views),
+        "analytics": analytics(views),
     });
     let fields = request.list("fields");
     if !fields.is_empty()
@@ -306,9 +305,9 @@ fn recording_info(request: &Request, path: &Path, recorded: &replay::campaign::r
     Ok(out)
 }
 
-fn analytics(views: &replay::campaign::recorded::Views) -> Value {
+fn analytics(views: &recorder_forms::recorded::Views) -> Value {
     use app_details::native::{ANALYTICS_NOT_UPDATED, ANALYTICS_STALE, ANALYTICS_STILL_RECORDING, ANALYTICS_THIS_SESSION, ANALYTICS_UPDATING};
-    use replay::campaign::recorded::Views;
+    use recorder_forms::recorded::Views;
     match views {
         Views::Current => json!({ "state": "current" }),
         Views::Updating => json!({ "state": "updating", "reason": ANALYTICS_UPDATING }),
@@ -392,7 +391,7 @@ struct PreparedData {
     out: Option<Output>,
 }
 
-fn refresh_guard(request: &Request, session: Option<&crate::publish::Protection>) -> replay::campaign::recorded::CanWriteIn {
+fn refresh_guard(request: &Request, session: Option<&crate::publish::Protection>) -> recorder_forms::recorded::CanWriteIn {
     let data = request.data.clone();
     let session = session.cloned();
     Arc::new(move |folder| {
@@ -439,7 +438,7 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>, session: Option<&crate::publis
         Some(opened) => opened,
         None => {
             let replaced = Arc::default();
-            let control = replay::campaign::recorded::OpenControl {
+            let control = recorder_forms::recorded::OpenControl {
                 cancel: Some(Arc::clone(ctx.cancel)),
                 can_write_in: Some(refresh_guard(request, session)),
                 replaced_in_place: Some(Arc::clone(&replaced)),

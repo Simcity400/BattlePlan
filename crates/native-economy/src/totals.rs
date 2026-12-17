@@ -452,7 +452,7 @@ impl Fold for Totals {
             let ids: Vec<Id> = self.held.keys().copied().collect();
             for id in ids {
                 if let Some(held) = self.held.get_mut(&id) {
-                    held.lower.get_or_insert_with(|| dataset::live::GAP.to_owned());
+                    held.lower.get_or_insert_with(|| recording_line::GAP.to_owned());
                 }
             }
             self.emit();

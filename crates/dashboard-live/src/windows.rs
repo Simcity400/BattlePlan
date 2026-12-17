@@ -5,7 +5,7 @@ use std::sync::Arc;
 use dataset::chart_read::{self, Read};
 use dataset::closed::{CHUNK_BUCKETS, ClosedBuckets, ClosedChunk};
 use dataset::level::{Bucket, Held, RECORDED, Sum, bucket_of, bucket_start};
-use dataset::live::GAP;
+use recording_line::GAP;
 use dataset::stream::Dark;
 use dataset::Instance;
 use replay_columnar::manifest::Status;

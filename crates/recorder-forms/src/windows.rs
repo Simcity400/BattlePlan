@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use dataset::history::{Declared, Presence, delta, seed};
 use dataset::level::Held;
-use dataset::live::GAP;
+use recording_line::GAP;
 use dataset::log::{Child, Occurrence, Run};
 use dataset::log_read::{Ask, Cost, Page, Row};
 use dataset::stream::{Dark, Record};

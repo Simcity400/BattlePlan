@@ -113,8 +113,15 @@ pub struct Applied<'a> {
 }
 
 pub use recording_format::Revision;
-use super::file::{Position, ResumeState, Saved, blob, invalid, open_reading, put_blob, reading};
-pub use super::file::{Newest, RunEntry, SESSION_FACTS, SESSION_FACTS_FORMAT, holds_no_revision, holds_revision, intact_newest, newest, read_records, saved_revision};
+use replay::campaign::file::{Position, ResumeState, RunEntry, SESSION_FACTS, SESSION_FACTS_FORMAT, Saved, blob, newest, open_for_writing, open_reading, prefix, put_blob, read_records, reading, require_intact, saved_revision};
+
+pub mod encode_report;
+#[cfg(feature = "test-support")]
+pub mod fixtures;
+
+fn invalid(what: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, what.into())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Committed {
@@ -240,37 +247,6 @@ pub struct Spent {
     pub ending: std::time::Duration,
 }
 
-pub(super) fn open_for_writing(options: &fs::OpenOptions, path: &Path) -> io::Result<File> {
-    let busy = || io::Error::new(io::ErrorKind::ResourceBusy, format!("{}: another writer has this recording open", path.display()));
-    #[cfg(windows)]
-    let file = {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::{Foundation::ERROR_SHARING_VIOLATION, Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ}};
-        let mut options = options.clone();
-        match options.share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE).open(path) {
-            Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => return Err(busy()),
-            opened => opened?,
-        }
-    };
-    #[cfg(not(windows))]
-    let file = options.open(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => return Err(busy()),
-            Err(std::fs::TryLockError::Error(error)) => return Err(error),
-        }
-        let held = file.metadata()?;
-        let named = fs::metadata(path)?;
-        if (held.dev(), held.ino()) != (named.dev(), named.ino()) {
-            return Err(busy());
-        }
-    }
-    Ok(file)
-}
-
 fn held() -> fs::OpenOptions {
     let mut options = fs::OpenOptions::new();
     options.read(true).write(true);
@@ -325,7 +301,7 @@ pub fn create(path: &Path, records: &Records, mode: CaptureMode, campaign: &[u8]
 
 fn writable_revision(file: &File) -> Result<RecordingFile, recording_format::Refused> {
     let recording = RecordingFile::open(Arc::new(file.try_clone()?))?;
-    super::file::require_intact(&recording)?;
+    require_intact(&recording)?;
     Ok(recording)
 }
 
@@ -370,7 +346,7 @@ pub fn attach_facts(path: &Path, session_facts: &[u8]) -> io::Result<bool> {
     }
     let (held, _) = read_records(&recording)?;
     let Some(session) = held.sessions.last() else { return Ok(false) };
-    let Some(pack) = super::session_facts_for(session_facts, &session.identity) else { return Ok(false) };
+    let Some(pack) = replay::campaign::session_facts_for(session_facts, &session.identity) else { return Ok(false) };
     let saved = saved_revision(&recording)? == Some(recording.revision());
     drop(recording);
     revise(path, None, Some(pack), saved)?;
@@ -390,7 +366,7 @@ pub fn discard_tail(path: &Path, expected: Revision, revision: Revision, source:
     if expected == revision {
         return Ok(());
     }
-    let Some(kept) = super::file::prefix(file.try_clone()?, revision)? else {
+    let Some(kept) = prefix(file.try_clone()?, revision)? else {
         return Err(invalid(format!("{} does not hold revision {}", path.display(), revision.number)));
     };
     if let Some(source) = source {
@@ -405,14 +381,6 @@ pub fn discard_tail(path: &Path, expected: Revision, revision: Revision, source:
     }
     file.set_len(revision.length)?;
     file.sync_all()
-}
-
-#[cfg(feature = "test-support")]
-pub fn compacted_through_every_hour(path: &Path) -> io::Result<bool> {
-    let file = open_reading(path)?;
-    let settled = recording_format::writer::cycle::Settled::of(&file)?;
-    let hours: u64 = file.runs().iter().map(|run| (i64::from(run.through) - i64::from(run.first) + 1).max(0) as u64).sum();
-    Ok(settled.moving.is_none() && settled.hours == hours)
 }
 
 pub fn save_recording(path: &Path, campaign: &[u8]) -> io::Result<bool> {
@@ -585,7 +553,7 @@ impl LiveWriter {
         };
         store.declare_logs(&replay_data::rows::logs())?;
         let mut live_read = vec![false; columns.len()];
-        for table in recorder_forms::inline_input_tables() {
+        for table in engagement_fold::fold::tables() {
             if let Some(slot) = live_read.get_mut(table.index()) {
                 *slot = true;
             }

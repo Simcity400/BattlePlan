@@ -5,6 +5,7 @@ use replay_frame::frame::{DecodedFrame, FrameDecoder, FrameInput, TableInput, Ta
 use replay_capture_spool::spool::{Record, Recovery, encode_record};
 use recorder_derive_framework::framework::Writers;
 use replay_columnar::envelope::{self, UNIT_ORDINALS};
+use replay::campaign::{CampaignHistory, recorded::Recorded};
 use std::{io, path::Path, sync::Arc};
 
 pub fn record(path: &Path, writers: Writers, campaign_id: &[u8], segments: &[Vec<Record>]) -> io::Result<()> {
@@ -15,11 +16,11 @@ pub fn record_with_facts(path: &Path, writers: Writers, campaign_id: &[u8], segm
     recorded(path, writers, campaign_id, segments, &mut Given(Some(facts)))
 }
 
-fn recorded(path: &Path, writers: Writers, campaign_id: &[u8], segments: &[Vec<Record>], host: &mut dyn super::live::Host) -> io::Result<()> {
+fn recorded(path: &Path, writers: Writers, campaign_id: &[u8], segments: &[Vec<Record>], host: &mut dyn crate::Host) -> io::Result<()> {
     let journal = path.with_extension("journal");
     let _ = std::fs::remove_dir_all(&journal);
     write_journal(&journal, 0, campaign_id, segments, true)?;
-    let mut writer = super::live::LiveWriter::open_with(path, "fixture", 0, writers)?;
+    let mut writer = crate::LiveWriter::open_with(path, "fixture", 0, writers)?;
     let mut source = replay_journal::columnar_journal::Journal::open(&journal, 0);
     source.start(writer.segments())?;
     let progress = writer.advance(&mut source, host, &|| false)?;
@@ -27,16 +28,16 @@ fn recorded(path: &Path, writers: Writers, campaign_id: &[u8], segments: &[Vec<R
     drop(writer);
     std::fs::remove_dir_all(&journal)?;
     match progress {
-        super::live::Progress::Finished => Ok(()),
+        crate::Progress::Finished => Ok(()),
         other => Err(io::Error::other(format!("the fixture's journal was not written to its end: {other:?}"))),
     }
 }
 
 struct Given(Option<Vec<u8>>);
 
-impl super::live::Host for Given {
-    fn admit(&mut self, _: &super::live::Asked) -> super::live::Admit {
-        super::live::Admit::Write
+impl crate::Host for Given {
+    fn admit(&mut self, _: &crate::Asked) -> crate::Admit {
+        crate::Admit::Write
     }
 
     fn saves(&mut self) -> bool {
@@ -48,8 +49,8 @@ impl super::live::Host for Given {
     }
 }
 
-pub fn record_compacted_while_open(path: &Path, writers: Writers, campaign_id: &[u8], segments: &[Vec<Record>], facts: Option<Vec<u8>>, opened_after: usize, opened: &mut dyn FnMut()) -> io::Result<Vec<super::live::Compaction>> {
-    use super::live::{CODEC, Cycles, Kept, LiveWriter, Progress, Timing};
+pub fn record_compacted_while_open(path: &Path, writers: Writers, campaign_id: &[u8], segments: &[Vec<Record>], facts: Option<Vec<u8>>, opened_after: usize, opened: &mut dyn FnMut()) -> io::Result<Vec<crate::Compaction>> {
+    use crate::{CODEC, Cycles, Kept, LiveWriter, Progress, Timing};
     let journal = path.with_extension("journal");
     let _ = std::fs::remove_dir_all(&journal);
     write_journal(&journal, 0, campaign_id, segments, true)?;
@@ -78,7 +79,7 @@ pub fn record_compacted_while_open(path: &Path, writers: Writers, campaign_id: &
 }
 
 pub struct Written {
-    recorded: super::recorded::Recorded,
+    recorded: Recorded,
     bytes: Vec<u8>,
 }
 
@@ -87,11 +88,11 @@ impl Written {
         &self.bytes
     }
 
-    pub fn into_recorded(self) -> super::recorded::Recorded {
+    pub fn into_recorded(self) -> Recorded {
         self.recorded
     }
 
-    pub fn into_history(self) -> io::Result<super::CampaignHistory> {
+    pub fn into_history(self) -> io::Result<CampaignHistory> {
         self.recorded.into_history()
     }
 
@@ -103,7 +104,7 @@ impl Written {
 }
 
 impl std::ops::Deref for Written {
-    type Target = super::recorded::Recorded;
+    type Target = Recorded;
 
     fn deref(&self) -> &Self::Target {
         &self.recorded
@@ -120,7 +121,7 @@ pub fn written(writers: Writers, campaign_id: Vec<u8>, segments: &[Vec<Record>])
     let bytes = record(&path, writers, &campaign_id, segments).and_then(|()| std::fs::read(&path));
     let _ = std::fs::remove_dir_all(&folder);
     let bytes = bytes?;
-    Ok(Written { recorded: super::recorded::Recorded::from_bytes(bytes.clone(), campaign_id)?, bytes })
+    Ok(Written { recorded: Recorded::from_bytes(bytes.clone(), campaign_id)?, bytes })
 }
 
 pub fn written_recovered(writers: Writers, campaign_id: Vec<u8>, segments: &[(u32, Recovery<Record>)]) -> io::Result<Written> {
@@ -128,16 +129,6 @@ pub fn written_recovered(writers: Writers, campaign_id: Vec<u8>, segments: &[(u3
     ordered.sort_unstable_by_key(|(number, _)| *number);
     let records: Vec<Vec<Record>> = ordered.into_iter().map(|(_, recovery)| recovery.records.clone()).collect();
     written(writers, campaign_id, &records)
-}
-
-impl super::recorded::Recorded {
-    pub fn from_records(writers: Writers, campaign_id: Vec<u8>, segments: &[Vec<Record>]) -> io::Result<Self> {
-        written(writers, campaign_id, segments).map(Written::into_recorded)
-    }
-
-    pub fn from_recovered(writers: Writers, campaign_id: Vec<u8>, segments: &[(u32, Recovery<Record>)]) -> io::Result<Self> {
-        written_recovered(writers, campaign_id, segments).map(Written::into_recorded)
-    }
 }
 
 pub fn write_journal(
