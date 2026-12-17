@@ -874,10 +874,11 @@ impl Chrome {
                 crate::frame::input::window_edges(ui, shown.maximised, (screen.width(), screen.height()), kit.c.caption_resize_edge, &mut acts);
                 central = egui::Rect::from_min_max(egui::pos2(screen.left(), bar.bottom()), screen.max);
             }
+            let wrap = shown.app.settings().value().typography.word_wrap;
             ui.scope_builder(egui::UiBuilder::new().max_rect(central).id_salt("pop-out map"), |ui| egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| match shown.map {
                 Some(app_state::map::MapView::Failed { why, .. }) => {
                     let (shown, recover) = map_failure(shown.app, why);
-                    failure_plate(ui, &kit, egui::Id::new("pop-out map failed"), &shown, recover, &mut acts);
+                    failure_plate(ui, &kit, egui::Id::new("pop-out map failed"), &shown, wrap, recover, &mut acts);
                 }
                 Some(app_state::map::MapView::Creating { .. }) | None => {
                     opening_plate(ui, &kit, egui::Id::new("pop-out map creating"));
@@ -2623,10 +2624,16 @@ pub fn map_plate(ui: &mut egui::Ui, kit: &Kit, at: app_state::map::MapSurface, a
     }
 }
 
-fn map_refused_note(ui: &mut egui::Ui, kit: &Kit, refused: &str, acts: &mut Vec<Act>) {
+fn map_refused_note(ui: &egui::Ui, kit: &Kit, refused: &str, wrap: bool, acts: &mut Vec<Act>) {
     let shown = kit_ui::Status::new(kit_ui::StatusTone::Warning, MAP_NOT_FOLLOWING).details(refused);
-    let press = kit_ui::status(ui, kit, egui::Id::new("map not following"), &shown, kit_ui::StatusLayout::Inline);
-    acts.extend(kit_ui::status_act(press, &shown, || None));
+    let id = egui::Id::new("map not following");
+    let (map, inset) = (ui.max_rect(), kit.c.map_notice_inset);
+    let place = egui::Area::new(id.with("area")).order(egui::Order::Middle).fixed_pos(map.min + egui::Vec2::splat(inset)).constrain_to(map.shrink(inset));
+    let press = place.show(ui.ctx(), |ui| {
+        ui.set_max_width((map.width() - inset - inset).min(kit.c.empty_detail_max_width).max(0.0));
+        kit_ui::status(ui, kit, id, &shown, kit_ui::StatusLayout::Inline, wrap)
+    });
+    acts.extend(kit_ui::status_act(press.inner, &shown, || None));
 }
 
 fn map_loading(parts: Option<&str>) -> Option<kit_ui::Status<'_>> {
@@ -2634,11 +2641,11 @@ fn map_loading(parts: Option<&str>) -> Option<kit_ui::Status<'_>> {
 }
 
 fn opening_plate(ui: &mut egui::Ui, kit: &Kit, id: egui::Id) {
-    kit_ui::status(ui, kit, id, &kit_ui::Status::new(kit_ui::StatusTone::Busy, OPENING), kit_ui::StatusLayout::Plate);
+    kit_ui::status(ui, kit, id, &kit_ui::Status::new(kit_ui::StatusTone::Busy, OPENING), kit_ui::StatusLayout::Plate, true);
 }
 
-fn failure_plate(ui: &mut egui::Ui, kit: &Kit, id: egui::Id, shown: &kit_ui::Status<'_>, recover: Act, acts: &mut Vec<Act>) {
-    let press = kit_ui::status(ui, kit, id, shown, kit_ui::StatusLayout::Plate);
+fn failure_plate(ui: &mut egui::Ui, kit: &Kit, id: egui::Id, shown: &kit_ui::Status<'_>, wrap: bool, recover: Act, acts: &mut Vec<Act>) {
+    let press = kit_ui::status(ui, kit, id, shown, kit_ui::StatusLayout::Plate, wrap);
     match kit_ui::status_act(press, shown, || Some(recover)) {
         Some(Act::CopyText(details)) => ui.ctx().copy_text(details),
         action => acts.extend(action),
@@ -2666,6 +2673,7 @@ pub fn map_failure<'a>(app: &App, why: &'a str) -> (kit_ui::Status<'a>, Act) {
 
 fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
     let app = shown.app;
+    let wrap = app.settings().value().typography.word_wrap;
     let open = app.campaigns().shown().is_some();
     let shown_role = app.campaigns().shown_role();
     let opening = shown_role.and_then(|role| app.campaigns().slot(role)).is_some_and(|slot| matches!(slot.state(), Campaign::Opening { .. }));
@@ -2678,7 +2686,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
     });
     if let (Some((why, gone)), Location::Map | Location::Analytics, Some(role)) = (failed, app.page(), shown_role) {
         let failure = crate::library_controls::Failure::of(app, why, gone);
-        failure_plate(ui, kit, egui::Id::new("empty campaign failed"), &open_failure(why, failure), failure.act(role), acts);
+        failure_plate(ui, kit, egui::Id::new("empty campaign failed"), &open_failure(why, failure), wrap, failure.act(role), acts);
         return;
     }
     let elsewhere = app.map_place().filter(|at| *at != app_state::map::MapSurface::Page);
@@ -2691,7 +2699,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
         Location::Map => match shown.map {
             Some(app_state::map::MapView::Failed { why, .. }) => {
                 let (shown, recover) = map_failure(app, why);
-                failure_plate(ui, kit, egui::Id::new("empty map failed"), &shown, recover, acts);
+                failure_plate(ui, kit, egui::Id::new("empty map failed"), &shown, wrap, recover, acts);
             }
             _ if opening => opening_plate(ui, kit, egui::Id::new("empty map opening")),
             Some(app_state::map::MapView::Creating { .. }) => {
@@ -2701,7 +2709,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
             _ => {
                 crate::access::graft(ui, shown.map_access.as_ref(), acts);
                 if let Some(refused) = shown.map_refused {
-                    map_refused_note(ui, kit, refused, acts);
+                    map_refused_note(ui, kit, refused, wrap, acts);
                 }
                 kit_ui::status_over(ui.ctx(), kit, egui::Id::new("map loading"), ui.max_rect(), map_loading(shown.map_loading.as_deref()).as_ref());
             }
@@ -2741,11 +2749,10 @@ fn detail_modal(ctx: &egui::Context, kit: &Kit, (detail, wrap): (&FailureDetail,
         let edge = m.kit.space(SpaceRole::Xl);
         m.boxed(taffy::Style { padding: pad(edge, edge), ..column(m.kit.space(SpaceRole::Lg)) }, |m| {
             detail_heading(m, detail);
-            crate::settings_page::report(m, id.with("report"), wrap, &detail.detail);
+            if crate::settings_page::report(m, id.with("report"), wrap, &detail.detail, Some(COPY_DETAILS)) {
+                acts.push(Act::CopyText(detail.detail.clone()));
+            }
             m.buttons(|m| {
-                if m.button_as(id.with("copy"), Kind::Secondary, Size::Small, Some(crate::icons::Icon::Copy), COPY_DETAILS, true).clicked() {
-                    acts.push(Act::CopyText(detail.detail.clone()));
-                }
                 if m.button(Kind::Primary, Size::Small, CLOSE_DETAILS).clicked() {
                     acts.push(Act::CloseDetail);
                 }
