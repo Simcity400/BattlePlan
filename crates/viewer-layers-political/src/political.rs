@@ -1222,13 +1222,13 @@ impl Political {
             Err(why) => {
                 if self.not_recorded.as_ref() != Some(&why) {
                     self.mark_all(mirrors);
-                    self.provinces.clear();
-                    self.edges.clear();
-                    self.keys.clear();
-                    self.relations_dirty = false;
-                    self.zone_dirty = false;
                     self.not_recorded = Some(why);
                 }
+                self.provinces.clear();
+                self.edges.clear();
+                self.keys.clear();
+                self.relations_dirty = false;
+                self.zone_dirty = false;
                 return;
             }
         };

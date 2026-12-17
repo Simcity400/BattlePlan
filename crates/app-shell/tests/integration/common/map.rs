@@ -61,6 +61,7 @@ pub struct Variant<'a> {
     pub unrecorded: Option<&'a str>,
     pub raid_cache: Option<&'a str>,
     pub truncated: Option<(TableId, i32, u32)>,
+    pub unavailable: Option<(TableId, std::ops::RangeInclusive<i32>, &'a str)>,
 }
 
 pub fn world(recording: &Path) -> synthetic_game::Built {
@@ -101,7 +102,7 @@ pub fn world_with(recording: &Path, variant: &Variant<'_>) -> synthetic_game::Bu
         content_reader_key_names::equipment_facts::gather,
     )
     .expect("the game facts of the synthetic map installation are packed");
-    let mut records = dashboard_core::test_fixtures::records(1, (0..HOURS).map(|hour| truncated(raided(frame(hour), variant.raid_cache), variant.truncated)).collect());
+    let mut records = dashboard_core::test_fixtures::records(1, (0..HOURS).map(|hour| unavailable(truncated(raided(frame(hour), variant.raid_cache), variant.truncated), variant.unavailable.as_ref())).collect());
     let Record::SessionStart(session) = &mut records[0] else {
         unreachable!("a capture's records start with its session")
     };
@@ -264,6 +265,15 @@ fn truncated(mut frame: DecodedFrame, cut: Option<(TableId, i32, u32)>) -> Decod
         && frame.hour == hour
     {
         frame.tables[table.index()] = TableView::Truncated { rows: TableRows::empty(table), missing }.into();
+    }
+    frame
+}
+
+fn unavailable(mut frame: DecodedFrame, lost: Option<&(TableId, std::ops::RangeInclusive<i32>, &str)>) -> DecodedFrame {
+    if let Some((table, hours, reason)) = lost
+        && hours.contains(&frame.hour)
+    {
+        frame.tables[table.index()] = TableView::Unavailable { reason: (*reason).to_owned() }.into();
     }
     frame
 }
