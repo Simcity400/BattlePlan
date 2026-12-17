@@ -353,7 +353,7 @@ impl LeaderChoices {
     }
 
     fn update_row(&mut self, handle: u64, held: &Holders, at: &Hour<'_>, force_write: bool) {
-        let Some(leader) = self.active.get(&handle).copied() else {
+        let Some(leader) = self.active.get(&handle).copied().filter(|leader| leader.kind == KIND_ARMY || leader.kind == KIND_NAVY) else {
             let Some(prev) = self.remembered.get(&handle) else {
                 return;
             };
@@ -376,9 +376,6 @@ impl LeaderChoices {
             }
             return;
         };
-        if leader.kind != KIND_ARMY && leader.kind != KIND_NAVY {
-            return;
-        }
         if leader.owner == fold::ZERO_COUNTRY {
             if self.remembered.remove(&handle).is_some() {
                 self.shown.remove(handle);

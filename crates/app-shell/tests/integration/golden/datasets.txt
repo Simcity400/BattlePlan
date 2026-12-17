@@ -25681,8 +25681,8 @@
     "reasons": [
       "The character's stored name is not text",
       "This commander's country is not known at this hour",
-      "The commander's name comes from its character's definition, which the recording's names do not hold",
-      "This commander is not serving at this hour"
+      "This commander is not serving at this hour",
+      "The commander's name comes from its character's definition, which the recording's names do not hold"
     ],
     "to": {
       "date": null,
@@ -25788,8 +25788,10 @@
               "notRecorded": 1
             },
             1,
-            2,
-            -1,
+            0,
+            {
+              "notRecorded": 2
+            },
             0,
             0,
             -3,
@@ -25803,8 +25805,10 @@
               "notRecorded": 1
             },
             1,
-            2,
-            -1,
+            0,
+            {
+              "notRecorded": 2
+            },
             0,
             6,
             -3,
@@ -25813,7 +25817,7 @@
           [
             "18446744073709551615",
             {
-              "notRecorded": 2
+              "notRecorded": 3
             },
             null,
             {
@@ -25822,7 +25826,7 @@
             1,
             0,
             {
-              "notRecorded": 3
+              "notRecorded": 2
             },
             0,
             6,
@@ -25837,8 +25841,8 @@
     "reasons": [
       "The character's stored name is not text",
       "This commander's country is not known at this hour",
-      "The commander's name comes from its character's definition, which the recording's names do not hold",
-      "This commander is not serving at this hour"
+      "This commander is not serving at this hour",
+      "The commander's name comes from its character's definition, which the recording's names do not hold"
     ],
     "to": {
       "date": null,
@@ -25944,8 +25948,10 @@
               "notRecorded": 1
             },
             1,
-            2,
-            -1,
+            0,
+            {
+              "notRecorded": 2
+            },
             0,
             0,
             -3,
@@ -25959,8 +25965,10 @@
               "notRecorded": 1
             },
             1,
-            2,
-            -1,
+            0,
+            {
+              "notRecorded": 2
+            },
             0,
             10,
             -3,
@@ -25969,7 +25977,7 @@
           [
             "18446744073709551615",
             {
-              "notRecorded": 2
+              "notRecorded": 3
             },
             null,
             {
@@ -25978,7 +25986,7 @@
             1,
             0,
             {
-              "notRecorded": 3
+              "notRecorded": 2
             },
             0,
             6,
@@ -25993,8 +26001,8 @@
     "reasons": [
       "The character's stored name is not text",
       "This commander's country is not known at this hour",
-      "The commander's name comes from its character's definition, which the recording's names do not hold",
-      "This commander is not serving at this hour"
+      "This commander is not serving at this hour",
+      "The commander's name comes from its character's definition, which the recording's names do not hold"
     ],
     "to": {
       "date": null,
