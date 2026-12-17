@@ -661,7 +661,6 @@ pub struct Frame {
     pub layers: Vec<LayerFrame>,
     pub voided: u32,
     pub composing: bool,
-    pub exact: bool,
     pub swapped: Option<Vec<u64>>,
     pub resets: u32,
     pub sought: Option<playhead::Seeking>,
@@ -1961,7 +1960,18 @@ impl<P: PlaybackProducts> MapSide<P> {
                 format!("{} ready {} shown {:?} {:?} carried {} uploaded {}", self.names[at], self.ready[at], self.shown.get(at).copied().flatten(), layer.published(), layer.carried().entities, layer.uploaded())
             })
             .collect();
-        format!("applied {:?}, drawn {:?}, composing {}, superseded {}, last head {}, exact {}; {}", self.applied, self.drawn, self.composing, self.superseded, self.last.head, self.last.exact, layers.join("; "))
+        let on = self.on_screen();
+        format!(
+            "applied {:?}, drawn {:?}, composing {}, superseded {}, last head {}, settled {:?}, the layer furthest behind {:?}; {}",
+            self.applied,
+            self.drawn,
+            self.composing,
+            self.superseded,
+            self.last.head,
+            on.as_ref().map(|on| on.settled),
+            on.as_ref().and_then(|on| on.furthest),
+            layers.join("; ")
+        )
     }
 
     pub fn draws(&self, name: &str) -> bool {

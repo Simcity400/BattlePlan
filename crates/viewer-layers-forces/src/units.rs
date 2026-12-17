@@ -306,6 +306,7 @@ pub struct Units {
 }
 
 const NOT_DRAWN: &str = "no land unit model is drawn at this view";
+const COMPOSING: &str = "composing";
 
 impl Units {
     pub fn new(ground: Arc<dyn Ground>) -> Self {
@@ -1241,7 +1242,7 @@ impl Units {
             return;
         }
         let (marked, sighted) = (self.marked, self.sighted);
-        self.refused = Some(if self.showing { "composing".into() } else { NOT_DRAWN.to_owned() });
+        self.refused = Some(if self.showing { COMPOSING.to_owned() } else { NOT_DRAWN.to_owned() });
         if let Some(models) = &mut self.models {
             models.composed();
         }
@@ -1298,6 +1299,10 @@ impl Units {
             Ok(())
         });
         self.moved = moved;
+    }
+
+    fn marks(&self) -> usize {
+        self.divisions.len() + self.rows_carried() + self.sights.len() + self.dirty_stacks.len() + self.figures.len() + usize::from(self.combat_dirty) + usize::from(self.links_dirty)
     }
 
     fn rows_carried(&self) -> usize {
@@ -1660,7 +1665,7 @@ impl Layer for Units {
             None if models.waiting() => Published::Nothing,
             _ if models.refused.is_some() && self.uploaded() => Published::Current,
             _ if self.refused.is_none() && meshes.is_some_and(meshes::Meshes::waiting) => Published::Nothing,
-            Some((hour, _)) if self.uploaded() && self.carried().entities == 0 => {
+            Some((hour, _)) if self.uploaded() && self.marks() == 0 => {
                 let models = models.stands().unwrap_or(*hour);
                 Published::Cadence(meshes.and_then(|meshes| meshes.hour).map_or(models, |meshes| meshes.min(models)))
             }
@@ -1673,8 +1678,10 @@ impl Layer for Units {
     }
 
     fn carried(&self) -> Carried {
-        let entities = self.divisions.len() + self.rows_carried() + self.sights.len() + self.dirty_stacks.len() + self.figures.len() + usize::from(self.combat_dirty) + usize::from(self.links_dirty);
-        Carried { entities }
+        if self.refused.as_deref().is_some_and(|why| why != COMPOSING) {
+            return Carried::default();
+        }
+        Carried { entities: self.marks() }
     }
 
     fn held(&self) -> usize {

@@ -25,5 +25,6 @@ mod recording_lifecycle;
 #[cfg(windows)]
 mod shutdown;
 mod special_project_window;
+mod truncated_hour;
 mod unrecognised_build;
 mod widgets_sweep;
