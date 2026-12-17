@@ -571,196 +571,179 @@ pub struct DivisionSupplyFooter {
 }
 impl DivisionSupplyFooter {
     pub const STEP: replay_rows::display::Step = UnitSupplyInputs::STEP;
-}
 
-struct StoredDemand {
-    count: i32,
-    units: i64,
-}
-value_struct!(StoredDemand {
-    count: i32,
-    units: i64
-});
+    const F_ASKED: u16 = 1 << 0;
+    const F_SHORTFALL: u16 = 1 << 1;
+    const F_FROM_STATE: u16 = 1 << 2;
+    const F_AIR_DROPS: u16 = 1 << 3;
+    const F_DISRUPTION: u16 = 1 << 4;
+    const F_DIVISION: u16 = 1 << 5;
+    const F_AIRPLANE: u16 = 1 << 6;
+    const F_SHIP: u16 = 1 << 7;
+    const F_ORIGINS: u16 = 1 << 8;
+    const VALID_FLAGS: u16 = Self::F_ASKED
+        | Self::F_SHORTFALL
+        | Self::F_FROM_STATE
+        | Self::F_AIR_DROPS
+        | Self::F_DISRUPTION
+        | Self::F_DIVISION
+        | Self::F_AIRPLANE
+        | Self::F_SHIP
+        | Self::F_ORIGINS;
 
-struct StoredOrigin {
-    province: i32,
-    requested: i64,
-    received: i64,
-}
-value_struct!(StoredOrigin {
-    province: i32,
-    requested: i64,
-    received: i64
-});
-
-struct StoredOrigins {
-    origins: Option<Vec<StoredOrigin>>,
-    shortfalls: bool,
-}
-
-replay_rows::checkpoint::values::wire_value!(StoredOrigins);
-
-impl StoredOrigins {
-    const SHORTFALLS: u8 = 2;
-}
-
-impl Value for StoredOrigins {
-    fn heap_bytes(&self) -> usize {
-        Value::heap_bytes(&self.origins)
-    }
-    const MINIMUM_ENCODED_BYTES: usize = 1;
-
-    fn encoded_bytes(&self) -> io::Result<usize> {
-        Value::encoded_bytes(&self.origins)
-    }
-    fn try_clone(&self) -> io::Result<Self> {
-        Ok(Self {
-            origins: Value::try_clone(&self.origins)?,
-            shortfalls: self.shortfalls,
-        })
-    }
-    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
-        let marker = if self.shortfalls { Self::SHORTFALLS } else { 0 };
-        match &self.origins {
-            None => output.push(marker),
-            Some(origins) => {
-                output.push(marker | 1);
-                origins.encode_reserved(output)?;
-            }
-        }
-        Ok(())
-    }
-    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
-        let tag = input.u8()?;
-        if tag > (Self::SHORTFALLS | 1) {
-            return Err(invalid("invalid supply origins tag"));
-        }
-        Ok(Self {
-            origins: if tag & 1 == 1 {
-                Some(Value::decode(input)?)
-            } else {
-                None
-            },
-            shortfalls: tag & Self::SHORTFALLS != 0,
-        })
-    }
-}
-
-struct StoredFooter {
-    asked: i64,
-    received: i64,
-    from_state: i64,
-    air_drops: i64,
-    disruption: i64,
-    division_demand: StoredDemand,
-    airplane_demand: StoredDemand,
-    ship_demand: StoredDemand,
-    origins: StoredOrigins,
-}
-value_struct!(StoredFooter {
-    asked: i64,
-    received: i64,
-    from_state: i64,
-    air_drops: i64,
-    disruption: i64,
-    division_demand: StoredDemand,
-    airplane_demand: StoredDemand,
-    ship_demand: StoredDemand,
-    origins: StoredOrigins
-});
-
-impl StoredDemand {
-    fn new(demand: &UnitSupplyDemand) -> Self {
-        Self {
-            count: demand.count,
-            units: DivisionSupplyFooter::STEP.units(demand.value),
-        }
-    }
-    fn demand(&self) -> io::Result<UnitSupplyDemand> {
-        Ok(UnitSupplyDemand {
-            count: self.count,
-            value: DivisionSupplyFooter::STEP.value(self.units)?,
-        })
-    }
-}
-
-impl DivisionSupplyFooter {
-    fn encode_shortfalls(&self, output: &mut Vec<u8>) -> io::Result<()> {
+    fn encoded_parts(&self) -> (u16, [i64; 5], [(i32, i64); 3]) {
         let units = |value| Self::STEP.units(value);
         let asked = units(self.asked);
-        for word in [
+        let scalars = [
             asked,
             asked.wrapping_sub(units(self.received)),
             units(self.from_state),
             units(self.air_drops),
             units(self.disruption),
-        ] {
-            word.encode_reserved(output)?;
+        ];
+        let demands = [
+            (self.division_demand.count, units(self.division_demand.value)),
+            (self.airplane_demand.count, units(self.airplane_demand.value)),
+            (self.ship_demand.count, units(self.ship_demand.value)),
+        ];
+        let mut flags = 0_u16;
+        if scalars[0] != 0 {
+            flags |= Self::F_ASKED;
         }
-        for demand in [
-            &self.division_demand,
-            &self.airplane_demand,
-            &self.ship_demand,
-        ] {
-            StoredDemand::new(demand).encode_reserved(output)?;
+        if scalars[1] != 0 {
+            flags |= Self::F_SHORTFALL;
         }
-        let Some(origins) = &self.origins else {
-            output.push(StoredOrigins::SHORTFALLS);
-            return Ok(());
-        };
-        output.push(StoredOrigins::SHORTFALLS | 1);
-        let count = u32::try_from(origins.len())
-            .map_err(|_| invalid("nested collection count exceeds u32"))?;
-        count.encode_reserved(output)?;
-        for origin in origins {
-            let requested = units(origin.requested);
-            StoredOrigin {
-                province: origin.province,
-                requested,
-                received: requested.wrapping_sub(units(origin.received)),
+        if scalars[2] != 0 {
+            flags |= Self::F_FROM_STATE;
+        }
+        if scalars[3] != 0 {
+            flags |= Self::F_AIR_DROPS;
+        }
+        if scalars[4] != 0 {
+            flags |= Self::F_DISRUPTION;
+        }
+        if demands[0] != (0, 0) {
+            flags |= Self::F_DIVISION;
+        }
+        if demands[1] != (0, 0) {
+            flags |= Self::F_AIRPLANE;
+        }
+        if demands[2] != (0, 0) {
+            flags |= Self::F_SHIP;
+        }
+        if self.origins.is_some() {
+            flags |= Self::F_ORIGINS;
+        }
+        (flags, scalars, demands)
+    }
+
+    fn encode_compact(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        let units = |value| Self::STEP.units(value);
+        let (flags, scalars, demands) = self.encoded_parts();
+        output.extend_from_slice(&flags.to_le_bytes());
+        for (bit, word) in [
+            (Self::F_ASKED, scalars[0]),
+            (Self::F_SHORTFALL, scalars[1]),
+            (Self::F_FROM_STATE, scalars[2]),
+            (Self::F_AIR_DROPS, scalars[3]),
+            (Self::F_DISRUPTION, scalars[4]),
+        ] {
+            if flags & bit != 0 {
+                replay_rows::codec::put_zigzag_i64(output, word);
             }
-            .encode_reserved(output)?;
+        }
+        for (bit, (count, value)) in [
+            (Self::F_DIVISION, demands[0]),
+            (Self::F_AIRPLANE, demands[1]),
+            (Self::F_SHIP, demands[2]),
+        ] {
+            if flags & bit != 0 {
+                replay_rows::codec::put_zigzag_i32(output, count);
+                replay_rows::codec::put_zigzag_i64(output, value);
+            }
+        }
+        if let Some(origins) = &self.origins {
+            replay_rows::codec::put_varint_usize(output, origins.len())?;
+            for origin in origins {
+                let requested = units(origin.requested);
+                let shortfall = requested.wrapping_sub(units(origin.received));
+                replay_rows::codec::put_zigzag_i32(output, origin.province);
+                replay_rows::codec::put_zigzag_i64(output, requested);
+                replay_rows::codec::put_zigzag_i64(output, shortfall);
+            }
         }
         Ok(())
     }
 
-    fn from_stored(stored: StoredFooter) -> io::Result<Self> {
+    fn decode_compact(input: &mut Decoder<'_>) -> io::Result<Self> {
         let value = |units| Self::STEP.value(units);
-        let shortfalls = stored.origins.shortfalls;
-        let received = |from: i64, word: i64| {
-            value(if shortfalls {
-                from.wrapping_sub(word)
-            } else {
-                word
-            })
-        };
-        let origins = match stored.origins.origins {
-            Some(origins) => {
-                let mut restored = allocation::vec(origins.len())?;
-                for origin in origins {
-                    restored.push(UnitSupplyOrigin {
-                        province: origin.province,
-                        requested: value(origin.requested)?,
-                        received: received(origin.requested, origin.received)?,
-                    });
+        let flags = input.u16()?;
+        if flags & !Self::VALID_FLAGS != 0 {
+            return Err(invalid("invalid supply footer flags"));
+        }
+        let mut scalar = |bit: u16| -> io::Result<i64> {
+            if flags & bit != 0 {
+                let word = input.zigzag_i64()?;
+                if word == 0 {
+                    return Err(invalid("noncanonical zero supply footer field"));
                 }
-                Some(restored)
+                Ok(word)
+            } else {
+                Ok(0)
             }
-            None => None,
+        };
+        let asked_units = scalar(Self::F_ASKED)?;
+        let shortfall_units = scalar(Self::F_SHORTFALL)?;
+        let from_state_units = scalar(Self::F_FROM_STATE)?;
+        let air_drops_units = scalar(Self::F_AIR_DROPS)?;
+        let disruption_units = scalar(Self::F_DISRUPTION)?;
+        let mut demand = |bit: u16| -> io::Result<UnitSupplyDemand> {
+            if flags & bit != 0 {
+                let count = input.zigzag_i32()?;
+                let units = input.zigzag_i64()?;
+                if count == 0 && units == 0 {
+                    return Err(invalid("noncanonical zero supply demand"));
+                }
+                Ok(UnitSupplyDemand {
+                    count,
+                    value: value(units)?,
+                })
+            } else {
+                Ok(UnitSupplyDemand::default())
+            }
+        };
+        let division_demand = demand(Self::F_DIVISION)?;
+        let airplane_demand = demand(Self::F_AIRPLANE)?;
+        let ship_demand = demand(Self::F_SHIP)?;
+        let origins = if flags & Self::F_ORIGINS != 0 {
+            let count = input.varint_count(3)?;
+            let mut restored = allocation::vec(count)?;
+            for _ in 0..count {
+                let province = input.zigzag_i32()?;
+                let requested_units = input.zigzag_i64()?;
+                let origin_shortfall = input.zigzag_i64()?;
+                restored.push(UnitSupplyOrigin {
+                    province,
+                    requested: value(requested_units)?,
+                    received: value(requested_units.wrapping_sub(origin_shortfall))?,
+                });
+            }
+            Some(restored)
+        } else {
+            None
         };
         Ok(Self {
-            asked: value(stored.asked)?,
-            received: received(stored.asked, stored.received)?,
-            from_state: value(stored.from_state)?,
-            air_drops: value(stored.air_drops)?,
-            disruption: value(stored.disruption)?,
-            division_demand: stored.division_demand.demand()?,
-            airplane_demand: stored.airplane_demand.demand()?,
-            ship_demand: stored.ship_demand.demand()?,
+            asked: value(asked_units)?,
+            received: value(asked_units.wrapping_sub(shortfall_units))?,
+            from_state: value(from_state_units)?,
+            air_drops: value(air_drops_units)?,
+            disruption: value(disruption_units)?,
+            division_demand,
+            airplane_demand,
+            ship_demand,
             origins,
         })
     }
-
 }
 
 impl Value for DivisionSupplyFooter {
@@ -770,7 +753,7 @@ impl Value for DivisionSupplyFooter {
             + Value::heap_bytes(&self.ship_demand)
             + Value::heap_bytes(&self.origins)
     }
-    const MINIMUM_ENCODED_BYTES: usize = <UnitSupplyInputs as Value>::MINIMUM_ENCODED_BYTES;
+    const MINIMUM_ENCODED_BYTES: usize = 2;
     const HAS_STEPS: bool = true;
     #[cfg(any(test, feature = "test-support"))]
     const STRUCT_FIELDS: usize = <UnitSupplyInputs as Value>::STRUCT_FIELDS;
@@ -781,24 +764,49 @@ impl Value for DivisionSupplyFooter {
         *self = inputs.into();
     }
     fn encoded_bytes(&self) -> io::Result<usize> {
-        let scalars = [
-            self.asked,
-            self.received,
-            self.from_state,
-            self.air_drops,
-            self.disruption,
-        ];
-        let size = <i64 as Value>::encoded_many_bytes(&scalars)?;
-        let size = [
-            &self.division_demand,
-            &self.airplane_demand,
-            &self.ship_demand,
-        ]
-        .into_iter()
-        .try_fold(size, |size, demand| {
-            allocation::add(size, Value::encoded_bytes(demand)?)
-        })?;
-        allocation::add(size, Value::encoded_bytes(&self.origins)?)
+        let units = |value| Self::STEP.units(value);
+        let (flags, scalars, demands) = self.encoded_parts();
+        let mut size = 2_usize;
+        for (bit, word) in [
+            (Self::F_ASKED, scalars[0]),
+            (Self::F_SHORTFALL, scalars[1]),
+            (Self::F_FROM_STATE, scalars[2]),
+            (Self::F_AIR_DROPS, scalars[3]),
+            (Self::F_DISRUPTION, scalars[4]),
+        ] {
+            if flags & bit != 0 {
+                size = allocation::add(size, replay_rows::codec::zigzag_i64_len(word))?;
+            }
+        }
+        for (bit, (count, value)) in [
+            (Self::F_DIVISION, demands[0]),
+            (Self::F_AIRPLANE, demands[1]),
+            (Self::F_SHIP, demands[2]),
+        ] {
+            if flags & bit != 0 {
+                size = allocation::add(
+                    size,
+                    replay_rows::codec::zigzag_i32_len(count)
+                        + replay_rows::codec::zigzag_i64_len(value),
+                )?;
+            }
+        }
+        if let Some(origins) = &self.origins {
+            let count = u32::try_from(origins.len())
+                .map_err(|_| invalid("nested collection count exceeds u32"))?;
+            size = allocation::add(size, replay_rows::codec::varint_len(u128::from(count)))?;
+            for origin in origins {
+                let requested = units(origin.requested);
+                let shortfall = requested.wrapping_sub(units(origin.received));
+                size = allocation::add(
+                    size,
+                    replay_rows::codec::zigzag_i32_len(origin.province)
+                        + replay_rows::codec::zigzag_i64_len(requested)
+                        + replay_rows::codec::zigzag_i64_len(shortfall),
+                )?;
+            }
+        }
+        Ok(size)
     }
     fn try_clone(&self) -> io::Result<Self> {
         Ok(Self {
@@ -810,10 +818,10 @@ impl Value for DivisionSupplyFooter {
         })
     }
     fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
-        self.encode_shortfalls(output)
+        self.encode_compact(output)
     }
     fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
-        Self::from_stored(StoredFooter::decode(input)?)
+        Self::decode_compact(input)
     }
 }
 impl OpaqueValue for DivisionSupplyFooter {
@@ -956,7 +964,7 @@ impl DivisionStatusRow {
             return Some(Self::displayed_grace(exact, grace));
         }
         match self.supply_grace_remaining {
-            Recorded::Value(remaining) => Some(remaining),
+            Recorded::Value(remaining) => Some(Self::displayed_grace(remaining, grace)),
             Recorded::NotRecorded => None,
         }
     }
@@ -1087,6 +1095,16 @@ impl DivisionStatusRow {
         replay_rows::display::Step::fixed5(1_000, replay_rows::display::Rounding::TowardZero);
     pub const SUPPLY_GRACE_STEP: replay_rows::display::Step =
         replay_rows::display::Step::fixed5(1_000, replay_rows::display::Rounding::TowardZero);
+    pub const ATTRITION_STEP: replay_rows::display::Step =
+        replay_rows::display::Step::fixed5(10, replay_rows::display::Rounding::TowardZero);
+
+    pub fn displayed_attrition(threshold: i64, value: i64) -> i64 {
+        if value <= threshold {
+            return 0.min(threshold);
+        }
+        let rounded = Self::ATTRITION_STEP.round(value);
+        if rounded > threshold { rounded } else { value }
+    }
 
     pub fn displayed_grace(remaining: i64, grace: Option<i32>) -> i64 {
         match grace {
@@ -1746,6 +1764,62 @@ mod experience_tests {
         assert_eq!(row.normalized_experience(10), None);
         row.experience = Recorded::NotRecorded;
         assert_eq!(row.normalized_experience(10), None);
+    }
+
+    #[test]
+    fn compact_supply_footer_round_trips_and_rejects_malformed_flags() {
+        let cases = [
+            DivisionSupplyFooter::default(),
+            DivisionSupplyFooter {
+                asked: 123_000,
+                received: 123_000,
+                division_demand: UnitSupplyDemand { count: 4, value: 123_000 },
+                origins: Some(vec![UnitSupplyOrigin {
+                    province: 42,
+                    requested: 123_000,
+                    received: 123_000,
+                }]),
+                ..Default::default()
+            },
+            DivisionSupplyFooter {
+                asked: i64::MAX,
+                received: i64::MIN,
+                from_state: -5_000,
+                air_drops: 2_000,
+                disruption: 1_000,
+                division_demand: UnitSupplyDemand { count: 1, value: 10_000 },
+                airplane_demand: UnitSupplyDemand { count: 2, value: 20_000 },
+                ship_demand: UnitSupplyDemand { count: 3, value: 30_000 },
+                origins: Some(Vec::new()),
+            },
+        ];
+        for footer in cases {
+            let mut out = Vec::new();
+            footer.encode(&mut out).unwrap();
+            assert_eq!(out.len(), Value::encoded_bytes(&footer).unwrap());
+            let mut dec = Decoder::new(&out);
+            assert_eq!(DivisionSupplyFooter::decode(&mut dec).unwrap(), footer);
+            dec.finish().unwrap();
+        }
+        assert!(DivisionSupplyFooter::decode(&mut Decoder::new(&[0, 2])).is_err());
+        assert!(DivisionSupplyFooter::decode(&mut Decoder::new(&[1, 0, 0])).is_err());
+    }
+
+    #[test]
+    fn displayed_attrition_and_quantized_grace_preserve_visibility_invariants() {
+        assert_eq!(DivisionStatusRow::displayed_attrition(0, 0), 0);
+        assert_eq!(DivisionStatusRow::displayed_attrition(500, 499), 0);
+        assert_eq!(DivisionStatusRow::displayed_attrition(-200, -300), -200);
+        assert_eq!(DivisionStatusRow::displayed_attrition(0, 5), 5);
+        assert_eq!(DivisionStatusRow::displayed_attrition(500, 505), 505);
+        assert_eq!(DivisionStatusRow::displayed_attrition(0, 12_349), 12_340);
+        let row = DivisionStatusRow {
+            supply_grace_remaining: Recorded::Value(DivisionStatusRow::SUPPLY_GRACE_STEP.round(3_659_999)),
+            supply_grace_exact: Recorded::Value(None),
+            ..Default::default()
+        };
+        assert_eq!(row.displayed_supply_grace(Some(72)), Some(3_600_000));
+        assert_eq!(row.displayed_supply_grace(None), Some(3_659_000));
     }
 }
 opaque_value!(TemplateLayout);

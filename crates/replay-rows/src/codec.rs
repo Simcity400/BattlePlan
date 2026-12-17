@@ -130,12 +130,67 @@ pub fn put_string(out: &mut Vec<u8>, value: &str) -> io::Result<()> {
     put_bytes(out, value.as_bytes())
 }
 
+pub const fn varint_len(value: u128) -> usize {
+    let n = (128 - value.leading_zeros() as usize).div_ceil(7);
+    if n == 0 { 1 } else { n }
+}
+
+pub const fn zigzag_i64(value: i64) -> u64 {
+    ((value as u64) << 1) ^ ((value >> 63) as u64)
+}
+
+pub const fn unzigzag_i64(value: u64) -> i64 {
+    ((value >> 1) as i64) ^ -((value & 1) as i64)
+}
+
+pub const fn zigzag_i32(value: i32) -> u32 {
+    ((value as u32) << 1) ^ ((value >> 31) as u32)
+}
+
+pub const fn unzigzag_i32(value: u32) -> i32 {
+    ((value >> 1) as i32) ^ -((value & 1) as i32)
+}
+
+pub const fn zigzag_i64_len(value: i64) -> usize {
+    varint_len(zigzag_i64(value) as u128)
+}
+
+pub const fn zigzag_i32_len(value: i32) -> usize {
+    varint_len(zigzag_i32(value) as u128)
+}
+
 pub fn put_varint(out: &mut Vec<u8>, mut value: u128) {
     while value >= 0x80 {
         out.push((value as u8 & 0x7f) | 0x80);
         value >>= 7;
     }
     out.push(value as u8);
+}
+
+pub fn put_varint_u64(out: &mut Vec<u8>, mut value: u64) {
+    while value >= 0x80 {
+        out.push((value as u8 & 0x7f) | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
+}
+
+pub fn put_varint_u32(out: &mut Vec<u8>, value: u32) {
+    put_varint_u64(out, u64::from(value));
+}
+
+pub fn put_varint_usize(out: &mut Vec<u8>, value: usize) -> io::Result<()> {
+    let value = u32::try_from(value).map_err(|_| invalid_static("nested collection count exceeds u32"))?;
+    put_varint_u32(out, value);
+    Ok(())
+}
+
+pub fn put_zigzag_i64(out: &mut Vec<u8>, value: i64) {
+    put_varint_u64(out, zigzag_i64(value));
+}
+
+pub fn put_zigzag_i32(out: &mut Vec<u8>, value: i32) {
+    put_varint_u32(out, zigzag_i32(value));
 }
 
 pub struct Decoder<'a> {
@@ -201,6 +256,37 @@ impl<'a> Decoder<'a> {
             return Ok(u128::from(byte));
         }
         self.varint_groups()
+    }
+
+    pub fn varint_u64(&mut self) -> io::Result<u64> {
+        u64::try_from(self.varint()?).map_err(|_| invalid_static("varint exceeds u64"))
+    }
+
+    pub fn varint_u32(&mut self) -> io::Result<u32> {
+        u32::try_from(self.varint()?).map_err(|_| invalid_static("varint exceeds u32"))
+    }
+
+    pub fn varint_usize(&mut self) -> io::Result<usize> {
+        usize::try_from(self.varint_u32()?)
+            .map_err(|_| invalid_static("collection length exceeds address space"))
+    }
+
+    pub fn varint_count(&mut self, minimum_item_bytes: usize) -> io::Result<usize> {
+        let n = self.varint_usize()?;
+        if n != 0 && (minimum_item_bytes == 0 || n > self.remaining() / minimum_item_bytes) {
+            return Err(invalid_static(
+                "collection length exceeds remaining payload",
+            ));
+        }
+        Ok(n)
+    }
+
+    pub fn zigzag_i64(&mut self) -> io::Result<i64> {
+        Ok(unzigzag_i64(self.varint_u64()?))
+    }
+
+    pub fn zigzag_i32(&mut self) -> io::Result<i32> {
+        Ok(unzigzag_i32(self.varint_u32()?))
     }
 
     fn varint_groups(&mut self) -> io::Result<u128> {
@@ -356,5 +442,31 @@ mod tests {
             );
             assert_eq!(shortcut.remaining(), groups.remaining(), "{input:02x?}");
         }
+    }
+
+    #[test]
+    fn zigzag_and_varint_helpers_round_trip_extremes_and_reject_hostile_counts() {
+        for value in [0_i64, 1, -1, 63, -64, 100_000, -100_000, i64::MIN, i64::MAX] {
+            let mut out = Vec::new();
+            put_zigzag_i64(&mut out, value);
+            assert_eq!(out.len(), zigzag_i64_len(value));
+            let mut dec = Decoder::new(&out);
+            assert_eq!(dec.zigzag_i64().unwrap(), value);
+            dec.finish().unwrap();
+        }
+        for value in [0_i32, 1, -1, 63, -64, i32::MIN, i32::MAX] {
+            let mut out = Vec::new();
+            put_zigzag_i32(&mut out, value);
+            assert_eq!(out.len(), zigzag_i32_len(value));
+            let mut dec = Decoder::new(&out);
+            assert_eq!(dec.zigzag_i32().unwrap(), value);
+            dec.finish().unwrap();
+        }
+        let mut huge = Vec::new();
+        put_varint_u32(&mut huge, u32::MAX);
+        assert!(Decoder::new(&huge).varint_count(1).is_err());
+        let mut zero_min = Vec::new();
+        put_varint_u32(&mut zero_min, 1);
+        assert!(Decoder::new(&zero_min).varint_count(0).is_err());
     }
 }

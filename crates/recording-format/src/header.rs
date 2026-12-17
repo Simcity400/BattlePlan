@@ -2,7 +2,7 @@ use crate::refused::Refused;
 
 pub const MAGIC: &[u8; 8] = b"BPRECORD";
 
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 
 pub const HEADER_BYTES: usize = 12;
 
