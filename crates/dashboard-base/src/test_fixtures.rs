@@ -76,7 +76,7 @@ fn record_native_with_facts(
     tables: engine_executable::executable_tables::Tables,
 ) {
     let pack = facts_pack(options, identity, tables);
-    replay::campaign::fixtures::record_with_facts(path, recorder_derive::writers(), campaign, segments, pack).unwrap();
+    replay_live::fixtures::record_with_facts(path, recorder_derive::writers(), campaign, segments, pack).unwrap();
 }
 
 fn facts_pack(
@@ -339,10 +339,10 @@ pub fn fixture_leaders_recording(path: &std::path::Path, campaign: &[u8], sessio
 
 enum Written<'a> {
     Native,
-    CompactedWhileOpen { opened_after: usize, opened: &'a mut dyn FnMut(), compactions: &'a mut Vec<replay::campaign::live::Compaction> },
+    CompactedWhileOpen { opened_after: usize, opened: &'a mut dyn FnMut(), compactions: &'a mut Vec<replay_live::Compaction> },
 }
 
-pub fn fixture_recording_compacted_while_open(path: &std::path::Path, campaign: &[u8], hours: i32, opened_after: usize, opened: &mut dyn FnMut()) -> Vec<replay::campaign::live::Compaction> {
+pub fn fixture_recording_compacted_while_open(path: &std::path::Path, campaign: &[u8], hours: i32, opened_after: usize, opened: &mut dyn FnMut()) -> Vec<replay_live::Compaction> {
     let mut compactions = Vec::new();
     fixture_sessions_as(path, campaign, &[(0..hours, 0)], "", &|_, _| {}, Written::CompactedWhileOpen { opened_after, opened, compactions: &mut compactions }, &[], &[], false);
     compactions
@@ -821,7 +821,7 @@ fn fixture_sessions_as(path: &std::path::Path, campaign: &[u8], sessions: &[(std
         Written::Native => record_native_with_facts(path, &options, &identity, campaign, &segments, recorded_tables()),
         Written::CompactedWhileOpen { opened_after, opened, compactions } => {
             let pack = facts_pack(&options, &identity, recorded_tables());
-            *compactions = replay::campaign::fixtures::record_compacted_while_open(path, recorder_derive::writers(), campaign, &segments, Some(pack), opened_after, opened).unwrap();
+            *compactions = replay_live::fixtures::record_compacted_while_open(path, recorder_derive::writers(), campaign, &segments, Some(pack), opened_after, opened).unwrap();
         }
     }
 }

@@ -73,6 +73,17 @@ def check(normal, all_targets):
             path = path_to(normal, name, {"replay"})
             if path:
                 failures.append(" -> ".join(path) + ": capture helpers must not pull in recording I/O")
+    presented = {"recorder-forms", "dataset", "views"} | {name for name in all_targets if name.startswith(("native-", "widget-", "scene-"))}
+    for name in sorted(normal):
+        if name.startswith("collector"):
+            path = path_to(normal, name, presented)
+            if path:
+                failures.append(" -> ".join(path) + ": the collector must not compile the dashboards' forms, folds, widgets or scenes")
+    shown = {"recorder-forms", "dataset"} | {name for name in all_targets if name.startswith("widget-")}
+    for name in ("replay", "recording"):
+        path = path_to(normal, name, shown)
+        if path:
+            failures.append(" -> ".join(path) + ": the recording reader must not compile forms, folds or widgets")
     windows = "dashboard-game-window"
     viewer = {
         "viewer-runtime", "viewer-foundation", "viewer-gpu", "viewer-native-gui",

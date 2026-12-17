@@ -253,7 +253,7 @@ fn name_lost_hours(
         publication::create_unsaved_folder(replay_dir)
             .map_err(|error| failure(replay_dir, error))?;
         let path = publication::unsaved_path(replay_dir, campaign);
-        replay::campaign::live::create(&path, &records, mode, campaign.as_bytes()).map_err(|error| failure(&path, error))?;
+        replay_live::create(&path, &records, mode, campaign.as_bytes()).map_err(|error| failure(&path, error))?;
         return Ok(Some(path));
     };
     let newest = Recorded::open_newest(path).map_err(|error| failure(path, error))?;
@@ -269,7 +269,7 @@ fn name_lost_hours(
     let records = lost_records(recovery.records, Some(&newest));
     if !records.is_empty() {
         drop(newest);
-        replay::campaign::live::revise(path, Some(&records), None, false).map_err(|error| failure(path, error))?;
+        replay_live::revise(path, Some(&records), None, false).map_err(|error| failure(path, error))?;
     }
     Ok(None)
 }

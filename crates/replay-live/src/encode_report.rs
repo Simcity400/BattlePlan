@@ -1,6 +1,6 @@
-
 use replay_data::Hour;
-use super::{SESSION_FACTS_FILE, SESSION_FACTS_MAGIC, live::{self, Admit, Applied, Asked, Committed, Host, LiveWriter, SESSION_FACTS, SESSION_FACTS_FORMAT}, session_facts_for};
+use crate::{Admit, Applied, Asked, Committed, Host, LiveWriter};
+use replay::campaign::{SESSION_FACTS_FILE, SESSION_FACTS_MAGIC, file::{SESSION_FACTS, SESSION_FACTS_FORMAT}, session_facts_for};
 use replay_journal::columnar_journal::{Journal, Record, Source};
 use recorder_derive_framework::framework::Writers;
 use replay_data::identity::{Identity, SessionStart};
@@ -20,7 +20,7 @@ pub fn journal_start(directory: &Path, capture: u32) -> io::Result<(Vec<u8>, Ses
     match journal.record()? {
         Some(Record::Begin { identity, capture }) => Ok((
             replay_columnar::envelope::Identity::read_capture(identity)?.campaign,
-            live::capture_session(capture)?,
+            crate::capture_session(capture)?,
         )),
         _ => Err(io::Error::other(format!("{}'s journal does not begin with its capture's start", directory.display()))),
     }
@@ -43,7 +43,7 @@ pub fn open_encoded(out: &Path, capture: u32, source: &str, writers: Writers) ->
     let cursors = match std::fs::metadata(out) {
         Ok(_) => {
             let read: std::sync::Arc<dyn recording_format::ReadAt + Send + Sync> = std::sync::Arc::new(std::fs::File::open(out)?);
-            live::read_records(&recording_format::RecordingFile::open(read)?)?.0.cursors
+            replay::campaign::file::read_records(&recording_format::RecordingFile::open(read)?)?.0.cursors
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(error),

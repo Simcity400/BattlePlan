@@ -238,6 +238,16 @@ impl RebuildProgress {
         u64::try_from(est_ms).ok().map(Duration::from_millis)
     }
 
+    pub fn fraction(&self) -> Option<f32> {
+        if self.hours_total > 0 {
+            Some((self.hours_done.min(self.hours_total) as f32) / (self.hours_total as f32))
+        } else if self.forms_total > 0 {
+            Some((self.forms_done.min(self.forms_total) as f32) / (self.forms_total as f32))
+        } else {
+            None
+        }
+    }
+
     pub fn quantity(&self) -> String {
         let base = if self.hours_total > 0 {
             format!("{} Of {} Hours", grouped(self.hours_done.min(self.hours_total) as u128), grouped(self.hours_total as u128))
@@ -268,7 +278,7 @@ pub fn is_cancelled(error: &io::Error) -> bool {
     error.get_ref().is_some_and(|inner| inner.is::<Cancelled>())
 }
 
-fn check_cancelled(cancel: Option<&AtomicBool>) -> io::Result<()> {
+pub(crate) fn check_cancelled(cancel: Option<&AtomicBool>) -> io::Result<()> {
     if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
         return Err(io::Error::new(io::ErrorKind::Interrupted, Cancelled));
     }

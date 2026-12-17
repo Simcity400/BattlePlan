@@ -7,7 +7,8 @@ use app_state::session::{Branch, Evidence, Join, JoinChoice, Joins, Notice, Reco
 use dashboard_live::{Live, OnReader};
 use playback_clock::Extent;
 use recording::{Candidate, Choices, Line, Reader, RunId, Stretch};
-use replay::campaign::recorded::Recorded;
+use recorder_forms::recorded::{OpenControl, Refreshed, Viewed, Views};
+use replay::campaign::recorded::{Recorded, Threads};
 
 static OPEN: Mutex<Vec<Weak<Recorded>>> = Mutex::new(Vec::new());
 
@@ -27,7 +28,7 @@ pub fn campaign(path: &Path) -> std::io::Result<RecordingId> {
 
 pub fn saved_identity(path: &Path) -> std::io::Result<Vec<u8>> {
     let saved = replay::campaign::file::newest(path)?.saved.ok_or_else(|| std::io::Error::other("the recording holds no saved revision yet, so it has no key"))?;
-    Ok(dataset::revision_identity(dataset::live::Revision { number: saved.number, length: saved.length, root: saved.root }))
+    Ok(recording_line::revision_identity(recording_line::Revision { number: saved.number, length: saved.length, root: saved.root }))
 }
 
 fn hex(bytes: &[u8]) -> RecordingId {
@@ -36,6 +37,7 @@ fn hex(bytes: &[u8]) -> RecordingId {
 
 pub struct Native {
     recorded: Arc<Recorded>,
+    views: Views,
     choices: Choices,
     main: Option<u64>,
     withheld: Option<String>,
@@ -151,7 +153,7 @@ fn player_slot(recorded: &Recorded, stretch: Stretch) -> Option<u32> {
     player.viewing_country().and_then(|country| dashboard_base::metadata::link_slot(links, country))
 }
 
-fn notices(recorded: &Recorded) -> Vec<Notice> {
+fn notices(recorded: &Recorded, views: &Views) -> Vec<Notice> {
     let mut notices = Vec::new();
     if let Some(replay_recording::control::ControlRecord::Partial { reason, .. }) = recorded.partial() {
         notices.push(Notice::Partial { detail: reason.clone() });
@@ -166,7 +168,7 @@ fn notices(recorded: &Recorded) -> Vec<Notice> {
         replay_recording::control::ControlRecord::EventLoss { after_hour, hour, .. } => Some(Notice::EventLoss { after: after_hour, hour }),
         _ => None,
     }));
-    notices.extend(analytics_notice(&recorded.views).map(|detail| Notice::Analytics { detail: detail.to_owned() }));
+    notices.extend(analytics_notice(views).map(|detail| Notice::Analytics { detail: detail.to_owned() }));
     notices
 }
 
@@ -177,8 +179,7 @@ pub const ANALYTICS_THIS_SESSION: &str = "This recording is read-only, so Battle
 pub const ANALYTICS_STILL_RECORDING: &str = "This recording is still open for recording, so BattlePlan has not updated its analytics, and views that need them say so. They update when it is opened after the recorder has finished it.";
 pub const ANALYTICS_NOT_UPDATED: &str = "BattlePlan could not update this recording's analytics, so views that need them say so. Opening it again tries once more.";
 
-pub fn analytics_notice(views: &replay::campaign::recorded::Views) -> Option<&'static str> {
-    use replay::campaign::recorded::Views;
+pub fn analytics_notice(views: &Views) -> Option<&'static str> {
     match views {
         Views::Current | Views::Updating | Views::Stale { .. } => None,
         Views::ThisSession => Some(ANALYTICS_THIS_SESSION),
@@ -199,18 +200,18 @@ impl Native {
     }
 
     pub fn open(path: &Path, campaign: RecordingId, joins: &Joins) -> Result<Opened, String> {
-        Self::open_with(path, campaign, joins, &replay::campaign::recorded::OpenControl::default()).map(|(opened, _)| opened)
+        Self::open_with(path, campaign, joins, &OpenControl::default()).map(|(opened, _)| opened)
     }
 
-    pub fn open_with(path: &Path, campaign: RecordingId, joins: &Joins, control: &replay::campaign::recorded::OpenControl) -> Result<(Opened, bool), String> {
-        let (recorded, replaced_in_place) = dashboard_base::stamps::span("open: recording index", || Recorded::open_path_reporting(path, control)).map_err(|error| error.to_string())?;
-        Ok((Self::from_recorded(path, campaign, joins, recorded)?, replaced_in_place))
+    pub fn open_with(path: &Path, campaign: RecordingId, joins: &Joins, control: &OpenControl) -> Result<(Opened, bool), String> {
+        let viewed = dashboard_base::stamps::span("open: recording index", || recorder_forms::recorded::open(path, Threads::bounded(), control)).map_err(|error| error.to_string())?;
+        Ok((Self::from_viewed(path, campaign, joins, viewed)?, false))
     }
 
 
     pub fn open_immediate_in(path: &Path, campaign: RecordingId, joins: &Joins, cache_root: Option<&Path>) -> Result<Opened, String> {
-        let recorded = dashboard_base::stamps::span("open: recording index", || Recorded::open_path_immediate_in(path, replay::campaign::recorded::Threads::bounded(), cache_root)).map_err(|error| error.to_string())?;
-        Self::from_recorded(path, campaign, joins, recorded)
+        let viewed = dashboard_base::stamps::span("open: recording index", || recorder_forms::recorded::open_immediate(path, Threads::bounded(), cache_root)).map_err(|error| error.to_string())?;
+        Self::from_viewed(path, campaign, joins, viewed)
     }
 
     pub fn refresh_analytics(
@@ -218,15 +219,15 @@ impl Native {
         path: &Path,
         campaign: RecordingId,
         joins: &Joins,
-        control: &replay::campaign::recorded::OpenControl,
+        control: &OpenControl,
         on_waiting: impl Fn(),
-    ) -> Result<Result<(Opened, bool), replay::campaign::recorded::Views>, std::io::Error> {
-        match Recorded::refresh_from_reader(path, replay::campaign::recorded::Threads::bounded(), control, on_waiting, Some(self.recorded()))? {
-            replay::campaign::recorded::Refreshed::Updated { recorded, replaced_in_place } => match Self::from_recorded(path, campaign, joins, *recorded) {
+    ) -> Result<Result<(Opened, bool), Views>, std::io::Error> {
+        match recorder_forms::recorded::refresh(path, Threads::bounded(), control, on_waiting, Some(self.recorded()))? {
+            Refreshed::Updated { viewed, replaced_in_place } => match Self::from_viewed(path, campaign, joins, *viewed) {
                 Ok(opened) => Ok(Ok((opened, replaced_in_place))),
-                Err(why) => Ok(Err(replay::campaign::recorded::Views::NotUpdated(why))),
+                Err(why) => Ok(Err(Views::NotUpdated(why))),
             },
-            replay::campaign::recorded::Refreshed::Kept(views) => Ok(Err(views)),
+            Refreshed::Kept(views) => Ok(Err(views)),
         }
     }
 
@@ -235,7 +236,7 @@ impl Native {
         shard_path: &Path,
         groups: &[String],
     ) -> Option<Self> {
-        let updated = self.recorded().attach_overlay_path_for_groups(shard_path, groups)?;
+        let Viewed { recorded: updated, views } = recorder_forms::recorded::attach_overlay_path_for_groups(self.recorded(), shard_path, groups)?;
         let tables = recording_facts::Scope::of(updated.reader());
         let mut next_lives = HashMap::new();
         for (&branch, held) in self.lives.lock().unwrap_or_else(PoisonError::into_inner).iter() {
@@ -263,6 +264,7 @@ impl Native {
         OPEN.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&recorded));
         Some(Self {
             recorded,
+            views,
             choices: self.choices.clone(),
             main: self.main,
             withheld: self.withheld.clone(),
@@ -275,12 +277,13 @@ impl Native {
         })
     }
 
-    fn from_recorded(path: &Path, campaign: RecordingId, joins: &Joins, recorded: Recorded) -> Result<Opened, String> {
+    fn from_viewed(path: &Path, campaign: RecordingId, joins: &Joins, viewed: Viewed) -> Result<Opened, String> {
+        let Viewed { recorded, views } = viewed;
         if hex(&recorded.campaign_id) != campaign {
             return Err(crate::io::CHANGED_WHILE_OPENING.to_owned());
         }
         let withheld = recording_facts::unverified(&recorded.identity, recorded.sessions.iter().map(|session| &session.identity));
-        let identity = dataset::revision_identity(recorded.reader().revision());
+        let identity = recording_line::revision_identity(recorded.reader().revision());
         let (choices, chosen_runs) = chosen(recorded.reader(), joins)?;
         let branches = branches(&recorded, &choices)?;
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
@@ -296,11 +299,11 @@ impl Native {
             }
             None => revision.clone(),
         };
-        let recording = Recording { id: campaign, origin: origin.into_boxed_str(), revision, path: path.to_owned(), name, branches, notices: notices(&recorded), map_levels: Box::default() };
+        let recording = Recording { id: campaign, origin: origin.into_boxed_str(), revision, path: path.to_owned(), name, branches, notices: notices(&recorded, &views), map_levels: Box::default() };
         let tables = recording_facts::Scope::of(recorded.reader());
         let recorded = Arc::new(recorded);
         OPEN.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&recorded));
-        Ok(Opened { native: Native { recorded, choices, main, withheld, tables, lives: Mutex::default(), show_hidden: SHOW_HIDDEN.load(Ordering::Relaxed), memberships: Mutex::default(), map: Mutex::new(None), commands: OnceLock::new() }, recording, identity, choices: chosen_runs })
+        Ok(Opened { native: Native { recorded, views, choices, main, withheld, tables, lives: Mutex::default(), show_hidden: SHOW_HIDDEN.load(Ordering::Relaxed), memberships: Mutex::default(), map: Mutex::new(None), commands: OnceLock::new() }, recording, identity, choices: chosen_runs })
     }
 
     pub fn reader(&self) -> &Reader {
@@ -309,6 +312,10 @@ impl Native {
 
     pub fn recorded(&self) -> &Recorded {
         &self.recorded
+    }
+
+    pub fn views(&self) -> &Views {
+        &self.views
     }
 
     pub fn choices(&self) -> &Choices {

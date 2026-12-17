@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
-use dataset::live::{At, Generation};
+use recording_line::{At, Generation};
 use dataset::tenures::{Tenure, Tenures};
 use recording::{Cell, ColumnId, Field, Hour, Key, Keys, Line, Reader, Scalar, TableId};
 use replay_data::rows::{GroupSpanRow as Span, TableId as Recorded};

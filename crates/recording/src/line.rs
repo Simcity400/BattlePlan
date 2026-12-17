@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::source::{Parent, RunInfo};
 use crate::{BranchId, Frontier, Gap, Hour, Join, Line, Place, Refused, RunId, Stretch};
 
-pub const JOIN_GAP: &str = dataset::live::GAP;
+pub const JOIN_GAP: &str = recording_line::GAP;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Evidence {
@@ -170,7 +170,7 @@ pub(crate) fn resolve(runs: &[RunInfo], branch: BranchId, choices: &Choices) -> 
     }
     let gaps = fill_gaps(&stretches, gaps);
     let tuples: Vec<(u32, i32, i32)> = stretches.iter().map(|stretch| (stretch.run.0, stretch.first, stretch.last)).collect();
-    let id = dataset::live::line_of(branch, tip.0, &tuples);
+    let id = recording_line::line_of(branch, tip.0, &tuples);
     Ok(Resolved { line: Line { id, stretches: stretches.into(), joins: joins.into() }, branch, gaps, live: tip_run.live })
 }
 
