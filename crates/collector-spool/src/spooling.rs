@@ -2374,7 +2374,7 @@ struct Statistics {
     callback_tail: crate::slow_hours::Recorder,
     conversion: collector_capture::pack_conversion::Conversion,
     dropped_frames: u64,
-    truncated_tables: usize,
+    truncated_hours: u64,
     pool_bytes: u64,
     previous: Option<(String, BranchId, i32, i64)>,
     interval_hours: u64,
@@ -2398,7 +2398,7 @@ impl Default for Statistics {
             callback_tail: crate::slow_hours::Recorder::default(),
             conversion: collector_capture::pack_conversion::Conversion::default(),
             dropped_frames: 0,
-            truncated_tables: 0,
+            truncated_hours: 0,
             pool_bytes: 0,
             previous: None,
             interval_hours: 0,
@@ -2449,13 +2449,13 @@ struct CapturedStatistics {
     tables: Option<[(TableId, u64); 4]>,
     pool_bytes: u64,
     dropped_frames: u64,
-    truncated_tables: usize,
+    truncated: bool,
 }
 
 impl CapturedStatistics {
     fn capture(captured: &Captured) -> io::Result<Self> {
         let extended_outcomes = captured.extended.outcomes();
-        let truncated_tables = [
+        let truncated = [
             captured.countries_result,
             captured.links_result,
             captured.provinces_result,
@@ -2475,8 +2475,7 @@ impl CapturedStatistics {
                 extended_outcomes[table.index()]
             }
         }))
-        .filter(|outcome| matches!(outcome, Outcome::Truncated { .. }))
-        .count();
+        .any(|outcome| matches!(outcome, Outcome::Truncated { .. }));
         #[cfg(feature = "phase_cpu")]
         // SAFETY: The sole spool publishes timing for the completed frame.
         unsafe {
@@ -2491,7 +2490,7 @@ impl CapturedStatistics {
                 .then(|| crate::slow_hours::top_tables(&captured.table_ns)),
             pool_bytes: captured.pool_bytes,
             dropped_frames: captured.dropped_frames,
-            truncated_tables,
+            truncated,
         })
     }
 
@@ -2507,7 +2506,7 @@ impl CapturedStatistics {
         )?;
         stats.pool_bytes = self.pool_bytes;
         stats.dropped_frames = self.dropped_frames;
-        stats.truncated_tables = self.truncated_tables;
+        stats.truncated_hours += u64::from(self.truncated);
         Ok(())
     }
 }
@@ -4726,7 +4725,7 @@ impl<S: Schedule> Processor<S> {
             "hours_per_second": if stats.interval_qpc == 0 { 0.0 } else {
                 stats.interval_hours as f64 * self.session.qpc_frequency as f64 / stats.interval_qpc as f64
             },
-            "truncated_tables": stats.truncated_tables,
+            "truncated_hours": stats.truncated_hours,
             "dropped_frames": stats.dropped_frames, "pool_bytes": stats.pool_bytes,
             "write_errors": stats.errors, "last_error": &stats.last_error,
             "build": collector_primitives::build_gate::status(),
@@ -7387,6 +7386,24 @@ mod tests {
         assert_eq!(stats.total_ns, 123);
         assert_eq!(stats.pool_bytes, 789);
         assert_eq!(stats.dropped_frames, 2);
+    }
+
+    #[test]
+    fn hours_with_a_truncated_table_are_counted_for_the_whole_session() {
+        let whole = captured(10);
+        let mut cut = captured(11);
+        cut.links_result = Outcome::Truncated {
+            len: 0,
+            unread_rows: 442,
+        };
+        let mut stats = Statistics::default();
+        for frame in [&whole, &cut, &whole] {
+            CapturedStatistics::capture(frame)
+                .unwrap()
+                .record(&mut stats)
+                .unwrap();
+        }
+        assert_eq!(stats.truncated_hours, 1);
     }
 
     #[test]
