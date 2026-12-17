@@ -58,7 +58,7 @@ fn empty_qualified_victory_point_suppresses_bare_retry_and_uses_state() {
             province: 1,
             ..Default::default()
         },
-        |key| {
+        |key, _| {
             keys.push(key.to_owned());
             Ok(Some(
                 if key == "original/mod_VICTORY_POINTS_1" {
@@ -82,7 +82,7 @@ fn empty_qualified_victory_point_suppresses_bare_retry_and_uses_state() {
 fn unresolved_and_reserved_owners_refuse_before_bare_content_lookup() {
     for (owner, reason) in [(99, "owner 99 is unresolved"), (0, "ReservedCountryNaming")] {
         assert!(
-            victory_point(&frame(owner), 1, |_| panic!(
+            victory_point(&frame(owner), 1, |_, _| panic!(
                 "unknown owner must not choose a content key"
             ))
             .unwrap_err()
@@ -94,7 +94,7 @@ fn unresolved_and_reserved_owners_refuse_before_bare_content_lookup() {
         reason: "original-tag recording gap".into(),
     };
     assert!(
-        victory_point(&missing, 1, |_| panic!(
+        victory_point(&missing, 1, |_, _| panic!(
             "missing recording is not absent content"
         ))
         .unwrap_err()
@@ -103,7 +103,7 @@ fn unresolved_and_reserved_owners_refuse_before_bare_content_lookup() {
     let mut no_state = frame(11);
     *no_state.tables[TableId::States.index()] = TableView::Complete(TableRows::States(vec![]));
     assert!(
-        victory_point(&no_state, 1, |_| panic!(
+        victory_point(&no_state, 1, |_, _| panic!(
             "missing state is not absent content"
         ))
         .unwrap_err()
@@ -120,7 +120,7 @@ fn unresolved_and_reserved_owners_refuse_before_bare_content_lookup() {
         });
     }
     assert!(
-        victory_point(&ambiguous, 1, |_| panic!(
+        victory_point(&ambiguous, 1, |_, _| panic!(
             "ambiguous owner cannot select a tag"
         ))
         .unwrap_err()
@@ -138,7 +138,7 @@ fn empty_state_scope_and_building_location_keep_absence() {
         };
         assert_eq!(state(&frame(11), &scope), Ok(None));
         assert_eq!(
-            location(&frame(11), &scope, |_| panic!(), |_| panic!()).as_deref(),
+            location(&frame(11), &scope, |_, _| panic!(), |_| panic!()).as_deref(),
             Ok("no_target_name")
         );
     }
@@ -187,7 +187,7 @@ fn original_tag_selection_keeps_original_current_empty_and_invalid_inputs_distin
         rows[0].original_tag = Recorded::Value(Some(Vec::new()));
     }
     assert_eq!(
-        victory_point(&observed, 1, |key| {
+        victory_point(&observed, 1, |key, _| {
             assert_eq!(key, "current/mod_VICTORY_POINTS_1");
             Ok(Some("current target".into()))
         }),
@@ -200,7 +200,7 @@ fn original_tag_selection_keeps_original_current_empty_and_invalid_inputs_distin
         rows[0].original_tag = Recorded::Value(Some(Vec::new()));
     }
     assert_eq!(
-        victory_point(&observed, 1, |key| {
+        victory_point(&observed, 1, |key, _| {
             assert_eq!(key, "_VICTORY_POINTS_1");
             Ok(Some("empty exact prefix".into()))
         }),
@@ -230,7 +230,7 @@ fn a_known_zero_state_owner_uses_the_reserved_exact_getter_without_positive_tabl
             },
         ]));
     assert_eq!(
-        victory_point(&observed, 1, |key| {
+        victory_point(&observed, 1, |key, _| {
             assert_eq!(key, "RESERVED_ORIGINAL_VICTORY_POINTS_1");
             Ok(Some("reserved target".into()))
         }),
@@ -265,7 +265,7 @@ fn recorded_null_province_state_is_absent_without_inventing_an_owner_tag() {
         assert_eq!(state(&observed, &scope), Ok(None));
     }
     assert!(
-        victory_point(&observed, 1, |_| panic!(
+        victory_point(&observed, 1, |_, _| panic!(
             "reserved owner's tag is unrecorded"
         ))
         .unwrap_err()

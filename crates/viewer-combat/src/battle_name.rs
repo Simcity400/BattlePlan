@@ -58,12 +58,13 @@ fn province_name(
     let tag = province.vp_tag.as_deref().map_err(|reason| {
         format!("province {id}'s qualified victory point key needs a tag, but {reason}")
     })?;
-    let chosen = [
-        format!("{tag}_VICTORY_POINTS_{id}"),
-        format!("VICTORY_POINTS_{id}"),
-    ]
-    .into_iter()
-    .find(|key| loc.get(key).is_some());
+    let variant = format!("{tag}_VICTORY_POINTS_{id}");
+    let generic = format!("VICTORY_POINTS_{id}");
+    let chosen = if loc.defines(&variant) {
+        Some(variant)
+    } else {
+        loc.get(&generic).is_some().then_some(generic)
+    };
     if let Some(key) = chosen {
         let text = token(icons, loc, key.as_bytes())?;
         if !text.is_empty() {

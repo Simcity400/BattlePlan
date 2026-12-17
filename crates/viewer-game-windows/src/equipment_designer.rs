@@ -2633,7 +2633,8 @@ pub(super) fn loc_or<'a>(localisation: &'a Localisation, key: &'a str) -> String
 fn loc_for_tag(localisation: &Localisation, tag: &str, key: &str) -> String {
     if !tag.is_empty() {
         let prefixed = format!("{}_{key}", tag.to_ascii_uppercase());
-        if let Some(text) = localisation.get(&prefixed)
+        if localisation.defines(&prefixed)
+            && let Some(text) = localisation.get(&prefixed)
             && !text.is_empty()
         {
             return text.to_owned();

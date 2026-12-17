@@ -766,6 +766,10 @@ impl<'a> Loc<'a> {
         self.localisation.get(key).is_some()
     }
 
+    pub fn holds(&self, key: &str) -> bool {
+        self.localisation.defines(key)
+    }
+
     pub fn get(&self, key: &str) -> String {
         match self.localise(key) {
             Ok(text) if !text.is_empty() => text,
@@ -1216,9 +1220,12 @@ fn resolve_trait_name(
     loc: &Loc<'_>,
 ) -> String {
     let candidates = trait_def.name_candidates(org_token, &trait_def.token, owner_tag);
-    match candidates.iter().find(|candidate| loc.has(candidate)) {
+    let Some((generic, variants)) = candidates.split_last() else {
+        return loc.get(&trait_def.token);
+    };
+    match variants.iter().find(|candidate| loc.holds(candidate)) {
         Some(key) => loc.get(key),
-        None => loc.get(candidates.last().map_or(trait_def.token.as_str(), String::as_str)),
+        None => loc.get(generic),
     }
 }
 

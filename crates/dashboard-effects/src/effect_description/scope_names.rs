@@ -43,7 +43,7 @@ impl Renderer<'_, '_, '_> {
             .slot(owner)
             .ok_or("country links lacks project owner")?;
         let tagged = format!("{}_{key}", self.tag(country)?);
-        let key = if self.context.localisation.get(&tagged).is_some() {
+        let key = if self.context.localisation.defines(&tagged) {
             &tagged
         } else {
             key

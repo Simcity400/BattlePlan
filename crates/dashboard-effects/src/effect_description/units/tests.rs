@@ -2535,3 +2535,27 @@ fn units_equipment_role_branches() {
         assert!(out.refusals.is_empty());
     }
 }
+
+#[test]
+fn the_equipment_name_adapter_falls_back_from_a_dropped_country_variant_and_keeps_a_withheld_ones_reason() {
+    use crate::variant_names::localise_for;
+    let dropped = "the text is not recorded: Utility replaced localisation/english/equipment_l_english.yml, and what it dropped is not recorded";
+    let localisation: Localisation = [("mod_rifle", "Generic rifle")]
+        .iter()
+        .map(|(key, text)| (key.to_string(), text.to_string()))
+        .collect();
+    let missed = localisation.clone().withholding("", dropped);
+    let texts = EquipmentTexts::new(&missed, "english");
+    assert_eq!(
+        localise_for(&texts, Some("GER"), "mod_rifle").as_deref(),
+        Some("Generic rifle"),
+        "a country variant a mod might have dropped falls back to the generic name"
+    );
+    let withheld = localisation.withholding("GER_mod_rifle", dropped);
+    let texts = EquipmentTexts::new(&withheld, "english");
+    assert_eq!(localise_for(&texts, Some("GER"), "mod_rifle"), None, "a withheld variant is never passed over");
+    assert!(
+        texts.refusal().is_some_and(|why| why.contains("Utility")),
+        "the effect keeps why the name is withheld"
+    );
+}

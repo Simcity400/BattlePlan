@@ -519,7 +519,7 @@ impl Renderer<'_, '_, '_> {
         candidate.extend_from_slice(key);
         let candidate_defined = std::str::from_utf8(&candidate)
             .ok()
-            .is_some_and(|candidate| self.context.localisation.get(candidate).is_some());
+            .is_some_and(|candidate| self.context.localisation.defines(candidate));
         self.localised(
             if candidate_defined { &candidate } else { key },
             &[],

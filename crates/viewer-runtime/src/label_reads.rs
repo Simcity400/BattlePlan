@@ -42,9 +42,12 @@ pub fn label_name(
     if let Some(bytes) = recorded.filter(|bytes| overrides_ladder(bytes)) {
         return localisation.localise(bytes).map(Some);
     }
-    let Some(key) = victory_point_keys(tag, province)
-        .into_iter()
-        .find(|key| localisation.get(key).is_some())
+    let keys = victory_point_keys(tag, province);
+    let (generic, variants) = keys.split_last().expect("the generic victory point key");
+    let Some(key) = variants
+        .iter()
+        .find(|key| localisation.defines(key))
+        .or_else(|| localisation.get(generic).is_some().then_some(generic))
     else {
         return Ok(None);
     };

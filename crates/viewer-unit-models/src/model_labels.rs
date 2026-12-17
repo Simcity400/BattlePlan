@@ -117,7 +117,7 @@ impl<'a> Labels<'a> {
         prefixed.extend_from_slice(key);
         let defined = std::str::from_utf8(&prefixed)
             .ok()
-            .is_some_and(|text| self.localisation.get(text).is_some());
+            .is_some_and(|text| self.localisation.defines(text));
         self.localise(if defined { &prefixed } else { key })
     }
 

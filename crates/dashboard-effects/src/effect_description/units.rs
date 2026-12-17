@@ -68,19 +68,43 @@ fn variant_version(variant: &VariantDefinitionRow) -> Result<u8, String> {
         .copied()
 }
 
-struct EquipmentTexts<'a>(&'a Localisation, &'a str);
+struct EquipmentTexts<'a> {
+    localisation: &'a Localisation,
+    language: &'a str,
+    refused: std::cell::RefCell<Option<String>>,
+}
+
+impl<'a> EquipmentTexts<'a> {
+    fn new(localisation: &'a Localisation, language: &'a str) -> Self {
+        Self { localisation, language, refused: std::cell::RefCell::new(None) }
+    }
+
+    fn refusal(&self) -> Option<String> {
+        self.refused.take()
+    }
+}
 
 impl crate::variant_names::Texts for EquipmentTexts<'_> {
     fn has(&self, key: &str) -> bool {
-        self.0.get(key).is_some()
+        self.localisation.get(key).is_some()
+    }
+
+    fn holds(&self, key: &str) -> bool {
+        self.localisation.defines(key)
     }
 
     fn text(&self, key: &str) -> Option<String> {
-        self.0.localise_with(key.as_bytes(), &[]).ok()
+        match self.localisation.localise_with(key.as_bytes(), &[]) {
+            Ok(text) => Some(text),
+            Err(why) => {
+                self.refused.replace(Some(why.to_string()));
+                None
+            }
+        }
     }
 
     fn stored_text(&self, text: &str, what: &str) -> Result<String, String> {
-        crate::scripted_text::stored_text(self.0, self.1, text.as_bytes(), what)
+        crate::scripted_text::stored_text(self.localisation, self.language, text.as_bytes(), what)
     }
 }
 
@@ -452,14 +476,12 @@ impl Renderer<'_, '_, '_> {
     }
 
     fn units_variant_name(&self, variant: &VariantDefinitionRow) -> Result<String, String> {
-        crate::variant_names::variant_name(
-            &self.units_variant_raw(variant)?,
-            Some(&EquipmentTexts(
-                self.context.localisation,
-                self.context.text.recorded_language(),
-            )),
-        )?
-        .ok_or_else(|| "shared equipment variant-name formatter cannot represent the name".into())
+        let texts = EquipmentTexts::new(self.context.localisation, self.context.text.recorded_language());
+        crate::variant_names::variant_name(&self.units_variant_raw(variant)?, Some(&texts))?.ok_or_else(|| {
+            texts
+                .refusal()
+                .unwrap_or_else(|| "shared equipment variant-name formatter cannot represent the name".into())
+        })
     }
 
     fn units_available_variants(
@@ -855,7 +877,7 @@ impl Renderer<'_, '_, '_> {
                 scopes,
             )?;
             let raw = self.units_variant_raw(&variant)?;
-            let name = match raw.own_name(Some(&EquipmentTexts(
+            let name = match raw.own_name(Some(&EquipmentTexts::new(
                 self.context.localisation,
                 self.context.text.recorded_language(),
             )))? {

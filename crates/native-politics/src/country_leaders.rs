@@ -185,7 +185,7 @@ impl CountryLeaders {
         }
         let generated = |tag: &str| {
             let key = format!("{tag}_{}_party", ruling.token);
-            self.names.has(&key).then(|| self.names.text(&key))
+            self.names.holds(&key).then(|| self.names.text(&key))
         };
         if let Some(name) = generated(tag) {
             return name;
