@@ -208,7 +208,11 @@ impl Native {
     }
 
     pub fn open_immediate(path: &Path, campaign: RecordingId, joins: &Joins) -> Result<Opened, String> {
-        let recorded = dashboard_base::stamps::span("open: recording index", || Recorded::open_path_immediate(path, replay::campaign::recorded::Threads::bounded())).map_err(|error| error.to_string())?;
+        Self::open_immediate_in(path, campaign, joins, None)
+    }
+
+    pub fn open_immediate_in(path: &Path, campaign: RecordingId, joins: &Joins, cache_root: Option<&Path>) -> Result<Opened, String> {
+        let recorded = dashboard_base::stamps::span("open: recording index", || Recorded::open_path_immediate_in(path, replay::campaign::recorded::Threads::bounded(), cache_root)).map_err(|error| error.to_string())?;
         Self::from_recorded(path, campaign, joins, recorded)
     }
 

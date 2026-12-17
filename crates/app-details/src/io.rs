@@ -314,6 +314,15 @@ pub fn open_watched_immediate(
     joins: &app_state::session::Joins,
     between: impl FnOnce() -> Result<(), String>,
 ) -> Result<(Recording, Reader), String> {
+    open_watched_immediate_in(path, joins, None, between)
+}
+
+pub fn open_watched_immediate_in(
+    path: &Path,
+    joins: &app_state::session::Joins,
+    cache_root: Option<&Path>,
+    between: impl FnOnce() -> Result<(), String>,
+) -> Result<(Recording, Reader), String> {
     off_frame();
     if !replay_files::recording_files::is_recording(path) {
         return Err(NOT_A_RECORDING.into());
@@ -327,7 +336,7 @@ pub fn open_watched_immediate(
     if revision_of(path).as_ref() != Some(&before) {
         return Err(CHANGED_WHILE_OPENING.to_owned());
     }
-    let read = open_native_immediate(path, id, joins)?;
+    let read = open_native_immediate_in(path, id, joins, cache_root)?;
     if revision_of(path).as_ref() != Some(&before) {
         return Err(CHANGED_WHILE_OPENING.to_owned());
     }
@@ -407,7 +416,16 @@ fn open_native_immediate(
     id: RecordingId,
     joins: &app_state::session::Joins,
 ) -> Result<(Recording, Reader), String> {
-    let opened = crate::native::Native::open_immediate(path, id, joins)?;
+    open_native_immediate_in(path, id, joins, None)
+}
+
+fn open_native_immediate_in(
+    path: &Path,
+    id: RecordingId,
+    joins: &app_state::session::Joins,
+    cache_root: Option<&Path>,
+) -> Result<(Recording, Reader), String> {
+    let opened = crate::native::Native::open_immediate_in(path, id, joins, cache_root)?;
     Ok(wrap_opened(path, opened))
 }
 

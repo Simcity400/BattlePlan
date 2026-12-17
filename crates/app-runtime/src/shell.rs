@@ -2090,9 +2090,8 @@ impl Shell {
                 .analytics_refreshes
                 .iter()
                 .find(|(_, entry)| matches!(entry.work, RefreshWork::Running(_)))
-                .or_else(|| self.analytics_refreshes.iter().next())
             else {
-                break;
+                continue;
             };
             let mut done = None;
             while let Ok(signal) = entry.rx.recv() {
@@ -10710,7 +10709,7 @@ mod tests {
         dashboard_base::test_fixtures::fixture_recording(&path, campaign.as_bytes(), 8);
         let original_bytes = std::fs::read(&path).unwrap();
 
-        let (recording, reader) = crate::io::open_watched_immediate(&path, &app_state::session::Joins::new(), || Ok(())).unwrap();
+        let (recording, reader) = crate::io::open_watched_immediate_in(&path, &app_state::session::Joins::new(), Some(&cache_root), || Ok(())).unwrap();
         assert!(matches!(reader.native().recorded().views, replay::campaign::recorded::Views::Stale { .. }));
 
         let cancel = Arc::new(AtomicBool::new(false));

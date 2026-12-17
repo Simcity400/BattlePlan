@@ -329,7 +329,7 @@ pub fn load_overlays_in(root: &Path, primary: &RecordingFile) -> Vec<Arc<Recordi
     if paths.is_empty() {
         return Vec::new();
     }
-    if owned {
+    if can_clean {
         touch_used(&dir);
     }
     let mut overlays = Vec::with_capacity(paths.len());

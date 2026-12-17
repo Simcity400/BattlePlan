@@ -766,7 +766,7 @@ struct Seed {
 }
 
 impl Seed {
-    fn open(asked: &Asked, pictured: &Path, branch: u64, hour: i32, agent: &Path, work_root: PathBuf, guard: Vec<PathBuf>) -> Result<Self, Failure> {
+    fn open(asked: &Asked, pictured: &Path, branch: u64, hour: i32, agent: &Path, work_root: PathBuf, guard: Vec<PathBuf>, cache_root: Option<&Path>) -> Result<Self, Failure> {
         let cache = sessions::shared_cache(agent);
         std::fs::create_dir_all(&cache).map_err(|error| Failure::failed("agent.folder", format!("{}: {error}", cache.display())))?;
         let data_root = work_root.join("data");
@@ -778,7 +778,7 @@ impl Seed {
         let args = crate::args::Args { data: Some(data_root), headless: true, game: game.clone(), user: user.clone(), ..crate::args::Args::default() };
         let (folders, set_aside) = crate::entry::folders(&args, chosen).map_err(|why| Failure::failed("session.failedToStart", why))?;
         let overrides = crate::entry::overrides(&args, set_aside);
-        let (recording, reader) = crate::io::open_watched_immediate(pictured, &Default::default(), || Ok(())).map_err(|why| data::open_failure(pictured, &why, data::Unopened::of_file(pictured)))?;
+        let (recording, reader) = crate::io::open_watched_immediate_in(pictured, &Default::default(), cache_root, || Ok(())).map_err(|why| data::open_failure(pictured, &why, data::Unopened::of_file(pictured)))?;
         let reader = Arc::new(reader);
         viewer_runtime::parallel::name_shared_pool();
         let instance = viewer::embed::instance();
@@ -1313,7 +1313,7 @@ fn run_inner(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
     std::fs::create_dir_all(&asked.out).map_err(|error| Failure::failed("write.failed", format!("{}: {error}", asked.out.display())))?;
     let jobs = plan_jobs(&asked, &pictured, &guard, &pages, &views);
     let page_infos: Vec<PageInfo> = pages.into_iter().map(|(info, _)| info).collect();
-    let seed = Seed::open(&asked, &pictured, history.branch, hour, &agent, folder, guard)?;
+    let seed = Seed::open(&asked, &pictured, history.branch, hour, &agent, folder, guard, cache_root.as_deref())?;
     let started = AtomicUsize::new(0);
     let done = work(&jobs, &page_infos, &views, &asked.out, asked.parallel, &seed, &started, ctx.progress, ctx.cancel);
     if ctx.cancel.load(Ordering::Acquire) {
