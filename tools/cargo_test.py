@@ -355,6 +355,19 @@ class Routing(unittest.TestCase):
                 self.assertIsNone(cargo.local_env(args, {"PATH": "x"}))
         self.assertIsNone(cargo.local_env(["build", "--release"], {"MBX_SCHEDULER_PRIORITY": "normal"}))
 
+    def test_a_local_test_run_gets_the_pinned_shader_compiler_ci_gives_it(self):
+        import ci
+        named = {ci.SHADER_COMPILER_ENV: "already"}
+        with mock.patch.object(ci, "fetch_shader_compiler", return_value=0) as fetch:
+            self.assertIsNone(cargo.shader_compiler(["clippy", "-p", "app-shell"], {}))
+            self.assertIsNone(cargo.shader_compiler(["test", "-p", "app-shell"], named))
+            fetch.assert_not_called()
+            staged = cargo.shader_compiler(["test", "-p", "app-shell"], {"CARGO_TARGET_DIR": "somewhere"})
+            self.assertEqual(staged, Path("somewhere") / "shader-compiler")
+            self.assertEqual(fetch.call_args.args[0], staged)
+        with mock.patch.object(ci, "fetch_shader_compiler", return_value=3), self.assertRaises(SystemExit):
+            cargo.shader_compiler(["test"], {})
+
     def test_clippy_changed_expands_only_touched_crates(self):
         with mock.patch.object(cargo, "changed_crates", return_value=["viewer", "widget-bars"]) as changed:
             expanded = cargo.expand_changed_clippy(["clippy", "--changed", "--base", "origin/main", "--", "-D", "warnings"], ROOT)

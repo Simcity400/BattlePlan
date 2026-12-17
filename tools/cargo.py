@@ -157,12 +157,35 @@ def local_env(args, environ=None):
     return {**base, "MBX_SCHEDULER_PRIORITY": "low"}
 
 
+def shader_compiler(args, environ=None):
+    """The folder holding the pinned shader compiler for a local test run, fetched as CI fetches it, so
+    a test's app compiles the same shaders here as there. None when the command runs no tests or the
+    caller already named a folder."""
+    import ci
+    base = os.environ if environ is None else environ
+    if args[:1] != ["test"] or ci.SHADER_COMPILER_ENV in base:
+        return None
+    cache = ci.cargo_target_dir(ci.ROOT, base) / "shader-compiler"
+    with tempfile.TemporaryDirectory(prefix="dxc-") as folder:
+        log = Path(folder) / "fetch.log"
+        code = ci.fetch_shader_compiler(cache, log, root=ci.ROOT)
+        if code != 0:
+            detail = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+            raise SystemExit(f"The pinned shader compiler could not be fetched into {cache} (exit {code}); tests "
+                             f"that draw would not match CI. Set {ci.SHADER_COMPILER_ENV} to a folder holding it.\n{detail}")
+    return cache
+
+
 def run_local(args, slot):
     """Cargo inherits the slot so it still counts if the scheduling process is terminated."""
     program = shutil.which("cargo")
     if program is None:
         raise FileNotFoundError("cargo is not on PATH")
     env = local_env(args)
+    staged = shader_compiler(args)
+    if staged is not None:
+        import ci
+        env = {**(os.environ if env is None else env), ci.SHADER_COMPILER_ENV: str(staged)}
     if slot is None:
         return subprocess.call([program, *args], env=env)
     slots = slot if isinstance(slot, tuple) else (slot,)
