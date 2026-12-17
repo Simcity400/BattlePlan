@@ -1467,6 +1467,26 @@ pub fn cli(argv: Vec<OsString>) -> u8 {
             }
         };
     }
+    let ran = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("battleplan command".into())
+            .stack_size(crate::window::FRAME_STACK)
+            .spawn_scoped(scope, || run_command(&request))
+            .map(|command| command.join())
+    });
+    match ran {
+        Ok(Ok(exit)) => exit,
+        Ok(Err(panic)) => std::panic::resume_unwind(panic),
+        Err(error) => {
+            let reply = Reply::failed(Failure::internal(format!("the command could not start: {error}")));
+            let exit = reply.exit();
+            print_reply(reply, request.command.name, request.pretty);
+            exit
+        }
+    }
+}
+
+fn run_command(request: &Request) -> u8 {
     let progress_on = request.progress;
     let progress = move |value: Value| {
         if progress_on {
@@ -1476,10 +1496,10 @@ pub fn cli(argv: Vec<OsString>) -> u8 {
     };
     let cancel = Arc::default();
     let mut ctx = Ctx { progress: &progress, cancel: &cancel, local: None, started: None };
-    if let Some(exit) = stream_cli_data_read(&request, &ctx) {
+    if let Some(exit) = stream_cli_data_read(request, &ctx) {
         return exit;
     }
-    let reply = execute(&request, &mut ctx);
+    let reply = execute(request, &mut ctx);
     let exit = reply.exit();
     print_reply(reply, request.command.name, request.pretty);
     exit
