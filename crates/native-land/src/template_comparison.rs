@@ -115,7 +115,6 @@ pub static DEFAULT: View = View {
     kind: KIND,
     view: "default",
     title: "Template Comparison",
-    group: "Army",
     label: "Table",
     family: Family::Table,
     reads: READS,

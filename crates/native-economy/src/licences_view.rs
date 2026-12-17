@@ -130,7 +130,6 @@ pub static LICENCES_VIEW: View = View {
     kind: "production-licences",
     view: "default",
     title: "Production Licences",
-    group: "Economy",
     label: "Flow",
     family: Family::Flow,
     reads: READS,

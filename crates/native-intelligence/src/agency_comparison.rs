@@ -100,7 +100,6 @@ pub static DEFAULT: View = View {
     kind: "agency-comparison",
     view: "default",
     title: "Agency Comparison",
-    group: "Intelligence",
     label: "Table",
     family: Family::Table,
     reads: READS,

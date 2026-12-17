@@ -1803,7 +1803,7 @@ pub fn catalogue(shell: &Shell, path: &Path) -> Result<(), String> {
                     json!({ "name": option.name, "kind": kind })
                 })
                 .collect();
-            json!({ "kind": view.kind, "view": view.view, "title": view.title, "group": view.group, "options": options })
+            json!({ "kind": view.kind, "view": view.view, "title": view.title, "options": options })
         })
         .collect();
     let countries: Vec<Value> = shell.countries_shown().map(|((_, list), _)| list.iter().map(|country| json!({ "tag": country.tag, "slot": country.slot, "name": country.name })).collect()).unwrap_or_default();

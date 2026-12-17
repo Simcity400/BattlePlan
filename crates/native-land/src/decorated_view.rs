@@ -163,7 +163,6 @@ pub static TABLE: View = View {
     kind: "most-decorated-divisions",
     view: "default",
     title: "Most Decorated Divisions",
-    group: "Army",
     label: "Table",
     family: Family::Table,
     reads: &[Read { dataset: &DECORATED, params: &[] }, Read { dataset: &DIVISION_CHOICES_DESC, params: &[] }, views::series::HOLDERS],

@@ -537,7 +537,6 @@ pub static EVENTS: View = View {
     kind: "world-tension",
     view: "events",
     title: "World Tension",
-    group: "Diplomacy",
     label: "Threat Events",
     family: Family::Table,
     reads: READS,

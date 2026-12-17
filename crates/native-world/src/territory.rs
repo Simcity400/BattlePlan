@@ -275,7 +275,6 @@ pub static RACE: View = View {
     kind: "territory",
     view: "race",
     title: "Territory",
-    group: "World",
     label: "Race",
     family: Family::Bars,
     reads: READS,

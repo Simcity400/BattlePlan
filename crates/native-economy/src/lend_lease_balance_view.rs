@@ -14,7 +14,6 @@ pub static BALANCE_VIEW: View = View {
     kind: "lend-lease-balance",
     view: "default",
     title: "Lend-Lease Balance",
-    group: "Economy",
     label: "Butterfly",
     family: Family::Bars,
     reads: &[Read { dataset: &LEND_LEASE_BALANCE, params: &[] }],

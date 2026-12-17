@@ -103,7 +103,6 @@ pub static LEND_LEASE_VIEW: View = View {
     kind: "lend-lease-agreements",
     view: "default",
     title: "Lend-Lease Agreements",
-    group: "Economy",
     label: "Table",
     family: Family::Table,
     reads: READS,

@@ -47,8 +47,8 @@ From format 1 onward, all changes to raw recorded facts must obey these monotoni
 
 **CI enforcement**: [schema-v1.json](../../crates/recording-format/schema-v1.json) commits the format 1 baseline for every `TableId::ALL` discriminant, its shape, key bit width, and ordered columns. Two checks enforce monotonicity:
 
-- `tools/check-recording-schema.py` (registered as the `recording-schema` job in [ci.toml](../../tools/ci.toml)) validates the baseline structure and verifies that `FORMAT`, every `TableId` discriminant, and `LOGS` remain monotonic extensions of the baseline.
-- `recorded_schema_is_monotonic_extension_of_v1_baseline` in [recorded.rs](../../crates/replay/src/campaign/recorded.rs) compares the compiled `TableId::ALL` schemas (`shape`, `key_bits`, `Kind`, `ColumnKind`) against `schema-v1.json`, failing by table and column name on any breaking removal, rename, reordering, or type change.
+- `every_released_recorded_table_and_column_stays_as_it_was` in [recording_schema.rs](../../crates/app-shell/tests/integration/recording_schema.rs) builds the schema from the compiled `TableId::ALL` (`shape`, `key_bits`, `Kind`, `ColumnKind`) and compares it with `schema-v1.json`, failing by table and column name on any removal, rename, reordering or type change. A new table or trailing column fails until `BATTLEPLAN_BLESS=1` writes it into the file.
+- `tools/check-recording-schema.py` (registered as the `recording-schema` job in [ci.toml](../../tools/ci.toml)) compares `schema-v1.json` with its copy at the merge base, so a pull request that edits the file and the code together still cannot take anything away.
 
 ### 4. What counts as a format change vs. a cache rebuild
 

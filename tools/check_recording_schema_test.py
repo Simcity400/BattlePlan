@@ -14,16 +14,14 @@ def clock(*fields):
 
 class RecordingSchemaTest(unittest.TestCase):
     def test_same_kind_columns_keep_their_positions(self):
-        old, _ = check.validate_schema(clock("seed", "speed"), "base")
-        grown, _ = check.validate_schema(clock("seed", "speed", "hour"), "current")
-        self.assertEqual(check.check_monotonic(old, grown), [])
-        swapped, _ = check.validate_schema(clock("speed", "seed"), "current")
-        errors = check.check_monotonic(old, swapped)
+        old = check.tables_by_id(clock("seed", "speed"))
+        self.assertEqual(check.check_monotonic(old, check.tables_by_id(clock("seed", "speed", "hour"))), [])
+        errors = check.check_monotonic(old, check.tables_by_id(clock("speed", "seed")))
         self.assertTrue(any("Clock" in error and "seed" in error and "speed" in error for error in errors), errors)
 
-    def test_columns_need_a_name(self):
-        _, errors = check.validate_schema(clock("seed", ""), "current")
-        self.assertTrue(any("Clock" in error and "column 1" in error for error in errors), errors)
+    def test_a_removed_table_is_refused(self):
+        errors = check.check_monotonic(check.tables_by_id(clock("seed")), {})
+        self.assertTrue(any("Clock" in error and "removed" in error for error in errors), errors)
 
 
 if __name__ == "__main__":

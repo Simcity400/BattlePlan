@@ -66,7 +66,6 @@ pub static DEFAULT: View = View {
     kind: "operatives-roster",
     view: "default",
     title: "Operatives Roster",
-    group: "Intelligence",
     label: "Table",
     family: Family::Table,
     reads: READS,

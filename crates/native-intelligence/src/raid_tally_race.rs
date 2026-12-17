@@ -93,7 +93,6 @@ pub static RACE: View = View {
     kind: "raid-tally",
     view: "race",
     title: "Raid Tally",
-    group: "Intelligence",
     label: "Race",
     family: Family::Bars,
     reads: READS,

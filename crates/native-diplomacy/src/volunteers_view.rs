@@ -33,7 +33,6 @@ pub static DEFAULT: View = View {
     kind: "volunteers",
     view: "default",
     title: "Volunteers & Expeditionaries",
-    group: "Diplomacy",
     label: "Flow",
     family: Family::Flow,
     reads: READS,

@@ -120,7 +120,6 @@ pub static RACE: View = View {
     kind: "air-force-size",
     view: "race",
     title: "Air Force Size",
-    group: "Air",
     label: "Race",
     family: Family::Bars,
     reads: &[Read { dataset: &crate::air_force_parts::AIR_FORCE_PARTS, params: PARAMS }],

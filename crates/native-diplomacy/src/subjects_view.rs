@@ -256,7 +256,6 @@ pub static DEFAULT: View = View {
     kind: "subjects",
     view: "default",
     title: "Subjects",
-    group: "Diplomacy",
     label: "Timeline",
     family: Family::Timeline,
     reads: &[Read { dataset: &SUBJECTS, params: &[] }, HOLDERS, Read { dataset: &AUTONOMY_TIERS, params: &[] }],

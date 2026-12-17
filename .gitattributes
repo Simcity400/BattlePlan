@@ -3,6 +3,5 @@
 *.toml text eol=lf
 *.md text eol=lf
 *.pub -text
-crates/replay-data/src/rows/registry.golden text eol=lf
 *.png binary
 LICENSES/** text eol=lf

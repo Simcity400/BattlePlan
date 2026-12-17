@@ -61,7 +61,6 @@ const BASE: View = View {
     kind: "bombing-damage-breakdown",
     view: "parts",
     title: TITLE,
-    group: "Air",
     label: "Parts",
     family: Family::Breakdown,
     reads: READS,

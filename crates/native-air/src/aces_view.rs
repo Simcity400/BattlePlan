@@ -181,7 +181,6 @@ pub static DEFAULT: View = View {
     kind: "aces",
     view: "default",
     title: "Aces",
-    group: "Air",
     label: "Table",
     family: Family::Table,
     reads: READS,

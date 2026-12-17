@@ -28,7 +28,6 @@ pub static TIME_VIEW: View = View {
     kind: "resource-balance",
     view: "time",
     title: "Resource Balance",
-    group: "Economy",
     label: "Over Time",
     family: Family::TimeChart,
     reads: &[Read { dataset: &RESOURCE_SERIES, params: &[] }, HOLDERS, Read { dataset: &RESOURCE_NAMES, params: &[] }],

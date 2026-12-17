@@ -105,6 +105,11 @@
           "kind": "Bytes",
           "name": "id",
           "stored": "bytes"
+        },
+        {
+          "kind": "OptionalI32",
+          "name": "start",
+          "stored": "number"
         }
       ],
       "id": 1,
@@ -11499,6 +11504,16 @@
           "kind": "OptionalU32",
           "name": "route_last",
           "stored": "number"
+        },
+        {
+          "kind": "OptionalI64",
+          "name": "built_levels",
+          "stored": "number"
+        },
+        {
+          "kind": "OptionalI64",
+          "name": "repaired_levels",
+          "stored": "number"
         }
       ],
       "id": 264,
@@ -18865,6 +18880,11 @@
           "kind": "OptionalI32",
           "name": "first_repair_tick",
           "stored": "number"
+        },
+        {
+          "kind": "I64",
+          "name": "left_unbuilt",
+          "stored": "number"
         }
       ],
       "id": 461,
@@ -22252,11 +22272,62 @@
           "kind": "Opaque",
           "name": "design",
           "stored": "bytes"
+        },
+        {
+          "kind": "Opaque",
+          "name": "listing",
+          "stored": "bytes"
+        },
+        {
+          "kind": "U32",
+          "name": "cost_modifier",
+          "stored": "number"
+        },
+        {
+          "kind": "Opaque",
+          "name": "adjusters",
+          "stored": "bytes"
         }
       ],
       "id": 530,
       "key_bits": 64,
       "name": "SubunitDesigns",
+      "shape": "state"
+    },
+    {
+      "columns": [
+        {
+          "kind": "I64",
+          "name": "divisions",
+          "stored": "number"
+        },
+        {
+          "kind": "I64",
+          "name": "strength_raw",
+          "stored": "number"
+        },
+        {
+          "kind": "I64",
+          "name": "manpower",
+          "stored": "number"
+        }
+      ],
+      "id": 531,
+      "key_bits": 104,
+      "name": "ArmyGroupTotals",
+      "shape": "state"
+    },
+    {
+      "columns": [
+        {
+          "kind": "Opaque",
+          "name": "content",
+          "stored": "bytes"
+        }
+      ],
+      "id": 532,
+      "key_bits": 32,
+      "name": "TemperatureContent",
       "shape": "state"
     },
     {

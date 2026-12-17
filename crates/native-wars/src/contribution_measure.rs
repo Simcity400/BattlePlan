@@ -169,7 +169,6 @@ pub static MEASURE_VIEW: View = View {
     kind: "war-contribution",
     view: "measure",
     title: "War Contribution",
-    group: "Diplomacy",
     label: "By Measure",
     family: Family::Bars,
     reads: crate::war_choice::READS,

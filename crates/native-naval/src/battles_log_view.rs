@@ -180,7 +180,6 @@ pub static NAVAL_BATTLES: View = View {
     kind: "naval-battles",
     view: "default",
     title: "Naval Battles",
-    group: "Navy",
     label: "Log",
     family: Family::Table,
     reads: READS,

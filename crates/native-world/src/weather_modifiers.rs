@@ -405,7 +405,6 @@ pub static MODIFIERS_VIEW: View = View {
     kind: "weather-by-region",
     view: "modifiers",
     title: "Weather By Region",
-    group: "Air",
     label: "Modifiers",
     family: Family::HeatLanes,
     reads: READS,

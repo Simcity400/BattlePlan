@@ -322,7 +322,6 @@ pub static TABLE: View = View {
     kind: "scoreboard",
     view: "default",
     title: "Scoreboard",
-    group: "Overview",
     label: "Table",
     family: Family::Table,
     reads: READS,

@@ -229,7 +229,6 @@ pub static DEFAULT: View = View {
     kind: "agency-upgrades",
     view: "default",
     title: "Agency Upgrades",
-    group: "Intelligence",
     label: "Upgrades",
     family: Family::Upgrades,
     reads: READS,

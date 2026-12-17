@@ -115,7 +115,6 @@ pub static RACE: View = View {
     kind: "faction-strength",
     view: "race",
     title: "Faction Strength",
-    group: "Diplomacy",
     label: "Race",
     family: Family::Bars,
     reads: READS,

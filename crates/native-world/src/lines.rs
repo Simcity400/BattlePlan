@@ -7,7 +7,7 @@ use widget_data::model::Valid;
 use widget_models::time_chart::{TimeChartDelta, TimeChartModel};
 
 macro_rules! lines {
-    ($view:ident, $look:ident, $project:ident, $step:ident, $kind:literal, $name:literal, $title:literal, $group:literal, $label:literal, $dataset:path, $options:expr) => {
+    ($view:ident, $look:ident, $project:ident, $step:ident, $kind:literal, $name:literal, $title:literal, $label:literal, $dataset:path, $options:expr) => {
         fn $project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
             series::chart(&$look, &Lines::of(options, beside), slice, hour)
         }
@@ -20,7 +20,6 @@ macro_rules! lines {
             kind: $kind,
             view: $name,
             title: $title,
-            group: $group,
             label: $label,
             family: Family::TimeChart,
             reads: &[Read { dataset: &$dataset, params: &[] }, HOLDERS],
@@ -60,7 +59,6 @@ pub static AIR_FORCE_LINES: View = View {
     kind: "air-force-size",
     view: "lines",
     title: "Air Force Size",
-    group: "Air",
     label: "Lines",
     family: Family::TimeChart,
     reads: &[
@@ -93,7 +91,6 @@ pub static NAVY_LINES: View = View {
     kind: "navy-size",
     view: "lines",
     title: "Navy Size",
-    group: "Naval",
     label: "Lines",
     family: Family::TimeChart,
     reads: &[Read { dataset: &crate::navy::NAVY, params: crate::navy::PARAMS }, HOLDERS],
@@ -104,7 +101,7 @@ pub static NAVY_LINES: View = View {
 
 pub const NUCLEAR: Look = Look { measure: "Nuclear Weapons", format: Format::Integer, decimals: 0, step: true, absent: crate::nuclear::ABSENT };
 
-lines!(NUCLEAR_LINES, NUCLEAR, nuclear, nuclear_step, "nuclear-arsenal", "lines", "Nuclear Arsenal", "World", "Lines", crate::nuclear::NUCLEAR, GROWING);
+lines!(NUCLEAR_LINES, NUCLEAR, nuclear, nuclear_step, "nuclear-arsenal", "lines", "Nuclear Arsenal", "Lines", crate::nuclear::NUCLEAR, GROWING);
 
 pub const TERRITORY: Look = Look { measure: "States Controlled", format: Format::Integer, decimals: 0, step: true, absent: crate::territory::ABSENT };
 
@@ -129,7 +126,6 @@ pub static TERRITORY_LINES: View = View {
     kind: "territory",
     view: "lines",
     title: "Territory",
-    group: "World",
     label: "Lines",
     family: Family::TimeChart,
     reads: &[
@@ -179,7 +175,6 @@ pub static POLITICAL_POWER_LINES: View = View {
     kind: "political-power",
     view: "default",
     title: "Political Power",
-    group: "Politics",
     label: "Lines",
     family: Family::TimeChart,
     reads: &[Read { dataset: &crate::political_power::POLITICAL_POWER, params: &[] }, HOLDERS],

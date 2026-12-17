@@ -81,7 +81,6 @@ pub static MIX: View = View {
     kind: "navy-size",
     view: "mix",
     title: "Navy Size",
-    group: "Navy",
     label: "Mix",
     family: Family::Bars,
     reads: &[Read { dataset: &NAVY_CLASSES, params: MIX_PARAMS }],

@@ -716,12 +716,11 @@ fn step_ships(o: &Options, s: &Slice, b: &Beside<'_>, m: &mut Valid<TimeChartMod
     step_lines(&SHIPS, o, s, b, m, g, h)
 }
 
-pub static RACE: View = View { kind: "equipment-produced", view: "race", title: "Equipment Produced", group: "Economy", label: "Race", family: Family::Bars, reads: READS_EQ, options: RACE_EQ, choose: None, program: Program::BarsAt(race_eq) };
+pub static RACE: View = View { kind: "equipment-produced", view: "race", title: "Equipment Produced", label: "Race", family: Family::Bars, reads: READS_EQ, options: RACE_EQ, choose: None, program: Program::BarsAt(race_eq) };
 pub static LINES: View = View {
     kind: "equipment-produced",
     view: "lines",
     title: "Equipment Produced",
-    group: "Economy",
     label: "Lines",
     family: Family::TimeChart,
     reads: LINES_EQ,
@@ -729,15 +728,14 @@ pub static LINES: View = View {
     choose: None,
     program: Program::TimeChart(Stepping { project: lines_eq, step: step_eq, trailing: views::chart::trailing }),
 };
-pub static MIX: View = View { kind: "equipment-produced", view: "mix", title: "Equipment Produced", group: "Economy", label: "Mix", family: Family::Bars, reads: READS_EQ, options: MIX_EQ, choose: None, program: Program::BarsAt(mix_eq) };
-pub static TABLE: View = View { kind: "equipment-produced", view: "table", title: "Equipment Produced", group: "Economy", label: "Table", family: Family::Table, reads: READS_EQ, options: TABLE_EQ, choose: None, program: Program::Table(table_eq) };
+pub static MIX: View = View { kind: "equipment-produced", view: "mix", title: "Equipment Produced", label: "Mix", family: Family::Bars, reads: READS_EQ, options: MIX_EQ, choose: None, program: Program::BarsAt(mix_eq) };
+pub static TABLE: View = View { kind: "equipment-produced", view: "table", title: "Equipment Produced", label: "Table", family: Family::Table, reads: READS_EQ, options: TABLE_EQ, choose: None, program: Program::Table(table_eq) };
 
-pub static SHIPS_RACE: View = View { kind: "ships-produced", view: "race", title: "Ships Produced", group: "Economy", label: "Race", family: Family::Bars, reads: READS_SHIPS, options: RACE_SHIPS, choose: None, program: Program::BarsAt(race_ships) };
+pub static SHIPS_RACE: View = View { kind: "ships-produced", view: "race", title: "Ships Produced", label: "Race", family: Family::Bars, reads: READS_SHIPS, options: RACE_SHIPS, choose: None, program: Program::BarsAt(race_ships) };
 pub static SHIPS_LINES: View = View {
     kind: "ships-produced",
     view: "lines",
     title: "Ships Produced",
-    group: "Economy",
     label: "Lines",
     family: Family::TimeChart,
     reads: LINES_SHIPS,
@@ -745,5 +743,5 @@ pub static SHIPS_LINES: View = View {
     choose: None,
     program: Program::TimeChart(Stepping { project: lines_ships, step: step_ships, trailing: views::chart::trailing }),
 };
-pub static SHIPS_MIX: View = View { kind: "ships-produced", view: "mix", title: "Ships Produced", group: "Economy", label: "Mix", family: Family::Bars, reads: READS_SHIPS, options: MIX_SHIPS, choose: None, program: Program::BarsAt(mix_ships) };
-pub static SHIPS_TABLE: View = View { kind: "ships-produced", view: "table", title: "Ships Produced", group: "Economy", label: "Table", family: Family::Table, reads: READS_SHIPS, options: TABLE_SHIPS, choose: None, program: Program::Table(table_ships) };
+pub static SHIPS_MIX: View = View { kind: "ships-produced", view: "mix", title: "Ships Produced", label: "Mix", family: Family::Bars, reads: READS_SHIPS, options: MIX_SHIPS, choose: None, program: Program::BarsAt(mix_ships) };
+pub static SHIPS_TABLE: View = View { kind: "ships-produced", view: "table", title: "Ships Produced", label: "Table", family: Family::Table, reads: READS_SHIPS, options: TABLE_SHIPS, choose: None, program: Program::Table(table_ships) };

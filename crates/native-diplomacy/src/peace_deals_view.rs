@@ -83,7 +83,6 @@ pub static DEFAULT: View = View {
     kind: "peace-deals",
     view: "default",
     title: "Peace Deals",
-    group: "Diplomacy",
     label: "Table",
     family: Family::Table,
     reads: &[Read { dataset: &PEACE_LOG, params: &[] }],

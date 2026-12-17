@@ -292,7 +292,6 @@ pub static DEFAULT: View = View {
     kind: "diplomatic-pacts",
     view: "default",
     title: "Diplomatic Agreements",
-    group: "Diplomacy",
     label: "Timeline",
     family: Family::Timeline,
     reads: READS,

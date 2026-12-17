@@ -21,6 +21,7 @@ mod identity;
 mod mod_stack;
 #[cfg(windows)]
 mod recording_lifecycle;
+mod recording_schema;
 #[cfg(windows)]
 mod shutdown;
 mod special_project_window;

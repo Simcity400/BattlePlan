@@ -35,7 +35,6 @@ pub static BREAKDOWN: View = View {
     kind: "army-size",
     view: "breakdown",
     title: "Army Size",
-    group: "Army",
     label: "Army Breakdown",
     family: Family::TimeChart,
     reads: READS,

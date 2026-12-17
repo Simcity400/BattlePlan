@@ -556,7 +556,6 @@ pub static TIMELINE: View = View {
     kind: "naval-supremacy",
     view: "timeline",
     title: "Naval Supremacy",
-    group: "Navy",
     label: "Timeline",
     family: Family::HeatLanes,
     reads: TIMELINE_READS,
