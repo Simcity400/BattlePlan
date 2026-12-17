@@ -1997,6 +1997,12 @@ fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch
         Some(profile) => profile,
         None => SessionProfile::saved(args)?,
     };
+    if settings.folders.game.is_some() || settings.folders.user.is_some() {
+        content_reader_layers::set_install_dirs(
+            settings.folders.game.clone().unwrap_or_default(),
+            settings.folders.user.clone().unwrap_or_default(),
+        );
+    }
     protection.folders.extend(caller_folders);
     let guarded = protection.clone();
     let form_cache = if standalone

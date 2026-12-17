@@ -162,7 +162,12 @@ impl Content {
                 return Err(why);
             }
             let tables = pack.tables().ok();
-            let options = ResolveOptions { game_dir: PathBuf::new(), user_dir: PathBuf::new(), cache_dir: cache_dir() };
+            let (game_dir, user_dir) = content_reader_layers::install_dirs();
+            let options = ResolveOptions {
+                game_dir,
+                user_dir,
+                cache_dir: cache_dir(),
+            };
             let content = playback_shared(&self.identity, Ok(pack), &options).map_err(|error| format!("The recording's content stack is unreadable: {error}"))?;
             Ok(Opened { content, tables })
         }).as_ref().map_err(Clone::clone)?;

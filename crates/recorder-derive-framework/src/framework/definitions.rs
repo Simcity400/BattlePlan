@@ -242,7 +242,12 @@ pub fn read_with(facts: &Facts, identity: &Identity, wanted: &[Definition], temp
         return Definitions::absent(why);
     }
     let tables = opened.tables();
-    let options = ResolveOptions { game_dir: PathBuf::new(), user_dir: PathBuf::new(), cache_dir: PathBuf::new() };
+    let (game_dir, user_dir) = content_reader_layers::install_dirs();
+    let options = ResolveOptions {
+        game_dir,
+        user_dir,
+        cache_dir: PathBuf::new(),
+    };
     let content = match playback(identity, Ok(Arc::clone(&opened)), &options) {
         Ok(content) => content,
         Err(error) => return Definitions::absent(format!("the recording's game facts cannot be mounted: {error}")),

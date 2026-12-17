@@ -154,7 +154,7 @@ fn changed_layers(
     Ok(withheld)
 }
 
-const FACTS_CACHE_VERSION: u32 = 3;
+const FACTS_CACHE_VERSION: u32 = 4;
 
 fn facts_cache_path(
     cache: &Path,
@@ -214,11 +214,7 @@ fn pack(
     let publish = || std::fs::rename(&staged, file);
     let heard = loaded.is_some();
     let loaded = loaded.unwrap_or_else(|| replay_data::identity::Loaded { unproven: identity.roster(), ..Default::default() });
-    let gather_needs: fn(&content_reader_layers::ResolvedLayers) -> Result<Vec<u8>, String> = if heard {
-        content_reader_key_names::equipment_facts::gather
-    } else {
-        content_reader_key_names::equipment_facts::gather_awaiting_verdict
-    };
+    let _ = cancelled;
     let as_expected = heard && loaded == replay_data::identity::Loaded::default();
     if withheld.is_empty()
         && as_expected
@@ -232,7 +228,7 @@ fn pack(
             .flatten();
         if held.is_some() && publish().is_ok() {
             let size = std::fs::metadata(file).map_or(0, |metadata| metadata.len());
-            return Ok(format!("reused packed facts ({:.1} MB)", size as f64 / 1e6));
+            return Ok(format!("reused packed facts ({:.1} KB)", size as f64 / 1e3));
         }
         let _ = std::fs::remove_file(&staged);
     }
@@ -243,9 +239,13 @@ fn pack(
     stage(&mut |out| {
         out.write_all(&head)?;
         let executable = executable.take().unwrap_or_else(|| Err("the executable's tables were already packed".to_owned()));
-        written = Some(facts::write_to(&source, identity, executable, cache, &|| {
-            cancelled.load(Ordering::Acquire)
-        }, gather_needs, out)?);
+        written = Some(facts::write_manifest_only_to(
+            &source,
+            identity,
+            executable,
+            content_reader_key_names::equipment_facts::AWAITING_VERDICT,
+            out,
+        )?);
         Ok(true)
     })
     .and_then(|_| publish())
@@ -259,12 +259,9 @@ fn pack(
     }
     engine_allocation::collect();
     Ok(format!(
-        "{} files, {:.1} MB, carried in {:.1} MB ({} of {} chunks reused)",
+        "install-backed manifest ({:.1} KB, {} game files embedded)",
+        stats.pack_bytes as f64 / 1e3,
         stats.files,
-        stats.raw_bytes as f64 / 1e6,
-        stats.pack_bytes as f64 / 1e6,
-        stats.cached_chunks,
-        stats.chunks
     ))
 }
 
@@ -334,15 +331,21 @@ mod tests {
         let bytes = replay::campaign::session_facts_for(&bytes, &identity).unwrap().to_vec();
         let length = bytes.len() as u64;
         let pack = Arc::new(Pack::open(Arc::new(bytes), 0, length).unwrap());
+        assert!(pack.is_install_backed());
+        assert!(report.contains("0 game files embedded"), "{report}");
         identity.verification = replay_data::identity::Verification::Partial {
             reason: "the game did not load the mod".into(),
             launcher: identity.roster(),
             memory: identity.roster(),
             loaded: replay_data::identity::Loaded { absent: identity.roster(), ..Default::default() },
         };
-        let resolve = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: options.cache_dir };
+        let missing = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: options.cache_dir.clone() };
+        let missing_played = playback(&identity, Ok(Arc::clone(&pack)), &missing).unwrap();
+        let why = missing_played.layers.read("common/ideas/base.txt").unwrap_err().to_string();
+        assert!(why.contains("not installed"), "a missing install refuses cleanly by name: {why}");
+        let resolve = ResolveOptions { game_dir: options.game_dir, user_dir: options.user_dir, cache_dir: options.cache_dir };
         let played = playback(&identity, Ok(pack), &resolve).unwrap();
-        assert_eq!(played.layers.read("common/ideas/base.txt").unwrap(), b"ideas = { base = {} }", "a pack written before any verdict keeps the files the mod overrides");
+        assert_eq!(played.layers.read("common/ideas/base.txt").unwrap(), b"ideas = { base = {} }", "an install-backed pack honors the collector's verdict and skips an absent mod's overrides");
         fs::remove_dir_all(root).unwrap();
     }
 

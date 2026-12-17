@@ -106,8 +106,38 @@ impl SessionSnapshot {
     }
 }
 
+fn ensure_install_dirs(data: Option<&Path>) {
+    let folders = user_folders(data);
+    let mut game = None;
+    let mut user = None;
+    if let Ok(settings) = settings_of(&folders) {
+        game = settings.folders.game;
+        user = settings.folders.user;
+    }
+    if data.is_none() && (game.is_none() || user.is_none()) {
+        let detected = crate::detect::detect_folders(folders.config().ok().as_deref());
+        if game.is_none() {
+            game = detected.game;
+        }
+        if user.is_none() {
+            user = detected.user;
+        }
+    }
+    if game.is_some() || user.is_some() {
+        content_reader_layers::set_install_dirs(game.unwrap_or_default(), user.unwrap_or_default());
+    }
+}
+
 fn execute_here(request: &Request, ctx: &mut Ctx<'_>, snapshot: SessionSnapshot) -> Reply {
     let command = request.command;
+    if ctx.local.is_none()
+        && matches!(
+            command.name,
+            "recording info" | "recording branches" | "data read" | "data export" | "dev widgets"
+        )
+    {
+        ensure_install_dirs(request.data.as_deref());
+    }
     let result = match command.name {
         "schema" => schema(request),
         "library list" => library_list(request),

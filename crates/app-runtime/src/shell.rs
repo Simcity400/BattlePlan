@@ -1531,6 +1531,10 @@ impl Shell {
         crate::native::show_hidden(app.settings().value().show_hidden);
         recording_facts::set_cache_dir(folders.content_cache.clone());
         recorder_forms::local_cache::set_cache_root(folders.content_cache.join("form-cache"));
+        content_reader_layers::set_install_dirs(
+            effective_folders.game.clone().unwrap_or_default(),
+            effective_folders.user.clone().unwrap_or_default(),
+        );
         for effect in effects {
             match effect {
                 AppEffect::Library(LibraryEffect::List { token, folder }) => {
@@ -9277,6 +9281,11 @@ impl Shell {
             AppEffect::Layouts(SaveEffect::Write { token, document }) => self.write(Doc::Layouts, token, *document),
             AppEffect::Settings(SaveEffect::Write { token, document }) => {
                 self.share_folders(&document.0.folders);
+                let effective = self.app.folders();
+                content_reader_layers::set_install_dirs(
+                    effective.game.unwrap_or_default(),
+                    effective.user.unwrap_or_default(),
+                );
                 self.write(Doc::Settings, token, *document);
             }
             AppEffect::RetryArt => {
