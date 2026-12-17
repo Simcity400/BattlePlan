@@ -253,7 +253,7 @@ fn scanned(file: &RecordingFile, dir: &RunDir, table: usize, column: usize, hour
     let Some(entry) = file.epoch_entry(dir, table, column, hour).expect("the column's epoch is found") else { return Vec::new() };
     let key = (std::ptr::from_ref(file) as usize, file.revision().length, entry);
     let epoch = SCANNED.with(|held| held.borrow().get(&key).cloned()).unwrap_or_else(|| {
-        let epoch = Arc::new(file.epoch(&key.2, key.2.chunks()).expect("the epoch reads"));
+        let epoch = Arc::new(file.epoch(&key.2, recording_format::ALL_CHUNKS).expect("the epoch reads"));
         SCANNED.with(|held| held.borrow_mut().insert(key.clone(), Arc::clone(&epoch)));
         epoch
     });
@@ -427,7 +427,11 @@ fn series_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, table: usize
             OwnedCell::Missing(id) => streams::Held::Missing(*id),
             _ => streams::Held::Other,
         };
-        let mark = number_of(&values[usize::from(streams::MARK)][ordinal]);
+        let mark = match &values[usize::from(streams::MARK)][ordinal] {
+            OwnedCell::Number(streams::EXACT) => streams::Mark::Exact,
+            OwnedCell::Missing(id) => streams::Mark::AtLeast(*id),
+            _ => streams::Mark::Other,
+        };
         let reading = streams::reading_of(number, mark, &|id| lexicon.get(id).map(Arc::from)).expect("a line reads");
         lines.insert(keys.key(ordinal as u32).expect("an assigned ordinal") as u64, reading);
     }
@@ -2846,24 +2850,9 @@ fn compare_form_tables(orig: &RecordingFile, rebuilt: &RecordingFile) {
                     let okeys = orig.keys(ot).expect("orig keys").keys().to_vec();
                     let rkeys = rebuilt.keys(rt).expect("rebuilt keys").keys().to_vec();
                     assert_eq!(okeys, rkeys, "run {} {:?}: keys", run_ref.run.0, key);
-                    let base = key.1.split('?').next().unwrap_or(&key.1);
-                    let is_series = !key.0
-                        && (key.1.ends_with("#series")
-                            || crate::decl::written().any(|d| d.name == base && matches!(d.shape, crate::decl::Shape::Total | crate::decl::Shape::Series)));
                     for col in 0..ot.spec.columns.len() {
-                        let resolve = |c: &OwnedCell, lex: &Lexicon| -> String {
-                            if is_series
-                                && col == 2
-                                && let OwnedCell::Number(n) = c
-                                && *n > 0
-                            {
-                                let id = StringId((*n - 1) as u32);
-                                return format!("mark:{}", lex.get(id).unwrap_or("?"));
-                            }
-                            resolve_cell(c, lex)
-                        };
-                        let ocells: Vec<String> = column_at(orig, &od, oidx, col, hour).expect("orig col").unwrap_or_default().iter().map(|c| resolve(c, &olex)).collect();
-                        let rcells: Vec<String> = column_at(rebuilt, &rd, ridx, col, hour).expect("rebuilt col").unwrap_or_default().iter().map(|c| resolve(c, &rlex)).collect();
+                        let ocells: Vec<String> = column_at(orig, &od, oidx, col, hour).expect("orig col").unwrap_or_default().iter().map(|c| resolve_cell(c, &olex)).collect();
+                        let rcells: Vec<String> = column_at(rebuilt, &rd, ridx, col, hour).expect("rebuilt col").unwrap_or_default().iter().map(|c| resolve_cell(c, &rlex)).collect();
                         assert_eq!(ocells, rcells, "run {} {:?} hour {hour} col {col}: cells", run_ref.run.0, key);
                     }
                 }
@@ -2900,7 +2889,8 @@ fn parallel_chunked_rebuild_matches_sequential_recorded_forms_across_loads_and_g
     let plan = Plan { start: 10, begin: Begin::Held, content: None, runs };
     let facts = Facts { groups: Arc::new(plan.groups()), ..Facts::default() };
     let recorded = record_with(&facts, &plan, &covering(777), None, Some(true));
-    let orig = RecordingFile::open(Arc::new(recorded.bytes)).expect("orig opens");
+    let orig_bytes = recorded.bytes;
+    let orig = RecordingFile::open(Arc::new(orig_bytes.clone())).expect("orig opens");
 
     let all_groups: BTreeSet<String> = crate::cache::expected_groups().into_iter().map(|g| g.name).collect();
     let opts = crate::rebuild::RebuildOptions { chunk_hours: 3, force_stale: all_groups.clone(), ..crate::rebuild::RebuildOptions::default() };
@@ -2910,6 +2900,145 @@ fn parallel_chunked_rebuild_matches_sequential_recorded_forms_across_loads_and_g
     let rebuilt = RecordingFile::open(Arc::new(rebuilt_bytes)).expect("rebuilt opens");
     assert!(crate::cache::stale_forms(&rebuilt).is_empty(), "rebuilt file has 0 stale forms");
     compare_form_tables(&orig, &rebuilt);
+
+    let mut raw_writer = FileWriter::create(Vec::new()).expect("raw writer");
+    raw_writer.copy_facts(&orig).expect("copy facts");
+    for run_ref in orig.runs() {
+        let dir = orig.run_dir(run_ref.run).expect("orig run_dir");
+        raw_writer.append_rebuilt_run(&orig, &dir, |decl| !decl.derived, Vec::new(), None).expect("copy raw run");
+    }
+    raw_writer.finish_rebuilt().expect("finish raw");
+    let raw_bytes = raw_writer.into_sink();
+    let raw_file = RecordingFile::open(Arc::new(raw_bytes.clone())).expect("raw-only opens");
+
+    let test_cache_root = std::env::temp_dir().join(format!("bp-form-cache-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&test_cache_root);
+    let rec_dir = crate::local_cache::recording_dir_in(&test_cache_root, &raw_file);
+
+    let priority: BTreeSet<String> = all_groups.iter().take(2).cloned().collect();
+    let ready_shards = Arc::new(std::sync::Mutex::new(Vec::<std::path::PathBuf>::new()));
+    let ready_shards_cb = Arc::clone(&ready_shards);
+    let cache_opts = crate::rebuild::CacheBuildOptions {
+        wanted_groups: all_groups.clone(),
+        priority_groups: priority,
+        on_shard_ready: Some(Arc::new(move |path, _groups| {
+            ready_shards_cb.lock().unwrap().push(path);
+        })),
+        cache_root: Some(test_cache_root.clone()),
+        ..Default::default()
+    };
+    let cache_report = crate::rebuild::build_groups_to_cache(&raw_file, &facts, &cache_opts).expect("cache build succeeds");
+    assert_eq!(cache_report.built_groups, all_groups.len());
+    assert!(!cache_report.shard_paths.is_empty());
+    let ready_paths = ready_shards.lock().unwrap().clone();
+    assert_eq!(ready_paths.len(), cache_report.shard_paths.len());
+
+    let mut overlays = Vec::new();
+    for path in &cache_report.shard_paths {
+        let ov = crate::local_cache::open_valid_overlay(&raw_file, path).expect("valid overlay shard");
+        assert!(crate::local_cache::open_valid_overlay(&orig, path).is_none(), "shard bound to raw_file must reject a different primary fingerprint");
+        overlays.push(ov);
+    }
+    let primary_src = recording::Reader::open_source(Arc::new(raw_bytes)).expect("primary source");
+    let overlay_reader = recording::Reader::open_with_overlays(primary_src, overlays, recording::Limits::ASSIGNED, recording::Threads::Global);
+    assert!(crate::local_cache::missing_groups(&overlay_reader).is_empty(), "all groups present via overlays");
+
+    let orig_reader = recording::Reader::open(Arc::new(orig_bytes), recording::Limits::ASSIGNED).expect("orig reader");
+    let gen_orig = recording::Generation::new(0);
+    let gen_ov = recording::Generation::new(0);
+    for run_ref in orig.runs() {
+        let od = orig.run_dir(run_ref.run).expect("orig run_dir");
+        let alone = recording::Choices { parents: BTreeMap::from([(run_ref.run, None)]) };
+        let orig_line = orig_reader.line(u64::from(run_ref.run.0), &alone).expect("orig line");
+        let ov_line = overlay_reader.line(u64::from(run_ref.run.0), &alone).expect("ov line");
+        for (idx, decl) in orig.root().forms.iter().enumerate() {
+            if !decl.derived {
+                continue;
+            }
+            let Some(orig_table_dir) = od.tables.iter().find(|t| t.spec.table == TableId::Form(FormId(idx as u16))) else {
+                continue;
+            };
+            let orig_fid = orig_reader.form(&decl.name, decl.version).current().expect("orig form current");
+            let ov_fid = overlay_reader.form(&decl.name, decl.version).current().expect("ov form current");
+            if orig_table_dir.spec.shape != recording_format::Shape::State {
+                continue;
+            }
+            for hour in [od.start.first, (od.start.first + od.through) / 2, od.through] {
+                let o_at = recording::At { revision: orig_reader.revision(), line: orig_line.id, hour };
+                let v_at = recording::At { revision: overlay_reader.revision(), line: ov_line.id, hour };
+                for col_spec in &orig_table_dir.spec.columns {
+                    let mut ob = orig_reader.batch(&gen_orig);
+                    let mut vb = overlay_reader.batch(&gen_ov);
+                    let os = ob.column(&o_at, recording::ColumnId { table: TableId::Form(orig_fid), field: col_spec.field }, recording::Keys::All);
+                    let vs = vb.column(&v_at, recording::ColumnId { table: TableId::Form(ov_fid), field: col_spec.field }, recording::Keys::All);
+                    let o_col = ob.run(None).take(os).expect("orig col");
+                    let v_col = vb.run(None).take(vs).expect("ov col");
+                    assert_eq!(o_col.standing, v_col.standing, "run {} {} hour {hour}: standing", run_ref.run.0, decl.name);
+                    assert_eq!(o_col.values.ordinals(), v_col.values.ordinals(), "run {} {} hour {hour}: keys", run_ref.run.0, decl.name);
+                    for ord in 0..o_col.values.ordinals() {
+                        let key = o_col.values.key(ord as u32).expect("orig key");
+                        assert_eq!(Some(key), v_col.values.key(ord as u32), "run {} {} hour {hour} ord {ord}: key", run_ref.run.0, decl.name);
+                        match (o_col.values.get(key), v_col.values.get(key)) {
+                            (recording::Cell::Missing(a), recording::Cell::Missing(b)) => {
+                                let at = if a == recording::NONE_REASON { None } else { orig_reader.text(run_ref.run, a) };
+                                let bt = if b == recording::NONE_REASON { None } else { overlay_reader.text(run_ref.run, b) };
+                                assert_eq!(at, bt, "run {} {} hour {hour} key {key}: missing text", run_ref.run.0, decl.name);
+                            }
+                            (a, b) => assert_eq!(a, b, "run {} {} field {:?} hour {hour} key {key}: cell", run_ref.run.0, decl.name, col_spec.field),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let lru_root = std::env::temp_dir().join(format!("bp-form-cache-lru-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&lru_root);
+    let keep_fp = "11111111111111111111111111111111";
+    let old_fp = "00000000000000000000000000000000";
+    let active_fp = "22222222222222222222222222222222";
+    let keep_dir = lru_root.join(keep_fp);
+    let old_dir = lru_root.join(old_fp);
+    let active_dir = lru_root.join(active_fp);
+    let unrelated_dir = lru_root.join("unrelated-user-dir");
+    let _keep_guard = crate::local_cache::mark_and_lock_dir(&keep_dir).unwrap();
+    let old_guard = crate::local_cache::mark_and_lock_dir(&old_dir).unwrap();
+    drop(old_guard);
+    let _active_guard = crate::local_cache::mark_and_lock_dir(&active_dir).unwrap();
+    std::fs::create_dir_all(&unrelated_dir).unwrap();
+    std::fs::write(keep_dir.join("a.form"), vec![0u8; 2048]).unwrap();
+    std::fs::write(old_dir.join("stale.form"), vec![0u8; 4096]).unwrap();
+    std::fs::write(active_dir.join("busy.form"), vec![0u8; 4096]).unwrap();
+    std::fs::write(unrelated_dir.join("keep.txt"), vec![0u8; 4096]).unwrap();
+    crate::local_cache::evict_lru(&lru_root, keep_fp, 1);
+    assert!(!old_dir.exists(), "LRU eviction removes unlocked cache-owned fingerprint directory");
+    assert!(keep_dir.exists(), "LRU eviction keeps active keep_fingerprint directory");
+    assert!(active_dir.exists(), "LRU eviction skips cache directory locked by an active build");
+    assert!(unrelated_dir.exists(), "LRU eviction never deletes unrelated directories");
+    drop(_keep_guard);
+    drop(_active_guard);
+
+    let corrupt_dest = rec_dir.join("corrupt-target.form");
+    std::fs::write(&corrupt_dest, b"damaged").unwrap();
+    let good_src = cache_report.shard_paths[0].clone();
+    let staged = rec_dir.join("staged-replacement.tmp");
+    std::fs::copy(&good_src, &staged).unwrap();
+    let first_group: Vec<String> = crate::local_cache::open_valid_overlay(&raw_file, &good_src)
+        .unwrap()
+        .recording_file()
+        .root()
+        .forms
+        .iter()
+        .filter(|d| d.derived)
+        .filter_map(|d| crate::cache::expected_groups().into_iter().find(|g| g.owns(&d.name)).map(|g| g.name))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    crate::local_cache::publish_shard(&staged, &corrupt_dest, &raw_file, &first_group).expect("publish replaces corrupt destination");
+    assert!(crate::local_cache::open_valid_overlay_for_groups(&raw_file, &corrupt_dest, &first_group).is_some());
+
+    let _ = std::fs::remove_dir_all(&lru_root);
+    let _ = std::fs::remove_dir_all(&test_cache_root);
 }
 
 #[test]

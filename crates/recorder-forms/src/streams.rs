@@ -36,14 +36,10 @@ pub fn standing(tables: &mut FormTables<'_>, light: &Light) -> Option<Standing> 
     }
 }
 
-fn mark_of(id: StringId) -> i64 {
-    i64::from(id.0) + 1
-}
-
 pub fn reading_cells(tables: &mut FormTables<'_>, reading: &Reading) -> [FileCell<'static>; 2] {
     match reading {
         Reading::Value(value) => [FileCell::number(*value), FileCell::number(EXACT)],
-        Reading::AtLeast(value, why) => [FileCell::number(*value), FileCell::number(mark_of(tables.intern(why)))],
+        Reading::AtLeast(value, why) => [FileCell::number(*value), FileCell::Missing(tables.intern(why))],
         Reading::Missing(why) => [FileCell::Missing(tables.intern(why)), FileCell::number(EXACT)],
     }
 }
@@ -54,7 +50,13 @@ pub enum Held {
     Other,
 }
 
-pub fn held(row: &[recording::Cell<'_>]) -> (Held, Option<i64>) {
+pub enum Mark {
+    Exact,
+    AtLeast(StringId),
+    Other,
+}
+
+pub fn held(row: &[recording::Cell<'_>]) -> (Held, Mark) {
     let number = |cell: Option<&recording::Cell<'_>>| match cell {
         Some(recording::Cell::Value(recording::Scalar::Int(value))) => Some(*value),
         Some(recording::Cell::Value(recording::Scalar::Uint(value))) => i64::try_from(*value).ok(),
@@ -66,20 +68,22 @@ pub fn held(row: &[recording::Cell<'_>]) -> (Held, Option<i64>) {
         (Some(recording::Cell::Missing(id)), None) => Held::Missing(*id),
         _ => Held::Other,
     };
-    (value, number(at(MARK)))
+    let mark = match (at(MARK), number(at(MARK))) {
+        (_, Some(EXACT)) => Mark::Exact,
+        (Some(recording::Cell::Missing(id)), None) => Mark::AtLeast(*id),
+        _ => Mark::Other,
+    };
+    (value, mark)
 }
 
-pub fn reading_of(number: Held, mark: Option<i64>, text: &dyn Fn(StringId) -> Option<Arc<str>>) -> Result<Reading, String> {
+pub fn reading_of(number: Held, mark: Mark, text: &dyn Fn(StringId) -> Option<Arc<str>>) -> Result<Reading, String> {
     let why = |id: StringId| text(id).ok_or_else(|| format!("reason {} is not in the session's strings", id.0));
     match (number, mark) {
-        (Held::Number(value), Some(EXACT)) => Ok(Reading::Value(value)),
-        (Held::Number(value), Some(mark)) => {
-            let id = u32::try_from(mark - 1).map_err(|_| format!("a mark {mark} names no reason"))?;
-            Ok(Reading::AtLeast(value, why(StringId(id))?))
-        }
-        (Held::Missing(id), Some(EXACT)) => Ok(Reading::Missing(why(id)?)),
-        (Held::Missing(_), Some(mark)) => Err(format!("a missing reading carries a mark {mark}")),
-        (Held::Other, _) | (_, None) => Err("a line holds no reading".to_owned()),
+        (Held::Number(value), Mark::Exact) => Ok(Reading::Value(value)),
+        (Held::Number(value), Mark::AtLeast(id)) => Ok(Reading::AtLeast(value, why(id)?)),
+        (Held::Missing(id), Mark::Exact) => Ok(Reading::Missing(why(id)?)),
+        (Held::Missing(_), Mark::AtLeast(id)) => Err(format!("a missing reading carries a mark {}", id.0)),
+        (Held::Other, _) | (_, Mark::Other) => Err("a line holds no reading".to_owned()),
     }
 }
 

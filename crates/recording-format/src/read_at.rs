@@ -133,10 +133,11 @@ pub struct FileSink {
     buf: Vec<u8>,
 }
 
-fn write_all_at(file: &std::fs::File, mut offset: u64, mut bytes: &[u8]) -> io::Result<()> {
+fn write_all_at(file: &std::fs::File, offset: u64, bytes: &[u8]) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::FileExt;
+        let (mut offset, mut bytes) = (offset, bytes);
         while !bytes.is_empty() {
             let n = file.seek_write(bytes, offset)?;
             if n == 0 {

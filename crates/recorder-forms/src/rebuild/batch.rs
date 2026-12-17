@@ -125,7 +125,7 @@ impl ColStream {
             }
             if self.next_entry < self.entries.len() && self.entries[self.next_entry].first <= hour {
                 let entry = &self.entries[self.next_entry];
-                let ep = file.epoch(entry, entry.chunks()).map_err(io::Error::from)?;
+                let ep = file.epoch(entry, recording_format::ALL_CHUNKS).map_err(io::Error::from)?;
                 if let Some(prev) = self.prev_last
                     && prev < ep.first
                     && ep.first == hour
@@ -160,7 +160,7 @@ impl ColStream {
                     break;
                 }
                 let entry = &self.entries[self.next_entry];
-                let ep = file.epoch(entry, entry.chunks()).map_err(io::Error::from)?;
+                let ep = file.epoch(entry, recording_format::ALL_CHUNKS).map_err(io::Error::from)?;
                 if let Some(prev) = self.prev_last
                     && prev < ep.first
                     && ep.first >= cursor

@@ -384,7 +384,8 @@ fn failed_middle_expanded_readback_restores_before_playing_phase() {
         game: None,
         user: None,
     };
-    let seed = Seed::open(&asked, &recording, 0, 10, &agent, work_root, vec![recording.clone()]).expect("seed opens");
+    let form_cache = agent.join("form-cache");
+    let seed = Seed::open(&asked, &recording, 0, 10, &agent, work_root, vec![recording.clone()], Some(&form_cache)).expect("seed opens");
     let mut frames = seed.worker(0).expect("worker starts");
     let cancel = Arc::new(AtomicBool::new(false));
     let direct = job::DirectOut { root: &out, page: &page_info, label: None, scheme: Scheme::Dark };

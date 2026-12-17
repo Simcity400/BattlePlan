@@ -6463,6 +6463,90 @@ impl<S: Sink> FileWriter<S> {
         Ok(())
     }
 
+    pub fn append_form_shard_run(&mut self, src_dir: &RunDir, shards: Vec<FormShard>, extra_lexicon: Option<Vec<u8>>) -> io::Result<()> {
+        let mut lexicon: Vec<Extent> = Vec::new();
+        if let Some(raw) = extra_lexicon {
+            lexicon.push(put(&mut self.sink, self.codec, raw)?);
+        }
+        let mut tables: Vec<TableDir> = Vec::new();
+        let mut pending_pages: Vec<(usize, usize, usize, Vec<u8>)> = Vec::new();
+        let first = src_dir.start.first;
+        for shard in shards {
+            let base = if shard.placed {
+                0
+            } else {
+                let base = self.sink.len();
+                self.sink.append(&shard.bytes)?;
+                base
+            };
+            let form_map: Vec<FormId> = shard.forms.into_iter().map(|decl| self.form(decl)).collect();
+            for mut table in shard.tables {
+                table.spec.table = match table.spec.table {
+                    TableId::Form(id) => TableId::Form(form_map[usize::from(id.0)]),
+                    TableId::Carry(id) => TableId::Carry(form_map[usize::from(id.0)]),
+                    TableId::Recorded(id) => TableId::Recorded(id),
+                };
+                if !shard.placed {
+                    shift_table_dir(&mut table, base);
+                }
+                let tidx = tables.len();
+                place_year_pages(&mut table, first, |column, year, raw| {
+                    pending_pages.push((tidx, column, year, raw));
+                    Ok(None)
+                })?;
+                tables.push(table);
+            }
+        }
+        if !pending_pages.is_empty() {
+            let mut coords = Vec::with_capacity(pending_pages.len());
+            let mut raws = Vec::with_capacity(pending_pages.len());
+            for (tidx, col_idx, year_idx, raw) in pending_pages {
+                coords.push((tidx, col_idx, year_idx));
+                raws.push(Some(raw));
+            }
+            let compressed = if self.parallel_compression && self.codec != Codec::Packed && raws.len() >= 8 {
+                compress_batch(self.codec, raws)?
+            } else {
+                raws.into_iter()
+                    .map(|raw| {
+                        raw.map(|raw| {
+                            let raw_length = u32::try_from(raw.len()).map_err(|_| io::Error::other("a recording section of 4 GiB or more"))?;
+                            let (used, stored) = self.codec.compress(raw);
+                            let checksum = check(&stored);
+                            Ok((raw_length, used, stored, checksum))
+                        })
+                        .transpose()
+                    })
+                    .collect::<io::Result<Vec<_>>>()?
+            };
+            for ((tidx, col_idx, year_idx), ready) in coords.into_iter().zip(compressed) {
+                let (raw_length, used, stored, checksum) = ready.expect("encoded year page");
+                let offset = self.sink.len();
+                self.sink.append(&stored)?;
+                tables[tidx].columns[col_idx].years[year_idx] = Some(Extent {
+                    offset,
+                    stored: stored.len() as u32,
+                    raw: raw_length,
+                    codec: used,
+                    check: checksum,
+                });
+            }
+        }
+        let dir = RunDir {
+            run: src_dir.run,
+            start: src_dir.start.clone(),
+            through: src_dir.through,
+            finished: true,
+            lexicon,
+            tables,
+        };
+        let directory = put(&mut self.sink, self.codec, dir.encode())?;
+        let finished = RunRef { run: dir.run, first: dir.start.first, through: dir.through, directory: Some(directory), page: None };
+        self.finished.push(finished);
+        self.finished_dirty = true;
+        Ok(())
+    }
+
     pub fn finish_rebuilt(&mut self) -> io::Result<Revision> {
         let mut open = Vec::with_capacity(self.runs.len());
         for at in 0..self.runs.len() {

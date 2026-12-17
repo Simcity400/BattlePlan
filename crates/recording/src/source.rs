@@ -147,6 +147,14 @@ pub trait Source: Send + Sync {
         None
     }
 
+    fn form_declaration(&self, name: &str) -> Option<Option<(u32, bool)>> {
+        self.file().map(|file| file.root().forms.iter().find(|decl| decl.name == name).map(|decl| (decl.version, decl.derived)))
+    }
+
+    fn overlays(&self) -> &[Arc<crate::file::File>] {
+        &[]
+    }
+
     fn reopen(&self, file: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<Arc<dyn Source>, Refused> {
         open(file)
     }

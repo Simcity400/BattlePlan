@@ -413,6 +413,10 @@ impl Operator<'_> {
             let parts = shell.map.loading_parts().map(|parts| parts.join(", ")).unwrap_or_default();
             waiting.push(json!({ "widget": 0, "title": "Map", "reason": format!("the map is still loading {parts}") }));
         }
+        if shell.analytics_updating() {
+            pictured = false;
+            waiting.push(json!({ "widget": 0, "title": "Analytics", "reason": app_details::native::ANALYTICS_UPDATING }));
+        }
         (pictured, waiting)
     }
 

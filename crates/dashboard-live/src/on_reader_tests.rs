@@ -1753,7 +1753,7 @@ fn every_chart_views_marker_log_and_history_beside_its_chart_reads_through_the_r
 }
 
 #[test]
-fn a_chain_table_charts_from_its_written_series_and_a_recording_without_it_refuses_as_not_held_over_time() {
+fn a_chain_table_charts_from_its_written_series_and_a_recording_without_it_refuses_as_not_up_to_date_until_built() {
     let plan = recorded_whole(plans().new_tree(&mut TestRunner::deterministic()).expect("a generated plan").current());
     let hour = plan.first_hour();
     let (_, written) = dual(&plan, 3, false).on_reader(None);
@@ -1766,20 +1766,28 @@ fn a_chain_table_charts_from_its_written_series_and_a_recording_without_it_refus
         }
         let refusal = ask_window(&older, instance, &chart_scopes()[0], hour).err().unwrap_or_else(|| panic!("{instance} answered a window from a recording holding no series of it"));
         let Refusal::Refused { name, detail } = &refusal else { panic!("{instance} is refused by name: {refusal:?}") };
-        assert_eq!(*name, crate::reader_windows::NOT_OVER_TIME, "{instance}: {detail}");
+        assert_eq!(*name, back::NOT_CURRENT, "{instance}: {detail}");
     }
     for instance in [dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults()), dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults())] {
         assert!(catalogue::dataset(instance.name()).is_some_and(Registration::chain), "{instance} is folded from the recording's tables");
         let refusal = ask_window(&older, &instance, &chart_scopes()[0], hour).err().expect("no window is read from a recording with no stored series");
         let Refusal::Refused { name, detail } = &refusal else { panic!("{instance} is refused by name: {refusal:?}") };
-        assert_eq!(*name, crate::reader_windows::NOT_OVER_TIME, "{instance}");
-        assert!(detail.starts_with(&instance.to_string()), "the dataset key stays in the details: {detail}");
-        let Some(Found::NotOverTime(kept)) = crate::live::refusal_found(refusal.clone()) else { panic!("{instance} reaches the widget as a missing series, not a failure") };
+        assert_eq!(*name, back::NOT_CURRENT, "{instance}: {detail}");
+        let Some(Found::NotUpToDate(kept)) = crate::live::refusal_found(refusal.clone()) else { panic!("{instance} reaches the widget as not up to date, not a failure") };
         let mut engine = crate::core::Engine::new();
         let source = engine.source(instance.clone(), Some(chart_scopes()[0].clone()));
-        let request = engine.frame(&crate::cadence::Clock { position: 100.0, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 }).requests.remove(0);
-        assert!(engine.deliver(crate::core::Delivery { request, found: Found::NotOverTime(kept.clone()) }).accepted());
-        assert_eq!(engine.decide(source, false).body, widget_core::Body::NotOverTime { detail: kept }, "{instance} says plainly what the recording lacks");
+        let clock = crate::cadence::Clock { position: 100.0, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+        let request = engine.frame(&clock).requests.remove(0);
+        assert!(engine.deliver(crate::core::Delivery { request, found: Found::NotUpToDate(kept.clone()) }).accepted());
+        assert_eq!(engine.decide(source, false).body, widget_core::Body::NotUpToDate { reason: kept }, "{instance} waits for its lazy series form");
+        assert!(engine.retry_not_up_to_date(source), "{instance} clears NotUpToDate when its form shard arrives");
+        let retry_request = engine.frame(&clock).requests.remove(0);
+        let ready = ask_window(&written, &instance, &chart_scopes()[0], hour).expect("series window reads once written");
+        assert!(engine.deliver(crate::core::Delivery {
+            request: retry_request,
+            found: Found::Reading { shows: 100, quality: timeline::Quality::Exact, content: crate::core::Content::Window(ready.slice) },
+        }).accepted());
+        assert_eq!(engine.decide(source, false).body, widget_core::Body::Picture, "{instance} renders once retried after attachment");
     }
 }
 

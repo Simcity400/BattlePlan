@@ -1999,10 +1999,19 @@ fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch
     };
     protection.folders.extend(caller_folders);
     let guarded = protection.clone();
+    let form_cache = if standalone
+        && args.data.is_none()
+        && std::env::var_os(recorder_forms::local_cache::FORM_CACHE_ENV).is_some_and(|v| !v.is_empty())
+    {
+        None
+    } else {
+        Some(cache.join("viewer").join("form-cache"))
+    };
     let opening = replay::campaign::recorded::OpenControl {
         cancel: Some(Arc::clone(&control.stop)),
         can_write_in: Some(Arc::new(move |folder| guarded.can_refresh_in(folder))),
         replaced_in_place,
+        cache_root: form_cache,
         ..Default::default()
     };
     let (recording, reader) = crate::io::open_watched_with(&args.recording, &args.joins, &opening, active)?;

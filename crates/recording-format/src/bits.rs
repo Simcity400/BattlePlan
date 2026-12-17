@@ -69,6 +69,43 @@ impl Out {
         self.bits(values.iter().map(|&value| value.wrapping_sub(base) as u64), width);
     }
 
+    pub fn varint_len(mut value: u64) -> usize {
+        let mut len = 1;
+        while value >= 0x80 {
+            value >>= 7;
+            len += 1;
+        }
+        len
+    }
+
+    pub fn pack_signed_size(values: &[i64]) -> usize {
+        let base = values.iter().copied().min().unwrap_or(0);
+        let width = stored_width(width_of(values.iter().fold(0, |all, &value| all | value.wrapping_sub(base) as u64)));
+        Self::varint_len(zig(base)) + 1 + packed_bytes(values.len(), width)
+    }
+
+    pub fn zigzag_varint_size(values: &[i64]) -> usize {
+        values.iter().map(|&v| Self::varint_len(zig(v))).sum()
+    }
+
+    pub fn pack_varint(&mut self, values: &[u64]) {
+        let byte_len: usize = values.iter().map(|&v| Self::varint_len(v)).sum();
+        self.varint(byte_len as u64);
+        self.bytes.reserve(byte_len);
+        for &value in values {
+            self.varint(value);
+        }
+    }
+
+    pub fn pack_zigzag_varint(&mut self, values: &[i64]) {
+        let byte_len = Self::zigzag_varint_size(values);
+        self.varint(byte_len as u64);
+        self.bytes.reserve(byte_len);
+        for &value in values {
+            self.zigzag(value);
+        }
+    }
+
     pub fn plane(&mut self, states: &[u8]) {
         self.bytes.reserve(states.len().div_ceil(4));
         let chunks = states.chunks_exact(4);
@@ -278,6 +315,30 @@ impl<'a> Bytes<'a> {
         let width = self.width()?;
         let bytes = self.raw(packed_bytes(count, width))?;
         unpack_range(bytes, width, 0..count, out, |value| base.wrapping_add(value as i64));
+        Ok(())
+    }
+
+    pub fn unpack_varint(&mut self, count: usize, out: &mut Vec<u64>) -> Result<(), Refused> {
+        let byte_len = self.count()?;
+        let slice = self.raw(byte_len)?;
+        let mut sub = Bytes::new(slice);
+        out.reserve(count);
+        for _ in 0..count {
+            out.push(sub.varint()?);
+        }
+        sub.finish("a varint run")?;
+        Ok(())
+    }
+
+    pub fn unpack_zigzag_varint(&mut self, count: usize, out: &mut Vec<i64>) -> Result<(), Refused> {
+        let byte_len = self.count()?;
+        let slice = self.raw(byte_len)?;
+        let mut sub = Bytes::new(slice);
+        out.reserve(count);
+        for _ in 0..count {
+            out.push(sub.zigzag()?);
+        }
+        sub.finish("a zigzag varint run")?;
         Ok(())
     }
 

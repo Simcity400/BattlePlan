@@ -6,6 +6,7 @@ pub mod chain;
 pub mod decl;
 mod drive;
 pub mod engaged;
+pub mod local_cache;
 pub mod logs;
 pub mod named;
 pub mod rebuild;

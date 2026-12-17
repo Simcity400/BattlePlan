@@ -661,7 +661,14 @@ impl Page {
     }
 
     pub fn retry_not_up_to_date(&mut self) -> bool {
-        let sources: Vec<SourceId> = self.engine.live().collect();
+        self.retry_not_up_to_date_matching(|_| true)
+    }
+
+    pub fn retry_not_up_to_date_matching(&mut self, mut matches: impl FnMut(&dataset::Instance) -> bool) -> bool {
+        let sources: Vec<SourceId> = self
+            .sources()
+            .filter_map(|(source, instance)| matches(instance).then_some(source))
+            .collect();
         let mut cleared = false;
         for source in sources {
             cleared |= self.engine.retry_not_up_to_date(source);

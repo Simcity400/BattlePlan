@@ -624,9 +624,9 @@ struct History {
     stale: bool,
 }
 
-fn history(path: &Path, branch: Option<u64>) -> Result<History, Failure> {
+fn history(path: &Path, branch: Option<u64>, cache_root: Option<&Path>) -> Result<History, Failure> {
     use replay::campaign::recorded::{Recorded, Threads, Views};
-    let recorded = Recorded::open_path_immediate(path, Threads::Global).map_err(|error| data::open_failure(path, &error.to_string(), data::Unopened::of(&error)))?;
+    let recorded = Recorded::open_path_immediate_in(path, Threads::Global, cache_root).map_err(|error| data::open_failure(path, &error.to_string(), data::Unopened::of(&error)))?;
     let reader = recorded.reader();
     let choices = data::reader::chosen(&reader.branches().runs, &BTreeMap::new()).unwrap_or_default();
     let lines = data::reader::lines(reader, &choices).map_err(|why| data::open_failure(path, &why, data::Unopened::Unreadable))?;
@@ -766,7 +766,7 @@ struct Seed {
 }
 
 impl Seed {
-    fn open(asked: &Asked, pictured: &Path, branch: u64, hour: i32, agent: &Path, work_root: PathBuf, guard: Vec<PathBuf>) -> Result<Self, Failure> {
+    fn open(asked: &Asked, pictured: &Path, branch: u64, hour: i32, agent: &Path, work_root: PathBuf, guard: Vec<PathBuf>, cache_root: Option<&Path>) -> Result<Self, Failure> {
         let cache = sessions::shared_cache(agent);
         std::fs::create_dir_all(&cache).map_err(|error| Failure::failed("agent.folder", format!("{}: {error}", cache.display())))?;
         let data_root = work_root.join("data");
@@ -778,7 +778,7 @@ impl Seed {
         let args = crate::args::Args { data: Some(data_root), headless: true, game: game.clone(), user: user.clone(), ..crate::args::Args::default() };
         let (folders, set_aside) = crate::entry::folders(&args, chosen).map_err(|why| Failure::failed("session.failedToStart", why))?;
         let overrides = crate::entry::overrides(&args, set_aside);
-        let (recording, reader) = crate::io::open_watched_immediate(pictured, &Default::default(), || Ok(())).map_err(|why| data::open_failure(pictured, &why, data::Unopened::of_file(pictured)))?;
+        let (recording, reader) = crate::io::open_watched_immediate_in(pictured, &Default::default(), cache_root, || Ok(())).map_err(|why| data::open_failure(pictured, &why, data::Unopened::of_file(pictured)))?;
         let reader = Arc::new(reader);
         viewer_runtime::parallel::name_shared_pool();
         let instance = viewer::embed::instance();
@@ -1278,7 +1278,8 @@ fn views_of(hour: i32, countries: &[String], also: &[i32]) -> Vec<View> {
 fn run_inner(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
     let began = Instant::now();
     let asked = asked(request)?;
-    let history = history(&asked.recording, asked.branch)?;
+    let cache_root = super::cache_root_for(request);
+    let history = history(&asked.recording, asked.branch, cache_root.as_deref())?;
     let span = timeline::Span::new(history.first, history.last).ok_or_else(|| data::open_failure(&asked.recording, "its history holds no hours", data::Unopened::Unreadable))?;
     let hour = asked.hour.unwrap_or((history.last - PLAYBACK_ROOM).max(history.first));
     for hour in std::iter::once(hour).chain(asked.also.iter().copied()) {
@@ -1312,7 +1313,7 @@ fn run_inner(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
     std::fs::create_dir_all(&asked.out).map_err(|error| Failure::failed("write.failed", format!("{}: {error}", asked.out.display())))?;
     let jobs = plan_jobs(&asked, &pictured, &guard, &pages, &views);
     let page_infos: Vec<PageInfo> = pages.into_iter().map(|(info, _)| info).collect();
-    let seed = Seed::open(&asked, &pictured, history.branch, hour, &agent, folder, guard)?;
+    let seed = Seed::open(&asked, &pictured, history.branch, hour, &agent, folder, guard, cache_root.as_deref())?;
     let started = AtomicUsize::new(0);
     let done = work(&jobs, &page_infos, &views, &asked.out, asked.parallel, &seed, &started, ctx.progress, ctx.cancel);
     if ctx.cancel.load(Ordering::Acquire) {
