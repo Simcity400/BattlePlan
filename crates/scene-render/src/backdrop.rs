@@ -430,9 +430,6 @@ impl Picture {
         bytes_of(&self.texture) + self.blurred.as_ref().map_or(0, Blur::bytes)
     }
 
-    fn targets(&self) -> usize {
-        1 + self.blurred.as_ref().map_or(0, |blur| blur.textures.len())
-    }
 
     fn view(&self) -> wgpu::TextureView {
         self.blurred.as_ref().map_or(&self.texture, Blur::out).create_view(&Default::default())
@@ -472,9 +469,6 @@ impl Backdrop {
         self.sharp.as_ref().map_or(0, bytes_of) + self.blurred.as_ref().map_or(0, Blur::bytes) + self.images.iter().flatten().map(Picture::bytes).sum::<u64>()
     }
 
-    pub fn targets(&self) -> usize {
-        usize::from(self.sharp.is_some()) + self.blurred.as_ref().map_or(0, |b| b.textures.len()) + self.images.iter().flatten().map(Picture::targets).sum::<usize>()
-    }
 
     pub fn placeholder(&self) -> &wgpu::Texture {
         &self.placeholder
@@ -643,9 +637,6 @@ impl Live {
         self.captures.iter().map(Capture::bytes).sum()
     }
 
-    pub fn targets(&self) -> usize {
-        self.captures.iter().map(|c| 1 + c.blur.textures.len()).sum()
-    }
 
     pub fn clear(&mut self) -> bool {
         let had = !self.captures.is_empty();

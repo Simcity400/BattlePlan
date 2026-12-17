@@ -82,8 +82,7 @@ impl Campaign {
     }
 
     pub fn uninterrupted(&self, path: &Path, hours: Range<i32>) {
-        replay::campaign::fixtures::record(path, recorder_derive::writers(), CAMPAIGN.as_bytes(), &[self.records(hours)]).expect("the uninterrupted recording is written");
-        replay::campaign::live::revise(path, None, Some(&self.pack), true).expect("the uninterrupted recording carries its game facts");
+        replay::campaign::fixtures::record_with_facts(path, recorder_derive::writers(), CAMPAIGN.as_bytes(), &[self.records(hours)], self.pack.clone()).expect("the uninterrupted recording is written with its game facts in hand, as the recorder writes it");
     }
 
     #[cfg(windows)]

@@ -575,7 +575,6 @@
    "feedTitleFont"
   ],
   "timeChart": [
-   "yAxisWidth",
    "xAxisHeight",
    "plotPadTop",
    "plotGap",
@@ -589,7 +588,6 @@
    "restStroke",
    "endDotRadius",
    "endDotRing",
-   "endLabelWidth",
    "endLabelHeight",
    "endLabelGap",
    "edgeFadePx",

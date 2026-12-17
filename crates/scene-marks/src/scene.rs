@@ -366,9 +366,6 @@ impl Scene {
         self.order.len()
     }
 
-    pub fn last_reconcile(&self) -> ReconcileStats {
-        self.stats
-    }
 
     pub fn faults(&self) -> Faults {
         Faults(self.resolved().faults.clone())
@@ -1680,76 +1677,7 @@ impl Scene {
         Some(Hit { key: h.key, rect: clipped(rect, clip), local })
     }
 
-    fn region_holds(&self, owned: &Owned, region: &Region, point: Point) -> bool {
-        let mut last_glyph = None;
-        self.records(owned, region).any(|r| {
-            keep_glyph(r, &mut last_glyph)
-                && self.takes_input(r.slot)
-                && self.clip_rect(r.clip).is_none_or(|c| c.contains(point))
-                && crate::pick::holds(r, &self.slot_transform(r.slot), self.fraction, region.laid, region.reach, point)
-        })
-    }
 
-    pub fn owned_points(&self) -> Vec<(Point, Key)> {
-        let owned = self.owned_index();
-        if owned.regions.is_empty() {
-            return Vec::new();
-        }
-        let grid_ref = if self.fraction.is_finite() {
-            self.ensure_grid(owned);
-            Some(owned.grid.borrow())
-        } else {
-            None
-        };
-        let grid = grid_ref.as_deref().and_then(Option::as_ref);
-        let mut out = Vec::new();
-        for (ri, region) in owned.regions.iter().enumerate() {
-            let ri_u32 = ri as u32;
-            let mut last_glyph = None;
-            for r in self.records(owned, region) {
-                if !keep_glyph(r, &mut last_glyph) || !self.takes_input(r.slot) {
-                    continue;
-                }
-                let t = self.slot_transform(r.slot);
-                let Some(samples) = crate::pick::samples(r, &t, self.fraction, region.laid) else { continue };
-                let clip = self.clip_rect(r.clip);
-                for p in samples {
-                    if !clip.is_none_or(|c| c.contains(p)) || !crate::pick::holds(r, &t, self.fraction, region.laid, crate::Reach::EXACT, p) {
-                        continue;
-                    }
-                    let covered = match grid {
-                        Some(grid) => {
-                            if grid.cols > 0
-                                && p.x >= grid.bounds.x0
-                                && p.x <= grid.bounds.x1
-                                && p.y >= grid.bounds.y0
-                                && p.y <= grid.bounds.y1
-                            {
-                                let cx = (((p.x - grid.bounds.x0) * grid.inv_cell).floor() as i64).clamp(0, i64::from(grid.cols) - 1) as u32;
-                                let cy = (((p.y - grid.bounds.y0) * grid.inv_cell).floor() as i64).clamp(0, i64::from(grid.rows) - 1) as u32;
-                                let c = (cy * grid.cols + cx) as usize;
-                                let bin = &grid.entries[grid.offsets[c] as usize..grid.offsets[c + 1] as usize];
-                                let check = |slice: &[u32]| {
-                                    slice.iter().rev().take_while(|&&idx| idx > ri_u32).any(|&idx| {
-                                        let q = &owned.regions[idx as usize];
-                                        q.target != region.target && self.region_holds(owned, q, p)
-                                    })
-                                };
-                                check(bin) || check(&grid.overflow)
-                            } else {
-                                false
-                            }
-                        }
-                        None => owned.regions[ri + 1..].iter().any(|q| q.target != region.target && self.region_holds(owned, q, p)),
-                    };
-                    if !covered {
-                        out.push((p, region.target));
-                    }
-                }
-            }
-        }
-        out
-    }
 
     pub fn painted(&self) -> Vec<Painted> {
         use crate::record::{flag, kind};

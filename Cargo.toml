@@ -9,7 +9,7 @@ visual = [
     "widget-bars", "widget-card", "widget-flow", "widget-frame", "widget-heat",
     "widget-table", "widget-time-chart", "widget-timeline",
 ]
-separate = ["app-harness", "recorder-app"]
+separate = ["recorder-app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -78,7 +78,6 @@ native-intelligence = { path = "crates/native-intelligence" }
 native-wars = { path = "crates/native-wars" }
 native-players = { path = "crates/native-players" }
 native-research = { path = "crates/native-research" }
-app-harness = { path = "crates/app-harness" }
 dashboard-base = { path = "crates/dashboard-base" }
 rayon = "1.11"
 engine-sites = { path = "crates/engine-sites" }
@@ -370,8 +369,6 @@ color_quant = "2.0"
 webp-animation = { version = "0.10", default-features = false }
 pollster = "1"
 taffy = "0.16.1"
-accesskit = "0.25.2"
-accesskit_consumer = "0.39.3"
 job-priority = { path = "crates/job-priority" }
 platform = { path = "crates/platform" }
 replay = { path = "crates/replay", default-features = false }

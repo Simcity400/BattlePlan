@@ -431,7 +431,7 @@ fn the_app_exports_the_chosen_page_as_a_verified_picture_through_the_one_job() {
     assert_eq!(end["resources"]["readers"], 2, "the same campaign is open from two paths");
     assert_eq!(end["app"]["export"]["state"], "done", "{:#}", end["app"]["export"]);
     assert_eq!(end["app"]["export"]["output"].as_str().map(|path| path.replace('\\', "/")), Some(out.replace('\\', "/")));
-    let shot = app_harness::Shot::read_png(std::path::Path::new(&out)).expect("the published picture reads back");
+    let shot = app_capture::Shot::read_png(std::path::Path::new(&out)).expect("the published picture reads back");
     assert_eq!([shot.width, shot.height], [1280, 720], "the picture has the chosen size");
     let mut left: Vec<String> = std::fs::read_dir(&run.dir).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).filter(|name| name.contains("page")).collect();
     left.sort();
@@ -454,7 +454,7 @@ fn the_command_line_renders_a_page_and_refuses_a_size_past_2160p_and_a_map_witho
     let reply: serde_json::Value = serde_json::from_slice(&rendered.stdout).expect("one JSON envelope");
     assert_eq!(reply["result"]["path"].as_str(), Some(out.as_str()), "the published path is in the reply");
     assert_eq!(reply["result"]["size"], serde_json::json!([640, 360]));
-    let shot = app_harness::Shot::read_png(std::path::Path::new(&out)).expect("the rendered picture reads back");
+    let shot = app_capture::Shot::read_png(std::path::Path::new(&out)).expect("the rendered picture reads back");
     assert_eq!([shot.width, shot.height], [640, 360]);
     let uhd = Command::new(battleplan()).args(["export", &recording, "--target", &page, "--from", "10", "--to", "20", "--size", "4096x2160", "--data", &data, "--out", &run.path("uhd.mp4"), "--confirm"]).output().unwrap();
     assert_eq!(uhd.status.code(), Some(2), "a size past 2160p is a refused argument");
@@ -591,7 +591,7 @@ fn in_full_screen_the_map_window_s_frame_holds_only_the_map_while_the_controls_p
     assert!(!popover("closed.json") && closed["map"]["fullScreen"] == "Main", "the first Escape closes the plate's popover and stays in full screen");
     let escaped = run.snapshot("escaped.json");
     assert_eq!(escaped["map"]["fullScreen"], serde_json::Value::Null, "the next Escape leaves full screen: Escape went to {} with focus {}", escaped["keysGiven"], escaped["focus"]);
-    let read = |path: &str| app_harness::Shot::read_png(std::path::Path::new(path)).expect("the frame reads back");
+    let read = |path: &str| app_capture::Shot::read_png(std::path::Path::new(path)).expect("the frame reads back");
     let (before, after) = (read(&hidden), read(&shown));
     assert!(before == after, "the controls plate never reaches the map window's frame, so a capture of it is pixel-equal with and without the plate");
     let canvas = &before.rgba[..4];
@@ -1198,7 +1198,7 @@ fn a_recording_without_the_game_s_speed_levels_marks_the_map_s_speed_steps_with_
         let snapshot = run.snapshot(&format!("{surface}.json"));
         let speed = find(&snapshot, "Speed").unwrap_or_else(|| panic!("the speed steps are named on the {surface}"));
         let [_, y0, x1, _] = rect(speed).unwrap();
-        let shot = app_harness::Shot::read_png(&run.dir.join(format!("{surface}.png"))).unwrap();
+        let shot = app_capture::Shot::read_png(&run.dir.join(format!("{surface}.png"))).unwrap();
         let at = ((y0 + 3.0) as u32 * shot.width + (x1 - 3.0) as u32) as usize * 4;
         let [r, g, b] = [0, 1, 2].map(|k| i32::from(shot.rgba[at + k]));
         (speed["value"].as_str().unwrap().to_owned(), r > g && g > b && r - b > 80)
@@ -1781,8 +1781,8 @@ fn a_comparison_widget_exports_the_same_picture_as_its_own_campaign_and_a_mixed_
         let snapshot = run.snapshot(&format!("{name}.json"));
         assert_eq!(snapshot["app"]["export"]["state"], "done", "{:#}", snapshot["app"]["export"]);
     }
-    let other = app_harness::Shot::read_png(&run.dir.join("other.png")).unwrap();
-    let own = app_harness::Shot::read_png(&run.dir.join("own.png")).unwrap();
+    let other = app_capture::Shot::read_png(&run.dir.join("other.png")).unwrap();
+    let own = app_capture::Shot::read_png(&run.dir.join("own.png")).unwrap();
     let row = own.width as usize * 4;
     let differing: Vec<usize> = (0..own.height as usize).filter(|y| other.rgba[y * row..(y + 1) * row] != own.rgba[y * row..(y + 1) * row]).collect();
     let line = differing.first().zip(differing.last()).map(|(first, last)| last - first + 1);

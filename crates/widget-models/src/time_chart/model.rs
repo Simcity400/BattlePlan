@@ -1440,9 +1440,6 @@ impl TimeChartBuilder {
         self
     }
 
-    pub fn trailing_days(&mut self, days: u32) -> &mut Self {
-        self.window(Span::Trailing { hours: days.saturating_mul(game_base::calendar::HOURS_PER_DAY.unsigned_abs()) })
-    }
 
     pub fn unit(&mut self, unit: &str) -> &mut Self {
         self.spec.unit = Some(unit.into());
@@ -2027,15 +2024,6 @@ impl Codec for TimeChartDelta {
 }
 
 impl TimeChartModel {
-    pub fn encode_keyframe(&self, w: &mut Writer, sink: &mut dyn FnMut(&Arc<widget_data::model::series::Block>)) {
-        self.spec.encode(w);
-        self.looks.encode(w);
-        self.series.encode_keyframe(w, sink);
-        self.markers.encode(w);
-        self.gaps.encode(w);
-        self.marker_gaps.encode(w);
-        self.facts.encode_keyframe(w, sink);
-    }
 
     pub fn decode_keyframe(r: &mut Reader<'_>, find: &dyn Fn(u64) -> Option<Arc<widget_data::model::series::Block>>) -> Result<widget_data::model::Valid<Self>, CodecError> {
         let model = TimeChartModel {

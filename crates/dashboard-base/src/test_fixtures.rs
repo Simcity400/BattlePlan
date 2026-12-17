@@ -67,19 +67,6 @@ pub fn content_identity_with_tables(
     (options, identity)
 }
 
-fn write_native_with_facts(
-    path: &std::path::Path,
-    options: &crate::products::ContentOptions,
-    identity: &replay_data::identity::Identity,
-    campaign: &[u8],
-    segments: &[Vec<Record>],
-    tables: engine_executable::executable_tables::Tables,
-) {
-    let pack = facts_pack(options, identity, tables);
-    replay::campaign::fixtures::record(path, recorder_derive::writers(), campaign, segments).unwrap();
-    replay::campaign::live::revise(path, None, Some(&pack), true).unwrap();
-}
-
 fn record_native_with_facts(
     path: &std::path::Path,
     options: &crate::products::ContentOptions,
@@ -243,7 +230,7 @@ pub fn native_recording_with_facts_frames(root: &std::path::Path, files: &[(&str
     };
     session.identity = identity.clone();
     let path = root.join("native.battleplan");
-    write_native_with_facts(&path, &options, &identity, CAMPAIGN, &[input], recorded_tables());
+    record_native_with_facts(&path, &options, &identity, CAMPAIGN, &[input], recorded_tables());
     path
 }
 
@@ -347,12 +334,11 @@ pub fn fixture_leaders_recording(path: &std::path::Path, campaign: &[u8], sessio
             frame.tables[table.index()] = TableView::Complete(rows).into();
         }
     };
-    fixture_sessions_as(path, campaign, sessions, names, &extra, Written::Recorded, &[], &[], true);
+    fixture_sessions_as(path, campaign, sessions, names, &extra, Written::Native, &[], &[], true);
 }
 
 enum Written<'a> {
     Native,
-    Recorded,
     CompactedWhileOpen { opened_after: usize, opened: &'a mut dyn FnMut(), compactions: &'a mut Vec<replay::campaign::live::Compaction> },
 }
 
@@ -832,8 +818,7 @@ fn fixture_sessions_as(path: &std::path::Path, campaign: &[u8], sessions: &[(std
         })
         .collect();
     match written {
-        Written::Native => write_native_with_facts(path, &options, &identity, campaign, &segments, recorded_tables()),
-        Written::Recorded => record_native_with_facts(path, &options, &identity, campaign, &segments, recorded_tables()),
+        Written::Native => record_native_with_facts(path, &options, &identity, campaign, &segments, recorded_tables()),
         Written::CompactedWhileOpen { opened_after, opened, compactions } => {
             let pack = facts_pack(&options, &identity, recorded_tables());
             *compactions = replay::campaign::fixtures::record_compacted_while_open(path, recorder_derive::writers(), campaign, &segments, Some(pack), opened_after, opened).unwrap();

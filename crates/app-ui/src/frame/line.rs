@@ -88,14 +88,6 @@ impl View {
     }
 }
 
-pub fn zoom_position(span: f64, extent: Extent, least: f64) -> f64 {
-    let least = least.min(extent.span());
-    let range = (extent.span() / least).ln();
-    if range <= 0.0 {
-        return 0.0;
-    }
-    (1.0 - (span / least).ln() / range).clamp(0.0, 1.0)
-}
 
 pub fn span_at(position: f64, extent: Extent, least: f64) -> f64 {
     let least = least.min(extent.span());

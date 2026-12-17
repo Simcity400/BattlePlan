@@ -6,7 +6,6 @@
     "app-details": {"build": 14.7, "test": 15.7},
     "app-details-ui": {"build": 2.5, "test": 1.0},
     "app-dev": {"build": 0.5, "test": 1.0},
-    "app-harness": {"build": 18.0, "test": 95.0},
     "app-runtime": {"build": 21.3, "test": 9.6},
     "app-shell": {"build": 45.0, "test": 436.0},
     "app-state": {"build": 12.7, "test": 30.7},

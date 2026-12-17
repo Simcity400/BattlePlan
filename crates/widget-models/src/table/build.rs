@@ -649,10 +649,6 @@ impl TableBuilder {
         self
     }
 
-    pub fn rank_markers(&mut self) -> &mut Self {
-        self.spec.ranks = Ranks::Markers;
-        self
-    }
 
     pub fn density(&mut self, density: Density) -> &mut Self {
         self.spec.density = density;

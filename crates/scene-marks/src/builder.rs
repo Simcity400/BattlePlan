@@ -85,9 +85,6 @@ pub struct Through {
 }
 
 impl Through {
-    pub const fn frosted(saturation: f32, brightness: f32) -> Self {
-        Self { saturation, gain: brightness, wash: [0.0; 3] }
-    }
 
     pub fn then(self, saturation: f32, brightness: f32, fill: Color) -> Self {
         let a = f32::from(fill.a()) / 255.0;

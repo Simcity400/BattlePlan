@@ -992,10 +992,6 @@ impl CardBuilder {
         self
     }
 
-    pub fn meter_max_label(&mut self, label: &str) -> &mut Self {
-        self.meters.max_label(label);
-        self
-    }
 
 
     pub fn profile(&mut self, name: TextValue) -> ProfileMut<'_> {

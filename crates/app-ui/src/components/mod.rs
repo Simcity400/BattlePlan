@@ -1670,25 +1670,6 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
     }
 }
 
-pub fn tooltip_scene(cx: &widget_core::Ctx<'_>, tip: &Tooltip, pointer: Option<(f32, f32)>, size: (u32, u32)) -> scene_marks::Build {
-    let ctx = egui::Context::default();
-    ctx.set_fonts(crate::style::fonts());
-    let style = crate::style::egui_style(cx.tokens, cx.styles, false);
-    for theme in [egui::Theme::Dark, egui::Theme::Light] {
-        ctx.set_style_of(theme, style.clone());
-    }
-    let kit = Kit::new(cx.tokens, cx.styles, false);
-    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(size.0 as f32, size.1 as f32));
-    let anchor = egui::Rect::from_min_max(egui::pos2(tip.anchor.x0, tip.anchor.y0), egui::pos2(tip.anchor.x1, tip.anchor.y1));
-    for frame in 0..4 {
-        let events = pointer.map(|(x, y)| egui::Event::PointerMoved(egui::pos2(x, y))).into_iter().collect();
-        let mut raw = egui::RawInput { screen_rect: Some(screen), time: Some(f64::from(frame)), events, ..Default::default() };
-        raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.0);
-        let _ = ctx.run_ui(raw, |ui| tooltip(ui.ctx(), &kit, egui::Id::new("look tooltip"), tip, anchor, screen, pointer.map(|(x, y)| egui::pos2(x, y))));
-    }
-    let painter = crate::menu::paint::Painter { cx, c: &kit.c, frame: &kit.frame, s: 1.0 };
-    painter.build(&crate::menu::sheets(&ctx), &crate::spotlight::Overlay::default(), &[], scene_marks::Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32)).0
-}
 
 pub fn drafted(ctx: &egui::Context, id: egui::Id, saved: String) -> String {
     if ctx.memory(|memory| memory.has_focus(id)) {

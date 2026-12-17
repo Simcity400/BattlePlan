@@ -3971,7 +3971,6 @@ impl TableStyle {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TimeChartStyle {
-    pub y_axis_width: f32,
     pub x_axis_height: f32,
     pub plot_pad_top: f32,
     pub plot_gap: f32,
@@ -3985,7 +3984,6 @@ pub struct TimeChartStyle {
     pub rest_stroke: StrokeRole,
     pub end_dot_radius: f32,
     pub end_dot_ring: f32,
-    pub end_label_width: f32,
     pub end_label_height: f32,
     pub end_label_gap: f32,
     pub edge_fade_px: f32,
@@ -4109,7 +4107,6 @@ pub struct TimeChartStyle {
 
 impl TimeChartStyle {
     pub(crate) const DESIGN: Self = Self {
-        y_axis_width: 44.0,
         x_axis_height: 22.0,
         plot_pad_top: 10.0,
         plot_gap: 8.0,
@@ -4123,7 +4120,6 @@ impl TimeChartStyle {
         rest_stroke: StrokeRole::SeriesRest,
         end_dot_radius: 3.6,
         end_dot_ring: 2.0,
-        end_label_width: 132.0,
         end_label_height: 15.0,
         end_label_gap: 2.0,
         edge_fade_px: 24.0,
@@ -4247,7 +4243,6 @@ impl TimeChartStyle {
 
     fn at(d: &Self, scale: Scale) -> Self {
         Self {
-            y_axis_width: scale.px(d.y_axis_width),
             x_axis_height: scale.px(d.x_axis_height),
             plot_pad_top: scale.px(d.plot_pad_top),
             plot_gap: scale.px(d.plot_gap),
@@ -4261,7 +4256,6 @@ impl TimeChartStyle {
             rest_stroke: d.rest_stroke,
             end_dot_radius: scale.px(d.end_dot_radius),
             end_dot_ring: scale.px(d.end_dot_ring),
-            end_label_width: scale.px(d.end_label_width),
             end_label_height: scale.px(d.end_label_height),
             end_label_gap: scale.px(d.end_label_gap),
             edge_fade_px: scale.px(d.edge_fade_px),
@@ -4385,9 +4379,8 @@ impl TimeChartStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("timeChart", &["yAxisWidth", "xAxisHeight", "plotPadTop", "plotGap", "yTickCount", "tickFont", "tickInk", "grid", "baseline", "seriesStroke", "focusStroke", "restStroke", "endDotRadius", "endDotRing", "endLabelWidth", "endLabelHeight", "endLabelGap", "edgeFadePx", "focusAreaTopOpacity", "smallWidth", "smallHeight", "wideTickCount", "smallTickCount", "fixedTickCount", "fixedSmallTickCount", "yAxisMinWidth", "markerLane", "markerLaneSmall", "markerIcon", "markerTick", "markerTickSmall", "markerIconGap", "plotRightPad", "endLabelMinColumn", "endLabelMaxRatio", "maxAspect", "endLabelOffset", "endLabelOverhang", "endLabelArt", "endLabelInnerGap", "endLabelPad", "endLabelSample", "padTopRatio", "padBelowRatio", "minGapWidth", "gapLabelGap", "logStepRatios", "historyChunkCount", "sparsePointCount", "wheelZoomRatio", "minZoomCount", "dimOpacity", "followRestOpacity", "readoutPlotMin", "readoutFigureFont", "readoutNameFont", "stackFillOpacity", "stackEdge", "stackRule", "pairedDash", "pairedGap", "hoverHalo", "tickFade", "majorTickInk", "valueInk", "negativeValueInk", "nameInk", "missingInk", "tailMark", "markerMark", "markerLabelInk", "markRing", "crosshair", "endLabelFont", "endLabelFocusFont", "playheadRule", "bandOpacity", "bandAltOpacity", "bandTint", "bandRule", "thresholdRule", "thresholdStroke", "bandLabelFont", "bandLabelInk", "bandLabelPadX", "bandLabelPadY", "bandLabelMinHeight", "overlayStroke", "monthBarRatio", "monthBarMax", "monthBarMin", "monthPartialOpacity", "monthFoldCount", "monthFoldWidth", "monthFoldMin", "monthFoldRatio", "monthLabelGap", "monthHoverOpacity", "monthYearBarMax", "monthSoFarMin", "monthSoFarGap", "monthSoFarFont", "monthSoFarInk", "monthLegendNarrowCount", "monthYearFoldCount", "monthAxisRowCount", "leaderLine", "leaderMinGap", "leaderInset", "futureTint", "playbackRule", "playbackStroke", "otherPartMark", "partCount", "panelGap", "panelRowGap", "panelHeadHeight", "panelAxisHeight", "panelColumnCount", "panelNarrowCount", "panelNarrowWidth", "panelNameInk", "panelSampleGap", "leaderBendRatio", "leaderGap", "softTint", "softRatio", "ruleStroke", "ruleLabelGap", "fillInkDark", "fillInkLight", "showGrid", "showEndDots", "showEndLabels"])?;
+        let t = r.family("timeChart", &["xAxisHeight", "plotPadTop", "plotGap", "yTickCount", "tickFont", "tickInk", "grid", "baseline", "seriesStroke", "focusStroke", "restStroke", "endDotRadius", "endDotRing", "endLabelHeight", "endLabelGap", "edgeFadePx", "focusAreaTopOpacity", "smallWidth", "smallHeight", "wideTickCount", "smallTickCount", "fixedTickCount", "fixedSmallTickCount", "yAxisMinWidth", "markerLane", "markerLaneSmall", "markerIcon", "markerTick", "markerTickSmall", "markerIconGap", "plotRightPad", "endLabelMinColumn", "endLabelMaxRatio", "maxAspect", "endLabelOffset", "endLabelOverhang", "endLabelArt", "endLabelInnerGap", "endLabelPad", "endLabelSample", "padTopRatio", "padBelowRatio", "minGapWidth", "gapLabelGap", "logStepRatios", "historyChunkCount", "sparsePointCount", "wheelZoomRatio", "minZoomCount", "dimOpacity", "followRestOpacity", "readoutPlotMin", "readoutFigureFont", "readoutNameFont", "stackFillOpacity", "stackEdge", "stackRule", "pairedDash", "pairedGap", "hoverHalo", "tickFade", "majorTickInk", "valueInk", "negativeValueInk", "nameInk", "missingInk", "tailMark", "markerMark", "markerLabelInk", "markRing", "crosshair", "endLabelFont", "endLabelFocusFont", "playheadRule", "bandOpacity", "bandAltOpacity", "bandTint", "bandRule", "thresholdRule", "thresholdStroke", "bandLabelFont", "bandLabelInk", "bandLabelPadX", "bandLabelPadY", "bandLabelMinHeight", "overlayStroke", "monthBarRatio", "monthBarMax", "monthBarMin", "monthPartialOpacity", "monthFoldCount", "monthFoldWidth", "monthFoldMin", "monthFoldRatio", "monthLabelGap", "monthHoverOpacity", "monthYearBarMax", "monthSoFarMin", "monthSoFarGap", "monthSoFarFont", "monthSoFarInk", "monthLegendNarrowCount", "monthYearFoldCount", "monthAxisRowCount", "leaderLine", "leaderMinGap", "leaderInset", "futureTint", "playbackRule", "playbackStroke", "otherPartMark", "partCount", "panelGap", "panelRowGap", "panelHeadHeight", "panelAxisHeight", "panelColumnCount", "panelNarrowCount", "panelNarrowWidth", "panelNameInk", "panelSampleGap", "leaderBendRatio", "leaderGap", "softTint", "softRatio", "ruleStroke", "ruleLabelGap", "fillInkDark", "fillInkLight", "showGrid", "showEndDots", "showEndLabels"])?;
         Ok(Self {
-            y_axis_width: t.real("yAxisWidth")?,
             x_axis_height: t.real("xAxisHeight")?,
             plot_pad_top: t.real("plotPadTop")?,
             plot_gap: t.real("plotGap")?,
@@ -4401,7 +4394,6 @@ impl TimeChartStyle {
             rest_stroke: t.role("restStroke", &StrokeRole::ALL, StrokeRole::name)?,
             end_dot_radius: t.real("endDotRadius")?,
             end_dot_ring: t.real("endDotRing")?,
-            end_label_width: t.real("endLabelWidth")?,
             end_label_height: t.real("endLabelHeight")?,
             end_label_gap: t.real("endLabelGap")?,
             edge_fade_px: t.real("edgeFadePx")?,

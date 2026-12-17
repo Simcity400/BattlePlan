@@ -22,7 +22,6 @@ pub const MAXIMISE: &str = "Maximise";
 pub const RESTORE: &str = "Restore Down";
 pub const CLOSE_WINDOW: &str = "Close";
 pub const MAP_TOOLS: &str = "Map Tools";
-pub const SIDEBAR: &str = "Sidebar";
 pub const TOP_BAR: &str = "Top Bar";
 pub const SHOW_PLAYHEAD: &str = "Go To Date";
 pub const SWITCH_CAMPAIGN: &str = "Recording Details";

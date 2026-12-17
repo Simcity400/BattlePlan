@@ -4303,8 +4303,10 @@ impl RunWriter {
                 self.track_delta(table, |delta| delta.amendments.push(entry));
             }
             Pending::Lexicon { .. } => {
+                if self.page.lexicon.replace(extent).is_some() {
+                    self.dir.lexicon.pop();
+                }
                 self.dir.lexicon.push(extent);
-                self.page.lexicon = Some(extent);
             }
         }
     }
@@ -5846,6 +5848,14 @@ impl<S: Sink> FileWriter<S> {
     }
 
     fn place(&mut self, at: usize, mut pending: Vec<Pending>) -> io::Result<()> {
+        if let Some(earlier) = self.runs[at].page.lexicon {
+            for item in &mut pending {
+                if let Pending::Lexicon { raw } = item {
+                    let held = earlier.read_from(&SinkRead(&self.sink), self.sink.len())?;
+                    *raw = crate::lexicon::merged_block(&held, raw)?;
+                }
+            }
+        }
         let codec = self.codec;
         if !self.parallel_compression || codec == Codec::Packed || pending.len() < 8 {
             for mut item in pending {

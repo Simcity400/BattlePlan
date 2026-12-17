@@ -227,9 +227,6 @@ impl TextSystem {
         }
     }
 
-    pub fn with_stem_darkening(self, dark_ink: f32, light_ink: f32) -> Self {
-        Self { darkening: [dark_ink, light_ink], ..self }
-    }
 
     pub fn choose(&self, families: Families) -> bool {
         let mut inner = self.write();

@@ -590,7 +590,6 @@
   "feedTitleFont": "type-body-strong"
  },
  "timeChart": {
-  "yAxisWidth": 44,
   "xAxisHeight": 22,
   "plotPadTop": 10,
   "plotGap": 8,
@@ -604,7 +603,6 @@
   "restStroke": "stroke-series-rest",
   "endDotRadius": 3.6,
   "endDotRing": 2,
-  "endLabelWidth": 132,
   "endLabelHeight": 15,
   "endLabelGap": 2,
   "edgeFadePx": 24,

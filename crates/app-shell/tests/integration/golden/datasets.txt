@@ -22735,7 +22735,7 @@
       "The division's template is not recorded at this hour",
       "Division is active on the map",
       "The division's history was not read at this hour",
-      "The recording holds no content facts, so names and definitions are not read from it",
+      "missing NDefines.NMilitary.UNIT_EXP_LEVELS",
       "A battle exit's losses or pending damage was not recorded, so this division's kills are not known from then on",
       "The division's status was not read at this hour",
       "The division's experience was not recorded at this hour",
@@ -22961,7 +22961,7 @@
       "The division's template is not recorded at this hour",
       "Division is active on the map",
       "The division's history was not read at this hour",
-      "The recording holds no content facts, so names and definitions are not read from it",
+      "missing NDefines.NMilitary.UNIT_EXP_LEVELS",
       "A battle exit's losses or pending damage was not recorded, so this division's kills are not known from then on",
       "The division's status was not read at this hour",
       "The division's experience was not recorded at this hour",
@@ -23187,7 +23187,7 @@
       "The division's template is not recorded at this hour",
       "Division is active on the map",
       "The division's history was not read at this hour",
-      "The recording holds no content facts, so names and definitions are not read from it",
+      "missing NDefines.NMilitary.UNIT_EXP_LEVELS",
       "A battle exit's losses or pending damage was not recorded, so this division's kills are not known from then on",
       "The division's status was not read at this hour",
       "The division's experience was not recorded at this hour",
@@ -29472,10 +29472,8 @@
             {
               "notRecorded": 3
             },
-            {
-              "notRecorded": 3
-            },
-            1
+            0,
+            0
           ],
           [
             "s8/7",
@@ -29494,10 +29492,8 @@
             {
               "notRecorded": 3
             },
-            {
-              "notRecorded": 3
-            },
-            1
+            0,
+            0
           ]
         ],
         "shownDate": null,
@@ -29508,7 +29504,7 @@
       "The division's template is not recorded at this hour",
       "Manpower not recorded",
       "Strength not recorded",
-      "sub-unit equipment needs are not held: the session's game facts are not packed yet"
+      "Equipment fill not recorded"
     ],
     "to": {
       "date": null,
@@ -29614,10 +29610,8 @@
             {
               "notRecorded": 3
             },
-            {
-              "notRecorded": 3
-            },
-            1
+            0,
+            0
           ],
           [
             "s8/7",
@@ -29636,10 +29630,8 @@
             {
               "notRecorded": 3
             },
-            {
-              "notRecorded": 3
-            },
-            1
+            0,
+            0
           ]
         ],
         "shownDate": null,
@@ -29650,7 +29642,7 @@
       "The division's template is not recorded at this hour",
       "Manpower not recorded",
       "Strength not recorded",
-      "sub-unit equipment needs are not held: the session's game facts are not packed yet"
+      "Equipment fill not recorded"
     ],
     "to": {
       "date": null,
@@ -29756,10 +29748,8 @@
             {
               "notRecorded": 3
             },
-            {
-              "notRecorded": 3
-            },
-            1
+            0,
+            0
           ],
           [
             "s8/7",
@@ -29778,10 +29768,8 @@
             {
               "notRecorded": 3
             },
-            {
-              "notRecorded": 3
-            },
-            1
+            0,
+            0
           ]
         ],
         "shownDate": null,
@@ -29792,7 +29780,7 @@
       "The division's template is not recorded at this hour",
       "Manpower not recorded",
       "Strength not recorded",
-      "sub-unit equipment needs are not held: the session's game facts are not packed yet"
+      "Equipment fill not recorded"
     ],
     "to": {
       "date": null,
@@ -46760,10 +46748,12 @@
             "\u0001",
             "stand-in/1/GFX_idea_unknown/missing/1/The recording's politics content is unreadable: missing NDefines.NCharacter.OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU",
             {
-              "notRecorded": 1
+              "notRecorded": 0
             },
             "\u0001",
-            null
+            {
+              "notRecorded": 1
+            }
           ],
           [
             "#1941637246",
@@ -46778,10 +46768,12 @@
             "�\u0000",
             "stand-in/1/GFX_idea_unknown/missing/1/The recording's politics content is unreadable: missing NDefines.NCharacter.OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU",
             {
-              "notRecorded": 1
+              "notRecorded": 0
             },
             "�\u0000",
-            null
+            {
+              "notRecorded": 1
+            }
           ]
         ],
         "shownDate": null,
@@ -46790,7 +46782,7 @@
     ],
     "reasons": [
       "No idea category in the recording's game content has this seat",
-      "The recording holds no content facts, so names and definitions are not read from it",
+      "The recording's politics content is unreadable: missing NDefines.NCharacter.OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU",
       "The character in this advisor seat was not found in the recording, so the idea's game name is shown"
     ],
     "to": {
@@ -46883,10 +46875,12 @@
             "\u0001",
             "stand-in/1/GFX_idea_unknown/missing/1/The recording's politics content is unreadable: missing NDefines.NCharacter.OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU",
             {
-              "notRecorded": 1
+              "notRecorded": 0
             },
             "\u0001",
-            null
+            {
+              "notRecorded": 1
+            }
           ],
           [
             "#1941637246",
@@ -46901,10 +46895,12 @@
             "�\u0000",
             "stand-in/1/GFX_idea_unknown/missing/1/The recording's politics content is unreadable: missing NDefines.NCharacter.OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU",
             {
-              "notRecorded": 1
+              "notRecorded": 0
             },
             "�\u0000",
-            null
+            {
+              "notRecorded": 1
+            }
           ]
         ],
         "shownDate": null,
@@ -46913,7 +46909,7 @@
     ],
     "reasons": [
       "No idea category in the recording's game content has this seat",
-      "The recording holds no content facts, so names and definitions are not read from it",
+      "The recording's politics content is unreadable: missing NDefines.NCharacter.OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU",
       "The character in this advisor seat was not found in the recording, so the idea's game name is shown"
     ],
     "to": {
@@ -47006,10 +47002,12 @@
             "\u0001",
             "stand-in/1/GFX_idea_unknown/missing/1/The recording's politics content is unreadable: missing NDefines.NCharacter.OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU",
             {
-              "notRecorded": 1
+              "notRecorded": 0
             },
             "\u0001",
-            null
+            {
+              "notRecorded": 1
+            }
           ],
           [
             "#1941637246",
@@ -47024,10 +47022,12 @@
             "�\u0000",
             "stand-in/1/GFX_idea_unknown/missing/1/The recording's politics content is unreadable: missing NDefines.NCharacter.OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU",
             {
-              "notRecorded": 1
+              "notRecorded": 0
             },
             "�\u0000",
-            null
+            {
+              "notRecorded": 1
+            }
           ]
         ],
         "shownDate": null,
@@ -47036,7 +47036,7 @@
     ],
     "reasons": [
       "No idea category in the recording's game content has this seat",
-      "The recording holds no content facts, so names and definitions are not read from it",
+      "The recording's politics content is unreadable: missing NDefines.NCharacter.OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU",
       "The character in this advisor seat was not found in the recording, so the idea's game name is shown"
     ],
     "to": {
@@ -77443,20 +77443,69 @@
       {
         "date": null,
         "hour": 0,
-        "notes": {
-          "missing": {
-            "notRecorded": 0
-          }
-        },
         "quality": "exact",
-        "rows": [],
+        "rows": [
+          [
+            "world",
+            "World",
+            "world",
+            null,
+            null,
+            null,
+            null,
+            2,
+            null
+          ],
+          [
+            "world/ZZA#7",
+            "Zedland",
+            "world",
+            "ZZA#7",
+            null,
+            "#3f7fbfff",
+            "flag-chain/1/ZZA_zeal;ZZA",
+            1,
+            null
+          ],
+          [
+            "world/ZZB#8",
+            "Bexmark",
+            "world",
+            "ZZB#8",
+            null,
+            "#bf593fff",
+            "flag-chain/1/ZZB_calm;ZZB",
+            1,
+            null
+          ],
+          [
+            "world/ZZA#7/~region",
+            "Region Not Recorded",
+            "world",
+            "~region",
+            "ZZA#7",
+            null,
+            null,
+            1,
+            null
+          ],
+          [
+            "world/ZZB#8/~region",
+            "Region Not Recorded",
+            "world",
+            "~region",
+            "ZZB#8",
+            null,
+            null,
+            1,
+            null
+          ]
+        ],
         "shownDate": null,
         "shows": 0
       }
     ],
-    "reasons": [
-      "Territory by strategic region is not available at this hour"
-    ],
+    "reasons": [],
     "to": {
       "date": null,
       "hour": 48
@@ -77535,20 +77584,47 @@
       {
         "date": null,
         "hour": 24,
-        "notes": {
-          "missing": {
-            "notRecorded": 0
-          }
-        },
         "quality": "exact",
-        "rows": [],
+        "rows": [
+          [
+            "world",
+            "World",
+            "world",
+            null,
+            null,
+            null,
+            null,
+            2,
+            null
+          ],
+          [
+            "world/ZZB#8",
+            "Bexmark",
+            "world",
+            "ZZB#8",
+            null,
+            "#bf593fff",
+            "flag-chain/1/ZZB_calm;ZZB",
+            2,
+            null
+          ],
+          [
+            "world/ZZB#8/~region",
+            "Region Not Recorded",
+            "world",
+            "~region",
+            "ZZB#8",
+            null,
+            null,
+            2,
+            null
+          ]
+        ],
         "shownDate": null,
         "shows": 24
       }
     ],
-    "reasons": [
-      "Territory by strategic region is not available at this hour"
-    ],
+    "reasons": [],
     "to": {
       "date": null,
       "hour": 48
@@ -77627,20 +77703,47 @@
       {
         "date": null,
         "hour": 48,
-        "notes": {
-          "missing": {
-            "notRecorded": 0
-          }
-        },
         "quality": "exact",
-        "rows": [],
+        "rows": [
+          [
+            "world",
+            "World",
+            "world",
+            null,
+            null,
+            null,
+            null,
+            2,
+            null
+          ],
+          [
+            "world/ZZB#8",
+            "Bexmark",
+            "world",
+            "ZZB#8",
+            null,
+            "#bf593fff",
+            "flag-chain/1/ZZB_calm;ZZB",
+            2,
+            null
+          ],
+          [
+            "world/ZZB#8/~region",
+            "Region Not Recorded",
+            "world",
+            "~region",
+            "ZZB#8",
+            null,
+            null,
+            2,
+            null
+          ]
+        ],
         "shownDate": null,
         "shows": 48
       }
     ],
-    "reasons": [
-      "Territory by strategic region is not available at this hour"
-    ],
+    "reasons": [],
     "to": {
       "date": null,
       "hour": 48
@@ -77719,20 +77822,69 @@
       {
         "date": null,
         "hour": 0,
-        "notes": {
-          "missing": {
-            "notRecorded": 0
-          }
-        },
         "quality": "exact",
-        "rows": [],
+        "rows": [
+          [
+            "world",
+            "World",
+            "world",
+            null,
+            null,
+            null,
+            null,
+            2,
+            null
+          ],
+          [
+            "world/ZZA#7",
+            "Zedland",
+            "world",
+            "ZZA#7",
+            null,
+            "#3f7fbfff",
+            "flag-chain/1/ZZA_zeal;ZZA",
+            1,
+            null
+          ],
+          [
+            "world/ZZB#8",
+            "Bexmark",
+            "world",
+            "ZZB#8",
+            null,
+            "#bf593fff",
+            "flag-chain/1/ZZB_calm;ZZB",
+            1,
+            null
+          ],
+          [
+            "world/ZZA#7/~region",
+            "Region Not Recorded",
+            "world",
+            "~region",
+            "ZZA#7",
+            null,
+            null,
+            1,
+            null
+          ],
+          [
+            "world/ZZB#8/~region",
+            "Region Not Recorded",
+            "world",
+            "~region",
+            "ZZB#8",
+            null,
+            null,
+            1,
+            null
+          ]
+        ],
         "shownDate": null,
         "shows": 0
       }
     ],
-    "reasons": [
-      "Territory by strategic region is not available at this hour"
-    ],
+    "reasons": [],
     "to": {
       "date": null,
       "hour": 48
@@ -77811,20 +77963,47 @@
       {
         "date": null,
         "hour": 24,
-        "notes": {
-          "missing": {
-            "notRecorded": 0
-          }
-        },
         "quality": "exact",
-        "rows": [],
+        "rows": [
+          [
+            "world",
+            "World",
+            "world",
+            null,
+            null,
+            null,
+            null,
+            2,
+            null
+          ],
+          [
+            "world/ZZB#8",
+            "Bexmark",
+            "world",
+            "ZZB#8",
+            null,
+            "#bf593fff",
+            "flag-chain/1/ZZB_calm;ZZB",
+            2,
+            null
+          ],
+          [
+            "world/ZZB#8/~region",
+            "Region Not Recorded",
+            "world",
+            "~region",
+            "ZZB#8",
+            null,
+            null,
+            2,
+            null
+          ]
+        ],
         "shownDate": null,
         "shows": 24
       }
     ],
-    "reasons": [
-      "Territory by strategic region is not available at this hour"
-    ],
+    "reasons": [],
     "to": {
       "date": null,
       "hour": 48
@@ -77903,20 +78082,47 @@
       {
         "date": null,
         "hour": 48,
-        "notes": {
-          "missing": {
-            "notRecorded": 0
-          }
-        },
         "quality": "exact",
-        "rows": [],
+        "rows": [
+          [
+            "world",
+            "World",
+            "world",
+            null,
+            null,
+            null,
+            null,
+            2,
+            null
+          ],
+          [
+            "world/ZZB#8",
+            "Bexmark",
+            "world",
+            "ZZB#8",
+            null,
+            "#bf593fff",
+            "flag-chain/1/ZZB_calm;ZZB",
+            2,
+            null
+          ],
+          [
+            "world/ZZB#8/~region",
+            "Region Not Recorded",
+            "world",
+            "~region",
+            "ZZB#8",
+            null,
+            null,
+            2,
+            null
+          ]
+        ],
         "shownDate": null,
         "shows": 48
       }
     ],
-    "reasons": [
-      "Territory by strategic region is not available at this hour"
-    ],
+    "reasons": [],
     "to": {
       "date": null,
       "hour": 48
@@ -77995,20 +78201,69 @@
       {
         "date": null,
         "hour": 0,
-        "notes": {
-          "missing": {
-            "notRecorded": 0
-          }
-        },
         "quality": "exact",
-        "rows": [],
+        "rows": [
+          [
+            "world",
+            "World",
+            "world",
+            null,
+            null,
+            null,
+            null,
+            2,
+            null
+          ],
+          [
+            "world/ZZA#7",
+            "Zedland",
+            "world",
+            "ZZA#7",
+            null,
+            "#3f7fbfff",
+            "flag-chain/1/ZZA_zeal;ZZA",
+            1,
+            null
+          ],
+          [
+            "world/ZZB#8",
+            "Bexmark",
+            "world",
+            "ZZB#8",
+            null,
+            "#bf593fff",
+            "flag-chain/1/ZZB_calm;ZZB",
+            1,
+            null
+          ],
+          [
+            "world/ZZA#7/~region",
+            "Region Not Recorded",
+            "world",
+            "~region",
+            "ZZA#7",
+            null,
+            null,
+            1,
+            null
+          ],
+          [
+            "world/ZZB#8/~region",
+            "Region Not Recorded",
+            "world",
+            "~region",
+            "ZZB#8",
+            null,
+            null,
+            1,
+            null
+          ]
+        ],
         "shownDate": null,
         "shows": 0
       }
     ],
-    "reasons": [
-      "Territory by strategic region is not available at this hour"
-    ],
+    "reasons": [],
     "to": {
       "date": null,
       "hour": 48
@@ -78087,20 +78342,69 @@
       {
         "date": null,
         "hour": 24,
-        "notes": {
-          "missing": {
-            "notRecorded": 0
-          }
-        },
         "quality": "exact",
-        "rows": [],
+        "rows": [
+          [
+            "world",
+            "World",
+            "world",
+            null,
+            null,
+            null,
+            null,
+            2,
+            null
+          ],
+          [
+            "world/ZZA#7",
+            "Zedland",
+            "world",
+            "ZZA#7",
+            null,
+            "#3f7fbfff",
+            "flag-chain/1/ZZA_zeal;ZZA",
+            1,
+            null
+          ],
+          [
+            "world/ZZB#8",
+            "Bexmark",
+            "world",
+            "ZZB#8",
+            null,
+            "#bf593fff",
+            "flag-chain/1/ZZB_calm;ZZB",
+            1,
+            null
+          ],
+          [
+            "world/ZZA#7/~region",
+            "Region Not Recorded",
+            "world",
+            "~region",
+            "ZZA#7",
+            null,
+            null,
+            1,
+            null
+          ],
+          [
+            "world/ZZB#8/~region",
+            "Region Not Recorded",
+            "world",
+            "~region",
+            "ZZB#8",
+            null,
+            null,
+            1,
+            null
+          ]
+        ],
         "shownDate": null,
         "shows": 24
       }
     ],
-    "reasons": [
-      "Territory by strategic region is not available at this hour"
-    ],
+    "reasons": [],
     "to": {
       "date": null,
       "hour": 48
@@ -78179,20 +78483,69 @@
       {
         "date": null,
         "hour": 48,
-        "notes": {
-          "missing": {
-            "notRecorded": 0
-          }
-        },
         "quality": "exact",
-        "rows": [],
+        "rows": [
+          [
+            "world",
+            "World",
+            "world",
+            null,
+            null,
+            null,
+            null,
+            2,
+            null
+          ],
+          [
+            "world/ZZA#7",
+            "Zedland",
+            "world",
+            "ZZA#7",
+            null,
+            "#3f7fbfff",
+            "flag-chain/1/ZZA_zeal;ZZA",
+            1,
+            null
+          ],
+          [
+            "world/ZZB#8",
+            "Bexmark",
+            "world",
+            "ZZB#8",
+            null,
+            "#bf593fff",
+            "flag-chain/1/ZZB_calm;ZZB",
+            1,
+            null
+          ],
+          [
+            "world/ZZA#7/~region",
+            "Region Not Recorded",
+            "world",
+            "~region",
+            "ZZA#7",
+            null,
+            null,
+            1,
+            null
+          ],
+          [
+            "world/ZZB#8/~region",
+            "Region Not Recorded",
+            "world",
+            "~region",
+            "ZZB#8",
+            null,
+            null,
+            1,
+            null
+          ]
+        ],
         "shownDate": null,
         "shows": 48
       }
     ],
-    "reasons": [
-      "Territory by strategic region is not available at this hour"
-    ],
+    "reasons": [],
     "to": {
       "date": null,
       "hour": 48

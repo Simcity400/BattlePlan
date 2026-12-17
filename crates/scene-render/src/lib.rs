@@ -170,9 +170,6 @@ impl QueueWrites {
         self.bytes += bytes;
     }
 
-    fn take(&mut self) -> QueueWrites {
-        std::mem::take(self)
-    }
 }
 
 impl std::ops::Add for QueueWrites {
@@ -182,18 +179,7 @@ impl std::ops::Add for QueueWrites {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct BlurStats {
-    pub backdrop: PassStats,
-    pub live: PassStats,
-}
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct BlurTargets {
-    pub backdrop: usize,
-    pub live: usize,
-    pub bytes: u64,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct GpuMemory {
@@ -1143,31 +1129,10 @@ impl Renderer {
         }
     }
 
-    pub fn atlas_stats(&self) -> scene_text::AtlasStats {
-        self.atlas.stats()
-    }
 
-    pub fn take_queue_writes(&mut self) -> QueueWrites {
-        let live = self.bands.iter_mut().fold(QueueWrites::default(), |acc, b| acc + b.live.count.writes.take());
-        self.writes.take() + self.backdrop.count.writes.take() + live
-    }
 
-    pub fn blur_stats(&self) -> BlurStats {
-        let live = self.bands.iter().fold(PassStats::default(), |acc, b| PassStats { passes: acc.passes + b.live.count.passes.passes, allocations: acc.allocations + b.live.count.passes.allocations });
-        BlurStats { backdrop: self.backdrop.count.passes, live }
-    }
 
-    pub fn blur_targets(&self) -> BlurTargets {
-        BlurTargets {
-            backdrop: self.backdrop.targets(),
-            live: self.bands.iter().map(|b| b.live.targets()).sum(),
-            bytes: self.backdrop.bytes() + self.bands.iter().map(|b| b.live.bytes()).sum::<u64>(),
-        }
-    }
 
-    pub fn instance_count(&self) -> usize {
-        self.live_widgets().map(|w| w.mirror.order.len()).sum()
-    }
 
     pub fn memory(&self) -> MemoryStats {
         let s = self.atlas.stats();

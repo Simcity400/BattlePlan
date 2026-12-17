@@ -364,9 +364,6 @@ impl Block {
         self.count
     }
 
-    pub fn encoded_len(&self) -> usize {
-        self.bytes.len()
-    }
 
     pub fn memory(&self) -> usize {
         size_of::<Block>() + self.bytes.len() + self.summaries.as_ref().map_or(0, |s| s.len() * size_of::<Summary>())
@@ -825,9 +822,6 @@ impl History {
         Ok(h)
     }
 
-    pub fn open_points(&self) -> (Option<Point>, &[Point]) {
-        (self.open.enter, &self.open.points)
-    }
 
     pub fn points(&self) -> Vec<Point> {
         let mut out = Vec::with_capacity(usize::try_from(self.count).unwrap_or_default());

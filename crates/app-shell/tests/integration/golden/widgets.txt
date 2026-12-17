@@ -1221,8 +1221,9 @@ body: picture
   button: Army Size: choose countries = Zedland
   button: Expand Army Size
   button: Configure Army Size
+  label: Total = Total 7 Battalions
   chart: Line Battalions: 1 series, Hour 0 – Hour 24 @24
-  series: Parts =  @0
+  series: Striders = 7 @1
 ## army-size/breakdown | least | last
 title: Army Size
 body: picture
@@ -1231,8 +1232,9 @@ body: picture
   button: Army Size: choose countries = Zedland
   button: Expand Army Size
   button: Configure Army Size
+  label: Total = Total 7 Battalions
   chart: Line Battalions: 1 series, Hour 0 – Hour 48 @48
-  series: Parts =  @0
+  series: Striders = 7 @1
 ## army-size/breakdown | normal | middle
 title: Army Size
 body: picture
@@ -1244,8 +1246,9 @@ body: picture
   button: Army Size: time, Live
   button: Expand Army Size
   button: Configure Army Size
+  label: Total = Total 7 Battalions
   chart: Line Battalions: 1 series, Hour 0 – Hour 24 @24
-  series: Parts =  @0
+  series: Striders = 7 @1
 ## army-size/breakdown | normal | last
 title: Army Size
 body: picture
@@ -1257,8 +1260,9 @@ body: picture
   button: Army Size: time, Live
   button: Expand Army Size
   button: Configure Army Size
+  label: Total = Total 7 Battalions
   chart: Line Battalions: 1 series, Hour 0 – Hour 48 @48
-  series: Parts =  @0
+  series: Striders = 7 @1
 ## army-size/breakdown | expanded | middle
 title: Army Size
 body: picture
@@ -1270,8 +1274,9 @@ body: picture
   button: Army Size: time, Live
   button: Restore Army Size
   button: Configure Army Size
+  label: Total = Total 7 Battalions
   chart: Line Battalions: 1 series, Hour 0 – Hour 24 @24
-  series: Parts =  @0
+  series: Striders = 7 @1
 ## army-size/breakdown | expanded | last
 title: Army Size
 body: picture
@@ -1283,8 +1288,9 @@ body: picture
   button: Army Size: time, Live
   button: Restore Army Size
   button: Configure Army Size
+  label: Total = Total 7 Battalions
   chart: Line Battalions: 1 series, Hour 0 – Hour 48 @48
-  series: Parts =  @0
+  series: Striders = 7 @1
 ## army-size/lines | least | middle
 title: Army Size
 body: picture
@@ -3199,7 +3205,7 @@ body: picture
 title: Convoy Health
 body: picture
   region: Convoy Health
-  button: Convoy Health: measure, 0 Regions = 0 Regions
+  button: Convoy Health: measure, Sea Regions = Sea Regions
   button: Convoy Health: choose countries = Zedland
   button: Expand Convoy Health
   button: Configure Convoy Health
@@ -3789,9 +3795,11 @@ body: picture
   table: Table @24
   column-header: Template = sortable @24
   column-header: Divisions = sortable @24
+  column-header: Types Short = sortable @24
   row:  =  @24
   cell: Template =  @24
   cell: Divisions = 1 @24
+  cell: Types Short = 0 @24
 ## division-equipment/template | least | last
 title: Division Equipment
 body: picture
@@ -3804,9 +3812,11 @@ body: picture
   table: Table @48
   column-header: Template = sortable @48
   column-header: Divisions = sortable @48
+  column-header: Types Short = sortable @48
   row:  =  @48
   cell: Template =  @48
   cell: Divisions = 1 @48
+  cell: Types Short = 0 @48
 ## division-equipment/template | normal | middle
 title: Division Equipment
 body: picture
@@ -3821,9 +3831,11 @@ body: picture
   table: Table @24
   column-header: Template = sortable @24
   column-header: Divisions = sortable @24
+  column-header: Types Short = sortable @24
   row:  =  @24
   cell: Template =  @24
   cell: Divisions = 1 @24
+  cell: Types Short = 0 @24
 ## division-equipment/template | normal | last
 title: Division Equipment
 body: picture
@@ -3838,9 +3850,11 @@ body: picture
   table: Table @48
   column-header: Template = sortable @48
   column-header: Divisions = sortable @48
+  column-header: Types Short = sortable @48
   row:  =  @48
   cell: Template =  @48
   cell: Divisions = 1 @48
+  cell: Types Short = 0 @48
 ## division-equipment/template | expanded | middle
 title: Division Equipment
 body: picture
@@ -3855,9 +3869,11 @@ body: picture
   table: Table @24
   column-header: Template = sortable @24
   column-header: Divisions = sortable @24
+  column-header: Types Short = sortable @24
   row:  =  @24
   cell: Template =  @24
   cell: Divisions = 1 @24
+  cell: Types Short = 0 @24
 ## division-equipment/template | expanded | last
 title: Division Equipment
 body: picture
@@ -3872,9 +3888,11 @@ body: picture
   table: Table @48
   column-header: Template = sortable @48
   column-header: Divisions = sortable @48
+  column-header: Types Short = sortable @48
   row:  =  @48
   cell: Template =  @48
   cell: Divisions = 1 @48
+  cell: Types Short = 0 @48
 ## division-log/default | least | middle
 title: Division Log
 body: picture
@@ -13657,8 +13675,9 @@ body: picture
   button: Expand Territory
   button: Configure Territory
   label: Total = Total 2 States
+  label: Bexmark
   list: Territory @24
-  list-item: Bexmark = 2 100% @24
+  list-item: Not Accounted For = 2 100% @24
 ## territory/share | least | last
 title: Territory
 body: picture
@@ -13668,8 +13687,9 @@ body: picture
   button: Expand Territory
   button: Configure Territory
   label: Total = Total 2 States
+  label: Bexmark
   list: Territory @48
-  list-item: Bexmark = 2 100% @48
+  list-item: Not Accounted For = 2 100% @48
 ## territory/share | normal | middle
 title: Territory
 body: picture
@@ -13682,8 +13702,9 @@ body: picture
   button: Expand Territory
   button: Configure Territory
   label: Total = Total 2 States
+  label: Bexmark
   list: Territory @24
-  list-item: Bexmark = 2 100% @24
+  list-item: Not Accounted For = 2 100% @24
 ## territory/share | normal | last
 title: Territory
 body: picture
@@ -13696,8 +13717,9 @@ body: picture
   button: Expand Territory
   button: Configure Territory
   label: Total = Total 2 States
+  label: Bexmark
   list: Territory @48
-  list-item: Bexmark = 2 100% @48
+  list-item: Not Accounted For = 2 100% @48
 ## territory/share | expanded | middle
 title: Territory
 body: picture
@@ -13710,8 +13732,9 @@ body: picture
   button: Restore Territory
   button: Configure Territory
   label: Total = Total 2 States
+  label: Bexmark
   list: Territory @24
-  list-item: Bexmark = 2 100% @24
+  list-item: Not Accounted For = 2 100% @24
 ## territory/share | expanded | last
 title: Territory
 body: picture
@@ -13724,8 +13747,9 @@ body: picture
   button: Restore Territory
   button: Configure Territory
   label: Total = Total 2 States
+  label: Bexmark
   list: Territory @48
-  list-item: Bexmark = 2 100% @48
+  list-item: Not Accounted For = 2 100% @48
 ## trade-flows/flow | least | middle
 title: Trade Flows
 body: picture
@@ -14368,214 +14392,196 @@ body: picture
   status: 
 ## weather-by-region/default | least | middle
 title: Weather By Region
-body: not-recorded
-reason: Territory by strategic region is not available at this hour
+body: picture
   region: Weather By Region
-  button: Weather By Region: measure, Regions = Regions
+  button: Weather By Region: measure, 0 Regions = 0 Regions
   button: Expand Weather By Region
   button: Configure Weather By Region
-  status: 
+  status: No Data At This Date
 ## weather-by-region/default | least | last
 title: Weather By Region
-body: not-recorded
-reason: Territory by strategic region is not available at this hour
+body: picture
   region: Weather By Region
-  button: Weather By Region: measure, Regions = Regions
+  button: Weather By Region: measure, 0 Regions = 0 Regions
   button: Expand Weather By Region
   button: Configure Weather By Region
-  status: 
+  status: No Data At This Date
 ## weather-by-region/default | normal | middle
 title: Weather By Region
-body: not-recorded
-reason: Territory by strategic region is not available at this hour
+body: picture
   region: Weather By Region
   image: Weather By Region
-  button: Weather By Region: measure, Regions = Regions
+  button: Weather By Region: measure, 0 Regions = 0 Regions
   button: Weather By Region: choose countries = Zedland
   button: Weather By Region view: Conditions
   button: Weather By Region: time, Live
   button: Expand Weather By Region
   button: Configure Weather By Region
-  status: 
+  status: No Data At This Date
 ## weather-by-region/default | normal | last
 title: Weather By Region
-body: not-recorded
-reason: Territory by strategic region is not available at this hour
+body: picture
   region: Weather By Region
   image: Weather By Region
-  button: Weather By Region: measure, Regions = Regions
+  button: Weather By Region: measure, 0 Regions = 0 Regions
   button: Weather By Region: choose countries = Zedland
   button: Weather By Region view: Conditions
   button: Weather By Region: time, Live
   button: Expand Weather By Region
   button: Configure Weather By Region
-  status: 
+  status: No Data At This Date
 ## weather-by-region/default | expanded | middle
 title: Weather By Region
-body: not-recorded
-reason: Territory by strategic region is not available at this hour
+body: picture
   region: Weather By Region
   image: Weather By Region
-  button: Weather By Region: measure, Regions = Regions
+  button: Weather By Region: measure, 0 Regions = 0 Regions
   button: Weather By Region: choose countries = Zedland
   button: Weather By Region view: Conditions
   button: Weather By Region: time, Live
   button: Restore Weather By Region
   button: Configure Weather By Region
-  status: 
+  status: No Data At This Date
 ## weather-by-region/default | expanded | last
 title: Weather By Region
-body: not-recorded
-reason: Territory by strategic region is not available at this hour
+body: picture
   region: Weather By Region
   image: Weather By Region
-  button: Weather By Region: measure, Regions = Regions
+  button: Weather By Region: measure, 0 Regions = 0 Regions
   button: Weather By Region: choose countries = Zedland
   button: Weather By Region view: Conditions
   button: Weather By Region: time, Live
   button: Restore Weather By Region
   button: Configure Weather By Region
-  status: 
+  status: No Data At This Date
 ## weather-by-region/modifiers | least | middle
 title: Weather By Region
-body: not-recorded
-reason: Territory by strategic region is not available at this hour
+body: picture
   region: Weather By Region
-  button: Weather By Region: measure, Regions = Regions
+  button: Weather By Region: measure, 0 Regions = 0 Regions
   button: Expand Weather By Region
   button: Configure Weather By Region
-  status: 
+  status: No Data At This Date
 ## weather-by-region/modifiers | least | last
 title: Weather By Region
-body: not-recorded
-reason: Territory by strategic region is not available at this hour
+body: picture
   region: Weather By Region
-  button: Weather By Region: measure, Regions = Regions
+  button: Weather By Region: measure, 0 Regions = 0 Regions
   button: Expand Weather By Region
   button: Configure Weather By Region
-  status: 
+  status: No Data At This Date
 ## weather-by-region/modifiers | normal | middle
 title: Weather By Region
-body: not-recorded
-reason: Territory by strategic region is not available at this hour
+body: picture
   region: Weather By Region
   image: Weather By Region
-  button: Weather By Region: measure, Regions = Regions
+  button: Weather By Region: measure, 0 Regions = 0 Regions
   button: Weather By Region: choose countries = Zedland
   button: Weather By Region view: Modifiers
   button: Weather By Region: time, Live
   button: Expand Weather By Region
   button: Configure Weather By Region
-  status: 
+  status: No Data At This Date
 ## weather-by-region/modifiers | normal | last
 title: Weather By Region
-body: not-recorded
-reason: Territory by strategic region is not available at this hour
+body: picture
   region: Weather By Region
   image: Weather By Region
-  button: Weather By Region: measure, Regions = Regions
+  button: Weather By Region: measure, 0 Regions = 0 Regions
   button: Weather By Region: choose countries = Zedland
   button: Weather By Region view: Modifiers
   button: Weather By Region: time, Live
   button: Expand Weather By Region
   button: Configure Weather By Region
-  status: 
+  status: No Data At This Date
 ## weather-by-region/modifiers | expanded | middle
 title: Weather By Region
-body: not-recorded
-reason: Territory by strategic region is not available at this hour
+body: picture
   region: Weather By Region
   image: Weather By Region
-  button: Weather By Region: measure, Regions = Regions
+  button: Weather By Region: measure, 0 Regions = 0 Regions
   button: Weather By Region: choose countries = Zedland
   button: Weather By Region view: Modifiers
   button: Weather By Region: time, Live
   button: Restore Weather By Region
   button: Configure Weather By Region
-  status: 
+  status: No Data At This Date
 ## weather-by-region/modifiers | expanded | last
 title: Weather By Region
-body: not-recorded
-reason: Territory by strategic region is not available at this hour
+body: picture
   region: Weather By Region
   image: Weather By Region
-  button: Weather By Region: measure, Regions = Regions
+  button: Weather By Region: measure, 0 Regions = 0 Regions
   button: Weather By Region: choose countries = Zedland
   button: Weather By Region view: Modifiers
   button: Weather By Region: time, Live
   button: Restore Weather By Region
   button: Configure Weather By Region
-  status: 
+  status: No Data At This Date
 ## weather-by-region/temperature | least | middle
 title: Weather By Region
-body: not-recorded
-reason: Territory by strategic region is not available at this hour
+body: picture
   region: Weather By Region
-  button: Weather By Region: measure, Regions = Regions
+  button: Weather By Region: measure, 0 Regions = 0 Regions
   button: Expand Weather By Region
   button: Configure Weather By Region
-  status: 
+  status: No Data At This Date
 ## weather-by-region/temperature | least | last
 title: Weather By Region
-body: not-recorded
-reason: Territory by strategic region is not available at this hour
+body: picture
   region: Weather By Region
-  button: Weather By Region: measure, Regions = Regions
+  button: Weather By Region: measure, 0 Regions = 0 Regions
   button: Expand Weather By Region
   button: Configure Weather By Region
-  status: 
+  status: No Data At This Date
 ## weather-by-region/temperature | normal | middle
 title: Weather By Region
-body: not-recorded
-reason: Territory by strategic region is not available at this hour
+body: picture
   region: Weather By Region
   image: Weather By Region
-  button: Weather By Region: measure, Regions = Regions
+  button: Weather By Region: measure, 0 Regions = 0 Regions
   button: Weather By Region: choose countries = Zedland
   button: Weather By Region view: Temperature
   button: Weather By Region: time, Live
   button: Expand Weather By Region
   button: Configure Weather By Region
-  status: 
+  status: No Data At This Date
 ## weather-by-region/temperature | normal | last
 title: Weather By Region
-body: not-recorded
-reason: Territory by strategic region is not available at this hour
+body: picture
   region: Weather By Region
   image: Weather By Region
-  button: Weather By Region: measure, Regions = Regions
+  button: Weather By Region: measure, 0 Regions = 0 Regions
   button: Weather By Region: choose countries = Zedland
   button: Weather By Region view: Temperature
   button: Weather By Region: time, Live
   button: Expand Weather By Region
   button: Configure Weather By Region
-  status: 
+  status: No Data At This Date
 ## weather-by-region/temperature | expanded | middle
 title: Weather By Region
-body: not-recorded
-reason: Territory by strategic region is not available at this hour
+body: picture
   region: Weather By Region
   image: Weather By Region
-  button: Weather By Region: measure, Regions = Regions
+  button: Weather By Region: measure, 0 Regions = 0 Regions
   button: Weather By Region: choose countries = Zedland
   button: Weather By Region view: Temperature
   button: Weather By Region: time, Live
   button: Restore Weather By Region
   button: Configure Weather By Region
-  status: 
+  status: No Data At This Date
 ## weather-by-region/temperature | expanded | last
 title: Weather By Region
-body: not-recorded
-reason: Territory by strategic region is not available at this hour
+body: picture
   region: Weather By Region
   image: Weather By Region
-  button: Weather By Region: measure, Regions = Regions
+  button: Weather By Region: measure, 0 Regions = 0 Regions
   button: Weather By Region: choose countries = Zedland
   button: Weather By Region view: Temperature
   button: Weather By Region: time, Live
   button: Restore Weather By Region
   button: Configure Weather By Region
-  status: 
+  status: No Data At This Date
 ## who-spies-on-whom/matrix | least | middle
 title: Who Spies On Whom
 body: picture

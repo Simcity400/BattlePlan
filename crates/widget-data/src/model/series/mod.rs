@@ -269,26 +269,6 @@ impl Series {
         Ok(SeriesStep { base: self, hour, delta, at: HashMap::new(), raw: Vec::new(), fresh: Vec::new(), fresh_at: HashMap::new() })
     }
 
-    pub fn encode_keyframe(&self, w: &mut Writer, sink: &mut dyn FnMut(&Arc<Block>)) {
-        self.head(w);
-        w.list(&self.lines, |w, l| {
-            l.key.encode(w);
-            w.u64(l.lineage);
-            w.bool(l.history.prefix().is_some());
-            if l.history.prefix().is_some() {
-                write_window(w, &l.history);
-                write_points(w, 0, &l.history.points());
-                return;
-            }
-            w.list(l.history.blocks(), |w, b| {
-                sink(b);
-                w.u64(b.id());
-            });
-            let (enter, points) = l.history.open_points();
-            w.opt(&enter, |w, p| write_points(w, 0, std::slice::from_ref(p)));
-            write_points(w, 0, points);
-        });
-    }
 
     pub fn decode_keyframe(r: &mut Reader<'_>, find: &dyn Fn(u64) -> Option<Arc<Block>>) -> Result<Series, CodecError> {
         let mut s = Series::read_head(r)?;
