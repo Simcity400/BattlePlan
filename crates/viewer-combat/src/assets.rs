@@ -384,10 +384,18 @@ impl PreloadedCombat {
     ) -> io::Result<Self> {
         std::thread::scope(|scope| -> io::Result<_> {
             let h_portraits = content_reader_layers::parallel::spawn(scope, || {
-                layers.cached_content(
+                let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+                hasher.update_str("combat");
+                hasher.update_str("direct_portraits");
+                hasher.update_u32(4);
+                hasher.update_fixed(&layers.context_digest());
+                hasher.update_u8(u8::from(content_reader_layers::content::is_strict()));
+                hasher.update_bytes(&content_reader_script::availability());
+                layers.cached_serde(
                     "combat",
                     "direct_portraits",
-                    3,
+                    4,
+                    hasher.finish(),
                     |layers| {
                         let mut warnings = Vec::new();
                         let names = layers.key_names()?;

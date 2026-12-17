@@ -646,7 +646,7 @@ pub fn read_with_diagnostics(
 ) -> io::Result<(States, Vec<Diagnostic>)> {
     let maximum = defines.int32("NBuildings", "MAX_BUILDING_LEVELS")?;
     let counted = province_count(provinces);
-    let parameters = [maximum.to_le_bytes(), counted.to_le_bytes()].concat();
+    let parameters = [&maximum.to_le_bytes()[..], &counted.to_le_bytes()[..], &content_reader_script::availability()[..]].concat();
     layers.recorded_product("state templates", 1, &parameters, |layers| {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("states/v1");

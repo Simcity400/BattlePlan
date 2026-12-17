@@ -101,6 +101,13 @@ const TAG_ALIASES: &str = "ZZX = {
 \t}
 }
 ";
+const AMBIENT: &str = "type = {
+\ttype = zz_entity
+\tdlc_allowed = {
+\t\tOR = { has_dlc = zz_pack }
+\t}
+}
+";
 const LEADER_TRAITS: &str = "leader_traits = {
 \tzz_bold = {
 \t\ttype = corps_commander
@@ -135,6 +142,13 @@ fn withheld(part: &str, reason: &str) -> String {
 
 fn skipped(script: &str, count: usize) -> String {
     format!("state script `{script}` is skipped and what it does is not read: {NO_REGISTRIES}: {} (count: {count})", withheld("trigger and effect registries", REGISTRIES))
+}
+
+fn unread_trigger(at: &str) -> String {
+    format!(
+        "{at}: a trigger is read without its trigger readers, so what it decides is not known: {NO_REGISTRIES}: {}",
+        withheld("trigger and effect registries", REGISTRIES)
+    )
 }
 
 fn listed(warnings: &[String]) -> String {
@@ -221,9 +235,11 @@ fn a_build_whose_registries_and_cursors_do_not_verify_loads_the_map_with_its_sta
                 ("common/units/names_divisions/zz_names_divisions.txt", DIVISION_NAMES),
                 ("common/unit_leader/zz_traits.txt", LEADER_TRAITS),
                 ("common/country_tag_aliases/zz_aliases.txt", TAG_ALIASES),
+                ("map/ambient_object.txt", AMBIENT),
             ],
             withheld: &[(Part::Registries, REGISTRIES), (Part::Cursors, CURSORS)],
             unrecorded: None,
+            raid_cache: Some("zz_raid"),
         },
         refusals: &[],
         named: vec![
@@ -238,11 +254,13 @@ fn a_build_whose_registries_and_cursors_do_not_verify_loads_the_map_with_its_sta
                 "Raids: no raid category, raid type or raid offer is shown, because the raid categories and raid types are not read: {NO_REGISTRIES}: {}",
                 withheld("trigger and effect registries", REGISTRIES)
             ),
+            format!("Raids: tag aliases: {}", unread_trigger("common/country_tag_aliases/zz_aliases.txt line 3")),
+            unread_trigger("ambient_object.txt line 4"),
         ],
         unnamed: ["owner", "victory_points", "buildings", "zz_works", "1937.1.1", "level"]
             .iter()
             .map(|script| format!("state script `{script}`"))
-            .chain(["the state inventory is unavailable".to_owned()])
+            .chain(["the state inventory is unavailable".to_owned(), "is not in the content".to_owned()])
             .collect(),
         shown: Some(Shown {
             mode: "states",

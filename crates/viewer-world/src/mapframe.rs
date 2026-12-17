@@ -73,7 +73,8 @@ impl FrameAssets {
         heights: &IndexedImage,
         warnings: &mut Vec<String>,
     ) -> io::Result<Self> {
-        let types = ambient::read(layers)?;
+        let (types, refused_scripts) = ambient::read(layers)?;
+        warnings.extend(refused_scripts.into_iter().map(|note| format!("Map frame ambient objects: {note}")));
         let triggers = facts.triggers.map_err(io::Error::other)?;
         let world =
             dashboard_text::triggers::World::unrecorded(facts.dlcs, triggers, facts.tag_aliases);

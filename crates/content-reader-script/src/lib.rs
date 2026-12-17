@@ -49,3 +49,15 @@ pub(crate) fn registry_view<T: Send + Sync + 'static>(
 pub fn keywords() -> Result<&'static engine_executable::executable_tables::keywords::KeywordTables, String> {
     engine_executable::executable_tables::get().keywords.as_ref().map_err(ToString::to_string)
 }
+
+pub fn availability() -> [u8; 5] {
+    let tables = engine_executable::executable_tables::get();
+    [
+        tables.keywords.is_ok(),
+        tables.registries.is_ok(),
+        tables.auxiliary.is_ok(),
+        tables.variables.is_ok(),
+        equipment_stats::verified().is_ok(),
+    ]
+    .map(u8::from)
+}

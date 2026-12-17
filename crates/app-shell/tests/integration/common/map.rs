@@ -10,7 +10,7 @@ use replay_data::identity::Verification;
 use replay_data::rows::{
     AirSortieModifierMetadataRow, ArmyIconInputRow, CampaignRow, ClockRow, CountryCounterInputRow, CountryVisibilityRow, DivisionMovementRow, DivisionPanelStatsRow, DivisionRow, DivisionStatusRow, DivisionTemplateIconRow, DivisionTemplateRow,
     FleetCounterInputRow, FleetRow, LandCombatDetailsRow, LandCombatRow, LandCombatSideRow, LandUnitOrderRow, LexicalTokenRow, LocalPlayerRow, MapEventFamily, MapEventFamilyHealth, MapEventsRow, PacketHour,
-    ProvinceRow, ProvinceUnitOrderRow, Recorded, ReservedCountryIntelSample, ReservedCountryNamingRow, ReservedReverseVisibilityInputs, ReverseZeroVisibilityInputs, ShipCounterInputs, ShipModelRow, ShipRow, SimulationFeatureRow, StateFlagRow,
+    ProvinceRow, ProvinceUnitOrderRow, RaidCountryRow, RaidPlayerAllowedTypeRow, Recorded, ReservedCountryIntelSample, ReservedCountryNamingRow, ReservedReverseVisibilityInputs, ReverseZeroVisibilityInputs, ShipCounterInputs, ShipModelRow, ShipRow, SimulationFeatureRow, StateFlagRow,
     StateRow, TableId, TableRows, TaskForceCounterInputRow, TaskForceMapMotionRow, TaskForceRow, TemplateSubunit, UnitIntelRow, WarRelationRow, WeatherRegionRow, ZeroSubjectInputs,
 };
 use replay_frame::frame::{DecodedFrame, TableView};
@@ -30,6 +30,7 @@ const ZZA_SLOT: u32 = 7;
 const SLOTS: usize = 9;
 const SEA: u32 = 4;
 const WALKERS: u32 = 10;
+const RAID_TYPE: u32 = 31;
 const ZZA_TEMPLATE: u64 = 7;
 const ZZB_TEMPLATE: u64 = 8;
 const ATTACKER: u64 = 1;
@@ -58,6 +59,7 @@ pub struct Variant<'a> {
     pub files: &'a [(&'a str, &'a str)],
     pub withheld: &'a [(synthetic_game::Part, &'a str)],
     pub unrecorded: Option<&'a str>,
+    pub raid_cache: Option<&'a str>,
 }
 
 pub fn world(recording: &Path) -> synthetic_game::Built {
@@ -98,7 +100,7 @@ pub fn world_with(recording: &Path, variant: &Variant<'_>) -> synthetic_game::Bu
         content_reader_key_names::equipment_facts::gather,
     )
     .expect("the game facts of the synthetic map installation are packed");
-    let mut records = dashboard_core::test_fixtures::records(1, (0..HOURS).map(frame).collect());
+    let mut records = dashboard_core::test_fixtures::records(1, (0..HOURS).map(|hour| raided(frame(hour), variant.raid_cache)).collect());
     let Record::SessionStart(session) = &mut records[0] else {
         unreachable!("a capture's records start with its session")
     };
@@ -254,6 +256,22 @@ impl Drop for Session {
             let _ = std::fs::remove_dir_all(&self.folder);
         }
     }
+}
+
+fn raided(mut frame: DecodedFrame, raid_type: Option<&str>) -> DecodedFrame {
+    let Some(raid_type) = raid_type else {
+        return frame;
+    };
+    let country = i32::try_from(ZZA).expect("a country id");
+    for rows in [
+        TableRows::LexicalTokens(vec![LexicalTokenRow { token: WALKERS, literal: b"zz_walkers".to_vec() }, LexicalTokenRow { token: RAID_TYPE, literal: raid_type.as_bytes().to_vec() }]),
+        TableRows::RaidCountries(vec![RaidCountryRow { canonical_slot: ZZA_SLOT, country, eligible_types: vec![RAID_TYPE], used_types: Vec::new() }]),
+        TableRows::RaidPlayerAllowedTypes(vec![RaidPlayerAllowedTypeRow { country: ZZA, allowed: vec![RAID_TYPE] }]),
+    ] {
+        let at = rows.table().index();
+        frame.tables[at] = TableView::Complete(rows).into();
+    }
+    frame
 }
 
 fn frame(hour: i32) -> DecodedFrame {

@@ -881,18 +881,24 @@ pub fn parse(
 }
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Catalog> {
-    let cached = layers.retained_product("raids-catalog-v1", 1, &[], |layers| {
-        layers.cached_content("raids", "catalog", 2, |layers| {
-            read_uncached(layers)
-        })
+    if let Err(why) = content_reader_script::registries() {
+        return Ok(Catalog { withheld: Some(format!("the raid categories and raid types are not read: {why}")), ..Catalog::default() });
+    }
+    let availability = content_reader_script::availability();
+    let cached = layers.retained_product("raids-catalog-v1", 1, &availability, |layers| {
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("raids");
+        hasher.update_str("catalog");
+        hasher.update_u32(3);
+        hasher.update_fixed(&layers.context_digest());
+        hasher.update_u8(u8::from(content_reader_layers::content::is_strict()));
+        hasher.update_bytes(&availability);
+        layers.cached_serde("raids", "catalog", 3, hasher.finish(), read_uncached)
     })?;
     Ok(cached.as_ref().clone())
 }
 
 fn read_uncached(layers: &ResolvedLayers) -> io::Result<Catalog> {
-    if let Err(why) = content_reader_script::registries() {
-        return Ok(Catalog { withheld: Some(format!("the raid categories and raid types are not read: {why}")), ..Catalog::default() });
-    }
     let database = crate::equipment::Database::shared(layers)?;
     let types: std::collections::BTreeSet<Vec<u8>> = database
         .equipment

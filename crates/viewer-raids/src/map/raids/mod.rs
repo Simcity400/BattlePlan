@@ -554,6 +554,9 @@ impl RaidAssets {
     }
 
     pub fn raid_type(&self, world: &World<'_>, token: u32) -> Result<TypeToken, String> {
+        if let Some(why) = &self.catalog.withheld {
+            return Err(refused(why.clone()));
+        }
         let spelling = spelling(world, token, "raid type")?;
         let keys = made_once(&self.type_keys, || {
             TokenKeys::new(
