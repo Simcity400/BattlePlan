@@ -20,7 +20,7 @@ raids: MAPMODE_RAIDS_NAME
 political, mode_fills, vision, scripts at the head, intel, radar, weather, snow, sounds, strikes, map_text, convoys, ships, aircraft, units, orders, buildings, naval, engagements, intel icons, resource_icons, occupation_marks, relations, counters, land_markers, naval_markers, base_counters, gun_counters, air_mission_counters, rails, trains, names, labels
 ## warnings, each with the hours, modes and views it appears in
 [everywhere] 1 2D reflection texture (map/terrain/reflection.dds): cube samples reproduce the native hardware GPU's zero result; native D3D11 software-driver results are device-dependent.
-[everywhere] 1 map-name font refusal: no bitmapfont is declared for tahoma_60; country and state names are not drawn.
+[everywhere] 1 map-name font fallback: tahoma_60 is absent; using zz_font.
 [everywhere] 4 provinces author neither a victory-point nor a defending unit stack, so their label stands at the engine's seeded default, the integer pixel centroid.
 [everywhere] A division's model follows the engine's own ladder: the template's saved model, then the equipment pair's saved model, authored graphic pools and conventional candidates, else the viewing country's fallback queues, then the recorded model number and sub-unit key under the cosmetic tag, tag, graphical culture and bare name, then the recorded camouflage. Template composition and model choices are recorded hourly, so a template edit reaches its figures within the hour; a template whose model inputs were unreadable that hour draws no model for its divisions, and its counters are unaffected. Equipment is recorded daily, with an hourly record of divisions deployed since; an existing division's mid-day equipment change reaches its figure at the next daily refresh; the country's stored best-variant candidates are daily too. A no-pair fallback whose rows name different entities takes the second row of the game's labelled option list, its labels built in the display language from the recorded variant names and country tags; a label that cannot be built refuses the figure by name. The window advances authored state clips and attachment transforms with presentation seed 0x414e494d XOR the unit handle; original clocks and RNG ordering are unrecorded. A time-zero dump preserves the default first pose. A standing figure's facing is a hash, because nothing records the heading the engine last turned it to.
 [everywhere] A naval counter draws both bars full. The engine averages each task force's own ratio over the fleet's visible members. Strength ratios need a maximum bounded below by 100, and organisation ratios need a live modifier-derived maximum; the Ships table records the two current values and neither maximum, so a damaged fleet's bars are drawn full rather than guessed against the fleet's own best ship. The capital-ship diamond is drawn, but nonempty capital counts, type icons, carrier air bases and supply crates require unrecorded ship flags, sprite keys, carrier registration and mission/supply state.
@@ -29,7 +29,6 @@ political, mode_fills, vision, scripts at the head, intel, radar, weather, snow,
 [everywhere] An air base draws no count beside it, and neither does a naval base. The engine fills the air base's wings_count with the planes based there over the base's capacity, and the naval base's txt_capacity with its own pair, but both blocks sit behind the map-mode selector — 2 for the air map mode and 1 for the naval one — and its other branch hides both boxes. The ordinary map mode hides both base count boxes. What the air box would say is computed and reported: the planes, the capacity, and whether the viewing country is shown the box at all, which needs a container at that base (recorded as AirBaseRegistrations), a state that is not demilitarised (recorded as StateFlags) and a positive container capacity word (recorded with the registration).
 [everywhere] Artwork, fonts and sounds come from the game installed now, not from the recording; names, numbers and the map are the recording's own, except text a chosen visual mod replaces on the map.
 [everywhere] Battle-plan arrows and their textures are read from gfx/maparrows, which is outside the content coverage policy and is not hash-verified.
-[everywhere] Battle-plan labels are not drawn: no bitmapfont is declared.
 [everywhere] Content: 3 file(s) read outside the recorded content coverage policy 1; these bytes are not hash-verified: gfx/maparrows/maparrows.txt, gfx/models/supply/railroad.dds, gfx/models/supply/railroad.shader.
 [everywhere] Counter items use the first admitted division. Source icons are province/visual buckets, and geographic columns rebuild their unit lists with the engine's first-fit predicate. Province occupant order and alternate templates use recorded inputs. Missing rows and unrecorded presentation insertion history can change plate order, grouping, flags and icons.
 [everywhere] Counters: their button sounds are not played: unit_counter_navy has no count_bg button
@@ -102,7 +101,6 @@ political, mode_fills, vision, scripts at the head, intel, radar, weather, snow,
 [everywhere] Railway geography limitations: tied crossing inputs and the initial tied-pixel collection order are unrecorded. Province visibility history and the railway manager's hash-table draw order are unrecorded; strips use all provinces in ascending order. Port selection uses recorded naval-base levels instead of strategic-navy membership. Custom adjacency overrides and the transient rail fade are not reconstructed; matching native geography and presentation snapshots would settle these cases.
 [everywhere] Rivers are withheld and draw nothing: NDefines.NGraphics.RIVER_FADE_FROM (1) must exceed NDefines.NGraphics.RIVER_FADE_TO (1)
 [everywhere] Selected arrow routes use viewer-local selection and animation; particle retained state follows the viewer's submitted world, arrows, labels and meshes.
-[everywhere] Unit counter counts are not drawn: no bitmapfont is declared.
 [everywhere] Unit counters are drawn for the viewing country: with fog of war on, a stack it cannot see carries the game's own question-mark icon, a question mark in place of its count and no bars. Which stacks those are is decided from the recorded faction, war, subject and UnitIntel tables, and for a land stack from the greater of its detection level and the province byte the viewer rebuilds for the viewing country from the recorded simulation. An hour missing a unit-sight table, or whose province fog cannot be rebuilt, states so and draws those stacks in full. --fog off, the game's fow console switch, draws every stack in full, still as the viewing country.
 [everywhere] Unit models: not drawn: no land unit model is drawn at this view
 [everywhere] Unrecognised game build: this release was made for version 1.20.2.1 (hoi4.exe of 56600184 bytes, SHA-256 d4584fdaf659…), but the game is synthetic (hoi4.exe of 24 bytes, SHA-256 46916164cbb3…). Parts that fail their own checks on this build are withheld.
@@ -130,11 +128,7 @@ political, mode_fills, vision, scripts at the head, intel, radar, weather, snow,
 [everywhere] gfx/maparrows/maparrows.txt declares no arrowType virtual_line; battle-plan orders that would use it are not drawn.
 [everywhere] gfx/maparrows/maparrows.txt declares no arrowType withdraw; battle-plan orders that would use it are not drawn.
 [everywhere] gfx/maparrows/maparrows.txt declares no arrowType withdraw_line; battle-plan orders that would use it are not drawn.
-[hours 0, 23] 2 country areas carry no name because the engine's placement has no line to fit (ZZA (2 provinces), ZZB (1 provinces))
 [hours 0, 23] Fog of war: 36 map cells use the viewing country's recorded visibility.
-[hours 23, 24, 48; views province:1, province:3, province:4, whole map] Map icons: 1 x land_combat_mapicon is not drawn: land_combat_mapicon.combat_progress (null_read): names font "", and the content registers no bitmapfont: the font lookup returns null, which the text object constructor calls through.
-[hours 23, 24, 48; views province:1, province:3, province:4, whole map] Map window art: font  is unavailable (1 missing_font).
-[hours 24, 48; views province:1, province:3, province:4, whole map] 2 country areas carry no name because the engine's placement has no line to fit (ZZA (1 provinces), ZZB (2 provinces))
 [hours 24, 48; views province:1, province:3, province:4, whole map] Fog of war: 60 map cells use the viewing country's recorded visibility.
 [modes diplomacy, states, terrain; views province:1, province:3, province:4, whole map] 2 group names are not drawn (state 1: state content name absent; state 2: state content name absent)
 [modes states; views province:1, province:3, province:4, whole map] The states map mode leaves 2 states unfilled whose category read was refused
@@ -244,7 +238,7 @@ counters in view at hour 0: task force 11, ours
 shown hour 23 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
 layers drawn at hour 23: 33 of 33 ready; holding an hour: political 23
 province under the camera: 2, owner 701 controller 701
-counters at hour 23: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+counters at hour 23: 3 land, 1 naval, 1 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
   counter: division 1, ours
   counter: division 2, ours
   counter: division 3
@@ -268,7 +262,7 @@ counters in view at hour 23: task force 11, ours
 shown hour 23 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
 layers drawn at hour 23: 33 of 33 ready
 province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
-counters at hour 23: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+counters at hour 23: 3 land, 1 naval, 1 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
   counter: division 1, ours
   counter: division 2, ours
   counter: division 3
@@ -292,7 +286,7 @@ counters in view at hour 23: task force 11, ours
 shown hour 23 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
 layers drawn at hour 23: 33 of 33 ready
 province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
-counters at hour 23: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+counters at hour 23: 3 land, 1 naval, 1 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
   counter: division 1, ours
   counter: division 2, ours
   counter: division 3
@@ -316,7 +310,7 @@ counters in view at hour 23: task force 11, ours
 shown hour 23 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
 layers drawn at hour 23: 33 of 33 ready
 province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
-counters at hour 23: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+counters at hour 23: 3 land, 1 naval, 1 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
   counter: division 1, ours
   counter: division 2, ours
   counter: division 3
@@ -340,7 +334,7 @@ counters in view at hour 23: task force 11, ours
 shown hour 24 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
 layers drawn at hour 24: 33 of 33 ready; holding an hour: political 24
 province under the camera: 2, owner 701 controller 701
-counters at hour 24: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+counters at hour 24: 3 land, 1 naval, 1 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
   counter: division 3
   counter: division 2, ours
   counter: division 1, ours
@@ -364,7 +358,7 @@ counters in view at hour 24: task force 11, ours
 shown hour 24 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
 layers drawn at hour 24: 33 of 33 ready
 province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
-counters at hour 24: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+counters at hour 24: 3 land, 1 naval, 1 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
   counter: division 3
   counter: division 2, ours
   counter: division 1, ours
@@ -388,7 +382,7 @@ counters in view at hour 24: task force 11, ours
 shown hour 24 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
 layers drawn at hour 24: 33 of 33 ready
 province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
-counters at hour 24: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+counters at hour 24: 3 land, 1 naval, 1 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
   counter: division 3
   counter: division 2, ours
   counter: division 1, ours
@@ -412,7 +406,7 @@ counters in view at hour 24: task force 11, ours
 shown hour 24 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
 layers drawn at hour 24: 33 of 33 ready
 province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
-counters at hour 24: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+counters at hour 24: 3 land, 1 naval, 1 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
   counter: division 3
   counter: division 2, ours
   counter: division 1, ours
@@ -436,7 +430,7 @@ counters in view at hour 24: task force 11, ours
 shown hour 48 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
 layers drawn at hour 48: 33 of 33 ready; holding an hour: political 48
 province under the camera: 2, owner 701 controller 701
-counters at hour 48: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+counters at hour 48: 3 land, 1 naval, 1 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
   counter: division 3
   counter: division 2, ours
   counter: division 1, ours
@@ -460,7 +454,7 @@ counters in view at hour 48: task force 11, ours
 shown hour 48 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
 layers drawn at hour 48: 33 of 33 ready
 province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
-counters at hour 48: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+counters at hour 48: 3 land, 1 naval, 1 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
   counter: division 3
   counter: division 2, ours
   counter: division 1, ours
@@ -484,7 +478,7 @@ counters in view at hour 48: task force 11, ours
 shown hour 48 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
 layers drawn at hour 48: 33 of 33 ready
 province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
-counters at hour 48: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+counters at hour 48: 3 land, 1 naval, 1 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
   counter: division 3
   counter: division 2, ours
   counter: division 1, ours
@@ -508,7 +502,7 @@ counters in view at hour 48: task force 11, ours
 shown hour 48 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
 layers drawn at hour 48: 33 of 33 ready
 province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
-counters at hour 48: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+counters at hour 48: 3 land, 1 naval, 1 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
   counter: division 3
   counter: division 2, ours
   counter: division 1, ours

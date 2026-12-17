@@ -172,6 +172,14 @@ const COMBAT_FRAME_SPRITE: &str = "GFX_zz_combat_frame";
 const COMBAT_FRAME_TEXTURE: &str = "gfx/interface/zz_combat_frame.dds";
 const COMBAT_FRAMES: u32 = 3;
 const AT: &str = "position = { x = 0 y = 0 }";
+const FONT: &str = "zz_font";
+const FONT_FILE: &str = "gfx/fonts/zz_font";
+const FIRST_GLYPH: u32 = 32;
+const GLYPH_COUNT: u32 = 95;
+const GLYPH_COLUMNS: u32 = 16;
+const GLYPH_CELL: [u32; 2] = [4, 8];
+const GLYPH_SIZE: [u32; 2] = [3, 6];
+const FONT_PAGE: u32 = 64;
 
 const LAND_ICONS: [&str; 19] = [
     "count_selected",
@@ -259,8 +267,10 @@ const MAPARROWS: &str = "effect = \"gfx/FX/zz_arrows.shader\"\narrowText = {\n\t
 
 const SHADER_HEADER: &str = "#define PDX_POSITION SV_Position\n#define PDX_COLOR SV_Target\n";
 
-const SCREEN_EFFECTS: [(&str, &str, &[&str]); 8] = [
+const SCREEN_EFFECTS: [(&str, &str, &[&str]); 10] = [
     ("mapname", "float3", &["mapname"]),
+    ("buttonstate", "float3", &["Up", "Down", "Over", "Disable"]),
+    ("text", "float3", &["Text"]),
     ("zz_arrow_text", "float3", &["zz_arrow_text"]),
     ("shadowblur", "float4", &["ShadowBlurHorizontal", "ShadowBlurVertical"]),
     ("bloom", "int4", &["bloom"]),
@@ -382,6 +392,8 @@ impl Map {
         for (_, texture, frames) in STRIPS {
             files.push((texture.to_owned(), bgra_dds(FRAME_TEXELS * frames, FRAME_TEXELS, [200, 200, 200, 255])));
         }
+        files.push((format!("{FONT_FILE}.fnt"), font_fnt().into_bytes()));
+        files.push((format!("{FONT_FILE}.dds"), dds(FONT_PAGE, FONT_PAGE, font_texel)));
         let terrain = TERRAIN_TEXTURES.iter().map(|name| (*name).to_owned()).chain(QUALITIES.iter().flat_map(|quality| TERRAIN_TEXTURES_BY_QUALITY.iter().map(move |name| format!("{name}{quality}"))));
         files.extend(terrain.map(|name| (format!("map/terrain/{name}.dds"), bgra_dds(4, 4, [128, 128, 128, 255]))));
         for folder in FLAG_FOLDERS {
@@ -440,7 +452,33 @@ fn sprites() -> String {
         writeln!(text, "\tspriteType = {{\n\t\tname = \"{name}\"\n\t\ttexturefile = \"{texture}\"\n\t\tnoOfFrames = {frames}\n\t}}").expect("writing to a String cannot fail");
     }
     text.push_str("}\n");
+    writeln!(text, "bitmapfonts = {{\n\tbitmapfont = {{\n\t\tname = \"{FONT}\"\n\t\tcolor = 0xffffffff\n\t\tfontfiles = {{ \"{FONT_FILE}\" }}\n\t}}\n}}").expect("writing to a String cannot fail");
     text
+}
+
+fn glyph_corner(at: u32) -> [u32; 2] {
+    let [width, height] = GLYPH_CELL;
+    [at % GLYPH_COLUMNS * width, at / GLYPH_COLUMNS * height]
+}
+
+fn font_fnt() -> String {
+    let [advance, line] = GLYPH_CELL;
+    let [width, height] = GLYPH_SIZE;
+    let mut text = format!(
+        "info face=\"{FONT}\" size={line}\ncommon lineHeight={line} base={height} scaleW={FONT_PAGE} scaleH={FONT_PAGE} pages=1\npage id=0 file=\"zz_font.dds\"\nchars count={GLYPH_COUNT}\n"
+    );
+    for at in 0..GLYPH_COUNT {
+        let [x, y] = glyph_corner(at);
+        writeln!(text, "char id={} x={x} y={y} width={width} height={height} xoffset=0 yoffset=0 xadvance={advance} page=0 chnl=15", FIRST_GLYPH + at).expect("writing to a String cannot fail");
+    }
+    text
+}
+
+fn font_texel(x: u32, y: u32) -> [u8; 4] {
+    let [cell_width, cell_height] = GLYPH_CELL;
+    let [width, height] = GLYPH_SIZE;
+    let at = y / cell_height * GLYPH_COLUMNS + x / cell_width;
+    if at < GLYPH_COUNT && x % cell_width < width && y % cell_height < height { [255, 255, 255, 255] } else { [0, 0, 0, 0] }
 }
 
 fn gui() -> String {
@@ -457,7 +495,7 @@ fn gui() -> String {
             };
             writeln!(window, "\t\ticonType = {{ name = \"{icon}\" {AT} spriteType = \"{sprite}\"{hover} }}").expect("writing to a String cannot fail");
         }
-        writeln!(window, "\t\tinstantTextboxType = {{ name = \"count_txt\" {AT} maxWidth = 32 maxHeight = 16 }}{extra}\n\t}}").expect("writing to a String cannot fail");
+        writeln!(window, "\t\tinstantTextboxType = {{ name = \"count_txt\" {AT} font = \"{FONT}\" maxWidth = 32 maxHeight = 16 }}{extra}\n\t}}").expect("writing to a String cannot fail");
         window
     };
     text.push_str(&counter(
@@ -481,7 +519,7 @@ fn gui() -> String {
     writeln!(text, "\tpositionType = {{ name = \"unit_counter_zoomed_in_offset\" {AT} }}").expect("writing to a String cannot fail");
     writeln!(
         text,
-        "\tcontainerWindowType = {{ name = \"land_combat_mapicon\" {AT} {} buttonType = {{ name = \"bg_btn\" {AT} spriteType = \"{COUNTER_SPRITE}\" }} iconType = {{ name = \"battle_indicator_direction\" {AT} spriteType = \"{COUNTER_SPRITE}\" }} iconType = {{ name = \"air_superiority_icon\" {AT} spriteType = \"{COUNTER_SPRITE}\" }} iconType = {{ name = \"mapicon_land_combat_frame\" {AT} spriteType = \"{COMBAT_FRAME_SPRITE}\" }} iconType = {{ name = \"mapicon_land_combat_bombardment\" {AT} spriteType = \"{COUNTER_SPRITE}\" }} instantTextboxType = {{ name = \"combat_progress\" {AT} maxWidth = 32 maxHeight = 16 }} }}",
+        "\tcontainerWindowType = {{ name = \"land_combat_mapicon\" {AT} {} buttonType = {{ name = \"bg_btn\" {AT} spriteType = \"{COUNTER_SPRITE}\" }} iconType = {{ name = \"battle_indicator_direction\" {AT} spriteType = \"{COUNTER_SPRITE}\" }} iconType = {{ name = \"air_superiority_icon\" {AT} spriteType = \"{COUNTER_SPRITE}\" }} iconType = {{ name = \"mapicon_land_combat_frame\" {AT} spriteType = \"{COMBAT_FRAME_SPRITE}\" }} iconType = {{ name = \"mapicon_land_combat_bombardment\" {AT} spriteType = \"{COUNTER_SPRITE}\" }} instantTextboxType = {{ name = \"combat_progress\" {AT} font = \"{FONT}\" maxWidth = 32 maxHeight = 16 }} }}",
         size(64, 32)
     )
     .expect("writing to a String cannot fail");
@@ -593,7 +631,11 @@ fn bgra_tga(width: u16, height: u16, [r, g, b, a]: [u8; 4]) -> Vec<u8> {
     out
 }
 
-fn bgra_dds(width: u32, height: u32, [r, g, b, a]: [u8; 4]) -> Vec<u8> {
+fn bgra_dds(width: u32, height: u32, colour: [u8; 4]) -> Vec<u8> {
+    dds(width, height, |_, _| colour)
+}
+
+fn dds(width: u32, height: u32, texel: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
     const CAPS: u32 = 0x1;
     const HEIGHT: u32 = 0x2;
     const WIDTH: u32 = 0x4;
@@ -611,8 +653,11 @@ fn bgra_dds(width: u32, height: u32, [r, g, b, a]: [u8; 4]) -> Vec<u8> {
     for word in [32, RGB | ALPHA_PIXELS, 0, 32, 0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0xff00_0000, TEXTURE, 0, 0, 0, 0] {
         out.extend_from_slice(&u32::to_le_bytes(word));
     }
-    for _ in 0..width * height {
-        out.extend_from_slice(&[b, g, r, a]);
+    for y in 0..height {
+        for x in 0..width {
+            let [r, g, b, a] = texel(x, y);
+            out.extend_from_slice(&[b, g, r, a]);
+        }
     }
     out
 }

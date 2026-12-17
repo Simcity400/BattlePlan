@@ -355,6 +355,36 @@ class Routing(unittest.TestCase):
                 self.assertIsNone(cargo.local_env(args, {"PATH": "x"}))
         self.assertIsNone(cargo.local_env(["build", "--release"], {"MBX_SCHEDULER_PRIORITY": "normal"}))
 
+    def test_a_local_test_run_gets_the_pinned_shader_compiler_ci_gives_it(self):
+        import ci
+        named = {ci.SHADER_COMPILER_ENV: "already"}
+        with mock.patch.object(ci, "fetch_shader_compiler", return_value=0) as fetch:
+            self.assertIsNone(cargo.shader_compiler(["clippy", "-p", "app-shell"], {}))
+            self.assertIsNone(cargo.shader_compiler(["test", "-p", "app-shell"], named))
+            fetch.assert_not_called()
+            staged = cargo.shader_compiler(["test", "-p", "app-shell"], {"CARGO_TARGET_DIR": "somewhere"})
+            self.assertEqual(staged, (Path("somewhere") / "shader-compiler").resolve())
+            self.assertEqual(fetch.call_args.args[0], staged)
+        with mock.patch.object(ci, "fetch_shader_compiler", return_value=3), self.assertRaises(SystemExit):
+            cargo.shader_compiler(["test"], {})
+
+    def test_the_shader_compiler_reaches_an_installed_scheduler_that_knows_nothing_of_it(self):
+        import ci
+        seen = []
+        older = mock.Mock(main=lambda args: seen.append((args, os.environ.get(ci.SHADER_COMPILER_ENV))) or 0)
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": folder}), \
+                mock.patch.object(ci, "fetch_shader_compiler", return_value=0), \
+                mock.patch.object(cargo, "git_directory", return_value=Path(folder)), \
+                mock.patch.object(cargo, "load_installed", return_value=older):
+            os.environ.pop(ci.SHADER_COMPILER_ENV, None)
+            self.assertEqual(cargo.main(["--local", "test", "-p", "app-shell"]), 0)
+            self.assertEqual(seen, [(["--local", "test", "-p", "app-shell"], str((Path(folder) / "shader-compiler").resolve()))])
+            os.environ.pop(ci.SHADER_COMPILER_ENV, None)
+            seen.clear()
+            self.assertEqual(cargo.main(["clippy", "-p", "app-shell"]), 0)
+            self.assertEqual(seen, [(["clippy", "-p", "app-shell"], None)])
+
     def test_clippy_changed_expands_only_touched_crates(self):
         with mock.patch.object(cargo, "changed_crates", return_value=["viewer", "widget-bars"]) as changed:
             expanded = cargo.expand_changed_clippy(["clippy", "--changed", "--base", "origin/main", "--", "-D", "warnings"], ROOT)
