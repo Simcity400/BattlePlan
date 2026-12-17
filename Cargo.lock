@@ -545,6 +545,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shader-pipeline",
+ "synthetic-game",
  "taffy",
  "timeline",
  "unheld",
