@@ -242,6 +242,9 @@ fn run(jobs: mpsc::Receiver<Job>, made: landed::Sender<Made>, wake: Option<Arc<d
                 };
                 let held = work.insert(held);
                 held.take(Some(declared), Vec::new(), seeing, given, scene);
+                if request.policy.may_lag() {
+                    (held.model.cold, held.model.city_whole) = (true, true);
+                }
                 let (covered, result) = held.settle_request(true, request, hour);
                 held.made(epoch, revision, None, 1, covered, result)
             }
