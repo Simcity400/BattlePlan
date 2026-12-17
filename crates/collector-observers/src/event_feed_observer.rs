@@ -1217,6 +1217,7 @@ pub fn record_script(
         usize,
     ) -> Result<Option<ScriptFact>, &'static str>,
 ) {
+    decisions::invalidate_hourly_quiet();
     let Some(owner) = (unsafe { SHARED.load(Ordering::SeqCst).as_ref() }) else {
         return;
     };

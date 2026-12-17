@@ -9,7 +9,8 @@ use crate::forms::{BatchTarget, FormTables, Forms, HourIn, RunBegin};
 use crate::spec::Recorded;
 use crate::marks::{HourTimings, Marks};
 use crate::rebuild::rebuild_store;
-use crate::transpose::{NotContinued, Transposer};
+use crate::texts::TEXTS;
+use crate::transpose::{NotContinued, STRINGS, Transposer};
 
 pub const RESUME: &str = "recorder.resume";
 
@@ -665,7 +666,8 @@ impl<S: Sink> HourWriter<S> {
             && let Some(retiring) = self.retiring.take()
         {
             self.write_resume_entry(None, caller)?;
-            let revision = self.file.finish_run(retiring.at.run)?;
+            let drop_tables = self.file.find_carry_tables(retiring.at.run, &[STRINGS, TEXTS]);
+            let revision = self.file.finish_run_dropping(retiring.at.run, &drop_tables)?;
             self.committed_length = self.file.sink().len();
             self.trimmed_length = self.committed_length;
             return Ok(revision);
@@ -683,7 +685,8 @@ impl<S: Sink> HourWriter<S> {
             self.forms = Box::new(crate::forms::NoForms);
             engine_allocation::collect_now();
         }
-        let revision = self.file.finish_run(at.run)?;
+        let drop_tables = self.file.find_carry_tables(at.run, &[STRINGS, TEXTS]);
+        let revision = self.file.finish_run_dropping(at.run, &drop_tables)?;
         engine_allocation::collect_now();
         self.committed_length = self.file.sink().len();
         self.trimmed_length = self.committed_length;

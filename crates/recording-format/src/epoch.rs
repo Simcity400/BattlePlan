@@ -24,6 +24,113 @@ const ABSENT: u8 = State::Absent as u8;
 const PLANE: u8 = 1;
 const ALL_ABSENT: u8 = 2;
 const VARINT_NUMS: u8 = 4;
+const BYTES_SPLIT_4: u8 = 8;
+const BYTES_SPLIT_8: u8 = 16;
+
+fn write_snapshot_bytes<'a, I>(out: &mut Out, slices: I) -> u8
+where
+    I: Iterator<Item = &'a [u8]> + Clone,
+{
+    let mut total = 0usize;
+    let mut mod8 = true;
+    let mut mod4 = true;
+    for slice in slices.clone() {
+        let len = slice.len();
+        total += len;
+        if len & 7 != 0 {
+            mod8 = false;
+            if len & 3 != 0 {
+                mod4 = false;
+            }
+        }
+    }
+    let (flag, stride) = if total >= 64 && mod8 {
+        let mut zeros = 0usize;
+        let words = total / 8;
+        for slice in slices.clone() {
+            for word in slice.chunks_exact(8) {
+                zeros += usize::from(word[2] == 0)
+                    + usize::from(word[3] == 0)
+                    + usize::from(word[5] == 0)
+                    + usize::from(word[6] == 0)
+                    + usize::from(word[7] == 0);
+            }
+        }
+        if zeros * 2 >= words * 5 {
+            (BYTES_SPLIT_8, 8usize)
+        } else {
+            (0, 0)
+        }
+    } else if total >= 64 && mod4 {
+        let mut zeros = 0usize;
+        let words = total / 4;
+        for slice in slices.clone() {
+            for word in slice.chunks_exact(4) {
+                zeros += usize::from(word[2] == 0) + usize::from(word[3] == 0);
+            }
+        }
+        if zeros >= words {
+            (BYTES_SPLIT_4, 4usize)
+        } else {
+            (0, 0)
+        }
+    } else {
+        (0, 0)
+    };
+    if stride == 0 {
+        out.bytes.reserve(total);
+        for slice in slices {
+            if !slice.is_empty() {
+                out.raw(slice);
+            }
+        }
+        return 0;
+    }
+    let count = total / stride;
+    let base = out.bytes.len();
+    out.bytes.resize(base + total, 0);
+    let dst = &mut out.bytes[base..base + total];
+    let mut idx = 0usize;
+    for slice in slices {
+        for word in slice.chunks_exact(stride) {
+            for lane in 0..stride {
+                dst[lane * count + idx] = word[lane];
+            }
+            idx += 1;
+        }
+    }
+    flag
+}
+
+fn append_snapshot_bytes(heap: &mut Vec<u8>, chunk_bytes: &[u8], flags: u8) -> Result<u32, Refused> {
+    let split = flags & (BYTES_SPLIT_4 | BYTES_SPLIT_8);
+    let heap_base = u32::try_from(heap.len()).map_err(|_| Refused::damaged("an epoch's snapshot", "bytes heap exceeds 4 GiB"))?;
+    let next_len = heap.len().checked_add(chunk_bytes.len()).ok_or_else(|| Refused::damaged("an epoch's snapshot", "bytes heap overflow"))?;
+    if next_len > u32::MAX as usize {
+        return Err(Refused::damaged("an epoch's snapshot", "bytes heap exceeds 4 GiB"));
+    }
+    match split {
+        0 => heap.extend_from_slice(chunk_bytes),
+        BYTES_SPLIT_4 | BYTES_SPLIT_8 => {
+            let stride = if split == BYTES_SPLIT_8 { 8usize } else { 4usize };
+            if !chunk_bytes.len().is_multiple_of(stride) {
+                return Err(Refused::damaged("an epoch's snapshot", "split bytes length is not aligned to stride"));
+            }
+            let count = chunk_bytes.len() / stride;
+            let base = heap.len();
+            heap.resize(base + chunk_bytes.len(), 0);
+            let dst = &mut heap[base..base + chunk_bytes.len()];
+            for idx in 0..count {
+                let off = idx * stride;
+                for lane in 0..stride {
+                    dst[off + lane] = chunk_bytes[lane * count + idx];
+                }
+            }
+        }
+        _ => return Err(Refused::damaged("an epoch's snapshot", "names an unknown bytes split flag")),
+    }
+    Ok(heap_base)
+}
 
 const RUN_HOUR_MAJOR: u8 = 0;
 pub(crate) const RUN_KEY_MAJOR_D1: u8 = 1;
@@ -539,8 +646,7 @@ impl Prior {
                         total_bytes = total_bytes.checked_add(length).ok_or_else(|| Refused::damaged("an epoch's snapshot", "bytes length overflow"))?;
                     }
                     let chunk_bytes = part.raw(total_bytes)?;
-                    let heap_base = self.heap.len() as u32;
-                    self.heap.extend_from_slice(chunk_bytes);
+                    let heap_base = append_snapshot_bytes(&mut self.heap, chunk_bytes, flags)?;
                     self.spans.reserve(held);
                     let mut cursor = heap_base;
                     for at in start..start + held {
@@ -561,8 +667,7 @@ impl Prior {
                         }
                     }
                     let chunk_bytes = part.raw(total_bytes)?;
-                    let heap_base = self.heap.len() as u32;
-                    self.heap.extend_from_slice(chunk_bytes);
+                    let heap_base = append_snapshot_bytes(&mut self.heap, chunk_bytes, flags)?;
                     self.spans.reserve(value_count);
                     let mut cursor = heap_base;
                     for at in start..start + held {
@@ -575,6 +680,8 @@ impl Prior {
                         }
                     }
                 }
+            } else if flags & (BYTES_SPLIT_4 | BYTES_SPLIT_8) != 0 {
+                return Err(Refused::damaged("an epoch's snapshot", "uses bytes split flags on a number column"));
             }
             part.finish("a snapshot chunk")?;
         }
@@ -3276,15 +3383,15 @@ pub fn encode_snapshot_bytes(
         }
         let num_flag = write_snapshot_nums(&mut part, &lengths);
         part.bytes[0] |= num_flag;
-        for at in range {
-            if states[at] == VALUE {
+        let split_flag = write_snapshot_bytes(
+            &mut part,
+            range.filter(|&at| states[at] == VALUE).map(|at| {
                 let (offset, len) = spans[at];
-                if len > 0 {
-                    let start = offset as usize;
-                    part.raw(&heap[start..start + len as usize]);
-                }
-            }
-        }
+                let start = offset as usize;
+                &heap[start..start + len as usize]
+            }),
+        );
+        part.bytes[0] |= split_flag;
         out.varint(part.len() as u64);
         parts.push(part);
     }
@@ -3327,11 +3434,11 @@ pub fn encode_snapshot(kind: ColumnKind, numbers: &[i64], states: &[u8], values:
                     .collect();
                 let num_flag = write_snapshot_nums(&mut part, &lengths);
                 part.bytes[0] |= num_flag;
-                for at in range {
-                    if states[at] == VALUE {
-                        part.raw(&values[at]);
-                    }
-                }
+                let split_flag = write_snapshot_bytes(
+                    &mut part,
+                    range.filter(|&at| states[at] == VALUE).map(|at| values[at].as_slice()),
+                );
+                part.bytes[0] |= split_flag;
             }
         }
         out.varint(part.len() as u64);
@@ -3537,15 +3644,15 @@ impl SnapshotBuilder {
         }
         let num_flag = write_snapshot_nums(&mut self.body, &self.scratch);
         self.body.bytes[start] |= num_flag;
-        for (at, &st) in states.iter().enumerate() {
-            if st == VALUE {
+        let split_flag = write_snapshot_bytes(
+            &mut self.body,
+            states.iter().enumerate().filter(|&(_, &st)| st == VALUE).map(|(at, _)| {
                 let (offset, len) = spans[at];
-                if len > 0 {
-                    let s = offset as usize;
-                    self.body.raw(&heap[s..s + len as usize]);
-                }
-            }
-        }
+                let s = offset as usize;
+                &heap[s..s + len as usize]
+            }),
+        );
+        self.body.bytes[start] |= split_flag;
         self.lengths.push(self.body.len() - start);
     }
 
@@ -3610,11 +3717,11 @@ impl SnapshotBuilder {
         }
         let num_flag = write_snapshot_nums(&mut self.body, &self.scratch);
         self.body.bytes[start] |= num_flag;
-        for &(_, st, _, bytes) in entries {
-            if st == VALUE && !bytes.is_empty() {
-                self.body.raw(bytes);
-            }
-        }
+        let split_flag = write_snapshot_bytes(
+            &mut self.body,
+            entries.iter().filter(|&&(_, st, _, _)| st == VALUE).map(|&(_, _, _, bytes)| bytes),
+        );
+        self.body.bytes[start] |= split_flag;
         self.lengths.push(self.body.len() - start);
     }
 

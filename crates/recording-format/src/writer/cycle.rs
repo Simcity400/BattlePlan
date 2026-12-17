@@ -324,6 +324,7 @@ impl Image {
         order.extend(of(&[Role::Final], &|item| matches!(item, Item::Directory(_))));
         order.extend(of(&[Role::Piece, Role::Block, Role::Log], &data));
         order.extend(of(&[Role::Tail], &data));
+        order.extend(of(&[Role::Tail], &|item| matches!(item, Item::Page(_))));
         order
     }
 }
@@ -653,7 +654,7 @@ impl Laying<'_, '_> {
     }
 
     fn block(&mut self, role: Role, raw: Vec<u8>) -> Result<Extent, Refused> {
-        let role = if raw.len() >= FREEZE_BLOCK { Role::Final } else { role };
+        let role = if role != Role::Tail && raw.len() >= FREEZE_BLOCK { Role::Final } else { role };
         self.raw(role, raw)
     }
 
@@ -705,8 +706,24 @@ impl Laying<'_, '_> {
 
     fn run(&mut self, mut dir: RunDir, finished: bool) -> Result<RunDir, Refused> {
         let from = self.from;
-        let (closed, open, short, rest) = if finished { (Role::Final, Role::Final, Role::Final, Role::Final) } else { (Role::Final, Role::Piece, Role::Log, Role::Block) };
+        let forms = &self.input.root().forms;
+        let run_rest = if finished { Role::Final } else { Role::Block };
         for table in &mut dir.tables {
+            let recovery = !finished
+                && matches!(
+                    table.spec.table,
+                    crate::ids::TableId::Carry(id)
+                        if forms
+                            .get(usize::from(id.0))
+                            .is_some_and(|decl| matches!(decl.name.as_str(), "recorder.strings" | "recorder.texts"))
+                );
+            let (closed, open, short, rest) = if recovery {
+                (Role::Tail, Role::Tail, Role::Tail, Role::Tail)
+            } else if finished {
+                (Role::Final, Role::Final, Role::Final, Role::Final)
+            } else {
+                (Role::Final, Role::Piece, Role::Log, Role::Block)
+            };
             let kinds: Vec<ColumnKind> = table.spec.columns.iter().map(|column| column.kind).collect();
             match table.spec.shape {
                 Shape::State => {
@@ -728,7 +745,7 @@ impl Laying<'_, '_> {
                     }
                     let mut groups: BTreeMap<(Hour, Hour, u32), Vec<(usize, Loc, u64)>> = BTreeMap::new();
                     for (pidx, (col, _, page)) in pages.iter().enumerate() {
-                        if kinds[*col] != ColumnKind::Number {
+                        if recovery || kinds[*col] != ColumnKind::Number {
                             continue;
                         }
                         for (eidx, entry) in page.epochs.iter().enumerate() {
@@ -831,7 +848,7 @@ impl Laying<'_, '_> {
                                 self.entry(kind, entry, closed)?;
                             }
                         }
-                        table.columns[col].years[yidx] = Some(self.image.slot(Role::Final, Some(Item::Page(page))));
+                        table.columns[col].years[yidx] = Some(self.image.slot(if recovery { Role::Tail } else { Role::Final }, Some(Item::Page(page))));
                     }
                     for (column, held) in table.columns.iter_mut().enumerate() {
                         let kind = kinds[column];
@@ -857,13 +874,13 @@ impl Laying<'_, '_> {
                             idx += 1;
                         }
                         let has_after = idx < tail.len();
-                        let tail_role = if has_after { Role::Final } else { rest };
+                        let tail_role = if recovery { Role::Tail } else if has_after { Role::Final } else { rest };
                         let mut rest_tail = &tail[run_start..idx];
                         while let Some((first, after)) = rest_tail.split_first() {
                             let aligned_full = first.count == chunk_len && first.first % chunk_len == 0;
                             let sealed_prefix = (!after.is_empty() || has_after) && first.first.saturating_add(first.count) % chunk_len == 0;
                             if aligned_full || sealed_prefix {
-                                let extent = self.work(Role::Final, Work::Copy(first.extent));
+                                let extent = self.work(if recovery { Role::Tail } else { Role::Final }, Work::Copy(first.extent));
                                 table.key_blocks.push(KeyBlockEntry { first: first.first, count: first.count, extent });
                                 rest_tail = after;
                             } else {
@@ -872,7 +889,13 @@ impl Laying<'_, '_> {
                         }
                         if rest_tail.len() == 1 && rest_tail[0].count <= chunk_len {
                             let first = rest_tail[0];
-                            let role = if has_after || usize::try_from(first.extent.raw).is_ok_and(|raw| raw >= FREEZE_BLOCK) { Role::Final } else { tail_role };
+                            let role = if recovery {
+                                Role::Tail
+                            } else if has_after || usize::try_from(first.extent.raw).is_ok_and(|raw| raw >= FREEZE_BLOCK) {
+                                Role::Final
+                            } else {
+                                tail_role
+                            };
                             let extent = self.work(role, Work::Copy(first.extent));
                             table.key_blocks.push(KeyBlockEntry { first: first.first, count: first.count, extent });
                         } else if let Some(first) = rest_tail.first() {
@@ -896,7 +919,7 @@ impl Laying<'_, '_> {
                                         break;
                                     }
                                     let raw = encode_keys(base, &keys[..take]);
-                                    let extent = self.block(Role::Final, raw)?;
+                                    let extent = self.block(if recovery { Role::Tail } else { Role::Final }, raw)?;
                                     table.key_blocks.push(KeyBlockEntry { first: base, count: take as u32, extent });
                                     keys.drain(..take);
                                     base = base.saturating_add(take as u32);
@@ -951,7 +974,13 @@ impl Laying<'_, '_> {
                     let tail = table.amendments.split_off(at);
                     if tail.len() == 1 {
                         let entry = tail[0];
-                        let role = if usize::try_from(entry.extent.raw).is_ok_and(|raw| raw >= FREEZE_BLOCK) { Role::Final } else { rest };
+                        let role = if recovery {
+                            Role::Tail
+                        } else if usize::try_from(entry.extent.raw).is_ok_and(|raw| raw >= FREEZE_BLOCK) {
+                            Role::Final
+                        } else {
+                            rest
+                        };
                         let extent = self.work(role, Work::Copy(entry.extent));
                         table.amendments.push(AmendEntry { extent, ..entry });
                     } else if !tail.is_empty() {
@@ -977,7 +1006,7 @@ impl Laying<'_, '_> {
         let tail = dir.lexicon.split_off(at);
         if tail.len() == 1 {
             let entry = tail[0];
-            let role = if usize::try_from(entry.raw).is_ok_and(|raw| raw >= FREEZE_BLOCK) { Role::Final } else { rest };
+            let role = if usize::try_from(entry.raw).is_ok_and(|raw| raw >= FREEZE_BLOCK) { Role::Final } else { run_rest };
             let extent = self.work(role, Work::Copy(entry));
             dir.lexicon.push(extent);
         } else if !tail.is_empty() {
@@ -1002,7 +1031,7 @@ impl Laying<'_, '_> {
             for text in &texts {
                 out.blob(text);
             }
-            let extent = self.block(rest, section(SectionKind::Lexicon, &out.bytes))?;
+            let extent = self.block(run_rest, section(SectionKind::Lexicon, &out.bytes))?;
             dir.lexicon.push(extent);
         }
         Ok(dir)

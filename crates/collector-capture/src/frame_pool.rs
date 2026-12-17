@@ -21,9 +21,9 @@ pub const AHEAD: usize = 2;
 
 pub const MAX_LIVE_FRAMES: usize = 32;
 
-pub const MAX_LIVE_BYTES: u64 = 260 * 1024 * 1024;
+pub const MAX_LIVE_BYTES: u64 = 768 * 1024 * 1024;
 
-pub(crate) const SURPLUS_CAP: usize = STEADY + 2;
+pub(crate) const SURPLUS_CAP: usize = STEADY + 5;
 
 pub(crate) const SURPLUS_STREAK: u32 = 240;
 
@@ -710,7 +710,7 @@ impl FramePool {
         }
         let effective_threshold = if steady < STEADY {
             threshold.min(12)
-        } else if self.max_slot_bytes() >= 95 * 1024 * 1024 {
+        } else if self.max_slot_bytes() >= 160 * 1024 * 1024 {
             threshold.min(24)
         } else {
             threshold

@@ -3167,7 +3167,7 @@ impl<S: Schedule> Processor<S> {
             .campaigns
             .get_mut(&id)
             .expect("an opened campaign remains admitted");
-        let heavy = self.last_hour_ns >= 80_000_000;
+        let heavy = self.last_hour_ns >= 8_000_000;
         let use_helpers = !self.helpers.is_empty()
             && (self.backlogged
                 || heavy
@@ -3666,7 +3666,7 @@ impl<S: Schedule> Processor<S> {
             campaign.gap(branch, clock.hour, clock.hour, reason)?;
             return self.drain_writer();
         }
-        let heavy = self.last_hour_ns >= 80_000_000;
+        let heavy = self.last_hour_ns >= 8_000_000;
         let use_helpers = !self.helpers.is_empty()
             && (self.backlogged || heavy || !campaign.spool.is_open() || self.stats.hours < 4);
         let helpers = use_helpers.then(|| {

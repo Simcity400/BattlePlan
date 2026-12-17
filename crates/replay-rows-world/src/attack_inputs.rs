@@ -9,7 +9,88 @@ pub struct DivisionAttackStats {
     pub snow: i64,
     pub night: i64,
 }
-value_struct!(DivisionAttackStats { terrain: Vec<i64>, river: [i64; 2], fort: [i64; 2], snow: i64, night: i64 });
+replay_rows::structure!(DivisionAttackStats {
+    terrain: Vec<i64>,
+    river: [i64; 2],
+    fort: [i64; 2],
+    snow: i64,
+    night: i64
+});
+impl Value for DivisionAttackStats {
+    #[cfg(any(test, feature = "test-support"))]
+    const STRUCT_FIELDS: usize = 5;
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.terrain)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mut size = 1;
+        if !self.terrain.is_empty() {
+            size = allocation::add(size, replay_rows::codec::sparse_i64_vec_len(&self.terrain)?)?;
+        }
+        for value in [self.river[0], self.river[1], self.fort[0], self.fort[1], self.snow, self.night] {
+            if value != 0 {
+                size += replay_rows::codec::zigzag_i64_len(value);
+            }
+        }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self { terrain: Value::try_clone(&self.terrain)?, ..*self })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        let flags = u8::from(!self.terrain.is_empty())
+            | (u8::from(self.river[0] != 0) << 1)
+            | (u8::from(self.river[1] != 0) << 2)
+            | (u8::from(self.fort[0] != 0) << 3)
+            | (u8::from(self.fort[1] != 0) << 4)
+            | (u8::from(self.snow != 0) << 5)
+            | (u8::from(self.night != 0) << 6);
+        output.push(flags);
+        if !self.terrain.is_empty() {
+            replay_rows::codec::put_sparse_i64_vec(output, &self.terrain)?;
+        }
+        for value in [self.river[0], self.river[1], self.fort[0], self.fort[1], self.snow, self.night] {
+            if value != 0 {
+                replay_rows::codec::put_zigzag_i64(output, value);
+            }
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let flags = input.u8()?;
+        if flags & !127 != 0 {
+            return Err(invalid("invalid division attack stats flags"));
+        }
+        let terrain = if flags & 1 != 0 {
+            let list = input.sparse_i64_vec()?;
+            if list.is_empty() {
+                return Err(invalid("noncanonical empty division attack stats terrain"));
+            }
+            list
+        } else {
+            Vec::new()
+        };
+        let mut nz = |bit: u8| -> io::Result<i64> {
+            if flags & bit == 0 { return Ok(0); }
+            let value = input.zigzag_i64()?;
+            if value == 0 { return Err(invalid("noncanonical zero division attack stat")); }
+            Ok(value)
+        };
+        Ok(Self {
+            terrain,
+            river: [nz(2)?, nz(4)?],
+            fort: [nz(8)?, nz(16)?],
+            snow: nz(32)?,
+            night: nz(64)?,
+        })
+    }
+}
 impl OpaqueValue for DivisionAttackStats {}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -20,7 +101,95 @@ pub struct DivisionMovementStats {
     pub fuel_rate: i64,
     pub air_defense: i64,
 }
-value_struct!(DivisionMovementStats { terrain: Vec<i64>, scalars: Option<[i64; 3]>, fuel_rate: i64, air_defense: i64 });
+replay_rows::structure!(DivisionMovementStats {
+    terrain: Vec<i64>,
+    scalars: Option<[i64; 3]>,
+    fuel_rate: i64,
+    air_defense: i64
+});
+impl Value for DivisionMovementStats {
+    #[cfg(any(test, feature = "test-support"))]
+    const STRUCT_FIELDS: usize = 4;
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.terrain)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mut size = 1;
+        if !self.terrain.is_empty() {
+            size = allocation::add(size, replay_rows::codec::sparse_i64_vec_len(&self.terrain)?)?;
+        }
+        if let Some(scalars) = self.scalars {
+            size += replay_rows::codec::zigzag_i64_len(scalars[0])
+                + replay_rows::codec::zigzag_i64_len(scalars[1])
+                + replay_rows::codec::zigzag_i64_len(scalars[2]);
+        }
+        if self.fuel_rate != 0 { size += replay_rows::codec::zigzag_i64_len(self.fuel_rate); }
+        if self.air_defense != 0 { size += replay_rows::codec::zigzag_i64_len(self.air_defense); }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self { terrain: Value::try_clone(&self.terrain)?, ..*self })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        let flags = u8::from(!self.terrain.is_empty())
+            | (u8::from(self.scalars.is_some()) << 1)
+            | (u8::from(self.fuel_rate != 0) << 2)
+            | (u8::from(self.air_defense != 0) << 3);
+        output.push(flags);
+        if !self.terrain.is_empty() {
+            replay_rows::codec::put_sparse_i64_vec(output, &self.terrain)?;
+        }
+        if let Some(scalars) = self.scalars {
+            for value in scalars {
+                replay_rows::codec::put_zigzag_i64(output, value);
+            }
+        }
+        if self.fuel_rate != 0 { replay_rows::codec::put_zigzag_i64(output, self.fuel_rate); }
+        if self.air_defense != 0 { replay_rows::codec::put_zigzag_i64(output, self.air_defense); }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let flags = input.u8()?;
+        if flags & !15 != 0 {
+            return Err(invalid("invalid division movement stats flags"));
+        }
+        let terrain = if flags & 1 != 0 {
+            let list = input.sparse_i64_vec()?;
+            if list.is_empty() {
+                return Err(invalid("noncanonical empty division movement stats terrain"));
+            }
+            list
+        } else {
+            Vec::new()
+        };
+        let scalars = if flags & 2 != 0 {
+            Some([input.zigzag_i64()?, input.zigzag_i64()?, input.zigzag_i64()?])
+        } else {
+            None
+        };
+        let fuel_rate = if flags & 4 != 0 {
+            let value = input.zigzag_i64()?;
+            if value == 0 { return Err(invalid("noncanonical zero division movement fuel rate")); }
+            value
+        } else {
+            0
+        };
+        let air_defense = if flags & 8 != 0 {
+            let value = input.zigzag_i64()?;
+            if value == 0 { return Err(invalid("noncanonical zero division movement air defense")); }
+            value
+        } else {
+            0
+        };
+        Ok(Self { terrain, scalars, fuel_rate, air_defense })
+    }
+}
 impl OpaqueValue for DivisionMovementStats {}
 
 impl DivisionMovementStats {
@@ -40,7 +209,32 @@ impl DivisionMovementStats {
 pub struct CommanderMovementStats {
     pub terrain: Vec<i64>,
 }
-value_struct!(CommanderMovementStats { terrain: Vec<i64> });
+replay_rows::structure!(CommanderMovementStats { terrain: Vec<i64> });
+impl Value for CommanderMovementStats {
+    #[cfg(any(test, feature = "test-support"))]
+    const STRUCT_FIELDS: usize = 1;
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.terrain)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        replay_rows::codec::sparse_i64_vec_len(&self.terrain)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self { terrain: Value::try_clone(&self.terrain)? })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        replay_rows::codec::put_sparse_i64_vec(output, &self.terrain)
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        Ok(Self { terrain: input.sparse_i64_vec()? })
+    }
+}
 impl OpaqueValue for CommanderMovementStats {}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -53,7 +247,92 @@ pub struct CommanderAttackStats {
     pub snow: i64,
     pub night: i64,
 }
-value_struct!(CommanderAttackStats { leader: u64, terrain: Vec<i64>, fort: i64, river: i64, snow: i64, night: i64 });
+replay_rows::structure!(CommanderAttackStats {
+    leader: u64,
+    terrain: Vec<i64>,
+    fort: i64,
+    river: i64,
+    snow: i64,
+    night: i64
+});
+impl Value for CommanderAttackStats {
+    #[cfg(any(test, feature = "test-support"))]
+    const STRUCT_FIELDS: usize = 6;
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.terrain)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mut size = 1;
+        if self.leader != 0 { size += replay_rows::codec::handle_u64_len(self.leader); }
+        if !self.terrain.is_empty() {
+            size = allocation::add(size, replay_rows::codec::sparse_i64_vec_len(&self.terrain)?)?;
+        }
+        for value in [self.fort, self.river, self.snow, self.night] {
+            if value != 0 { size += replay_rows::codec::zigzag_i64_len(value); }
+        }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self { terrain: Value::try_clone(&self.terrain)?, ..*self })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        let flags = u8::from(self.leader != 0)
+            | (u8::from(!self.terrain.is_empty()) << 1)
+            | (u8::from(self.fort != 0) << 2)
+            | (u8::from(self.river != 0) << 3)
+            | (u8::from(self.snow != 0) << 4)
+            | (u8::from(self.night != 0) << 5);
+        output.push(flags);
+        if self.leader != 0 { replay_rows::codec::put_handle_u64(output, self.leader); }
+        if !self.terrain.is_empty() {
+            replay_rows::codec::put_sparse_i64_vec(output, &self.terrain)?;
+        }
+        for value in [self.fort, self.river, self.snow, self.night] {
+            if value != 0 { replay_rows::codec::put_zigzag_i64(output, value); }
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let flags = input.u8()?;
+        if flags & !63 != 0 {
+            return Err(invalid("invalid commander attack stats flags"));
+        }
+        let leader = if flags & 1 != 0 {
+            let value = input.handle_u64()?;
+            if value == 0 { return Err(invalid("noncanonical zero commander attack leader")); }
+            value
+        } else {
+            0
+        };
+        let terrain = if flags & 2 != 0 {
+            let list = input.sparse_i64_vec()?;
+            if list.is_empty() { return Err(invalid("noncanonical empty commander attack terrain")); }
+            list
+        } else {
+            Vec::new()
+        };
+        let mut nz = |bit: u8| -> io::Result<i64> {
+            if flags & bit == 0 { return Ok(0); }
+            let value = input.zigzag_i64()?;
+            if value == 0 { return Err(invalid("noncanonical zero commander attack stat")); }
+            Ok(value)
+        };
+        Ok(Self {
+            leader,
+            terrain,
+            fort: nz(4)?,
+            river: nz(8)?,
+            snow: nz(16)?,
+            night: nz(32)?,
+        })
+    }
+}
 impl OpaqueValue for CommanderAttackStats {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -166,11 +445,354 @@ pub struct ProvinceAttackInputs {
     pub land_bunker_effectiveness_factor: Option<i64>,
 }
 
-value_struct!(AttackStats { river: [Option<i64>;2], fort: [Option<i64>;2], snow: Option<i64>, night: Option<i64> });
-value_struct!(AttackTerrain { terrain: i32, attack: Option<i64> });
-value_struct!(DivisionAttackInputs { sample_hour: PacketHour, template: Option<u64>, stats: AttackStats, terrain: Option<Vec<AttackTerrain>>, acclimatization: Option<i64> });
+replay_rows::structure!(AttackStats {
+    river: [Option<i64>; 2],
+    fort: [Option<i64>; 2],
+    snow: Option<i64>,
+    night: Option<i64>
+});
+impl Value for AttackStats {
+    #[cfg(any(test, feature = "test-support"))]
+    const STRUCT_FIELDS: usize = 4;
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mut size = 1;
+        for opt in [self.river[0], self.river[1], self.fort[0], self.fort[1], self.snow, self.night] {
+            if let Some(value) = opt {
+                size += replay_rows::codec::zigzag_i64_len(value);
+            }
+        }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(*self)
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        let fields = [self.river[0], self.river[1], self.fort[0], self.fort[1], self.snow, self.night];
+        let mut flags = 0_u8;
+        for (bit, opt) in fields.iter().enumerate() {
+            if opt.is_some() {
+                flags |= 1_u8 << bit;
+            }
+        }
+        output.push(flags);
+        for opt in fields {
+            if let Some(value) = opt {
+                replay_rows::codec::put_zigzag_i64(output, value);
+            }
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let flags = input.u8()?;
+        if flags & !63 != 0 {
+            return Err(invalid("invalid attack stats flags"));
+        }
+        let mut opt = |bit: u8| -> io::Result<Option<i64>> {
+            if flags & bit != 0 {
+                Ok(Some(input.zigzag_i64()?))
+            } else {
+                Ok(None)
+            }
+        };
+        Ok(Self {
+            river: [opt(1)?, opt(2)?],
+            fort: [opt(4)?, opt(8)?],
+            snow: opt(16)?,
+            night: opt(32)?,
+        })
+    }
+}
+
+replay_rows::structure!(AttackTerrain { terrain: i32, attack: Option<i64> });
+impl Value for AttackTerrain {
+    #[cfg(any(test, feature = "test-support"))]
+    const STRUCT_FIELDS: usize = 2;
+    const MINIMUM_ENCODED_BYTES: usize = 2;
+
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        Ok(1
+            + replay_rows::codec::zigzag_i32_len(self.terrain)
+            + self.attack.map_or(0, replay_rows::codec::zigzag_i64_len))
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(*self)
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        output.push(u8::from(self.attack.is_some()));
+        replay_rows::codec::put_zigzag_i32(output, self.terrain);
+        if let Some(attack) = self.attack {
+            replay_rows::codec::put_zigzag_i64(output, attack);
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let has_attack = match input.u8()? {
+            0 => false,
+            1 => true,
+            _ => return Err(invalid("invalid attack terrain tag")),
+        };
+        let terrain = input.zigzag_i32()?;
+        let attack = if has_attack {
+            Some(input.zigzag_i64()?)
+        } else {
+            None
+        };
+        Ok(Self { terrain, attack })
+    }
+}
+
+fn attack_terrain_list_len(list: &[AttackTerrain]) -> io::Result<usize> {
+    let count = u32::try_from(list.len()).map_err(|_| invalid("attack terrain list overflow"))?;
+    let mut size = replay_rows::codec::varint_u32_len(count);
+    for entry in list {
+        size = allocation::add(size, Value::encoded_bytes(entry)?)?;
+    }
+    Ok(size)
+}
+
+fn put_attack_terrain_list(output: &mut Vec<u8>, list: &[AttackTerrain]) -> io::Result<()> {
+    let count = u32::try_from(list.len()).map_err(|_| invalid("attack terrain list overflow"))?;
+    replay_rows::codec::put_varint_u32(output, count);
+    for entry in list {
+        entry.encode_reserved(output)?;
+    }
+    Ok(())
+}
+
+fn decode_attack_terrain_list(input: &mut Decoder<'_>) -> io::Result<Vec<AttackTerrain>> {
+    let count = input.varint_count(AttackTerrain::MINIMUM_ENCODED_BYTES)?;
+    let mut out = Vec::new();
+    allocation::reserve(&mut out, count)?;
+    for _ in 0..count {
+        out.push(AttackTerrain::decode(input)?);
+    }
+    Ok(out)
+}
+
+replay_rows::structure!(DivisionAttackInputs {
+    sample_hour: PacketHour,
+    template: Option<u64>,
+    stats: AttackStats,
+    terrain: Option<Vec<AttackTerrain>>,
+    acclimatization: Option<i64>
+});
+impl Value for DivisionAttackInputs {
+    #[cfg(any(test, feature = "test-support"))]
+    const STRUCT_FIELDS: usize = 5;
+    const MINIMUM_ENCODED_BYTES: usize = 2;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.terrain)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mut size = allocation::add(1, Value::encoded_bytes(&self.sample_hour)?)?;
+        if let Some(template) = self.template {
+            size += replay_rows::codec::handle_u64_len(template);
+        }
+        if self.stats != AttackStats::default() {
+            size = allocation::add(size, Value::encoded_bytes(&self.stats)?)?;
+        }
+        if let Some(terrain) = &self.terrain {
+            size = allocation::add(size, attack_terrain_list_len(terrain)?)?;
+        }
+        if let Some(acclimatization) = self.acclimatization {
+            size += replay_rows::codec::zigzag_i64_len(acclimatization);
+        }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            terrain: Value::try_clone(&self.terrain)?,
+            ..*self
+        })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        let has_stats = self.stats != AttackStats::default();
+        let flags = u8::from(self.template.is_some())
+            | (u8::from(has_stats) << 1)
+            | (u8::from(self.terrain.is_some()) << 2)
+            | (u8::from(self.acclimatization.is_some()) << 3);
+        output.push(flags);
+        self.sample_hour.encode_reserved(output)?;
+        if let Some(template) = self.template {
+            replay_rows::codec::put_handle_u64(output, template);
+        }
+        if has_stats {
+            self.stats.encode_reserved(output)?;
+        }
+        if let Some(terrain) = &self.terrain {
+            put_attack_terrain_list(output, terrain)?;
+        }
+        if let Some(acclimatization) = self.acclimatization {
+            replay_rows::codec::put_zigzag_i64(output, acclimatization);
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let flags = input.u8()?;
+        if flags & !15 != 0 {
+            return Err(invalid("invalid division attack inputs flags"));
+        }
+        let sample_hour = PacketHour::decode(input)?;
+        let template = if flags & 1 != 0 {
+            Some(input.handle_u64()?)
+        } else {
+            None
+        };
+        let stats = if flags & 2 != 0 {
+            let stats = AttackStats::decode(input)?;
+            if stats == AttackStats::default() {
+                return Err(invalid("noncanonical empty division attack stats"));
+            }
+            stats
+        } else {
+            AttackStats::default()
+        };
+        let terrain = if flags & 4 != 0 {
+            Some(decode_attack_terrain_list(input)?)
+        } else {
+            None
+        };
+        let acclimatization = if flags & 8 != 0 {
+            Some(input.zigzag_i64()?)
+        } else {
+            None
+        };
+        Ok(Self {
+            sample_hour,
+            template,
+            stats,
+            terrain,
+            acclimatization,
+        })
+    }
+}
+
 value_struct!(OrdersGroupAttackInputs { sample_hour: PacketHour, commander: Option<Option<CommanderAttackInputs>> });
-value_struct!(CommanderAttackInputs { leader: u64, fort: Option<i64>, river: Option<i64>, snow: Option<i64>, night: Option<i64>, terrain: Option<Vec<AttackTerrain>> });
+
+replay_rows::structure!(CommanderAttackInputs {
+    leader: u64,
+    fort: Option<i64>,
+    river: Option<i64>,
+    snow: Option<i64>,
+    night: Option<i64>,
+    terrain: Option<Vec<AttackTerrain>>
+});
+impl Value for CommanderAttackInputs {
+    #[cfg(any(test, feature = "test-support"))]
+    const STRUCT_FIELDS: usize = 6;
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.terrain)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mut size = 1;
+        if self.leader != 0 {
+            size += replay_rows::codec::handle_u64_len(self.leader);
+        }
+        for opt in [self.fort, self.river, self.snow, self.night] {
+            if let Some(value) = opt {
+                size += replay_rows::codec::zigzag_i64_len(value);
+            }
+        }
+        if let Some(terrain) = &self.terrain {
+            size = allocation::add(size, attack_terrain_list_len(terrain)?)?;
+        }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            terrain: Value::try_clone(&self.terrain)?,
+            ..*self
+        })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        let flags = u8::from(self.leader != 0)
+            | (u8::from(self.fort.is_some()) << 1)
+            | (u8::from(self.river.is_some()) << 2)
+            | (u8::from(self.snow.is_some()) << 3)
+            | (u8::from(self.night.is_some()) << 4)
+            | (u8::from(self.terrain.is_some()) << 5);
+        output.push(flags);
+        if self.leader != 0 {
+            replay_rows::codec::put_handle_u64(output, self.leader);
+        }
+        for opt in [self.fort, self.river, self.snow, self.night] {
+            if let Some(value) = opt {
+                replay_rows::codec::put_zigzag_i64(output, value);
+            }
+        }
+        if let Some(terrain) = &self.terrain {
+            put_attack_terrain_list(output, terrain)?;
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let flags = input.u8()?;
+        if flags & !63 != 0 {
+            return Err(invalid("invalid commander attack inputs flags"));
+        }
+        let leader = if flags & 1 != 0 {
+            let value = input.handle_u64()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero commander attack inputs leader"));
+            }
+            value
+        } else {
+            0
+        };
+        let mut opt = |bit: u8| -> io::Result<Option<i64>> {
+            if flags & bit != 0 {
+                Ok(Some(input.zigzag_i64()?))
+            } else {
+                Ok(None)
+            }
+        };
+        let fort = opt(2)?;
+        let river = opt(4)?;
+        let snow = opt(8)?;
+        let night = opt(16)?;
+        let terrain = if flags & 32 != 0 {
+            Some(decode_attack_terrain_list(input)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            leader,
+            fort,
+            river,
+            snow,
+            night,
+            terrain,
+        })
+    }
+}
+
 value_struct!(WeatherRegionAttackInputs { sample_hour: PacketHour, attack: Option<i64>, breakthrough: Option<i64> });
 value_struct!(CountryAttackInputs { sample_hour: PacketHour, land_night_attack: Option<i64>, land_bunker_effectiveness_factor: Option<i64> });
 value_struct!(ProvinceAttackInputs { sample_hour: PacketHour, fort_sum: Option<i32>, land_bunker_effectiveness_factor: Option<i64> });

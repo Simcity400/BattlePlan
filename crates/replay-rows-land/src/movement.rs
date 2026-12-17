@@ -1214,19 +1214,86 @@ pub struct DivisionAcclimatization {
     pub category: u32,
     pub weight: i64,
 }
-value_struct!(DivisionAcclimatization {
+replay_rows::structure!(DivisionAcclimatization {
     category: u32,
     weight: i64
 });
+impl Value for DivisionAcclimatization {
+    #[cfg(any(test, feature = "test-support"))]
+    const STRUCT_FIELDS: usize = 2;
+    const MINIMUM_ENCODED_BYTES: usize = 2;
+
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        Ok(replay_rows::codec::varint_u32_len(self.category)
+            + replay_rows::codec::zigzag_i64_len(self.weight))
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(self.clone())
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        replay_rows::codec::put_varint_u32(output, self.category);
+        replay_rows::codec::put_zigzag_i64(output, self.weight);
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        Ok(Self {
+            category: input.varint_u32()?,
+            weight: input.zigzag_i64()?,
+        })
+    }
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct DivisionCamouflage {
     pub category: Option<u32>,
 }
-value_struct!(DivisionCamouflage {
+replay_rows::structure!(DivisionCamouflage {
     category: Option<u32>
 });
+impl Value for DivisionCamouflage {
+    #[cfg(any(test, feature = "test-support"))]
+    const STRUCT_FIELDS: usize = 1;
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        Ok(1 + self.category.map_or(0, replay_rows::codec::varint_u32_len))
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(*self)
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        match self.category {
+            None => output.push(0),
+            Some(category) => {
+                output.push(1);
+                replay_rows::codec::put_varint_u32(output, category);
+            }
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        match input.u8()? {
+            0 => Ok(Self { category: None }),
+            1 => Ok(Self { category: Some(input.varint_u32()?) }),
+            _ => Err(invalid("invalid division camouflage tag")),
+        }
+    }
+}
 impl OpaqueValue for DivisionCamouflage {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

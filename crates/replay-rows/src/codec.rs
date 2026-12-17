@@ -193,6 +193,159 @@ pub fn put_zigzag_i32(out: &mut Vec<u8>, value: i32) {
     put_varint_u32(out, zigzag_i32(value));
 }
 
+pub const fn varint_u32_len(value: u32) -> usize {
+    varint_len(value as u128)
+}
+
+pub const fn varint_u64_len(value: u64) -> usize {
+    varint_len(value as u128)
+}
+
+pub fn compact_bytes_len(bytes: &[u8]) -> io::Result<usize> {
+    let len = u32::try_from(bytes.len()).map_err(|_| invalid_static("byte field exceeds u32"))?;
+    engine_allocation::add(varint_u32_len(len), bytes.len())
+}
+
+pub fn put_compact_bytes(out: &mut Vec<u8>, bytes: &[u8]) -> io::Result<()> {
+    let len = u32::try_from(bytes.len()).map_err(|_| invalid_static("byte field exceeds u32"))?;
+    put_varint_u32(out, len);
+    out.extend_from_slice(bytes);
+    Ok(())
+}
+
+pub const fn handle_u64_len(value: u64) -> usize {
+    varint_u32_len((value >> 32) as u32) + varint_u32_len(value as u32)
+}
+
+pub fn put_handle_u64(out: &mut Vec<u8>, value: u64) {
+    put_varint_u32(out, (value >> 32) as u32);
+    put_varint_u32(out, value as u32);
+}
+
+pub fn handle_list_len(values: &[u64]) -> io::Result<usize> {
+    if values.is_empty() {
+        return Ok(1);
+    }
+    let count = u32::try_from(values.len()).map_err(|_| invalid_static("nested collection count exceeds u32"))?;
+    let first_hi = (values[0] >> 32) as u32;
+    let same_hi = values.iter().all(|&value| (value >> 32) as u32 == first_hi);
+    let header = (u64::from(count) << 1) | u64::from(same_hi);
+    let mut size = varint_u64_len(header);
+    if same_hi {
+        let mut prev = values[0] as u32;
+        size = engine_allocation::add(size, varint_u32_len(first_hi) + varint_u32_len(prev))?;
+        for &value in &values[1..] {
+            let lo = value as u32;
+            size = engine_allocation::add(size, zigzag_i64_len(i64::from(lo) - i64::from(prev)))?;
+            prev = lo;
+        }
+    } else {
+        for &value in values {
+            size = engine_allocation::add(size, handle_u64_len(value))?;
+        }
+    }
+    Ok(size)
+}
+
+pub fn put_handle_list(out: &mut Vec<u8>, values: &[u64]) -> io::Result<()> {
+    if values.is_empty() {
+        out.push(0);
+        return Ok(());
+    }
+    let count = u32::try_from(values.len()).map_err(|_| invalid_static("nested collection count exceeds u32"))?;
+    let first_hi = (values[0] >> 32) as u32;
+    let same_hi = values.iter().all(|&value| (value >> 32) as u32 == first_hi);
+    let header = (u64::from(count) << 1) | u64::from(same_hi);
+    put_varint_u64(out, header);
+    if same_hi {
+        let mut prev = values[0] as u32;
+        put_varint_u32(out, first_hi);
+        put_varint_u32(out, prev);
+        for &value in &values[1..] {
+            let lo = value as u32;
+            put_zigzag_i64(out, i64::from(lo) - i64::from(prev));
+            prev = lo;
+        }
+    } else {
+        for &value in values {
+            put_handle_u64(out, value);
+        }
+    }
+    Ok(())
+}
+
+pub fn u32_delta_list_len(values: &[u32]) -> io::Result<usize> {
+    let count = u32::try_from(values.len()).map_err(|_| invalid_static("nested collection count exceeds u32"))?;
+    let mut size = varint_u32_len(count);
+    if let Some((&first, rest)) = values.split_first() {
+        size = engine_allocation::add(size, varint_u32_len(first))?;
+        let mut prev = first;
+        for &value in rest {
+            size = engine_allocation::add(size, zigzag_i64_len(i64::from(value) - i64::from(prev)))?;
+            prev = value;
+        }
+    }
+    Ok(size)
+}
+
+pub fn put_u32_delta_list(out: &mut Vec<u8>, values: &[u32]) -> io::Result<()> {
+    put_varint_usize(out, values.len())?;
+    if let Some((&first, rest)) = values.split_first() {
+        put_varint_u32(out, first);
+        let mut prev = first;
+        for &value in rest {
+            put_zigzag_i64(out, i64::from(value) - i64::from(prev));
+            prev = value;
+        }
+    }
+    Ok(())
+}
+
+pub fn sparse_i64_vec_len(values: &[i64]) -> io::Result<usize> {
+    let len = u32::try_from(values.len()).map_err(|_| invalid_static("nested collection count exceeds u32"))?;
+    let mut size = varint_u32_len(len);
+    if len == 0 {
+        return Ok(size);
+    }
+    let nonzero = values.iter().filter(|&&v| v != 0).count() as u32;
+    size = engine_allocation::add(size, varint_u32_len(nonzero))?;
+    let mut prev = 0_u32;
+    let mut first = true;
+    for (idx, &value) in values.iter().enumerate() {
+        if value != 0 {
+            let idx_u32 = idx as u32;
+            let delta = if first { idx_u32 } else { idx_u32 - prev - 1 };
+            size = engine_allocation::add(size, varint_u32_len(delta) + zigzag_i64_len(value))?;
+            prev = idx_u32;
+            first = false;
+        }
+    }
+    Ok(size)
+}
+
+pub fn put_sparse_i64_vec(out: &mut Vec<u8>, values: &[i64]) -> io::Result<()> {
+    let len = u32::try_from(values.len()).map_err(|_| invalid_static("nested collection count exceeds u32"))?;
+    put_varint_u32(out, len);
+    if len == 0 {
+        return Ok(());
+    }
+    let nonzero = values.iter().filter(|&&v| v != 0).count() as u32;
+    put_varint_u32(out, nonzero);
+    let mut prev = 0_u32;
+    let mut first = true;
+    for (idx, &value) in values.iter().enumerate() {
+        if value != 0 {
+            let idx_u32 = idx as u32;
+            let delta = if first { idx_u32 } else { idx_u32 - prev - 1 };
+            put_varint_u32(out, delta);
+            put_zigzag_i64(out, value);
+            prev = idx_u32;
+            first = false;
+        }
+    }
+    Ok(())
+}
+
 pub struct Decoder<'a> {
     bytes: &'a [u8],
     pub format: u16,
@@ -287,6 +440,112 @@ impl<'a> Decoder<'a> {
 
     pub fn zigzag_i32(&mut self) -> io::Result<i32> {
         Ok(unzigzag_i32(self.varint_u32()?))
+    }
+
+    pub fn compact_bytes(&mut self) -> io::Result<Vec<u8>> {
+        let len = self.varint_count(1)?;
+        engine_allocation::copy_vec(self.take(len)?)
+    }
+
+    pub fn handle_u64(&mut self) -> io::Result<u64> {
+        let hi = self.varint_u32()?;
+        let lo = self.varint_u32()?;
+        Ok((u64::from(hi) << 32) | u64::from(lo))
+    }
+
+    pub fn handle_list(&mut self) -> io::Result<Vec<u64>> {
+        let header = self.varint_u64()?;
+        if header == 0 {
+            return Ok(Vec::new());
+        }
+        let same_hi = header & 1 != 0;
+        let count_u64 = header >> 1;
+        if count_u64 == 0 {
+            return Err(invalid_static("noncanonical empty handle list"));
+        }
+        let count_u32 = u32::try_from(count_u64).map_err(|_| invalid_static("nested collection count exceeds u32"))?;
+        let count = usize::try_from(count_u32).map_err(|_| invalid_static("collection length exceeds address space"))?;
+        let min_item = if same_hi { 1 } else { 2 };
+        if count > self.remaining() / min_item {
+            return Err(invalid_static("collection length exceeds remaining payload"));
+        }
+        let mut out = engine_allocation::vec(count)?;
+        if same_hi {
+            let hi = u64::from(self.varint_u32()?) << 32;
+            let mut prev = self.varint_u32()?;
+            out.push(hi | u64::from(prev));
+            for _ in 1..count {
+                let delta = self.zigzag_i64()?;
+                let next = i64::from(prev)
+                    .checked_add(delta)
+                    .and_then(|value| u32::try_from(value).ok())
+                    .ok_or_else(|| invalid_static("handle list delta out of u32 range"))?;
+                out.push(hi | u64::from(next));
+                prev = next;
+            }
+        } else {
+            for _ in 0..count {
+                out.push(self.handle_u64()?);
+            }
+            let first_hi = (out[0] >> 32) as u32;
+            if out.iter().all(|&value| (value >> 32) as u32 == first_hi) {
+                return Err(invalid_static("noncanonical handle list encoding"));
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn u32_delta_list(&mut self) -> io::Result<Vec<u32>> {
+        let count = self.varint_count(1)?;
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let mut out = engine_allocation::vec(count)?;
+        let mut prev = self.varint_u32()?;
+        out.push(prev);
+        for _ in 1..count {
+            let delta = self.zigzag_i64()?;
+            let next = i64::from(prev)
+                .checked_add(delta)
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or_else(|| invalid_static("u32 delta out of range"))?;
+            out.push(next);
+            prev = next;
+        }
+        Ok(out)
+    }
+
+    pub fn sparse_i64_vec(&mut self) -> io::Result<Vec<i64>> {
+        let len = self.varint_usize()?;
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let nonzero = self.varint_count(2)?;
+        if nonzero > len || len > 1_048_576 {
+            return Err(invalid_static("sparse i64 vector length out of range"));
+        }
+        let mut out = engine_allocation::default_vec(len)?;
+        let mut prev = 0_usize;
+        for at in 0..nonzero {
+            let delta = self.varint_usize()?;
+            let idx = if at == 0 {
+                delta
+            } else {
+                prev.checked_add(1)
+                    .and_then(|next| next.checked_add(delta))
+                    .ok_or_else(|| invalid_static("sparse i64 vector index overflow"))?
+            };
+            if idx >= len {
+                return Err(invalid_static("sparse i64 vector index out of range"));
+            }
+            let value = self.zigzag_i64()?;
+            if value == 0 {
+                return Err(invalid_static("noncanonical zero sparse i64 vector entry"));
+            }
+            out[idx] = value;
+            prev = idx;
+        }
+        Ok(out)
     }
 
     fn varint_groups(&mut self) -> io::Result<u128> {

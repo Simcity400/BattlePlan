@@ -507,6 +507,7 @@ unsafe extern "system-unwind" fn unignore(a: usize, b: usize) -> usize {
 unsafe fn update(status: usize, b: usize, index: usize) -> usize {
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::EventFeedProvenance);
     let mut flight = Flight::enter();
+    let _hourly_quiet = feed::decisions::enter_hourly_quiet();
     let previous = REENABLE.get();
     type Original = unsafe extern "system-unwind" fn(usize, usize) -> usize;
     let original: Original =
