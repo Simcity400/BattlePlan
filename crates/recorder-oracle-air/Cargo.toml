@@ -12,7 +12,6 @@ test = false
 bench = false
 
 [dependencies]
-content-reader-parser.workspace = true
 replay-data.workspace = true
 replay-derive.workspace = true
 replay-frame.workspace = true

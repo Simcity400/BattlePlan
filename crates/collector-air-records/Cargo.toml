@@ -28,12 +28,10 @@ collector-lifetime.workspace = true
 collector-memory.workspace = true
 collector-primitives.workspace = true
 collector-projection.workspace = true
-collector-status.workspace = true
 collector-timing.workspace = true
 
 [dev-dependencies]
 collector-test-support.workspace = true
-serde_json.workspace = true
 collector-certificates = { workspace = true, features = ["test-support"] }
 collector-hooks = { workspace = true, features = ["test-support"] }
 collector-lifetime = { workspace = true, features = ["test-support"] }

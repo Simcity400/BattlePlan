@@ -42,7 +42,6 @@ collector-memory.workspace = true
 collector-observers.workspace = true
 collector-primitives.workspace = true
 collector-projection.workspace = true
-collector-status.workspace = true
 collector-timing.workspace = true
 
 [dev-dependencies]
@@ -50,7 +49,6 @@ engine-native-intelligence = { workspace = true, features = ["test-support"] }
 engine-governance-tests = { workspace = true, features = ["test-support"] }
 engine-native = { workspace = true, features = ["batch-fallback-test-counts"] }
 collector-test-support.workspace = true
-serde_json.workspace = true
 collector-extended-support = { workspace = true, features = ["test-support"] }
 collector-certificates = { workspace = true, features = ["test-support"] }
 collector-hooks = { workspace = true, features = ["test-support"] }

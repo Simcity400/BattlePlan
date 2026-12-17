@@ -12,7 +12,6 @@ test = false
 bench = false
 
 [dependencies]
-engine-native-parts.workspace = true
 content-reader-defines.workspace = true
 content-reader-key-names.workspace = true
 replay-data.workspace = true

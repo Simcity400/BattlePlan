@@ -14,9 +14,7 @@ bench = false
 [dependencies]
 dashboard-engine.workspace = true
 dataset.workspace = true
-platform.workspace = true
 scene-marks.workspace = true
-unheld.workspace = true
 views.workspace = true
 widget-core.workspace = true
 widget-models.workspace = true

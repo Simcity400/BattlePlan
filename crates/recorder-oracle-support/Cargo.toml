@@ -15,7 +15,6 @@ bench = false
 content-reader-key-names.workspace = true
 content-reader-layers.workspace = true
 content-reader-parser.workspace = true
-content-reader-script.workspace = true
 engine-reference-values.workspace = true
 replay.workspace = true
 replay-data.workspace = true

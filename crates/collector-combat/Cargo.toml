@@ -26,7 +26,6 @@ engine-native.workspace = true
 replay-data.workspace = true
 replay-frame = { workspace = true, features = ["capture"] }
 serde = { workspace = true, features = ["derive"] }
-collector-status.workspace = true
 collector-memory.workspace = true
 collector-observers.workspace = true
 collector-primitives.workspace = true

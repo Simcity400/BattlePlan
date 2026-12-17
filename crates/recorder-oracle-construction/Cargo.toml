@@ -15,7 +15,6 @@ bench = false
 engine-native-parts.workspace = true
 engine-native-naval.workspace = true
 content-reader-parser.workspace = true
-content-reader-script.workspace = true
 replay.workspace = true
 engine-resources.workspace = true
 replay-data.workspace = true
