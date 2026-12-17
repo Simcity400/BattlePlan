@@ -10,6 +10,7 @@ use engine_native_memory::{
 };
 use engine_native::{cgame_state, cprovince};
 use crate::{cprovince_railway_info as info, rail_neighbor as edge};
+use game_base::{movement::unit::eta_ratio, railways::level_efficiency};
 
 pub mod fresh_inputs;
 pub mod selected_inputs;
@@ -117,7 +118,7 @@ fn railway_percentage_from_ids(
                         } else {
                             0
                         };
-                        eta_building_efficiency(level, healthy, partial)?
+                        level_efficiency(level, healthy, partial)?
                     };
                     weighted_level = i64::from(level).wrapping_mul(efficiency);
                     break;
@@ -208,38 +209,6 @@ fn eta_province(
         return Err("ETA railway province identity mismatch");
     }
     Ok(id)
-}
-
-fn eta_exceptional(value: i64) -> bool {
-    (value as u64).wrapping_add(0x7fff_ffff_ffff_fffe) >= 0xffff_ffff_ffff_fffd
-}
-
-fn eta_ratio(numerator: i64, denominator: i64) -> Result<i64, &'static str> {
-    if denominator == 0 || eta_exceptional(numerator) {
-        return Ok(0xffff_ffff);
-    }
-    numerator
-        .wrapping_mul(100_000)
-        .checked_div(denominator)
-        .ok_or("ETA railway native division overflow")
-}
-
-fn eta_building_efficiency(level: i16, healthy: i16, partial: i64) -> Result<i64, &'static str> {
-    if level == 0 {
-        return Ok(0);
-    }
-    if level == healthy {
-        return Ok(100_000);
-    }
-    let partial = if eta_exceptional(partial) {
-        0xffff_ffff
-    } else {
-        partial.wrapping_mul(100_000) / 10_000_000
-    };
-    eta_ratio(
-        partial.wrapping_add(i64::from(healthy) * 100_000),
-        i64::from(level) * 100_000,
-    )
 }
 
 fn eta_infrastructure(

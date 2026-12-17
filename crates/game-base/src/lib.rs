@@ -24,6 +24,8 @@ pub mod occupation_effect;
 pub mod occupation_map;
 pub mod place_names;
 pub mod production;
+pub mod raids;
+pub mod railways;
 pub mod script_flag;
 pub mod strategic_action;
 pub mod war_participation;

@@ -28,8 +28,33 @@ pub enum Shown {
     YesNo { yes: bool, tone: Tone },
 }
 
+pub fn clamped(flags: u32, raw: i64) -> i64 {
+    if flags & CLAMP_MAXIMUM != 0 { raw.clamp(0, crate::fixed5::SCALE) } else { raw }
+}
+
+pub fn applied(flags: Option<u32>, raw: i64) -> i64 {
+    flags.map_or(0, |flags| clamped(flags, raw))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Operands {
+    pub flags: u32,
+    pub selector: u32,
+    pub eligibility_flags: u32,
+}
+
+impl Operands {
+    pub fn enabled(self) -> bool {
+        self.selector == 0 || self.selector & self.eligibility_flags != 0
+    }
+
+    pub fn effective(self, raw: i64) -> i64 {
+        applied(self.enabled().then_some(self.flags), raw)
+    }
+}
+
 pub fn listed(flags: u32, raw: i64) -> Option<i64> {
-    let value = if flags & CLAMP_MAXIMUM != 0 { raw.clamp(0, crate::fixed5::SCALE) } else { raw };
+    let value = clamped(flags, raw);
     (value != 0 || flags & LISTED_AT_ZERO != 0).then_some(value)
 }
 

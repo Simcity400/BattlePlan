@@ -12,11 +12,11 @@ test = false
 bench = false
 
 [dependencies]
-engine-native-air.workspace = true
 recorder-derive-framework.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
 replay-derive.workspace = true
+game-base.workspace = true
 
 [lints]
 workspace = true

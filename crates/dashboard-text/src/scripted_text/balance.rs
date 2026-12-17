@@ -207,12 +207,7 @@ impl<'a> ScriptedText<'a> {
                 {
                     continue;
                 }
-                let value =
-                    if definition.flags & engine_native_parts::modifier_definition::CLAMP_MAXIMUM != 0 {
-                        modifier.value.clamp(0, 100_000)
-                    } else {
-                        modifier.value
-                    };
+                let value = game_base::modifiers::clamped(definition.flags, modifier.value);
                 let value = value.wrapping_mul(100_000) / 100_000;
                 if value == 0 && definition.flags & 0x100 == 0 {
                     continue;
@@ -546,15 +541,8 @@ impl<'a> ScriptedText<'a> {
             let low = u128::from(record.ordinal) << 32;
             for m in each(members.span(low, low | u128::from(u32::MAX))) {
                 let m = m?;
-                let native = engine_power_balance::power_balance_record::MemberRow {
-                    daily_raw: m.daily_raw,
-                    weekly_raw: m.weekly_raw,
-                    daily_flags: m.daily_flags,
-                    weekly_flags: m.weekly_flags,
-                    ..Default::default()
-                };
-                daily = daily.wrapping_add(native.daily_effective());
-                weekly = weekly.wrapping_add(native.weekly_effective());
+                daily = daily.wrapping_add(game_base::modifiers::clamped(m.daily_flags, m.daily_raw));
+                weekly = weekly.wrapping_add(game_base::modifiers::clamped(m.weekly_flags, m.weekly_raw));
             }
         }
         let drift = balance_drift(daily, weekly);

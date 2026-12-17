@@ -1,7 +1,7 @@
 
 use viewer_foundation::tables::whole_rows;
 use super::MovementContent;
-use engine_railways::crailway_manager::fresh_inputs;
+use game_base::railways;
 use content_reader_unit_path::{unit_path::CounterRequest, unit_path::Fact};
 use replay_data::{
     rows::DivisionMovementRow, rows::DivisionRow, rows::ProvinceRow, rows::RailCooldownRow,
@@ -105,10 +105,10 @@ impl<'a> Inputs<'a> {
                 (*row
                     .building
                     .require("RailCooldowns.building")?)
-                .map(|state| fresh_inputs::RailwayBuildingState {
+                .map(|state| railways::RailwayBuildingState {
                     building: state
                         .building
-                        .map(|health| fresh_inputs::RailwayBuildingHealth {
+                        .map(|health| railways::RailwayBuildingHealth {
                             level: health.level,
                             healthy: health.healthy,
                             partial: health.partial,
@@ -117,7 +117,7 @@ impl<'a> Inputs<'a> {
             } else {
                 None
             };
-            fresh_inputs::directed_percentage(
+            railways::directed_percentage(
                 row.cooldown_ticks,
                 edge,
                 health,

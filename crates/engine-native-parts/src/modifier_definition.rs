@@ -20,7 +20,8 @@ pub const TOKEN: usize = 0x70;
 pub const PRECISION: usize = 0x74;
 pub const FLAGS: usize = 0x60;
 pub const CATEGORY_MASK: usize = 0x64;
-pub const CLAMP_MAXIMUM: u32 = 1 << 4;
+pub use game_base::modifiers::{CLAMP_MAXIMUM, Operands};
+use game_base::modifiers::applied;
 pub const FEATURE_SELECTOR: usize = 0x68;
 pub const ELIGIBILITY_CALLBACK_RVA: Rva = Rva(0x033d_e580);
 pub const ELIGIBILITY_FLAGS_GETTER_RVA: Rva = Rva(0x001b_74a0);
@@ -115,7 +116,7 @@ pub fn effective_lazy_memo(
 ) -> Result<i64, &'static str> {
     let flags = memo.flags(memory, base, key)?;
     match flags {
-        Some(flags) => Ok(apply(Some(flags), raw()?)),
+        Some(flags) => Ok(applied(Some(flags), raw()?)),
         None => Ok(0),
     }
 }
@@ -128,37 +129,12 @@ pub fn effective_observed_memo(
     memo: &DefinitionMemo,
 ) -> Result<(i64, Option<u32>), &'static str> {
     let flags = memo.flags(memory, base, key)?;
-    Ok((apply(flags, raw), flags))
-}
-
-fn apply(flags: Option<u32>, raw: i64) -> i64 {
-    match flags {
-        Some(flags) if flags & CLAMP_MAXIMUM != 0 => raw.clamp(0, 100000),
-        Some(_) => raw,
-        None => 0,
-    }
+    Ok((applied(flags, raw), flags))
 }
 
 fn read_flags(memory: &impl Memory, base: usize, key: u32) -> Result<Option<u32>, &'static str> {
     let operands = operands(memory, base, key)?;
     Ok(operands.enabled().then_some(operands.flags))
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Operands {
-    pub flags: u32,
-    pub selector: u32,
-    pub eligibility_flags: u32,
-}
-
-impl Operands {
-    fn enabled(self) -> bool {
-        self.selector == 0 || self.selector & self.eligibility_flags != 0
-    }
-
-    pub fn effective(self, raw: i64) -> i64 {
-        apply(self.enabled().then_some(self.flags), raw)
-    }
 }
 
 pub fn operands(memory: &impl Memory, base: usize, key: u32) -> Result<Operands, &'static str> {
@@ -632,7 +608,7 @@ pub fn effective_lazy(
 ) -> Result<i64, &'static str> {
     let flags = effective_flags(memory, base, key)?;
     match flags {
-        Some(flags) => Ok(apply(Some(flags), raw()?)),
+        Some(flags) => Ok(applied(Some(flags), raw()?)),
         None => Ok(0),
     }
 }

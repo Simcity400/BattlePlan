@@ -1,6 +1,6 @@
 
 use engine_sites::Rva;
-use super::{eta_address, eta_array, eta_building_efficiency, eta_global, eta_global_pointer, eta_key, eta_pointer, eta_ratio, eta_read};
+use super::{eta_address, eta_array, eta_global, eta_global_pointer, eta_key, eta_pointer, eta_ratio, eta_read};
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
@@ -19,17 +19,10 @@ type Input<T> = Result<T, &'static str>;
 const BATCH: usize = 64;
 const NOT_READ: &str = "fresh railway input not acquired";
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct RailwayBuildingHealth {
-    pub level: i16,
-    pub healthy: i16,
-    pub partial: Option<i64>,
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct RailwayBuildingState {
-    pub building: Option<RailwayBuildingHealth>,
-}
+pub use game_base::railways::{
+    RailwayBuildingHealth, RailwayBuildingState, building_efficiency, directed_percentage,
+    road_or_rail_speed,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StateFractionRow {
@@ -662,49 +655,6 @@ fn building_failure(row: &mut RailwayBuildingRow, eta: bool, selected: bool, rea
     if selected {
         row.selection.as_mut().unwrap().building_level = Err(reason);
     }
-}
-
-pub fn building_efficiency(health: RailwayBuildingHealth) -> Input<i64> {
-    let partial = if health.level != 0 && health.level != health.healthy {
-        health
-            .partial
-            .ok_or("fresh railway partial health unavailable")?
-    } else {
-        0
-    };
-    eta_building_efficiency(health.level, health.healthy, partial)
-}
-
-pub fn directed_percentage(
-    cooldown: i32,
-    edge_level: Option<i32>,
-    health: Option<RailwayBuildingState>,
-    maximum: i32,
-) -> Input<i64> {
-    let weighted = match edge_level.filter(|_| cooldown <= 0) {
-        None => 0,
-        Some(level) => {
-            let health = health.ok_or("fresh railway building health unavailable")?;
-            let efficiency = match health.building {
-                None => 0,
-                Some(health) => building_efficiency(health)?,
-            };
-            i64::from(level).wrapping_mul(efficiency)
-        }
-    };
-    let denominator = i64::from(maximum) * 100_000;
-    if denominator == 0 {
-        Ok(0)
-    } else {
-        eta_ratio(weighted, denominator)
-    }
-}
-
-pub fn road_or_rail_speed(infrastructure: i64, railway: i64, defines: [i64; 4]) -> i64 {
-    let [road_base, road_scale, rail_base, rail_scale] = defines;
-    let road = road_base.wrapping_add(infrastructure.wrapping_mul(road_scale) / 100_000);
-    let rail = rail_base.wrapping_add(railway.wrapping_mul(rail_scale) / 100_000);
-    road.max(rail)
 }
 
 #[cfg(test)]

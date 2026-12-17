@@ -15,18 +15,8 @@ bench = false
 test-support = []
 
 [dependencies]
-engine-native-parts.workspace = true
-engine-native-memory.workspace = true
-engine-native-air.workspace = true
-engine-native-naval.workspace = true
 game-base.workspace = true
 engine-executable.workspace = true
-engine-fixed-layout.workspace = true
-engine-land-inputs.workspace = true
-engine-native.workspace = true
-engine-naval-history.workspace = true
-engine-production.workspace = true
-engine-railways.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
 

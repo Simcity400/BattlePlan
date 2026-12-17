@@ -1229,12 +1229,7 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
                 .localisation
                 .localise_with(&definition.name_key, &[("ARG", Argument::Text(&argument))])
                 .map_err(|why| why.to_string())?;
-            let effective =
-                if definition.flags & engine_native_parts::modifier_definition::CLAMP_MAXIMUM != 0 {
-                    modifier.value.clamp(0, 100_000)
-                } else {
-                    modifier.value
-                };
+            let effective = game_base::modifiers::clamped(definition.flags, modifier.value);
             let value = crate::modifier_text::value_text(
                 definition,
                 effective,
@@ -1434,12 +1429,7 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
             {
                 continue;
             }
-            let effective =
-                if definition.flags & engine_native_parts::modifier_definition::CLAMP_MAXIMUM != 0 {
-                    raw_value.clamp(0, 100_000)
-                } else {
-                    raw_value
-                };
+            let effective = game_base::modifiers::clamped(definition.flags, raw_value);
             let value = effective.wrapping_mul(options.scale) / 100_000;
             if value == 0 && definition.flags & 0x100 == 0 {
                 continue;

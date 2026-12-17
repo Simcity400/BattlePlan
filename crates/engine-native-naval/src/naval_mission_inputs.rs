@@ -54,23 +54,8 @@ pub const TASK_FORCE_KEYS: [u32; 9] = [
     keys::NIGHT_SPOTTING_CHANCE,
     keys::NAVY_VISIBILITY,
 ];
-pub const COUNTRY_KEYS: [u32; 12] = [
-    keys::NAVAL_COORDINATION,
-    keys::NAVAL_SPEED_FACTOR,
-    keys::NAVAL_DETECTION,
-    keys::SPOTTING_CHANCE,
-    keys::NAVAL_RANGE,
-    keys::NAVAL_RANGE_FACTOR,
-    keys::CONVOY_RAIDING_EFFICIENCY_FACTOR,
-    keys::NIGHT_SPOTTING_CHANCE,
-    keys::CONVOY_ESCORT_EFFICIENCY,
-    keys::NAVY_VISIBILITY,
-    keys::NAVY_WEATHER_PENALTY,
-    keys::UNDERWAY_REPLENISHMENT_RANGE_FACTOR,
-];
+pub use engine_executable::native_values::naval_missions::{COUNTRY_KEYS, ESCORT, RAIDING};
 
-pub const RAIDING: u32 = 3;
-pub const ESCORT: u32 = 4;
 pub const MISSION_KINDS: [u32; 4] = [2, RAIDING, ESCORT, 9];
 
 pub const HUBS: usize = 0x170;
