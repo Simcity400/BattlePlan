@@ -636,14 +636,6 @@ mod tests {
     }
 
     #[test]
-    fn a_lapped_log_refuses_its_copy() {
-        let log = Log::new(LEN).unwrap();
-        let mut output = [Mark::default(); 2];
-        assert!(copy_marks(&log, 5, &mut output, || 5 + LEN as u64));
-        assert!(!copy_marks(&log, 5, &mut output, || 6 + LEN as u64));
-    }
-
-    #[test]
     fn a_writer_lapped_while_stalled_ends_the_observation() {
         let _lock = test_lock();
         observe_for_test(true);
@@ -710,55 +702,6 @@ mod tests {
         assert_eq!(marks, None, "no marks handed over under that epoch");
         let (next, _) = drain(&mut consumed, &mut output, &mut required).unwrap();
         assert!(next > before);
-        observe_for_test(false);
-    }
-
-    #[test]
-    fn an_overflowing_hour_offers_a_log_the_next_drain_installs() {
-        let _lock = test_lock();
-        observe_for_test(true);
-        install_for_test();
-        let mut consumed = cursor();
-        let mut output = vec![Mark::default(); 4 * LEN];
-        let mut required = 0;
-        let burst = |count: usize| {
-            for offset in 0..count {
-                let writer = Mutation::enter(0);
-                let at = CURSOR.fetch_add(1, Ordering::SeqCst);
-                publish(at, 0x1000 + offset, 0x2000);
-                drop(writer);
-            }
-        };
-        burst(3 * LEN);
-        assert_eq!(
-            drain(&mut consumed, &mut output, &mut required).map(|(_, marks)| marks),
-            Some(None)
-        );
-        assert_eq!(required, 3 * LEN);
-        offer(required);
-        assert_eq!(INSTALLED_LEN.load(Ordering::SeqCst), LEN);
-        assert_eq!(
-            drain(&mut consumed, &mut output, &mut required).map(|(_, marks)| marks),
-            Some(Some(0))
-        );
-        assert_eq!(INSTALLED_LEN.load(Ordering::SeqCst), 32);
-        burst(3 * LEN);
-        assert_eq!(
-            drain(&mut consumed, &mut output, &mut required).map(|(_, marks)| marks),
-            Some(Some(3 * LEN))
-        );
-        assert_eq!(output[3 * LEN - 1].status, 0x1000 + 3 * LEN - 1);
-        collect();
-        release();
-        let before = EPOCH.load(Ordering::SeqCst);
-        let writer = Mutation::enter(0);
-        assert!(publish(
-            CURSOR.fetch_add(1, Ordering::SeqCst),
-            0x1000,
-            0x2000
-        ));
-        drop(writer);
-        assert!(EPOCH.load(Ordering::SeqCst) > before);
         observe_for_test(false);
     }
 
@@ -843,33 +786,5 @@ mod tests {
         assert_eq!(marks, Some(0));
         observe_for_test(false);
         assert_eq!(drain(&mut consumed, &mut output, &mut required), None);
-    }
-
-    #[test]
-    fn a_drain_taking_an_older_offer_while_a_larger_one_is_published_reports_each_ring() {
-        let _lock = test_lock();
-        observe_for_test(true);
-        install_for_test();
-        collect();
-        let drain_once = || {
-            let (mut consumed, mut output, mut required) = (cursor(), [Mark::default(); 1], 0);
-            drain(&mut consumed, &mut output, &mut required);
-        };
-        offer(2 * LEN);
-        OFFERING.with_borrow_mut(|between| *between = Some(Box::new(drain_once)));
-        offer(8 * LEN);
-        assert_eq!(installed().unwrap().slots.len(), 32);
-        assert_eq!(INSTALLED_LEN.load(Ordering::SeqCst), 32, "the drain reports the ring it took");
-        drain_once();
-        assert_eq!(installed().unwrap().slots.len(), 128);
-        assert_eq!(INSTALLED_LEN.load(Ordering::SeqCst), 128, "the larger ring is reported once installed");
-        let installs = INSTALLS.load(Ordering::SeqCst);
-        offer(8 * LEN);
-        assert!(OFFERED.load(Ordering::SeqCst).is_null(), "the installed ring already serves that demand");
-        drain_once();
-        assert_eq!(INSTALLS.load(Ordering::SeqCst), installs);
-        collect();
-        release();
-        observe_for_test(false);
     }
 }

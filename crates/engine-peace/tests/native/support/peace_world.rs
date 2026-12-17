@@ -3,89 +3,15 @@ use engine_peace::{
     peace_action, peace_conference as c, peace_settlement as p, peace_settlement::Action,
 };
 
-pub(crate) struct Fixture {
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) actions: usize,
-    action_data: usize,
-    transfers: usize,
+pub struct Fixture {
+    pub bytes: Vec<u8>,
     transfer_data: usize,
 }
 impl Fixture {
-    pub(crate) fn rebase_image(&mut self, hour: i32) -> (usize, usize) {
-        self.bytes
-            .resize(engine_native::cgame_state::SINGLETON_RVA.0 + 8, 0);
-        let pointer = self.rebase();
-        let base = self.bytes.as_ptr() as usize;
-        self.u64(0x100, (base + c::VTABLE_RVA.0) as u64);
-        self.u64(
-            0x900,
-            (base + engine_peace::peace_bidding_turn::VTABLE_RVA.0) as u64,
-        );
-        for i in 0..self.actions {
-            self.u64(
-                0x20000 + i * 0x70,
-                (base + engine_peace::ctake_state_action::VTABLE_RVA.0) as u64,
-            );
-        }
-        if self.transfers != 0 {
-            self.u64(
-                0xb00,
-                (base + engine_peace::conference_winner_participant::VTABLE_RVA.0) as u64,
-            );
-            for i in 0..self.transfers {
-                self.u64(
-                    self.transfer_data + self.transfers * 8 + i * 0x60,
-                    (base + engine_native::cstate::VTABLE_RVA.0) as u64,
-                );
-            }
-        }
-        self.u64(
-            engine_native::cgame_state::SINGLETON_RVA.0,
-            (base + 0x10000) as u64,
-        );
-        self.u32(
-            0x10000 + engine_native::cgame_state::CURRENT_HOUR,
-            hour as u32,
-        );
-        (base, pointer)
-    }
-    pub(crate) fn rebase(&mut self) -> usize {
-        let base = self.bytes.as_ptr() as usize;
-        let mut offsets = vec![
-            0x100 + c::WINNERS,
-            0x100 + c::HISTORY,
-            0x500,
-            0x508,
-            0x510,
-            0x600,
-            0x608,
-            0x610,
-            0x628,
-            0x800,
-            0x910,
-        ];
-        offsets.extend((0..self.actions).map(|i| self.action_data + i * 8));
-        if self.transfers != 0 {
-            offsets.extend([
-                0x100 + c::WINNER_PARTICIPANTS,
-                0xa00,
-                0xb00 + engine_peace::conference_beneficiary_participant::STATES,
-            ]);
-            offsets.extend((0..self.transfers).map(|i| self.transfer_data + i * 8));
-        }
-        for offset in offsets {
-            let old = u64::from_le_bytes(self.bytes[offset..offset + 8].try_into().unwrap());
-            self.u64(offset, base as u64 + old);
-        }
-        base + 0x100
-    }
-    pub(crate) fn new(countries: usize, actions: usize) -> Self {
+    pub fn new(countries: usize, actions: usize) -> Self {
         let action_data = 0x20000 + actions * 0x70 + countries * 4;
         let mut f = Self {
             bytes: vec![0; action_data + actions * 8],
-            actions,
-            action_data,
-            transfers: 0,
             transfer_data: 0,
         };
         f.u64(0x100, c::VTABLE_RVA.0 as u64);
@@ -138,7 +64,7 @@ impl Fixture {
         );
         f
     }
-    pub(crate) fn memory(&self) -> impl engine_native_memory::Memory + '_ {
+    pub fn memory(&self) -> impl engine_native_memory::Memory + '_ {
         struct Memory<'a>(&'a [u8]);
         impl engine_native_memory::Memory for Memory<'_> {
             fn copy(&self, address: usize, output: &mut [u8]) -> bool {
@@ -159,8 +85,7 @@ impl Fixture {
         }
         Memory(&self.bytes)
     }
-    pub(crate) fn populate_transfers(&mut self, count: usize) {
-        self.transfers = count;
+    pub fn populate_transfers(&mut self, count: usize) {
         self.transfer_data = self.bytes.len();
         self.bytes
             .resize(self.transfer_data + count * (8 + 0x60), 0);
@@ -184,18 +109,18 @@ impl Fixture {
             self.u32(state + engine_native::cstate::ID, i as u32);
         }
     }
-    pub(crate) fn u64(&mut self, at: usize, value: u64) {
+    pub fn u64(&mut self, at: usize, value: u64) {
         self.bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
     }
-    pub(crate) fn u32(&mut self, at: usize, value: u32) {
+    pub fn u32(&mut self, at: usize, value: u32) {
         self.bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
-    pub(crate) fn array(&mut self, at: usize, data: usize, count: usize, _width: usize) {
+    pub fn array(&mut self, at: usize, data: usize, count: usize, _width: usize) {
         self.u64(at, data as u64);
         self.u32(at + 8, count as u32);
         self.u32(at + 12, count as u32);
     }
-    pub(crate) fn copy(
+    pub fn copy(
         &self,
         winners: engine_native_memory::walk::Buffer<'_, u32>,
         actions: engine_native_memory::walk::Buffer<'_, Action>,

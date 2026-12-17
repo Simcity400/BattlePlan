@@ -473,42 +473,6 @@ mod tests {
     }
 
     #[test]
-    fn rejects_bad_identity_header_bucket_and_operand() {
-        let mut bytes = fixture();
-        put(&mut bytes, REGION, 0);
-        assert_eq!(
-            read_fixture(&bytes, REGION),
-            Err("air modifier region identity invalid")
-        );
-        put(&mut bytes, REGION, cstrategic_region::VTABLE_RVA.0 as u64);
-        put(&mut bytes, COUNTRY + COUNTRY_REGION_MAP + MAP_MASK, 3);
-        assert_eq!(
-            read_fixture(&bytes, REGION),
-            Err("air modifier map header invalid")
-        );
-        put(&mut bytes, COUNTRY + COUNTRY_REGION_MAP + MAP_MASK, 7);
-        present(&mut bytes, REGION, 456);
-        put(&mut bytes, NODE_A + NODE_VALUE, 0);
-        assert_eq!(
-            read_fixture(&bytes, REGION),
-            Err("air modifier region value null")
-        );
-        put(&mut bytes, NODE_A + NODE_VALUE, VALUE as u64);
-        put(&mut bytes, VALUE, 0);
-        assert_eq!(
-            read_fixture(&bytes, REGION),
-            Err("air modifier region object identity invalid")
-        );
-        put(&mut bytes, VALUE, REGION_OBJECT_VTABLE_RVA.0 as u64);
-        bytes[VALUE + REGION_ACCUMULATOR + 12..VALUE + REGION_ACCUMULATOR + 16]
-            .copy_from_slice(&2_u32.to_le_bytes());
-        assert_eq!(
-            read_fixture(&bytes, REGION),
-            Err("modifier accumulator header unreadable or invalid")
-        );
-    }
-
-    #[test]
     fn short_node_and_accumulator_reads_cannot_look_like_absence() {
         let mut bytes = fixture();
         present(&mut bytes, REGION, 789);

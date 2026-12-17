@@ -1874,8 +1874,6 @@ pub use registration_reuse::DecodedRegistrations;
 #[cfg(any(test, feature = "test-support"))]
 pub use registration_store::Counts as RegistrationCounts;
 pub use registration_store::RegistrationStore;
-#[cfg(test)]
-use wing::WING_PACK_N;
 pub use wing::{
     AirWingCopyContext, AirWingCopyReport, AirWingJob, WING_PARTS, copy_air_refresh,
     decode_air_payload, decode_air_payload_owned, part_starts, part_starts_within,
@@ -1909,8 +1907,6 @@ pub use bases::copy_air_bases_fixture;
 use bases::{
     AIR_REGISTRATIONS_MASK, CarryRun, bases_pool_u32, bspan, copy_air_bases_pass, resolve_link,
 };
-#[cfg(test)]
-pub(super) use state_fuel_inputs::Packet as StateFuelPacket;
 
 #[cfg(test)]
 mod census_store_tests;

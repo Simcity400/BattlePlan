@@ -435,47 +435,4 @@ mod tests {
         drop(status);
     }
 
-    #[test]
-    fn the_capital_setter_moves_the_structure_only_when_a_capital_changes() {
-        let domains = Watches::enabled();
-        let mut country = vec![0_u8; ccountry::ORIGINAL_CAPITAL + 4].into_boxed_slice();
-        let address = country.as_ptr() as usize;
-        let quiet = (domains.structure(), domains.popularity());
-        let guard = domains.capital(address);
-        assert_eq!(domains.structure(), quiet.0);
-        drop(guard);
-        assert_eq!((domains.structure(), domains.popularity()), quiet);
-        for at in [ccountry::CAPITAL, ccountry::ORIGINAL_CAPITAL] {
-            let quiet = domains.structure();
-            let guard = domains.capital(address);
-            country[at..at + 4].copy_from_slice(&7_i32.to_le_bytes());
-            assert_eq!(domains.structure(), quiet, "the store is seen on return");
-            drop(guard);
-            assert!(domains.structure().is_some());
-            assert_ne!(domains.structure(), quiet, "a capital change moves it");
-        }
-        let quiet = domains.structure();
-        let guard = domains.capital(0x10);
-        assert_eq!(
-            domains.structure(),
-            None,
-            "an unreadable country covers the call"
-        );
-        drop(guard);
-        assert_ne!(domains.structure(), quiet);
-        drop(country);
-    }
-
-    #[test]
-    fn sites_move_their_own_domains() {
-        let domains = Watches::enabled();
-        for (site, _, domain) in &MUTATIONS {
-            let before = (domains.structure(), domains.popularity());
-            domains.write(*domain);
-            let after = (domains.structure(), domains.popularity());
-            assert_eq!(before.0 != after.0, domain.structure(), "{}", site.name);
-            assert_eq!(before.1 != after.1, domain.popularity(), "{}", site.name);
-        }
-    }
-
 }

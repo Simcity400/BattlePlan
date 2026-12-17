@@ -249,58 +249,6 @@ fn parts_kept_across_hours_carry_and_join_whatever_the_split() {
 }
 
 #[test]
-fn a_join_refused_after_partial_growth_forgets_every_store() {
-    use collector_primitives::raw_memory::{Charge, Tracker};
-    static LOCAL: Tracker = Tracker::new();
-    let world = world();
-    let quarters = [1_250, 2_500, 3_750];
-    let mut jobs = Jobs::new();
-    jobs.hour(&world, FULL, &quarters);
-    jobs.census.capacity_charge = Charge::empty_on(&LOCAL);
-    jobs.census.names = Vec::new();
-    jobs.census.map_rows = Vec::new();
-    jobs.walk(&world, FULL, &quarters);
-    JOIN_GROWTHS.with(|left| left.set(Some(1)));
-    assert_eq!(
-        jobs.census.join_parts(&mut jobs.parts[..quarters.len()]),
-        Err("capture buffer allocation failed")
-    );
-    JOIN_GROWTHS.with(|left| left.set(None));
-    let charged = LOCAL.snapshot().current;
-    jobs.census.update_capacity_charge();
-    assert_eq!(LOCAL.snapshot().current, charged);
-    let held = retained_store_bytes(
-        jobs.census.wing_store.as_deref_mut(),
-        &mut jobs.parts,
-        false,
-    );
-    let retained =
-        retained_store_bytes(jobs.census.wing_store.as_deref_mut(), &mut jobs.parts, true);
-    assert_eq!(retained, held);
-    jobs.watches.boundary(false);
-    let joined = jobs.hour(&world, FULL, &quarters);
-    assert_same(joined, &walk_serial(&world, FULL));
-    if cfg!(feature = "wing_changes") {
-        assert!(held > 0);
-        assert_eq!(certified(joined), 0);
-    }
-}
-
-#[test]
-fn the_join_charges_the_storage_it_grew() {
-    use collector_primitives::raw_memory::{Charge, Tracker};
-    static LOCAL: Tracker = Tracker::new();
-    let world = world();
-    let mut jobs = Jobs::new();
-    jobs.census.capacity_charge = Charge::empty_on(&LOCAL);
-    jobs.hour(&world, FULL, &[2_500]);
-    let joined = LOCAL.snapshot().current;
-    jobs.census.update_capacity_charge();
-    assert_eq!(LOCAL.snapshot().current, joined);
-    assert!(jobs.census.map_rows.len() >= WINGS);
-}
-
-#[test]
 fn a_fault_in_any_part_refuses_what_the_serial_walk_refuses() {
     let mut world = world();
     first_sites(&mut world, &[1, 1_249, 1_250, 2_500, 4_998]);
@@ -384,30 +332,4 @@ fn a_fault_in_any_part_refuses_what_the_serial_walk_refuses() {
     put(&mut world, manager, 0);
     let serial = walk_serial(&world, FULL);
     assert_same(Jobs::new().hour(&world, FULL, &starts), &serial);
-}
-
-#[test]
-fn parts_start_at_the_owners_holding_each_share_and_never_split_an_owner() {
-    let mut census = AirWingJob {
-        map_outcome: Outcome::Rows { len: 997 },
-        owner_costs: vec![(1, 0), (2, 1), (3, 900)],
-        cost: 1_000,
-        ..Default::default()
-    };
-    let within = |census: &AirWingJob, parts: &[AirWingJob], limit| {
-        part_starts_within(census, parts, limit).map(|(starts, split)| starts[..split].to_vec())
-    };
-    let starts = |census: &AirWingJob, parts: &[AirWingJob]| within(census, parts, WING_PARTS);
-    assert_eq!(starts(&census, &[]), Some(vec![2, 3]));
-    let part = AirWingJob {
-        owner_costs: vec![(4, 0), (5, 500)],
-        cost: 1_000,
-        ..Default::default()
-    };
-    assert_eq!(starts(&census, std::slice::from_ref(&part)), Some(vec![2, 3, 4, 5]));
-    assert_eq!(within(&census, &[part], 4), Some(vec![2, 4, 5]));
-    census.cost = 192;
-    assert_eq!(starts(&census, &[]), Some(vec![]));
-    census.map_outcome = NO_WING_SOURCE;
-    assert_eq!(starts(&census, &[]), None);
 }

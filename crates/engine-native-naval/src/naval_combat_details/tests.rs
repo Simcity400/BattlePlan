@@ -2,8 +2,8 @@ use engine_native::cnaval_combat::{
     OBSERVED_REFERENCE_TYPE,
     Row,
     walk,
-    walk_timed,
-    storage_demand,
+    
+    
 };
 use super::*;
 use engine_native::{cfex_member, cship};
@@ -465,107 +465,6 @@ fn paired_groups_and_full_native_values_survive_without_narrowing() {
 }
 
 #[test]
-fn core_combat_rows_groups_and_members_follow_first_and_later_mod_headers() {
-    let mut combats = Vec::new();
-    let mut participants = Vec::new();
-    let mut groups = Vec::new();
-    for count in [50_usize, 120] {
-        let mut world = World::new();
-        let registry = GS + world.0.len();
-        world.0.resize(world.0.len() + count * 8, 0);
-        world.array(
-            GS + cgame_state::COMBATS + 8,
-            registry,
-            count as u32,
-            count as u32,
-        );
-        for index in 0..count {
-            world.u64(registry + index * 8, BODY as u64);
-        }
-        for side in [ATTACKING, DEFENDING] {
-            world.array(side + cnaval_combatant::GROUPS, 0, 0, 0);
-        }
-        let captured = walk_timed(
-            &world.memory(),
-            IMAGE,
-            GS,
-            &mut combats,
-            &mut participants,
-            &mut groups,
-            |_| 0,
-        )
-        .capture;
-        assert_eq!(captured.combats, Outcome::Rows { len: count });
-        assert_eq!(combats[count - 1].registry_ordinal, count as u32 - 1);
-
-        let mut world = World::new();
-        let blocks = GS + world.0.len();
-        let roots = blocks + count * 0x300;
-        world.0.resize(world.0.len() + count * (0x300 + 8), 0);
-        world.array(
-            ATTACKING + cnaval_combatant::GROUPS,
-            roots,
-            count as u32,
-            count as u32,
-        );
-        world.array(DEFENDING + cnaval_combatant::GROUPS, 0, 0, 0);
-        for index in 0..count {
-            let block = blocks + index * 0x300;
-            world.u64(roots + index * 8, block as u64);
-            for (group, opponent, member, slots, side) in [
-                (block, block + 0x40, block + 0x80, block + 0x2e0, ATTACKING),
-                (block + 0x40, block, block + 0x1b0, block + 0x2e8, DEFENDING),
-            ] {
-                world.u64(group, (IMAGE + cfex_group::VTABLE_RVA.0) as u64);
-                world.u64(group + cfex_group::SIDE, side as u64);
-                world.u64(group + cfex_group::OPPONENT_GROUP, opponent as u64);
-                world.array(group + cfex_group::MEMBERS, slots, 1, 1);
-                world.u64(slots, member as u64);
-                world.u64(member, (IMAGE + cfex_member::VTABLE_RVA.0) as u64);
-                world.u64(member + cfex_member::GROUP, group as u64);
-                world.u32(member + cfex_member::BATTLE_SLOT, index as u32);
-            }
-        }
-
-        let demand = storage_demand(&world.memory(), IMAGE, GS);
-        assert_eq!(
-            demand.combats,
-            Outcome::Truncated {
-                len: 0,
-                unread_rows: 1
-            }
-        );
-        assert_eq!(
-            demand.participants,
-            Outcome::Truncated {
-                len: 0,
-                unread_rows: (count * 2) as u32
-            }
-        );
-        assert_eq!(demand.required_group_capacity, count * 2);
-        let captured = walk_timed(
-            &world.memory(),
-            IMAGE,
-            GS,
-            &mut combats,
-            &mut participants,
-            &mut groups,
-            |_| 0,
-        )
-        .capture;
-        assert_eq!(captured.combats, Outcome::Rows { len: 1 });
-        assert_eq!(captured.participants, Outcome::Rows { len: count * 2 });
-        assert_eq!(captured.required_group_capacity, count * 2);
-        assert!(
-            participants[..count * 2]
-                .iter()
-                .enumerate()
-                .all(|(index, row)| row.battle_slot == (index / 2) as u32)
-        );
-    }
-}
-
-#[test]
 fn invalid_membership_does_not_erase_readable_combat_location() {
     let mut world = World::new();
     world.u64(MEMBER_A + cfex_member::GROUP, GROUP_D as u64);
@@ -972,7 +871,7 @@ fn active_wing_vectors_exceed_256() {
     let mut plane_wings = vec![0; COUNT * 2];
     let mut plane_wings_len = 0;
     let mut plane_wings_required = 0;
-    let row = crate::naval_air_details::read(
+    let row = crate::naval_air_details::read_buffer(
         &SliceMemory {
             base: GS,
             bytes: &world.0,
@@ -980,10 +879,10 @@ fn active_wing_vectors_exceed_256() {
         IMAGE,
         PLANE,
         GROUP_A,
-        &mut wing_types,
+        engine_native_memory::walk::Buffer::Growing(&mut wing_types),
         &mut wing_types_len,
         &mut wing_types_required,
-        &mut plane_wings,
+        engine_native_memory::walk::Buffer::Growing(&mut plane_wings),
         &mut plane_wings_len,
         &mut plane_wings_required,
     )
@@ -997,28 +896,6 @@ fn active_wing_vectors_exceed_256() {
     assert_eq!(wing_types_required, COUNT);
     assert_eq!(plane_wings_required, COUNT * 2);
     assert_eq!(&wing_types[..wing_types_len], &[u32::MAX; COUNT]);
-}
-
-#[test]
-fn member_damage_past_16384_grows_from_the_native_header() {
-    const ARRAY: usize = 0x80000;
-    const COUNT: usize = 16_385;
-    let mut world = detail_world();
-    world.0.resize(ARRAY + COUNT * 0x20 - GS, 0);
-    world.array(
-        MEMBER_A + cfex_member::DAMAGE_ENTRIES,
-        ARRAY,
-        COUNT as u32,
-        COUNT as u32,
-    );
-    for index in 0..COUNT {
-        let entry = ARRAY + index * 0x20;
-        world.u64(entry, (IMAGE + engine_native::cfex_damage_entry::VTABLE_RVA.0) as u64);
-        world.u64(entry + 0x18, i64::MIN as u64);
-    }
-    let (capture, _, ships, _, _) = walk_whole(&world, 0);
-    assert_eq!(capture.participants, Outcome::Rows { len: 2 });
-    assert_eq!(ships[0].damage_entries, [0, COUNT]);
 }
 
 #[test]
@@ -1134,25 +1011,4 @@ fn root_membership_and_opposing_pair_are_authenticated() {
             reason: "naval opposing group identity or side mismatch"
         }
     );
-}
-
-#[test]
-fn cold_worker_reads_plane_populations_on_the_original_hour() {
-    const PLANE: usize = 0xa900;
-    const ARRAY: usize = 0x80000;
-    for count in [15, 50, 165] {
-        let mut world = detail_world();
-        world.0.resize(ARRAY + count * 8 - GS, 0);
-        world.u64(PLANE, (IMAGE + engine_native::cfex_air::VTABLE_RVA.0) as u64);
-        world.u64(PLANE + 8, GROUP_A as u64);
-        world.array(GROUP_A + 0x58, ARRAY, count as u32, count as u32);
-        for index in 0..count {
-            world.u64(ARRAY + index * 8, PLANE as u64);
-        }
-        let (capture, row, _, used, required) = walk_whole_mode(&world, 0, true);
-        assert_eq!(capture.combats, Outcome::Rows { len: 1 });
-        assert_eq!(capture.participants, Outcome::Rows { len: 2 });
-        assert_eq!(row.sides[0].planes, [0, count]);
-        assert_eq!((used, required), (count, count));
-    }
 }

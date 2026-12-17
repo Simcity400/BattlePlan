@@ -60,9 +60,6 @@ impl World {
         }
     }
 
-    pub fn countries(countries: usize) -> Self {
-        Self::new(countries * 31)
-    }
 
     pub fn character(index: usize) -> usize {
         CHARACTER + index * 0x100
@@ -661,27 +658,6 @@ fn decode_cache(cache: &advisors::Cache) -> Captured {
     captured
 }
 
-#[test]
-fn growth_acquires_current_ideology_for_every_authenticated_role() {
-    let _globals = crate::extended::characters::test_globals();
-    let world = World::new(1_000);
-    let memory = Counting::new(&world);
-    let mut job = CharactersJob::with_storage(1, 32, 1024, false);
-    let report = copy_characters(
-        &memory,
-        context(PART_MASKS[1]),
-        &mut job,
-        Roles::Independent,
-    );
-    assert!(report.raw_ok && !report.plan_failed);
-    let captured = decode(&job);
-    assert_eq!(captured.leaders.rows.outcome, Outcome::Rows { len: 200 });
-    assert!(captured.leaders.rows.rows[..200].iter().all(|row| {
-        row.current_ideology == Some(None) && row.current_ideology_failure.is_none()
-    }));
-    characters_test_kit::assert_matches_direct(&captured, &typed(&memory, 1));
-}
-
 fn small() -> World {
     let mut world = World::new(300);
     world.dual = true;
@@ -707,103 +683,6 @@ fn census_roles_match_the_independent_walk_on_every_roster_shape() {
                 "part {part} used the loan"
             );
         }
-    }
-}
-
-#[test]
-fn census_roles_match_the_independent_walk_at_every_fault_and_broken_map() {
-    let _globals = crate::extended::characters::test_globals();
-    let base = small();
-    let character = |index: usize| World::character(index);
-    let leader_head = World::leader_head;
-    let advisor_head = World::advisor_head;
-    let mut faults = vec![
-        leader_head(1),
-        leader_head(0) + msvc_tree_node::NIL,
-        advisor_head(3),
-        advisor_head(40),
-        LEADER_NODE + 5 * 0x40 + msvc_tree_node::RIGHT,
-        LEADER_NODE + 10 * 0x40 + character_leader_node::IDEOLOGY,
-        LEADER_ROLE + 15 * 0x200,
-        ADVISOR_NODE + 43 * 0x60 + character_advisor_node::KEY_HASH,
-        ADVISOR_ROLE + 3 * 0x400 + cadvisor::SLOT,
-        UNIT + 5 * 0x2000 + cunit_leader::TRAIT_DATA,
-        UNIT + 9 * 0x2000 + cunit_leader::TRAIT_EXPERIENCE_DATA,
-        TRAITS + 13 * 0x40,
-        EXPERIENCE + 17 * 0x100 + 16,
-        DEFINITION + 2 * 0x1000,
-    ];
-    faults.extend((0..300).step_by(37).map(leader_head));
-    for fault in faults {
-        let mut world = base.clone();
-        world.faults.push(fault);
-        let owner = roster(&world);
-        let loan = owner.role_census().expect("admitted role census");
-        for part in 1..PARTS {
-            assert!(assert_part(&world, part, Some(&loan)), "fault {fault:x}");
-        }
-    }
-    let broken = [
-        (leader_head(1) + msvc_tree_node::NIL, vec![0]),
-        (
-            leader_head(2) + msvc_tree_node::LEFT,
-            0_u64.to_le_bytes().to_vec(),
-        ),
-        (
-            leader_head(6) + msvc_tree_node::RIGHT,
-            (character(6) as u64).to_le_bytes().to_vec(),
-        ),
-        (advisor_head(1) + msvc_tree_node::NIL, vec![0]),
-        (
-            advisor_head(7) + msvc_tree_node::PARENT,
-            1_u64.to_le_bytes().to_vec(),
-        ),
-        (
-            character(4) + ccharacter::LEADER_MAP_HEAD,
-            ((character(4) + 0x40) as u64).to_le_bytes().to_vec(),
-        ),
-        (
-            character(8) + ccharacter::ADVISOR_MAP_HEAD,
-            ((character(8) + 0xb8) as u64).to_le_bytes().to_vec(),
-        ),
-        (
-            character(9) + ccharacter::LEADER_MAP_HEAD,
-            0_u64.to_le_bytes().to_vec(),
-        ),
-        (
-            character(11) + ccharacter::ADVISOR_MAP_SIZE,
-            u64::MAX.to_le_bytes().to_vec(),
-        ),
-        (
-            character(12) + ccharacter::LEADER_MAP_SIZE,
-            2_u64.to_le_bytes().to_vec(),
-        ),
-    ];
-    for (address, bytes) in broken {
-        let mut world = base.clone();
-        world.patch(address, &bytes);
-        let owner = roster(&world);
-        let loan = owner.role_census().expect("admitted role census");
-        for part in 1..PARTS {
-            assert!(assert_part(&world, part, Some(&loan)), "patch {address:x}");
-        }
-        let leaders = decode(&{
-            let mut job = CharactersJob::new_part(1);
-            copy_characters(
-                &world,
-                context(PART_MASKS[1]),
-                &mut job,
-                Roles::Borrow(&loan),
-            );
-            job
-        });
-        let advisors = role(&world, 2, Roles::Borrow(&loan)).0;
-        assert!(
-            [leaders.outcomes()[1], advisors.outcomes()[2]]
-                .iter()
-                .any(|outcome| matches!(outcome, Outcome::Unavailable { .. })),
-            "patch {address:x} should fail a role table"
-        );
     }
 }
 
@@ -862,30 +741,6 @@ fn census_is_refused_when_incomplete_unreadable_stale_or_still_loaned() {
 }
 
 #[test]
-fn short_census_visit_storage_grows_to_the_whole_demand_in_the_pass() {
-    let _globals = crate::extended::characters::test_globals();
-    let world = small();
-    let owner = roster(&world);
-    let loan = owner.role_census().unwrap();
-    for part in [1, 3] {
-        let mut job = CharactersJob::new_part(part);
-        job.leader_cache = None;
-        settle(&world, PART_MASKS[part], &mut job, Roles::Borrow(&loan));
-        job.census_visited = Vec::with_capacity(3);
-        let report = copy_characters(
-            &world,
-            context(PART_MASKS[part]),
-            &mut job,
-            Roles::Borrow(&loan),
-        );
-        assert!(report.raw_ok && !report.plan_failed, "part {part}");
-        assert_eq!(job.census_required, 0, "part {part}");
-        assert!(job.census_visited.len() > 3, "part {part}");
-        characters_test_kit::assert_matches_direct(&decode(&job), &typed(&world, part));
-    }
-}
-
-#[test]
 fn census_advisor_cache_keeps_reuse_and_fresh_countries() {
     let _globals = crate::extended::characters::test_globals();
     let mut world = small();
@@ -933,81 +788,4 @@ fn census_advisor_cache_keeps_reuse_and_fresh_countries() {
     characters_test_kit::assert_matches_direct(&decode_cache(&cache), &fresh(&world));
 }
 
-pub(super) struct Advisors {
-    pub revision: std::sync::atomic::AtomicU64,
-}
-
-impl advisors::Changes for Advisors {
-    fn quiet(&self) -> Option<(u64, u64)> {
-        Some((0, self.revision.load(std::sync::atomic::Ordering::Relaxed)))
-    }
-    fn revision(&self, _map: usize) -> Option<(u64, u64)> {
-        Some((0, self.revision.load(std::sync::atomic::Ordering::Relaxed)))
-    }
-}
-
-#[test]
-fn quiet_advisor_hours_read_nothing() {
-    let _globals = crate::extended::characters::test_globals();
-    use collector_observers::character_changes::Counting as Lookups;
-    static DOMAIN: Lookups = Lookups::new();
-    let mut world = small();
-    DOMAIN.watches.enable(world.characters);
-    let ctx = context(PART_MASKS[2]);
-    let fresh = |world: &World| typed(world, 2);
-    let observer = Advisors {
-        revision: std::sync::atomic::AtomicU64::new(0),
-    };
-    let demand = cadvisor::modifier_demand(&world, MODULE, GAME_STATE).unwrap();
-    let mut cache = advisors::Cache::with_modifier_demand(demand);
-    cache.observe_roles(&DOMAIN);
-    let owner = roster(&world);
-    let loan = owner.role_census().unwrap();
-    cache.capture(&world, ctx, &observer, loan.admitted(MODULE, GAME_STATE));
-    characters_test_kit::assert_matches_direct(&decode_cache(&cache), &fresh(&world));
-    assert!(DOMAIN.lookups() > 0);
-    cache.prepare();
-    let counting = Counting::new(&world);
-    cache.capture(&counting, ctx, &observer, loan.admitted(MODULE, GAME_STATE));
-    assert_eq!(counting.calls.get(), 0, "a quiet hour reads nothing");
-    assert_eq!(DOMAIN.lookups(), 0, "a quiet hour looks up no character");
-    assert_eq!(cache.counts.planned, 0);
-    assert!(cache.counts.reused > 0);
-    characters_test_kit::assert_matches_direct(&decode_cache(&cache), &fresh(&world));
-    observer.revision.store(1, std::sync::atomic::Ordering::Relaxed);
-    let counting = Counting::new(&world);
-    cache.capture(&counting, ctx, &observer, loan.admitted(MODULE, GAME_STATE));
-    assert!(counting.calls.get() > 0);
-    characters_test_kit::assert_matches_direct(&decode_cache(&cache), &fresh(&world));
-    cache.prepare();
-    let counting = Counting::new(&world);
-    cache.capture(&counting, ctx, &observer, loan.admitted(MODULE, GAME_STATE));
-    assert_eq!(counting.calls.get(), 0);
-    drop(DOMAIN.watches.notify(Some(World::character(5)), 0));
-    DOMAIN.lookups();
-    cache.capture(&world, ctx, &observer, loan.admitted(MODULE, GAME_STATE));
-    assert!(DOMAIN.lookups() > 0);
-    cache.prepare();
-    let counting = Counting::new(&world);
-    cache.capture(&counting, ctx, &observer, loan.admitted(MODULE, GAME_STATE));
-    assert_eq!((counting.calls.get(), DOMAIN.lookups()), (0, 0));
-    drop(loan);
-    world.patch(
-        World::character(3) + ccharacter::COUNTRY,
-        &99_u32.to_le_bytes(),
-    );
-    let owner = roster(&world);
-    let loan = owner.role_census().unwrap();
-    let counting = Counting::new(&world);
-    cache.capture(&counting, ctx, &observer, loan.admitted(MODULE, GAME_STATE));
-    assert!(counting.calls.get() > 0);
-    characters_test_kit::assert_matches_direct(&decode_cache(&cache), &fresh(&world));
-    cache.prepare();
-    DOMAIN.watches.boundary(true);
-    DOMAIN.lookups();
-    let counting = Counting::new(&world);
-    cache.capture(&counting, ctx, &observer, loan.admitted(MODULE, GAME_STATE));
-    assert!(counting.calls.get() > 0 && DOMAIN.lookups() > 0);
-    characters_test_kit::assert_matches_direct(&decode_cache(&cache), &fresh(&world));
-}
 

@@ -938,8 +938,6 @@ pub use owned::{
     ConstructionRestCopyContext, ConstructionRestCopyReport, ConstructionRestJob,
     ConstructionRestPart, copy_construction_rest_parallel, copy_construction_rest_refresh,
 };
-#[cfg(test)]
-use owned::{M_C_OCC, copy_construction_string};
 
 fn single<R>(rows: &mut CaptureRows<R>, mut walk: impl FnMut(&mut Vec<R>) -> Outcome) -> u64 {
     let begin = qpc();

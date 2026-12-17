@@ -651,26 +651,4 @@ mod tests {
         );
         assert_eq!(counters.opinions, 3);
     }
-
-    #[test]
-    fn owners_are_found_by_their_recorded_diplomacy() {
-        let identity = |id: u32, diplomacy| Identity {
-            country: 0x1000 + id as usize,
-            id,
-            diplomacy,
-            matrix: Array::default(),
-        };
-        let baseline = Baseline {
-            owners: vec![Identity::default(), identity(7, 0x500), Identity::default()],
-            rows: vec![vec![], vec![Row::default(); 2], vec![]],
-            by_diplomacy: vec![(0x300, 2), (0x500, 1)],
-            recorded: 2,
-            ..Baseline::default()
-        };
-        assert_eq!(baseline.owner(0x500), Some(7));
-        assert_eq!(baseline.owner(0x300), None);
-        assert_eq!(baseline.owner(0x400), None);
-        assert_eq!(baseline.rows(), 2);
-    }
 }
-

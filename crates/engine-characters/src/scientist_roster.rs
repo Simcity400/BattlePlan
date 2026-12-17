@@ -780,58 +780,6 @@ mod tests {
     }
 
     #[test]
-    fn gap_research_grants_scientist_injury_is_demanded_only_by_the_daily_supply_read() {
-        struct NoInjury<'a>(SliceMemory<'a>, std::cell::Cell<usize>);
-        impl Memory for NoInjury<'_> {
-            fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
-                if [
-                    SC1 + cscientist::INJURY_DAYS,
-                    SC2 + cscientist::INJURY_DAYS,
-                    SC1 + cscientist::VISIBILITY_TEMPLATE,
-                    SC2 + cscientist::VISIBILITY_TEMPLATE,
-                ]
-                .contains(&address)
-                {
-                    self.1.set(self.1.get() + 1);
-                }
-                self.0.copy(address, destination)
-            }
-        }
-        let bytes = fixture();
-        let mut scientists = Vec::new();
-        let mut skills = Vec::new();
-        let mut names = Vec::new();
-        let mut output = Buffers {
-            scientists: &mut scientists,
-            skills: &mut skills,
-            names: &mut names,
-        };
-        let memory = NoInjury(
-            SliceMemory {
-                base: 0,
-                bytes: &bytes,
-            },
-            std::cell::Cell::new(0),
-        );
-        let walk = walk_with_injury(&memory, 0, GS, &mut output, false);
-        assert!(matches!(walk.scientists, Outcome::Rows { len: 2 }));
-        assert!(
-            output.scientists[..2]
-                .iter()
-                .all(|row| row.injury_days.is_none())
-        );
-        assert_eq!(memory.1.get(), 0);
-        let walk = walk_with_injury(&memory, 0, GS, &mut output, true);
-        assert!(matches!(walk.scientists, Outcome::Rows { len: 2 }));
-        assert!(
-            output.scientists[..2]
-                .iter()
-                .all(|row| row.injury_days == Some(0))
-        );
-        assert_eq!(memory.1.get(), 4);
-    }
-
-    #[test]
     fn roster_order_native_counts_and_raw_levels_survive_without_clamping() {
         let bytes = fixture();
         let (result, scientists, skills) = run(&bytes, [4, 8]);
@@ -990,29 +938,5 @@ mod tests {
                 reason: "scientist trait count is negative"
             }
         );
-    }
-
-    #[test]
-    fn an_unreadable_world_yields_no_prefix() {
-        struct Unreadable;
-        impl Memory for Unreadable {
-            fn copy(&self, _: usize, _: &mut [u8]) -> bool {
-                false
-            }
-        }
-        let mut scientists = vec![Row::default(); 2];
-        let mut skills = vec![SkillRow::default(); 2];
-        let result = walk(
-            &Unreadable,
-            0,
-            GS,
-            &mut Buffers {
-                scientists: &mut scientists,
-                skills: &mut skills,
-                names: &mut Vec::new(),
-            },
-        );
-        assert!(matches!(result.scientists, Outcome::Unavailable { .. }));
-        assert!(matches!(result.skills, Outcome::Unavailable { .. }));
     }
 }

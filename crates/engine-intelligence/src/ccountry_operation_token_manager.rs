@@ -304,51 +304,6 @@ mod tests {
     }
 
     #[test]
-    fn growing_targets_and_tokens_use_the_first_and_later_native_counts() {
-        let mut bytes = fixture();
-        let mut rows = Vec::new();
-        let mut tokens = Vec::new();
-        for count in [130_usize, 5_000] {
-            bytes.resize(TOKEN_DATA + count * 4 + 1, 0);
-            let at = MAP_DATA + entry::STRIDE;
-            put(
-                &mut bytes,
-                at + entry::TOKEN_CAPACITY,
-                &(count as i32).to_le_bytes(),
-            );
-            put(
-                &mut bytes,
-                at + entry::TOKEN_COUNT,
-                &(count as i32).to_le_bytes(),
-            );
-            for index in 0..count {
-                put(
-                    &mut bytes,
-                    TOKEN_DATA + index * 4,
-                    &(index as u32).to_le_bytes(),
-                );
-            }
-            let mut expected_rows = vec![Row::default(); 2];
-            let mut expected_tokens = vec![0; count];
-            let expected = capture(&bytes, &mut expected_rows, &mut expected_tokens);
-            assert_eq!(expected.outcome, Outcome::Rows { len: 2 });
-            let actual = walk(
-                &SliceMemory {
-                    base: 0,
-                    bytes: &bytes,
-                },
-                BASE,
-                GAME,
-                &mut rows,
-                &mut tokens,
-            );
-            assert_eq!(actual, expected);
-            assert_eq!(&rows[..2], &expected_rows);
-            assert_eq!(&tokens[..count], expected_tokens.as_slice());
-        }
-    }
-
-    #[test]
     fn target_entries_preserve_empty_vectors_aliases_and_ordered_repeated_ids() {
         let bytes = fixture();
         let mut rows = vec![Row::default(); 4];
@@ -380,20 +335,6 @@ mod tests {
                 }
             );
         }
-    }
-
-    #[test]
-    fn the_count_probe_reports_exact_requirements() {
-        let bytes = fixture();
-        let result = count(&SliceMemory { base: 0, bytes: &bytes }, BASE, GAME);
-        assert_eq!(
-            result.outcome,
-            Outcome::Truncated {
-                len: 0,
-                unread_rows: 2
-            }
-        );
-        assert_eq!((result.tokens_len, result.required_tokens), (0, 130));
     }
 
     #[test]

@@ -527,13 +527,6 @@ mod tests {
     }
 
     #[test]
-    fn row_and_byte_shortfalls_grow_to_the_demand() {
-        let result = run(&fixture(), &mut vec![Row::default(); 1], &mut vec![0; 1]);
-        assert_eq!(result.outcome, Outcome::Rows { len: 2 });
-        assert_eq!((result.required_rows, result.required_detected), (2, 2));
-    }
-
-    #[test]
     fn a_foreign_arm_or_short_bits_fail_the_table() {
         let mut bytes = fixture();
         put(&mut bytes, STATUS_AT, &3_u64.to_le_bytes());

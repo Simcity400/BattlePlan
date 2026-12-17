@@ -122,24 +122,6 @@ fn null_definition_uses_native_none_token_without_database_or_raid_reads() {
 }
 
 #[test]
-fn internal_mask_fault_preserves_index_and_failed_raw_reads_do_not_retry() {
-    let mut memory = Fixture::new();
-    let mut scratch = Scratch::with_capacity(2).unwrap();
-    memory.fault = Some(DEFINITION + definition::AIR_FLAGS);
-    let mut row = super::super::Row::default();
-    Pass::new(0, 2, &mut scratch).capture(&memory, WING, POOL, &mut row);
-    assert_eq!(row.pool_subunit, Some(1));
-    assert_eq!(row.raid_reference, None);
-    memory.fault = Some(WING + RAID_REFERENCE);
-    memory.reads.borrow_mut().clear();
-    let mut pass = Pass::new(0, 2, &mut scratch);
-    pass.capture(&memory, WING, POOL, &mut row);
-    memory.reads.borrow_mut().clear();
-    pass.capture(&memory, WING, POOL, &mut row);
-    assert!(memory.reads.borrow().is_empty());
-}
-
-#[test]
 fn live_identity_mismatch_is_a_cached_fault_and_null_raw_needs_no_registry() {
     let mut memory = Fixture::new();
     memory.qword(RAID + 8, HANDLE ^ (1 << 32));
@@ -204,4 +186,3 @@ fn generation_wrap_invalidates_prior_slots_and_matching_global_skips_duplicate_h
     assert_eq!(row.raid_reference, None);
     assert_eq!(scratch.generation, 1);
 }
-

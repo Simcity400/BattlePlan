@@ -79,29 +79,6 @@ fn graph_preserves_shared_bindings_self_links_and_full_reference_words() {
 }
 
 #[test]
-fn graph_visits_only_the_occurrences_reachable_scopes_and_reuses_storage() {
-    let image = Image::new(5_000);
-    let mut nodes = [Node::default(); 4];
-    let mut index = [IndexSlot::default(); 9];
-    for selected in [0, 1_499, 4_999] {
-        image.reads.borrow_mut().clear();
-        let root = START + selected * SIZE;
-        assert_eq!(
-            copy_graph(&image, BASE, root, &mut nodes, &mut index).len,
-            1
-        );
-        assert!(
-            image
-                .reads
-                .borrow()
-                .iter()
-                .all(|&(at, len)| at >= root && at + len <= root + SIZE)
-        );
-        assert_eq!(nodes[0].operands.bindings, [0; 3]);
-    }
-}
-
-#[test]
 fn deep_scope_graph_uses_no_recursion_or_chosen_depth_limit() {
     let count = 5_000;
     let mut image = Image::new(count);

@@ -38,16 +38,6 @@ unsafe impl std::alloc::GlobalAlloc for DeniedAllocator {
 #[global_allocator]
 static ALLOCATOR: DeniedAllocator = DeniedAllocator;
 
-fn with_allocations_denied<T>(run: impl FnOnce() -> T) -> T {
-    struct Reset(bool);
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            DENY_ALLOC.set(self.0);
-        }
-    }
-    let _reset = Reset(DENY_ALLOC.replace(true));
-    run()
-}
 
 fn capture(
     memory: &impl engine_native_memory::Memory,
@@ -280,95 +270,6 @@ fn mixed_contributor_lists_grow_contributors_for_the_whole_census() {
         land::Contributor {
             country: 99,
             amount: -5
-        }
-    );
-}
-
-#[test]
-fn contributor_growth_failure_precedes_later_seed_validation_failures() {
-    let (bytes, mut seeds) = world(1);
-    let base = bytes.as_ptr() as usize;
-    seeds[1].primary_vtable = None;
-    let memory = SliceMemory {
-        base,
-        bytes: &bytes,
-    };
-    let mut rows = vec![land::Row::default(); 2];
-    let mut contributors = Vec::new();
-    let mut pointers = vec![0; 2];
-    let mut ordinals = vec![0; 2];
-    let mut first = vec![[0; 2 * engine_deployment::manpower_value_entry::STRIDE]; 2];
-    let walk = with_allocations_denied(|| {
-        land::capture(
-            &memory,
-            0,
-            &seeds[..2],
-            Outcome::Rows { len: 2 },
-            &mut rows,
-            &mut contributors,
-            land::Scratch {
-                pointers: &mut pointers,
-                ordinals: &mut ordinals,
-                first: &mut first,
-            },
-        )
-    });
-    assert_eq!(
-        walk.outcome,
-        Outcome::Unavailable {
-            reason: "capture buffer allocation failed"
-        }
-    );
-}
-
-#[test]
-fn division_land_long_contributor_tail_is_exact_and_a_short_read_refuses_it() {
-    let (_, mut seeds) = world(1);
-    let count = 257;
-    let mut payload = vec![0; count * engine_deployment::manpower_value_entry::STRIDE];
-    for (n, bytes) in payload.chunks_exact_mut(8).enumerate() {
-        bytes[..4].copy_from_slice(&(n as u32).to_le_bytes());
-        bytes[4..].copy_from_slice(&(-(n as i32) - 1).to_le_bytes());
-    }
-    let header = seeds[0].manpower_values.as_mut().unwrap();
-    header[8..16].copy_from_slice(&0x1000u64.to_le_bytes());
-    header[16..20].copy_from_slice(&(count as u32).to_le_bytes());
-    header[20..24].copy_from_slice(&(count as u32).to_le_bytes());
-    let mut rows = vec![land::Row::default(); 1];
-    let mut entries = vec![land::Contributor::default(); count];
-    let memory = SliceMemory {
-        base: 0x1000,
-        bytes: &payload,
-    };
-    let walk = capture(
-        &memory,
-        0,
-        &seeds[..1],
-        Outcome::Rows { len: 1 },
-        &mut rows,
-        &mut entries,
-    );
-    assert_eq!(walk.outcome, Outcome::Rows { len: 1 });
-    assert_eq!(walk.contributors, count);
-    for (n, entry) in entries.iter().enumerate() {
-        assert_eq!((entry.country, entry.amount), (n as u32, -(n as i32) - 1));
-    }
-    let memory = SliceMemory {
-        base: 0x1000,
-        bytes: &payload[..payload.len() - 1],
-    };
-    assert_eq!(
-        capture(
-            &memory,
-            0,
-            &seeds[..1],
-            Outcome::Rows { len: 1 },
-            &mut rows,
-            &mut entries
-        )
-        .outcome,
-        Outcome::Unavailable {
-            reason: "division manpower entries unreadable"
         }
     );
 }

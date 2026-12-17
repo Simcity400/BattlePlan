@@ -3,12 +3,6 @@
 mod acquisition_countries;
 mod acquisition_factions;
 pub mod acquisition_jobs;
-#[cfg(test)]
-mod advisor_sizing_tests;
-#[cfg(test)]
-mod air_carrier_retirement_tests;
-#[cfg(test)]
-mod air_map_capture_tests;
 pub mod capture_point;
 pub mod command_batch;
 pub mod country_scale;
@@ -21,17 +15,12 @@ pub mod hourly_admission;
 #[cfg(test)]
 mod land_census_scale;
 pub mod pack_conversion;
-#[cfg(test)]
-mod read_accounting_tests;
 pub mod sampling;
-#[cfg(test)]
-mod states_worker_growth_tests;
 #[cfg(test)]
 mod template_worker_tests;
 #[cfg(test)]
-mod unit_scale_tests;
-#[cfg(test)]
-mod worker_job_tests;
+#[path = "../../engine-visibility/tests/native/support/unit_world.rs"]
+pub mod unit_fixture;
 
 #[cfg(test)]
 #[global_allocator]

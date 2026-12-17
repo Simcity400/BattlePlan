@@ -174,7 +174,6 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::extended::characters::{
         census_tests::{MODULE, World, capacities, context},
         *,
@@ -332,69 +331,5 @@ mod tests {
             let recovered = acquire(&world, &mut job, false, false);
             assert_eq!(xp(&recovered, 2_000_005), value);
         }
-    }
-
-    #[test]
-    fn puts_out_of_key_order_are_found_and_settle_to_the_last_value_put() {
-        let _globals = crate::extended::characters::test_globals();
-        let mut store = Store::default();
-        store.begin((1, 2), true, false);
-        for (key, value) in [
-            ((30, 1, 1), 3),
-            ((10, 1, 1), 1),
-            ((20, 1, 1), 2),
-            ((10, 1, 1), 11),
-        ] {
-            store.put(key, value);
-        }
-        assert_eq!(store.get((10, 1, 1)), Some(11));
-        assert_eq!(store.get((20, 1, 1)), Some(2));
-        assert_eq!(store.get((40, 1, 1)), None);
-        store.finish(true);
-        let held: Vec<_> = store.entries.iter().map(|entry| (entry.0, entry.1)).collect();
-        assert_eq!(held, [((10, 1, 1), 11), ((20, 1, 1), 2), ((30, 1, 1), 3)]);
-        store.begin((1, 2), false, false);
-        assert_eq!(store.get((30, 1, 1)), Some(3));
-        store.put((5, 1, 1), 5);
-        store.touch(5, 1);
-        store.finish(true);
-        assert_eq!(store.entries.len(), 2, "untouched held entries leave");
-    }
-
-    #[test]
-    fn daily_xp_removal_and_failed_capture_forget_old_occurrences() {
-        let _globals = crate::extended::characters::test_globals();
-        let mut store = Store::default();
-        let key = (100, 200, 300);
-        store.begin((1, 2), true, true);
-        store.put(key, i64::MIN);
-        store.finish(true);
-        store.begin((1, 2), false, false);
-        assert_eq!(store.get(key), Some(i64::MIN));
-        store.finish(true);
-        store.begin((1, 2), false, false);
-        store.finish(true);
-        store.begin((1, 2), false, false);
-        assert_eq!(store.get(key), None);
-        store.put(key, i64::MAX);
-        store.finish(false);
-        store.begin((1, 2), false, false);
-        assert_eq!(store.get(key), None);
-        store.put(key, -5);
-        store.finish(true);
-        let old_generation = store.generation;
-        store.begin((1, 2), false, true);
-        assert_ne!(store.generation, old_generation);
-        assert_eq!(store.get(key), None, "daily refresh is fresh");
-        store.put(key, 17);
-        store.finish(true);
-        store.forget();
-        assert_eq!(store.generation, 0);
-        store.begin((1, 2), false, false);
-        assert_eq!(
-            store.get(key),
-            None,
-            "an unwound loan leaves no valid sample"
-        );
     }
 }

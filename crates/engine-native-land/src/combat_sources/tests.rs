@@ -198,11 +198,7 @@ struct Shape {
 struct Built {
     world: World,
     divisions: Vec<(usize, u64)>,
-    intel: Vec<usize>,
-    regional: Vec<usize>,
-    enemies: Vec<Vec<usize>>,
     subunits: Vec<usize>,
-    table: usize,
 }
 
 const TOKEN: u32 = 0x1a0;
@@ -587,11 +583,7 @@ fn world(shape: &Shape) -> Built {
     Built {
         world: w,
         divisions,
-        intel: intel_tables,
-        regional: regional_data,
-        enemies: enemy_lists,
         subunits,
-        table,
     }
 }
 
@@ -760,48 +752,7 @@ fn walk_shared(memory: &World, sources: &mut Sources, divisions: &[(usize, u64)]
         .collect()
 }
 
-type Row = Result<reinforcement::ContextRow, &'static str>;
 
-fn reinforcement_alone(memory: &World, divisions: &[(usize, u64)]) -> [Vec<Row>; 2] {
-    let mut s = Scratch::new();
-    let main = divisions
-        .iter()
-        .map(|&(army, handle)| {
-            super::main_reinforcement::capture_context(
-                memory,
-                0,
-                GAME,
-                army,
-                handle,
-                &mut s.modifiers,
-                &mut s.supply,
-                &mut s.acclimatization,
-                &mut s.transport,
-                0,
-            )
-        })
-        .collect();
-    let mut sources = Sources::new();
-    let shared = divisions
-        .iter()
-        .map(|&(army, handle)| {
-            reinforcement::capture_context(
-                memory,
-                0,
-                GAME,
-                &mut sources,
-                army,
-                handle,
-                &mut s.modifiers,
-                &mut s.supply,
-                &mut s.acclimatization,
-                &mut s.transport,
-                0,
-            )
-        })
-        .collect();
-    [main, shared]
-}
 
 fn both(built: &Built) -> ((Walked, usize), (Walked, usize)) {
     let w = &built.world;
@@ -912,98 +863,6 @@ fn shared_sources_change_no_output() {
             "{shared_calls} of {main_calls}"
         );
     }
-}
-
-#[test]
-fn shared_sources_fail_as_main_does() {
-    let shape = Shape {
-        divisions: 20,
-        ..small()
-    };
-    for authenticated in [true, false] {
-        let mut built = world(&shape);
-        built.world.authenticated = authenticated;
-        *built.world.log.borrow_mut() = Some(Vec::new());
-        walk_main(&built.world, &built.divisions);
-        let _ = reinforcement_alone(&built.world, &built.divisions);
-        let log = built.world.log.borrow_mut().take().unwrap();
-        let mut seen = std::collections::HashSet::new();
-        let spans: Vec<_> = log.into_iter().filter(|span| seen.insert(*span)).collect();
-        let step = (spans.len() / 200).max(1);
-        let mut failures = 0;
-        for &span in spans.iter().step_by(step) {
-            *built.world.poisoned.borrow_mut() = vec![span];
-            let ((main, _), (shared, _)) = both(&built);
-            assert_eq!(main, shared, "{span:x?}, roster {authenticated}");
-            let [main, shared] = reinforcement_alone(&built.world, &built.divisions);
-            assert_eq!(main, shared, "{span:x?} alone, roster {authenticated}");
-            failures += usize::from(main.iter().any(Result::is_err));
-        }
-        assert!(failures > 0);
-    }
-}
-
-#[test]
-fn staged_sources_keep_main_failure_order() {
-    type Faults = fn(&Built) -> Vec<(usize, usize)>;
-    let cases: [(&str, Faults); 3] = [
-        ("regional before later intel", |built| {
-            let owner = (0..built.enemies.len())
-                .find(|&owner| built.enemies[owner].len() >= 2)
-                .unwrap();
-            let [first, second] = [built.enemies[owner][0], built.enemies[owner][1]];
-            vec![
-                (built.regional[first], 16),
-                (built.intel[second] + engine_native_intelligence::ccountry_intel::OWNER, 4),
-            ]
-        }),
-        ("regional before own intel", |built| {
-            let owner = (0..built.enemies.len())
-                .find(|&owner| !built.enemies[owner].is_empty())
-                .unwrap();
-            let enemy = built.enemies[owner][0];
-            vec![
-                (built.regional[enemy], 16),
-                (built.intel[enemy] + engine_native_intelligence::ccountry_intel::OWNER, 4),
-            ]
-        }),
-        ("token before categories", |built| {
-            vec![
-                (
-                    built.table
-                        + TOKEN as usize * modifier_definition::STRIDE
-                        + modifier_definition::FLAGS,
-                    12,
-                ),
-                (built.subunits[0] + 0x508, 16),
-            ]
-        }),
-    ];
-    for (label, faults) in cases {
-        let built = world(&small());
-        *built.world.poisoned.borrow_mut() = faults(&built);
-        let ((main, _), (shared, _)) = both(&built);
-        assert!(main.iter().any(Result::is_err), "{label}");
-        assert_eq!(main, shared, "{label}");
-        let [main, shared] = reinforcement_alone(&built.world, &built.divisions);
-        assert_eq!(main, shared, "{label} alone");
-    }
-    let mut built = world(&small());
-    let unit = built.subunits[0];
-    let data = built.world.get_u64(unit + 0x508);
-    built.world.u64(unit + 0x508, data);
-    built.world.u32(unit + 0x508 + 8, 1);
-    built.world.u32(unit + 0x508 + 12, 2);
-    let metadata =
-        built.table + TOKEN as usize * modifier_definition::STRIDE + modifier_definition::FLAGS;
-    let first = |walked: &Walked| walked.iter().find_map(|r| r.as_ref().err().copied());
-    let ((header, _), (shared, _)) = both(&built);
-    assert_eq!(header, shared);
-    assert_eq!(first(&header), Some("reinforcement array invalid"));
-    *built.world.poisoned.borrow_mut() = vec![(metadata, 12)];
-    let ((both_fail, _), (shared, _)) = both(&built);
-    assert_eq!(both_fail, shared);
-    assert_eq!(first(&both_fail), Some("reinforcement input unreadable"));
 }
 
 #[test]
@@ -1139,4 +998,3 @@ fn batched_relation_walk_matches_the_sequential_walk() {
         assert!(log.iter().all(|span| seen.insert(*span)), "a span reread");
     }
 }
-

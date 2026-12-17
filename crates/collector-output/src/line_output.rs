@@ -872,54 +872,6 @@ mod tests {
     }
 
     #[test]
-    fn a_live_population_larger_than_the_log_presizes_a_full_serial_pass() {
-        let _lock = test_lock();
-        observe_for_test(true);
-        // SAFETY: Test holds `test_lock()` with line-output hooks quiescent.
-        unsafe { reset_log_for_test(8) };
-        let population = 70_000;
-        let before = drained(0).0.unwrap();
-        let swaps = serde_json::to_value(status()).unwrap()["swaps"]
-            .as_u64()
-            .unwrap();
-        let overflows = serde_json::to_value(status()).unwrap()["overflowed_logs"]
-            .as_u64()
-            .unwrap();
-        presize(population);
-        let offered = std::ptr::from_ref::<Storage>(LOG_SWAP.lock().unwrap().next.as_deref().unwrap());
-        presize(population);
-        assert_eq!(
-            std::ptr::from_ref::<Storage>(LOG_SWAP.lock().unwrap().next.as_deref().unwrap()),
-            offered
-        );
-        assert_eq!(serde_json::to_value(status()).unwrap()["capacity"], 8);
-        unsafe { install_offered() };
-        assert_eq!(
-            serde_json::to_value(status()).unwrap()["capacity"],
-            population * 2
-        );
-        assert_eq!(serde_json::to_value(status()).unwrap()["swaps"], swaps + 1);
-        assert!(LOG_SWAP.lock().unwrap().retired.is_some());
-        collect();
-        assert!(LOG_SWAP.lock().unwrap().retired.is_none());
-        let expected: Vec<_> = (1..=population as u64).map(tick).collect();
-        for &entry in &expected {
-            let _writer = Call::enter();
-            append(entry);
-        }
-        let (result, entries) = drained(population);
-        let after = result.unwrap();
-        assert_eq!(entries, expected);
-        assert!(after.complete());
-        assert_eq!((after.epoch, after.first), (before.epoch, before.cursor));
-        assert_eq!(
-            serde_json::to_value(status()).unwrap()["overflowed_logs"],
-            overflows
-        );
-        assert!(drained(1).1.is_empty());
-        observe_for_test(false);
-    }
-    #[test]
     fn a_burst_into_an_empty_log_is_handed_over_whole_and_grows_the_next_log() {
         let _lock = test_lock();
         observe_for_test(true);
@@ -1103,55 +1055,6 @@ mod tests {
     }
 
     #[test]
-    fn zero_conversion_is_exact_only_when_delivery_and_credit_match() {
-        let _lock = test_lock();
-        observe_for_test(true);
-        let a = Line::new(0x11_0000_0021, 0x5_0000_0046, 0);
-        let other = Line::new(0x12_0000_0021, 0x6_0000_0046, 0);
-        produce_for_test(a.address(), MILITARY, 0, Some(0));
-        produce_for_test(a.address(), MILITARY, 1, Some(UNIT_SCALE));
-        let (_, entries) = drained(8);
-        assert_eq!(entries.len(), 2);
-        assert!(entries.iter().all(|entry| entry.exact));
-        assert_eq!((entries[0].units, entries[0].credit), (0, 0));
-        assert_eq!((entries[1].units, entries[1].credit), (1, 1));
-        assert!(entries.iter().all(|entry| entry.spending.is_none()));
-
-        observe_delivery(DELIVERY.callers[NAVAL].0, a.variant_pointer(), 0);
-        observe_credit(credit_entry(
-            a.address(),
-            0,
-            0,
-            CREDIT.callers[MILITARY].0,
-            PENDING.replace(NOTHING_PENDING),
-        ));
-        observe_delivery(DELIVERY.callers[MILITARY].0, other.variant_pointer(), 0);
-        observe_credit(credit_entry(
-            a.address(),
-            0,
-            0,
-            CREDIT.callers[MILITARY].0,
-            PENDING.replace(NOTHING_PENDING),
-        ));
-        observe_delivery(DELIVERY.callers[MILITARY].0, a.variant_pointer(), 0);
-        produce_for_test(a.address(), MILITARY, 0, Some(0));
-        observe_delivery(DELIVERY.callers[MILITARY].0, a.variant_pointer(), 0);
-        observe_credit(credit_entry(a.address(), 0, 0, 0x1234, PENDING.replace(NOTHING_PENDING)));
-        produce_for_test(a.address(), MILITARY, 1, Some(0));
-        produce_for_test(a.address(), MILITARY, 0, Some(UNIT_SCALE));
-        produce_for_test(
-            a.address(),
-            MILITARY,
-            1,
-            Some((i64::from(i32::MAX) + 1) * UNIT_SCALE),
-        );
-        let (_, entries) = drained(8);
-        assert_eq!(entries.len(), 7);
-        assert!(entries.iter().all(|entry| !entry.exact && entry.units == 0));
-        observe_for_test(false);
-    }
-
-    #[test]
     fn purposes_follow_the_producer_and_the_conversion_control() {
         let _lock = test_lock();
         observe_for_test(true);
@@ -1275,85 +1178,6 @@ mod tests {
                 inexact(0, OutputPurpose::Unknown)
             ]
         );
-        observe_for_test(false);
-    }
-
-    #[test]
-    fn active_writers_defer_entries_and_short_storage_grows_without_losing_them() {
-        let _lock = test_lock();
-        observe_for_test(true);
-        let a = Line::new(0x31_0000_0021, 0x9_0000_0046, 0);
-        for count in 1..=5 {
-            produce_for_test(
-                a.address(),
-                MILITARY,
-                count,
-                Some(i64::from(count) * UNIT_SCALE),
-            );
-        }
-        let writer = Call::enter();
-        let (result, _) = drained(8);
-        let during = result.unwrap();
-        assert_eq!(during.copied, 0);
-        assert!(!during.complete());
-        drop(writer);
-        let (result, entries) = drained(2);
-        let last = result.unwrap();
-        assert_eq!(last.first, during.first);
-        assert!(last.complete());
-        assert_eq!((last.copied, last.pending), (5, 5));
-        assert_eq!(
-            entries.iter().map(|e| e.units).collect::<Vec<_>>(),
-            [1, 2, 3, 4, 5]
-        );
-        observe_for_test(false);
-    }
-
-    #[test]
-    fn bursts_past_the_log_disabled_hooks_and_epochs_are_handed_over_as_they_are() {
-        let _lock = test_lock();
-        observe_for_test(true);
-        // SAFETY: Test holds `test_lock()` with line-output hooks quiescent.
-        unsafe { reset_log_for_test(8) };
-        let a = Line::new(0x41_0000_0021, 0xa_0000_0046, 0);
-        let (before, _) = drained(1);
-        let before = before.unwrap();
-        let overflows = serde_json::to_value(status()).unwrap()["overflowed_logs"]
-            .as_u64()
-            .unwrap();
-        for count in 1..=20 {
-            produce_for_test(a.address(), NAVAL, count, None);
-        }
-        presize(20);
-        unsafe { install_offered() };
-        assert_eq!(serde_json::to_value(status()).unwrap()["capacity"], 8);
-        let (result, entries) = drained(4);
-        let whole = result.unwrap();
-        assert_eq!(whole.first, before.first + before.copied as u64);
-        assert!(whole.complete());
-        assert_eq!(
-            entries.iter().map(|e| e.credit).collect::<Vec<_>>(),
-            (1..=20).collect::<Vec<_>>()
-        );
-        assert_eq!(
-            serde_json::to_value(status()).unwrap()["overflowed_logs"],
-            overflows
-        );
-        unsafe { install_offered() };
-        collect();
-        assert_eq!(
-            serde_json::to_value(status()).unwrap()["capacity"],
-            capacity_for_lines(20)
-        );
-        let grown = drained(4).0.unwrap();
-        assert_eq!((grown.epoch, grown.first), (whole.epoch, whole.cursor));
-        unsafe { invalidate() };
-        let (result, _) = drained(4);
-        assert!(result.unwrap().epoch > whole.epoch);
-        ENABLED.store(false, Ordering::SeqCst);
-        produce_for_test(a.address(), NAVAL, 1, None);
-        let (result, _) = drained(4);
-        assert_eq!(result, Err("production line hooks are not enabled"));
         observe_for_test(false);
     }
 

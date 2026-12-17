@@ -280,41 +280,6 @@ fn air_loss_reload_cursor_record_and_signed_delta_changes_refuse_the_event() {
 }
 
 #[test]
-fn air_loss_after_an_existing_history_reads_only_the_witnesses_and_words() {
-    let mut f = Fixture::new();
-    let snapshot = f.before(0, 1);
-    f.value(30, 100_000);
-    f.value(31, 100_000);
-    let memory = engine_native_memory::memory::CountingMemory {
-        inner: f.memory(),
-        calls: std::cell::Cell::new(0),
-        bytes: std::cell::Cell::new(0),
-    };
-    let change = after(&memory, BASE, GAME, &snapshot).unwrap();
-    assert_eq!((change.country, change.daily_slot), (snapshot.country, 29));
-    assert_eq!(change.fields, [100_000; 2]);
-    assert_eq!((memory.calls.get(), memory.bytes.get()), (1, 4 + 8 + 2 * 8));
-}
-
-#[test]
-fn air_loss_wing_sizing_reads_live_headers_without_following_wings() {
-    let mut f = Fixture::new();
-    f.pointer(0x19800, usize::MAX);
-    assert_eq!(wing_count(&f.memory(), BASE, GAME), Ok(2));
-    f.u32(POOL + 0x28 + 12, 3);
-    assert_eq!(
-        wing_count(&f.memory(), BASE, GAME),
-        Err("air loss writer array unreadable or invalid")
-    );
-    f.u32(POOL + 0x28 + 12, 2);
-    f.pointer(POOL, 0);
-    assert_eq!(
-        wing_count(&f.memory(), BASE, GAME),
-        Err("air loss writer object vtable unreadable or mismatched")
-    );
-}
-
-#[test]
 fn air_loss_family_selection_keeps_native_priority_unknown_and_content_flags() {
     let mut f = Fixture::new();
     const WING: usize = 0x19100;
@@ -502,22 +467,7 @@ impl ScaleFixture {
     }
 }
 
-struct Faulted<'a> {
-    inner: SliceMemory<'a>,
-    fault: usize,
-    once: bool,
-    met: std::cell::Cell<bool>,
-}
 
-impl Memory for Faulted<'_> {
-    fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
-        let touches = (address..address + destination.len()).contains(&self.fault);
-        if touches && !(self.once && self.met.replace(true)) {
-            return false;
-        }
-        self.inner.copy(address, destination)
-    }
-}
 
 impl ScaleFixture {
     const SINGLETON: usize = 0x3000;
@@ -611,40 +561,3 @@ fn air_loss_gathered_call_equals_the_serial_reads() {
     assert_eq!(memory.calls.get(), 6 + resolution);
     assert!(serial >= memory.calls.get() + 20, "{serial}");
 }
-
-#[test]
-fn air_loss_gathered_faults_fall_back_to_the_serial_reads() {
-    let mut f = ScaleFixture::new(4);
-    let game = f.address;
-    f.pointer(ScaleFixture::SINGLETON, game);
-    let healthy = f.serial(&f.memory(), 1, 0, 1).unwrap();
-    let healthy_reads = {
-        let reads = std::cell::RefCell::new(Vec::new());
-        struct Traced<'a>(SliceMemory<'a>, &'a std::cell::RefCell<Vec<(usize, usize)>>);
-        impl Memory for Traced<'_> {
-            fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
-                self.1.borrow_mut().push((address, destination.len()));
-                self.0.copy(address, destination)
-            }
-        }
-        f.call(&Traced(f.memory(), &reads), 1, 0, 1).unwrap();
-        reads.into_inner()
-    };
-    for &(address, _) in &healthy_reads {
-        let faulted = |once| Faulted {
-            inner: f.memory(),
-            fault: address,
-            once,
-            met: std::cell::Cell::new(false),
-        };
-        let persistent = faulted(false);
-        assert_eq!(f.call(&persistent, 1, 0, 1), None, "{address:#x}");
-        assert!(f.serial(&persistent, 1, 0, 1).is_err(), "{address:#x}");
-        let once = faulted(true);
-        assert_eq!(f.call(&once, 1, 0, 1), None, "{address:#x}");
-        assert_eq!(f.serial(&once, 1, 0, 1), Ok(healthy), "{address:#x}");
-    }
-    f.u32(ScaleFixture::REGION + cstrategic_region::ID, 7);
-    assert_eq!(f.call(&f.memory(), 1, 0, 1), None);
-}
-

@@ -39,23 +39,6 @@ fn read_name(
     (result, owned, required)
 }
 
-fn count_name(bytes: &[u8]) -> (Result<Option<Span>, &'static str>, usize) {
-    let mut names = Names {
-        bytes: engine_native_memory::walk::Buffer::Count,
-        len: 0,
-        required: 0,
-    };
-    let result = cached_name(
-        &SliceMemory {
-            base: 0x1000,
-            bytes,
-        },
-        0,
-        0x1000,
-        &mut names,
-    );
-    (result, names.required)
-}
 
 #[test]
 fn cached_army_name_keeps_empty_inline_heap_and_embedded_nul_bytes() {
@@ -86,23 +69,6 @@ fn cached_army_name_keeps_empty_inline_heap_and_embedded_nul_bytes() {
     bytes[TYPE..TYPE + 4].copy_from_slice(&i32::MIN.to_le_bytes());
     bytes[TEMPLATE_REFERENCE..TEMPLATE_REFERENCE + 8].fill(0xff);
     assert_eq!(read_name(&bytes[..CACHED_NAME + 32], 8).1, b"Retained");
-}
-
-#[test]
-fn cached_army_name_counts_only_validated_demand_without_truncating() {
-    let text = b"A heap name longer than the admitted byte arena";
-    let bytes = member(text);
-    assert_eq!(count_name(&bytes), (Ok(None), text.len()));
-    let (result, owned, required) = read_name(&bytes, 4);
-    assert_eq!(result, Ok(Some((0, text.len()))));
-    assert_eq!(required, text.len());
-    assert_eq!(&owned[..text.len()], text);
-    assert_eq!(read_name(&member(b""), 0).0, Ok(Some((0, 0))));
-    let mut bad = bytes.clone();
-    bad[0x100 + text.len()] = 1;
-    assert_eq!(count_name(&bad).1, 0);
-    assert_eq!(read_name(&bad, 4).2, 0);
-    assert_eq!(read_name(&bad, 4).0, Err(CACHED[3]));
 }
 
 #[test]

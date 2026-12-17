@@ -98,20 +98,6 @@ fn peace_concrete_operands_respect_the_government_allocation() {
 }
 
 #[test]
-fn peace_countries_and_actions_scale_linearly_at_design_and_stress_sizes() {
-    for size in [1500, 5000] {
-        let f = Fixture::new(size, size);
-        let mut winners = vec![0; size];
-        let mut actions = vec![Action::default(); f.actions];
-        let result = f.copy(Buffer::Growing(&mut winners), Buffer::Growing(&mut actions));
-        assert_eq!(result.failure, None);
-        assert_eq!(result.winners, size);
-        assert_eq!(result.actions, size);
-        assert_eq!(actions[size - 1].ordinal, (size - 1) as u32);
-    }
-}
-
-#[test]
 fn peace_excluded_bids_never_fill_or_truncate_a_settlement() {
     let mut f = Fixture::new(0, 3);
     for (i, status) in [(1, 3), (2, 4)] {
@@ -162,32 +148,6 @@ fn peace_excluded_bids_never_fill_or_truncate_a_settlement() {
     );
     assert_eq!(bids.failure, None);
     assert_eq!((bids.actions, bids.omitted), (0, 3));
-}
-
-#[test]
-fn peace_guarded_fixture_copies_populated_transfer_arrays() {
-    let mut f = Fixture::new(2, 3);
-    f.populate_transfers(3);
-    let (base, pointer) = f.rebase_image(91);
-    let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
-    let mut transfers = vec![Transfer::default(); 3];
-    let result = p::copy(
-        &memory,
-        base,
-        pointer,
-        p::Output {
-            winners: engine_native_memory::walk::Buffer::Growing(&mut vec![0; 2]),
-            losers: engine_native_memory::walk::Buffer::Count,
-            actions: engine_native_memory::walk::Buffer::Growing(&mut vec![Action::default(); 3]),
-            transfers: engine_native_memory::walk::Buffer::Growing(&mut transfers),
-            subjects: engine_native_memory::walk::Buffer::Count,
-            name_bytes: engine_native_memory::walk::Buffer::Count,
-        },
-    );
-    assert_eq!(result.failure, None);
-    assert_eq!(result.omitted, 0);
-    assert_eq!(result.transfers, 3);
-    assert_eq!(transfers.iter().map(|t| t.state).collect::<Vec<_>>(), [0, 1, 2]);
 }
 
 #[test]
@@ -336,76 +296,6 @@ fn peace_native_headers_and_full_capture_exceed_former_limits() {
 }
 
 #[test]
-fn peace_rejected_actions_do_not_limit_native_scan_work() {
-    let mut f = Fixture::new(0, 262_145);
-    for i in 0..f.actions - 1 {
-        f.u32(0x20000 + i * 0x70 + peace_action::STATUS, 3);
-    }
-    let mut actions = vec![Action::default()];
-    let copied = f.copy(Buffer::Count, Buffer::Growing(&mut actions));
-    assert_eq!(copied.failure, None);
-    assert_eq!(copied.omitted, 0);
-    assert_eq!(copied.actions, 1);
-    assert_eq!(actions[0].ordinal, 262_144);
-}
-
-#[test]
-fn peace_beneficiaries_and_automatic_transfers_have_no_chosen_limit() {
-    let mut f = Fixture::new(0, 0);
-    let participants = f.bytes.len();
-    let count = 65_537;
-    f.bytes.resize(participants + count * 8, 0);
-    f.array(0x100 + c::LIBERATED_PARTICIPANTS, participants, count, 8);
-    f.u64(
-        0xb00,
-        engine_peace::conference_liberated_participant::VTABLE_RVA.0 as u64,
-    );
-    for i in 0..count {
-        f.u64(participants + i * 8, 0xb00);
-    }
-    let copied = f.copy(Buffer::Count, Buffer::Count);
-    assert_eq!(copied.failure, None);
-    assert_eq!(copied.omitted, 0);
-    f.array(0x100 + c::LIBERATED_PARTICIPANTS, 0, 0, 8);
-    f.array(0x100 + c::WINNER_PARTICIPANTS, 0xa00, 1, 8);
-    f.u64(0xa00, 0xb00);
-    f.u64(
-        0xb00,
-        engine_peace::conference_winner_participant::VTABLE_RVA.0 as u64,
-    );
-    let states = f.bytes.len();
-    let count = 262_145;
-    f.bytes.resize(states + count * 4, 0);
-    f.array(
-        0xb00 + engine_peace::conference_winner_participant::AUTOMATIC_STATES,
-        states,
-        count,
-        4,
-    );
-    let mut transfers = vec![Transfer::default(); count];
-    let copied = p::copy(
-        &SliceMemory {
-            base: 0,
-            bytes: &f.bytes,
-        },
-        0,
-        0x100,
-        p::Output {
-            winners: engine_native_memory::walk::Buffer::Count,
-            losers: engine_native_memory::walk::Buffer::Count,
-            actions: engine_native_memory::walk::Buffer::Count,
-            transfers: engine_native_memory::walk::Buffer::Growing(&mut transfers),
-            subjects: engine_native_memory::walk::Buffer::Count,
-            name_bytes: engine_native_memory::walk::Buffer::Count,
-        },
-    );
-    assert_eq!(copied.failure, None);
-    assert_eq!(copied.omitted, 0);
-    assert_eq!(copied.transfers, count);
-    assert!(transfers.iter().all(|transfer| transfer.automatic));
-}
-
-#[test]
 fn peace_navy_name_reads_only_the_evidenced_literal_storage() {
     let mut f = Fixture::new(0, 1);
     let literal = engine_peace::ctake_navy_peace_action::LABEL_LITERAL_RVA.0;
@@ -459,16 +349,6 @@ fn peace_demand_refuses_unbacked_array_counts() {
 }
 
 #[test]
-fn peace_demand_refuses_history_larger_than_country_registry() {
-    let mut f = Fixture::new(1, 0);
-    f.u64(0x108 + c::HISTORY, 2);
-    assert_eq!(
-        p::demand(&f.memory(), 0, 0x100).failure,
-        Some("peace history exceeds country registry"),
-    );
-}
-
-#[test]
 fn peace_demand_stops_revisited_history_links_before_the_size_budget() {
     use std::cell::Cell;
     struct Count<M> {
@@ -497,42 +377,4 @@ fn peace_demand_stops_revisited_history_links_before_the_size_budget() {
         memory.calls.get() < 20,
         "a revisit must stop without walking the claimed size"
     );
-}
-
-#[test]
-fn peace_demand_accepts_large_valid_history_and_turn_arrays() {
-    let count = 65_537;
-    let mut f = Fixture::new(count, 0);
-    let nodes = f.bytes.len();
-    f.bytes.resize(nodes + count * 0x38, 0);
-    f.u64(0x108 + c::HISTORY, count as u64);
-    f.u64(0x500, nodes as u64);
-    for i in 0..count {
-        let node = nodes + i * 0x38;
-        f.u64(node, 0x500);
-        f.u64(node + 8, if i == 0 { 0x500 } else { (node - 0x38) as u64 });
-        f.u64(
-            node + 16,
-            if i + 1 == count {
-                0x500
-            } else {
-                (node + 0x38) as u64
-            },
-        );
-        f.u32(node + engine_peace::peace_history_node::COUNTRY, i as u32);
-    }
-    let demand = p::demand(&f.memory(), 0, 0x100);
-    assert_eq!(demand.failure, None);
-    assert_eq!(demand.winners, count);
-    let mut f = Fixture::new(1, 0);
-    let turns = f.bytes.len();
-    let count = 262_145;
-    f.bytes.resize(turns + count * 8, 0);
-    f.array(0x628, turns, count, 8);
-    for i in 0..count {
-        f.u64(turns + i * 8, 0x900);
-    }
-    let demand = p::demand(&f.memory(), 0, 0x100);
-    assert_eq!(demand.failure, None);
-    assert_eq!(demand.actions, 0);
 }

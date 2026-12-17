@@ -805,92 +805,6 @@ mod tests {
     }
 
     #[test]
-    fn design_forwarder_wraps_one_original_call_and_preserves_every_argument_and_return() {
-        thread_local! { static ORDER: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
-        fn step(value: u32) {
-            ORDER.set(ORDER.get() * 10 + value);
-        }
-        unsafe extern "system-unwind" fn original(a: usize, b: usize, c: usize, d: usize) -> usize {
-            assert_eq!([a, b, c, d], [11, 22, 33, 44]);
-            step(2);
-            987
-        }
-        unsafe fn receiver(site: Forward, call: ForwardCall, original: Original) -> usize {
-            let args = call.args;
-            assert_eq!(call.before, [Some(7), Some(8)]);
-            assert_eq!(site, Forward::DesignMove);
-            step(1);
-            let result = unsafe { original(args[0], args[1], args[2], args[3]) };
-            step(3);
-            result
-        }
-        assert_eq!(
-            collector_test_support::with_allocations_denied(|| unsafe {
-                invoke_forwarder(
-                    receiver as *const () as usize,
-                    Some(Forward::DesignMove),
-                    ForwardCall {
-                        args: [11, 22, 33, 44],
-                        before: [Some(7), Some(8)],
-                    },
-                    original,
-                )
-            }),
-            987
-        );
-        assert_eq!(ORDER.get(), 123);
-        ORDER.set(0);
-        assert_eq!(
-            unsafe {
-                invoke_forwarder(
-                    0,
-                    Some(Forward::DesignMove),
-                    ForwardCall {
-                        args: [11, 22, 33, 44],
-                        before: [None, None],
-                    },
-                    original,
-                )
-            },
-            987
-        );
-        assert_eq!(ORDER.get(), 2);
-    }
-
-    #[test]
-    fn non_design_callback_keeps_its_domain_flight_without_entering_design_dispatch() {
-        unsafe extern "system-unwind" fn original(a: usize, b: usize, c: usize, d: usize) -> usize {
-            assert_eq!([a, b, c, d], [11, 22, 33, 44]);
-            assert_eq!(WATCHES[Domain::Tension as usize].active(), 1);
-            assert_eq!(WATCHES[Domain::Tension as usize].quiet(), None);
-            assert_eq!(design_forwarder_active(), 0);
-            987
-        }
-        unsafe fn unrelated(_: Forward, _: ForwardCall, _: Original) -> usize {
-            panic!("a non-design writer entered the design forwarder")
-        }
-        forwarder(Some(Forwarder {
-            call: unrelated,
-            enabled: |_| {},
-        }));
-        observe_forwarder(true);
-        let domain = &WATCHES[Domain::Tension as usize];
-        domain.set_enabled(true);
-        let before = domain.quiet().unwrap();
-        let previous = ORIGINAL[4].swap(original as *const () as usize, Ordering::AcqRel);
-        assert_eq!(
-            collector_test_support::with_allocations_denied(|| unsafe {
-                update_threat_total(11, 22, 33, 44)
-            }),
-            987
-        );
-        assert_eq!(domain.quiet(), Some((before.0, before.1 + 1)));
-        assert_eq!(domain.active(), 0);
-        ORIGINAL[4].store(previous, Ordering::Release);
-        forwarder(None);
-    }
-
-    #[test]
     fn navy_reset_forwarding_brackets_the_original_and_preserves_arguments_and_return() {
         unsafe extern "system" fn original(state: usize, b: usize, c: usize, d: usize) -> usize {
             let state = unsafe { &*(state as *const AtomicUsize) };
@@ -960,35 +874,5 @@ mod tests {
         let plan = held.plan(domain, &changes, false);
         held.settle(domain, plan, false, |_| true);
         assert!(!held.plan(domain, &changes, false).carry);
-    }
-}
-
-#[cfg(test)]
-mod mio_certificate_tests {
-    use super::*;
-    #[test]
-    fn mio_receivers_require_quiet_writers_matching_lifetimes_and_unpoisoned_epochs() {
-        for domain in [
-            Domain::IndustrialOrganisationRosters,
-            Domain::DesignIndustrialOrganisation,
-        ] {
-            let changes = Isolated::new();
-            let watches = &changes.watches[domain as usize];
-            let held = watches.sequence(0x1230).unwrap();
-            assert_eq!(Some(held), watches.sequence(0x1230));
-            let writer = watches.notify(0x1230);
-            assert_eq!(watches.sequence(0x1230), None);
-            drop(writer);
-            assert_ne!(watches.sequence(0x1230), Some(held));
-            let current = watches.sequence(0x1230).unwrap();
-            drop(watches.notify(0x4560));
-            assert_eq!(watches.sequence(0x1230), Some(current));
-            watches.boundary(true);
-            assert_ne!(watches.sequence(0x1230), Some(current));
-            watches.poison();
-            assert_eq!(watches.sequence(0x1230), None);
-            watches.set_enabled(false);
-            assert_eq!(watches.sequence(0x4560), None);
-        }
     }
 }

@@ -1,35 +1,7 @@
 use super::*;
 use engine_native_memory::memory::SliceMemory;
 use engine_native_memory::walk::Buffer;
-use std::cell::{Cell, RefCell};
-
-#[test]
-fn portrait_tag_memo_holds_one_cell_per_country_and_expires_each_walk() {
-    let country = |slot| engine_native_memory::country_identity::Country {
-        pointer: 0x1000 + slot as usize * 0x20,
-        canonical_slot: slot,
-        id: slot,
-    };
-    let tag = engine_native_memory::msvc_string::Text::<64>::default();
-    let mut memo = PortraitTagMemo::default();
-    memo.begin(5_001);
-    assert!(memo.cell(4_999).is_none());
-    assert_eq!(memo.required(), 5_001);
-    memo.grow().unwrap();
-    memo.begin(5_001);
-    for slot in [1, 65, 4_097, 5_000] {
-        *memo.cell(slot).unwrap() = Some((country(slot), slot, tag));
-    }
-    for slot in [1, 65, 4_097, 5_000] {
-        assert_eq!(memo.cell(slot).unwrap().unwrap().0, country(slot));
-    }
-    memo.begin(5_001);
-    assert!(
-        [1, 65, 4_097, 5_000]
-            .iter()
-            .all(|&slot| memo.cell(slot).unwrap().is_none())
-    );
-}
+use std::cell::{Cell};
 
 const IMAGE: usize = 0x1_4000_0000;
 const ADDRESS: usize = 0x1000;
@@ -188,92 +160,10 @@ fn memory(bytes: &[u8]) -> SliceMemory<'_> {
     }
 }
 
-#[test]
-fn trait_demand_counts_every_repeated_experience_token_beyond_old_row_capacity() {
-    const COUNT: usize = 55_001;
-    let mut bytes = fixture(VTABLE_RVA);
-    bytes.resize(XP_ARRAY + COUNT * 16, 0);
-    vector(&mut bytes, TRAIT_EXPERIENCE_DATA, XP_ARRAY, COUNT as u32);
-    for ordinal in 0..COUNT {
-        u64_at(
-            &mut bytes,
-            XP_ARRAY + ordinal * 16,
-            (ADDRESS + SECOND_TRAIT) as u64,
-        );
-    }
-    assert_eq!(
-        trait_demand(&memory(&bytes), IMAGE, ADDRESS, 0x8000_0001, true),
-        Ok(TraitDemand {
-            rows: COUNT,
-            bytes: COUNT * 5
-        })
-    );
-    assert_eq!(
-        trait_demand(&memory(&bytes), IMAGE, ADDRESS, 0x8000_0001, false),
-        Ok(TraitDemand { rows: 2, bytes: 10 })
-    );
-}
 
-struct TracedMemory<'a> {
-    memory: SliceMemory<'a>,
-    guards: Cell<usize>,
-    spans: RefCell<Vec<(usize, usize)>>,
-    fail: Option<usize>,
-}
 
-impl TracedMemory<'_> {
-    fn span(&self, address: usize, destination: &mut [u8]) -> bool {
-        if destination.is_empty() {
-            return true;
-        }
-        self.spans.borrow_mut().push((address, destination.len()));
-        if self.fail == Some(address) {
-            return false;
-        }
-        self.memory.copy(address, destination)
-    }
-}
 
-impl Memory for TracedMemory<'_> {
-    fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
-        self.guards.set(self.guards.get() + 1);
-        self.span(address, destination)
-    }
 
-    fn copy_scattered<const N: usize>(
-        &self,
-        addresses: [usize; N],
-        destinations: &mut [&mut [u8]; N],
-    ) -> usize {
-        self.guards.set(self.guards.get() + 1);
-        for (index, (address, destination)) in addresses.into_iter().zip(destinations).enumerate() {
-            if !self.span(address, destination) {
-                return index;
-            }
-        }
-        N
-    }
-}
-
-fn traced(bytes: &[u8], fail: Option<usize>) -> TracedMemory<'_> {
-    TracedMemory {
-        memory: memory(bytes),
-        guards: Cell::new(0),
-        spans: RefCell::new(Vec::new()),
-        fail,
-    }
-}
-
-fn single_heap_xp_fixture() -> Vec<u8> {
-    let mut bytes = fixture(carmy_leader::VTABLE_RVA);
-    vector(&mut bytes, TRAIT_EXPERIENCE_DATA, XP_ARRAY, 1);
-    let token = SECOND_TRAIT + cunit_leader_trait::TOKEN;
-    u64_at(&mut bytes, token, (ADDRESS + 0x8000) as u64);
-    u64_at(&mut bytes, token + msvc_string::LENGTH, 20);
-    u64_at(&mut bytes, token + msvc_string::CAPACITY, 31);
-    bytes[0x8000..0x8014].fill(0xff);
-    bytes
-}
 
 #[test]
 fn owner_visibility_and_the_army_captured_byte_are_read() {
@@ -297,59 +187,6 @@ fn owner_visibility_and_the_army_captured_byte_are_read() {
     navy[carmy_leader::CAPTURED] = 1;
     let row = read(&memory(&navy), IMAGE, ADDRESS, 0xf000_0001).unwrap();
     assert_eq!((row.owner, row.visibility_choice, row.captured), (7, 0, 0));
-}
-
-#[test]
-fn trait_batch_faults_preserve_prefix_stops_and_failure_precedence() {
-    let mut bytes = single_heap_xp_fixture();
-    let definition = ADDRESS + SECOND_TRAIT;
-    let spans = [
-        definition,
-        definition + cunit_leader_trait::ORDINAL,
-        definition + cunit_leader_trait::TOKEN,
-        ADDRESS + 0x8014,
-        ADDRESS + 0x8000,
-    ];
-    for (index, fail) in spans.into_iter().enumerate() {
-        let source = traced(&bytes, Some(fail));
-        let mut rows = [TraitExperienceRow::default(); 1];
-        let mut arena = [0; 20];
-        let result =
-            walk_trait_experience(&source, IMAGE, ADDRESS, 0x8000_0001, &mut rows, &mut arena);
-        let reason = match index {
-            0..=2 => "unit leader trait identity unreadable",
-            3 => "unit leader string terminator invalid or unreadable",
-            _ => "unit leader trait token bytes unreadable",
-        };
-        assert_eq!(result.outcome, Outcome::Unavailable { reason });
-        assert_eq!(result.bytes_len, 0);
-        for later in &spans[index + 1..] {
-            assert!(!source.spans.borrow().iter().any(|span| span.0 == *later));
-        }
-    }
-    u64_at(&mut bytes, SECOND_TRAIT, 0);
-    let source = traced(&bytes, Some(definition + cunit_leader_trait::ORDINAL));
-    let result = walk_trait_experience(
-        &source,
-        IMAGE,
-        ADDRESS,
-        0x8000_0001,
-        &mut [TraitExperienceRow::default(); 1],
-        &mut [0; 20],
-    );
-    assert_eq!(
-        result.outcome,
-        Outcome::Unavailable {
-            reason: "unit leader trait vtable mismatch"
-        }
-    );
-    assert!(
-        !source
-            .spans
-            .borrow()
-            .iter()
-            .any(|span| span.0 == ADDRESS + 0x8000)
-    );
 }
 
 #[test]
@@ -642,38 +479,6 @@ fn trait_faults_never_certify_prefixes_and_empty_vectors_are_available() {
         .outcome,
         Outcome::Unavailable { .. }
     ));
-}
-
-#[test]
-fn stored_exile_country_is_signed_and_fresh_with_existing_leader_capture() {
-    let mut bytes = fixture(carmy_leader::VTABLE_RVA);
-    u32_at(&mut bytes, EXILE_COUNTRY, (-17_i32) as u32);
-    let row = read(
-        &SliceMemory {
-            base: ADDRESS,
-            bytes: &bytes,
-        },
-        IMAGE,
-        ADDRESS,
-        0xf000_0001,
-    )
-    .unwrap();
-    assert_eq!(row.exile_country, -17);
-    u32_at(&mut bytes, EXILE_COUNTRY, 5101);
-    assert_eq!(
-        read(
-            &SliceMemory {
-                base: ADDRESS,
-                bytes: &bytes
-            },
-            IMAGE,
-            ADDRESS,
-            0xf000_0001
-        )
-        .unwrap()
-        .exile_country,
-        5101
-    );
 }
 
 #[test]

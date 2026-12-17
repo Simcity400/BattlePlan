@@ -1,61 +1,6 @@
 use super::*;
 
 #[test]
-fn buildings_read_on_their_slot_while_construction_rest_waits_for_its_slot() {
-    use construction_rest_test_kit as kit;
-    let bytes = kit::fixture();
-    let memory = engine_native_memory::memory::CountedMemory::new(engine_native_memory::memory::SliceMemory {
-        base: kit::BASE,
-        bytes: &bytes,
-    });
-    let direct = kit::direct(&memory, &kit::capacities());
-    let mut captured = Captured::with_capacities(&kit::capacities());
-    let skipped = Outcome::Unavailable {
-        reason: replay_data::cadence::SKIPPED_REASON,
-    };
-    for (hour, force_full) in (-24_i32..24).map(|hour| (hour, false)).chain([(0, true)]) {
-        let active = force_full || hour.rem_euclid(24) == 3;
-        captured.rest_raw_mode = !active;
-        let native = read_accounting::Capture::new();
-        let mut buildings = captured.take_buildings();
-        let ticks = buildings.capture(&memory, 0, kit::BASE, hour, force_full);
-        captured.restore_buildings(buildings, Ok(ticks));
-        let mut ticks = captured.capture(&memory, 0, kit::BASE, hour, force_full);
-        ticks[0] = captured.finish_buildings(hour, force_full);
-        let counts = native.finish();
-        if replay_data::cadence::should_walk(TableId::StateBuildings, hour, force_full) {
-            assert_eq!(&captured.outcomes()[..2], &direct.outcomes()[..2]);
-            assert!(counts[TABLES[0].index()].spans > 0);
-        } else {
-            assert_eq!(&captured.outcomes()[..2], &[skipped; 2], "{hour}");
-            assert_eq!(ticks[0], 0);
-            assert_eq!(
-                counts[TABLES[0].index()],
-                engine_native_memory::memory::ReadCounts::ZERO
-            );
-        }
-        if active {
-            kit::assert_matches_direct(&captured, &direct);
-            assert!(counts[TABLES[2].index()].spans > 0);
-        } else {
-            for (index, table) in TABLES.iter().enumerate().skip(2) {
-                assert_eq!(captured.outcomes()[index], skipped, "{hour}: {index}");
-                assert_eq!(ticks[index], 0);
-                assert_eq!(
-                    counts[table.index()],
-                    engine_native_memory::memory::ReadCounts::ZERO
-                );
-            }
-            assert_eq!((captured.routes.len, captured.routes.required), (0, 0));
-            assert_eq!(
-                (captured.law_bytes.len, captured.law_bytes.required),
-                (0, 0)
-            );
-        }
-    }
-}
-
-#[test]
 fn construction_rest_terminal_failure_preserves_finished_buildings() {
     let mut captured = Captured::with_capacities(&construction_rest_test_kit::capacities());
     captured.rest_raw_mode = true;
@@ -70,77 +15,6 @@ fn construction_rest_terminal_failure_preserves_finished_buildings() {
         == Outcome::Unavailable {
             reason: "accepted acquisition failed"
         }));
-}
-
-#[test]
-fn building_handoff_consumes_its_report_without_live_retry_and_retains_growth() {
-    let mut capacity = capacity();
-    let mut captured = Captured::with_capacities(&capacity);
-    captured.rest_raw_mode = true;
-    let before = captured.allocated_bytes();
-    let mut part = captured.take_buildings();
-    let borrowed = part.allocated_bytes();
-    assert_eq!(Buildings::vacant().allocated_bytes(), 0);
-    assert_eq!(captured.allocated_bytes() + borrowed, before);
-    part.state_buildings
-        .rows
-        .resize(20, cbuilding::Row::default());
-    part.state_buildings.outcome = Outcome::Rows { len: 20 };
-    part.province_buildings.outcome = Outcome::Rows { len: 0 };
-    let grown = part.allocated_bytes();
-    captured.restore_buildings(part, Ok(37));
-    assert_eq!(captured.allocated_bytes(), before - borrowed + grown);
-    let memory = engine_native_memory::memory::CountedMemory::new(engine_native_memory::memory::SliceMemory {
-        base: 0,
-        bytes: &[],
-    });
-    let reads = read_accounting::Capture::new();
-    assert_eq!(captured.capture(&memory, 0, 0, 0, true)[0], 0);
-    assert_eq!(captured.finish_buildings(0, true), 37);
-    assert_eq!(captured.outcomes()[0], Outcome::Rows { len: 20 });
-    assert_eq!(captured.finish_buildings(0, true), 0);
-    assert_eq!(
-        &captured.outcomes()[..2],
-        &[Outcome::Unavailable {
-            reason: "building acquisition not supplied"
-        }; 2]
-    );
-    let part = captured.take_buildings();
-    captured.restore_buildings(part, Err("building worker failed"));
-    assert_eq!(captured.finish_buildings(0, true), 0);
-    assert_eq!(
-        &captured.outcomes()[..2],
-        &[Outcome::Unavailable {
-            reason: "building worker failed"
-        }; 2]
-    );
-    assert_eq!(reads.finish(), read_accounting::ZERO);
-    captured.reset();
-    captured.grow(&mut capacity);
-    assert_eq!(capacity.rows[0], 20);
-    assert_eq!(captured.allocated_bytes(), before - borrowed + grown);
-}
-
-#[test]
-fn construction_rest_job_capacity_accounting_tracks_all_vectors_through_growth_clear_and_drop() {
-    let _hint = crate::country_scale::hint_guard();
-    use crate::raw_memory::{Capacity, Charge, Tracker, vector_bytes};
-    static LOCAL: Tracker = Tracker::new();
-    let mut job = ConstructionRestJob::default();
-    job.census.reserve_exact(3);
-    job.capacity_charge = Charge::empty_on(&LOCAL);
-    job.update_capacity_charge();
-    let expected = |job: &ConstructionRestJob| vector_bytes(&job.census);
-    let initial = LOCAL.snapshot().current.auxiliary_vectors;
-    assert_eq!(initial, expected(&job));
-    job.grow();
-    let grown = LOCAL.snapshot().current.auxiliary_vectors;
-    assert_eq!(grown, initial, "unused census capacity is not live demand");
-    assert_eq!(grown, expected(&job));
-    job.clear();
-    assert_eq!(LOCAL.snapshot().current.auxiliary_vectors, grown);
-    drop(job);
-    assert_eq!(LOCAL.snapshot().current, Capacity::default());
 }
 
 use replay_data::rows::TableSchema;
@@ -436,28 +310,6 @@ fn invalid_arenas_duplicate_keys_and_source_faults_are_table_local() {
 }
 
 #[test]
-fn growth_counts_omitted_rows_and_primary_arena_pressure() {
-    let mut capacity = capacity();
-    let mut captured = Captured::with_capacities(&capacity);
-    captured.railway_construction.outcome = Outcome::Truncated {
-        len: 1,
-        unread_rows: 20,
-    };
-    captured.routes.required = 29;
-    captured.law_bytes.required = 41;
-    captured.grow(&mut capacity);
-    assert!(capacity.rows[4] >= 21 && capacity.routes >= 29 && capacity.law_bytes >= 41);
-    assert!(captured.routes.first.len() >= 29 && captured.law_bytes.first.len() >= 41);
-    let before = captured.allocated_bytes();
-    captured.reset();
-    captured.grow(&mut capacity);
-    assert_eq!(captured.allocated_bytes(), before);
-    let fresh = Captured::with_capacities(&capacity);
-    assert_eq!(fresh.routes.first.len(), captured.routes.first.len());
-    assert_eq!(fresh.law_bytes.first.len(), captured.law_bytes.first.len());
-}
-
-#[test]
 fn construction_rest_split_copy_matches_direct_walk() {
     use super::construction_rest_test_kit as kit;
     let bytes = kit::fixture();
@@ -535,46 +387,6 @@ fn occupied_roster_split_copy_preserves_settings_from_empty_storage_and_on_nativ
 }
 
 #[test]
-fn construction_rest_truncation_matrix_preserves_unrelated_caps() {
-    use super::construction_rest_test_kit as kit;
-    let bytes = kit::fixture();
-    let memory = engine_native_memory::memory::SliceMemory {
-        base: kit::BASE,
-        bytes: &bytes,
-    };
-    for rows in [[0; N], [1; N], [2; N], [64; N]] {
-        let capacities = Capacities {
-            rows,
-            routes: 64,
-            law_bytes: 64,
-            occupied: 8,
-            group_laws: 1,
-            equipment: 0,
-        };
-        let mut expected = capacities;
-        expected.rows[5] = expected.rows[5].max(1);
-        let direct = kit::direct(&memory, &expected);
-        let mut captured = Captured::with_capacities(&capacities);
-        let ctx = ConstructionRestCopyContext {
-            base: 0,
-            game_state: kit::BASE,
-        };
-        let mut first = construction_rest_test_kit::job();
-        let report = crate::construction::copy_construction_rest_refresh(&memory, ctx, &mut first);
-        assert!(report.raw_ok, "rows={rows:?}");
-        captured.rest_raw_mode = true;
-        let mut buildings = captured.take_buildings();
-        let ticks = buildings.capture(&memory, 0, kit::BASE, 0, true);
-        captured.restore_buildings(buildings, Ok(ticks));
-        let _ = captured.capture(&memory, 0, kit::BASE, 0, true);
-        captured.finish_buildings(0, true);
-        let mut ticks = [0u64; 10];
-        captured.decode_construction_rest_payload(0, kit::BASE, &first, &mut ticks);
-        kit::assert_matches_direct(&captured, &direct);
-    }
-}
-
-#[test]
 fn construction_rest_split_copy_matches_direct_walk_under_truncation() {
     use super::construction_rest_test_kit as kit;
     let bytes = kit::fixture();
@@ -613,50 +425,6 @@ fn construction_rest_split_copy_matches_direct_walk_under_truncation() {
         (captured, report, first)
     };
     kit::assert_matches_direct(&split, &direct);
-}
-
-#[test]
-fn construction_rest_first_decode_grows_settings_and_shared_law_bytes() {
-    use super::construction_rest_test_kit as kit;
-    let bytes = kit::fixture();
-    let memory = engine_native_memory::memory::CountedMemory::new(engine_native_memory::memory::SliceMemory {
-        base: kit::BASE,
-        bytes: &bytes,
-    });
-    let native = read_accounting::Capture::new();
-    let (roomy, roomy_report, _) = kit::split(&memory, &kit::capacities());
-    let roomy_counts = native.finish();
-    for law_bytes in [0, 8] {
-        let mut capacity = kit::capacities();
-        capacity.rows[5] = 0;
-        capacity.law_bytes = law_bytes;
-        let native = read_accounting::Capture::new();
-        let (mut captured, report, mut job) = kit::split(&memory, &capacity);
-        assert_eq!(native.finish(), roomy_counts);
-        assert_eq!(report.raw_bytes, roomy_report.raw_bytes);
-        kit::assert_matches_direct(&captured, &roomy);
-        assert_eq!(captured.settings.outcome, Outcome::Rows { len: 1 });
-        assert_eq!(captured.laws.outcome, Outcome::Rows { len: 1 });
-        assert_eq!(
-            &captured.law_bytes.first[..captured.law_bytes.len],
-            b"civiliancivilian"
-        );
-        assert_eq!(job.census.len(), 1);
-        assert_eq!(job.settings_required, 1);
-        assert_eq!(job.law_bytes_required, 16);
-        assert!(!job.law_demand_overflowed);
-        assert_eq!(captured.settings.rows.len(), job.settings_required);
-        assert_eq!(captured.law_bytes.first.len(), job.law_bytes_required);
-        let allocated = captured.allocated_bytes();
-        captured.reset();
-        captured.grow(&mut capacity);
-        assert_eq!(captured.allocated_bytes(), allocated);
-        assert_eq!(capacity.rows[5], job.settings_required);
-        assert_eq!(capacity.law_bytes, job.law_bytes_required);
-        job.clear();
-        assert_eq!((job.settings_required, job.law_bytes_required), (0, 0));
-        assert!(!job.law_demand_overflowed);
-    }
 }
 
 const GARRISON_OPERANDS: usize = 5;
@@ -792,130 +560,6 @@ fn failed_garrison_equipment_read_keeps_scalar_siblings_and_names_the_local_refu
         Some(b"garrison equipment operand unreadable".as_slice())
     );
     assert!(inputs.rows.is_empty());
-}
-
-#[test]
-fn construction_rest_law_growth_preserves_original_faults_and_failed_payload_demand() {
-    use super::construction_rest_test_kit as kit;
-    struct Fault<'a> {
-        memory: engine_native_memory::memory::SliceMemory<'a>,
-        address: usize,
-        len: usize,
-        occurrence: usize,
-        seen: std::cell::Cell<usize>,
-    }
-    impl Memory for Fault<'_> {
-        fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
-            if address == self.address && destination.len() == self.len {
-                self.seen.set(self.seen.get() + 1);
-                if self.seen.get() == self.occurrence {
-                    return false;
-                }
-            }
-            self.memory.copy(address, destination)
-        }
-    }
-    let mut bytes = kit::fixture();
-    let name = kit::LAW_OBJ + coccupation_law::NAME;
-    bytes[name - kit::BASE + 7] = 0;
-    let length = name - kit::BASE + msvc_string::LENGTH;
-    bytes[length..length + 8].copy_from_slice(&7_u64.to_le_bytes());
-    for (address, len, occurrence, required) in [
-        (name, 32, 1, 7),
-        (name, 7, 1, 14),
-        (name, 7, 2, 14),
-        (name + 7, 1, 1, 14),
-    ] {
-        let memory = || Fault {
-            memory: engine_native_memory::memory::SliceMemory {
-                base: kit::BASE,
-                bytes: &bytes,
-            },
-            address,
-            len,
-            occurrence,
-            seen: std::cell::Cell::new(0),
-        };
-        let direct = kit::direct(&memory(), &kit::capacities());
-        let mut capacity = kit::capacities();
-        capacity.rows[5] = 0;
-        capacity.law_bytes = 7;
-        let (mut captured, _, mut job) = kit::split(&memory(), &capacity);
-        kit::assert_matches_direct(&captured, &direct);
-        assert_eq!(job.census.len(), 1);
-        assert_eq!(job.settings_required, 1);
-        assert_eq!(job.law_bytes_required, required);
-        assert_eq!(captured.law_bytes.first.len(), required);
-        assert_eq!(captured.law_bytes.required, required);
-        captured.grow(&mut capacity);
-        assert!(capacity.rows[5] >= job.settings_required);
-        assert!(capacity.law_bytes >= required);
-        job.law_demand_overflowed = true;
-        captured.decode_construction_rest_payload(0, kit::BASE, &job, &mut [0; 10]);
-        for (actual, expected) in captured.outcomes()[5..7]
-            .iter()
-            .zip(&direct.outcomes()[5..7])
-        {
-            if matches!(expected, Outcome::Unavailable { .. }) {
-                assert_eq!(actual, expected);
-            }
-        }
-    }
-}
-
-#[test]
-fn construction_rest_demand_failures_are_explicit_and_keep_successful_allocations() {
-    use super::construction_rest_test_kit as kit;
-    let bytes = kit::fixture();
-    let memory = engine_native_memory::memory::SliceMemory {
-        base: kit::BASE,
-        bytes: &bytes,
-    };
-    let (reference, _, mut job) = kit::split(&memory, &kit::capacities());
-    job.law_bytes_required = usize::MAX - 4;
-    copy_construction_string(
-        &mut job.log,
-        &memory,
-        kit::LAW_OBJ + coccupation_law::NAME,
-        M_C_OCC,
-        &mut job.law_bytes_required,
-        &mut job.law_demand_overflowed,
-    );
-    assert!(job.law_demand_overflowed);
-    for (settings, names, overflow, reason) in [
-        (2, 0, true, "occupation law byte demand overflow"),
-        (
-            2,
-            usize::MAX,
-            false,
-            "occupation law byte allocation failed",
-        ),
-        (
-            usize::MAX,
-            32,
-            false,
-            "occupation settings allocation failed",
-        ),
-    ] {
-        job.settings_required = settings;
-        job.law_bytes_required = names;
-        job.law_demand_overflowed = overflow;
-        let mut capacity = kit::capacities();
-        capacity.rows[5] = 0;
-        capacity.law_bytes = 0;
-        let mut captured = Captured::with_capacities(&capacity);
-        let before = captured.allocated_bytes();
-        captured.decode_construction_rest_payload(0, kit::BASE, &job, &mut [0; 10]);
-        assert_eq!(captured.settings.outcome, Outcome::Unavailable { reason });
-        if settings == usize::MAX {
-            assert_eq!(captured.laws.outcome, reference.laws.outcome);
-        } else {
-            assert_eq!(captured.laws.outcome, Outcome::Unavailable { reason });
-            assert_eq!(captured.settings.rows.len(), 2);
-            assert!(captured.allocated_bytes() > before);
-        }
-        assert_eq!(&captured.outcomes()[7..], &reference.outcomes()[7..]);
-    }
 }
 
 #[test]

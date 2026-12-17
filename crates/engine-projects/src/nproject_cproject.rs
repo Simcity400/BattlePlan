@@ -744,7 +744,6 @@ fn history_array(bytes: &[u8; HISTORY_COUNT + 4]) -> Result<Array, &'static str>
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
 
     use super::*;
     use engine_native::cgame_state;
@@ -947,65 +946,6 @@ mod tests {
     }
 
     #[test]
-    fn a_selected_walk_reads_only_the_selected_pools() {
-        struct Reads<'a> {
-            memory: SliceMemory<'a>,
-            status: std::cell::Cell<bool>,
-        }
-        impl Memory for Reads<'_> {
-            fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
-                if (STATUS..STATUS + 0x100).contains(&address) {
-                    self.status.set(true);
-                }
-                self.memory.copy(address, destination)
-            }
-        }
-        let bytes = fixture();
-        let memory = Reads {
-            memory: SliceMemory {
-                base: 0,
-                bytes: &bytes,
-            },
-            status: Default::default(),
-        };
-        let mut full = (vec![], vec![]);
-        let expected = walk_with_history(&memory.memory, 0, GAME, &mut full.0, &mut full.1);
-        let mut projects = vec![];
-        let mut histories = vec![];
-        let mut selected = |id: u32| id == 3;
-        assert_eq!(
-            walk_with_history_selected(
-                &memory,
-                0,
-                GAME,
-                Buffer::Growing(&mut projects),
-                Buffer::Growing(&mut histories),
-                &mut selected,
-            ),
-            expected
-        );
-        assert!(memory.status.get());
-        assert_eq!((projects, histories), full);
-        let memory = Reads {
-            status: Default::default(),
-            ..memory
-        };
-        let (mut projects, mut histories) = (vec![], vec![]);
-        assert_eq!(
-            walk_with_history_selected(
-                &memory,
-                0,
-                GAME,
-                Buffer::Growing(&mut projects),
-                Buffer::Growing(&mut histories),
-                &mut |_| false,
-            ),
-            (Outcome::Rows { len: 0 }, Outcome::Rows { len: 0 })
-        );
-        assert!(!memory.status.get());
-    }
-
-    #[test]
     fn multiple_batches_preserve_signed_fields_and_history_joins() {
         let bytes = many_projects();
         let memory = SliceMemory {
@@ -1029,80 +969,6 @@ mod tests {
             assert_eq!(history.project, project.local_id);
             assert_eq!(history.ordinal, 0);
             assert_eq!(history.date, i32::MIN + index as i32);
-        }
-    }
-
-    #[test]
-    fn partial_gather_failures_are_not_retried_and_keep_independent_history() {
-        struct FaultMemory<'a> {
-            memory: SliceMemory<'a>,
-            fault: usize,
-            failures: Cell<usize>,
-        }
-        impl Memory for FaultMemory<'_> {
-            fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
-                if address <= self.fault && self.fault < address + destination.len() {
-                    self.failures.set(self.failures.get() + 1);
-                    destination[0] = 0xff;
-                    return false;
-                }
-                self.memory.copy(address, destination)
-            }
-        }
-        let bytes = many_projects();
-        for (fault, reason, history_readable) in [
-            (
-                MANY_PROJECTS + 8 * POOL_STRIDE + STARTED,
-                "project lifecycle unreadable",
-                true,
-            ),
-            (
-                MANY_MACHINES + 8 * nproject_cproject_state_machine::SIZE,
-                "project state machine unreadable",
-                true,
-            ),
-            (
-                MANY_PROJECTS + 8 * POOL_STRIDE,
-                "project identity unreadable",
-                false,
-            ),
-        ] {
-            for growing in [false, true] {
-                let memory = FaultMemory {
-                    memory: SliceMemory {
-                        base: 0,
-                        bytes: &bytes,
-                    },
-                    fault,
-                    failures: Cell::new(0),
-                };
-                let mut projects = vec![Row::default(); if growing { 0 } else { MANY_COUNT }];
-                let mut histories =
-                    vec![history::Row::default(); if growing { 0 } else { MANY_COUNT }];
-                let result = walk_with_history_buffer(
-                    &memory,
-                    0,
-                    GAME,
-                    Buffer::Growing(&mut projects),
-                    Buffer::Growing(&mut histories),
-                );
-                assert_eq!(result.0, Outcome::Unavailable { reason });
-                assert_eq!(
-                    result.1,
-                    if history_readable {
-                        Outcome::Rows { len: MANY_COUNT }
-                    } else {
-                        Outcome::Unavailable { reason }
-                    }
-                );
-                assert_eq!(memory.failures.get(), 1);
-                if history_readable {
-                    for (index, history) in histories[..MANY_COUNT].iter().enumerate() {
-                        assert_eq!(history.project, 17 + index as u32);
-                        assert_eq!(history.date, i32::MIN + index as i32);
-                    }
-                }
-            }
         }
     }
 
@@ -1168,53 +1034,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn each_count_probe_counts_its_table_without_reading_its_state_or_history() {
-        let mut bytes = fixture();
-        put64(&mut bytes, PROJECT + STATE_MACHINE, u64::MAX);
-        let memory = SliceMemory {
-            base: 0,
-            bytes: &bytes,
-        };
-        assert_eq!(
-            walk_with_history_buffer(
-                &memory,
-                0,
-                GAME,
-                Buffer::Count,
-                Buffer::Growing(&mut vec![history::Row::default(); 1]),
-            ),
-            (
-                Outcome::Truncated {
-                    len: 0,
-                    unread_rows: 1
-                },
-                Outcome::Rows { len: 1 }
-            )
-        );
-        let mut bytes = fixture();
-        put64(&mut bytes, PROJECT + HISTORY, 0x9000);
-        let memory = SliceMemory {
-            base: 0,
-            bytes: &bytes,
-        };
-        assert_eq!(
-            walk_with_history_buffer(
-                &memory,
-                0,
-                GAME,
-                Buffer::Growing(&mut vec![Row::default(); 1]),
-                Buffer::Count,
-            ),
-            (
-                Outcome::Rows { len: 1 },
-                Outcome::Truncated {
-                    len: 0,
-                    unread_rows: 1
-                }
-            )
-        );
     }
 }

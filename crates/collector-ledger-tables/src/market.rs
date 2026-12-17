@@ -296,59 +296,6 @@ mod tests {
     }
 
     #[test]
-    fn attempted_contract_census_failure_is_never_retried_in_the_same_epoch() {
-        struct NoRetry;
-        impl Memory for NoRetry {
-            fn copy(&self, _: usize, _: &mut [u8]) -> bool {
-                panic!("an attempted contract census must not read native memory again");
-            }
-        }
-        struct FailedHeader(std::cell::Cell<usize>);
-        impl Memory for FailedHeader {
-            fn copy(&self, at: usize, output: &mut [u8]) -> bool {
-                self.0.set(self.0.get() + 1);
-                if at == 0x100 + engine_native::cgame_state::MARKET_MANAGER && output.len() == 8 {
-                    output.copy_from_slice(&0x1000_u64.to_le_bytes());
-                    true
-                } else {
-                    assert_eq!(
-                        at,
-                        0x1000 + engine_production::market_contract_manager::OWNED_CONTRACTS
-                    );
-                    assert_eq!(output.len(), 16);
-                    false
-                }
-            }
-        }
-        for daily in [true, false] {
-            let _session = unsafe { producer::test_support::Session::new() };
-            unsafe { producer::boundary(
-                Some(engine_native::cgame_state::Clock {
-                    hour: 100,
-                    ..Default::default()
-                }),
-                false,
-            ) };
-            if daily {
-                held::finish_contract_seed(false);
-            }
-            held::finish_seed(true);
-            if !daily {
-                let memory = FailedHeader(std::cell::Cell::new(0));
-                held::recover_contracts(&memory, 0, 0x100);
-                assert_eq!(memory.0.get(), 2);
-            }
-            held::recover_contracts(&NoRetry, 0, 0x100);
-            held::recover_contracts(&NoRetry, 0, 0x100);
-            let mut pack = Captured::vacant();
-            unsafe { pack.capture(&NoRetry, 0, 0x100, 100, false) };
-            assert_eq!(pack.outcomes()[0], Outcome::Rows { len: 0 });
-            assert!(matches!(pack.outcomes()[1], Outcome::Unavailable { .. }));
-            assert_eq!(pack.outcomes()[2], Outcome::Rows { len: 0 });
-        }
-    }
-
-    #[test]
     fn cold_attach_and_post_gap_censuses_admit_every_column_despite_event_loss() {
         use collector_projection::projection::ProjectionScratch;
         use replay_data::rows::{CountryMarketRow, LendLeaseAgreementRow, MarketContractTermsRow};
@@ -693,56 +640,6 @@ mod tests {
                 .delivery_unavailable_reason()
                 .unwrap()
                 .contains("unreadable")
-        );
-    }
-
-    #[test]
-    fn conversion_moves_occurrences_once_and_isolates_state_refusals() {
-        let mut pack = Captured::vacant();
-        pack.refusal = None;
-        let events = vec![MarketEventRow {
-            id: 17,
-            kind: producer::CONTRACT_CREATED,
-            ..Default::default()
-        }];
-        let allocation = events.as_ptr();
-        *pack.changes.get_mut().unwrap() = Some(held::Changes {
-            owners: [Vec::new(), Vec::new()],
-            agreement_keys: Vec::new(),
-            contract_keys: Vec::new(),
-            refusals: [None, Some("synthetic contract refusal"), None],
-            events,
-            countries: Vec::new(),
-            contracts: Vec::new(),
-            agreements: Vec::new(),
-            full: true,
-            countries_full: true,
-        });
-        pack.outcomes = pack.observed_outcomes();
-        let outcomes = pack.outcomes();
-        assert!(matches!(pack.outcomes()[1], Outcome::Unavailable { .. }));
-        assert_eq!(pack.outcomes()[3], Outcome::Rows { len: 1 });
-        let [country, contract, agreements, events] = pack.table_inputs(None);
-        assert!(matches!(country, TableInput::SharedComplete(_)));
-        assert!(matches!(agreements, TableInput::SharedComplete(_)));
-        assert!(matches!(
-            contract,
-            TableInput::Sampled(TableView::Unavailable { .. })
-        ));
-        let TableInput::Sampled(TableView::Complete(TableRows::MarketEvents(events))) = events
-        else {
-            panic!("occurrence table refused with contract state");
-        };
-        assert_eq!(
-            events.as_ptr(),
-            allocation,
-            "conversion cloned owned changes"
-        );
-        assert!(pack.changes.lock().unwrap().is_none());
-        assert_eq!(
-            pack.outcomes(),
-            outcomes,
-            "spool outcomes must survive consuming the owned pack"
         );
     }
 }

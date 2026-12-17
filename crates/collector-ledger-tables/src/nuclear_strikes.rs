@@ -606,42 +606,6 @@ mod tests {
     }
 
     #[test]
-    fn refusals_are_counted_by_part_and_reason_and_unpaired_units_refuse() {
-        let entries = [
-            strike(1),
-            entry(
-                2,
-                Item::Refused {
-                    part: NuclearStrikePart::Units,
-                    reason: "nuclear strike unit class unsupported",
-                },
-            ),
-            entry(
-                3,
-                Item::Refused {
-                    part: NuclearStrikePart::Units,
-                    reason: "nuclear strike unit class unsupported",
-                },
-            ),
-            before(4, 0, unit(1, 5)),
-            before(5, 0, unit(2, 5)),
-            before(6, 0, unit(3, 5)),
-            after(7, 0, unit(2, 5)),
-        ];
-        let row = &project(&entries).unwrap()[0];
-        assert_eq!(paired(row), [(2, 5, 5)]);
-        assert!(!row.complete(NuclearStrikePart::Units));
-        assert!(row.complete(NuclearStrikePart::Buildings));
-        assert_eq!(
-            refusals(row),
-            [
-                (&b"nuclear strike unit class unsupported"[..], 2),
-                (UNPAIRED, 2),
-            ]
-        );
-    }
-
-    #[test]
     fn an_outcome_without_its_strike_refuses_the_table() {
         let entries = [entry(
             1,

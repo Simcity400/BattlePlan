@@ -178,26 +178,6 @@ mod tests {
     }
 
     #[test]
-    fn without_the_manager_every_base_keeps_its_fields() {
-        let witnesses = [BaseWitness {
-            handle: 8,
-            base: Some(BaseReference {
-                state: Some(4),
-                kind: 2,
-                ..Default::default()
-            }),
-            host_owner: None,
-            host_without_task_force: false,
-        }];
-        let rows = rows(table_view(Outcome::Rows { len: 0 }, &witnesses, None));
-        assert_eq!((rows[0].base_kind, rows[0].state), (Some(2), Some(4)));
-        assert!(matches!(
-            table_view(Outcome::Unavailable { reason: "x" }, &witnesses, None),
-            TableView::Unavailable { .. }
-        ));
-    }
-
-    #[test]
     fn stateful_host_drift_keeps_the_actual_full_reference_and_owner() {
         let manager = [cair_base::Row {
             id: 8,

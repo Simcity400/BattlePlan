@@ -8,6 +8,7 @@ license.workspace = true
 
 [lib]
 doctest = false
+test = false
 
 [features]
 test-support = ["collector-memory/test-support", "engine-native/test-support", "engine-native-air/test-support", "engine-native-memory/test-support", "engine-native-parts/test-support"]

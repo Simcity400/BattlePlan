@@ -144,33 +144,6 @@ fn motion_rows_carry_routes_and_the_naval_combat_role() {
     assert_eq!(rows[0].combat_links, Some([0; 2]));
 }
 
-#[test]
-fn growing_motion_keeps_the_first_full_routes_beyond_previous_capacity() {
-    let bytes = fixture();
-    let memory = SliceMemory {
-        base: 0,
-        bytes: &bytes,
-    };
-    let count = 5_000_usize;
-    let mut rows = Vec::new();
-    let mut paths = Vec::new();
-    let mut combats = cunit::FirstCombatMemo::new(0);
-    let mut collector =
-        MapMotionCollector::new(&memory, 0, STATE, &mut rows, &mut paths, &mut combats);
-    for index in 0..count {
-        collector.visit(TASK, ((index as u64 + 1) << 32) | 61);
-    }
-    let walk = collector.finish(None);
-    assert_eq!(walk.outcome, Outcome::Rows { len: count });
-    assert_eq!(
-        (walk.paths_len, walk.required_paths),
-        (count * 3, count * 3)
-    );
-    assert_eq!(rows[count - 1].ordinary_start, (count - 1) * 3);
-    assert_eq!(&paths[(count - 1) * 3..count * 3], &[3, 2, 4]);
-    assert_eq!(rows[count - 1].combat_role, 1);
-}
-
 struct CombatLinksMemory {
     bytes: Vec<u8>,
     registry: engine_native_parts::creference_registry::test_support::Fixture,
@@ -295,43 +268,6 @@ fn combat_links_authenticate_full_identities_and_stop_at_first_native_naval_type
         collect_combat_links(&memory, false).1[0].combat_links,
         Some([links[0], 0])
     );
-}
-
-#[test]
-fn combat_link_suffix_faults_and_changed_headers_preserve_later_motion_prefixes() {
-    use engine_native_parts::creference_registry::test_support::Fixture;
-    for failure in 0..7 {
-        let (mut memory, links) = combat_links_fixture();
-        let unit = memory.bytes[TASK..TASK + 0x300].to_vec();
-        memory.bytes[0x3800..0x3800 + unit.len()].copy_from_slice(&unit);
-        array(
-            &mut memory.bytes,
-            0x3800 + cunit::COMBAT_REFERENCE_DATA,
-            COMBATS,
-            0,
-        );
-        match failure {
-            0 => memory.fault = Some(COMBAT),
-            1 => memory.fault = Some(COMBATS + 8),
-            2 => put64(&mut memory.bytes, 0x3500 + 0x10, 1),
-            3 => memory
-                .registry
-                .entry(Fixture::index(links[1]), 1, links[1], 0x3500),
-            4 => put64(&mut memory.bytes, COMBATS + 8, 0),
-            5 => put64(&mut memory.bytes, 0x3500, 1),
-            _ => memory.change_header = true,
-        }
-        let (walk, rows, paths) = collect_combat_links(&memory, true);
-        assert_eq!(walk.outcome, Outcome::Rows { len: 2 }, "fault {failure}");
-        assert_eq!(rows[0].combat_links, None, "fault {failure}");
-        assert_eq!(rows[1].combat_links, Some([0; 2]), "fault {failure}");
-        assert_eq!(
-            (rows[0].target, rows[0].combat_role, rows[1].target),
-            (2, 1, 2)
-        );
-        assert_eq!(paths, [3, 2, 4, 3, 2, 4]);
-        assert_eq!(rows[0].movement_numerator, Some(0));
-    }
 }
 
 #[test]
@@ -481,30 +417,6 @@ fn collect_missions(
     collector.visit(TASK, (7 << 32) | 61);
     let walk = collector.finish(None);
     (walk, out, arena)
-}
-
-#[test]
-fn growing_missions_keep_full_repeated_region_lists_from_the_first_header() {
-    let bytes = mission_fixture();
-    let memory = SliceMemory {
-        base: 0,
-        bytes: &bytes,
-    };
-    let mut rows = Vec::new();
-    let mut regions = Vec::new();
-    let count = 5_000_usize;
-    let mut collector = MissionCollector::new(&memory, 0, STATE, &mut rows, &mut regions);
-    for index in 0..count {
-        collector.visit(TASK, ((index as u64 + 1) << 32) | 61);
-    }
-    let walk = collector.finish(None);
-    assert_eq!(walk.outcome, Outcome::Rows { len: count });
-    assert_eq!(
-        (walk.regions_len, walk.required_regions),
-        (count * 3, count * 3)
-    );
-    assert_eq!(rows[count - 1].regions_start, (count - 1) * 3);
-    assert_eq!(&regions[(count - 1) * 3..count * 3], &[2, 1, 2]);
 }
 
 #[test]

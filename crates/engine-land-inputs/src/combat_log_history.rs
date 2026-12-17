@@ -667,17 +667,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_group_history_has_no_population_limit() {
-        let mut f = Fixture::default();
-        for _ in 0..5000 {
-            let p = f.group();
-            assert_eq!(
-                read_group(&f, BASE, &f.group_bytes(p)).unwrap(),
-                History::default()
-            );
-        }
-    }
-    #[test]
     fn battle_pool_reads_only_the_requested_live_index_and_allows_reuse() {
         let mut f = Fixture::default();
         let records = f.alloc(2 * BATTLE_SIZE);

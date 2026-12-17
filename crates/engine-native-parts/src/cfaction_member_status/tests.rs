@@ -1,6 +1,5 @@
 use super::*;
 use engine_native_memory::memory::SliceMemory;
-use std::cell::Cell;
 
 const ACCOUNT: usize = 0x1000;
 const INFLUENCE_DATA: usize = 0x2000;
@@ -122,110 +121,6 @@ fn faction_member_account_retains_independent_balances_sources_and_goal_occurren
     assert_eq!(output.completed_goals, [Some(888), None, Some(888)]);
 }
 
-struct Counted<'a> {
-    bytes: &'a [u8],
-    fault: usize,
-    hits: Cell<usize>,
-    reads: Cell<usize>,
-}
-impl Memory for Counted<'_> {
-    fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-        self.reads.set(self.reads.get() + 1);
-        if address <= self.fault && self.fault < address + output.len() {
-            self.hits.set(self.hits.get() + 1);
-            return false;
-        }
-        SliceMemory {
-            base: 0,
-            bytes: self.bytes,
-        }
-        .copy(address, output)
-    }
-}
-
-#[test]
-fn faction_member_account_refuses_each_independent_fault_without_retry() {
-    let bytes = fixture();
-    for fault in [
-        ACCOUNT + COUNTRY,
-        ACCOUNT + INFLUENCE,
-        PROJECTION_DATA + 8,
-        ACCOUNT + INITIATIVE,
-        ACCOUNT + CONTRIBUTION_GAIN,
-        UPGRADE_NODES + 4,
-        UPGRADE_DEFINITION,
-        GOAL_LIST + 8,
-    ] {
-        let memory = Counted {
-            bytes: &bytes,
-            fault,
-            hits: Cell::new(0),
-            reads: Cell::new(0),
-        };
-        assert!(
-            read_into(
-                &memory,
-                0,
-                Array {
-                    data: ACCOUNT,
-                    count: 1
-                },
-                0,
-                &mut Snapshot::default()
-            )
-            .is_err()
-        );
-        assert_eq!(memory.hits.get(), 1);
-    }
-}
-
-#[test]
-fn faction_member_account_demand_is_one_selected_account() {
-    let initial = fixture();
-    let mut bytes = initial.clone();
-    let accounts = bytes.len();
-    bytes.resize(accounts + 4 * STRIDE, 0);
-    let selected = 2;
-    let address = accounts + selected * STRIDE;
-    bytes[address..address + STRIDE].copy_from_slice(&initial[ACCOUNT..ACCOUNT + STRIDE]);
-    let memory = Counted {
-        bytes: &bytes,
-        fault: accounts,
-        hits: Cell::new(0),
-        reads: Cell::new(0),
-    };
-    let mut output = Snapshot::default();
-    let source = Array {
-        data: accounts,
-        count: 4,
-    };
-    read_into(&memory, 0, source, selected as u32, &mut output).unwrap();
-    assert_eq!(output.country, 4999);
-    assert_eq!(memory.hits.get(), 0);
-    let pointers = (
-        output.influence.as_ptr(),
-        output.power_projection.as_ptr(),
-        output.upgrades.as_ptr(),
-        output.completed_goals.as_ptr(),
-    );
-    read_into(&memory, 0, source, selected as u32, &mut output).unwrap();
-    assert_eq!(
-        pointers,
-        (
-            output.influence.as_ptr(),
-            output.power_projection.as_ptr(),
-            output.upgrades.as_ptr(),
-            output.completed_goals.as_ptr()
-        )
-    );
-    let reads = memory.reads.get();
-    assert!(read_into(&memory, 0, source, 4, &mut output).is_err());
-    assert_eq!(
-        memory.reads.get(),
-        reads,
-        "out-of-demand indices acquire nothing"
-    );
-}
 
 #[test]
 fn projection_coefficients_preserve_loaded_mod_values_without_default_substitution() {

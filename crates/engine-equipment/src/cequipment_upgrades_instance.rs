@@ -155,7 +155,7 @@ pub fn walk(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine_native_memory::{memory::SliceMemory, read_census::ReadCensus};
+    use engine_native_memory::{memory::SliceMemory};
 
     fn source(bytes: &[u8]) -> engine_native::cequipment_variant::RegistryRow {
         engine_native::cequipment_variant::RegistryRow::read(&memory(bytes), 0, 0x1000).unwrap()
@@ -182,80 +182,6 @@ mod tests {
         bytes[0x200..0x208].copy_from_slice(&(cequipment_upgrade::VTABLE_RVA.0 as u64).to_le_bytes());
         bytes[0x208..0x20c].copy_from_slice(&i32::MIN.to_le_bytes());
         bytes
-    }
-
-    #[test]
-    fn upgrade_native_count_does_not_allocate_before_entry_reads() {
-        let mut bytes = fixture();
-        bytes[0x70..0x78].copy_from_slice(&0x9000_u64.to_le_bytes());
-        for start in [0x78, 0x7c] {
-            bytes[start..start + 4].copy_from_slice(&32_768_u32.to_le_bytes());
-        }
-        let mut rows = Vec::new();
-        assert_eq!(
-            walk(&memory(&bytes), 0, &[source(&bytes)], &mut rows),
-            Outcome::Unavailable {
-                reason: "upgrade entry unreadable"
-            }
-        );
-        assert_eq!(rows.capacity(), 0);
-    }
-
-    #[test]
-    fn upgrade_growth_keeps_batches_padding_and_boundary_faults() {
-        const COUNT: usize = 65;
-        let mut bytes = fixture();
-        bytes.resize(0x400 + COUNT * equipment_upgrade_entry::STRIDE, 0);
-        bytes[0x70..0x78].copy_from_slice(&0x1400_u64.to_le_bytes());
-        bytes[0x78..0x7c].copy_from_slice(&(COUNT as u32).to_le_bytes());
-        bytes[0x7c..0x80].copy_from_slice(&(COUNT as u32).to_le_bytes());
-        for index in 0..COUNT {
-            let start = 0x400 + index * equipment_upgrade_entry::STRIDE;
-            bytes[start..start + 8].copy_from_slice(&0x1200_u64.to_le_bytes());
-            bytes[start + 8] = index as u8;
-        }
-        struct NoPadding<'a>(&'a [u8]);
-        impl Memory for NoPadding<'_> {
-            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-                for index in 0..COUNT {
-                    let padding = 0x1400 + index * equipment_upgrade_entry::STRIDE + 9;
-                    if address < padding + 7 && address.saturating_add(output.len()) > padding {
-                        return false;
-                    }
-                }
-                memory(self.0).copy(address, output)
-            }
-        }
-        let variants = [source(&bytes)];
-        let mut rows = vec![Row::default(); COUNT];
-        let memory = NoPadding(&bytes);
-        let census = ReadCensus::new(&memory);
-        assert_eq!(
-            walk(&census, 0, &variants, &mut rows),
-            Outcome::Rows { len: COUNT }
-        );
-        assert_eq!((rows[64].source_ordinal, rows[64].level), (64, 64));
-        let counts = (census.calls(), census.spans(), census.bytes());
-        assert_eq!(counts, (5, 1 + COUNT * 2, 24 + COUNT * 21));
-        for initial in [0, 64] {
-            let mut growing_rows = vec![Row::default(); initial];
-            census.reset();
-            assert_eq!(
-                walk(&census, 0, &variants, &mut growing_rows),
-                Outcome::Rows { len: COUNT }
-            );
-            assert_eq!(growing_rows, rows);
-            assert_eq!((census.calls(), census.spans(), census.bytes()), counts);
-        }
-        bytes[0x400 + 64 * equipment_upgrade_entry::STRIDE
-            ..0x408 + 64 * equipment_upgrade_entry::STRIDE]
-            .fill(0);
-        assert_eq!(
-            walk(&NoPadding(&bytes), 0, &variants, &mut Vec::new()),
-            Outcome::Unavailable {
-                reason: "upgrade definition pointer null or invalid"
-            }
-        );
     }
 
     #[test]

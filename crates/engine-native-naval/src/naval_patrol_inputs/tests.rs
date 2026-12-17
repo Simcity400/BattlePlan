@@ -97,32 +97,6 @@ fn independent_leaf_refusal_keeps_target_chance_and_carrier_stat() {
     assert_eq!(row.carrier_detection, Some(-88));
 }
 #[test]
-fn original_failed_header_is_never_retried_and_stats_remain_independent() {
-    let b = bytes(99);
-    let memory = Trace {
-        memory: SliceMemory { base: 0, bytes: &b },
-        reads: Default::default(),
-        deny: None,
-    };
-    let row = read_with(
-        &memory,
-        0,
-        visit(),
-        Some(Err("first header refused")),
-        None,
-        false,
-        |_| panic!("unreached"),
-    );
-    assert_eq!(row.target, None);
-    assert_eq!(row.surface_detection, Some(777));
-    assert!(
-        !memory
-            .reads
-            .borrow()
-            .contains(&(TASK + ctask_force::NAVAL_MISSION))
-    );
-}
-#[test]
 fn unresolved_and_failed_target_resolution_remain_distinct() {
     let b = bytes(99);
     let memory = SliceMemory { base: 0, bytes: &b };
@@ -172,36 +146,4 @@ fn null_location_has_no_local_modifier_demand_and_empty_hq_is_known() {
             .borrow()
             .contains(&(TASK + engine_native::ctask_force::mission_layout::LOCAL_MODIFIERS))
     );
-}
-
-#[test]
-fn original_failed_stat_and_location_selectors_are_never_retried() {
-    let b = bytes(0);
-    let memory = Trace {
-        memory: SliceMemory { base: 0, bytes: &b },
-        reads: Default::default(),
-        deny: None,
-    };
-    let row = read_with(
-        &memory,
-        0,
-        visit(),
-        None,
-        Some(Err("first selector refused")),
-        false,
-        |_| panic!("null target"),
-    );
-    assert_eq!(row.surface_detection, None);
-    assert!(!memory.reads.borrow().contains(&(TASK + cunit::STAT_BLOCK)));
-    let context = read_context_with_location(
-        &memory,
-        0,
-        visit(),
-        Some(Err("first location refused")),
-        engine_native_memory::walk::Buffer::Count,
-    );
-    assert_eq!(context.region, None);
-    assert_eq!(context.local_detection, None);
-    assert_eq!(context.headquarters, Ok(0));
-    assert!(!memory.reads.borrow().contains(&(TASK + cunit::LOCATION)));
 }

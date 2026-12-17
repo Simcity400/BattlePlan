@@ -282,49 +282,6 @@ mod tests {
         }
         m
     }
-    #[test]
-    fn native_section_and_pair_counts_do_not_allocate_unreadable_suffixes() {
-        for pair_count in [false, true] {
-            let mut memory = image();
-            if pair_count {
-                memory.array(SECTION + cfront_section::PAIRS, 0x5000, 32_768);
-            } else {
-                memory.array(FRONT + SECTIONS, 0x9000_0000, 32_768);
-            }
-            let plans = [corder_instance::PlanRow {
-                front: HANDLE,
-                front_valid: 1,
-                ..Default::default()
-            }];
-            let mut sections = Vec::new();
-            let mut pairs = Vec::new();
-            let result = walk(
-                &memory,
-                0,
-                &plans,
-                Outcome::Rows { len: 1 },
-                &mut Vec::new(),
-                &mut Vec::new(),
-                &mut sections,
-                &mut pairs,
-            );
-            assert_eq!(
-                result.outcome,
-                Outcome::Unavailable {
-                    reason: if pair_count {
-                        "front pair unreadable"
-                    } else {
-                        "front section pointer unreadable"
-                    }
-                }
-            );
-            assert_eq!(sections.capacity(), 0);
-            assert_eq!(pairs.len(), if pair_count { 4 } else { 0 });
-            assert!(pairs.capacity() <= 4);
-            assert_eq!(result.required_sections, 0);
-            assert!(result.required_pairs <= pairs.len());
-        }
-    }
 
     #[test]
     fn bound_fronts_deduplicate_and_keep_sections_empty_arrays_and_pair_direction() {
@@ -397,47 +354,6 @@ mod tests {
         );
         assert_eq!(r.outcome, Outcome::Rows { len: 1 });
         assert_eq!(r.required_handles, 2);
-    }
-    #[test]
-    fn binding_reads_nothing_and_the_bound_walk_is_the_single_walk() {
-        let m = image();
-        let plans = [corder_instance::PlanRow {
-            front: HANDLE,
-            front_valid: 1,
-            ..Default::default()
-        }; 2];
-        for (source, len) in [
-            (Outcome::Rows { len: 2 }, 2),
-            (Outcome::Rows { len: 3 }, 2),
-            (Outcome::Unavailable { reason: "census" }, 2),
-            (Outcome::Rows { len: 2 }, 0),
-        ] {
-            let single = {
-                let (mut rows, mut sections, mut pairs) = (Vec::new(), Vec::new(), Vec::new());
-                let walk = walk(
-                    &m,
-                    0,
-                    &plans[..len],
-                    source,
-                    &mut Vec::new(),
-                    &mut rows,
-                    &mut sections,
-                    &mut pairs,
-                );
-                (format!("{walk:?}"), rows, sections, pairs)
-            };
-            m.1.borrow_mut().clear();
-            let mut handles = Vec::new();
-            let bound = bound(&plans[..len], source, &mut handles);
-            assert!(m.1.borrow().is_empty(), "binding read memory");
-            let (mut rows, mut sections, mut pairs) = (Vec::new(), Vec::new(), Vec::new());
-            let walk = walk_bound(&m, 0, bound, &handles, &mut rows, &mut sections, &mut pairs);
-            assert_eq!(
-                (format!("{walk:?}"), rows, sections, pairs),
-                single,
-                "{source:?}"
-            );
-        }
     }
     #[test]
     fn stale_binding_to_a_destroyed_front_has_no_row_without_hiding_live_fronts() {

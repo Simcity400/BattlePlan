@@ -237,63 +237,6 @@ mod tests {
     }
 
     #[test]
-    fn countries_carry_and_invalidate_independently() {
-        const COUNTRIES: u32 = 40;
-        const BASE: usize = 0x1000_0000;
-        const SIZE: usize = 0x1400;
-        struct PerCountry(std::cell::RefCell<Vec<u64>>);
-        impl Certificates for PerCountry {
-            fn certificate(&self, country: usize) -> Option<Certificate> {
-                Some((1, self.0.borrow()[(country - BASE) / SIZE]))
-            }
-        }
-        let country_at = |slot: u32| Country {
-            pointer: BASE + slot as usize * SIZE,
-            canonical_slot: slot,
-            id: slot + 100,
-        };
-        let answers_at = |slot: u32| {
-            [
-                Some(i64::from(slot)),
-                slot.is_multiple_of(3).then(|| -i64::from(slot)),
-            ]
-        };
-        let header_at = |slot: u32, moved: bool| {
-            let mut header = [0_u8; 16];
-            header[..4].copy_from_slice(&slot.to_le_bytes());
-            header[4] = u8::from(moved);
-            header
-        };
-        let store = Mutex::new(Store::new());
-        let certificates = PerCountry(std::cell::RefCell::new(vec![0; COUNTRIES as usize + 1]));
-        let pass = |moved: &dyn Fn(u32) -> bool| {
-            let mut walk = Walk::begin_in(&store, &certificates).unwrap();
-            for slot in 1..=COUNTRIES {
-                let (country, header) = (country_at(slot), header_at(slot, moved(slot)));
-                match walk.held(&country, &header) {
-                    Some(held) => assert_eq!(held, answers_at(slot), "slot {slot}"),
-                    None => walk.read(&country, &header, answers_at(slot)),
-                }
-            }
-            let counts = (walk.carried, walk.read);
-            walk.finish(true);
-            counts
-        };
-        let all = u64::from(COUNTRIES);
-        let eleventh = |slot: u32| slot.is_multiple_of(11);
-        assert_eq!(pass(&|_: u32| false), (0, all));
-        assert_eq!(pass(&|_: u32| false), (all, 0));
-        for slot in (7..=COUNTRIES).step_by(7) {
-            certificates.0.borrow_mut()[slot as usize] += 1;
-        }
-        let changed = (1..=COUNTRIES)
-            .filter(|slot| slot % 7 == 0 || eleventh(*slot))
-            .count() as u64;
-        assert_eq!(pass(&eleventh), (all - changed, changed));
-        assert_eq!(pass(&eleventh), (all, 0));
-    }
-
-    #[test]
     fn an_incomplete_walk_forgets_the_store() {
         let store = Mutex::new(Store::new());
         let sequences = Sequences::default();

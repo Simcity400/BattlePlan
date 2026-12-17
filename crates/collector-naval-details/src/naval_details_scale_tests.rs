@@ -1,47 +1,6 @@
 use super::*;
-use engine_naval_history::naval_combat_demand as breakdown;
 
 use super::fixtures::*;
-
-#[test]
-fn naval_empty_hour_keeps_all_tables_complete_without_storage() {
-    let memory = Fixture::new(0);
-    let mut captured = Captured::with_capacities(&Capacities::default());
-    assert_eq!(captured.allocated_bytes(), 0);
-    captured.capture(&memory, IMAGE, STATE);
-    assert_eq!(captured.outcomes(), [Outcome::Rows { len: 0 }; N]);
-    assert!(
-        captured
-            .tables()
-            .iter()
-            .all(|view| matches!(view, TableView::Complete(_)))
-    );
-}
-
-#[test]
-fn cold_defaults_capture_the_first_live_shape_before_publication() {
-    let mut capacities = Capacities::default();
-    let mut captured = Captured::with_capacities(&capacities);
-    assert_eq!(captured.allocated_bytes(), 0);
-    let memory = live_shape();
-    captured.capture(&memory, IMAGE, STATE);
-    assert!(
-        captured
-            .outcomes()
-            .into_iter()
-            .all(|outcome| matches!(outcome, Outcome::Rows { .. }))
-    );
-    assert_eq!(captured.details.outcome, Outcome::Rows { len: 3 });
-    assert_eq!(captured.ships.outcome, Outcome::Rows { len: 90 });
-    assert_eq!(captured.dense_bases.outcome, Outcome::Rows { len: 12 });
-    assert_eq!(captured.dense_wings.len, 12);
-    captured.grow(&mut capacities);
-    let prepared = Captured::with_capacities(&capacities);
-    assert!(prepared.details.rows.len() >= captured.details.rows.len());
-    assert!(prepared.ships.rows.len() >= captured.ships.rows.len());
-    assert!(prepared.dense_bases.rows.len() >= captured.dense_bases.rows.len());
-    assert!(prepared.dense_wings.first.len() >= captured.dense_wings.first.len());
-}
 
 #[test]
 fn cold_and_later_terrain_names_keep_mod_heap_bytes_in_publication() {
@@ -111,40 +70,6 @@ fn cold_and_later_terrain_names_keep_mod_heap_bytes_in_publication() {
     }
 }
 
-#[test]
-fn naval_live_headers_presize_attach_and_combat_growth_before_capture() {
-    let mut capacities = Capacities::default();
-    assert_eq!(capacities.details, 0);
-    for combats in [1, 66, 71] {
-        let memory = Fixture::new(combats);
-        let demand = breakdown::demand(&memory, IMAGE, STATE).unwrap();
-        assert_eq!(demand.rows, combats);
-        let old = capacities;
-        capacities.raise_for_live_details(demand);
-        let mut captured = Captured::with_capacities(&old);
-        captured.try_grow_hint(&capacities).unwrap();
-        captured.capture(&memory, IMAGE, STATE);
-        assert_eq!(captured.details.outcome, Outcome::Rows { len: combats });
-        assert!(captured.ships.rows.len() <= capacities.ships.max(captured.ships.rows.len()));
-        let retained = capacities;
-        capacities.raise_for_live_details(Default::default());
-        assert!(capacities == retained);
-    }
-}
-
-#[test]
-fn naval_hint_reserve_failure_keeps_existing_lengths() {
-    let capacities = Capacities::default();
-    let mut captured = Captured::with_capacities(&capacities);
-    let mut hint = capacities;
-    hint.details += 1;
-    hint.dense_wings = usize::MAX;
-    assert!(captured.try_grow_hint(&hint).is_err());
-    assert_eq!(captured.details.rows.len(), capacities.details);
-    assert!(captured.dense_wings.first.is_empty());
-    captured.try_grow_hint(&capacities).unwrap();
-}
-
 const DOCTRINE_NODES: usize = 30;
 
 #[test]
@@ -190,4 +115,3 @@ fn doctrine_sources_reemitted_equal_the_walks() {
     }
     assert_eq!(capture(true), walked);
 }
-

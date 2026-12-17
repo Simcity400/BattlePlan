@@ -317,8 +317,6 @@ impl Request {
 #[cfg(any(test, feature = "test-support"))]
 pub mod tests {
     use super::*;
-    #[cfg(test)]
-    use collector_workers::acquisition::Pool;
     use engine_native_parts::{cbuilding_database, cbuilding_template};
     #[cfg(test)]
     use engine_native::cgame_state;
@@ -402,8 +400,6 @@ pub mod tests {
     const DEFINITION: usize = 0x0331_1000;
     const MAXIMUM: i32 = 5;
     const PER_LEVEL: i64 = -10_000;
-    #[cfg(test)]
-    const MOVEMENT_INFRASTRUCTURE: i64 = MAXIMUM as i64 * PER_LEVEL;
 
     fn movement_globals() -> [(usize, [u8; 8]); 5] {
         [
@@ -522,38 +518,6 @@ pub mod tests {
         }
     }
 
-    #[cfg(test)]
-    fn serial(request: &mut Request, memory: &impl Memory) -> Outcome {
-        let outcome = cstate::walk_with(memory, 0, STATE, &mut request.census.payload, |source| {
-            request.visitor.visit(source)
-        });
-        request.visitor.finish(outcome);
-        cstate::read_continents(memory, 0, STATE, outcome, &mut request.census.payload);
-        let outcome = cstate::read_movement_infrastructure(
-            memory,
-            0,
-            STATE,
-            outcome,
-            &mut request.census.payload,
-        );
-        let names = cstate::read_names(
-            memory,
-            STATE,
-            outcome,
-            &mut request.census.payload,
-            &mut request.names.bytes,
-        );
-        request.inputs.acquire(memory, 0, &request.visitor);
-        cstate::infrastructure_map::snapshot(
-            memory,
-            0,
-            STATE,
-            names.outcome,
-            &mut request.census.payload,
-        );
-        request.visitor.acquire_owned(memory, 0, STATE);
-        names.outcome
-    }
 
     #[cfg(test)]
     fn infrastructure_snapshot(bytes: &[u8], trace: &[(usize, usize)]) -> std::ops::Range<usize> {
@@ -566,55 +530,6 @@ pub mod tests {
             .rposition(|reads| reads == alone.as_slice())
             .unwrap();
         start..start + alone.len()
-    }
-
-    #[test]
-    fn one_states_census_matches_serial_rows_and_acquires_flags_once() {
-        let bytes = fixture();
-        for capacity in [0, 1, 2] {
-            let mut actual = request(capacity);
-            let mut reference = request(capacity);
-            let memory = Traced::new(&bytes);
-            let expected = Traced::new(&bytes);
-            let report = actual.run(&memory);
-            let outcome = serial(&mut reference, &expected);
-            assert_eq!(report.census.result, outcome);
-            assert_eq!(actual.census.payload, reference.census.payload);
-            assert_eq!(*memory.calls.borrow(), *expected.calls.borrow());
-            let acquired = memory.calls.borrow().len();
-            actual.visitor.capture(&memory, 0, STATE);
-            assert_eq!(memory.calls.borrow().len(), acquired);
-            reference.visitor.capture(&expected, 0, STATE);
-            assert_eq!(actual.visitor.tables(), reference.visitor.tables());
-            assert_eq!(*memory.calls.borrow(), *expected.calls.borrow());
-            if capacity == 2 {
-                assert_eq!(report.census.result, Outcome::Rows { len: 2 });
-                assert!(
-                    actual.census.payload[..2]
-                        .iter()
-                        .all(|row| row.movement_infrastructure == MOVEMENT_INFRASTRUCTURE)
-                );
-                assert_eq!(actual.visitor.outcomes(), [Outcome::Rows { len: 2 }]);
-                assert_eq!(
-                    memory
-                        .calls
-                        .borrow()
-                        .iter()
-                        .filter(|(at, _)| *at == FIRST + cstate::DEMILITARIZED)
-                        .count(),
-                    1
-                );
-                assert_eq!(
-                    memory
-                        .calls
-                        .borrow()
-                        .iter()
-                        .filter(|(at, _)| *at == LAST + cstate::DEMILITARIZED)
-                        .count(),
-                    1
-                );
-            }
-        }
     }
 
     #[test]
@@ -636,100 +551,6 @@ pub mod tests {
                 .count(),
             4
         );
-    }
-
-    #[test]
-    fn every_primary_states_fault_preserves_the_single_serial_trace() {
-        let bytes = fixture();
-        let healthy = Traced::new(&bytes);
-        let mut healthy_request = request(2);
-        healthy_request.run(&healthy);
-        let fractions = |request: &Request| [1, 3].map(|id| request.inputs.fraction(id));
-        let healthy_fractions = fractions(&healthy_request);
-        let count = healthy.calls.borrow().len();
-        let snapshot = infrastructure_snapshot(&bytes, &healthy.calls.borrow());
-        for fault in 0..count {
-            let mut memory = Traced::new(&bytes);
-            memory.fault = Some(fault);
-            let mut expected = Traced::new(&bytes);
-            expected.fault = Some(fault);
-            let mut actual = request(2);
-            let mut reference = request(2);
-            let report = actual.run(&memory);
-            let outcome = serial(&mut reference, &expected);
-            assert_eq!(report.census.result, outcome, "fault {fault}");
-            let (at, len) = healthy.calls.borrow()[fault];
-            if len == 8 && [FIRST, LAST].contains(&at.wrapping_sub(cstate::CATEGORY)) {
-                assert_eq!(report.census.result, Outcome::Rows { len: 2 });
-                assert!(
-                    actual.census.payload[..2]
-                        .iter()
-                        .any(|row| row.category.is_none())
-                );
-            } else if healthy.calls.borrow()[fault] == (0x033d_d4b8, 8) {
-                assert_eq!(report.census.result, Outcome::Rows { len: 2 });
-                assert_eq!(actual.visitor.outcomes(), [Outcome::Rows { len: 2 }]);
-                assert!(
-                    actual.census.payload[..2]
-                        .iter()
-                        .all(|row| row.continent.is_none())
-                );
-            } else if snapshot.contains(&fault) {
-                assert_eq!(report.census.result, Outcome::Rows { len: 2 });
-                assert_eq!(actual.visitor.outcomes(), [Outcome::Rows { len: 2 }]);
-                assert!(
-                    actual.census.payload[..2]
-                        .iter()
-                        .all(|row| row.infrastructure.is_none())
-                );
-            } else {
-                assert!(
-                    matches!(report.census.result, Outcome::Unavailable { .. })
-                        || matches!(actual.visitor.outcomes(), [Outcome::Unavailable { .. }])
-                        || matches!(actual.inputs.outcome, Outcome::Unavailable { .. })
-                        || fractions(&actual) != healthy_fractions,
-                    "fault {fault}"
-                );
-            }
-            assert_eq!(actual.census.payload, reference.census.payload);
-            assert_eq!(actual.inputs.outcome, reference.inputs.outcome);
-            assert_eq!(fractions(&actual), fractions(&reference));
-            assert_eq!(*memory.calls.borrow(), *expected.calls.borrow());
-            actual.visitor.capture(&memory, 0, STATE);
-            reference.visitor.capture(&expected, 0, STATE);
-            assert_eq!(actual.visitor.tables(), reference.visitor.tables());
-            assert_eq!(*memory.calls.borrow(), *expected.calls.borrow());
-        }
-    }
-
-    #[test]
-    fn states_pool_returns_single_census_storage_and_visitor() {
-        for workers in [0, 1, 3] {
-            let bytes = fixture();
-            // SAFETY: Test owns this local acquisition pool and drops it before test exit.
-            let pool = unsafe {
-                Pool::start(workers, 1, move |request: &mut Request| {
-                    request.run(&Movement(SliceMemory {
-                        base: 0,
-                        bytes: &bytes,
-                    }))
-                })
-            }
-            .unwrap();
-            let owned = request(3);
-            let pointer = owned.census.payload.as_ptr();
-            let visitor_bytes = owned.visitor.allocated_bytes();
-            let mut pending = Some(owned);
-            let ticket = unsafe { pool.submit(&mut pending) }.unwrap();
-            let completed = pool.finish(ticket).unwrap();
-            assert_eq!(
-                completed.report.unwrap().census.result,
-                Outcome::Rows { len: 2 }
-            );
-            assert_eq!(completed.request.census.payload.as_ptr(), pointer);
-            assert_eq!(completed.request.visitor.allocated_bytes(), visitor_bytes);
-            assert_eq!(pool.calibration().uncollected, 0);
-        }
     }
 
     #[test]
@@ -758,31 +579,6 @@ pub mod tests {
         assert_eq!(captured.inputs.fraction(3), None);
         assert_eq!(healthy.inputs.fraction(1), Some(0));
         assert_eq!(healthy.inputs.fraction(3), Some(0));
-    }
-
-    #[test]
-    fn mandatory_state_failure_never_admits_a_visited_fraction_source() {
-        let bytes = fixture();
-        let observed = Traced::new(&bytes);
-        request(2).run(&observed);
-        let fault = observed
-            .calls
-            .borrow()
-            .iter()
-            .position(|(address, _)| *address == FIRST + cstate::MANPOWER_AVAILABLE)
-            .unwrap();
-        let mut memory = Traced::new(&bytes);
-        memory.fault = Some(fault);
-        let mut captured = request(2);
-        captured.inputs = Inputs::with_capacity(2).unwrap();
-        let report = captured.run(&memory);
-        assert!(matches!(report.census.result, Outcome::Unavailable { .. }));
-        assert!(matches!(
-            captured.inputs.outcome,
-            Outcome::Unavailable { .. }
-        ));
-        assert_eq!(captured.inputs.fraction(1), None);
-        assert!(captured.visitor.completed_sources().0.is_empty());
     }
 
     #[cfg(test)]

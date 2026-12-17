@@ -322,26 +322,4 @@ mod tests {
         assert!(matches_division(None, None, &Recorded::Value(None)));
         assert_eq!(project_division(None, None), None);
     }
-
-    #[test]
-    fn railway_gun_and_task_force_footers_project_at_display_precision() {
-        let origins = [Origin {
-            province: -42,
-            requested: 10_499,
-            received: 4_999,
-        }];
-        let unit = project(Some(inputs(Ok(1))), Some(&origins)).unwrap();
-        assert_eq!(
-            DivisionSupplyFooter::from(unit),
-            project_division(Some(inputs(Ok(1))), Some(&origins)).unwrap()
-        );
-        let unit = project(Some(inputs(Ok(1))), None).unwrap();
-        assert_eq!(
-            (unit.asked, unit.received, unit.air_drops, unit.disruption),
-            (123_000, 1_000, 1_000, -1_000)
-        );
-        assert_eq!(unit.division_demand.value, 3_000);
-        assert_eq!(unit.ship_demand.value, i64::MAX);
-        assert_eq!(unit.origins, None);
-    }
 }

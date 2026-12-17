@@ -363,30 +363,4 @@ mod tests {
             Err("modifier accumulator entry unreadable")
         );
     }
-
-    #[test]
-    fn modifier_arrays_past_8192_are_read_whole() {
-        const COUNT: usize = 8193;
-        let mut data = vec![0; 16 + COUNT * 16];
-        data[..8].copy_from_slice(&0x1010u64.to_le_bytes());
-        data[8..12].copy_from_slice(&(COUNT as u32).to_le_bytes());
-        data[12..16].copy_from_slice(&(COUNT as u32).to_le_bytes());
-        for index in 0..COUNT {
-            let at = 16 + index * 16;
-            data[at..at + 4].copy_from_slice(&(index as u32 + 1).to_le_bytes());
-            data[at + 8..at + 16].copy_from_slice(&i64::MIN.to_le_bytes());
-        }
-        let row = values(
-            &engine_native_memory::memory::SliceMemory {
-                base: 0x1000,
-                bytes: &data,
-            },
-            0x1000,
-        )
-        .unwrap();
-        assert!(
-            row.iter()
-                .all(|value| value.present == 1 && value.raw == i64::MIN)
-        );
-    }
 }

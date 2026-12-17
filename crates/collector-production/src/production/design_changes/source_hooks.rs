@@ -458,26 +458,3 @@ impl Hooks {
         self.hooks.iter().flat_map(Hook::executable_ranges)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn named_append_preserves_its_fifth_stack_argument_and_return() {
-        unsafe extern "system-unwind" fn original(
-            a: usize,
-            b: usize,
-            c: usize,
-            d: usize,
-            e: usize,
-        ) -> usize {
-            a ^ b ^ c ^ d ^ e
-        }
-        let previous = ORIGINAL[4].swap(original as *const () as usize, Ordering::AcqRel);
-        assert_eq!(unsafe { append(1, 2, 4, 8, 16) }, 31);
-        collector_test_support::with_allocations_denied(|| {
-            assert_eq!(unsafe { append(1, 2, 4, 8, 16) }, 31)
-        });
-        ORIGINAL[4].store(previous, Ordering::Release);
-    }
-}

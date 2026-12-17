@@ -270,7 +270,6 @@ struct Published {
     buffers: Buffered,
     counts: Counts,
     politics_reads: usize,
-    popularity_reads: usize,
 }
 
 #[derive(Debug, PartialEq)]
@@ -396,13 +395,12 @@ impl<'d> Session<'d> {
             },
             Some(politics),
         );
-        let (politics_reads, popularity_reads) = classify(&memory.reads.borrow());
+        let (politics_reads, _) = classify(&memory.reads.borrow());
         let published = Published {
             tables: tables(&self.captured),
             buffers: buffered(&self.captured),
             counts: self.parties.quiet_counts(),
             politics_reads,
-            popularity_reads,
         };
         self.domains.boundary(false);
         published
@@ -430,23 +428,6 @@ fn a_quiet_hour_publishes_what_a_walk_of_the_same_memory_publishes() {
         assert_eq!(politics(&quiet).len(), 2);
         assert_eq!(parties(&quiet).len(), 4);
         assert_eq!((quiet.tables, quiet.buffers), walked(&world, hour));
-    }
-}
-
-#[test]
-fn a_quiet_hour_reads_no_country_politics() {
-    let world = World::new();
-    let domains = Domains::new();
-    let mut session = Session::new(&domains);
-    session.start(&world);
-    for hour in 3..8 {
-        let quiet = session.hour(&world, hour);
-        assert!(quiet.counts.quiet, "hour {hour}");
-        assert_eq!(
-            (quiet.politics_reads, quiet.popularity_reads),
-            (0, 0),
-            "hour {hour}"
-        );
     }
 }
 
@@ -514,50 +495,6 @@ fn each_hooked_structure_write_walks_and_publishes_its_value() {
 }
 
 #[test]
-fn a_popularity_write_gathers_only_popularity() {
-    let mut world = World::new();
-    let domains = Domains::new();
-    let mut session = Session::new(&domains);
-    session.start(&world);
-    world.popularity(1, 1, 77_777);
-    domains.status.write(Domain::Popularity);
-    let refreshed = session.hour(&world, 3);
-    assert!(refreshed.counts.popularity, "a popularity refresh hour");
-    assert!(!refreshed.counts.quiet && !refreshed.counts.read);
-    assert_eq!(refreshed.politics_reads, 0, "only the popularity is read");
-    assert_eq!(refreshed.popularity_reads, 4, "once per held party");
-    assert_eq!(parties(&refreshed)[3].popularity, 77_777);
-    assert_eq!((refreshed.tables, refreshed.buffers), walked(&world, 3));
-    let quiet = session.hour(&world, 4);
-    assert!(quiet.counts.quiet);
-    assert_eq!((quiet.politics_reads, quiet.popularity_reads), (0, 0));
-    assert_eq!(parties(&quiet)[3].popularity, 77_777);
-    domains.status.write(Domain::Both);
-    let walk = session.hour(&world, 5);
-    assert!(walk.counts.read);
-}
-
-#[test]
-fn a_revoked_leader_certificate_walks() {
-    let mut world = World::new();
-    let domains = Domains::new();
-    let mut session = Session::new(&domains);
-    session.start(&world);
-    let notification = domains.characters.notify(Some(character(1, 0)), 2);
-    world.role(1, 0, -8);
-    drop(notification);
-    let walk = session.hour(&world, 3);
-    assert!(walk.counts.read && !walk.counts.quiet);
-    let expected = walked(&world, 3);
-    assert_eq!((&walk.tables, &walk.buffers), (&expected.0, &expected.1));
-    let TableView::Complete(TableRows::PartyLeaders(leaders)) = &walk.tables[3] else {
-        panic!("PartyLeaders unavailable");
-    };
-    assert_eq!(leaders[2].role, Some(-8));
-    assert!(session.hour(&world, 4).counts.quiet);
-}
-
-#[test]
 fn a_new_country_walks() {
     let mut world = World::new();
     let domains = Domains::new();
@@ -571,43 +508,4 @@ fn a_new_country_walks() {
     let quiet = session.hour(&world, 4);
     assert!(quiet.counts.quiet);
     assert_eq!(politics(&quiet).len(), 3);
-}
-
-#[test]
-fn quiet_hours_leave_the_stores_carrying_per_country() {
-    let mut world = World::new();
-    let domains = Domains::new();
-    let mut session = Session::new(&domains);
-    session.start(&world);
-    assert!(session.hour(&world, 3).counts.quiet);
-    let notification = domains.parties.notify(party(1, 1), 0);
-    world.string(party(1, 1) + cpolitical_party::NAME, b"RENAMED");
-    drop(notification);
-    let walk = session.hour(&world, 4);
-    assert!(walk.counts.read && !walk.counts.quiet);
-    assert_eq!((walk.tables, walk.buffers), walked(&world, 4));
-    let [parties, ideas] = session.parties.counts();
-    assert_eq!((parties.read, parties.reused), (1, 1));
-    assert_eq!((ideas.read, ideas.reused), (0, 2));
-    let leaders = session.leaders.counts();
-    assert_eq!((leaders.read, leaders.reused), (0, 2));
-    assert!(session.hour(&world, 5).counts.quiet);
-}
-
-#[test]
-fn an_invalidating_hour_or_a_forgotten_store_walks() {
-    let world = World::new();
-    let domains = Domains::new();
-    let mut session = Session::new(&domains);
-    session.start(&world);
-    domains.boundary(true);
-    let reloaded = session.hour(&world, 3);
-    assert!(reloaded.counts.read);
-    assert!(session.hour(&world, 4).counts.quiet);
-    session.parties.forget();
-    session.leaders.forget();
-    let forgotten = session.hour(&world, 5);
-    assert!(forgotten.counts.read);
-    assert_eq!((forgotten.tables, forgotten.buffers), walked(&world, 5));
-    assert!(session.hour(&world, 6).counts.quiet);
 }

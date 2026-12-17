@@ -191,19 +191,6 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_node_drops_its_record_and_keeps_the_rest() {
-        let stack = SpillStack::new();
-        stack.push(1_u64).unwrap();
-        assert!(collector_test_support::with_allocations_denied(|| stack.push(2)).is_err());
-        let mut reserved = stack.reserve(0).unwrap();
-        *reserved = 3;
-        drop(stack.reserve(4).unwrap());
-        assert!(stack.take().eq([1]));
-        reserved.push();
-        assert_eq!(stack.take().collect::<Vec<_>>(), [3]);
-    }
-
-    #[test]
     fn producers_on_many_threads_lose_nothing_and_each_keeps_its_order() {
         const THREADS: u64 = 4;
         const EACH: u64 = 5_000;

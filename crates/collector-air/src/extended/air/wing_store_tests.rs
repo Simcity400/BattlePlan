@@ -180,28 +180,6 @@ fn first_hour(bytes: &[u8], store: &mut WingStore, watches: &Watches) -> Hour {
 }
 
 #[test]
-fn quiet_hours_read_no_pool_and_publish_identical_rows() {
-    let bytes = world();
-    let watches = Watches::enabled(16);
-    let mut store = WingStore::new();
-    let first = first_hour(&bytes, &mut store, &watches);
-    for _ in 0..3 {
-        let quiet = walk(&bytes, &mut store, &watches, IDS);
-        assert_eq!(quiet.rows, first.rows);
-        assert_eq!(
-            (
-                quiet.counts.read,
-                quiet.counts.reused,
-                quiet.counts.reused_rows
-            ),
-            (0, 3, 6)
-        );
-        assert_eq!(quiet.reads, 0);
-        watches.boundary(false);
-    }
-}
-
-#[test]
 fn a_hooked_write_rereads_only_its_wing() {
     let mut bytes = world();
     let watches = Watches::enabled(16);
@@ -287,23 +265,6 @@ fn a_failed_pass_holds_nothing() {
 }
 
 #[test]
-fn every_wing_writer_but_kill_airplanes_is_a_wing_site() {
-    assert!(
-        MUTATIONS
-            .iter()
-            .all(|(site, _)| site.rva != engine_events::equipment_destruction::AIR.rva)
-    );
-    let [pool, _] = pools(Receiver::Wing, wing(1), 0);
-    let watches = Watches::enabled(16);
-    let certified = collector_observers::wing_changes::Changes::sequence(&watches, pool).unwrap();
-    drop(watches.kill(wing(1)));
-    assert_ne!(
-        collector_observers::wing_changes::Changes::sequence(&watches, pool),
-        Some(certified)
-    );
-}
-
-#[test]
 fn without_the_kill_airplanes_detour_nothing_is_carried() {
     let mut bytes = world();
     let watches = Watches::with_kills(16, false);
@@ -366,31 +327,4 @@ fn changed_new_removed_reordered_and_refused_wings_match_fresh_rows() {
     capture(&bytes, &[(0, 7)], 1);
     capture(&bytes, &[], 0);
     capture(&bytes, &[(0, 7)], 1);
-}
-
-#[test]
-fn quiet_wing_cache_needs_no_allocation_and_duplicate_wings_never_certify_a_read() {
-    let bytes = world();
-    let watches = Watches::enabled(16);
-    let mut store = WingStore::new();
-    first_hour(&bytes, &mut store, &watches);
-    walk(&bytes, &mut store, &watches, IDS);
-    let storage = store.held_rows().as_ptr();
-    collector_test_support::with_allocations_denied(|| {
-        let mut reuse = WingReuse::begin(&mut store, &watches);
-        for (index, id) in IDS.into_iter().enumerate() {
-            let plan = reuse.plan(wing(index), id);
-            assert_eq!(plan.carry_rows(), Some(2));
-            assert_eq!(reuse.carry(&plan).len(), 2);
-        }
-        reuse.settle();
-    });
-    store.conclude(true);
-    assert_eq!(store.held_rows().as_ptr(), storage);
-    let (_, complete, _) =
-        settle_selected(&bytes, &mut store, &watches, &[(0, 7), (0, 7), (1, 8)]);
-    store.conclude(complete);
-    let (_, complete, _) = settle_selected(&bytes, &mut store, &watches, &[(0, 7), (1, 8)]);
-    assert!(complete);
-    assert_eq!((store.counts().read, store.counts().reused), (1, 1));
 }

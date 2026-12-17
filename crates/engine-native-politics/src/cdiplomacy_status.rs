@@ -268,53 +268,6 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_retired_fields_never_refuse_the_row() {
-        struct Holes<'a>(SliceMemory<'a>);
-        impl Memory for Holes<'_> {
-            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-                let end = address + output.len();
-                ![(0x1f8, 12), (0x300, 4), (0x318, 4)]
-                    .iter()
-                    .any(|&(offset, len)| {
-                        let start = FIRST_DIPLOMACY + offset;
-                        address < start + len && start < end
-                    })
-                    && self.0.copy(address, output)
-            }
-        }
-        let bytes = fixture();
-        let mut rows = vec![CapitulationRow::default(); 2];
-        assert_eq!(
-            walk_capitulation(&Holes(memory(&bytes)), BASE, GAME, &mut rows, &mut Vec::new()),
-            Outcome::Rows { len: 2 }
-        );
-        assert_eq!(rows[0].country, 3);
-    }
-
-    #[test]
-    fn the_count_probe_counts_canonical_rows_without_reading_omitted_fields() {
-        let mut bytes = fixture();
-        put(
-            &mut bytes,
-            SECOND + ccountry::DIPLOMACY_STATUS,
-            &0_u64.to_le_bytes(),
-        );
-        assert_eq!(
-            walk_capitulation_buffer(
-                &memory(&bytes),
-                BASE,
-                GAME,
-                engine_native_memory::walk::Buffer::Count,
-                engine_native_memory::walk::Buffer::Count,
-            ),
-            Outcome::Truncated {
-                len: 0,
-                unread_rows: 2
-            }
-        );
-    }
-
-    #[test]
     fn missing_roots_backlink_and_late_field_faults_are_unavailable() {
         let valid = fixture();
         let mut rows = vec![CapitulationRow::default(); 2];

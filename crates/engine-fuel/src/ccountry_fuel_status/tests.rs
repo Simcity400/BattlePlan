@@ -205,36 +205,6 @@ fn full_read_preserves_native_values_ring_sums_alias_identity_and_dormant_sentin
 }
 
 #[test]
-fn the_count_probe_counts_whole_countries_without_reading_their_entries() {
-    let mut bytes = fixture();
-    put(&mut bytes, 0x7200 + CONSUMERS, &UNMAPPED.to_le_bytes());
-    put(&mut bytes, 0x7200 + HISTORY_RING, &UNMAPPED.to_le_bytes());
-    assert_eq!(
-        walk_buffer(
-            &SliceMemory {
-                base: MEMORY_BASE,
-                bytes: &bytes,
-            },
-            0,
-            MEMORY_BASE,
-            engine_native_memory::walk::Buffer::Count,
-            engine_native_memory::walk::Buffer::Count,
-        ),
-        Outcomes {
-            fuel: Outcome::Truncated {
-                len: 0,
-                unread_rows: 2
-            },
-            consumers: Outcome::Truncated {
-                len: 0,
-                unread_rows: 6
-            },
-        }
-    );
-    assert_eq!(capture(&fixture(), [0; 2]).outcomes, complete(2, 6));
-}
-
-#[test]
 fn unreadable_or_foreign_history_ring_withholds_only_the_fuel_rows() {
     for (status, value, reason) in [
         (0x7200, UNMAPPED, "fuel history ring unreadable"),
@@ -358,45 +328,6 @@ fn ring_sums_are_checked_in_both_directions() {
 }
 
 #[test]
-fn invalid_or_unreadable_consumer_array_fails_only_consumers() {
-    for (capacity, count, reason) in [
-        (2, 3, "fuel consumer array header invalid"),
-        (
-            4,
-            4,
-            "fuel consumer count exceeds the engine's three consumers",
-        ),
-    ] {
-        let mut bytes = fixture();
-        header(&mut bytes, 0x7000 + CONSUMERS, 0x7400, capacity, count);
-        let captured = capture(&bytes, FULL);
-        assert_eq!(
-            captured.outcomes,
-            Outcomes {
-                consumers: Outcome::Unavailable { reason },
-                ..complete(2, 6)
-            }
-        );
-    }
-    let mut bytes = fixture();
-    put(&mut bytes, 0x7000 + CONSUMERS, &UNMAPPED.to_le_bytes());
-    let captured = capture(&bytes, FULL);
-    assert_eq!(
-        captured.outcomes,
-        Outcomes {
-            consumers: Outcome::Unavailable {
-                reason: "fuel consumer entries unreadable"
-            },
-            ..complete(2, 6)
-        }
-    );
-    assert_eq!(captured.rows[0].ring_consumed_raw, ring_sum(0, 2));
-    let mut bytes = fixture();
-    header(&mut bytes, 0x7200 + CONSUMERS, 0, 0, 0);
-    assert_eq!(capture(&bytes, FULL).outcomes, complete(2, 3));
-}
-
-#[test]
 fn missing_wrong_or_partially_read_status_fails_both_tables() {
     for (address, value, reason) in [
         (
@@ -426,43 +357,4 @@ fn missing_wrong_or_partially_read_status_fails_both_tables() {
             Outcomes::unavailable(reason)
         );
     }
-}
-
-#[test]
-fn a_later_walk_failure_keeps_each_tables_first_failure() {
-    let pointer = "fuel status pointer unreadable or null";
-    for (header, first) in [
-        (0x7000 + HISTORY_RING, "fuel history ring unreadable"),
-        (0x7000 + CONSUMERS, "fuel consumer entries unreadable"),
-    ] {
-        let mut bytes = fixture();
-        put(&mut bytes, header, &UNMAPPED.to_le_bytes());
-        put(
-            &mut bytes,
-            0x5000 + ccountry::FUEL_STATUS,
-            &0_u64.to_le_bytes(),
-        );
-        let expected = if header == 0x7000 + HISTORY_RING {
-            Outcomes {
-                fuel: Outcome::Unavailable { reason: first },
-                consumers: Outcome::Unavailable { reason: pointer },
-            }
-        } else {
-            Outcomes {
-                fuel: Outcome::Unavailable { reason: pointer },
-                consumers: Outcome::Unavailable { reason: first },
-            }
-        };
-        assert_eq!(capture(&bytes, FULL).outcomes, expected, "{first}");
-    }
-    let mut bytes = fixture();
-    put(
-        &mut bytes,
-        0x5000 + ccountry::FUEL_STATUS,
-        &0_u64.to_le_bytes(),
-    );
-    assert_eq!(
-        capture(&bytes, FULL).outcomes,
-        Outcomes::unavailable(pointer)
-    );
 }

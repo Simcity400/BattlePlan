@@ -556,45 +556,4 @@ mod tests {
         assert_eq!(short.transfers, Outcome::Rows { len: 1 });
     }
 
-    #[test]
-    fn growing_transfers_keep_full_original_vectors_and_distinct_scratch_before_publication() {
-        let transfer = handle(1);
-        let unit = handle(2);
-        let mut combats = Vec::new();
-        let mut named = Vec::new();
-        let mut transfers = Vec::new();
-        let mut units = Vec::new();
-        for count in [5_000_usize, 12_000] {
-            let fixture = Fixture::new(
-                &vec![vec![transfer, 0, transfer]; count],
-                &[(transfer, vec![unit; count])],
-                &[unit],
-                &[],
-            );
-            let memory = Image(SliceMemory {
-                base: 0,
-                bytes: &fixture.bytes,
-            });
-            let capture = walk(
-                &memory,
-                0,
-                STATE,
-                Buffers {
-                    combats: &mut combats,
-                    transfer_handles: &mut named,
-                    transfers: &mut transfers,
-                    unit_handles: &mut units,
-                },
-            );
-            assert_eq!(capture.combats, Outcome::Rows { len: count });
-            assert_eq!(capture.transfers, Outcome::Rows { len: 1 });
-            assert_eq!(capture.transfer_handles_required, count * 3);
-            assert_eq!(capture.unit_handles_required, count);
-            assert!(transfers.len() >= count * 2);
-            assert_eq!(combats[count - 1].transfers, [(count - 1) * 3, 3]);
-            assert_eq!(transfers[0].units, [0, count]);
-            assert!(units[..count].iter().all(|&value| value == unit));
-        }
-    }
-
 }

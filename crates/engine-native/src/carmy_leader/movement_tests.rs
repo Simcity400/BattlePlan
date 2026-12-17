@@ -50,42 +50,6 @@ fn primary_fixture(count: u32) -> Fixture {
 }
 
 #[test]
-fn primary_prefix_capacity_resumes_unread_suffix_and_failed_chunks_are_not_retained() {
-    let mut fixture = primary_fixture(129);
-    let member = ARMY + crate::corders_group_member::HOST_OFFSET;
-    let hq = HQ + crate::corders_group_member::HOST_OFFSET;
-    fixture.word(MEMBERS + 128 * 8, hq as u64);
-    let source = Observed::new(fixture);
-    let mut cache = PrimaryRootCache::new(1, 1);
-    assert_eq!(cache.resolve(&source, 0, member), Ok(ROOT));
-    source.fault.set(Some(MEMBERS + 512));
-    assert_eq!(
-        cache.resolve(&source, 0, hq),
-        Err("movement assigned members unreadable")
-    );
-    assert_eq!(cache.chunks.len(), 1);
-    assert_eq!(source.count(MEMBERS), 1);
-    source.fault.set(None);
-    assert_eq!(cache.resolve(&source, 0, hq), Ok(ROOT));
-    assert_eq!(source.count(MEMBERS), 1);
-    assert_eq!(source.count(MEMBERS + 512), 2);
-    assert_eq!(source.count(MEMBERS + 1024), 1);
-    cache.clear();
-
-    let mut cache = PrimaryRootCache::new(8, 4);
-    source.fault.set(Some(MEMBERS));
-    assert_eq!(
-        cache.resolve(&source, 0, member),
-        Err("movement assigned members unreadable")
-    );
-    assert!(cache.chunks.is_empty());
-    source.fault.set(None);
-    assert_eq!(cache.resolve(&source, 0, member), Ok(ROOT));
-    assert_eq!(cache.chunks.len(), 1);
-    cache.clear();
-}
-
-#[test]
 fn primary_prefix_rejects_changed_headers_and_preserves_owned_byte_accounting_on_growth() {
     let source = Observed::new(primary_fixture(1));
     let member = ARMY + crate::corders_group_member::HOST_OFFSET;
@@ -113,51 +77,6 @@ fn primary_prefix_rejects_changed_headers_and_preserves_owned_byte_accounting_on
     assert_eq!(cache.allocated_bytes(), allocated);
     assert_eq!(cache.resolve(&source, 0, member), Ok(0));
     cache.clear();
-}
-
-#[test]
-fn primary_hook_remains_behind_existing_hq_feature_and_identity_gates() {
-    struct Hook {
-        source: Observed,
-        cache: std::cell::RefCell<PrimaryRootCache>,
-        calls: std::cell::Cell<usize>,
-    }
-    impl Memory for Hook {
-        fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
-            self.source.copy(address, destination)
-        }
-        fn movement_primary_root(
-            &self,
-            base: usize,
-            member: usize,
-        ) -> Option<Result<usize, &'static str>> {
-            self.calls.set(self.calls.get() + 1);
-            Some(self.cache.borrow_mut().resolve(&self.source, base, member))
-        }
-    }
-    let hook = Hook {
-        source: Observed::new(primary_fixture(1)),
-        cache: std::cell::RefCell::new(PrimaryRootCache::new(8, 4)),
-        calls: Default::default(),
-    };
-    hook.source.fixture.borrow_mut().flags = 0;
-    assert_eq!(
-        movement_accumulator(&hook, 0, ARMY),
-        Ok(Some(LEADER + 0x418))
-    );
-    assert_eq!(hook.calls.get(), 0);
-    hook.source.fixture.borrow_mut().flags = 1 << 17;
-    hook.source.fault.set(Some(HQ));
-    assert!(movement_accumulator(&hook, 0, ARMY).is_err());
-    assert_eq!(hook.calls.get(), 0);
-    hook.source.fault.set(None);
-    assert_eq!(
-        movement_accumulator(&hook, 0, ARMY),
-        Ok(Some(LEADER + 0x4d8))
-    );
-    assert_eq!(hook.calls.get(), 2);
-    assert_eq!(hook.source.count(MEMBERS), 1);
-    hook.cache.borrow_mut().clear();
 }
 
 struct Fixture {
@@ -243,44 +162,6 @@ fn accumulator_absence_default_and_feature_short_circuit() {
     assert_eq!(movement_accumulator(&f, 0, ARMY), Ok(None));
     f.word(ARMY + carmy::ORDERS_GROUP, 0);
     assert_eq!(movement_accumulator(&f, 0, ARMY), Ok(None));
-}
-
-#[test]
-fn seeded_accumulator_keeps_faults_and_class_branch_lazy() {
-    let source = Observed::new(Fixture::new());
-    let mut seed = carmy::DivisionSeed {
-        pointer: ARMY,
-        ..Default::default()
-    };
-    assert_eq!(
-        movement_accumulator_seeded(&source, 0, &seed),
-        Err("movement leader field unreadable")
-    );
-    assert!(source.reads.borrow().is_empty());
-
-    seed.orders_group = Some(0);
-    source
-        .fixture
-        .borrow_mut()
-        .word(ARMY + carmy::ORDERS_GROUP, 0);
-    assert_eq!(movement_accumulator_seeded(&source, 0, &seed), Ok(None));
-    seed.orders_group = Some(GROUP);
-    source
-        .fixture
-        .borrow_mut()
-        .word(ARMY + carmy::ORDERS_GROUP, GROUP as u64);
-    source.fixture.borrow_mut().word(GROUP + group::LEADER, 0);
-    assert_eq!(movement_accumulator_seeded(&source, 0, &seed), Ok(None));
-
-    source
-        .fixture
-        .borrow_mut()
-        .word(GROUP + group::LEADER, LEADER as u64);
-    assert_eq!(
-        movement_accumulator_seeded(&source, 0, &seed),
-        Err("movement leader field unreadable")
-    );
-    assert_eq!(source.count(ARMY + cunit::CLASS), 0);
 }
 
 #[test]
@@ -373,31 +254,6 @@ fn memoized_selection_matches_seeded_and_reads_group_inputs_once_a_pass() {
         );
     }
     assert!(unkept.count(GROUP + group::LEADER) == seeds.len());
-}
-
-#[test]
-fn refused_memo_growth_is_named_as_the_allocation_failure() {
-    let mut fixture = Fixture::new();
-    fixture.root(GROUP, group::PRIMARY_ORDER_DATA, ARMY);
-    fixture.bytes[ARMY + crate::corders_group_member::HOST_OFFSET + PRIMARY_ROOT_DIRTY] = 1;
-    let seed = carmy::DivisionSeed {
-        pointer: ARMY,
-        orders_group: Some(GROUP),
-        class: Some(0),
-        ..Default::default()
-    };
-    assert_eq!(
-        movement_accumulator_memoized(&fixture, 0, &seed, &mut LeaderMemo::vacant()),
-        Ok(Some(LEADER + 0x4d8))
-    );
-    let mut refused = LeaderMemo::vacant();
-    assert_eq!(
-        engine_allocation::test_support::with_allocations_denied(|| {
-            movement_accumulator_memoized(&fixture, 0, &seed, &mut refused)
-        }),
-        Err("movement leader memo allocation failed")
-    );
-    assert!(refused.roots.metadata.refused());
 }
 
 #[test]

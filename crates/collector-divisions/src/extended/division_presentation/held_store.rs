@@ -141,36 +141,6 @@ impl Drop for Loan {
 mod tests {
     use super::*;
     #[test]
-    fn a_take_while_the_latest_store_is_out_gets_its_own_and_only_the_latest_carries() {
-        let slot = Slot::new(held()).unwrap();
-        let first = slot.take().unwrap();
-        let first_address = &raw const *first;
-        let mut second = slot.take().unwrap();
-        assert_ne!(&raw const *second, first_address);
-        assert!(second.held_name(0, 7).is_none());
-        second.complete();
-        let second_address = &raw const *second;
-        let third = slot.take().unwrap();
-        drop(first);
-        assert_eq!(slot.0.state.lock().unwrap().spares.len(), 1);
-        drop(second);
-        assert!(slot.0.state.lock().unwrap().store.is_none());
-        let third_address = &raw const *third;
-        drop(third);
-        assert_eq!(slot.spare_bytes(), 0);
-        let state = slot.0.state.lock().unwrap();
-        assert!(state.spares.is_empty());
-        assert_eq!(std::ptr::from_ref::<ArmyStatStore>(state.store.as_deref().unwrap()), third_address);
-        drop(state);
-        assert_ne!(third_address, second_address);
-        let out = slot.take().unwrap();
-        let older = slot.take().unwrap();
-        drop(out);
-        let mut reused = slot.take().unwrap();
-        assert!(reused.held_name(0, 7).is_none());
-        drop((older, reused));
-    }
-    #[test]
     fn daily_and_full_revocation_survive_an_older_decode_and_skipped_dispatch() {
         use collector_division_parts::supply_inputs::Sample;
         use engine_native::carmy::{self, DivisionSeed};

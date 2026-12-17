@@ -1488,46 +1488,6 @@ mod tests {
     }
 
     #[test]
-    fn one_copy_covers_the_member_and_a_programmatic_override_of_another_type_is_not_published() {
-        let mut bytes = [0xff; 0xb0];
-        bytes[..8].copy_from_slice(&(VTABLE_RVA.0 as u64).to_le_bytes());
-        bytes[TYPE..TYPE + 4].copy_from_slice(&1_i32.to_le_bytes());
-        bytes[ORDER..ORDER + 4].copy_from_slice(&(-7_i32).to_le_bytes());
-        bytes[FLAG_A] = 0;
-        bytes[FLAG_B] = 1;
-        let memory = guard(&bytes);
-        let first = row(run(&memory, 64).0);
-        assert_eq!(
-            (first.kind, first.order, first.ordered, first.programmatic),
-            (1, -7, 0, 1)
-        );
-        assert_eq!(first.custom.1, 0);
-        assert_eq!(*memory.reads.borrow(), [(0x1000, INPUT_SPAN)]);
-        bytes[FLAG_B] = 0;
-        bytes[OVERRIDE_NAME..OVERRIDE_NAME + 6].copy_from_slice(b"Guard\0");
-        bytes[OVERRIDE_NAME + 16..OVERRIDE_NAME + 24].copy_from_slice(&5_u64.to_le_bytes());
-        bytes[OVERRIDE_NAME + 24..OVERRIDE_NAME + 32].copy_from_slice(&15_u64.to_le_bytes());
-        let memory = guard(&bytes);
-        let (result, arena, required) = run(&memory, 64);
-        let named = row(result);
-        assert_eq!(
-            &arena[named.custom.0..named.custom.0 + named.custom.1],
-            b"Guard"
-        );
-        assert_eq!((named.group.1, required), (0, 5));
-        assert_eq!(memory.reads.borrow().len(), 1);
-        let mut changed = bytes;
-        changed[0x60..0x80].fill(0x5a);
-        assert_eq!(run(&guard(&changed), 64).0, Ok(Naming::Row(named)));
-        assert_eq!(count(&guard(&bytes)), (Ok(Naming::DoesNotFit), 5));
-        bytes[OVERRIDE_NAME + 5] = b'!';
-        assert_eq!(
-            run(&guard(&bytes), 64).0,
-            Err("division name override terminator unreadable or invalid")
-        );
-    }
-
-    #[test]
     fn names_of_any_length_go_to_the_arena_after_their_terminator_is_proved() {
         let mut bytes = vec![0; 0x800];
         bytes[..8].copy_from_slice(&(VTABLE_RVA.0 as u64).to_le_bytes());

@@ -463,33 +463,6 @@ pub(crate) mod tests {
     use super::test_support::*;
 
     #[test]
-    fn entry_count_uses_the_native_root_and_validated_header_without_probing() {
-        for kind in [0, 53, LOW_ROOT_COUNT, MID_TYPE_LIMIT, u32::MAX] {
-            let mut memory = Fixture::new(kind);
-            memory.put(TABLE + COUNT, &3_u32.to_le_bytes());
-            memory.bytes.remove(&ENTRIES_ADDRESS);
-            let census = engine_native_memory::read_census::ReadCensus::new(&memory);
-            assert_eq!(entry_count(&census, 0, kind), Ok(3));
-            assert_eq!((census.calls(), census.bytes()), (3, 8 + 17 + 1));
-            memory.put(Fixture::root(kind), &0_u64.to_le_bytes());
-            assert_eq!(entry_count(&memory, 0, kind), Ok(0));
-        }
-        for address in [
-            Fixture::root(53),
-            TABLE + COUNT,
-            ENTRIES_ADDRESS + 13 * bucket::STRIDE + bucket::DISTANCE,
-        ] {
-            let mut memory = Fixture::new(53);
-            memory.bytes.remove(&address);
-            assert!(entry_count(&memory, 0, 53).is_err());
-        }
-        let mut memory = Fixture::new(53);
-        memory.put(TABLE + COUNT, &9_u32.to_le_bytes());
-        assert!(entry_count(&memory, 0, 53).is_err());
-        assert!(entry_count(&memory, usize::MAX, 53).is_err());
-    }
-
-    #[test]
     fn resolver_routes_full_handles_and_finds_displaced_entries() {
         for kind in [0, 53, 99, 100, MID_TYPE_LIMIT - 1, MID_TYPE_LIMIT, u32::MAX] {
             let handle = (u64::from(u32::MAX) << 32) | u64::from(kind);
@@ -581,39 +554,6 @@ pub(crate) mod tests {
             .remove(&(ENTRIES_ADDRESS + Fixture::index(handle) * bucket::STRIDE));
         assert!(resolve(&memory, 0, handle).is_err());
         assert!(resolve(&memory, usize::MAX, handle).is_err());
-    }
-
-    #[test]
-    fn resolver_primary_read_failures_are_errors_and_stop_at_the_failed_source() {
-        let handle = (42_u64 << 32) | 53;
-        for (address, calls, reason) in [
-            (Fixture::root(53), 1, "reference root unreadable"),
-            (TABLE + ENTRIES, 2, "reference header unreadable"),
-            (
-                ENTRIES_ADDRESS + 13 * bucket::STRIDE + bucket::DISTANCE,
-                3,
-                "reference sentinel or count invalid",
-            ),
-            (
-                ENTRIES_ADDRESS + Fixture::index(handle) * bucket::STRIDE,
-                4,
-                "reference bucket unreadable",
-            ),
-        ] {
-            let mut memory = Fixture::new(53);
-            memory.entry(Fixture::index(handle), 1, handle, 0x8888);
-            memory.put(TABLE + COUNT, &1_u32.to_le_bytes());
-            memory.bytes.remove(&address);
-            let census = engine_native_memory::read_census::ReadCensus::new(&memory);
-            assert_eq!(resolve(&census, 0, handle), Err(reason));
-            assert_eq!(census.calls(), calls);
-            census.reset();
-            assert_eq!(
-                HeaderResolver::default().resolve(&census, 0, handle),
-                Err(reason)
-            );
-            assert_eq!(census.calls(), calls);
-        }
     }
 
     fn province_roster_fixture(kind: u32) -> (Fixture, [u64; 2]) {

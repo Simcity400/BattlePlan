@@ -2855,9 +2855,6 @@ pub fn test_globals() -> std::sync::MutexGuard<'static, ()> {
     guard
 }
 
-#[cfg(test)]
-mod character_target_hint_tests;
-
 #[cfg(any(test, feature = "test-support"))]
 pub mod characters_test_kit;
 

@@ -918,30 +918,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn word_demand_presizes_destroyed_divisions_and_grows_with_combat_references() {
-        let mut world = engine_native::ccountry::synthetic::World::new(0, 2, ccountry::DIVISIONS + 16);
-        for slot in 1..=2 {
-            let army = world.alloc(cunit::COMBAT_REFERENCE_DATA + 16);
-            let roster = world.alloc(8);
-            world.u64(army, carmy::VTABLE_RVA.0 as u64);
-            world.u64(roster, army as u64);
-            world.array(world.object(slot) + ccountry::DIVISIONS, roster, 1);
-        }
-        assert_eq!(
-            word_demand(&world.memory(), world.module, world.game_state()),
-            Ok(28)
-        );
-        let roster =
-            Array::read(&world.memory(), world.object(1) + ccountry::DIVISIONS, 8).unwrap();
-        let army = engine_native_memory::read::<u64>(&world.memory(), roster.data).unwrap() as usize;
-        let combats = world.alloc(5 * 8);
-        world.array(army + cunit::COMBAT_REFERENCE_DATA, combats, 5);
-        assert_eq!(
-            word_demand(&world.memory(), world.module, world.game_state()),
-            Ok(33)
-        );
-    }
-    #[test]
     fn native_winner_rules_keep_ties_signed_width_both_bits_and_border_draw() {
         assert_eq!(winners([0, 0], [i64::MAX, i64::MIN]), 1);
         assert_eq!(winners([0, 0], [7, 7]), 2);

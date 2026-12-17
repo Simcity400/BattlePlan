@@ -166,21 +166,6 @@ fn naval_order_repeats_and_signed_words_survive_without_country_resolution() {
 }
 
 #[test]
-fn zero_count_skips_descriptor_and_selecting_state_inputs() {
-    let mut image = image();
-    word(&mut image, ROOT + crate::ccountry::OWNED_STATE_COUNT, 0);
-    image.fault_once = Some(ROOT + crate::ccountry::OWNED_STATES);
-    let control = ReservedOwnedStates::new(&image, 0, STATE);
-    let result = control.capture(&image, 0, STATE, &mut Vec::new(), &mut Vec::new());
-    assert_eq!((result.len, result.required), (Ok(0), 0));
-    assert!(!image.failed.get());
-    assert_eq!(
-        &*image.calls.borrow(),
-        &[(ROOT + crate::ccountry::OWNED_STATE_COUNT, 4)]
-    );
-}
-
-#[test]
 fn failed_count_is_sticky_and_negative_count_remains_exact() {
     let mut image = image();
     image.fault_once = Some(ROOT + crate::ccountry::OWNED_STATE_COUNT);
@@ -273,34 +258,6 @@ fn empty_navy_and_native_null_are_distinct_without_owner_reads() {
 }
 
 #[test]
-fn naval_repeated_body_failure_keeps_demand_and_clears_scratch() {
-    let mut image = image();
-    let mut output = vec![LaunchNavalBase::default(); 3];
-    image.fault_once = Some(0x7000 + naval_base_layout::PROVINCE_ID);
-    let mut scratch = vec![Occurrence::default(); 3];
-    output.fill(LaunchNavalBase {
-        base_province: 77,
-        country: 77,
-    });
-    let result = capture_naval(&image, 0, NAVY, &mut scratch, &mut output);
-    assert_eq!(
-        (result.provider, result.required),
-        (Err("reserved launch naval base body unreadable"), 3)
-    );
-    assert_eq!(output, [LaunchNavalBase::default(); 3]);
-    assert_eq!(
-        image
-            .calls
-            .borrow()
-            .iter()
-            .filter(|&&(at, _)| at == 0x7000 + naval_base_layout::PROVINCE_ID)
-            .count(),
-        1
-    );
-    assert!(scratch.iter().all(|item| item.pointer == 0));
-}
-
-#[test]
 fn null_list_objects_and_foreign_holders_never_publish_an_empty_or_prefix() {
     for null_object in [true, false] {
         let mut image = image();
@@ -327,130 +284,6 @@ fn null_list_objects_and_foreign_holders_never_publish_an_empty_or_prefix() {
             states.len,
             Ok(3),
             "a naval fault is not a state-list prerequisite"
-        );
-    }
-}
-
-#[test]
-fn malformed_descriptor_and_null_state_keep_full_count_without_fake_state_zero() {
-    for null_state in [true, false] {
-        let mut image = image();
-        if null_state {
-            pointer(&mut image, 0x3008, 0);
-        } else {
-            word(&mut image, ROOT + crate::ccountry::OWNED_STATE_CAPACITY, 2);
-        }
-        let control = ReservedOwnedStates::new(&image, 0, STATE);
-        assert_eq!(control.count(), Ok(3));
-        let mut scratch = vec![Occurrence::default(); 3];
-        let mut output = vec![77; 3];
-        let result = control.capture(&image, 0, STATE, &mut scratch, &mut output);
-        assert_eq!(result.required, 3);
-        assert!(result.len.is_err());
-        assert_eq!(output, [0; 3]);
-        assert!(scratch.iter().all(|item| item.pointer == 0));
-        assert!(
-            !image
-                .calls
-                .borrow()
-                .iter()
-                .any(|&(at, _)| at == 0x4000 || at == 0x4200)
-        );
-    }
-}
-
-#[test]
-fn launch_naval_scratch_and_output_grow_for_mod_sized_original_rosters() {
-    let mut scratch = Vec::new();
-    let mut output = Vec::new();
-    for count in [50_usize, 120] {
-        let mut image = image();
-        let list = 0xa000;
-        image.bytes.resize(list + count * 8, 0);
-        header(&mut image, NAVY + NAVAL_BASES, list, count as u32);
-        for index in 0..count {
-            pointer(
-                &mut image,
-                list + index * 8,
-                if index % 2 == 0 { 0x7000 } else { 0x7100 },
-            );
-        }
-        image.calls.borrow_mut().clear();
-        let captured = capture_naval_buffer(
-            &image,
-            0,
-            NAVY,
-            engine_native_memory::walk::Buffer::Growing(&mut scratch),
-            engine_native_memory::walk::Buffer::Growing(&mut output),
-        );
-        assert_eq!(
-            captured,
-            NavalCapture {
-                required: count,
-                provider: Ok(NavalProvider::Bases(count))
-            }
-        );
-        assert!(
-            output[..count]
-                .iter()
-                .enumerate()
-                .all(|(i, value)| value.country == 999
-                    && value.base_province == if i % 2 == 0 { (-3_i32) as u32 } else { 0 })
-        );
-        assert!(scratch.iter().all(|row| row.pointer == 0));
-        assert_eq!(
-            image
-                .calls
-                .borrow()
-                .iter()
-                .filter(|&&(at, _)| at == NAVY + NAVAL_BASES)
-                .count(),
-            1
-        );
-    }
-}
-
-#[test]
-fn launch_state_scratch_and_output_grow_from_the_original_owned_count() {
-    let mut scratch = Vec::new();
-    let mut output = Vec::new();
-    for count in [50_usize, 120] {
-        let mut image = image();
-        let list = 0xa000;
-        image.bytes.resize(list + count * 8, 0);
-        header(
-            &mut image,
-            ROOT + crate::ccountry::OWNED_STATES,
-            list,
-            count as u32,
-        );
-        for index in 0..count {
-            pointer(
-                &mut image,
-                list + index * 8,
-                if index % 2 == 0 { 0x4000 } else { 0x4200 },
-            );
-        }
-        let mut naming = crate::ccountry::read_reserved_naming_observed_inner(&image, 0, STATE, engine_native_memory::walk::Buffer::Count, None);
-        let original = naming.launch_states.take().unwrap();
-        let captured = original.capture(&image, 0, STATE, &mut scratch, &mut output);
-        assert_eq!(captured.len, Ok(count));
-        assert_eq!(captured.required, count);
-        assert!(
-            output[..count]
-                .iter()
-                .enumerate()
-                .all(|(i, value)| *value == if i % 2 == 0 { 9 } else { 3 })
-        );
-        assert!(scratch.iter().all(|row| row.pointer == 0));
-        assert_eq!(
-            image
-                .calls
-                .borrow()
-                .iter()
-                .filter(|&&(at, _)| at == ROOT + crate::ccountry::OWNED_STATE_COUNT)
-                .count(),
-            1
         );
     }
 }

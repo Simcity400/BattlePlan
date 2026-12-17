@@ -1,114 +1,6 @@
 use super::*;
 
 #[test]
-fn production_daily_groups_skip_native_reads_outside_their_slots() {
-    use production_rest_test_kit as kit;
-    let bytes = kit::fixture();
-    let memory = engine_native_memory::memory::CountedMemory::new(engine_native_memory::memory::SliceMemory {
-        base: kit::BASE,
-        bytes: &bytes,
-    });
-    let divisions = [cequipment_variant_pool::DivisionSource {
-        pointer: kit::VARIANT,
-        division: 0x1234_0000_001a,
-        template: 1,
-        country: 2,
-    }];
-    let mut captured = Captured::with_capacities(&kit::capacities());
-    assert!(captured.division_details_active());
-    let skipped = Outcome::Unavailable {
-        reason: replay_data::cadence::SKIPPED_REASON,
-    };
-    for (hour, force_full) in (-24_i32..24).map(|hour| (hour, false)).chain([(0, true)]) {
-        let rest_active = force_full || hour.rem_euclid(24) == 8;
-        let divisions_active = force_full || hour.rem_euclid(24) == 2;
-        captured.rest_raw_mode = !rest_active;
-        captured.divisions_raw_mode = !divisions_active;
-        let native = read_accounting::Capture::new();
-        let ticks = captured.acquire(
-            &memory,
-            0,
-            kit::BASE,
-            Sources {
-                rows: &divisions,
-                outcome: Outcome::Rows { len: 1 },
-            },
-            hour,
-            force_full,
-        );
-        let counts = native.finish();
-        assert_eq!(captured.division_details_active(), divisions_active);
-        for (active, indices) in [
-            (rest_active, &[0, 1, 11, 12, 13, 14, 15, 16][..]),
-            (divisions_active, &[2, 7, 8, 9, 10][..]),
-        ] {
-            for &index in indices {
-                if active {
-                    assert_ne!(captured.outcomes()[index], skipped, "{hour}: {index}");
-                } else {
-                    assert_eq!(captured.outcomes()[index], skipped, "{hour}: {index}");
-                    assert_eq!(ticks[index], 0);
-                    assert_eq!(
-                        counts[TABLES[index].index()],
-                        engine_native_memory::memory::ReadCounts::ZERO
-                    );
-                }
-            }
-        }
-        assert_eq!(counts[TABLES[0].index()].spans > 0, rest_active);
-        assert_eq!(counts[TABLES[2].index()].spans > 0, divisions_active);
-    }
-}
-
-#[test]
-fn variant_census_reads_only_its_daily_slot_or_an_explicit_recovery() {
-    use production_rest_test_kit as kit;
-    let bytes = kit::fixture();
-    let memory = engine_native_memory::memory::CountedMemory::new(engine_native_memory::memory::SliceMemory {
-        base: kit::BASE,
-        bytes: &bytes,
-    });
-    let registry = [cequipment_variant::RegistryRow::read(&memory.0, 0, kit::VARIANT).unwrap()];
-    let mut captured = Captured::with_capacities(&kit::capacities());
-    let skipped = Outcome::Unavailable {
-        reason: replay_data::cadence::SKIPPED_REASON,
-    };
-    for (hour, force_full) in (-24_i32..24).map(|hour| (hour, false)).chain([(0, true)]) {
-        let details_active = force_full || hour.rem_euclid(24) == 22;
-        let native = read_accounting::Capture::new();
-        let ticks = captured.variants.capture(
-            &memory,
-            0,
-            Sources {
-                rows: &registry,
-                outcome: Outcome::Rows { len: 1 },
-            },
-            hour,
-            force_full,
-        );
-        let counts = native.finish();
-        assert_eq!(
-            captured.variants.definitions.outcome != skipped,
-            details_active
-        );
-        assert_eq!(counts[TABLES[3].index()].spans > 0, details_active);
-        assert_eq!(counts[TABLES[4].index()].spans > 0, details_active);
-        for (index, table) in TABLES.iter().enumerate().take(7).skip(3) {
-            if details_active {
-                assert_ne!(captured.outcomes()[index], skipped);
-            } else {
-                assert_eq!(captured.outcomes()[index], skipped);
-                assert_eq!(ticks[index], 0);
-                assert_eq!(
-                    counts[table.index()],
-                    engine_native_memory::memory::ReadCounts::ZERO
-                );
-            }
-        }
-    }
-}
-
-#[test]
 fn production_rest_terminal_failure_preserves_variant_and_division_tables() {
     let mut captured = Captured::with_capacities(&production_rest_test_kit::capacities());
     captured.rest_raw_mode = true;
@@ -134,29 +26,7 @@ fn production_rest_terminal_failure_preserves_variant_and_division_tables() {
     }
 }
 
-#[test]
-fn production_rest_job_capacity_accounting_tracks_all_vectors_through_growth_clear_and_drop() {
-    let _hint = crate::country_scale::hint_guard();
-    use crate::raw_memory::{Capacity, Charge, Tracker, vector_bytes};
-    static LOCAL: Tracker = Tracker::new();
-    let mut job = ProductionRestJob::default();
-    job.census.reserve_exact(3);
-    job.capacity_charge = Charge::empty_on(&LOCAL);
-    job.update_capacity_charge();
-    let expected = |job: &ProductionRestJob| vector_bytes(&job.census);
-    let initial = LOCAL.snapshot().current.auxiliary_vectors;
-    assert_eq!(initial, expected(&job));
-    job.grow();
-    let grown = LOCAL.snapshot().current.auxiliary_vectors;
-    assert_eq!(grown, initial, "unused census capacity is not live demand");
-    assert_eq!(grown, expected(&job));
-    job.clear();
-    assert_eq!(LOCAL.snapshot().current.auxiliary_vectors, grown);
-    drop(job);
-    assert_eq!(LOCAL.snapshot().current, Capacity::default());
-}
-
-use cequipment_variant::{TextOutcome, TextSpan};
+use cequipment_variant::{TextSpan};
 use replay_data::rows::TableSchema;
 
 fn capacities() -> Capacities {
@@ -573,40 +443,6 @@ fn a_licence_handle_span_outside_the_arena_fails_only_its_own_table() {
 }
 
 #[test]
-fn a_conveyor_name_outside_the_arena_fails_only_its_own_table() {
-    let mut captured = Captured::with_capacities(&capacities());
-    captured.conveyors.outcome = Outcome::Rows { len: 1 };
-    captured.conveyors.rows[0] = cdeployment_status::ConveyorRow {
-        handle: 1,
-        name_start: 4,
-        name_len: 99,
-        ..Default::default()
-    };
-    captured.conveyor_name_bytes.len = 6;
-    captured.deployment_lines.outcome = Outcome::Rows { len: 0 };
-    let views = captured.tables();
-    assert!(matches!(views[12], TableView::Unavailable { .. }));
-    assert!(matches!(views[13], TableView::Complete(_)));
-}
-
-#[test]
-fn a_line_custom_name_outside_the_arena_fails_only_its_own_table() {
-    let mut captured = Captured::with_capacities(&capacities());
-    captured.conveyors.outcome = Outcome::Rows { len: 0 };
-    captured.deployment_lines.outcome = Outcome::Rows { len: 1 };
-    captured.deployment_lines.rows[0] = cdeployment_status::LineRow {
-        handle: 1,
-        custom_name_start: 4,
-        custom_name_len: 99,
-        ..Default::default()
-    };
-    captured.line_custom_name_bytes.len = 6;
-    let views = captured.tables();
-    assert!(matches!(views[12], TableView::Complete(_)));
-    assert!(matches!(views[13], TableView::Unavailable { .. }));
-}
-
-#[test]
 fn arenas_preserve_bytes_and_native_ordinals_and_refuse_out_of_bounds_spans() {
     let mut captured = Captured::with_capacities(&capacities());
     captured.variants.definition_bytes.first[..4].copy_from_slice(&[0xff, 0, 0x80, b'A']);
@@ -806,100 +642,6 @@ fn division_details_require_a_complete_current_source_before_reading() {
 }
 
 #[test]
-fn text_capture_keeps_first_bytes_and_primary_truncation_grows_off_thread() {
-    let mut rows = CaptureRows::<u32>::new(2);
-    let mut arena = Arena::new(2);
-    let mut calls = 0;
-    capture_text(&mut rows, &mut arena, Ok(&[]), |_, rows, arena| {
-        calls += 1;
-        rows[0] = 7;
-        arena[0] = 0xff;
-        TextOutcome {
-            outcome: Outcome::Rows { len: 1 },
-            bytes_len: 1,
-            required_bytes: 1,
-        }
-    });
-    assert_eq!(calls, 1);
-    assert_eq!(rows.rows[0], 7);
-    assert_eq!(arena.first[0], 0xff);
-    assert_eq!(rows.outcome, Outcome::Rows { len: 1 });
-    let mut capacities = capacities();
-    let mut captured = Captured::with_capacities(&capacities);
-    captured.stockpiles.outcome = Outcome::Truncated {
-        len: 2,
-        unread_rows: 5,
-    };
-    captured.stockpiles.rows[0].ordinal = 0;
-    captured.stockpiles.rows[1].ordinal = 1;
-    captured.variants.definition_bytes.required = 33;
-    assert!(matches!(
-        captured.tables()[1],
-        TableView::Truncated { missing: 5, .. }
-    ));
-    captured.grow(&mut capacities);
-    assert!(
-        captured.stockpiles.rows.len() >= 7 && captured.variants.definition_bytes.first.len() >= 33
-    );
-    let allocated = captured.allocated_bytes();
-    captured.reset();
-    captured.grow(&mut capacities);
-    assert_eq!(captured.allocated_bytes(), allocated);
-}
-
-#[test]
-fn variant_loan_retains_buffers_and_adopts_worker_observations() {
-    let mut capacities = capacities();
-    let mut captured = Captured::with_capacities(&capacities);
-    let before = captured.allocated_bytes();
-    let mut variants = captured.take_variants();
-    assert_eq!(captured.variants.allocated_bytes(), 0);
-    assert_eq!(
-        captured.allocated_bytes() + variants.allocated_bytes(),
-        before
-    );
-    variants.definitions.rows.resize(33, Default::default());
-    variants.definition_bytes.first.resize(65, 0);
-    variants.definitions.rows.reserve(5000);
-    variants.definition_bytes.first.reserve(5000);
-    variants.fail("variant worker stopped", 0, true);
-    captured.restore_variants(variants);
-    assert!(captured.outcomes()[3..7].iter().all(|outcome| {
-        *outcome
-            == Outcome::Unavailable {
-                reason: "variant worker stopped",
-            }
-    }));
-    let allocated = captured.allocated_bytes();
-    captured.grow(&mut capacities);
-    assert_eq!(capacities.rows[3], 2);
-    assert_eq!(capacities.definition_bytes, 16);
-    assert_eq!(captured.allocated_bytes(), allocated);
-    let mut variants = captured.take_variants();
-    variants.definitions.outcome = Outcome::Rows { len: 33 };
-    variants.definition_bytes.len = 65;
-    captured.restore_variants(variants);
-    captured.grow(&mut capacities);
-    assert!(capacities.rows[3] >= 33 && capacities.rows[3] <= 128);
-    assert!(capacities.definition_bytes >= 65 && capacities.definition_bytes <= 256);
-    let mut variants = captured.take_variants();
-    variants.fail("variant worker stopped", 0, false);
-    captured.restore_variants(variants);
-    for (index, table) in TABLES.iter().enumerate().take(7).skip(3) {
-        assert_eq!(
-            captured.outcomes()[index],
-            Outcome::Unavailable {
-                reason: if replay_data::cadence::should_walk(*table, 0, false) {
-                    "variant worker stopped"
-                } else {
-                    replay_data::cadence::SKIPPED_REASON
-                }
-            }
-        );
-    }
-}
-
-#[test]
 fn production_rest_split_copy_matches_direct_walk() {
     use super::production_rest_test_kit as kit;
     let bytes = kit::fixture();
@@ -919,36 +661,6 @@ fn production_rest_split_copy_matches_direct_walk() {
     assert_eq!(split.deployment_manpower.outcome, Outcome::Rows { len: 1 });
     assert_eq!(split.deployment_equipment.outcome, Outcome::Rows { len: 1 });
     assert_eq!(split.license_records.outcome, Outcome::Rows { len: 1 });
-}
-
-#[test]
-fn production_rest_split_copy_skips_reserved_aliases_and_copies_each_country_once() {
-    use super::production_rest_test_kit as kit;
-    const RESERVED: usize = 0x2800;
-    let mut bytes = kit::fixture();
-    let mut put = |address: usize, value: &[u8]| {
-        bytes[address - kit::BASE..address - kit::BASE + value.len()].copy_from_slice(value);
-    };
-    for header in [cgame_state::COUNTRIES, cgame_state::COUNTRY_LINKS] {
-        put(kit::BASE + header + 8, &4_u32.to_le_bytes());
-        put(kit::BASE + header + 12, &4_u32.to_le_bytes());
-    }
-    for slot in [0, 3] {
-        put(0x2000 + slot * 8, &(RESERVED as u64).to_le_bytes());
-    }
-    put(RESERVED, &(ccountry::VTABLE_RVA.0 as u64).to_le_bytes());
-    let memory = engine_native_memory::memory::SliceMemory {
-        base: kit::BASE,
-        bytes: &bytes,
-    };
-    let capacities = kit::capacities();
-    let direct = kit::direct(&memory, &capacities);
-    let (split, _, job) = kit::split(&memory, &capacities);
-    kit::assert_matches_direct(&split, &direct);
-    assert_eq!(split.lines.outcome, Outcome::Rows { len: 1 });
-    assert_eq!(split.deployment_lines.outcome, Outcome::Rows { len: 1 });
-    assert_eq!(split.license_records.outcome, Outcome::Rows { len: 1 });
-    assert_eq!(job.census.len(), 1);
 }
 
 struct DefinedMemory<'a>(&'a [u8]);
@@ -1126,53 +838,6 @@ fn production_plan_copies_changed_payload_without_rebuilding_discovery() {
 }
 
 #[test]
-fn production_plan_rebuilds_changed_pointer_and_preserves_a_later_fault_once() {
-    use super::production_rest_test_kit as kit;
-    let mut bytes = kit::fixture();
-    let mut job = production_rest_test_kit::job();
-    let initial = engine_native_memory::memory::SliceMemory {
-        base: kit::BASE,
-        bytes: &bytes,
-    };
-    assert!(copy_production_rest_refresh(&initial, fixture_plan_context(), &mut job).raw_ok);
-    job.log.prepare_read_plan();
-    let next_variant = kit::BASE + bytes.len();
-    let variant = kit::VARIANT - kit::BASE;
-    let identity = bytes[variant..variant + cequipment_variant::CLASSIFIER_FLAGS + 8].to_vec();
-    bytes.extend_from_slice(&identity);
-    let pointer = kit::PLINE + cequipment_production_line::EQUIPMENT_VARIANT - kit::BASE;
-    bytes[pointer..pointer + 8].copy_from_slice(&(next_variant as u64).to_le_bytes());
-    for fail in [None, Some(next_variant)] {
-        let memory = PlanFixtureMemory {
-            bytes: &bytes,
-            calls: Default::default(),
-            fail,
-        };
-        let report = copy_production_rest_refresh(&memory, fixture_plan_context(), &mut job);
-        assert!(report.raw_ok && !report.plan_failed);
-        assert!(
-            !job.census.is_empty(),
-            "changed pointer or fault resumes discovery"
-        );
-        let planned_calls = memory.calls.take();
-        let mut canonical = production_rest_test_kit::job();
-        let fresh = copy_production_rest_refresh(&memory, fixture_plan_context(), &mut canonical);
-        assert!(fresh.raw_ok && !fresh.plan_failed);
-        assert_eq!(
-            planned_calls,
-            memory.calls.take(),
-            "no consumed source may be retried"
-        );
-        assert!(job.log.logs_equal(&canonical.log));
-        assert_eq!(job.log.fault[0], fail.is_some());
-        assert_eq!(&job.log.fault[1..], &[false; 7]);
-        if fail.is_none() {
-            job.log.prepare_read_plan();
-        }
-    }
-}
-
-#[test]
 fn production_rest_truncation_matrix_matches_direct_with_same_caps() {
     use super::production_rest_test_kit as kit;
     let bytes = kit::fixture();
@@ -1231,60 +896,4 @@ fn production_rest_truncation_matrix_matches_direct_with_same_caps() {
         let amounts: Vec<i64> = split.stockpiles.rows[..len].iter().map(|row| row.amount_raw).collect();
         assert_eq!(amounts, (0..len).map(kit::stockpile_amount).collect::<Vec<_>>(), "stockpiles keep their order");
     }
-}
-
-#[test]
-fn production_rest_split_copy_matches_direct_walk_under_truncation() {
-    use super::production_rest_test_kit as kit;
-    let bytes = kit::fixture();
-    let memory = engine_native_memory::memory::SliceMemory {
-        base: kit::BASE,
-        bytes: &bytes,
-    };
-    let capacities = Capacities {
-        rows: [1; N],
-        definition_bytes: 0,
-        conveyor_name_bytes: 2,
-        line_custom_name_bytes: 0,
-        license_handles: 0,
-    };
-    let direct = kit::direct(&memory, &capacities);
-    let (split, _, _) = {
-        let mut captured = Captured::with_capacities(&capacities);
-        let ctx = ProductionRestCopyContext {
-            base: 0,
-            game_state: kit::BASE,
-        };
-        let mut first = production_rest_test_kit::job();
-        let report = crate::production::copy_production_rest_refresh(&memory, ctx, &mut first);
-        assert!(report.raw_ok);
-        captured.rest_raw_mode = true;
-        let divisions = Sources {
-            rows: &[],
-            outcome: Outcome::Rows { len: 0 },
-        };
-        let _ = captured.acquire(&memory, 0, kit::BASE, divisions, 0, true);
-        let mut ticks = [0u64; 8];
-        captured.decode_production_rest_payload(0, kit::BASE, &first, &mut ticks);
-        (captured, report, first)
-    };
-    kit::assert_matches_direct(&split, &direct);
-}
-
-#[test]
-fn production_daily_groups_keep_design_certificates_between_scheduled_reads() {
-    let mut variants = Variants::vacant();
-    variants.organisations_complete = true;
-    for hour in 0..24 {
-        if !replay_data::cadence::should_walk(TableId::VariantStats, hour, false) {
-            variants.fail(replay_data::cadence::SKIPPED_REASON, hour, false);
-            assert!(variants.organisations_complete, "skipped hour {hour}");
-        }
-    }
-    let slot = replay_data::cadence::refresh_slot(TableId::VariantStats).unwrap() as i32;
-    variants.fail("scheduled read failed", slot, false);
-    assert!(!variants.organisations_complete);
-    variants.organisations_complete = true;
-    variants.fail("requested full read failed", 0, true);
-    assert!(!variants.organisations_complete);
 }

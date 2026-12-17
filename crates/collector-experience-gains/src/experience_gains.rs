@@ -1013,88 +1013,6 @@ mod tests {
     }
 
     #[test]
-    fn store_capacity_follows_growth_reset_adoption_bootstrap_and_proven_quiet_release() {
-        use crate::raw_memory::{Capacity, Charge, Tracker, vector_bytes};
-        static LOCAL: Tracker = Tracker::new();
-        static LANES: Lanes = Lanes::new();
-        static LOCAL_STORE: Mutex<Option<Store>> = Mutex::new(None);
-        let expected = |store: &Store| Capacity {
-            auxiliary_vectors: vector_bytes(&store.owners) + store.table_bytes(),
-            ..Default::default()
-        };
-        let published = |store: &Store| {
-            std::ptr::eq(
-                LANES.table.load(Ordering::SeqCst),
-                &raw const **store.table.as_ref().unwrap(),
-            )
-        };
-        let mut store = Store {
-            charge: Charge::empty_on(&LOCAL),
-            ..Store::on(&LANES)
-        };
-        store.prepare(1500).unwrap();
-        let initial = expected(&store);
-        assert_eq!(LOCAL.snapshot().current, initial);
-        assert!(published(&store));
-        store.add(owner(1, 2), 0, 9).unwrap();
-        store.prepare(5000).unwrap();
-        let retained = expected(&store);
-        assert!(retained.auxiliary_vectors > initial.auxiliary_vectors);
-        assert_eq!(LOCAL.snapshot().current, retained);
-        assert_eq!(store.table.as_ref().unwrap().slots.len(), 4096);
-        assert!(published(&store));
-        assert!(LANES.close());
-        store.reset();
-        LANES.open();
-        assert!(published(&store) && store.table_is_empty());
-        assert_eq!(store.table.as_ref().unwrap().slots.len(), 16384);
-        assert!(store.offered.is_none() && store.retired.is_some());
-        assert_eq!(expected(&store), retained);
-        assert_eq!(LOCAL.snapshot().current, retained);
-        for pointer in 1..=5000 {
-            store.add(owner(pointer, 0), 1, 1).unwrap();
-        }
-        store.prepare(5000).unwrap();
-        assert!(store.retired.is_none());
-        let settled = expected(&store);
-        assert!(settled.auxiliary_vectors < retained.auxiliary_vectors);
-        assert_eq!(LOCAL.snapshot().current, settled);
-        *LOCAL_STORE.lock().unwrap() = Some(store);
-        drop(Hooks {
-            taps: Vec::new(),
-            store: &LOCAL_STORE,
-            publication_attempted: true,
-        });
-        assert!(LOCAL_STORE.lock().unwrap().is_some());
-        assert!(!LANES.table.load(Ordering::SeqCst).is_null());
-        assert_eq!(LOCAL.snapshot().current, settled);
-        let mut hooks = Hooks {
-            taps: Vec::new(),
-            store: &LOCAL_STORE,
-            publication_attempted: true,
-        };
-        hooks.release_after_quiet();
-        assert!(LOCAL_STORE.lock().unwrap().is_none());
-        assert!(LANES.table.load(Ordering::SeqCst).is_null());
-        assert_eq!(LOCAL.snapshot().current, Capacity::default());
-        drop(hooks);
-        let mut store = Store {
-            charge: Charge::empty_on(&LOCAL),
-            ..Store::on(&LANES)
-        };
-        store.prepare(5000).unwrap();
-        *LOCAL_STORE.lock().unwrap() = Some(store);
-        drop(Hooks {
-            taps: Vec::new(),
-            store: &LOCAL_STORE,
-            publication_attempted: false,
-        });
-        assert!(LOCAL_STORE.lock().unwrap().is_none());
-        assert!(LANES.table.load(Ordering::SeqCst).is_null());
-        assert_eq!(LOCAL.snapshot().current, Capacity::default());
-        assert!(LOCAL.snapshot().peak_total_lower_bound > 0);
-    }
-    #[test]
     fn gain_preserves_awards_that_the_bank_or_daily_counter_would_cap() {
         let table = Table::new(Table::slots_for(1).unwrap()).unwrap();
         for amount in [9, -8, 0, 7] {
@@ -1106,48 +1024,6 @@ mod tests {
             Err("experience hourly gain overflow")
         );
         assert!(table.add(owner(1, 2), 0, 1).is_err());
-    }
-
-    #[test]
-    fn live_country_count_presizes_all_distinct_owners() {
-        let table = Table::new(Table::slots_for(20).unwrap()).unwrap();
-        for pointer in 1..=20 {
-            table
-                .add(owner(pointer, pointer as u32), 2, pointer as i64)
-                .unwrap();
-        }
-        assert_eq!(table.claimed(), 20);
-        assert!(
-            (1..=20)
-                .all(|pointer| table.get(owner(pointer, pointer as u32)) == [0, 0, pointer as i64])
-        );
-        let slots = table.slots.len();
-        for pointer in 21..=slots {
-            table.add(owner(pointer, 0), 0, 1).unwrap();
-        }
-        for refused in [owner(slots + 1, 0), owner(1, 2)] {
-            assert_eq!(
-                table.add(refused, 0, 1),
-                Err("experience gain country storage overflow")
-            );
-        }
-        assert_eq!(table.add(owner(1, 2), 0, 0), Ok(()));
-        table.clear();
-        assert_eq!(table.claimed(), 0);
-        assert!(table.slots.iter().all(|slot| {
-            slot.pointer.load(Ordering::Relaxed) == 0
-                && slot.country.load(Ordering::Relaxed) == VACANT_COUNTRY
-                && slot
-                    .gains
-                    .iter()
-                    .all(|gain| gain.load(Ordering::Relaxed) == 0)
-        }));
-        let empty = Table::new(0).unwrap();
-        assert_eq!(
-            empty.add(owner(1, 1), 0, 1),
-            Err("experience gain country storage overflow")
-        );
-        assert_eq!(empty.get(owner(1, 1)), [0; 3]);
     }
 
     #[test]

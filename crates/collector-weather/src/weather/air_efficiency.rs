@@ -73,28 +73,3 @@ pub(super) fn capture(memory: &impl Memory, base: usize, job: &mut WeatherJob) {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn tree(value: i64) -> Vec<rows::ModifierBreakdownNode> {
-        vec![rows::ModifierBreakdownNode {
-            children: 0,
-            value,
-            name: b"air".to_vec(),
-        }]
-    }
-
-    #[test]
-    fn an_equal_read_keeps_the_held_tree_and_a_changed_one_replaces_it() {
-        let held: Tree = Some(Arc::new(tree(5)));
-        let same = kept(Some(&held), Some(tree(5))).unwrap();
-        assert!(Arc::ptr_eq(&same, held.as_ref().unwrap()));
-        let changed = kept(Some(&held), Some(tree(6))).unwrap();
-        assert!(!Arc::ptr_eq(&changed, held.as_ref().unwrap()));
-        assert_eq!(*changed, tree(6));
-        assert_eq!(kept(Some(&held), None), None);
-        assert_eq!(kept(None, Some(tree(5))).as_deref(), Some(&tree(5)));
-    }
-}

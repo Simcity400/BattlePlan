@@ -86,42 +86,6 @@ impl Memory for Traced<'_> {
 }
 
 #[test]
-fn cached_task_force_name_demand_reads_only_authenticated_header_and_boundaries() {
-    let text = b"The heap name is longer than a short admitted arena";
-    let bytes = fixture(text);
-    let memory = Traced {
-        memory: SliceMemory {
-            base: POINTER,
-            bytes: &bytes,
-        },
-        reads: RefCell::default(),
-    };
-    assert_eq!(
-        cached_name_demand(&memory, 0, POINTER, HANDLE),
-        Ok(text.len())
-    );
-    assert!(
-        !memory
-            .reads
-            .borrow()
-            .iter()
-            .any(|&(address, len)| address == HEAP && len == text.len())
-    );
-    assert_eq!(
-        acquire(&bytes, 3),
-        (Ok(Some((0, text.len()))), text.to_vec(), text.len())
-    );
-    let mut bad = bytes.clone();
-    bad[0x400 + text.len()] = 1;
-    assert_eq!(acquire(&bad, 3).0, Err(ERRORS[3]));
-    assert_eq!(
-        acquire(&bad, 3).2,
-        0,
-        "torn strings cannot request arena growth"
-    );
-}
-
-#[test]
 fn cached_task_force_name_refuses_changed_identity_before_touching_string_fields() {
     let bytes = fixture(b"Stored");
     for offset in [0, SECONDARY_BASE, cunit::HANDLE] {

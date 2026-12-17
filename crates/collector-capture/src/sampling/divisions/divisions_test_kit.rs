@@ -13,8 +13,6 @@ pub(crate) const CTAB: usize = 0x11000;
 pub(crate) const C0: usize = 0x20000;
 #[cfg(test)]
 pub(crate) const C1: usize = 0x21000;
-#[cfg(test)]
-pub(crate) const P1: usize = 0x24000;
 pub(crate) const A1: usize = 0x30000;
 #[cfg(test)]
 pub(crate) const A2: usize = 0x31000;

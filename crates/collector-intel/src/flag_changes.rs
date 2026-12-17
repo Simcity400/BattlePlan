@@ -132,10 +132,6 @@ pub fn active() -> usize {
     WATCHES.registry.active() + WATCHES.structure.active()
 }
 
-#[cfg(test)]
-pub(crate) fn capacity() -> usize {
-    WATCHES.registry.capacity()
-}
 
 #[cfg(test)]
 pub(crate) fn test_globals() -> std::sync::MutexGuard<'static, ()> {

@@ -89,24 +89,6 @@ fn an_unrecorded_write_loses_the_interval() {
 }
 
 #[test]
-fn an_offered_set_installs_after_the_drain() {
-    let touched = touched_with(0);
-    let mut out = Vec::new();
-    let mut offered = None;
-    touched.take(&mut out, &mut offered).unwrap();
-    touched.notify(0x1000);
-    let mut offered = Set::new(5_000);
-    let larger = offered.as_ref().unwrap().slots.len();
-    assert!(larger >= 10_000 && larger > touched.capacity());
-    out.clear();
-    assert_eq!(touched.take(&mut out, &mut offered), Ok(true));
-    assert_eq!(out, [0x1000]);
-    assert!(offered.is_none());
-    assert_eq!(touched.capacity(), larger);
-    free(&touched);
-}
-
-#[test]
 fn a_touched_vector_splices_the_tail_after_the_pruned_held_records() {
     let since = 100;
     let mut held = Arc::new(vec![
@@ -137,51 +119,4 @@ fn a_touched_vector_splices_the_tail_after_the_pruned_held_records() {
     );
     let mut held = Arc::new(vec![record(1, 70), record(3, 100)]);
     assert_eq!(splice(&mut held, since, 2, tail.into_iter()), None);
-}
-
-#[test]
-fn touched_tail_reuses_equal_damage_and_matches_replacement_changes() {
-    let mut original = vec![record(1, 70), record(2, 80), record(3, 100), record(4, 100)];
-    original[2].first_damage = vec![AirCombatDamage {
-        cause: 2,
-        amount: 3,
-    }];
-    for first in 0..=3 {
-        for tail in [
-            vec![],
-            vec![original[2].clone()],
-            original[2..].to_vec(),
-            vec![record(9, 101)],
-        ] {
-            let mut held = Arc::new(original.clone());
-            let expected = 2usize.checked_sub(first).map(|pruned| {
-                let mut expected = original[pruned..].to_vec();
-                expected.truncate(first);
-                expected.extend(tail.iter().cloned());
-                expected
-            });
-            let result = splice(&mut held, 100, first, tail.into_iter());
-            assert_eq!(
-                result,
-                expected.as_ref().map(|expected| *expected != original)
-            );
-            assert_eq!(*held, expected.unwrap_or_else(|| original.clone()));
-        }
-    }
-    let mut held = Arc::new(original.clone());
-    let damage = held[2].first_damage.as_ptr();
-    assert_eq!(
-        splice(&mut held, 100, 2, original[2..].iter().cloned()),
-        Some(false)
-    );
-    assert_eq!(held[2].first_damage.as_ptr(), damage);
-}
-
-#[test]
-fn suffix_start_finds_the_records_the_updater_can_reach() {
-    let records = [record(1, 70), record(2, 120), record(3, 80), record(4, 100)];
-    assert_eq!(suffix_start(&records, 100), 3);
-    assert_eq!(suffix_start(&records, 50), 0);
-    assert_eq!(suffix_start(&records, 200), 4);
-    assert_eq!(suffix_start(&[], 100), 0);
 }

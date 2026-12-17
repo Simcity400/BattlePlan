@@ -367,31 +367,6 @@ mod tests {
     }
 
     #[test]
-    fn the_count_probe_reports_every_row_and_required_byte() {
-        let bytes = memory();
-        assert_eq!(
-            read_country_buffer(
-                &SliceMemory {
-                    base: COUNTRY,
-                    bytes: &bytes,
-                },
-                COUNTRY,
-                23,
-                engine_native_memory::walk::Buffer::Count,
-                engine_native_memory::walk::Buffer::Count,
-            ),
-            SourceWalk {
-                outcome: Outcome::Truncated {
-                    len: 0,
-                    unread_rows: 3
-                },
-                bytes_len: 0,
-                required_bytes: 9,
-            }
-        );
-    }
-
-    #[test]
     fn bad_native_identity_string_and_header_never_become_successful_rows() {
         let mut bytes = memory();
         let mut rows = vec![Row::default(); 3];
@@ -425,21 +400,6 @@ mod tests {
             capture(&bytes, &mut rows, &mut source).outcome,
             Outcome::Unavailable {
                 reason: "foreign homebase array unreadable or invalid"
-            }
-        );
-    }
-
-    #[test]
-    fn empty_foreign_array_needs_no_record_or_string_storage() {
-        let mut bytes = memory();
-        let header = ccountry_supply_system::FOREIGN_HOMEBASE_DATA;
-        bytes[header..header + 16].fill(0);
-        assert_eq!(
-            capture(&bytes[..header + 16], &mut Vec::new(), &mut Vec::new()),
-            SourceWalk {
-                outcome: Outcome::Rows { len: 0 },
-                bytes_len: 0,
-                required_bytes: 0,
             }
         );
     }

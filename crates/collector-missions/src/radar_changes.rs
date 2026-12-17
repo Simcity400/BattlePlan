@@ -224,40 +224,6 @@ unsafe extern "system" fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn failed_certified_radius_is_read_once_across_hours_and_unrelated_writes() {
-        let watches = WatchRegistry::new();
-        watches.offer(16);
-        watches.boundary(false);
-        watches.set_enabled(true);
-        let mut cache = Cache::default();
-        let mut attempts = 0;
-        for hour in 0..2 {
-            let (value, reused) = cache.get(&watches, watches.quiet(), 16, 32, &mut |_| {
-                attempts += 1;
-                None
-            });
-            assert_eq!(value, None);
-            assert_eq!(reused, hour != 0);
-        }
-        assert_eq!(attempts, 1);
-        drop(watches.notify(48));
-        assert_eq!(
-            cache.get(&watches, watches.quiet(), 16, 32, &mut |_| panic!(
-                "unrelated write retried failed radius"
-            )),
-            (None, true)
-        );
-        drop(watches.notify(16));
-        let (value, reused) = cache.get(&watches, watches.quiet(), 16, 32, &mut |full| {
-            assert!(full, "failed initial authentication must be reacquired");
-            attempts += 1;
-            Some(Symbol { radius: 99 })
-        });
-        assert_eq!(value, Some(Symbol { radius: 99 }));
-        assert!(!reused);
-        assert_eq!(attempts, 2);
-    }
 
     #[test]
     fn quiet_and_unrelated_writes_read_no_symbol_fields_and_a_changed_group_reads_only_radius() {

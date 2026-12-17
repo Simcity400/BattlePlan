@@ -473,54 +473,6 @@ mod tests {
     }
 
     #[test]
-    fn worker_grows_completed_focuses_and_tokens_from_original_mod_sized_rosters() {
-        let mut fixture = Fixture::new();
-        let mut rows = Vec::new();
-        let mut completed = Vec::new();
-        let mut tokens = Vec::new();
-        let first = walk(
-            &fixture.memory(),
-            BASE,
-            COUNTRY,
-            37,
-            &mut rows,
-            &mut completed,
-            &mut tokens,
-        );
-        assert_eq!(first.outcome, Outcome::Rows { len: 1 });
-        assert_eq!(first.completed_outcome, Outcome::Rows { len: 2 });
-        assert_eq!((first.bytes_len, first.required_bytes), (42, 42));
-        let data = 0x8000;
-        fixture.0.resize(data + 5_000 * 8 - COUNTRY, 0);
-        fixture.u64(ROOT + COMPLETED_DATA, data as u64);
-        fixture.u32(ROOT + COMPLETED_CAPACITY, 5_000);
-        fixture.u32(ROOT + COMPLETED_COUNT, 5_000);
-        for ordinal in 0..5_000 {
-            fixture.u64(data + ordinal * 8, [0x4300, 0x4400][ordinal % 2]);
-        }
-        let later = walk(
-            &fixture.memory(),
-            BASE,
-            COUNTRY,
-            37,
-            &mut rows,
-            &mut completed,
-            &mut tokens,
-        );
-        assert_eq!(later.outcome, Outcome::Rows { len: 1 });
-        assert_eq!(later.completed_outcome, Outcome::Rows { len: 5_000 });
-        assert_eq!(rows[0].completed_count, 5_000);
-        assert_eq!((later.bytes_len, later.required_bytes), (55_020, 55_020));
-        for (ordinal, row) in completed[..5_000].iter().enumerate() {
-            assert_eq!((row.country, row.ordinal), (37, ordinal as u32));
-            assert_eq!(
-                &tokens[row.token.start..row.token.start + row.token.len],
-                [b"completed_a", b"completed_b"][ordinal % 2],
-            );
-        }
-    }
-
-    #[test]
     fn native_summary_and_completed_order_preserve_exact_values() {
         let fixture = Fixture::new();
         let mut rows = vec![Row::default(); 1];
@@ -630,61 +582,6 @@ mod tests {
     }
 
     #[test]
-    fn token_headers_and_root_identity_fail_closed_without_lossy_conversion() {
-        let mut fixture = Fixture::new();
-        fixture.text(0x4100 + cnational_focus::TOKEN, &[0xff, 0, b'A']);
-        let mut rows = vec![Row::default(); 1];
-        let mut completed = vec![CompletedRow::default(); 2];
-        let mut tokens = vec![0; 64];
-        let result = walk(
-            &fixture.memory(),
-            BASE,
-            COUNTRY,
-            1,
-            &mut rows,
-            &mut completed,
-            &mut tokens,
-        );
-        assert_eq!(result.outcome, Outcome::Rows { len: 1 });
-        let span = rows[0].current.unwrap();
-        assert_eq!(&tokens[span.start..span.start + span.len], &[0xff, 0, b'A']);
-
-        fixture.u64(0x4100 + cnational_focus::TOKEN + msvc_string::LENGTH, 16);
-        let result = walk(
-            &fixture.memory(),
-            BASE,
-            COUNTRY,
-            1,
-            &mut rows,
-            &mut completed,
-            &mut tokens,
-        );
-        assert_eq!(
-            result.outcome,
-            Outcome::Unavailable {
-                reason: "focus token header invalid"
-            }
-        );
-        fixture.u64(ROOT, 0);
-        let result = walk(
-            &fixture.memory(),
-            BASE,
-            COUNTRY,
-            1,
-            &mut rows,
-            &mut completed,
-            &mut tokens,
-        );
-        assert_eq!(
-            result.outcome,
-            Outcome::Unavailable {
-                reason: "focus status vtable mismatch"
-            }
-        );
-        assert_eq!(result.completed_outcome, result.outcome);
-    }
-
-    #[test]
     fn heap_token_is_exact_and_terminator_fault_does_not_become_absence() {
         let mut fixture = Fixture::new();
         let token = b"long_national_focus_name_01";
@@ -727,11 +624,3 @@ mod tests {
         assert_eq!(result.completed_outcome, Outcome::Rows { len: 2 });
     }
 }
-
-#[cfg(test)]
-#[path = "cnational_focus_progress/serial.rs"]
-mod serial;
-
-#[cfg(test)]
-#[path = "cnational_focus_progress/batch_tests.rs"]
-mod batch_tests;

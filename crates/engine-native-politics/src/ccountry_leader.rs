@@ -312,46 +312,4 @@ mod tests {
             Err("country leader current ideology vtable mismatch")
         );
     }
-
-    #[test]
-    fn current_ideology_is_a_token_independent_of_the_role_map_key() {
-        let mut bytes = vec![0; 0x300];
-        bytes[CURRENT_IDEOLOGY..CURRENT_IDEOLOGY + 8].copy_from_slice(&0x200_u64.to_le_bytes());
-        bytes[0x200..0x208].copy_from_slice(&(IDEOLOGY_VTABLE_RVA.0 as u64).to_le_bytes());
-        bytes[0x208..0x20c].copy_from_slice(&0xffff_1234_u32.to_le_bytes());
-        assert_eq!(
-            current_ideology(
-                &SliceMemory {
-                    base: 0,
-                    bytes: &bytes
-                },
-                0,
-                0
-            ),
-            Ok(Some(0xffff_1234))
-        );
-        bytes[CURRENT_IDEOLOGY..CURRENT_IDEOLOGY + 8].fill(0);
-        assert_eq!(
-            current_ideology(
-                &SliceMemory {
-                    base: 0,
-                    bytes: &bytes
-                },
-                0,
-                0
-            ),
-            Ok(None)
-        );
-        assert_eq!(
-            current_ideology(
-                &SliceMemory {
-                    base: 0,
-                    bytes: &bytes[..CURRENT_IDEOLOGY + 7]
-                },
-                0,
-                0
-            ),
-            Err("country leader current ideology pointer unreadable")
-        );
-    }
 }

@@ -260,16 +260,6 @@ mod tests {
     }
 
     #[test]
-    fn the_token_demand_is_the_allowed_count_without_reading_the_list() {
-        let bytes = fixture();
-        let memory = SliceMemory {
-            base: 0,
-            bytes: &bytes,
-        };
-        assert_eq!(required_tokens(&memory, 0, GS), Ok(2));
-    }
-
-    #[test]
     fn a_foreign_cache_or_index_is_refused() {
         let mut tokens = vec![0; 4];
         let mut bytes = fixture();

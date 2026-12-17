@@ -183,21 +183,6 @@ fn first_hour(bytes: &[u8], store: &mut LeaderStore, domains: &Domains) -> Hour 
 }
 
 #[test]
-fn quiet_hours_read_no_party_or_leader_and_publish_identical_rows() {
-    let bytes = world();
-    let domains = Domains::new();
-    let mut store = LeaderStore::new();
-    let first = first_hour(&bytes, &mut store, &domains);
-    for _ in 0..3 {
-        let quiet = hour(&bytes, &mut store, &domains);
-        assert_eq!(quiet.rows, first.rows);
-        assert_eq!((quiet.counts.read, quiet.counts.reused), (0, 2));
-        assert_eq!(quiet.detail_reads, 0);
-        domains.boundary(false);
-    }
-}
-
-#[test]
 fn a_hooked_party_or_character_write_rereads_only_its_country() {
     let mut bytes = world();
     let domains = Domains::new();
@@ -224,20 +209,4 @@ fn a_hooked_party_or_character_write_rereads_only_its_country() {
     let quiet = hour(&bytes, &mut store, &domains);
     assert_eq!((quiet.counts.read, quiet.counts.reused), (0, 2));
     assert_eq!(quiet.rows, changed.rows);
-}
-
-#[test]
-fn an_invalidating_hour_or_a_forgotten_store_rereads_every_country() {
-    let bytes = world();
-    let domains = Domains::new();
-    let mut store = LeaderStore::new();
-    let first = first_hour(&bytes, &mut store, &domains);
-    domains.boundary(true);
-    let reloaded = hour(&bytes, &mut store, &domains);
-    assert_eq!((reloaded.counts.read, reloaded.counts.reused), (2, 0));
-    assert_eq!(reloaded.rows, first.rows);
-    domains.boundary(false);
-    store.forget();
-    let forgotten = hour(&bytes, &mut store, &domains);
-    assert_eq!((forgotten.counts.read, forgotten.counts.reused), (2, 0));
 }

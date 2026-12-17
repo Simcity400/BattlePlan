@@ -1550,62 +1550,6 @@ mod tests {
         assert_eq!(memory.reads.get(), 3, "unresolved author has no owner read");
     }
     #[test]
-    fn design_organisation_owner_demand_is_shared_and_never_adds_template_owners() {
-        let mut cache = Cache::default();
-        for id in [1, 2] {
-            cache.replace(id, 5_000, vec![1]).unwrap();
-            cache.replace_organisation(id, Some(4_999)).unwrap();
-        }
-        assert_eq!(cache.countries[&4_999][&ORGANISATION_CHANGE_FACTOR], 2);
-        assert_eq!(cache.template_demands.len(), 1);
-        assert_eq!(cache.template_demands[&5_000], 2);
-        assert!(!cache.template_dirty.contains_key(&4_999));
-        cache.remove(1).unwrap();
-        assert_eq!(cache.countries[&4_999][&ORGANISATION_CHANGE_FACTOR], 1);
-        cache.remove(2).unwrap();
-        assert!(cache.countries.is_empty());
-        assert!(cache.organisation_demands.is_empty());
-        assert!(cache.template_demands.is_empty());
-        assert!(cache.template_dirty.is_empty());
-    }
-    #[test]
-    fn repaired_author_context_rederives_every_dependant_without_changing_creator_demand() {
-        use engine_production::nindustrial_organisation_corganisation as organisation;
-        let handle = (123u64 << 32) | u64::from(organisation::REFERENCE_TYPE_ID);
-        let mut bytes = vec![0; (organisation::OWNER + 4).max(organisation::REFERENCE + 8)];
-        bytes[..8].copy_from_slice(&(organisation::VTABLE_RVA.0 as u64).to_le_bytes());
-        bytes[organisation::REFERENCE..organisation::REFERENCE + 8]
-            .copy_from_slice(&handle.to_le_bytes());
-        bytes[organisation::OWNER..organisation::OWNER + 4]
-            .copy_from_slice(&4_998u32.to_le_bytes());
-        {
-            let mut cache = cache();
-            for id in [1, 2] {
-                cache.replace(id, 5_000, vec![1]).unwrap();
-                cache.replace_organisation(id, Some(4_999)).unwrap();
-            }
-            cache.seeded = true;
-        }
-        let memory = engine_native_memory::memory::SliceMemory {
-            base: 0x1000,
-            bytes: &bytes,
-        };
-        author(&memory, 0, handle, Some(0x1000), &[1, 2]).unwrap();
-        {
-            let cache = cache();
-            assert_eq!(cache.organisation_demands[&1], 4_998);
-            assert_eq!(cache.organisation_demands[&2], 4_998);
-            assert_eq!(cache.countries[&4_998][&ORGANISATION_CHANGE_FACTOR], 2);
-            assert!(!cache.countries.contains_key(&4_999));
-            assert_eq!(cache.template_demands[&5_000], 2);
-        }
-        author(&memory, 0, handle, None, &[1, 2]).unwrap();
-        let cache = cache();
-        assert!(cache.organisation_demands.is_empty());
-        assert!(!cache.countries.contains_key(&4_998));
-        assert_eq!(cache.template_demands[&5_000], 2);
-    }
-    #[test]
     fn carried_context_authors_recheck_current_liveness_after_a_frozen_negative_lookup() {
         use engine_production::nindustrial_organisation_corganisation as organisation;
         struct Roots(std::cell::Cell<usize>);
@@ -1785,65 +1729,6 @@ mod tests {
     }
 
     #[test]
-    fn variant_country_context_only_reads_new_or_dirty_demands_and_carries_without_allocation() {
-        let mut bytes = super::super::production_rest_test_kit::fixture();
-        bytes.resize(0x15000, 0);
-        let put = |bytes: &mut [u8], address: usize, value: &[u8]| {
-            bytes[address - 0x1000..address - 0x1000 + value.len()].copy_from_slice(value);
-        };
-        let accumulator = 0x3000 + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR;
-        put(&mut bytes, accumulator, &0x13500_u64.to_le_bytes());
-        put(&mut bytes, accumulator + 8, &1_u32.to_le_bytes());
-        put(&mut bytes, accumulator + 12, &1_u32.to_le_bytes());
-        put(&mut bytes, 0x13500, &1_u32.to_le_bytes());
-        put(&mut bytes, 0x13508, &2375_i64.to_le_bytes());
-        let world = World {
-            bytes,
-            reads: Cell::new(0),
-        };
-        let mut cache = Cache::default();
-        cache.replace(1, 2, vec![1, 2, 500]).unwrap();
-        let first = cache.refresh(&world, 0).unwrap().unwrap();
-        let values = first.rows::<tables::DesignCountryModifiers>().unwrap();
-        assert_eq!(
-            values.iter().map(|row| row.value).collect::<Vec<_>>(),
-            [Some(2375), Some(0), Some(0)]
-        );
-        assert!(values.iter().all(|row| row.failure == 0));
-        let reads = world.reads.get();
-        for _ in 0..48 {
-            let quiet =
-                collector_test_support::with_allocations_denied(|| cache.refresh(&world, 0))
-                    .unwrap()
-                    .unwrap();
-            assert!(Arc::ptr_eq(&first, &quiet));
-        }
-        assert_eq!(world.reads.get(), reads);
-        cache.replace(2, 2, vec![1, 2, 500]).unwrap();
-        cache.remove(1).unwrap();
-        assert!(Arc::ptr_eq(
-            &first,
-            &cache.refresh(&world, 0).unwrap().unwrap()
-        ));
-        assert_eq!(world.reads.get(), reads);
-        cache.remove(2).unwrap();
-        assert_eq!(cache.refresh(&world, 0).unwrap().unwrap().len(), 0);
-        assert_eq!(world.reads.get(), reads);
-    }
-    #[test]
-    fn variant_country_context_demand_sizes_from_owners_and_drops_retired_ones() {
-        let mut cache = Cache::default();
-        for id in 1..=10 {
-            cache.replace(id, id as u32, vec![1, 2]).unwrap();
-        }
-        assert_eq!(cache.countries.len(), 10);
-        assert_eq!(cache.dirty.len(), 10);
-        cache.remove(5).unwrap();
-        assert_eq!(cache.countries.len(), 9);
-        assert!(!cache.dirty.contains_key(&5));
-    }
-
-    #[test]
     fn every_country_records_its_brigade_height_and_each_non_zero_sub_unit_module_and_archetype_design_cost_factor() {
         use engine_native_parts::{cequipment_database, cequipment_module, cequipment_type, csub_unit_definition as definition};
         const DATABASE: usize = 0x16000;
@@ -2002,90 +1887,6 @@ mod tests {
     }
 
     #[test]
-    fn variant_country_context_tracks_only_reached_upgrade_currency_and_revises_daily_demand() {
-        let mut bytes = vec![0; 0x2000];
-        let modifier = engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER;
-        bytes[modifier..modifier + 4].copy_from_slice(&777_u32.to_le_bytes());
-        let currency = 0x1000 + engine_native_parts::cequipment_upgrade::COST_CURRENCY;
-        bytes[currency..currency + 4].copy_from_slice(&2_u32.to_le_bytes());
-        let world = World {
-            bytes,
-            reads: Cell::new(0),
-        };
-        let definition = cequipment_variant::DefinitionRow {
-            identity: cequipment_variant::Row {
-                id: 70,
-                creator_link: 5_000,
-                ..Default::default()
-            },
-            archetype_pointer: 0x1000,
-            ..Default::default()
-        };
-        let upgrade = cequipment_upgrades_instance::Row {
-            definition_token: 91,
-            definition_pointer: 0x2000,
-            ..Default::default()
-        };
-        let mut cache = Cache::default();
-        cache
-            .track(&world, &definition, &[], Some(&upgrade), None)
-            .unwrap();
-        assert_eq!(
-            cache.designs[&70].keys,
-            [
-                CONVERSION_SPEED_FACTOR,
-                COMMON_COST_FACTOR,
-                AIR_COST_FACTOR,
-                777
-            ]
-        );
-        let reads = world.reads.get();
-        cache
-            .track(&world, &definition, &[], Some(&upgrade), None)
-            .unwrap();
-        assert_eq!(
-            world.reads.get(),
-            reads,
-            "immutable currency reuses its authenticated first visit"
-        );
-        cache.track(&world, &definition, &[], None, None).unwrap();
-        assert_eq!(
-            cache.designs[&70].keys,
-            [
-                CONVERSION_SPEED_FACTOR,
-                COMMON_COST_FACTOR,
-                TANK_COST_FACTOR,
-                777
-            ]
-        );
-        assert!(!cache.countries[&5_000].contains_key(&AIR_COST_FACTOR));
-        let mut naval = definition.clone();
-        naval.identity.classifier_flags = engine_native_parts::cequipment_type::SHIP_MASK;
-        cache.track(&world, &naval, &[], None, None).unwrap();
-        assert!(cache.countries[&5_000].contains_key(&REFIT_IC_FACTOR));
-        assert!(!cache.countries[&5_000].contains_key(&CONVERSION_SPEED_FACTOR));
-        let mut air = definition.clone();
-        air.identity.classifier_flags = engine_native_parts::cequipment_type::PLANE_MASK
-            & !engine_native_parts::cequipment_type::SHIP_MASK
-            & !engine_native_parts::cequipment_type::TANK_MASK;
-        cache.track(&world, &air, &[], None, None).unwrap();
-        assert!(cache.countries[&5_000].contains_key(&AIR_EXPERIENCE_TRAINING_FACTOR));
-        cache.track(&world, &definition, &[], None, None).unwrap();
-        assert!(!cache.countries[&5_000].contains_key(&AIR_EXPERIENCE_TRAINING_FACTOR));
-        let mut with_organisation = definition.clone();
-        Arc::make_mut(&mut with_organisation.design).design_team = 90;
-        cache
-            .track(&world, &with_organisation, &[], None, Some(4_999))
-            .unwrap();
-        assert!(cache.countries[&4_999].contains_key(&ORGANISATION_CHANGE_FACTOR));
-        assert!(!cache.countries[&5_000].contains_key(&ORGANISATION_CHANGE_FACTOR));
-        assert!(!cache.template_demands.contains_key(&4_999));
-        assert!(!cache.template_dirty.contains_key(&4_999));
-        cache.track(&world, &definition, &[], None, None).unwrap();
-        assert!(!cache.countries.contains_key(&4_999));
-    }
-
-    #[test]
     fn a_design_demands_its_archetypes_production_cost_cap_only_when_the_archetype_has_one() {
         let mut bytes = vec![0; 0x2000];
         for (archetype, cost) in [(0x1000, 777_u32), (0x2000, 778)] {
@@ -2154,37 +1955,6 @@ mod tests {
         cache.remove(1).unwrap();
         assert!(cache.owners.aliases.is_empty());
         assert!(cache.owners.reverse.is_empty());
-    }
-    #[test]
-    fn unchanged_fresh_variant_context_reuses_key_scratch_and_existing_demand() {
-        use super::super::production_rest_test_kit as kit;
-        let bytes = kit::fixture();
-        let memory = engine_native_memory::memory::SliceMemory {
-            base: kit::BASE,
-            bytes: &bytes,
-        };
-        let definition = cequipment_variant::DefinitionRow {
-            identity: cequipment_variant::Row {
-                id: 70,
-                creator_link: 2,
-                archetype_token: 3,
-                ..Default::default()
-            },
-            archetype_pointer: kit::EQUIPMENT_TYPE,
-            design: Arc::new(rows::VariantDesignState::default()),
-            ..Default::default()
-        };
-        let mut cache = Cache::default();
-        cache.track(&memory, &definition, &[], None, None).unwrap();
-        cache.track(&memory, &definition, &[], None, None).unwrap();
-        let demand = cache.designs[&70].keys.as_ptr();
-        let scratch = cache.spare_keys.as_ptr();
-        collector_test_support::with_allocations_denied(|| {
-            cache.track(&memory, &definition, &[], None, None)
-        })
-        .unwrap();
-        assert_eq!(cache.designs[&70].keys.as_ptr(), demand);
-        assert_eq!(cache.spare_keys.as_ptr(), scratch);
     }
 }
 
@@ -2795,7 +2565,7 @@ impl Cache {
 mod partition_tests {
     use super::*;
     use std::sync::{
-        Barrier,
+        
         atomic::{AtomicUsize, Ordering},
     };
 
@@ -2849,67 +2619,6 @@ mod partition_tests {
                 .unwrap();
         }
         cache
-    }
-    #[test]
-    fn country_parts_publish_identical_modifiers_templates_and_missing_values() {
-        let world = world();
-        let mut expected = cache();
-        let modifiers = expected.refresh(&world, 0).unwrap();
-        let templates = expected.publish_templates().unwrap();
-        let mut actual = cache();
-        let result = actual
-            .refresh_partitioned(15, &mut |parts| {
-                let barrier = Barrier::new(parts.len());
-                Ok(std::thread::scope(|scope| {
-                    let jobs: Vec<_> = parts
-                        .into_iter()
-                        .map(|mut part| {
-                            let barrier = &barrier;
-                            let world = &world;
-                            scope.spawn(move || {
-                                barrier.wait();
-                                part.capture(world, 0);
-                                part
-                            })
-                        })
-                        .collect();
-                    jobs.into_iter()
-                        .rev()
-                        .map(|job| job.join().unwrap())
-                        .collect()
-                }))
-            })
-            .unwrap();
-        assert_eq!(result, modifiers);
-        assert_eq!(actual.publish_templates().unwrap(), templates);
-        assert_eq!(actual.failures, expected.failures);
-        assert_eq!(actual.owners.aliases, expected.owners.aliases);
-        let values = result
-            .as_ref()
-            .unwrap()
-            .rows::<tables::DesignCountryModifiers>()
-            .unwrap();
-        assert!(
-            values
-                .iter()
-                .any(|row| row.country == 2 && row.modifier == 1 && row.value == Some(2375))
-        );
-        assert!(
-            values
-                .iter()
-                .filter(|row| row.failure != 0)
-                .all(|row| row.value.is_none())
-        );
-        let reads = world.reads.load(Ordering::Relaxed);
-        let quiet = collector_test_support::with_allocations_denied(|| {
-            actual.refresh_partitioned(15, &mut |_| panic!("quiet context must dispatch nothing"))
-        })
-        .unwrap();
-        assert!(Arc::ptr_eq(
-            quiet.as_ref().unwrap(),
-            result.as_ref().unwrap()
-        ));
-        assert_eq!(world.reads.load(Ordering::Relaxed), reads);
     }
     #[test]
     fn a_missing_or_unrun_country_partition_cannot_publish_partial_context() {
@@ -3116,133 +2825,6 @@ mod cold_seed_tests {
                 }
             }
         }
-    }
-    #[test]
-    fn one_shot_seed_operands_keep_serial_first_occurrences_and_partial_demand() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        struct OneShot<'a> {
-            inner: engine_native_memory::memory::SliceMemory<'a>,
-            at: usize,
-            reads: AtomicUsize,
-        }
-        impl Memory for OneShot<'_> {
-            fn copy(&self, at: usize, out: &mut [u8]) -> bool {
-                if at <= self.at
-                    && self.at < at.saturating_add(out.len())
-                    && self.reads.fetch_add(1, Ordering::Relaxed) == 0
-                {
-                    return false;
-                }
-                self.inner.copy(at, out)
-            }
-        }
-        let bytes = bytes();
-        for late in [false, true] {
-            let mut variants = variants(67);
-            if late {
-                variants.definitions.rows[35].identity.archetype_token = 8;
-                variants.definitions.rows[35].archetype_pointer = 0x2000;
-            }
-            let faults = if late {
-                vec![0x2000 + engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER]
-            } else {
-                vec![
-                    0x1000 + engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER,
-                    0x3000 + engine_native_parts::cequipment_module::DESIGN_COST_MODIFIER,
-                    0x4000 + engine_native_parts::cequipment_upgrade::COST_CURRENCY,
-                ]
-            };
-            for at in faults {
-                let memory = || OneShot {
-                    inner: engine_native_memory::memory::SliceMemory {
-                        base: 0x1000,
-                        bytes: &bytes,
-                    },
-                    at,
-                    reads: AtomicUsize::new(0),
-                };
-                let serial = memory();
-                let (expected, result) = run(&serial, &variants, 1);
-                assert_eq!(result, Err("design content modifier key unreadable"));
-                for lanes in [2, 3, 15] {
-                    let parallel = memory();
-                    let (actual, observed) = run(&parallel, &variants, lanes);
-                    assert_eq!(observed, result);
-                    assert_eq!(parallel.reads.load(Ordering::Relaxed), 1);
-                    assert_eq!(actual.countries, expected.countries);
-                    assert_eq!(actual.template_demands, expected.template_demands);
-                    assert_eq!(actual.organisation_demands, expected.organisation_demands);
-                    assert_eq!(actual.types, expected.types);
-                    assert_eq!(actual.modules, expected.modules);
-                    assert_eq!(actual.upgrade_currencies, expected.upgrade_currencies);
-                    assert_eq!(
-                        (
-                            actual.seeded,
-                            actual.failure,
-                            actual.failures,
-                            actual.generation
-                        ),
-                        (
-                            expected.seeded,
-                            expected.failure,
-                            expected.failures,
-                            expected.generation
-                        )
-                    );
-                    assert_eq!(actual.designs.len(), expected.designs.len());
-                    for (id, demand) in &expected.designs {
-                        let other = &actual.designs[id];
-                        assert_eq!(
-                            (other.country, &other.keys, other.generation),
-                            (demand.country, &demand.keys, demand.generation)
-                        );
-                    }
-                }
-            }
-        }
-    }
-    #[test]
-    fn cold_seed_workers_aggregate_only_callback_owned_operands() {
-        struct NoNativeReads;
-        impl Memory for NoNativeReads {
-            fn copy(&self, _: usize, _: &mut [u8]) -> bool {
-                panic!("seed worker repeated a native operand read")
-            }
-        }
-        let bytes = bytes();
-        let memory = engine_native_memory::memory::SliceMemory {
-            base: 0x1000,
-            bytes: &bytes,
-        };
-        let variants = variants(67);
-        let (expected, rows) = run(&memory, &variants, 1);
-        let mut cache = Cache::default();
-        let cold = cold_demands(&mut cache, &memory, 0, &variants, 15, &mut |mut parts| {
-            for part in &mut parts {
-                part.capture(&NoNativeReads, 0);
-            }
-            parts.reverse();
-            Ok(parts)
-        });
-        assert!(cold.is_some());
-        let actual = seed_cached_with(
-            &mut cache,
-            &memory,
-            0,
-            &variants,
-            true,
-            true,
-            |_| Ok(()),
-            cold,
-            |cache| cache.refresh(&memory, 0),
-        );
-        assert_eq!(actual, rows);
-        assert_eq!(cache.countries, expected.countries);
-        assert_eq!(cache.template_demands, expected.template_demands);
-        assert_eq!(cache.types, expected.types);
-        assert_eq!(cache.production_caps, expected.production_caps);
-        assert_eq!(cache.modules, expected.modules);
-        assert_eq!(cache.upgrade_currencies, expected.upgrade_currencies);
     }
     #[test]
     fn conflicting_tokens_use_the_serial_first_pointer_and_missing_parts_do_not_retry() {

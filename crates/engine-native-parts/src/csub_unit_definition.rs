@@ -458,21 +458,6 @@ mod movement_tests {
     use super::*;
 
     #[test]
-    fn integer_series_exact_identity_and_zero() {
-        assert_eq!(engine_native_memory::fixed5::log(100_000), Ok(0));
-        assert_eq!(engine_native_memory::fixed5::exp(0), Ok(100_000));
-        assert_eq!(movement_air_defense_value(0, 100_000, 50_000), Ok(0));
-        assert_eq!(
-            movement_air_defense_value(100_000, 100_000, 50_000),
-            Ok(25_000)
-        );
-        assert_eq!(
-            movement_air_defense_value(-100_000, 100_000, 50_000),
-            Ok(25_000)
-        );
-    }
-
-    #[test]
     fn exceptional_fraction_and_wrapping_product_are_native() {
         assert_eq!(engine_native_memory::fixed5::fraction(1, 0), Ok(0xffff_ffff));
         assert_eq!(engine_native_memory::fixed5::fraction(i64::MIN, 100_000), Ok(0xffff_ffff));

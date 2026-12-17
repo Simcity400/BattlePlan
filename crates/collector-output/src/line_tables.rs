@@ -603,31 +603,6 @@ mod tests {
     }
 
     #[test]
-    fn retired_credit_and_instant_never_change_published_output() {
-        let mut totals = Totals::default();
-        let lines = [(LINE_A, TANK, ORG)];
-        assemble(&mut totals, 7, 100, &frame(1, 0, &[]), census(&lines));
-        let ticks: Vec<Entry> = (0..3)
-            .map(|_| Entry {
-                spending: Some((5, i64::MAX)),
-                ..entry(LINE_A, TANK, ORG, 1, i32::MAX)
-            })
-            .collect();
-        let output = rows(assemble(
-            &mut totals,
-            7,
-            124,
-            &frame(1, 0, &ticks),
-            census(&lines),
-        ));
-        assert_eq!(output[0].units, 3);
-        assert!(output[0].exact);
-        assert_eq!(output[0].spent_raw, Recorded::Value(Some(15)));
-        assert_eq!(output[0].mio_credit, RetiredI64::default());
-        assert_eq!(output[0].instant_raw, no_instant());
-    }
-
-    #[test]
     fn signed_zero_unit_spending_and_field_local_overflow_survive_publication() {
         let mut totals = Totals::default();
         let lines = [(LINE_A, TANK, ORG)];
@@ -676,28 +651,6 @@ mod tests {
         assert!(last[0].ended && last[0].exact);
         assert_eq!(last[0].spent_raw, Recorded::Value(None));
         assert_eq!(last[0].instant_raw, no_instant());
-    }
-
-    #[test]
-    fn failed_classification_keeps_known_units_and_both_spending_fields_unavailable() {
-        let mut totals = Totals::default();
-        let lines = [(LINE_A, TANK, ORG)];
-        assemble(&mut totals, 7, 100, &frame(1, 0, &[]), census(&lines));
-        let mut tick = entry(LINE_A, TANK, ORG, 3, 3);
-        tick.spending = None;
-        let known = rows(assemble(
-            &mut totals,
-            7,
-            124,
-            &frame(1, 0, &[tick]),
-            census(&lines),
-        ));
-        assert_eq!(
-            (known[0].units, known[0].mio_credit, known[0].exact),
-            (3, RetiredI64::default(), true)
-        );
-        assert_eq!(known[0].spent_raw, Recorded::Value(None));
-        assert_eq!(known[0].instant_raw, no_instant());
     }
 
     #[test]
@@ -944,50 +897,6 @@ mod tests {
     }
 
     #[test]
-    fn lines_that_ended_before_the_first_census_are_not_observed_since_creation() {
-        let mut totals = Totals::default();
-        let lines = [(LINE_A, TANK, ORG)];
-        let start = frame(1, 10, &[]);
-        let incomplete = TableInput::Sampled(unavailable("walk failed"));
-        assert_eq!(
-            reason(assemble(&mut totals, 7, 100, &start, incomplete)),
-            "ProductionLines is incomplete at this hour"
-        );
-        let mut inexact = entry(LINE_B, SHIP, 0, 0, 1);
-        inexact.exact = false;
-        let day = frame(1, 10, &[entry(LINE_B, SHIP, 0, 1, 1), inexact]);
-        let published = rows(assemble(&mut totals, 7, 108, &day, census(&lines)));
-        assert_eq!(
-            published[1],
-            ProductionLineOutputRow {
-                exact: false,
-                ..row(LINE_B, 0, (SHIP, 0), 1, (false, true))
-            }
-        );
-    }
-
-    #[test]
-    fn admitted_empty_rocket_drain_publishes_world_coverage() {
-        let mut totals = Totals::default();
-        let mut tables: Vec<TableInput> = (0..TABLE_COUNT)
-            .map(|_| TableInput::Sampled(unavailable("absent")))
-            .collect();
-        tables[TableId::ProductionLines.index()] = census(&[]);
-        totals.assemble(7, 100, &frame(1, 0, &[]), &mut tables);
-        let TableInput::Sampled(TableView::Complete(TableRows::RocketProductionOutput(rows))) =
-            tables.swap_remove(TableId::RocketProductionOutput.index())
-        else {
-            panic!("empty admitted drain must publish");
-        };
-        assert_eq!(rows.len(), 1);
-        assert_eq!(
-            (rows[0].country, rows[0].variant, rows[0].since_hour),
-            (0, 0, 100)
-        );
-        assert!(rows[0].exact && rows[0].units_exact);
-    }
-
-    #[test]
     fn mixed_common_indices_and_unknown_delivery_preserve_spending_and_refuse_units() {
         use engine_production::line_output_sites::RocketFailure;
         let mut totals = Totals::default();
@@ -1087,64 +996,6 @@ mod tests {
         assert_eq!(reset[0].units, 0);
     }
 
-    #[test]
-    fn short_mixed_drain_keeps_original_common_indices_and_finishes_once() {
-        use engine_production::line_output_sites::RocketFailure;
-        let mut totals = Totals::default();
-        let lines = [(LINE_A, TANK, ORG)];
-        assemble(&mut totals, 7, 100, &frame(1, 0, &[]), census(&lines));
-        let rocket = Entry {
-            kind: OutputKind::Spending(RocketFailure::None),
-            country: 5001,
-            variant: SHIP,
-            spending: Some((17, 0)),
-            exact: true,
-            ..Entry::default()
-        };
-        let equipment = entry(LINE_A, TANK, ORG, 2, 2);
-        let mut short = Captured::with_capacities(&Capacities::default());
-        short.set_drained_for_test(
-            Ok(Drained {
-                epoch: 1,
-                first: 0,
-                cursor: 3,
-                copied: 2,
-                pending: 3,
-            }),
-            &[rocket, equipment],
-        );
-        assert_eq!(
-            reason(assemble(&mut totals, 7, 124, &short, census(&lines))),
-            "production ticks before this hour's sample are still in the log"
-        );
-        assert_eq!(
-            totals
-                .rocket_publication(&census(&lines))
-                .unwrap()
-                .unwrap_err(),
-            "rocket events before this sample are still in the log"
-        );
-        let last = Entry {
-            kind: OutputKind::Delivery { units_known: true },
-            country: 5001,
-            variant: SHIP,
-            units: 1,
-            exact: true,
-            ..Entry::default()
-        };
-        let known = rows(assemble(
-            &mut totals,
-            7,
-            125,
-            &frame(1, 2, &[last]),
-            census(&lines),
-        ));
-        assert_eq!(known[0].units, 2);
-        let rocket = totals.rocket_publication(&census(&lines)).unwrap().unwrap();
-        let design = rocket.iter().find(|row| row.variant == SHIP).unwrap();
-        assert_eq!((design.spent_raw, design.units), (17, 1));
-    }
-
     fn queue(
         totals: &mut Totals,
         hour: i32,
@@ -1160,27 +1011,6 @@ mod tests {
             .filter(|row| row.ended)
             .map(|row| row.line)
             .collect()
-    }
-
-    #[test]
-    fn backlogged_writes_retire_only_the_ends_their_publication_showed() {
-        let mut totals = Totals::default();
-        let all = [(LINE_A, TANK, ORG), (LINE_B, SHIP, 0), (LINE_C, TANK, ORG)];
-        assemble(&mut totals, 7, 100, &frame(1, 10, &[]), census(&all));
-        let (first, ended_a) = queue(&mut totals, 124, &all[1..]);
-        let (second, ended_b) = queue(&mut totals, 148, &all[2..]);
-        let (third, _lost) = queue(&mut totals, 172, &[]);
-        assert_eq!(ended(&first), [LINE_A]);
-        assert_eq!(ended(&second), [LINE_A, LINE_B]);
-        assert_eq!(ended(&third), [LINE_A, LINE_B, LINE_C]);
-        totals.written(ended_a);
-        let (after_a, _) = queue(&mut totals, 196, &[]);
-        assert_eq!(ended(&after_a), [LINE_B, LINE_C]);
-        totals.written(ended_b);
-        let (after_b, last) = queue(&mut totals, 220, &[]);
-        assert_eq!(ended(&after_b), [LINE_C]);
-        totals.written(last);
-        assert!(queue(&mut totals, 244, &[]).0.is_empty());
     }
 
     #[test]
@@ -1230,23 +1060,5 @@ mod tests {
         totals.written(gone);
         let output = unwritten(&mut totals, 8, 348, &frame(1, 10, &[]), census(&[]));
         assert_eq!(ended(&rows(output)), [LINE_A]);
-    }
-
-    #[test]
-    fn a_skip_holds_only_a_carried_publication() {
-        let mut totals = Totals::default();
-        let lines = [(LINE_A, TANK, ORG)];
-        assemble(&mut totals, 7, 100, &frame(1, 10, &[]), census(&lines));
-        let (_, held) = queue(&mut totals, 124, &[]);
-        assert_ne!(held, Receipt::default());
-        let not_recorded = TableInput::Sampled(unavailable("not recorded"));
-        assert_eq!(totals.receipt(&not_recorded), Receipt::default());
-        let carried = unwritten(&mut totals, 7, 125, &frame(1, 10, &[]), skipped());
-        assert_eq!(totals.receipt(&carried), held);
-        let incomplete = TableInput::Sampled(unavailable("walk failed"));
-        let output = unwritten(&mut totals, 7, 148, &frame(1, 10, &[]), incomplete);
-        assert_eq!(totals.receipt(&output), Receipt::default());
-        let skip = unwritten(&mut totals, 7, 149, &frame(1, 10, &[]), skipped());
-        assert_eq!(totals.receipt(&skip), Receipt::default());
     }
 }

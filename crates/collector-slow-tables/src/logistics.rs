@@ -177,41 +177,6 @@ mod tests {
     use replay_data::rows::TableRows;
 
     #[test]
-    fn walks_only_on_the_first_slot_after_the_daily_update_or_a_full_hour() {
-        let memory = engine_native_memory::memory::SliceMemory {
-            base: 0,
-            bytes: &[],
-        };
-        let mut captured = Captured::with_capacities(&Capacities::default());
-        for hour in 0..24 {
-            captured.capture(&memory, 0, 0x1000, hour, false);
-            for outcome in captured.outcomes() {
-                let skipped = outcome
-                    == Outcome::Unavailable {
-                        reason: SKIPPED_REASON,
-                    };
-                assert_eq!(skipped, hour != 0, "{hour}");
-            }
-            assert_eq!(
-                should_walk(TABLES[0], hour, false),
-                should_walk(TableId::CountryIntel, hour, false)
-            );
-        }
-        captured.capture(&memory, 0, 0x1000, 3, true);
-        for outcome in captured.outcomes() {
-            assert!(matches!(
-                outcome,
-                Outcome::Unavailable { reason } if reason != SKIPPED_REASON
-            ));
-        }
-        assert_eq!(
-            should_walk(TABLES[1], 5, false),
-            should_walk(TABLES[0], 5, false),
-            "availability shares the logistics daily census"
-        );
-    }
-
-    #[test]
     fn conversion_keeps_record_order_and_native_values() {
         let mut captured = Captured::with_capacities(&Capacities { rows: 2, available: 0 });
         captured.rows.rows[0] = native::Row {

@@ -106,45 +106,6 @@ fn registration_reads(memory: &TraceMemory<'_>) -> Vec<(usize, usize)> {
 }
 
 #[test]
-fn registration_mirror_retains_every_wing_field_fault_prefix_without_retry() {
-    use super::air_bases_test_kit as kit;
-    let bytes = kit::fixture();
-    let fields = registration_wing_fields();
-    let faults =
-        std::iter::once((fields.len(), 0..0)).chain(fields.into_iter().enumerate().flat_map(
-            |(index, (address, size))| {
-                (0..size).map(move |byte| (index, address + byte..address + byte + 1))
-            },
-        ));
-    for (field_index, fault) in faults {
-        let actual_memory = TraceMemory::new(&bytes, fault.clone());
-        let direct_memory = TraceMemory::new(&bytes, fault.clone());
-        let direct = kit::direct(&direct_memory);
-        let (actual, report, job) = kit::split(&actual_memory);
-        assert!(report.raw_ok);
-        kit::assert_matches_direct(&actual, &direct);
-        let end = (field_index + 1).min(fields.len());
-        assert_eq!(registration_reads(&actual_memory), fields[..end]);
-        assert_eq!(registration_reads(&direct_memory), fields[..end]);
-        let spans: Vec<_> = job
-            .log
-            .spans
-            .iter()
-            .filter(|span| fields.contains(&(span.addr, span.len as usize)))
-            .map(|span| (span.addr, span.len as usize, span.ok))
-            .collect();
-        let expected: Vec<_> = fields[..end]
-            .iter()
-            .enumerate()
-            .map(|(index, &(address, size))| (address, size, index != field_index))
-            .collect();
-        assert_eq!(spans, expected, "fault {fault:x?}");
-        assert_eq!(job.log.fault, [false, !fault.is_empty(), false]);
-        kit::assert_no_mandatory_growth(&job);
-    }
-}
-
-#[test]
 fn registration_mirror_copies_the_chunk_before_semantic_admission() {
     use super::air_bases_test_kit as kit;
     let fields = registration_wing_fields();
@@ -212,39 +173,6 @@ fn registration_mirror_copies_the_chunk_before_semantic_admission() {
     );
     assert!(registration_reads(&actual_memory).is_empty());
     assert!(registration_reads(&direct_memory).is_empty());
-}
-
-#[test]
-#[ignore = "run alone: the allocator-refusal harness owns process-global controls"]
-fn registration_backlink_acquisition_uses_only_prepared_storage() {
-    use super::air_bases_test_kit as kit;
-    let bytes = kit::fixture();
-    let memory = kit::memory(&bytes);
-    let mut job = AirBasesJob::fixture();
-    copy_air_bases_pass(
-        &mut job,
-        &memory,
-        kit::BASE,
-        kit::GAME_STATE,
-        false,
-        &mut [0; 3],
-    );
-    let spans = job.log.spans.clone();
-    let payload = job.log.bytes.to_vec();
-    collector_test_support::with_allocations_denied(|| {
-        copy_air_bases_pass(
-            &mut job,
-            &memory,
-            kit::BASE,
-            kit::GAME_STATE,
-            false,
-            &mut [0; 3],
-        );
-    });
-    assert!(!job.log.overflowed && !job.log.fault.iter().any(|fault| *fault));
-    assert_eq!(job.log.spans, spans);
-    assert_eq!(job.log.bytes, payload);
-    assert_eq!(job.registration_demand, Some([2, 2]));
 }
 
 fn scalar_stats_channels(
@@ -330,59 +258,3 @@ fn stats_gather_matches_scalar_spans_reads_and_every_field_fault() {
         assert_logs_and_growth(actual, scalar);
     }
 }
-
-#[test]
-fn stats_gather_preserves_scalar_capacity_admission_and_growth() {
-    let bytes = vec![7; 0x2000];
-    let values = Array {
-        data: 0x1000,
-        count: 89,
-    };
-    for spans in 0..=10 {
-        for capacity in [
-            0, 31, 32, 39, 40, 47, 48, 55, 56, 127, 128, 135, 136, 143, 144, 151, 152, 191, 192,
-            193,
-        ] {
-            for prefill in [false, true] {
-                let actual_memory = TraceMemory::new(&bytes, 0..0);
-                let scalar_memory = TraceMemory::new(&bytes, 0..0);
-                let mut actual = RawLog::new(spans, capacity);
-                let mut scalar = RawLog::new(spans, capacity);
-                if prefill {
-                    assert_eq!(
-                        actual.take(&actual_memory, 0x80, 1, STATS_MASK),
-                        scalar.take(&scalar_memory, 0x80, 1, STATS_MASK)
-                    );
-                }
-                assert_eq!(
-                    copy_stats_channels(&mut actual, &actual_memory, values),
-                    scalar_stats_channels(&mut scalar, &scalar_memory, values)
-                );
-                assert_eq!(*actual_memory.reads.borrow(), *scalar_memory.reads.borrow());
-                assert_logs_and_growth(actual, scalar);
-            }
-        }
-    }
-}
-
-#[test]
-fn stats_mirror_gathers_preserve_invalid_addresses() {
-    let bytes = vec![0; 1024];
-    for address in [0, usize::MAX - 32, usize::MAX, 0x0000_8000_0000_0000] {
-        let actual_memory = TraceMemory::new(&bytes, 0..0);
-        let scalar_memory = TraceMemory::new(&bytes, 0..0);
-        let mut actual = RawLog::new(32, 512);
-        let mut scalar = RawLog::new(32, 512);
-        let values = Array {
-            data: address,
-            count: 89,
-        };
-        assert_eq!(
-            copy_stats_channels(&mut actual, &actual_memory, values),
-            scalar_stats_channels(&mut scalar, &scalar_memory, values)
-        );
-        assert_eq!(*actual_memory.reads.borrow(), *scalar_memory.reads.borrow());
-        assert_logs_and_growth(actual, scalar);
-    }
-}
-

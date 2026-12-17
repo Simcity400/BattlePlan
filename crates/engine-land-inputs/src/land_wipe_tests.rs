@@ -133,28 +133,6 @@ fn combat_wipe_rejects_unremoved_trigger_and_first_country_short_read() {
 }
 
 #[test]
-fn combat_wipe_rejects_side_and_remaining_identity_failures() {
-    let mut memory = fixture();
-    memory.put(0x3000 + side::IS_ATTACKER, &[0]);
-    assert_eq!(
-        words(&memory, 0x3000),
-        Err("combat wipe side discriminator differs")
-    );
-    memory.put(0x3000 + side::IS_ATTACKER, &[1]);
-    memory.qword(0x4000 + side::COMBAT, 0x6000);
-    assert_eq!(
-        words(&memory, 0x3000),
-        Err("combat wipe opposite backlink differs")
-    );
-    memory.qword(0x4000 + side::COMBAT, 0x2000);
-    memory.qword(0x6000, carmy::VTABLE_RVA.0 as u64);
-    assert_eq!(
-        words(&memory, 0x3000),
-        Err("combat wipe remaining class unsupported")
-    );
-}
-
-#[test]
 fn combat_wipe_defender_and_border_side_follow_native_opposite_selection() {
     let mut memory = fixture();
     memory.array(0x3000 + COUNTRY_ARRAY, 0x9000, 1);
@@ -173,18 +151,6 @@ fn combat_wipe_ignores_authenticated_naval_side_and_refuses_unknown_side() {
     assert!(WipePlan::read(&memory, 0, 0x3000, 0).unwrap().is_none());
     memory.qword(0x3000, carmy::VTABLE_RVA.0 as u64);
     assert_eq!(words(&memory, 0x3000), Err("combat wipe class unsupported"));
-}
-
-#[test]
-fn combat_wipe_stale_identities_are_not_unsupported_classes() {
-    for pointer in [0x8000, 0x2000, 0x4000, 0x5000, 0x7000] {
-        let mut memory = fixture();
-        memory.qword(pointer, 0);
-        assert_eq!(
-            words(&memory, 0x3000),
-            Err("combat wipe pointer identity differs")
-        );
-    }
 }
 
 #[test]

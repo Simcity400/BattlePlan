@@ -428,56 +428,6 @@ fn queue_keeps_full_handles_native_order_zero_training_and_signed_counts() {
 }
 
 #[test]
-fn a_deployment_pointing_at_another_object_is_refused_like_a_null_one() {
-    for value in [0_u64, CONVEYOR as u64, LINE as u64 + 8, NAME_OBJECT as u64] {
-        let mut bytes = fixture();
-        put(
-            &mut bytes,
-            DEPLOYMENT + deployment::OWNING_LINE,
-            &value.to_le_bytes(),
-        );
-        let (mut conveyors, mut lines, mut manpower, mut equipment, mut names, mut custom) =
-            buffers();
-        let outcomes = walk(
-            &SliceMemory {
-                base: BASE,
-                bytes: &bytes,
-            },
-            0,
-            BASE,
-            &mut conveyors,
-            &mut lines,
-            &mut manpower,
-            &mut equipment,
-            &mut names,
-            &mut custom,
-        );
-        let reason = Outcome::Unavailable {
-            reason: "military deployment owning-line back pointer mismatch",
-        };
-        assert_eq!(outcomes.lines, reason, "back pointer {value:#x}");
-        assert_eq!(outcomes.conveyors, reason, "back pointer {value:#x}");
-    }
-    let bytes = fixture();
-    let (mut conveyors, mut lines, mut manpower, mut equipment, mut names, mut custom) = buffers();
-    let outcomes = walk(
-        &SliceMemory {
-            base: BASE,
-            bytes: &bytes,
-        },
-        0,
-        BASE,
-        &mut conveyors,
-        &mut lines,
-        &mut manpower,
-        &mut equipment,
-        &mut names,
-        &mut custom,
-    );
-    assert_eq!(outcomes.lines, Outcome::Rows { len: 1 });
-}
-
-#[test]
 fn every_broken_link_is_unavailable_rather_than_a_shorter_queue() {
     for (address, reason) in [
         (

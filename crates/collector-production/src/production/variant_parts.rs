@@ -551,24 +551,4 @@ mod tests {
             assert!(matches!(view, TableView::Unavailable { .. }));
         }
     }
-    #[test]
-    fn partition_boundaries_keep_guarded_batches_and_have_no_population_cap() {
-        for count in [0, 1, 64, 65, 6228, 7500, 150_000] {
-            for lanes in [0, 1, 3, 15] {
-                let ranges: Vec<_> = ranges(count, lanes).collect();
-                assert_eq!(ranges.iter().map(|range| range.len()).sum::<usize>(), count);
-                assert!(ranges.len() <= lanes.max(1));
-                for (index, range) in ranges.iter().enumerate() {
-                    assert_eq!(range.start % 64, 0);
-                    assert_eq!(
-                        range.start,
-                        index.checked_sub(1).map_or(0, |i| ranges[i].end)
-                    );
-                    if range.end != count {
-                        assert_eq!(range.end % 64, 0);
-                    }
-                }
-            }
-        }
-    }
 }

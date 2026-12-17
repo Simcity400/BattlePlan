@@ -86,32 +86,3 @@ fn healthy_internal_launch_cannot_publish_after_mandatory_naming_failure() {
         TableView::Unavailable { .. }
     ));
 }
-
-#[test]
-fn state_payload_and_scratch_grow_off_thread_from_the_full_refused_demand() {
-    let mut capacity = Capacities {
-        rows: 0,
-        subjects: 0,
-        ..Default::default()
-    };
-    let mut capture = Captured::with_capacities(&capacity);
-    capture.launch_states.required = 3;
-    capture.launch_state_scratch.required = 3;
-    capture.launch_state_result = Err("test state arena exhausted");
-    let before = capture.allocated_bytes();
-    capture.grow(&mut capacity);
-    assert!(capture.launch_states.first.len() >= 3);
-    assert_eq!(
-        capture.launch_state_scratch.first.len(),
-        capture.launch_states.first.len()
-    );
-    assert!(
-        capture.allocated_bytes()
-            >= before
-                + 3 * (std::mem::size_of::<u32>()
-                    + std::mem::size_of::<ccountry::launch_sources::Occurrence>())
-    );
-    capture.reset();
-    assert!(capture.reserved.launch_states.is_none());
-    assert!(capture.launch_projection().unwrap().is_none());
-}

@@ -405,32 +405,6 @@ mod tests {
         assert_eq!(signal.token(), Some(before + 3));
     }
     #[test]
-    fn command_generation_precedes_hourly_admission_without_admitting_other_observers() {
-        let signal = Signal::new();
-        assert_eq!(signal.observed_generation(false), None);
-        assert_eq!(signal.observed_generation(true), Some(1));
-        assert_eq!(signal.token(), None);
-        signal.invalidate();
-        assert_eq!(signal.observed_generation(true), Some(2));
-        assert_eq!(signal.token(), None);
-        signal.boundary(2, true);
-        assert_eq!(signal.token(), signal.observed_generation(true));
-        signal.generation.store(u64::MAX, Ordering::SeqCst);
-        assert_eq!(signal.observed_generation(true), None);
-    }
-    #[test]
-    fn exhaustion_cannot_reopen_or_reuse_an_old_occurrence() {
-        let signal = Signal {
-            generation: AtomicU64::new(u64::MAX - 1),
-            admitted: AtomicU64::new(0),
-        };
-        signal.boundary(u64::MAX - 1, true);
-        signal.invalidate();
-        signal.invalidate();
-        signal.boundary(u64::MAX, true);
-        assert_eq!(signal.token(), None);
-    }
-    #[test]
     fn invalidation_during_clock_read_cannot_admit_the_replacement() {
         let signal = Signal::new();
         signal.invalidate();

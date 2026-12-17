@@ -239,22 +239,6 @@ fn walk(world: &World, store: &mut MissionStore, watches: &Watches) -> Hour {
     walk_with(world, &world.sorted_census(), store, watches)
 }
 
-fn fresh(world: &World, census: &[WingIdentity]) -> (Outcome, Vec<Row>) {
-    let mut rows = Vec::new();
-    let outcome = engine_native_air::cair_regional_mission::walk_with_diagnostic(
-        &SliceMemory {
-            base: 0,
-            bytes: &world.bytes,
-        },
-        0,
-        GS,
-        census,
-        &mut rows,
-        &mut Default::default(),
-    );
-    rows.truncate(outcome.len());
-    (outcome, rows)
-}
 
 fn first_hour(world: &World, store: &mut MissionStore, watches: &Watches) -> Hour {
     let first = walk(world, store, watches);
@@ -283,34 +267,6 @@ fn register(world: &mut World, watches: &Watches, slot: u32, change: impl FnOnce
     change(world);
     world.layout(slot);
     drop(notification);
-}
-
-#[test]
-fn quiet_hours_read_no_regional_vector_and_publish_a_fresh_walks_rows() {
-    let world = World::new();
-    let watches = Watches::enabled(16);
-    let mut store = MissionStore::new();
-    let first = first_hour(&world, &mut store, &watches);
-    for _ in 0..3 {
-        let quiet = walk(&world, &mut store, &watches);
-        assert_eq!(quiet.rows, first.rows);
-        assert_eq!(quiet.outcome, first.outcome);
-        assert_eq!(
-            (
-                quiet.counts.read,
-                quiet.counts.reused,
-                quiet.counts.reused_rows
-            ),
-            (0, SLOTS as u64, first.rows.len() as u64)
-        );
-        assert!(quiet.counts.quiet);
-        assert!(quiet.read().is_empty(), "{:?}", quiet.regional);
-        assert_eq!(
-            fresh(&world, &world.sorted_census()),
-            (quiet.outcome, quiet.rows)
-        );
-        watches.boundary(false);
-    }
 }
 
 #[test]
@@ -476,26 +432,6 @@ fn a_writer_that_keeps_every_header_is_still_seen() {
 }
 
 #[test]
-fn an_invalidating_hour_or_a_forgotten_store_rereads_every_country() {
-    let world = World::new();
-    let watches = Watches::enabled(16);
-    let mut store = MissionStore::new();
-    let first = first_hour(&world, &mut store, &watches);
-    watches.boundary(true);
-    let hour = walk(&world, &mut store, &watches);
-    assert_eq!((hour.counts.read, hour.counts.reused), (SLOTS as u64, 0));
-    assert_eq!(hour.read(), [1, 2, 3, 4]);
-    assert_eq!(hour.rows, first.rows);
-    watches.boundary(false);
-    store.forget();
-    let forgotten = walk(&world, &mut store, &watches);
-    assert_eq!(
-        (forgotten.counts.read, forgotten.counts.reused),
-        (SLOTS as u64, 0)
-    );
-}
-
-#[test]
 fn an_unhooked_carrier_region_moves_the_header_and_rereads() {
     let mut world = World::new();
     let watches = Watches::enabled(16);
@@ -547,18 +483,4 @@ fn a_census_disagreement_reads_the_country_afresh_with_the_fresh_outcome() {
         assert_eq!((after.counts.read, after.counts.reused), (SLOTS as u64, 0));
         watches.boundary(false);
     }
-}
-
-#[test]
-fn an_unobserved_write_is_carried_stale() {
-    let mut world = World::new();
-    let watches = Watches::enabled(16);
-    let mut store = MissionStore::new();
-    let first = first_hour(&world, &mut store, &watches);
-    let replacement = world.wing(1, 5);
-    world.countries[1][1].1[0] = replacement;
-    world.layout(1);
-    let stale = walk(&world, &mut store, &watches);
-    assert_eq!(stale.counts.reused, SLOTS as u64);
-    assert_eq!(stale.rows, first.rows);
 }

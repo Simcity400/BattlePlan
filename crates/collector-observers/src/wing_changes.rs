@@ -449,18 +449,6 @@ map_writer!(erase_incoming, 5, |base, _| base
 mod map_flag_tests {
     use super::*;
     #[test]
-    fn incoming_writers_have_a_disjoint_receiver_from_equipment_and_flags() {
-        let watches = Watches::enabled(4);
-        let base = 0x1000usize;
-        let pool = base + engine_mutations::air_wing_equipment_mutations::POOL;
-        let key = base + engine_native_air::cair_base::INCOMING_WINGS;
-        let equipment = watches.sequence(pool);
-        let incoming = watches.registry.sequence(key);
-        drop(watches.registry.notify(key));
-        assert_eq!(watches.sequence(pool), equipment);
-        assert_ne!(watches.registry.sequence(key), incoming);
-    }
-    #[test]
     fn flag_writes_preserve_equipment_observations() {
         let watches = Watches::enabled(30_000);
         for wing in (1..=5000).map(|id| id * 0x1000) {

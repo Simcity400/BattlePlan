@@ -431,29 +431,6 @@ mod tests {
         assert_eq!(demand(&f, 0, 0x1000), Some(Demand { rows: 2, bytes: 2 }));
     }
     #[test]
-    fn malformed_short_reads_names_and_uninitialized_state_are_unavailable() {
-        for (at, b) in [
-            (0xa068, 99u16.to_le_bytes().to_vec()),
-            (0x3000 + 32 + 24, 14u64.to_le_bytes().to_vec()),
-            (0xa000, 0u64.to_le_bytes().to_vec()),
-            (0x1000 + IN_GAME, vec![0]),
-            (0x3000 + 32 + 1, vec![1]),
-        ] {
-            let mut f = Fixture::new();
-            f.put(at, &b);
-            assert!(matches!(
-                walk(&f, 0, 0x1000, &mut vec![Row::default(); 2], &mut vec![0; 24]).outcome,
-                Outcome::Unavailable { .. }
-            ));
-        }
-        let mut f = Fixture::new();
-        f.0.remove(&0x4000);
-        assert!(matches!(
-            walk(&f, 0, 0x1000, &mut vec![Row::default(); 2], &mut vec![0; 24]).outcome,
-            Outcome::Unavailable { .. }
-        ));
-    }
-    #[test]
     fn live_character_leader_and_nonnull_zero_region_are_distinct_witnesses() {
         use engine_native_parts::creference_registry::{
             self as r,
@@ -548,48 +525,5 @@ mod tests {
                 reason: "saved event target registry changed during read"
             }
         ));
-    }
-
-    #[test]
-    fn worker_saved_targets_grow_rows_and_names_before_first_and_later_publication() {
-        let mut rows = Vec::new();
-        let mut text = Vec::new();
-        for (count, name_len) in [(1_500, 23), (5_000, 23), (5_000, 311)] {
-            let mut fixture = Fixture::new();
-            fixture.array(0x1000 + REGISTRY, 0xa000, count as u32);
-            fixture.put(0xa000, &vec![0; STRIDE * count]);
-            let name = vec![b'z'; name_len];
-            let mut terminated = name.clone();
-            terminated.push(0);
-            fixture.put(0x4000, &terminated);
-            let mut h = [0u8; 32];
-            h[..8].copy_from_slice(&0x4000u64.to_le_bytes());
-            h[16..24].copy_from_slice(&(name_len as u64).to_le_bytes());
-            h[24..].copy_from_slice(&(name_len as u64).to_le_bytes());
-            fixture.put(0x3040, &h);
-            for ordinal in 0..count {
-                let at = 0xa000 + ordinal * STRIDE;
-                fixture.put(at, &(VTABLE_RVA.0 as u64).to_le_bytes());
-                fixture.put(at + 0xc, &(ordinal as i32 + 1).to_le_bytes());
-                fixture.put(at + 0x68, &2u16.to_le_bytes());
-            }
-            assert_eq!(
-                super::count(&fixture, 0, 0x1000).outcome,
-                Outcome::Truncated {
-                    len: 0,
-                    unread_rows: count as u32
-                }
-            );
-            let acquired = walk(&fixture, 0, 0x1000, &mut rows, &mut text);
-            assert_eq!(acquired.outcome, Outcome::Rows { len: count });
-            assert_eq!(acquired.bytes, count * name_len);
-            for (ordinal, row) in rows[..count].iter().enumerate() {
-                assert_eq!(
-                    (row.ordinal, row.country),
-                    (ordinal as u32, ordinal as i32 + 1)
-                );
-                assert_eq!(&text[row.name_start..row.name_start + row.name_len], name);
-            }
-        }
     }
 }

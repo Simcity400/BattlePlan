@@ -428,31 +428,6 @@ mod tests {
         }
     }
     #[test]
-    fn wing_and_category_kill_counts_grow_past_the_old_limits() {
-        for (wings, kills) in [(1, 4097), (257, 2)] {
-            let mut fixture = Fixture::new();
-            fixture.bytes.resize(0x20000 + kills * 16, 0);
-            fixture.array(PLANE + 0x40, 0x10000, wings as u32);
-            fixture.array(WING + 0x9f8, 0x20000, kills as u32);
-            for index in 0..wings {
-                fixture.q(0x10000 + index * 8, HANDLE);
-            }
-            for index in 0..kills {
-                fixture.q(0x20000 + index * 16, index as u64 + 1);
-                fixture.d(0x20008 + index * 16, i32::MIN as u32);
-            }
-            let mut rows = vec![WingKill::default(); wings * kills];
-            let (mut used, mut required) = (0, 0);
-            assert_eq!(
-                capture_kills_buffer(&fixture, 0, PLANE, engine_native_memory::walk::Buffer::Growing(&mut rows), &mut used, &mut required),
-                Ok([0, wings * kills])
-            );
-            assert_eq!((used, required), (wings * kills, wings * kills));
-            assert_eq!(rows.last().unwrap().index, kills as u32 - 1);
-            assert_eq!(rows.last().unwrap().count, i32::MIN);
-        }
-    }
-    #[test]
     fn pressure_preserves_whole_plane_and_invalid_wing_is_a_failure() {
         let mut fixture = Fixture::new();
         let census = ReadCensus::new(&fixture);

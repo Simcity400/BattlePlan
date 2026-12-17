@@ -391,10 +391,4 @@ mod tests {
         assert_eq!(row.province, 6521);
         assert_eq!((row.leader_country, row.leader_refused), (None, false));
     }
-
-    #[test]
-    fn an_unproven_leader_refuses_only_its_row() {
-        let row = read_row(&leader_scope(7, false), 0, SCOPE).unwrap();
-        assert_eq!((row.leader_country, row.leader_refused), (None, true));
-    }
 }

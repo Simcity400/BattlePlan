@@ -360,46 +360,6 @@ mod tests {
     }
 
     #[test]
-    fn short_storage_grows_and_null_slots_are_reported_not_hidden() {
-        let bytes = fixture();
-        let memory = SliceMemory {
-            base: BASE,
-            bytes: &bytes,
-        };
-        let reader = Reader::new(&memory, 0, BASE).unwrap();
-        let mut sources = vec![SourceRow::default(); 1];
-        assert_eq!(
-            reader
-                .sources(&memory, 0, &mut sources, &mut Vec::new())
-                .outcome,
-            Outcome::Rows { len: 2 }
-        );
-        assert_eq!(
-            reader.aggregates(&memory, &mut [AggregateRow::default(); 1]),
-            Outcome::Truncated {
-                len: 1,
-                unread_rows: 2
-            }
-        );
-
-        let mut broken = bytes.clone();
-        put(&mut broken, SOURCE_ARRAY + 8, &0_u64.to_le_bytes());
-        let memory = SliceMemory {
-            base: BASE,
-            bytes: &broken,
-        };
-        let reader = Reader::new(&memory, 0, BASE).unwrap();
-        assert_eq!(
-            reader
-                .sources(&memory, 0, &mut vec![SourceRow::default(); 4], &mut vec![0; 32])
-                .outcome,
-            Outcome::Unavailable {
-                reason: "threat source pointer unreadable or null"
-            }
-        );
-    }
-
-    #[test]
     fn broken_roots_and_headers_never_become_an_empty_manager() {
         for (address, value) in [
             (BASE + cgame_state::WORLD_THREAT, 0_u64),

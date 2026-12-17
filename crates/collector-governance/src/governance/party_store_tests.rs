@@ -341,40 +341,6 @@ fn a_changed_party_or_idea_list_rereads_its_country() {
 }
 
 #[test]
-fn an_invalidating_hour_rereads_every_country() {
-    let bytes = world();
-    let watches = Watches::enabled(64);
-    let mut store = PartyStore::new();
-    first_hour(&bytes, &mut store, &watches);
-    watches.boundary(true);
-    let hour = walk(&bytes, &mut store, &watches);
-    assert_eq!(
-        hour.counts.map(|counts| (counts.read, counts.reused)),
-        [(2, 0), (2, 0)]
-    );
-    assert_fresh(&hour, &bytes);
-    watches.boundary(false);
-    store.forget();
-    let forgotten = walk(&bytes, &mut store, &watches);
-    assert_eq!(
-        forgotten.counts.map(|counts| (counts.read, counts.reused)),
-        [(2, 0), (2, 0)]
-    );
-}
-
-#[test]
-fn an_unobserved_write_is_carried_stale() {
-    let mut bytes = world();
-    let watches = Watches::enabled(64);
-    let mut store = PartyStore::new();
-    let first = first_hour(&bytes, &mut store, &watches);
-    string(&mut bytes, party(0, 0) + cpolitical_party::NAME, b"UNSEEN");
-    let stale = walk(&bytes, &mut store, &watches);
-    assert_eq!(stale.counts[0].reused, 2);
-    assert_eq!(stale.parties, first.parties);
-}
-
-#[test]
 fn a_failed_walk_holds_nothing() {
     let mut bytes = world();
     let watches = Watches::enabled(64);

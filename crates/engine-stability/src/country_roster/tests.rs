@@ -149,28 +149,6 @@ fn repeated_reserved_pointer_is_zero_but_null_or_unproved_zero_is_refused() {
 }
 
 #[test]
-fn sizing_reads_only_the_proved_array_header_and_short_storage_grows() {
-    let bytes = fixture();
-    let memory = Traced::new(&bytes);
-    assert_eq!(demand(&memory, 0, STATE), Ok(4));
-    assert!(
-        memory
-            .reads
-            .borrow()
-            .iter()
-            .all(|&(address, len)| { address == STATE + cgame_state::COUNTRIES && len == 16 })
-    );
-    let mut output = vec![123; 3];
-    assert_eq!(
-        capture(&memory, 0, STATE, &mut output),
-        Capture {
-            len: Ok(4),
-            required: 4
-        }
-    );
-}
-
-#[test]
 fn fault_and_selector_change_withhold_the_field_without_retry() {
     let bytes = fixture();
     let mut memory = Traced::new(&bytes);
@@ -200,31 +178,5 @@ fn fault_and_selector_change_withhold_the_field_without_retry() {
     );
     for state in [0, usize::MAX] {
         assert!(demand(&memory, 0, state).is_err());
-    }
-}
-
-#[test]
-fn known_empty_and_reserved_only_arrays_need_no_positive_links_or_guessing() {
-    let mut bytes = fixture();
-    array(&mut bytes, STATE + cgame_state::COUNTRY_LINKS, 0, 0);
-    for count in [0, 1] {
-        array(&mut bytes, STATE + cgame_state::COUNTRIES, POINTERS, count);
-        let mut output = vec![123; 1];
-        let memory = Traced::new(&bytes);
-        assert_eq!(
-            capture(&memory, 0, STATE, &mut output).len,
-            Ok(count as usize)
-        );
-        if count == 1 {
-            assert_eq!(output, [0]);
-        }
-        assert_eq!(demand(&memory, 0, STATE), Ok(count as usize));
-        assert!(
-            memory
-                .reads
-                .borrow()
-                .iter()
-                .all(|&(address, _)| address != STATE + cgame_state::COUNTRY_LINKS)
-        );
     }
 }

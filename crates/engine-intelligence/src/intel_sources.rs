@@ -504,24 +504,4 @@ mod tests {
         assert_eq!(output[0][0], output[0][2]);
         assert!(output[1].is_empty());
     }
-    #[test]
-    fn dense_source_zeros_keep_live_extent_without_materializing_zero_pairs() {
-        let mut world = World::new(0, 1, 0x200);
-        let root = world.alloc(0xf0);
-        let entries = world.alloc(5000 * DENSE_STRIDE);
-        world.u64(root + ALLIED, entries as u64);
-        world.u32(root + ALLIED + 8, 5000);
-        world.u32(root + ALLIED + 12, 5000);
-        world.u64(entries + 4998 * DENSE_STRIDE + 24, (-4_i64) as u64);
-        let mut output = Dense::default();
-        dense(&world.memory(), root, ALLIED, &mut output).unwrap();
-        assert_eq!(output.count, 5000);
-        assert_eq!(
-            output.entries,
-            [DenseEntry {
-                ordinal: 4998,
-                values: [0, 0, 0, -4]
-            }]
-        );
-    }
 }

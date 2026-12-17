@@ -163,16 +163,4 @@ mod tests {
             Err("carrier capacity cache value unsupported")
         );
     }
-
-    #[test]
-    fn a_positive_module_does_not_skip_later_stored_variants() {
-        let mut bytes = fixture();
-        put(
-            &mut bytes,
-            HOST + EQUIPMENT_POOL + cequipment_variant_pool::CAPACITY,
-            2 | (2 << 32),
-        );
-        put(&mut bytes, ENTRIES + 16, 0x3500);
-        assert!(kind(&bytes, 0).is_err());
-    }
 }

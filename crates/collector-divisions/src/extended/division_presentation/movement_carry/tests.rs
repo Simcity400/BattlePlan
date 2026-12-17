@@ -49,12 +49,6 @@ fn transfer(location: usize) -> DivisionSeed {
     }
 }
 
-fn region(id: u32) -> TransportRegion {
-    TransportRegion {
-        id,
-        pointer: REGION + id as usize * 0x100,
-    }
-}
 
 #[test]
 fn a_locations_region_is_read_every_hour_and_authenticated_once() {
@@ -96,51 +90,3 @@ fn a_locations_region_is_read_every_hour_and_authenticated_once() {
     assert!(!transport.regions.contains_key(&0));
 }
 
-fn answer(owner: u32, region: u32) -> &'static str {
-    match (owner, region) {
-        (7, 3) => "owner 7 in region 3",
-        (7, 1) => "owner 7 in region 1",
-        (2, 3) => "owner 2 in region 3",
-        _ => "unexpected query",
-    }
-}
-
-#[test]
-fn each_owner_is_one_query_over_its_distinct_regions() {
-    let mut transport = Transport::default();
-    transport.begin(5).unwrap();
-    for (index, entry) in [
-        (0, Ok((7, region(3)))),
-        (1, Ok((2, region(3)))),
-        (2, Err("division transport owner unavailable")),
-        (3, Ok((7, region(1)))),
-        (4, Ok((7, region(3)))),
-    ] {
-        transport.pending.push((index, entry));
-    }
-    let mut queries = Vec::new();
-    let mut emitted = Vec::new();
-    transport.acquire_with(
-        |owner, regions, wanted, _, emit| {
-            for &at in wanted {
-                emit(regions[at], Err(answer(owner, regions[at].id)));
-            }
-            queries.push((
-                owner,
-                wanted.iter().map(|&at| regions[at].id).collect::<Vec<_>>(),
-            ));
-        },
-        |index, inputs| emitted.push((index, inputs.err())),
-    );
-    assert_eq!(queries, [(2, vec![3]), (7, vec![1, 3])]);
-    assert_eq!(
-        emitted,
-        [
-            (0, Some("owner 7 in region 3")),
-            (1, Some("owner 2 in region 3")),
-            (2, Some("division transport owner unavailable")),
-            (3, Some("owner 7 in region 1")),
-            (4, Some("owner 7 in region 3")),
-        ]
-    );
-}

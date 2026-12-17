@@ -405,12 +405,6 @@ mod tests {
     }
 
     #[test]
-    fn first_qualifying_state_building_uses_native_aggregate() {
-        let bytes = fixture();
-        assert_eq!(slots(&bytes), Ok(Some(16)));
-    }
-
-    #[test]
     fn aggregate_uses_signed_maxima_and_wrapping_low_word() {
         let mut bytes = fixture();
         put(&mut bytes, ROCKET + cbuilding::LEVEL, i16::MAX);

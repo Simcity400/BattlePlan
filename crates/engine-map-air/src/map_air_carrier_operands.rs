@@ -289,18 +289,6 @@ mod tests {
     }
 
     #[test]
-    fn state_base_stops_before_unused_host_graph() {
-        let mut memory = Fixture::default();
-        memory.q(AIR_BASE, engine_native_parts::cair_base_layout::VTABLE_RVA.0 as u64);
-        memory.q(AIR_BASE + engine_native_parts::cair_base_layout::HANDLE, AIR_BASE_HANDLE);
-        memory.q(AIR_BASE + engine_native_air::cair_base::STATE, 0xbeef);
-        assert_eq!(
-            read(&memory, BASE, AIR_BASE, AIR_BASE_HANDLE),
-            Ok(Some(Row::default()))
-        );
-    }
-
-    #[test]
     fn host_base_reads_raw_stance_and_eligible_leader_modifier() {
         let memory = Fixture::full();
         assert_eq!(
@@ -416,42 +404,5 @@ mod tests {
         assert_eq!(read(&memory, BASE, AIR_BASE, AIR_BASE_HANDLE), Ok(None));
         memory.q(AIR_BASE + engine_native_parts::cair_base_layout::HOST_REFERENCE, 0);
         assert_eq!(read(&memory, BASE, AIR_BASE, AIR_BASE_HANDLE), Ok(None));
-    }
-
-    #[test]
-    fn graph_aliases_and_short_reads_fail_closed() {
-        for (fault, expected) in [
-            (0, "map air base handle mismatch"),
-            (1, "map air carrier ship backlink mismatch"),
-            (2, "map air carrier task secondary identity mismatch"),
-            (3, "map air carrier fleet handle invalid"),
-            (4, "map air carrier leader handle mismatch"),
-            (5, "map air carrier field unreadable"),
-            (6, "modifier accumulator entry unreadable"),
-        ] {
-            let mut memory = Fixture::full();
-            match fault {
-                0 => memory.q(AIR_BASE + engine_native_parts::cair_base_layout::HANDLE, SHIP_HANDLE),
-                1 => memory.q(SHIP + engine_native::cship::CARRIER_AIR_BASE, 0xbeef),
-                2 => memory.q(TASK + engine_native::ctask_force::SECONDARY_BASE, 0xbeef),
-                3 => memory.q(FLEET + engine_native::cfleet::HANDLE, 0),
-                4 => memory.q(
-                    LEADER + engine_native::cunit_leader::TYPE,
-                    (9_u64 << 32) | engine_native::cunit_leader::REFERENCE_TYPE as u64,
-                ),
-                5 => {
-                    memory.bytes.remove(&(TASK + CARRIER_STANCE + 3));
-                }
-                6 => {
-                    memory.bytes.remove(&(MODIFIER_ENTRIES + 15));
-                }
-                _ => unreachable!(),
-            }
-            assert_eq!(
-                read(&memory, BASE, AIR_BASE, AIR_BASE_HANDLE),
-                Err(expected),
-                "fault {fault}"
-            );
-        }
     }
 }

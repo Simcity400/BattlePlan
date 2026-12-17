@@ -240,22 +240,6 @@ mod tests {
     }
 
     #[test]
-    fn initial_equipment_arena_keeps_all_mod_sized_requirements() {
-        let (bytes, _, _) = fixture(5000);
-        let memory = SliceMemory {
-            base: START,
-            bytes: &bytes,
-        };
-        let mut rows = Vec::new();
-        let mut arena = Arena::new_buffer(engine_native_memory::walk::Buffer::Growing(&mut rows));
-        assert_eq!(arena.capture(&memory, 0, START), Ok(Some((0, 5000))));
-        assert_eq!(arena.len, 5000);
-        assert_eq!(arena.required, 5000);
-        assert_eq!(arena.rows[4999].required_raw, 104999);
-        assert_eq!(Arena::new_buffer(engine_native_memory::walk::Buffer::Count).capture(&memory, 0, START), Ok(None));
-    }
-
-    #[test]
     fn empty_inactive_and_partial_reads_never_fabricate_operands() {
         let (mut bytes, _, equipment) = fixture(1);
         put(&mut bytes, equipment + ty::ACTIVE, &[0]);

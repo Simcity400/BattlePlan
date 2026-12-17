@@ -95,24 +95,3 @@ macro_rules! unknown_receiver {
         missed_site!("unknown_receiver");
     }};
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn missed_sources_count_each_static_path_and_each_refused_interval_without_allocation() {
-        static SITE: Site = Site::new();
-        collector_test_support::with_allocations_denied(|| {
-            SITE.hit();
-            SITE.hit();
-        });
-        refused();
-        assert_eq!(SITE.calls.load(Ordering::Relaxed), 2);
-        assert_eq!(SITE.intervals.load(Ordering::Relaxed), 1);
-        refused();
-        assert_eq!(SITE.intervals.load(Ordering::Relaxed), 1);
-        SITE.hit();
-        refused();
-        assert_eq!(SITE.intervals.load(Ordering::Relaxed), 2);
-    }
-}

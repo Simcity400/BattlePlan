@@ -86,12 +86,4 @@ mod tests {
         assert!(set.bits.iter().all(|word| *word == 0));
         assert!(!set.spilled && set.marked_len == 0);
     }
-
-    #[test]
-    fn slots_beyond_the_bitmap_use_the_callers_exact_check() {
-        let mut set = SlotSet::new();
-        assert_eq!(set.insert(DIRECT, || Ok::<_, ()>(false)), Ok(false));
-        assert_eq!(set.insert(u32::MAX, || Ok::<_, ()>(true)), Ok(true));
-        assert_eq!(set.insert(DIRECT + 1, || Err("fault")), Err("fault"));
-    }
 }

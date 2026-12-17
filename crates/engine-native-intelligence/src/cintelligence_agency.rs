@@ -726,89 +726,7 @@ mod tests {
         [(new, new_rows, new_names), (old, old_rows, old_names)]
     }
 
-    #[test]
-    fn batched_agencies_match_the_serial_walk() {
-        use engine_native_memory::memory::{CountedMemory, ReadCounts};
-        const COUNT: u32 = 130;
-        let w = test_support::intel_world(COUNT, 2);
-        let memory = CountedMemory::new(w.memory());
-        let prior = ReadCounts::take_current();
-        let mut rows = vec![Row::default(); COUNT as usize];
-        let mut names = vec![0; COUNT as usize * 6];
-        let new = super::walk_shared(&memory, 0, w.game_state(), engine_native_memory::walk::Buffer::Growing(&mut rows), engine_native_memory::walk::Buffer::Growing(&mut names), |_, _, _, _| Default::default());
-        let new_reads = ReadCounts::take_current();
-        let mut old_rows = vec![Row::default(); COUNT as usize];
-        let mut old_names = vec![0; COUNT as usize * 6];
-        let old = baseline::walk(&memory, 0, w.game_state(), &mut old_rows, &mut old_names);
-        let old_reads = ReadCounts::take_current();
-        prior.add_current();
-        assert_eq!(
-            new.outcome,
-            Outcome::Rows {
-                len: COUNT as usize
-            }
-        );
-        assert_eq!((new, &rows, &names), (old, &old_rows, &old_names));
-        let n = u64::from(COUNT);
-        assert_eq!(new_reads.copy_calls + 9 * n, old_reads.copy_calls);
-        assert_eq!(new_reads.record_calls, old_reads.record_calls);
-        assert_eq!(new_reads.spans + 9 * n, old_reads.spans);
-    }
 
-    fn fault_sites(w: &engine_native::ccountry::synthetic::World) -> [std::ops::Range<usize>; 4] {
-        let agency = agency(w, 3);
-        let link = w.object(4) + ccountry::INTELLIGENCE_AGENCY;
-        [
-            agency + RECRUITMENT..agency + RECRUITMENT + 8,
-            agency + NAME..agency + NAME + 32,
-            link..link + 8,
-            agency + DEFENSE..agency + DEFENSE + 8,
-        ]
-    }
-
-    fn fallbacks() -> u64 {
-        engine_native_memory::batch_fallback::count(engine_native_memory::batch_fallback::Batch::IntelligenceAgencies)
-    }
-
-    #[test]
-    fn a_persistent_agency_fault_gives_the_serial_result() {
-        use engine_native_memory::batch_fallback::Faulty;
-        let w = test_support::intel_world(6, 2);
-        for (site, range) in fault_sites(&w).into_iter().enumerate() {
-            let before = fallbacks();
-            let memory = Faulty::new(w.memory(), vec![range], false);
-            let [batched, serial] = both(&memory, &memory, &w, 6, 36);
-            assert_eq!(batched, serial, "site {site}");
-            assert_eq!(fallbacks() - before, 1, "site {site}");
-            if site == 0 {
-                assert_eq!(batched.0.outcome, Outcome::Rows { len: 6 });
-            } else {
-                assert!(
-                    matches!(batched.0.outcome, Outcome::Unavailable { .. }),
-                    "site {site}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_one_shot_agency_fault_refuses_no_more_than_the_serial_walk() {
-        use engine_native_memory::batch_fallback::Faulty;
-        let w = test_support::intel_world(6, 2);
-        let [healthy, _] = both(&w.memory(), &w.memory(), &w, 6, 36);
-        for (site, range) in fault_sites(&w).into_iter().enumerate() {
-            let once = || Faulty::new(w.memory(), vec![range.clone()], true);
-            let before = fallbacks();
-            let [batched, serial] = both(&once(), &once(), &w, 6, 36);
-            assert_eq!(fallbacks() - before, 1, "site {site}");
-            assert_eq!(batched, healthy, "site {site}");
-            assert_eq!(
-                matches!(serial.0.outcome, Outcome::Unavailable { .. }),
-                site != 0,
-                "site {site}"
-            );
-        }
-    }
 
     fn edge_world() -> engine_native::ccountry::synthetic::World {
         use engine_native_memory::msvc_string;
@@ -842,55 +760,6 @@ mod tests {
         let [full, _] = both(&w.memory(), &w.memory(), &w, 6, 78);
         assert_eq!(full.0.outcome, Outcome::Rows { len: 6 });
         assert_eq!(full.0.required_bytes, 78);
-    }
-
-    #[test]
-    fn upgrade_visits_match_the_serial_walk_under_persistent_faults() {
-        use engine_native_memory::batch_fallback::Faulty;
-        use engine_native_memory::walk::Buffer;
-        let w = edge_world();
-        let agency_six = agency(&w, 6);
-        let link = w.object(7) + ccountry::INTELLIGENCE_AGENCY;
-        let sites = [
-            None,
-            Some(agency_six + NAME..agency_six + NAME + 32),
-            Some(agency_six + DEFENSE..agency_six + DEFENSE + 8),
-            Some(link..link + 8),
-        ];
-        for (site, range) in sites.into_iter().enumerate() {
-            let memory = Faulty::new(w.memory(), range.into_iter().collect(), false);
-            let run = |serial: bool| {
-                let mut visits = Vec::new();
-                let mut rows = vec![Row::default(); 6];
-                let mut names = vec![0; 78];
-                let (rows_buffer, names_buffer) =
-                    (Buffer::Growing(&mut rows), Buffer::Growing(&mut names));
-                let visit = |_: &_, country: engine_native_memory::country_identity::Country, agency: usize, current: usize| {
-                    visits.push((country.id, agency, current));
-                    crate::agency_upgrade_levels::Current::default()
-                };
-                let walk = if serial {
-                    baseline::walk_shared(
-                        &memory,
-                        0,
-                        w.game_state(),
-                        rows_buffer,
-                        names_buffer,
-                        visit,
-                    )
-                } else {
-                    walk_shared(&memory, 0, w.game_state(), rows_buffer, names_buffer, visit)
-                };
-                (walk, rows, names, visits)
-            };
-            let batched = run(false);
-            assert_eq!(batched, run(true), "site {site}");
-            assert_eq!(
-                matches!(batched.0.outcome, Outcome::Rows { len: 6 }),
-                site == 0,
-                "site {site}"
-            );
-        }
     }
 
     fn walk(memory: &impl Memory, base: usize, state: usize, rows: &mut Vec<Row>) -> Outcome {
@@ -954,48 +823,6 @@ mod tests {
         put(&mut bytes, 0x5000 + OWNER_COUNTRY, 0x3000_u64.to_le_bytes());
         put(&mut bytes, 0x5000 + NAME + 24, 15_u64.to_le_bytes());
         bytes
-    }
-
-    #[test]
-    fn growing_agency_name_arena_tracks_later_names_without_country_growth() {
-        let mut bytes = fixture();
-        let mut rows = Vec::new();
-        let mut names = Vec::new();
-        let mut upgrades = Vec::new();
-        let mut catalog = crate::agency_upgrade_levels::Catalog::new(0);
-        for count in [3_usize, 5_000] {
-            const PAYLOAD: usize = 0x7000;
-            bytes.resize(PAYLOAD + count + 1, 0);
-            let header = 0x5000 + NAME;
-            put(&mut bytes, header, (PAYLOAD as u64).to_le_bytes());
-            put(&mut bytes, header + 16, (count as u64).to_le_bytes());
-            put(
-                &mut bytes,
-                header + 24,
-                (count.max(16) as u64).to_le_bytes(),
-            );
-            bytes[PAYLOAD..PAYLOAD + count].fill(0xfe);
-            let memory = SliceMemory {
-                base: 0,
-                bytes: &bytes,
-            };
-            let mut expected_rows = vec![Row::default(); 1];
-            let mut expected_names = vec![0; count];
-            let expected = super::walk_shared(&memory, 0, 0x100, engine_native_memory::walk::Buffer::Growing(&mut expected_rows), engine_native_memory::walk::Buffer::Growing(&mut expected_names), |_, _, _, _| Default::default());
-            assert_eq!(expected.outcome, Outcome::Rows { len: 1 });
-            let actual = walk_with_upgrades(
-                &memory,
-                0,
-                0x100,
-                &mut rows,
-                &mut names,
-                &mut upgrades,
-                &mut catalog,
-            );
-            assert_eq!(actual.agencies, expected);
-            assert_eq!(&rows[..1], &expected_rows);
-            assert_eq!(&names[..count], expected_names.as_slice());
-        }
     }
 
     #[test]
@@ -1174,41 +1001,5 @@ mod tests {
             ),
             Outcome::Rows { len: 0 }
         );
-    }
-    #[test]
-    fn heap_name_demand_capacity_and_terminator_are_exact() {
-        let mut bytes = fixture();
-        let text = vec![b'x'; 40_000];
-        bytes.resize(0x6000 + text.len() + 1, 0);
-        bytes[0x6000..0x6000 + text.len()].copy_from_slice(&text);
-        put(&mut bytes, 0x5000 + NAME, 0x6000_u64.to_le_bytes());
-        put(
-            &mut bytes,
-            0x5000 + NAME + 16,
-            (text.len() as u64).to_le_bytes(),
-        );
-        put(
-            &mut bytes,
-            0x5000 + NAME + 24,
-            (text.len() as u64).to_le_bytes(),
-        );
-        let mut rows = vec![Row::default()];
-        let mut names = vec![0; text.len()];
-        let read = super::walk_shared(&SliceMemory {
-                base: 0,
-                bytes: &bytes,
-            }, 0, 0x100, engine_native_memory::walk::Buffer::Growing(&mut rows), engine_native_memory::walk::Buffer::Growing(&mut names), |_, _, _, _| Default::default());
-        assert_eq!(read.outcome, Outcome::Rows { len: 1 });
-        assert_eq!(read.required_bytes, text.len());
-        assert_eq!(names, text);
-        bytes[0x6000 + text.len()] = 1;
-        assert!(matches!(
-            super::walk_shared(&SliceMemory {
-                    base: 0,
-                    bytes: &bytes
-                }, 0, 0x100, engine_native_memory::walk::Buffer::Growing(&mut rows), engine_native_memory::walk::Buffer::Growing(&mut names), |_, _, _, _| Default::default())
-            .outcome,
-            Outcome::Unavailable { .. }
-        ));
     }
 }

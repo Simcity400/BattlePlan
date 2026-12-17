@@ -701,10 +701,6 @@ impl FramePool {
         self.surplus_streak.store(SURPLUS_STREAK - 1, Ordering::Relaxed);
     }
 
-    #[cfg(test)]
-    fn surplus_after(&self, threshold: u32) -> bool {
-        self.surplus_after_for(STEADY, threshold)
-    }
 
     fn surplus_after_for(&self, steady: usize, threshold: u32) -> bool {
         let live = self.live();

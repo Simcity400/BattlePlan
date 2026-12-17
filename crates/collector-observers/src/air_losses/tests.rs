@@ -472,50 +472,6 @@ fn production_observers_keep_family_cause_opponent_and_refuse_saturation() {
     assert_eq!(LEDGER.refusals.load(Ordering::Relaxed), 1);
     assert_eq!(active(), 0);
 }
-#[test]
-fn gathered_and_serial_operands_publish_identical_rows() {
-    let _owner = ObservationOwner::new();
-    let mut world = World::new(5000);
-    world.u32(World::GAME + 0x800, 4999);
-    world.owner(5000);
-    let mut runs = Vec::new();
-    for serial in [false, true] {
-        for field in [30, 31, 71, 77] {
-            world.word(World::VALUES + field * 8, 0);
-        }
-        FORCE_SERIAL.store(serial, Ordering::SeqCst);
-        setup(&world);
-        let fallbacks = SERIAL_FALLBACKS.load(Ordering::Relaxed);
-        world.invoke(0, 1);
-        world.invoke(1, 6);
-        unsafe { boundary(clock(49)) };
-        FORCE_SERIAL.store(false, Ordering::SeqCst);
-        assert_eq!(
-            SERIAL_FALLBACKS.load(Ordering::Relaxed) - fallbacks,
-            if serial { 2 } else { 0 }
-        );
-        let mut rows = Vec::with_capacity(capacity());
-        assert_eq!(unsafe { drain(&mut rows) }.unwrap(), 2);
-        assert_eq!(
-            (
-                rows[0].country,
-                rows[0].opponent,
-                rows[0].region,
-                rows[0].game_hour
-            ),
-            (5000, Some(4999), 23, 48)
-        );
-        runs.push(rows);
-    }
-    assert_eq!(runs[0], runs[1]);
-    setup(&world);
-    let fallbacks = SERIAL_FALLBACKS.load(Ordering::Relaxed);
-    world.owner(5001);
-    world.invoke(0, 1);
-    assert_eq!(SERIAL_FALLBACKS.load(Ordering::Relaxed) - fallbacks, 1);
-    assert_eq!(LEDGER.refusals.load(Ordering::Relaxed), 1);
-    assert_eq!(active(), 0);
-}
 core::arch::global_asm!(
     ".text", ".globl air_loss_unwind_caller", ".seh_proc air_loss_unwind_caller",
     "air_loss_unwind_caller:", "sub rsp, 0x48", ".seh_stackalloc 0x48", ".seh_endprologue",

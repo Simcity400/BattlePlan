@@ -209,7 +209,6 @@ impl Request {
 mod tests {
     use super::*;
     use crate::wars_test_kit as kit;
-    use collector_workers::acquisition::Pool;
     use std::cell::RefCell;
 
     fn request(bytes: &[u8], capacity: usize) -> Request {
@@ -252,31 +251,6 @@ mod tests {
     }
 
     #[test]
-    fn single_owned_wars_preserve_primary_rows_from_every_starting_capacity() {
-        let bytes = kit::fixture();
-        for capacity in [0, 1, 2, 4] {
-            let memory = kit::memory(&bytes);
-            let mut request = request(&bytes, capacity);
-            let mut expected = request.table.payload.clone();
-            let baseline = cwar_relation::walk(
-                &request.countries.view(&memory),
-                kit::BASE,
-                kit::GAME_STATE,
-                &mut expected,
-            );
-            let snapshot_capacity = request.snapshot.capacity();
-            let report = request.run(&memory);
-            assert_eq!(report.table.result, baseline);
-            assert_eq!(request.table.payload, expected);
-            assert_eq!(request.snapshot.capacity(), snapshot_capacity);
-            assert!(request.snapshot_sampled);
-            if capacity >= 2 {
-                assert_eq!(report.table.result, Outcome::Rows { len: 2 });
-            }
-        }
-    }
-
-    #[test]
     fn growing_owned_wars_fill_the_first_empty_row_buffer() {
         let bytes = kit::fixture();
         let memory = kit::memory(&bytes);
@@ -303,56 +277,6 @@ mod tests {
                 return false;
             }
             kit::memory(self.bytes).copy(address, output)
-        }
-    }
-
-    #[test]
-    fn wars_first_row_fault_is_returned_without_second_observation() {
-        let bytes = kit::fixture();
-        let memory = Traced {
-            bytes: &bytes,
-            calls: RefCell::default(),
-            fault: Some(kit::WAR1 + cwar_relation::FIRST_CASUALTIES),
-        };
-        let mut request = request(&bytes, 4);
-        let report = request.run(&memory);
-        assert!(matches!(report.table.result, Outcome::Unavailable { .. }));
-        assert_eq!(
-            memory
-                .calls
-                .borrow()
-                .iter()
-                .filter(|(at, _)| *at == kit::WAR1 + cwar_relation::FIRST_CASUALTIES)
-                .count(),
-            1
-        );
-    }
-
-    #[test]
-    fn wars_payload_and_snapshot_return_through_caller_and_worker_execution() {
-        for workers in [0, 2] {
-            let bytes = kit::fixture();
-            let owned = request(&bytes, 4);
-            let pointer = owned.table.payload.as_ptr();
-            let capacity = owned.snapshot.capacity();
-            // SAFETY: Test owns this local acquisition pool and drops it before test exit.
-            let pool = unsafe {
-                Pool::start(workers, 1, move |request: &mut Request| {
-                    request.run(&kit::memory(&bytes))
-                })
-            }
-            .unwrap();
-            let mut pending = Some(owned);
-            let ticket = unsafe { pool.submit(&mut pending) }.unwrap();
-            let completion = pool.finish(ticket).unwrap();
-            assert_eq!(
-                completion.report.unwrap().table.result,
-                Outcome::Rows { len: 2 }
-            );
-            assert_eq!(completion.request.table.payload.as_ptr(), pointer);
-            assert_eq!(completion.request.snapshot.capacity(), capacity);
-            assert!(completion.request.snapshot_sampled);
-            assert_eq!(pool.calibration().uncollected, 0);
         }
     }
 

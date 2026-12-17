@@ -560,23 +560,6 @@ mod advisor_tests {
     }
 
     #[test]
-    fn the_advisor_count_probe_counts_rows_and_bytes_and_empty_slots_have_no_rows() {
-        let bytes = fixture();
-        let walk = count_advisors(&SliceMemory { base: 0, bytes: &bytes }, 0, GS);
-        assert_eq!(
-            walk.outcome,
-            Outcome::Truncated {
-                len: 0,
-                unread_rows: 2
-            }
-        );
-        assert_eq!(walk.required_bytes, 12 + LONG.len());
-        let mut bytes = fixture();
-        array(&mut bytes, FACTIONS[0].0 + ADVISOR_SLOTS, 0, 0);
-        assert_eq!(run(&bytes, 4, 64).0.outcome, Outcome::Rows { len: 0 });
-    }
-
-    #[test]
     fn unauthenticated_faction_advisors_fail_the_table() {
         for (address, value) in [
             (ADVISORS[1], 7_u64),

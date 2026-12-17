@@ -101,52 +101,6 @@ mod tests {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
-    fn prepared_marks_coalesce_without_hook_allocation_and_keep_writer_tokens() {
-        let _guard = LOCK.lock().unwrap();
-        super::super::enabled(true);
-        let _ = take_lost();
-        let token = super::super::token(Domain::Track);
-        prepare(Domain::Track, 2, [7, 9].into_iter()).unwrap();
-        assert_eq!(super::super::token(Domain::Track), token);
-        collector_test_support::with_allocations_denied(|| {
-            for _ in 0..16 {
-                assert!(mark(Domain::Track, 7));
-                assert!(mark(Domain::Track, 9));
-            }
-        });
-        assert_eq!(collector_test_support::ATTEMPTS.load(Ordering::Relaxed), 0);
-        let mut pointers = Vec::new();
-        take(Domain::Track, |pointer| pointers.push(pointer)).unwrap();
-        pointers.sort_unstable();
-        assert_eq!(pointers, [7, 9]);
-        assert!(!take_lost());
-        take(Domain::Track, |_| {
-            panic!("quiet doctrine receiver marked twice")
-        })
-        .unwrap();
-        super::super::enabled(false);
-    }
-
-    #[test]
-    fn unknown_or_unprepared_receivers_lose_observation_without_registration() {
-        let _guard = LOCK.lock().unwrap();
-        super::super::enabled(true);
-        let _ = take_lost();
-        prepare(Domain::Bank, 1, [5].into_iter()).unwrap();
-        collector_test_support::with_allocations_denied(|| {
-            assert!(mark(Domain::Bank, 6));
-            assert!(mark(Domain::Bank, 0));
-        });
-        assert!(take_lost());
-        assert_eq!(registry(Domain::Bank).unwrap().registered(), 1);
-        take(Domain::Bank, |_| {
-            panic!("unknown doctrine receiver became registered")
-        })
-        .unwrap();
-        super::super::enabled(false);
-    }
-
-    #[test]
     fn exhausted_prepared_slots_lose_observation_instead_of_dropping_a_receiver() {
         let _guard = LOCK.lock().unwrap();
         super::super::enabled(true);

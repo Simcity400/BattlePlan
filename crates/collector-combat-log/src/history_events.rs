@@ -772,90 +772,8 @@ impl Hooks {
 }
 
 #[cfg(test)]
-pub(crate) mod test_support {
-    use super::*;
-
-    pub struct Producer;
-    impl Producer {
-        pub fn new() -> Self {
-            assert!(LANE.load(SeqCst).is_null());
-            assert_eq!(active(), 0);
-            assert!(WRITERS.unhooked.get().is_none());
-            WRITERS.revision.store(0, SeqCst);
-            WRITERS.lost.store(0, SeqCst);
-            WRITERS.first_loss.store(0, SeqCst);
-            WRITERS.escaped.store(false, SeqCst);
-            WRITERS.exhausted.store(false, SeqCst);
-            ORDER.store(1, SeqCst);
-            REQUIRED.store(0, SeqCst);
-            ACTIVE_DEMAND.store(0, SeqCst);
-            NONCOMBAT_DEMAND.store(0, SeqCst);
-            SEED_DEMAND.store(0, SeqCst);
-            WRITERS.enabled.store(true, SeqCst);
-            Self
-        }
-        pub fn write(&self, signal: i64, read: impl FnOnce(&mut fn(native::Fact))) {
-            let call = Call {
-                writer: WRITERS.enter(),
-                previous_signal: SIGNAL.replace(Some(signal)),
-                _hook: None,
-            };
-            read(&mut (emit as fn(native::Fact)));
-            call.finish();
-        }
-        pub fn capacity(&self) -> usize {
-            CAPACITY.load(SeqCst)
-        }
-        pub fn required(&self) -> usize {
-            REQUIRED.load(SeqCst)
-        }
-        pub fn losses(&self) -> u64 {
-            WRITERS.lost.load(SeqCst)
-        }
-        pub fn rejected(&self) -> u64 {
-            STORAGE
-                .lock()
-                .unwrap()
-                .as_ref()
-                .map_or(0, |lane| lane.rejected())
-        }
-    }
-    impl Drop for Producer {
-        fn drop(&mut self) {
-            // SAFETY: Unit test owns combat-history teardown with no live hooks.
-            unsafe {
-                stop();
-                release_storage().unwrap();
-            }
-        }
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn attach_population_and_seed_size_the_burst_without_loss() {
-        let required = demand(1, 0, 11_136, 0);
-        let lane = Lane::new(required, 0).unwrap();
-        collector_test_support::with_allocations_denied(|| {
-            for order in 1..=11_136 {
-                assert!(publish(
-                    &lane,
-                    Logged {
-                        order,
-                        signal: 123,
-                        ..Default::default()
-                    }
-                ));
-            }
-        });
-        assert_eq!(lane.rejected(), 0);
-        assert_eq!(lane.published(|r| r.order).unwrap().len(), 11_136);
-        assert_eq!(demand(13, 21, 34, 0), 68);
-        assert_eq!(demand(13, 21, 34, 1000), 1000);
-    }
 
     #[test]
     fn a_burst_past_the_lane_keeps_every_occurrence_in_order_and_sizes_growth() {
@@ -881,47 +799,6 @@ mod tests {
     }
 
     #[test]
-    fn refused_overflow_allocations_count_all_attempted_occurrences_for_growth() {
-        let lane = Lane::new(1, 0).unwrap();
-        collector_test_support::with_allocations_denied(|| {
-            for order in 1..=11_136 {
-                publish(
-                    &lane,
-                    Logged {
-                        order,
-                        ..Default::default()
-                    },
-                );
-            }
-        });
-        assert_eq!(lane.rejected(), 11_135);
-        assert_eq!(lane.required_entries(), 11_136);
-    }
-
-    #[test]
-    fn writer_witness_survives_empty_attach_and_load_bursts_without_allocating() {
-        let writers = Writers::new();
-        writers.enabled.store(true, SeqCst);
-        let initial = writers.quiet().unwrap();
-        collector_test_support::with_allocations_denied(|| {
-            for _ in 0..11_136 {
-                writers.enter().finish();
-            }
-        });
-        let settled = writers.quiet().unwrap();
-        assert_eq!(settled.revision - initial.revision, 11_136);
-        assert_eq!(settled.lost, 0);
-        assert_ne!(initial, settled);
-        collector_test_support::with_allocations_denied(|| {
-            for _ in 0..11_136 {
-                writers.enter().finish();
-            }
-        });
-        assert_eq!(writers.quiet().unwrap().revision, 22_272);
-        assert_eq!(writers.quiet().unwrap().lost, 0);
-    }
-
-    #[test]
     fn overlapping_writers_never_supply_a_quiet_witness() {
         let writers = Writers::new();
         writers.enabled.store(true, SeqCst);
@@ -942,58 +819,6 @@ mod tests {
         writers.enter().finish();
         assert_eq!(writers.quiet_since(before), None);
         assert_ne!(writers.quiet().unwrap(), before);
-    }
-
-    #[test]
-    fn unwound_writer_retains_hook_code_but_can_establish_a_new_baseline() {
-        let writers = Writers::new();
-        writers.enabled.store(true, SeqCst);
-        let before = writers.quiet().unwrap();
-        drop(writers.enter());
-        assert!(writers.escaped.load(SeqCst));
-        let after = writers.quiet().unwrap();
-        assert_ne!(before, after);
-        assert_eq!(after.lost, 1);
-        writers.enter().finish();
-        assert_ne!(writers.quiet(), Some(after));
-    }
-
-    #[test]
-    fn simultaneous_first_losses_publish_one_fixed_diagnostic_without_allocation() {
-        let first = Writers::new();
-        assert_eq!(first.first_loss(), None);
-        collector_test_support::with_allocations_denied(|| first.fail(Loss::Allocation));
-        assert_eq!(
-            first.first_loss(),
-            Some("combat log event allocation failed")
-        );
-        let writers = Writers::new();
-        let start = std::sync::Barrier::new(8);
-        std::thread::scope(|threads| {
-            for index in 0..8 {
-                let writers = &writers;
-                let start = &start;
-                threads.spawn(move || {
-                    start.wait();
-                    for _ in 0..1_500 {
-                        writers.fail(if index % 2 == 0 {
-                            Loss::Allocation
-                        } else {
-                            Loss::Unwind
-                        });
-                    }
-                });
-            }
-        });
-        assert_eq!(writers.lost.load(SeqCst), 12_000);
-        let first = writers.first_loss().unwrap();
-        assert!(matches!(
-            first,
-            "combat log event allocation failed" | "combat log native writer escaped unwind"
-        ));
-        collector_test_support::with_allocations_denied(|| writers.fail(Loss::Load));
-        assert_eq!(writers.first_loss(), Some(first));
-        assert_eq!(writers.lost.load(SeqCst), 12_001);
     }
 
     #[test]

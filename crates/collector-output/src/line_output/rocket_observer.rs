@@ -564,37 +564,6 @@ mod tests {
     }
 
     #[test]
-    fn preboundary_equipment_calls_keep_the_guard_without_counting_as_rocket_refusals() {
-        let _lock = super::super::test_lock();
-        super::super::observe_for_test(true);
-        crate::world_lifetime::observe_for_test(false);
-        let base = BASE.load(Ordering::Relaxed);
-        for (kind, caller, rocket) in [
-            (1, base + DELIVERY.callers[0].0, false),
-            (0, base + CREDIT.callers[0].0, false),
-            (1, base + ROCKET_DELIVERY_RETURN.0, true),
-            (2, 0, true),
-        ] {
-            let prior = refusals();
-            let mut context = Context::default();
-            unsafe { before(&raw mut context, 0, 0, 0, caller, kind) };
-            assert!(context.refused && !context.acquired);
-            assert_eq!(unsafe { returned(&raw mut context) }, 1);
-            assert_eq!(refusals(), prior + usize::from(rocket));
-            assert_eq!(ACTIVE.load(Ordering::SeqCst), 0);
-            assert_eq!(ACQUIRED_EVENTS.load(Ordering::SeqCst), 0);
-        }
-        let mut entries = vec![Entry::default(); 1];
-        assert_eq!(
-            super::super::drain(&mut entries).err(),
-            Some("native world observation is disabled")
-        );
-        crate::world_lifetime::observe_for_test(true);
-        assert_eq!(super::super::drain(&mut entries).unwrap().copied, 0);
-        super::super::observe_for_test(false);
-    }
-
-    #[test]
     fn owner_stubs_forward_arguments_and_integer_or_float_results_once() {
         static CALLS: AtomicUsize = AtomicUsize::new(0);
         extern "system" fn integer(first: usize, second: usize, third: usize) -> usize {

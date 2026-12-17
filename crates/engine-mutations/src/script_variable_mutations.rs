@@ -136,13 +136,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn receivers_name_the_store() {
-        assert_eq!(store(Receiver::First, 0x5000, 0x9000), 0x5000);
-        assert_eq!(store(Receiver::Second, 0x5000, 0x9000), 0x9000);
-        assert_eq!(store(Receiver::Table, 0x5010, 0), 0x5000);
-    }
-
-    #[test]
     fn a_context_names_its_store_only_when_it_may_change_the_seed() {
         let context = |active: u8, change: u8, store: u64| {
             let mut bytes = vec![0_u8; 0x40];

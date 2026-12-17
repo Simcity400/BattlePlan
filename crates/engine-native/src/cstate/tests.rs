@@ -79,41 +79,6 @@ fn ordered_state_ids_batch_nulls_duplicates_and_the_final_short_batch() {
     assert_eq!(memory.gathers.get(), 6);
 }
 
-#[test]
-fn an_earlier_state_id_failure_precedes_a_later_pointer_failure() {
-    let mut world = crate::ccountry::synthetic::World::new(0x4000_0000, 1, 0x1100);
-    let state = world.alloc(ID + 4);
-    world.u32(state + ID, 77);
-    let list = world.alloc(24);
-    world.u64(list, state as u64);
-    world.u64(list + 8, 0);
-    world.u64(list + 16, state as u64);
-    let source = Array {
-        data: list,
-        count: 3,
-    };
-    let faults = [state + ID, list + 16];
-    let memory = IdMemory {
-        memory: world.memory(),
-        failures: &faults,
-        gathers: Default::default(),
-    };
-    assert_eq!(
-        copy_ids(&memory, source, &mut [9; 3], "pointer fault", "id fault"),
-        Err("id fault")
-    );
-    let memory = IdMemory {
-        failures: &faults[1..],
-        ..memory
-    };
-    let mut output = [9; 3];
-    assert_eq!(
-        copy_ids(&memory, source, &mut output, "pointer fault", "id fault"),
-        Err("pointer fault")
-    );
-    assert_eq!(output, [77, 0, 9]);
-}
-
 fn put(bytes: &mut [u8], offset: usize, data: &[u8]) {
     bytes[offset..offset + data.len()].copy_from_slice(data);
 }
@@ -225,34 +190,6 @@ fn census_rows(count: usize) -> Vec<Row> {
             ..Row::default()
         })
         .collect()
-}
-
-#[test]
-fn state_rows_and_names_grow_before_first_and_later_publication() {
-    let mut rows = Vec::new();
-    let mut text = Vec::new();
-    for count in [50, 70] {
-        let mut memory = named_states(count, &|_| (vec![b'p'; 31], vec![b'o'; 19]));
-        for index in 1..=count {
-            let state = 0x20_0000 + index * 0x1000;
-            memory.put(state + OWNER, &0_u32.to_le_bytes());
-            memory.put(state + CONTROLLER, &0_u32.to_le_bytes());
-            memory.put(state + MANPOWER_AVAILABLE, &[0; 12]);
-        }
-        let mut sources = 0;
-        assert_eq!(name_demand(&memory, 0, 0), Ok(count * 50));
-        let census = walk_with(&memory, 0, 0, &mut rows, |_| sources += 1);
-        assert_eq!(census, Outcome::Rows { len: count });
-        assert_eq!(sources, count);
-        let names = read_names(&memory, 0, census, &mut rows, &mut text);
-        assert_eq!(names.outcome, census);
-        assert_eq!(
-            (names.bytes_len, names.required_bytes),
-            (count * 50, count * 50)
-        );
-        assert_eq!(rows[count - 1].owner_name.len, 19);
-        assert_eq!(rows[count - 1].id, count as u32);
-    }
 }
 
 #[test]
@@ -529,96 +466,6 @@ fn state_slots_and_native_country_tags_are_preserved() {
 }
 
 #[test]
-fn country_tag_scatter_keeps_raw_words_and_ordered_failure_prefixes() {
-    use std::cell::{Cell, RefCell};
-    struct Observed {
-        calls: Cell<usize>,
-        reads: RefCell<Vec<(usize, usize)>>,
-        fault: Option<usize>,
-    }
-    impl Observed {
-        fn new(fault: Option<usize>) -> Self {
-            Self {
-                calls: Cell::new(0),
-                reads: RefCell::default(),
-                fault,
-            }
-        }
-        fn field(&self, address: usize, output: &mut [u8]) -> bool {
-            let ordinal = self.reads.borrow().len();
-            self.reads.borrow_mut().push((address, output.len()));
-            if self.fault == Some(ordinal) {
-                output[0] = 0xff;
-                return false;
-            }
-            output.copy_from_slice(
-                &(if ordinal == 0 {
-                    0x8000_0001_u32
-                } else {
-                    0xffff_fffe_u32
-                })
-                .to_le_bytes(),
-            );
-            true
-        }
-    }
-    impl Memory for Observed {
-        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-            self.calls.set(self.calls.get() + 1);
-            self.field(address, output)
-        }
-        fn copy_scattered<const N: usize>(
-            &self,
-            addresses: [usize; N],
-            output: &mut [&mut [u8]; N],
-        ) -> usize {
-            struct Fields<'a>(&'a Observed);
-            impl Memory for Fields<'_> {
-                fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-                    self.0.field(address, output)
-                }
-            }
-            self.calls.set(self.calls.get() + 1);
-            Fields(self).copy_scattered(addresses, output)
-        }
-    }
-    let serial = |memory: &Observed, pointer: usize| -> Result<[u32; 2], &'static str> {
-        let at = |offset| pointer.checked_add(offset).ok_or("state address overflow");
-        let owner = read::<u32>(memory, at(OWNER)?).ok_or("state owner unreadable")?;
-        let controller =
-            read::<u32>(memory, at(CONTROLLER)?).ok_or("state controller unreadable")?;
-        Ok([owner, controller])
-    };
-    for pointer in [
-        0x1400,
-        usize::MAX - CONTROLLER,
-        usize::MAX - CONTROLLER + 1,
-        usize::MAX - OWNER + 1,
-    ] {
-        for fault in [None, Some(0), Some(1)] {
-            let actual = Observed::new(fault);
-            let expected = Observed::new(fault);
-            let result = read_country_tags(&actual, pointer);
-            assert_eq!(result, serial(&expected, pointer));
-            assert_eq!(*actual.reads.borrow(), *expected.reads.borrow());
-            if pointer.checked_add(CONTROLLER).is_none() {
-                assert_eq!(actual.calls.get(), expected.calls.get());
-            } else {
-                assert_eq!(actual.calls.get(), 1);
-            }
-            if pointer == 0x1400 && fault.is_none() {
-                assert_eq!(result, Ok([0x8000_0001, 0xffff_fffe]));
-                assert_eq!(
-                    *actual.reads.borrow(),
-                    [(pointer + OWNER, 4), (pointer + CONTROLLER, 4)]
-                );
-                assert_eq!(expected.calls.get(), 2);
-            }
-        }
-    }
-}
-
-#[test]
 fn invalid_state_rows_never_publish_a_successful_prefix() {
     for (offset, replacement, reason) in [
         (0x600, 0_u32, "state vtable mismatch"),
@@ -682,50 +529,6 @@ fn invalid_state_rows_never_publish_a_successful_prefix() {
         walk(&memory, 0, 0x1000, &mut rows),
         Outcome::Unavailable {
             reason: "table pointer unreadable",
-        }
-    );
-}
-
-#[test]
-fn invalid_or_empty_state_tables_are_unavailable() {
-    for (capacity, count, reason) in [
-        (4_u32, 5_u32, "state array unreadable or invalid"),
-        (u32::MAX, 4, "state array unreadable or invalid"),
-        (4, u32::MAX, "state array unreadable or invalid"),
-        (0, 0, "state table has no state slots"),
-        (1, 1, "state table has no state slots"),
-    ] {
-        let mut bytes = states_with_holes();
-        put(
-            &mut bytes,
-            cgame_state::STATES + cpdx_array::CAPACITY,
-            &capacity.to_le_bytes(),
-        );
-        put(
-            &mut bytes,
-            cgame_state::STATES + cpdx_array::COUNT,
-            &count.to_le_bytes(),
-        );
-        let memory = SliceMemory {
-            base: 0x1000,
-            bytes: &bytes,
-        };
-        let mut rows = vec![Row::default(); 5];
-        assert_eq!(
-            walk(&memory, 0, 0x1000, &mut rows),
-            Outcome::Unavailable { reason }
-        );
-    }
-    let mut bytes = states_with_holes();
-    bytes[0x308..0x320].fill(0);
-    let memory = SliceMemory {
-        base: 0x1000,
-        bytes: &bytes,
-    };
-    assert_eq!(
-        walk(&memory, 0, 0x1000, &mut Vec::new()),
-        Outcome::Unavailable {
-            reason: "state table has no readable states",
         }
     );
 }

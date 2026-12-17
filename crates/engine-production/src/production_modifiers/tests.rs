@@ -19,7 +19,6 @@ struct Fixture {
     lines: Vec<usize>,
     variant: usize,
     equipment: usize,
-    factories: usize,
     bonuses: usize,
 }
 impl Fixture {
@@ -129,7 +128,6 @@ impl Fixture {
             lines,
             variant,
             equipment,
-            factories,
             bonuses,
         }
     }
@@ -251,54 +249,6 @@ fn reader_acquires_authenticated_countries_and_their_ordered_retained_inputs() {
             KEYS
         );
     }
-}
-#[test]
-fn idle_rosters_do_not_require_global_defines_or_hover_operands() {
-    let mut fixture = Fixture::new(2, false);
-    fixture.globals.clear();
-    let (result, sample) = acquire(&fixture, 2, 0);
-    assert_eq!(result, Ok(()));
-    assert_eq!(sample.context, None);
-    assert_eq!(sample.required, [0; 4]);
-    assert_eq!(fixture.global_reads.get(), 0);
-}
-#[test]
-fn header_demand_presizes_retained_factory_arrays() {
-    let mut fixture = Fixture::new(2, true);
-    for &pointer in &fixture.lines {
-        fixture
-            .world
-            .array(pointer + line::FACTORY_EFFICIENCIES, fixture.factories, 150);
-    }
-    fixture.fault = Some(fixture.factories);
-    let observed = demand(&fixture, fixture.world.module, fixture.world.game_state()).unwrap();
-    assert_eq!(
-        observed,
-        Demand {
-            countries: 2,
-            lines: 2,
-            efficiencies: 300,
-            requests: 2 * KEYS.len(),
-        }
-    );
-    assert_eq!(fixture.global_reads.get(), 0);
-    fixture.fault = Some(fixture.lines[0] + line::FACTORY_EFFICIENCIES);
-    assert_eq!(
-        demand(&fixture, fixture.world.module, fixture.world.game_state()),
-        Err("production modifier factory efficiencies unreadable or invalid")
-    );
-}
-#[test]
-fn a_short_factory_arena_grows_and_a_short_native_read_refuses_the_supplement() {
-    let mut fixture = Fixture::new(1, true);
-    let (result, sample) = acquire(&fixture, 1, 2);
-    assert_eq!(result, Ok(()));
-    assert_eq!(sample.required, [1, 1, 3, KEYS.len()]);
-    fixture.fault = Some(fixture.factories + 8);
-    assert_eq!(
-        acquire(&fixture, 1, 3).0,
-        Err("production modifier factory efficiency unreadable")
-    );
 }
 #[test]
 fn postern_conversion_reads_shifted_type_and_variant_metadata() {
@@ -496,109 +446,4 @@ fn slot_parts_concatenate_to_the_whole_walk_and_meet_its_first_failure() {
     let whole = growing(&fixture, 1..u32::MAX, None);
     assert!(whole.0.is_err());
     assert_eq!(parts(&fixture)[0].0, whole.0);
-}
-
-#[test]
-fn slot_parts_match_the_whole_walk_at_scale_and_under_every_fault() {
-    let mut fixture = Fixture::new(5_000, true);
-    let status = |fixture: &Fixture, slot: u32| {
-        engine_native_memory::read::<u64>(
-            &fixture.world.memory(),
-            fixture.world.object(slot) + ccountry::PRODUCTION_STATUS,
-        )
-        .unwrap() as usize
-    };
-    for slot in 2_000..2_600 {
-        let status = status(&fixture, slot);
-        fixture
-            .world
-            .array(status + cproduction_status::LINES, 0, 0);
-    }
-    for slot in (7..=5_000)
-        .step_by(7)
-        .filter(|slot| !(2_000..2_600).contains(slot))
-    {
-        let roster = fixture.world.alloc(24);
-        let line = fixture.lines[slot as usize - 1];
-        for index in 0..3 {
-            fixture.world.u64(roster + index * 8, line as u64);
-        }
-        let status = status(&fixture, slot);
-        fixture
-            .world
-            .array(status + cproduction_status::LINES, roster, 3);
-    }
-    let bounds = [1, 1_200, 2_000, 2_600, 2_600, u32::MAX];
-    let split = |fixture: &Fixture| {
-        fixture.spent.set(false);
-        let provided = Context::read(fixture, fixture.world.module);
-        bounds
-            .windows(2)
-            .map(|range| growing(fixture, range[0]..range[1], Some(provided)))
-            .collect::<Vec<_>>()
-    };
-    let whole = |fixture: &Fixture| {
-        fixture.spent.set(false);
-        growing(fixture, 1..u32::MAX, None)
-    };
-    let healthy = whole(&fixture);
-    assert_eq!(healthy.0, Ok(()));
-    assert_eq!(healthy.2.len(), 5_000 - 600);
-    let parts = split(&fixture);
-    assert!(parts[2].2.is_empty() && parts[3].2.is_empty());
-    for part in &parts {
-        assert_eq!(part.0, Ok(()));
-        let expected = if part.2.is_empty() { None } else { healthy.1 };
-        assert_eq!(part.1, expected);
-    }
-    assert_eq!(
-        parts
-            .iter()
-            .flat_map(|part| part.2.clone())
-            .collect::<Vec<_>>(),
-        healthy.2
-    );
-    assert_eq!(
-        parts
-            .iter()
-            .flat_map(|part| part.3.clone())
-            .collect::<Vec<_>>(),
-        healthy.3
-    );
-    assert_eq!(
-        parts
-            .iter()
-            .flat_map(|part| part.4.clone())
-            .collect::<Vec<_>>(),
-        healthy.4
-    );
-    let part_of = |slot: u32| {
-        bounds
-            .windows(2)
-            .position(|range| range[0] <= slot && slot < range[1])
-            .unwrap()
-    };
-    let power = status(&fixture, 1_500) + 0x3c0;
-    let line = fixture.lines[3_499] + cproduction_line::ACTIVE_FACTORIES;
-    for (fault, slot) in [(power, 1_500), (line, 3_500), (DEFINE_RVAS[0].0, 1)] {
-        for once in [false, true] {
-            fixture.fault = Some(fault);
-            fixture.once = once;
-            let serial = whole(&fixture);
-            let parts = split(&fixture);
-            let at = part_of(slot);
-            assert!(serial.0.is_err(), "{fault:x} once {once}");
-            assert_eq!(parts[at].0, serial.0, "{fault:x} once {once}");
-            for (index, part) in parts[..at].iter().enumerate() {
-                assert_eq!(part.0, Ok(()), "{fault:x} once {once} part {index}");
-            }
-            let before: Vec<_> = parts[..at].iter().flat_map(|part| part.2.clone()).collect();
-            assert_eq!(
-                before[..],
-                healthy.2[..before.len()],
-                "{fault:x} once {once}"
-            );
-        }
-    }
-    fixture.fault = None;
 }

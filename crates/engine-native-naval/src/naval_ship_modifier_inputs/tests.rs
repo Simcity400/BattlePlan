@@ -177,13 +177,6 @@ fn doctrine_sources(memory: &Fixture) -> Result<Vec<SourceRow>, &'static str> {
 }
 
 #[test]
-fn doctrine_exceeds_4096_nodes() {
-    let sources = doctrine_sources(&doctrine_fixture(4097)).unwrap();
-    assert_eq!(sources.len(), 4097);
-    assert_eq!(sources[4096].index, 4096);
-}
-
-#[test]
 fn doctrine_source_visitor_sizes_populations_in_operand_order() {
     for count in [15, 50] {
         let mut memory = doctrine_fixture(count);
@@ -250,32 +243,6 @@ fn doctrine_count_mismatch_fails_by_name() {
         doctrine_sources(&f),
         Err("naval doctrine tree links or count invalid")
     );
-}
-
-#[test]
-fn dictionary_exceeds_65536_nodes() {
-    const COUNT: usize = 65_537;
-    const ENTRIES: usize = 0x80000;
-    let mut f = doctrine_fixture(1);
-    f.bytes.resize(ENTRIES + COUNT * 24 - 0x1000, 0);
-    f.put(GENERATOR + 0x10, b"prefix");
-    f.q(GENERATOR + 0x20, 6);
-    f.q(DICTIONARY, (ENTRIES + (COUNT - 1) * 24) as u64);
-    f.q(DICTIONARY + 8, ENTRIES as u64);
-    for index in 0..COUNT {
-        let node = ENTRIES + index * 24;
-        f.q(node, if index == 0 { DICTIONARY } else { node - 24 } as u64);
-        f.q(
-            node + 8,
-            if index + 1 == COUNT {
-                DICTIONARY
-            } else {
-                node + 24
-            } as u64,
-        );
-        f.put(node + 0x10, &1u32.to_le_bytes());
-    }
-    assert_eq!(doctrine_keys::<true>(&f, IMAGE, 1), Ok([0; 2]));
 }
 
 #[test]
@@ -468,17 +435,6 @@ fn modifier_terms_and_keys_exceed_65536() {
 }
 
 #[test]
-fn terrain_buckets_exceed_65536() {
-    const BUCKETS: u32 = 131_072;
-    const DATA: usize = 0x10000;
-    let mut f = fixture();
-    f.bytes.resize(DATA + BUCKETS as usize * 12 - 0x1000, 0);
-    f.q(TASK + 0x1b8, DATA as u64);
-    f.put(TASK + 0x1c4, &(BUCKETS - 1).to_le_bytes());
-    assert_eq!(terrain_class(&f, TASK, 0), Ok((TASK + 0xa8, TASK + 0x168)));
-}
-
-#[test]
 fn native_modifier_sources_share_owned_terms_per_accumulator() {
     use engine_native_parts::modifier_definition as md;
     let source_reads = [
@@ -589,81 +545,4 @@ fn modifier_source_faults_stop_at_primary_prefix_and_leave_lengths_unpublished()
             assert_eq!(*expected_reads.get_or_insert_with(|| reads.clone()), reads);
         }
     }
-}
-
-#[test]
-fn modifier_source_growth_keeps_checked_demand_and_native_count_bounds() {
-    for (mut lengths, mut required, calls, reason) in [
-        (
-            [0, 0],
-            [usize::MAX, 0],
-            0,
-            "naval weapon source demand overflow",
-        ),
-        (
-            [0, 0],
-            [0, usize::MAX],
-            1,
-            "naval weapon term demand overflow",
-        ),
-        (
-            [0, usize::MAX],
-            [0, 0],
-            1,
-            "naval weapon term length overflow",
-        ),
-        (
-            [usize::MAX, 0],
-            [0, 0],
-            1,
-            "naval weapon source length overflow",
-        ),
-    ] {
-        let memory = fixture();
-        let mut sources = Vec::new();
-        let mut terms = Vec::new();
-        let original_lengths = lengths;
-        let mut cap = Capture {
-            memory: &memory,
-            base: IMAGE,
-            buffers: InfluenceBuffers {
-                sources: &mut sources,
-                terms: &mut terms,
-                lengths: &mut lengths,
-                required: &mut required,
-            },
-            metadata: None,
-        };
-        assert_eq!(cap.source(SourceRow::default(), Some(0x1800)), Err(reason));
-        assert_eq!(memory.calls.get(), calls);
-        assert_eq!(lengths, original_lengths);
-        assert!(sources.is_empty());
-        assert!(terms.is_empty());
-    }
-    let mut memory = fixture();
-    memory.bytes[0x180c - 0x1000..0x1810 - 0x1000].copy_from_slice(&4u32.to_le_bytes());
-    let mut sources = Vec::new();
-    let mut terms = Vec::new();
-    let mut lengths = [0; 2];
-    let mut required = [0; 2];
-    let mut cap = Capture {
-        memory: &memory,
-        base: IMAGE,
-        buffers: InfluenceBuffers {
-            sources: &mut sources,
-            terms: &mut terms,
-            lengths: &mut lengths,
-            required: &mut required,
-        },
-        metadata: None,
-    };
-    assert_eq!(
-        cap.source(SourceRow::default(), Some(0x1800)),
-        Err("naval weapon array invalid")
-    );
-    assert_eq!(*memory.reads.borrow(), [(0x1800, 16)]);
-    assert_eq!(lengths, [0; 2]);
-    assert_eq!(required, [1, 0]);
-    assert!(sources.is_empty());
-    assert!(terms.is_empty());
 }

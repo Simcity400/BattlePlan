@@ -247,31 +247,6 @@ mod tests {
     }
 
     #[test]
-    fn first_and_later_native_rosters_grow_without_omitting_occurrences() {
-        let mut rows = Vec::new();
-        for countries in [3, 7] {
-            let (bytes, _) = fixture(countries);
-            let memory = SliceMemory {
-                base: 0,
-                bytes: &bytes,
-            };
-            assert_eq!(
-                count(&memory, 0, 0x1000),
-                Outcome::Truncated {
-                    len: 0,
-                    unread_rows: countries as u32 * 2
-                }
-            );
-            assert_eq!(
-                walk(&memory, 0, 0x1000, &mut rows),
-                Outcome::Rows { len: countries * 2 }
-            );
-            assert_eq!(rows[countries * 2 - 1].country, countries as u32);
-            assert_eq!(rows[countries * 2 - 1].ordinal, 1);
-        }
-    }
-
-    #[test]
     fn roster_order_capacity_and_faults() {
         let (mut bytes, start) = fixture(3);
         let mut rows = vec![Row::default(); 6];

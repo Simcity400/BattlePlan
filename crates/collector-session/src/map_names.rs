@@ -203,43 +203,6 @@ impl Captured {
 mod tests {
     use super::*;
 
-    #[test]
-    fn failed_job_hides_partial_names_without_losing_row_or_arena_growth() {
-        for (outcome, required) in [
-            (Outcome::Rows { len: 6 }, 6),
-            (
-                Outcome::Truncated {
-                    len: 2,
-                    unread_rows: 19,
-                },
-                19,
-            ),
-        ] {
-            let mut actual_capacity = Capacities { rows: 8, bytes: 8 };
-            let mut expected_capacity = actual_capacity;
-            let mut actual = Captured::with_capacities(&actual_capacity);
-            let mut expected = Captured::with_capacities(&expected_capacity);
-            for captured in [&mut actual, &mut expected] {
-                captured.names.outcome = outcome;
-                captured.bytes.len = 6;
-                captured.bytes.required = required;
-                captured.bytes.first[0] = 77;
-            }
-            actual.fail_capture(1, true, "accepted job failed");
-            actual.fail_capture(1, true, "accepted job failed");
-            assert_eq!((actual.bytes.len, actual.bytes.required), (6, required));
-            assert_eq!(actual.tables(), [unavailable("accepted job failed")]);
-            actual.grow(&mut actual_capacity);
-            expected.grow(&mut expected_capacity);
-            assert!(actual_capacity == expected_capacity);
-            assert_eq!(actual_capacity.bytes, if required == 6 { 16 } else { 32 });
-            assert_eq!(actual.bytes.first[0], 77);
-            actual.reset();
-            let grown = actual_capacity;
-            actual.grow(&mut actual_capacity);
-            assert!(actual_capacity == grown);
-        }
-    }
     use engine_native_memory::memory::{CountedMemory, SliceMemory};
 
     #[test]

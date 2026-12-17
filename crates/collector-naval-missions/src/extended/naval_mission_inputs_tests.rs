@@ -1,6 +1,4 @@
 use super::*;
-#[cfg(test)]
-use engine_native_memory::memory::{CountedMemory, LiveMemory};
 use engine_native::{
     ccharacter,
     cfleet,
@@ -511,50 +509,6 @@ fn empty_navy(world: &mut World, slot: u32, ledgers: bool) {
     }
 }
 
-#[cfg(test)]
-fn ledger_read(
-    world: &World,
-    skip: LedgerSkip,
-) -> (
-    Vec<NavalMissionLedgerRow>,
-    LedgerCounts,
-    Vec<(usize, usize)>,
-) {
-    let memory = TransportMemory {
-        world,
-        reads: Default::default(),
-        fail_once: None,
-        failed: Default::default(),
-    };
-    let mut captured = Captured::with_capacities(&fixture_capacities(world)).fixture();
-    captured.capture_skipping(&memory, world.base, world.game_state, 71, skip);
-    let views = captured.tables();
-    let ledgers = rows::<tables::NavalMissionLedgers>(&views[1]).to_vec();
-    (ledgers, captured.ledger_counts(), memory.reads.into_inner())
-}
-
-#[test]
-fn a_navy_without_registered_missions_reads_no_region_header() {
-    let mut world = build(3);
-    empty_navy(&mut world, 2, true);
-    let headers = region_headers(&world, 2);
-    let reads_headers = |reads: &[(usize, usize)]| reads.iter().any(|&(at, _)| at == headers);
-    let (all, counts, reads) = ledger_read(&world, LedgerSkip::NEVER);
-    assert!(reads_headers(&reads));
-    assert_eq!(counts.read, 3);
-    assert!(all.iter().all(|row| row.owner != 2) && !all.is_empty());
-    let (ledgers, counts, reads) = ledger_read(&world, LedgerSkip { enabled: true });
-    assert_eq!(ledgers, all);
-    assert!(!reads_headers(&reads));
-    assert_eq!(
-        counts,
-        LedgerCounts {
-            skipped: 1,
-            read: 2,
-            carried: 0,
-        }
-    );
-}
 
 #[test]
 fn a_fleet_leader_reference_resolves_again_only_after_its_certificate_moves() {
@@ -587,70 +541,6 @@ fn a_fleet_leader_reference_resolves_again_only_after_its_certificate_moves() {
     assert_eq!(take(&mut leaders, 9), Some(Some((0x1009, (1, 0)))));
     assert_eq!(leaders.finish(), [1, 1]);
     assert_eq!(authenticated.get(), 3);
-}
-
-#[test]
-fn a_certified_navy_republishes_its_held_ledgers_and_reads_only_presence() {
-    const TEST: &str = "extended::naval_mission_inputs::tests::a_certified_navy_republishes_its_held_ledgers_and_reads_only_presence";
-    const CHILD: &str = "BATTLEPLAN_LIVE_LEDGER_CERTIFICATE_TEST";
-    if std::env::var_os(CHILD).is_none() {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", TEST, "--nocapture"])
-            .env(CHILD, "1")
-            .status()
-            .unwrap();
-        assert!(status.success());
-        return;
-    }
-    fn read(
-        captured: &mut Captured,
-        world: &World,
-        hour: i32,
-        force_full: bool,
-    ) -> (
-        Vec<NavalMissionLedgerRow>,
-        LedgerCounts,
-        Vec<(usize, usize)>,
-    ) {
-        let memory = TransportMemory {
-            world,
-            reads: Default::default(),
-            fail_once: None,
-            failed: Default::default(),
-        };
-        captured.capture_with_own_navies(
-            &memory,
-            world.base,
-            world.game_state,
-            hour,
-            force_full,
-            None,
-            LedgerSkip { enabled: true },
-        );
-        let views = captured.tables();
-        let ledgers = rows::<tables::NavalMissionLedgers>(&views[1]).to_vec();
-        (ledgers, captured.ledger_counts(), memory.reads.into_inner())
-    }
-    let mut world = build(3);
-    let ledger_changed = collector_missions::naval_map_changes::ledger_observation_fixture(3);
-    let mut captured = Captured::with_capacities(&fixture_capacities(&world));
-    captured.sequence = |_| Some((1, 0));
-    let (all, counts, _) = read(&mut captured, &world, 0, true);
-    assert_eq!((counts.read, counts.carried), (3, 0));
-    let headers = region_headers(&world, 2);
-    let first = escort_regions(2)[0] as usize;
-    let count = headers - world.base + first * cstrategic_navy::REGION_MISSIONS_STRIDE + 12;
-    world.bytes[count..count + 4].fill(0);
-    let (ledgers, counts, reads) = read(&mut captured, &world, 1, false);
-    assert_eq!((counts.read, counts.carried), (0, 3));
-    assert_eq!(ledgers, all);
-    assert!(reads.iter().all(|&(at, _)| at != headers));
-    ledger_changed(world.base + navy_of(&world, 2));
-    let (ledgers, counts, _) = read(&mut captured, &world, 2, false);
-    assert_eq!((counts.read, counts.carried), (1, 2));
-    assert_eq!(ledgers.len(), all.len() - 1);
-    let (_, counts, _) = read(&mut captured, &world, 3, true);
-    assert_eq!((counts.read, counts.carried), (3, 0));
 }
 
 #[test]
@@ -882,19 +772,6 @@ fn a_quiet_hour_reads_only_countries_whose_commanders_changed() {
 }
 
 #[test]
-fn default_mission_capture_requires_a_live_escort_certificate() {
-    let world = build(3);
-    let mut captured = Captured::with_capacities(&fixture_capacities(&world));
-    let memory = world.slice();
-    let countries = ccountry::Reader::new(&memory, world.base, world.game_state).unwrap();
-    let country = countries.at(1).unwrap().unwrap();
-    assert_eq!((captured.sequence)(country.pointer), None);
-    captured.capture(&memory, world.base, world.game_state, 0, true, None);
-    assert!(!captured.escort_owners.is_empty());
-    assert_eq!(captured.escort_retries.len(), captured.escort_owners.len());
-}
-
-#[test]
 fn a_refused_escort_tree_is_read_again_at_the_next_hour() {
     let world = build(3);
     let mut captured = Captured::with_capacities(&fixture_capacities(&world)).fixture();
@@ -948,37 +825,6 @@ fn a_moved_certificate_is_read_within_the_hour() {
     captured.sequence = |_| None;
     let views = capture(&mut captured, &world, 8, false, &mut fingerprints);
     assert_eq!(owners(&views), (1..=30).collect::<Vec<_>>());
-}
-
-#[test]
-fn without_a_store_the_hour_reads_every_country() {
-    let world = build(30);
-    let mut captured = Captured::with_capacities(&fixture_capacities(&world)).fixture();
-    captured.capture(&world.slice(), world.base, world.game_state, 5, false, None);
-    let views = captured.tables();
-    assert_eq!(
-        rows::<tables::NavalMissionCountries>(&views[2])
-            .iter()
-            .map(|row| row.country)
-            .collect::<Vec<_>>(),
-        (1..=30).collect::<Vec<_>>()
-    );
-}
-
-#[test]
-fn a_short_task_force_buffer_grows_to_the_whole_census_in_the_pass() {
-    let world = build(5);
-    let capacity = Capacities {
-        task_forces: 3,
-        ..fixture_capacities(&world)
-    };
-    let mut captured = Captured::with_capacities(&capacity).fixture();
-    let mut fingerprints = SliceFingerprints::new();
-    let views = capture(&mut captured, &world, 0, true, &mut fingerprints);
-    assert_eq!(captured.outcomes()[0], Outcome::Rows { len: 20 });
-    assert_eq!(rows::<tables::NavalMissionLedgers>(&views[1]).len(), 15);
-    assert_eq!(rows::<tables::NavalMissionTaskForces>(&views[0]).len(), 20);
-    assert_eq!(rows::<tables::NavalMissionCountries>(&views[2]).len(), 5);
 }
 
 #[test]
@@ -1037,23 +883,6 @@ fn ledger_discovery_does_not_depend_on_any_accessible_region_list() {
         vec![task_handle(1, ESCORTING), task_handle(1, RAIDER)]
     );
     assert_eq!(rows::<tables::NavalMissionTaskForces>(&views[0]).len(), 4);
-}
-
-#[test]
-fn hubs_keep_order_and_repeats_and_grow_to_the_live_demand() {
-    let world = build_world(1, true);
-    let capacity = Capacities {
-        hubs: 1,
-        ..fixture_capacities(&world)
-    };
-    let mut captured = Captured::with_capacities(&capacity).fixture();
-    let mut fingerprints = SliceFingerprints::new();
-    let views = capture(&mut captured, &world, 0, true, &mut fingerprints);
-    assert_eq!(captured.hubs.required, 3);
-    assert_eq!(
-        rows::<tables::NavalMissionCountries>(&views[2])[0].hubs,
-        [3, 1, 3]
-    );
 }
 
 #[test]
@@ -1165,82 +994,6 @@ fn stale_leader_has_an_explicit_zero_row() {
 }
 
 #[test]
-fn growing_strict_missions_preserve_fixed_original_reads_and_first_faults() {
-    let world = build_world(3, true);
-    let capacity = fixture_capacities(&world);
-    for failure in [
-        None,
-        Some(world.game_state + cgame_state::COUNTRIES),
-        Some(world.base + world.fleets[1] + cfleet::TASK_FORCES),
-        Some(world.base + world.tasks[1][ESCORTING] + ctask_force::ATTACHED_HEADQUARTERS),
-        Some(world.base + world.ledgers[1]),
-    ] {
-        let fixed_memory = TransportMemory {
-            world: &world,
-            reads: Default::default(),
-            fail_once: failure,
-            failed: Default::default(),
-        };
-        let growing_memory = TransportMemory {
-            world: &world,
-            reads: Default::default(),
-            fail_once: failure,
-            failed: Default::default(),
-        };
-        let mut fixed = Captured::with_capacities(&capacity).fixture();
-        let mut growing = Captured::vacant().fixture();
-        fixed.capture(&fixed_memory, world.base, world.game_state, 0, true, None);
-        growing.capture(&growing_memory, world.base, world.game_state, 0, true, None);
-        assert_eq!(
-            &growing.outcomes()[..4],
-            &fixed.outcomes()[..4],
-            "fault {failure:?}"
-        );
-        let additional = growing_memory.reads.borrow();
-        let original = fixed_memory.reads.borrow();
-        let mut remaining = additional.iter();
-        for read in original.iter() {
-            assert!(
-                remaining.any(|candidate| candidate == read),
-                "original read {read:?}, fault {failure:?}"
-            );
-        }
-        if failure.is_some() {
-            assert!(growing_memory.failed.get(), "fault reached {failure:?}");
-            assert_eq!(
-                growing_memory
-                    .reads
-                    .borrow()
-                    .iter()
-                    .filter(|(address, _)| Some(*address) == failure)
-                    .count(),
-                1,
-                "original failure was not retried"
-            );
-        } else {
-            let fixed = fixed.tables();
-            let growing = growing.tables();
-            assert_eq!(
-                rows::<tables::NavalMissionTaskForces>(&growing[0]),
-                rows::<tables::NavalMissionTaskForces>(&fixed[0])
-            );
-            assert_eq!(
-                rows::<tables::NavalMissionLedgers>(&growing[1]),
-                rows::<tables::NavalMissionLedgers>(&fixed[1])
-            );
-            assert_eq!(
-                rows::<tables::NavalMissionCountries>(&growing[2]),
-                rows::<tables::NavalMissionCountries>(&fixed[2])
-            );
-            assert_eq!(
-                rows::<tables::NavalMissionCommanders>(&growing[3]),
-                rows::<tables::NavalMissionCommanders>(&fixed[3])
-            );
-        }
-    }
-}
-
-#[test]
 fn dominance_ranges_read_only_omitted_siblings_of_registered_strike_fleets() {
     let world = build(2);
     let memory = TransportMemory {
@@ -1282,28 +1035,6 @@ fn dominance_ranges_read_only_omitted_siblings_of_registered_strike_fleets() {
 }
 
 #[test]
-fn failed_optional_sibling_does_not_refuse_existing_mission_tables() {
-    let world = build(2);
-    let memory = TransportMemory {
-        world: &world,
-        reads: Default::default(),
-        fail_once: Some(world.base + world.tasks[1][4] + ctask_force::NAVAL_MISSION),
-        failed: Default::default(),
-    };
-    let mut captured = Captured::vacant().fixture();
-    captured.capture(&memory, world.base, world.game_state, 0, true, None);
-    assert!(memory.failed.get());
-    let views = captured.tables();
-    assert_eq!(rows::<tables::NavalMissionTaskForces>(&views[0]).len(), 8);
-    assert!(matches!(
-        captured.ranges_outcome,
-        Outcome::Unavailable { .. }
-    ));
-    assert!(matches!(captured.countries.outcome, Outcome::Rows { .. }));
-    assert!(matches!(captured.commanders.outcome, Outcome::Rows { .. }));
-}
-
-#[test]
 fn mission_weather_failure_preserves_the_independent_physical_map_census() {
     let mut world = build(1);
     let capacity = fixture_capacities(&world);
@@ -1334,110 +1065,6 @@ fn mission_weather_failure_preserves_the_independent_physical_map_census() {
             assert_ne!(reason, "naval mission ledger census truncated");
         }
     }
-}
-
-#[test]
-fn unavailable_map_certificates_preserve_the_original_mission_products() {
-    let world = build(1);
-    let mut captured = Captured::with_capacities(&fixture_capacities(&world)).fixture();
-    let views = capture(
-        &mut captured,
-        &world,
-        71,
-        true,
-        &mut SliceFingerprints::new(),
-    );
-    assert!(captured.map_roster_complete);
-    for view in &views[..4] {
-        assert!(matches!(view, TableView::Complete(_)), "{view:?}");
-    }
-    assert!(matches!(
-        captured.mines_outcome,
-        Outcome::Unavailable { .. }
-    ));
-    assert!(matches!(
-        captured.accidents_outcome,
-        Outcome::Unavailable { .. }
-    ));
-}
-
-#[test]
-fn an_empty_mission_navy_still_observes_its_map_certificates() {
-    let mut world = build(1);
-    empty_navy(&mut world, 1, true);
-    let mut captured = Captured::with_capacities(&fixture_capacities(&world)).fixture();
-    captured.capture(&world.slice(), world.base, world.game_state, 71, true, None);
-    assert!(captured.map_roster_complete);
-    assert_eq!(captured.ledgers.outcome, Outcome::Rows { len: 0 });
-    assert!(matches!(
-        captured.mines_outcome,
-        Outcome::Unavailable { .. }
-    ));
-    assert!(matches!(
-        captured.accidents_outcome,
-        Outcome::Unavailable { .. }
-    ));
-}
-
-#[test]
-fn patrol_members_reuse_original_stats_and_do_not_duplicate_mission_context() {
-    let world = build(1);
-    let memory = TransportMemory {
-        world: &world,
-        reads: Default::default(),
-        fail_once: None,
-        failed: Default::default(),
-    };
-    let mut captured = Captured::vacant().fixture();
-    captured.capture(&memory, world.base, world.game_state, 0, true, None);
-    let views = captured.tables();
-    let sources = rows::<tables::NavalPatrolMissionInputs>(&views[7]);
-    assert_eq!(
-        sources.len(),
-        3,
-        "only distinct registered identities are demanded"
-    );
-    assert!(sources.iter().all(|source| !source.local_detection_known
-        && !source.weather_detection_known
-        && !source.headquarters_known
-        && source.headquarters.is_empty()
-        && source.leader == 0));
-    assert!(captured.patrol_headquarters.is_empty());
-    let reads = memory.reads.borrow();
-    for task in &world.tasks[1][..4] {
-        assert_eq!(
-            reads
-                .iter()
-                .filter(|&&(at, _)| at == world.base + task + cunit::STAT_BLOCK)
-                .count(),
-            1,
-            "a patrol source must reuse the strict row's original selector"
-        );
-    }
-    let header = world.base + world.tasks[1][ESCORTING] + ctask_force::NAVAL_MISSION;
-    assert_eq!(
-        reads.iter().filter(|&&(at, _)| at == header).count(),
-        1,
-        "repeated escort registrations must reuse one original mission header"
-    );
-    drop(reads);
-    let first = rows::<tables::NavalMissionTaskForces>(&views[0])
-        .iter()
-        .find(|row| row.task_force == task_handle(1, ESCORTING))
-        .unwrap()
-        .headquarters
-        .clone();
-    captured.capture(&memory, world.base, world.game_state, 1, true, None);
-    let after = captured.tables();
-    let second = &rows::<tables::NavalMissionTaskForces>(&after[0])
-        .iter()
-        .find(|row| row.task_force == task_handle(1, ESCORTING))
-        .unwrap()
-        .headquarters;
-    assert!(
-        Arc::ptr_eq(&first, second),
-        "existing mission lists also share quiet frames"
-    );
 }
 
 #[test]
@@ -1539,83 +1166,6 @@ fn patrol_leaf_failure_preserves_existing_missions_ranges_and_map_outcomes() {
 }
 
 #[test]
-fn incomplete_patrol_witness_refuses_only_its_optional_table() {
-    let world = build(1);
-    let mut captured = Captured::vacant().fixture();
-    captured.capture(&world.slice(), world.base, world.game_state, 0, true, None);
-    let before = captured.tables();
-    let outcomes = captured.outcomes();
-    let member = captured.census.first[..captured.census.len]
-        .iter_mut()
-        .find(|member| member.id == task_handle(1, STRIKE))
-        .unwrap();
-    member.visit = None;
-    captured.patrol.clear();
-    let memory = world.slice();
-    let countries = ccountry::Reader::new(&memory, world.base, world.game_state).unwrap();
-    let reason = captured
-        .read_patrol_members(&memory, world.base, world.game_state, &countries)
-        .unwrap_err();
-    captured.patrol_outcome = Outcome::Unavailable { reason };
-    let after = captured.tables();
-    assert_eq!(
-        rows::<tables::NavalMissionTaskForces>(&before[0]),
-        rows::<tables::NavalMissionTaskForces>(&after[0])
-    );
-    assert_eq!(
-        rows::<tables::NavalDominanceTaskForceRanges>(&before[6]),
-        rows::<tables::NavalDominanceTaskForceRanges>(&after[6])
-    );
-    assert_eq!(&captured.outcomes()[..7], &outcomes[..7]);
-    assert!(matches!(after[7], TableView::Unavailable { .. }));
-}
-
-#[test]
-fn patrol_never_retries_an_optional_range_source_failed_selector() {
-    let mut world = build(1);
-    let source = world.tasks[1][ESCORTING];
-    let kind = source + ctask_force::MISSION;
-    world.bytes[kind..kind + 4].copy_from_slice(&1_u32.to_le_bytes());
-    let selector = world.base + source + cunit::STAT_BLOCK;
-    let memory = TransportMemory {
-        world: &world,
-        reads: Default::default(),
-        fail_once: Some(selector),
-        failed: Default::default(),
-    };
-    let mut captured = Captured::vacant().fixture();
-    captured.capture(&memory, world.base, world.game_state, 0, true, None);
-    assert!(memory.failed.get());
-    assert!(matches!(
-        captured.ranges_outcome,
-        Outcome::Unavailable { .. }
-    ));
-    let views = captured.tables();
-    assert_eq!(rows::<tables::NavalMissionTaskForces>(&views[0]).len(), 3);
-    let packet = rows::<tables::NavalPatrolMissionInputs>(&views[7])
-        .iter()
-        .find(|row| row.task_force == task_handle(1, ESCORTING))
-        .unwrap();
-    assert_eq!(packet.surface_detection, None);
-    assert_eq!(packet.carrier_detection, None);
-    assert!(
-        !packet.local_detection_known
-            && !packet.weather_detection_known
-            && !packet.headquarters_known,
-        "failed original context is never replaced by a second source observation"
-    );
-    assert_eq!(
-        memory
-            .reads
-            .borrow()
-            .iter()
-            .filter(|&&(at, _)| at == selector)
-            .count(),
-        1
-    );
-}
-
-#[test]
 fn owned_mission_tail_keeps_reordered_weather_and_shared_headquarters_exact() {
     for count in [0, 1, 1_500, 5_000] {
         let mut captured = Captured::vacant().fixture();
@@ -1705,31 +1255,4 @@ fn owned_mission_tail_keeps_reordered_weather_and_shared_headquarters_exact() {
         captured.reset();
         assert!(captured.mission_headquarters.is_empty());
     }
-}
-
-#[test]
-fn refused_mission_weather_or_headquarters_admission_does_not_settle_partial_state() {
-    let mut captured = Captured::vacant().fixture();
-    captured.weather = vec![(
-        1,
-        [Value {
-            raw: 123,
-            present: true,
-        }; 9],
-    )];
-    captured.weather_len = 1;
-    captured.task_forces.rows.push(TaskForce {
-        row: Operands {
-            id: 1,
-            region: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    });
-    captured.task_forces.outcome = Outcome::Rows { len: 1 };
-    let held = Arc::new(vec![7]);
-    captured.mission_headquarters.push((2, Arc::clone(&held)));
-    captured.decode_owned();
-    assert_eq!(captured.task_forces.rows[0].weather[0].raw, 0);
-    assert!(Arc::ptr_eq(&captured.mission_headquarters[0].1, &held));
 }

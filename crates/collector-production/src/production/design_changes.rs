@@ -562,16 +562,6 @@ fn array(
 pub(super) fn prepare(registry: &[native::RegistryRow], variants: &Variants) {
     prepare_with(registry, variants, false, presize);
 }
-#[cfg(test)]
-pub(super) fn prepare_partitioned(
-    registry: &[native::RegistryRow],
-    variants: &Variants,
-    acquire: &mut impl FnMut(Vec<storage::SetupPart>) -> Result<Vec<storage::SetupPart>, &'static str>,
-) {
-    prepare_with(registry, variants, false, || {
-        storage::presize_partitioned(acquire)
-    });
-}
 pub(super) fn prepare_partitioned_certified(
     registry: &[native::RegistryRow],
     variants: &Variants,
@@ -2803,15 +2793,6 @@ impl Drop for Hooks {
     }
 }
 
-#[cfg(test)]
-fn decode_batch(
-    batch: &Batch,
-    base: usize,
-    _hour: i32,
-    output: &mut Vec<rows::VariantChangeRow>,
-) -> Result<(), &'static str> {
-    decode_events(batch, base, output)
-}
 fn decode_events(
     batch: &Batch,
     base: usize,

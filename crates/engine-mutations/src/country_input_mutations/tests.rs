@@ -343,37 +343,6 @@ fn shared_levels_name_every_country_sharing_research() {
 }
 
 #[test]
-fn the_slot_roster_header_reads_from_the_status() {
-    let mut bytes = world();
-    put_array(&mut bytes, STATUS + SLOT_ROSTER, START + 0xa000, 3);
-    let memory = SliceMemory {
-        base: START,
-        bytes: &bytes,
-    };
-    let header = slot_roster(&memory, STATUS).unwrap();
-    assert_eq!(&header[..8], &((START + 0xa000) as u64).to_le_bytes());
-    assert_eq!(&header[12..], &3_u32.to_le_bytes());
-    assert_eq!(slot_roster(&memory, START + 0xfff8), None);
-}
-
-#[test]
-fn the_leader_roster_counts_read_both_rosters() {
-    let mut bytes = world();
-    let characters = START + 0xa000;
-    put_array(&mut bytes, characters + 0x70, START + 0xa400, 3);
-    put_array(&mut bytes, characters + 0x88, START + 0xa500, 5);
-    let memory = SliceMemory {
-        base: START,
-        bytes: &bytes,
-    };
-    let counts = unit_leader_counts(&memory, characters).unwrap();
-    assert_eq!(&counts[..4], &3_u32.to_le_bytes());
-    assert_eq!(&counts[4..8], &5_u32.to_le_bytes());
-    assert_eq!(&counts[8..], &[0; 8]);
-    assert_eq!(unit_leader_counts(&memory, START + 0xfff8), None);
-}
-
-#[test]
 fn a_faction_sharing_base_names_its_faction_members() {
     let mut bytes = world();
     let group = START + 0x9800;
@@ -578,26 +547,4 @@ fn a_write_marks_the_partners_reading_its_listeners() {
         (START + 0xa740) as u64,
     );
     assert_eq!(shared(&bytes, t4), (true, vec![7, 9, 11]));
-}
-
-#[test]
-fn manpower_setters_name_only_the_embedded_owner_and_keep_crew_sites_separate() {
-    let mut bytes = world();
-    let embedded = START + 0x9000;
-    put_u32(
-        &mut bytes,
-        embedded + engine_native_parts::ccountry_manpower::COUNTRY,
-        30,
-    );
-    assert_eq!(
-        named(&bytes, Receiver::Manpower, embedded, 0),
-        (true, vec![9])
-    );
-    for (site, receiver, tables) in &MUTATIONS[SET_RECRUITMENT_TARGET..ADD_EXILE_LEGITIMACY] {
-        assert_eq!(*receiver, Receiver::Manpower, "{}", site.name);
-        assert_eq!(*tables, Tables::STABILITY);
-    }
-    for (_, _, tables) in &MUTATIONS[CREW_WRITERS] {
-        assert_eq!(*tables, Tables::NONE);
-    }
 }

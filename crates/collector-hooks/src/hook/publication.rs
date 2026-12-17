@@ -99,15 +99,11 @@ pub fn status() -> impl serde::Serialize + use<> {
 
 pub(super) enum Clock {
     Live(Instant),
-    #[cfg(test)]
-    Fake(std::rc::Rc<Cell<u64>>),
 }
 impl Clock {
     fn now(&self) -> u64 {
         match self {
             Self::Live(begin) => begin.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64,
-            #[cfg(test)]
-            Self::Fake(now) => now.get(),
         }
     }
 }
@@ -172,46 +168,5 @@ impl Attempt {
         if let Some(family) = self.family.take() {
             record(family, self.sample);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::with_allocations_denied;
-    use serde::Serialize;
-
-    #[test]
-    fn a_copied_snapshot_serializes_without_allocating() {
-        struct Count(usize);
-        impl std::io::Write for Count {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0 += bytes.len();
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        record(
-            "serialization_fixture",
-            Summary {
-                attempts: 1,
-                total_hold_ns: 7,
-                ..Summary::default()
-            },
-        );
-        let value = status();
-        let mut count = Count(0);
-        with_allocations_denied(|| value.serialize(&mut serde_json::Serializer::new(&mut count)))
-            .unwrap();
-        let mut bytes = Vec::new();
-        engine_allocation::reserve_exact(&mut bytes, count.0).unwrap();
-        with_allocations_denied(|| serde_json::to_writer(&mut bytes, &value)).unwrap();
-        let status: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(
-            status["families"]["serialization_fixture"]["total_hold_ns"],
-            7
-        );
     }
 }

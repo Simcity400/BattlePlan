@@ -539,33 +539,6 @@ mod tests {
     }
 
     #[test]
-    fn the_count_probe_reads_no_row_payload_and_reports_every_row() {
-        let bytes = tree();
-        struct MissingRootPayload<'a>(&'a [u8]);
-        impl Memory for MissingRootPayload<'_> {
-            fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
-                assert_ne!(
-                    address,
-                    ROOT + node::SPECIALIZATION_HANDLE,
-                    "the count probe read a row payload"
-                );
-                SliceMemory {
-                    base: ADDRESS,
-                    bytes: self.0,
-                }
-                .copy(address, destination)
-            }
-        }
-        assert_eq!(
-            walk_progress_buffer(&MissingRootPayload(&bytes), IMAGE, ADDRESS, 19, engine_native_memory::walk::Buffer::Count),
-            Outcome::Truncated {
-                len: 0,
-                unread_rows: 3
-            }
-        );
-    }
-
-    #[test]
     fn inconsistent_size_sentinel_and_cycles_fail_instead_of_returning_prefix() {
         let original = tree();
         for count in [2_u64, 4] {

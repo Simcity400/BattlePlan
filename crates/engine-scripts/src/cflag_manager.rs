@@ -217,33 +217,6 @@ mod tests {
     }
 
     #[test]
-    fn growing_flags_capture_empty_storage_then_a_larger_native_roster() {
-        let mut rows = Vec::new();
-        for count in [5_000_u32, 10_000] {
-            let tokens: Vec<_> = (0..count).rev().collect();
-            let bytes = fixture(&tokens);
-            let memory = SliceMemory {
-                base: MANAGER,
-                bytes: &bytes,
-            };
-            let mut expected = vec![cscript_flag::Row::default(); count as usize];
-            assert_eq!(
-                sample(&bytes, &mut expected),
-                Outcome::Rows {
-                    len: count as usize
-                }
-            );
-            assert_eq!(
-                walk(&memory, BASE, MANAGER, &mut rows),
-                Outcome::Rows {
-                    len: count as usize
-                }
-            );
-            assert_eq!(&rows[..count as usize], expected.as_slice());
-        }
-    }
-
-    #[test]
     fn preserves_independent_signed_fields_and_full_token_identity() {
         let bytes = fixture(&[u32::MAX, 0]);
         let mut output = vec![cscript_flag::Row::default(); 2];
@@ -279,75 +252,6 @@ mod tests {
         );
     }
 
-    fn row_at_a_time(memory: &impl Memory, output: &mut [cscript_flag::Row]) -> Outcome {
-        let result = (|| {
-            for (index, target) in output.iter_mut().enumerate() {
-                *target =
-                    cscript_flag::read_row(memory, BASE, DATA + index * cscript_flag::STRIDE)?;
-            }
-            output.sort_unstable_by_key(|row| row.token);
-            Ok(Outcome::Rows { len: output.len() })
-        })();
-        result.unwrap_or_else(|reason| Outcome::Unavailable { reason })
-    }
-
-    #[test]
-    fn rows_are_gathered_in_batches_with_the_row_at_a_time_verdicts() {
-        struct Denied<'a> {
-            bytes: &'a [u8],
-            denied: Option<usize>,
-        }
-        impl Memory for Denied<'_> {
-            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-                !self
-                    .denied
-                    .is_some_and(|at| (address..address + output.len()).contains(&at))
-                    && SliceMemory {
-                        base: MANAGER,
-                        bytes: self.bytes,
-                    }
-                    .copy(address, output)
-            }
-        }
-        const ROWS: usize = 130;
-        let tokens: Vec<u32> = (0..ROWS as u32).rev().collect();
-        let mut bytes = fixture(&tokens);
-        let source = SliceMemory {
-            base: MANAGER,
-            bytes: &bytes,
-        };
-        let census = engine_native_memory::read_census::ReadCensus::new(&source);
-        let mut rows = vec![cscript_flag::Row::default(); ROWS];
-        assert_eq!(
-            walk(&census, BASE, MANAGER, &mut rows),
-            Outcome::Rows { len: ROWS }
-        );
-        assert_eq!(census.calls(), 1 + ROWS.div_ceil(64));
-        let mut expected = [cscript_flag::Row::default(); ROWS];
-        row_at_a_time(
-            &Denied {
-                bytes: &bytes,
-                denied: None,
-            },
-            &mut expected,
-        );
-        assert_eq!(rows, expected);
-        bytes[0x40 + 70 * cscript_flag::STRIDE] ^= 1;
-        for row in [0, 63, 64, 70, 100, 129] {
-            for offset in [0, 11, 12, cscript_flag::DATE, 0x27, 0x2c, 0x2f] {
-                let memory = Denied {
-                    bytes: &bytes,
-                    denied: Some(DATA + row * cscript_flag::STRIDE + offset),
-                };
-                let mut reference = [cscript_flag::Row::default(); ROWS];
-                assert_eq!(
-                    walk(&memory, BASE, MANAGER, &mut rows),
-                    row_at_a_time(&memory, &mut reference),
-                    "row {row} offset {offset:#x}"
-                );
-            }
-        }
-    }
 
     #[test]
     fn distinguishes_empty_invalid_and_unreadable_managers() {

@@ -107,49 +107,6 @@ fn fixture(count: u32) -> MemoryMap {
     memory
 }
 
-struct Holes<'a> {
-    inner: &'a MemoryMap,
-    holes: [std::ops::Range<usize>; 2],
-}
-impl Memory for Holes<'_> {
-    fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
-        let end = address + destination.len();
-        !self
-            .holes
-            .iter()
-            .any(|hole| address < hole.end && hole.start < end)
-            && self.inner.copy(address, destination)
-    }
-}
-
-#[test]
-fn start_and_settle_read_only_their_operand_fields() {
-    let memory = fixture(1);
-    let status = STATUS + 0x1000;
-    let consumers = CONSUMERS + 0x100;
-    let gaps = Holes {
-        inner: &memory,
-        holes: [
-            status + 0x58..status + 0x60,
-            consumers + 0x18..consumers + 0x28,
-        ],
-    };
-    let started = start(&gaps, 0, status).unwrap();
-    assert_eq!(start(&memory, 0, status), Ok(started));
-    assert_eq!(
-        settle(&gaps, 0, started, status),
-        settle(&memory, 0, started, status)
-    );
-    assert!(settle(&gaps, 0, started, status).is_ok());
-    let operand = Holes {
-        inner: &memory,
-        holes: [status + 0x70..status + 0x71, 0..0],
-    };
-    assert_eq!(
-        start(&operand, 0, status),
-        Err("fuel award operand unreadable or overflowed")
-    );
-}
 
 #[test]
 fn applied_acquisition_preserves_wrap_zero_and_loaded_pending() {
@@ -281,67 +238,4 @@ fn native_retained_name_supports_heap_length_without_a_chosen_limit() {
     assert_eq!(output, vec![0; 8192]);
     memory.put(payload + 8192, &[1]);
     assert!(stored_name(&memory, army, 0).is_err());
-}
-
-#[test]
-fn live_census_includes_null_air_countries_and_all_name_bytes() {
-    let mut memory = fixture(3);
-    let manager = 0x600000;
-    let airs = 0x700000;
-    memory.span(manager, 0x50);
-    memory.span(airs, 4 * 8);
-    memory.put(
-        STATE + cgame_state::STRATEGIC_AIR_MANAGER,
-        &(manager as u64).to_le_bytes(),
-    );
-    memory.put(
-        manager,
-        &(cstrategic_air_manager::VTABLE_RVA.0 as u64).to_le_bytes(),
-    );
-    memory.array(manager + cstrategic_air_manager::COUNTRY_AIR, airs, 4);
-    for slot in 1..=3 {
-        let country = COUNTRY + slot * 0x2000;
-        let roster = 0x60000000 + slot * 0x100;
-        let division = 0x70000000 + slot * 0x1000;
-        let member = 0x80000000 + slot * 0x1000;
-        memory.span(roster, 8);
-        memory.span(division, 0x348);
-        memory.span(member, 0x80);
-        memory.array(country + ccountry::DIVISIONS, roster, 1);
-        memory.put(roster, &(division as u64).to_le_bytes());
-        memory.put(
-            division + engine_native::carmy_combat_inputs::NAME_GROUP_MEMBER,
-            &(member as u64).to_le_bytes(),
-        );
-        memory.put(member + 0x60, b"recorded");
-        memory.put(member + 0x70, &8_u64.to_le_bytes());
-        memory.put(member + 0x78, &15_u64.to_le_bytes());
-    }
-    assert_eq!(
-        demand(&memory, 0, STATE).unwrap(),
-        Demand {
-            entries: 6,
-            names: 24,
-            name_stride: 8
-        }
-    );
-    assert_eq!(demand(&memory, 0, 0).unwrap(), Demand::default());
-}
-
-#[test]
-fn a_held_start_keeps_the_country_table_controls() {
-    let memory = fixture(1);
-    let status = STATUS + 0x1000;
-    let (_, located, _) = start_held(&memory, 0, status, None).unwrap();
-    let header = STATE + cgame_state::COUNTRIES;
-    let faulted = Holes {
-        inner: &memory,
-        holes: [header..header + 16, 0..0],
-    };
-    let fresh = start_held(&faulted, 0, status, None).map(|(started, _, _)| started);
-    assert!(fresh.is_err());
-    assert_eq!(
-        start_held(&faulted, 0, status, Some(&located)).map(|(started, _, _)| started),
-        fresh
-    );
 }

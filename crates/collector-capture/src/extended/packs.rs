@@ -1483,14 +1483,6 @@ impl OrdinaryPart {
         ]
     }
 
-    #[cfg(test)]
-    pub(super) fn spare_box_bytes() -> usize {
-        size_of::<OrdinaryCombatPacks>()
-            + size_of::<OrdinaryNavalPacks>()
-            + size_of::<OrdinaryMapPacks>()
-            + size_of::<OrdinaryTaskForcePacks>()
-            + size_of::<OrdinaryNavyPacks>()
-    }
 
     pub fn allocated_bytes(&self) -> usize {
         match self {
@@ -2910,25 +2902,6 @@ pub(crate) struct FinalInputsRequest {
     finished: [bool; 15],
 }
 impl FinalInputsRequest {
-    #[cfg(test)]
-    pub fn allocated_bytes(&self) -> u64 {
-        (self.divisions.allocated_bytes()
-            + self.new_divisions.allocated_bytes()
-            + self.experience.allocated_bytes()
-            + self.production.allocated_bytes()
-            + self.economy.allocated_bytes()
-            + self.session.allocated_bytes()
-            + self.characters.allocated_bytes()
-            + self.destruction.allocated_bytes()
-            + self.naval_sources.allocated_bytes()
-            + self.air_losses.allocated_bytes()
-            + self.air_records.allocated_bytes()
-            + self.bombing.allocated_bytes()
-            + self.engagement_refreshes.allocated_bytes()
-            + self.nuclear.allocated_bytes()
-            + self.market.allocated_bytes()
-            + self.intel.allocated_bytes()) as u64
-    }
 
     pub fn capture(&mut self, memory: &impl Memory) -> FinalInputsReport {
         let sources = self.divisions.sources();

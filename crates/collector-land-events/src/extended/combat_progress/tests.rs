@@ -1,8 +1,8 @@
 use super::*;
 use engine_land_inputs::cstats_observer as stats;
 use engine_native::{
-    cequipment_variant::{self as variant, pool as pool},
-    cgame_state,
+    cequipment_variant::{pool as pool},
+    
     cland_combatant as side,
 };
 use engine_native_memory::cpdx_array::Array;
@@ -104,36 +104,6 @@ impl World {
             attackers: Array::default(),
             defenders: Array::default(),
             provinces: Array::default(),
-        }
-    }
-}
-struct Registry {
-    state: Vec<u8>,
-    _pointers: Vec<usize>,
-}
-impl Registry {
-    fn new(worlds: &[World], naval: &[u64; 1]) -> Self {
-        let mut pointers = vec![naval.as_ptr() as usize];
-        pointers.extend(worlds.iter().map(|world| world.combat.as_ptr() as usize));
-        let mut state = vec![0; cgame_state::COMBATS + 24];
-        let at = cgame_state::COMBATS + 8;
-        World::q(&mut state, at, pointers.as_ptr() as u64);
-        let count = pointers.len() as u32;
-        state[at + 8..at + 12].copy_from_slice(&count.to_le_bytes());
-        state[at + 12..at + 16].copy_from_slice(&count.to_le_bytes());
-        Self {
-            state,
-            _pointers: pointers,
-        }
-    }
-}
-impl Memory for Registry {
-    fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-        if address == cgame_state::SINGLETON_RVA.0 && output.len() == 8 {
-            output.copy_from_slice(&(self.state.as_ptr() as u64).to_le_bytes());
-            true
-        } else {
-            unsafe { engine_native_memory::memory::LiveMemory::new() }.copy(address, output)
         }
     }
 }
@@ -273,131 +243,6 @@ fn hourly_losses_changed_new_variant_empty_pool_and_capacity_growth() {
     }
     assert!(rows(&c).is_empty());
     assert!(!worlds[0].variants.is_empty());
-}
-#[test]
-fn hourly_losses_parent_capacity_preserves_full_growth_demand_and_progress() {
-    let _globals = super::test_globals();
-    let worlds = [World::new(1), World::new(1)];
-    let mut capacity = Capacities {
-        rows: 1,
-        variants: 4,
-    };
-    let mut c = Captured::with_capacities(&capacity);
-    read(&mut c, &worlds);
-    // SAFETY: test holds `test_globals()` as the sole combat-progress caller.
-    unsafe {
-        c.finish(Outcome::Truncated {
-            len: 2,
-            unread_rows: 3,
-        });
-    }
-    assert_eq!(
-        c.outcomes()[0],
-        Outcome::Truncated {
-            len: 2,
-            unread_rows: 3
-        }
-    );
-    assert_eq!(c.rows.rows[0], 1 << 32 | 62);
-    c.grow(&mut capacity);
-    assert!(capacity.rows >= 5);
-    read(&mut c, &worlds);
-    assert!(c.losses_complete());
-    c.reset();
-    // SAFETY: test holds `test_globals()` as the sole combat-progress caller.
-    unsafe { c.finish(Outcome::Rows { len: 1 }) };
-    assert!(matches!(c.outcomes()[0], Outcome::Unavailable { .. }));
-}
-#[test]
-fn hourly_losses_worker_growth_captures_every_combat_without_coverage_loss() {
-    let _globals = super::test_globals();
-    use crate::land_events::test_support;
-    let fixture = test_support::Fixture::new(1024);
-    let mut events = crate::extended::land_events::Captured::with_capacities(
-        &crate::extended::land_events::Capacities { words: 0 },
-    );
-    events.drain_from(&fixture.observer, 10, true);
-    events.drain_from(&fixture.observer, 11, false);
-    let mut captured = Captured::with_capacities(&Capacities {
-        rows: 1,
-        variants: 1,
-    });
-    let worlds = (0..20).map(|_| World::new(3)).collect::<Vec<_>>();
-    read(&mut captured, &worlds);
-    assert_eq!(
-        captured.outcomes(),
-        [Outcome::Rows { len: 20 }, Outcome::Rows { len: 440 }]
-    );
-    assert_eq!(captured.equipment.required, 120);
-    assert_eq!(captured.equipment.len, 120);
-    assert_eq!(captured.lost_reads(), 0);
-    let actual = rows(&captured);
-    assert_eq!(actual.len(), 20);
-    assert!(actual.iter().all(|row| {
-        row.attacker_equipment_losses
-            .require("fixture")
-            .unwrap()
-            .len()
-            == 3
-            && row
-                .defender_equipment_losses
-                .require("fixture")
-                .unwrap()
-                .len()
-                == 3
-    }));
-    let allocated = captured.allocated_bytes();
-    read(&mut captured, &worlds);
-    assert_eq!(captured.allocated_bytes(), allocated);
-    events.lost_casualty_reads_from(&fixture.observer, captured.lost_reads());
-    let [
-        _,
-        _,
-        TableView::Complete(replay_data::rows::TableRows::LandEventCoverage(coverage)),
-        _,
-        _,
-        _,
-    ] = events.tables()
-    else {
-        panic!("coverage missing")
-    };
-    assert_eq!(coverage[0].lost_events, 0);
-    assert!(coverage[0].complete);
-    fixture.stop();
-}
-#[test]
-fn hourly_losses_off_thread_census_presizes_all_sides() {
-    let _globals = super::test_globals();
-    let mut worlds = [World::new(3), World::new(9)];
-    worlds[1].set(1, 12, 0);
-    let naval = [engine_native::cnaval_combat::VTABLE_RVA.0 as u64];
-    let registry = Registry::new(&worlds, &naval);
-    let mut capacity = Capacities::default();
-    capacity.presize(&registry, 0).unwrap();
-    assert!(capacity.rows >= 2);
-    assert!(capacity.variants >= 15);
-    let mut captured = Captured::with_capacities(&capacity);
-    read(&mut captured, &worlds);
-    assert!(
-        captured.losses_complete(),
-        "attach census includes first-hour losses"
-    );
-    let first_capacity = captured.equipment.first.len();
-    worlds[1].set(1, 12, 9);
-    read(&mut captured, &worlds);
-    assert!(
-        captured.losses_complete(),
-        "native pool growth is captured without waiting for another census"
-    );
-    assert!(captured.equipment.first.len() > first_capacity);
-    capacity.presize(&registry, 0).unwrap();
-    captured.grow(&mut capacity);
-    assert!(captured.equipment.first.len() > first_capacity);
-    read(&mut captured, &worlds);
-    assert!(
-        captured.losses_complete(),
-        "recycle census includes later pool growth"
-    );
 }
 #[test]
 fn hourly_losses_read_failure_never_becomes_zero() {

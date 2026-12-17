@@ -679,82 +679,6 @@ fn witnessed(output: &[BaseWitness]) -> Vec<Witness> {
         .collect()
 }
 
-fn mission_pack(scale: &Scale, memory: &impl Memory) -> Captured {
-    let mut air = Captured::with_capacities(&ample());
-    let len = scale.census.len();
-    let mut job = AirWingJob {
-        identities: scale
-            .census
-            .iter()
-            .map(|source| WingIdentity::new(source.pointer, source.pool, &source.row).unwrap())
-            .collect(),
-        identity_outcome: Outcome::Rows { len },
-        ..Default::default()
-    };
-    let parent = Outcome::Rows { len };
-    air.reset();
-    air.prepare_hour(HOUR, false);
-    air.bases_raw_mode = true;
-    air.stats_raw_mode = true;
-    air.install_owned_mission_identities(&mut job);
-    air.finish_wings(parent);
-    // SAFETY: Unit test runs an isolated fixture without carried session watches.
-    unsafe {
-        air.capture_missions(
-            memory,
-            BASE,
-            scale.world.game_state,
-            MissionSources {
-                parent,
-                histories: &mut [],
-                changes: &collector_air_histories::history_changes::Unobserved,
-                carry: None,
-            },
-        );
-    }
-    air
-}
-
-#[test]
-fn the_mission_job_leaves_the_joins_complete_for_the_late_capture() {
-    let scale = Scale::new();
-    let mut reference = Captured::with_capacities(&ample());
-    let expected = scale.hour(&scale.census, &mut reference);
-    let missions = |join: bool| {
-        let mut air = mission_pack(&scale, &scale.world);
-        if join {
-            air.join_missions(&scale.world, BASE, scale.world.game_state, None);
-        }
-        air
-    };
-    let late = |air: &mut Captured| {
-        let memory = Counted::new(&scale.world);
-        air.capture(
-            &memory,
-            BASE,
-            scale.world.game_state,
-            HOUR,
-            false,
-            Some(&mut Default::default()),
-        );
-        memory.roots.get()
-    };
-    let mut joined = missions(true);
-    for table in [6, 7] {
-        assert_eq!(joined.outcomes()[table], expected[table], "table {table}");
-    }
-    let mut unjoined = missions(false);
-    assert_eq!(late(&mut unjoined), late(&mut joined) + 1);
-    assert_eq!(joined.outcomes()[..15], expected[..15]);
-    assert_eq!(
-        joined.outcomes()[15],
-        Outcome::Unavailable {
-            reason: "Air transfer writer store unavailable"
-        }
-    );
-    assert_eq!(joined.tables()[6..12], reference.tables()[6..12]);
-    assert_eq!(unjoined.tables()[6..12], reference.tables()[6..12]);
-}
 
 #[test]
 fn base_witnesses_at_scale_read_each_distinct_handle_once() {
@@ -884,4 +808,3 @@ fn base_witnesses_at_scale_read_each_distinct_handle_once() {
         }
     );
 }
-

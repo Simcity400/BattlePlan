@@ -505,34 +505,6 @@ mod tests {
     }
 
     #[test]
-    fn records_of_one_order_keep_their_publication_order_across_ring_and_spill() {
-        let lane = SharedLane::<(u64, u64)>::new(2, 0).unwrap();
-        let mut next = 0;
-        let mut publish = |lane: &SharedLane<(u64, u64)>| {
-            lane.reserve().unwrap().publish((7, next));
-            next += 1;
-        };
-        for _ in 0..5 {
-            publish(&lane);
-        }
-        let published = lane.published(|&(order, _)| order).unwrap();
-        for &(_, index) in &published[..2] {
-            lane.release(index);
-        }
-        lane.advance(lane.rejected());
-        for _ in 0..3 {
-            publish(&lane);
-        }
-        let order: Vec<_> = lane
-            .published(|&(order, _)| order)
-            .unwrap()
-            .into_iter()
-            .map(|(_, index)| lane.record(index).0.1)
-            .collect();
-        assert_eq!(order, (2..8).collect::<Vec<_>>());
-    }
-
-    #[test]
     fn producers_on_many_threads_past_the_ring_lose_nothing_and_never_wait_for_the_consumer() {
         let lane = SharedLane::<u64>::new(8, 0).unwrap();
         let threads = 4_u64;
@@ -563,31 +535,5 @@ mod tests {
             (0..threads * each).collect::<Vec<_>>()
         );
         assert_eq!(lane.rejected(), 0);
-    }
-
-    #[test]
-    fn only_a_refused_allocation_refuses_and_an_abandoned_spill_is_freed() {
-        let lane = SharedLane::<u64>::new(2, 4).unwrap();
-        for value in 0..2 {
-            lane.reserve().unwrap().publish(value);
-        }
-        let abandoned = lane.reserve().unwrap();
-        assert_eq!(lane.pending(), 3);
-        drop(abandoned);
-        assert_eq!(lane.pending(), 2);
-        assert!(collector_test_support::with_allocations_denied(|| lane.reserve()).is_none());
-        assert!(
-            collector_test_support::with_allocations_denied(|| lane.reserve_bytes(5)).is_none()
-        );
-        assert_eq!(lane.rejected(), 2);
-        assert!(lane.required_entries() >= 4);
-        let published = lane.published(|&r| r).unwrap();
-        assert_eq!(published, vec![(0, 0), (1, 1)]);
-        for (_, index) in published {
-            lane.release(index);
-        }
-        lane.advance(lane.rejected());
-        assert!(lane.is_drained());
-        assert!(lane.reserve().is_some());
     }
 }

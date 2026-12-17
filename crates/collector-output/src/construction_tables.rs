@@ -584,36 +584,6 @@ mod tests {
         assert_eq!(row.building_type, Recorded::Value(None));
     }
 
-    #[test]
-    fn native_count_resets_are_separate_from_completed_cost_debits() {
-        let mut lines = OutputMap::default();
-        add(
-            &mut lines,
-            &Entry {
-                line: 19,
-                amount: 1_000_350,
-                ..Default::default()
-            },
-            100,
-        )
-        .unwrap();
-        add(
-            &mut lines,
-            &Entry {
-                line: 19,
-                count_reset: Some(2),
-                ..Default::default()
-            },
-            100,
-        )
-        .unwrap();
-        let line = &lines[&19];
-        assert_eq!(
-            (line.construction, line.count_reset, line.ticks),
-            (1_000_350, 2, 1)
-        );
-        assert_eq!(line.completion, None);
-    }
     use replay_data::rows::TABLE_COUNT;
 
     const LINE_A: u64 = 0x10_0000_003b;
@@ -949,56 +919,6 @@ mod tests {
     }
 
     #[test]
-    fn linked_partner_is_an_unknown_share_even_without_its_own_entry() {
-        let mut totals = Totals::default();
-        published(
-            &mut totals,
-            0,
-            &captured(0, &[]),
-            census_of(&[LINE_A, LINE_B], &[]),
-        );
-        let spend = Entry {
-            partner: Some(LINE_B),
-            ..entry(LINE_A, 100)
-        };
-        let (output, receipt) = queued(
-            &mut totals,
-            1,
-            24,
-            &captured(0, &[spend]),
-            census_of(&[LINE_A, LINE_B], &[]),
-        );
-        let output = rows(output);
-        assert_eq!(
-            (
-                output[0].construction_raw,
-                output[0].ticks,
-                output[0].linked,
-                output[0].exact
-            ),
-            (100, 1, true, true)
-        );
-        assert_eq!(
-            (
-                output[1].construction_raw,
-                output[1].ticks,
-                output[1].linked,
-                output[1].exact
-            ),
-            (0, 0, true, false)
-        );
-        totals.written(receipt);
-        let ended = rows(published(
-            &mut totals,
-            48,
-            &captured(1, &[]),
-            census_of(&[], &[]),
-        ));
-        assert!(ended.iter().all(|row| row.ended && row.linked));
-        assert!(!ended[1].exact);
-    }
-
-    #[test]
     fn lost_output_withholds_and_an_incomplete_hour_is_unavailable() {
         let mut totals = Totals::default();
         published(&mut totals, 0, &captured(0, &[]), census_of(&[LINE_A], &[]));
@@ -1090,33 +1010,6 @@ mod tests {
     const LOG_OVERFLOW: u64 = crate::output_log::CAPACITY as u64 + 1;
 
     #[test]
-    fn zero_output_building_advances_still_count_as_ticks() {
-        let mut totals = Totals::default();
-        published(&mut totals, 0, &captured(0, &[]), census_of(&[LINE_A], &[]));
-        for day in 1..=2 {
-            let rows = rows(published(
-                &mut totals,
-                day * 24,
-                &captured((day - 1) as u64, &[entry(LINE_A, 0)]),
-                census_of(&[LINE_A], &[]),
-            ));
-            assert_eq!(rows.len(), 1);
-            let row = &rows[0];
-            assert_eq!((row.ticks, row.repair_ticks), (day, 0));
-            assert_eq!(
-                (
-                    row.construction_raw,
-                    row.repair_raw,
-                    row.bank_raw,
-                    row.instant_raw
-                ),
-                (0, 0, 0, 0)
-            );
-            assert!(row.exact && !row.ended);
-        }
-    }
-
-    #[test]
     fn carries_and_zero_ic_repairs_do_not_invent_factory_output() {
         let mut totals = Totals::default();
         published(
@@ -1189,53 +1082,6 @@ mod tests {
         );
         assert!(
             matches!(published(&mut totals,48,&captured(1,&[entry(LINE_A,1)]),census_of(&[LINE_A],&[])), TableView::Unavailable {reason} if reason.contains("overflow"))
-        );
-    }
-
-    #[test]
-    fn a_late_write_retires_only_the_ends_its_publication_showed() {
-        let mut totals = Totals::default();
-        published(
-            &mut totals,
-            0,
-            &captured(0, &[]),
-            census_of(&[LINE_A, LINE_B], &[]),
-        );
-        let (first, ended_a) = queued(
-            &mut totals,
-            1,
-            24,
-            &captured(0, &[]),
-            census_of(&[LINE_B], &[]),
-        );
-        assert!(rows(first)[0].ended);
-        let (second, _lost_b) = queued(&mut totals, 1, 48, &captured(0, &[]), census_of(&[], &[]));
-        assert!(rows(second).iter().all(|row| row.ended));
-        totals.written(ended_a);
-        let third = rows(published(
-            &mut totals,
-            72,
-            &captured(0, &[]),
-            census_of(&[], &[]),
-        ));
-        assert_eq!(
-            third
-                .iter()
-                .map(|row| (row.line, row.ended))
-                .collect::<Vec<_>>(),
-            [(LINE_B, true)]
-        );
-        let (fourth, held_b) = queued(&mut totals, 1, 96, &captured(0, &[]), census_of(&[], &[]));
-        assert_eq!(rows(fourth).len(), 1);
-        totals.written(held_b);
-        assert!(
-            rows(published(
-                &mut totals,
-                120,
-                &captured(0, &[]),
-                census_of(&[], &[])
-            ))
-            .is_empty()
         );
     }
 

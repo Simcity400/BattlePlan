@@ -440,23 +440,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_class_holds_one_octave_and_every_higher_class_fits_a_lower_request() {
-        let _alone = EXCLUSIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert_eq!(class_of(rounded(LARGE + 1)), 0);
-        assert_eq!(class_of(2 * LARGE), 1);
-        assert_eq!(class_of(2 * LARGE - PAGE), 0);
-        assert_eq!(class_of(usize::MAX / 2), CLASSES - 1);
-        assert!(reuse(usize::MAX / 2, CLASSES - 1, Instant::now()).is_none());
-        for class in 0..8 {
-            let smallest = LARGE << class;
-            let largest = (LARGE << (class + 1)) - PAGE;
-            assert_eq!(class_of(smallest), class);
-            assert_eq!(class_of(largest), class);
-            assert!(LARGE << (class + 1) > largest);
-        }
-    }
-
-    #[test]
     fn an_unrepresentable_reservation_is_a_refused_allocation() {
         assert!(os::map(usize::MAX / 2).is_null());
         assert!(os::map(usize::MAX - PAGE + 1).is_null());

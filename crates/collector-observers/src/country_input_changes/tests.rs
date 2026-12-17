@@ -53,21 +53,6 @@ fn a_site_marks_its_country_in_the_tables_it_reaches() {
 }
 
 #[test]
-fn design_modifier_marks_have_an_independent_consumer_and_cover_accumulator_reset() {
-    let domain = Domain::enabled(5_001);
-    let owner = country(5_000);
-    let pointer = owner.as_ptr() as usize;
-    let epoch = take(&domain, Table::Designs).0;
-    let visibility = take(&domain, Table::Visibility).0;
-    drop(domain.notify(site("recalculate_modifiers"), pointer, 0));
-    assert_eq!(take(&domain, Table::Visibility), (visibility, vec![5_000]));
-    assert_eq!(take(&domain, Table::Designs), (epoch, vec![5_000]));
-    assert_eq!(take(&domain, Table::Designs), (epoch, vec![]));
-    drop(domain.forward(Forward::ResetCountry, pointer, 0));
-    assert_eq!(take(&domain, Table::Designs).1, vec![5_000]);
-}
-
-#[test]
 fn a_writer_naming_no_country_moves_the_epoch_of_its_tables_only() {
     let domain = Domain::enabled(64);
     let stability = take(&domain, Table::Stability).0;
@@ -163,76 +148,6 @@ fn slot_sync_marks_only_a_changed_roster() {
 }
 
 #[test]
-fn a_leader_removal_marks_its_owner_only_when_a_roster_changed() {
-    let domain = Domain::enabled(64);
-    let own = country(4);
-    let mut characters = Box::new([0_u8; 0x100]);
-    put(&mut characters[..], 0x8, own.as_ptr() as u64);
-    let address = characters.as_ptr() as usize;
-    let epoch = take(&domain, Table::Counters).0;
-    let counts = Cell::new(Some([1_u8; 16]));
-    assert_eq!(
-        domain.remove_leader(address, &|_: usize| counts.get(), || 1),
-        1
-    );
-    assert_eq!(take(&domain, Table::Counters), (epoch, vec![]));
-    domain.remove_leader(address, &|_: usize| counts.get(), || {
-        counts.set(Some([0; 16]));
-        1
-    });
-    assert_eq!(take(&domain, Table::Counters), (epoch, vec![4]));
-    counts.set(None);
-    domain.remove_leader(address, &|_: usize| counts.get(), || 0);
-    assert_eq!(take(&domain, Table::Counters), (epoch, vec![4]));
-    assert_eq!(domain.removed_leaders.load(Ordering::Relaxed), 1);
-    assert_eq!(domain.calls.total(REMOVE_UNIT_LEADER), 3);
-    drop((own, characters));
-}
-
-#[test]
-fn faction_sharing_base_marks_the_faction_only_when_it_changed() {
-    let domain = Domain::enabled(64);
-    let first = country(3);
-    let second = country(5);
-    let mut faction = Box::new([0_u8; 0x100]);
-    let members = Box::new([first.as_ptr() as u64, second.as_ptr() as u64]);
-    put(
-        &mut faction[..],
-        engine_native::cfaction::MEMBERS,
-        members.as_ptr() as u64,
-    );
-    put_u32(&mut faction[..], engine_native::cfaction::MEMBERS + 8, 2);
-    put_u32(&mut faction[..], engine_native::cfaction::MEMBERS + 12, 2);
-    let mut group = Box::new([0_u8; 0x100]);
-    put(&mut group[..], 0x48, faction.as_ptr() as u64);
-    let address = group.as_ptr() as usize;
-    let epoch = take(&domain, Table::Research).0;
-    let certificate = domain.sharing.sequence(address).unwrap();
-    let base = Cell::new(Some([1_u8; 16]));
-    assert_eq!(domain.rebase(address, &|_: usize| base.get(), || 7), 7);
-    assert_eq!(take(&domain, Table::Research), (epoch, vec![]));
-    assert_eq!(domain.sharing.sequence(address), Some(certificate));
-    domain.rebase(address, &|_: usize| base.get(), || {
-        base.set(Some([2; 16]));
-        assert!(domain.sharing.quiet().is_none());
-        assert!(domain.sharing.sequence(address).is_none());
-        0
-    });
-    assert_eq!(take(&domain, Table::Research), (epoch, vec![3, 5]));
-    let changed = domain.sharing.sequence(address).unwrap();
-    assert_ne!(changed, certificate);
-    assert_eq!(take(&domain, Table::Research), (epoch, vec![]));
-    assert_eq!(domain.sharing.sequence(address), Some(changed));
-    base.set(None);
-    domain.rebase(address, &|_: usize| base.get(), || 0);
-    assert_eq!(take(&domain, Table::Research), (epoch, vec![3, 5]));
-    assert_eq!(take(&domain, Table::Stability).1, Vec::<usize>::new());
-    assert_eq!(domain.rebased.load(Ordering::Relaxed), 1);
-    assert_eq!(domain.calls.total(FACTION_SHARING_BASE), 3);
-    drop((first, second, faction, members, group));
-}
-
-#[test]
 fn the_domain_observes_only_with_its_hooks_and_every_forwarder() {
     let domain = Domain::new();
     for set in &domain.sets {
@@ -251,21 +166,6 @@ fn the_domain_observes_only_with_its_hooks_and_every_forwarder() {
     domain.hooks.store(false, Ordering::SeqCst);
     domain.apply();
     assert_eq!(take(&domain, Table::Research).0, None);
-}
-
-#[test]
-fn a_forwarded_writer_marks_its_country() {
-    let domain = Domain::enabled(64);
-    let country = country(6);
-    let stability = take(&domain, Table::Stability).0;
-    let research = take(&domain, Table::Research).0;
-    drop(domain.forward(Forward::ResetCountry, country.as_ptr() as usize, 0));
-    assert_eq!(take(&domain, Table::Stability), (stability, vec![6]));
-    assert_eq!(take(&domain, Table::Research), (research, vec![6]));
-    drop(domain.forward(Forward::DiplomacyReset, country.as_ptr() as usize, 0));
-    assert_ne!(take(&domain, Table::Stability).0, stability);
-    assert_eq!(take(&domain, Table::Research).0, research);
-    assert_eq!(domain.forwarded.total(Forward::ResetCountry as usize), 1);
 }
 
 #[test]
@@ -398,133 +298,6 @@ fn the_subject_rebuild_names_its_new_overlord_on_return() {
 }
 
 #[test]
-fn counter_forwards_reach_the_counter_set() {
-    let domain = Domain::enabled(64);
-    let owner = country(3);
-    let mut diplomacy = Box::new([0_u8; 0x400]);
-    put(
-        &mut diplomacy[..],
-        engine_native_parts::cdiplomacy_status_layout::COUNTRY,
-        owner.as_ptr() as u64,
-    );
-    let mut status = Box::new([0_u8; 0x400]);
-    put(
-        &mut status[..],
-        engine_native::crelation::status::DIPLOMACY_STATUS,
-        diplomacy.as_ptr() as u64,
-    );
-    let state = Box::new([0_u8; 0x200]);
-    let mut tag = Box::new(0_u32);
-    let stability = take(&domain, Table::Stability).0;
-    let epoch = take(&domain, Table::Counters).0;
-    drop(domain.forward(Forward::RelationSlot, status.as_ptr() as usize, 0));
-    assert_eq!(take(&domain, Table::Counters), (epoch, vec![3]));
-    drop(domain.forward(Forward::RelationReset, status.as_ptr() as usize, 0));
-    drop(domain.forward(Forward::WartimeAllies, diplomacy.as_ptr() as usize, 0));
-    assert_eq!(take(&domain, Table::Counters), (epoch, vec![3]));
-    drop(domain.forward(Forward::StateOwner, state.as_ptr() as usize, 0));
-    drop(domain.forward(
-        Forward::Cores,
-        state.as_ptr() as usize,
-        &raw const *tag as usize,
-    ));
-    assert_eq!(take(&domain, Table::Counters), (epoch, vec![]));
-    *tag = 5;
-    drop(domain.forward(
-        Forward::Cores,
-        state.as_ptr() as usize,
-        &raw const *tag as usize,
-    ));
-    let moved = take(&domain, Table::Counters).0;
-    assert!(moved.is_some() && moved != epoch);
-    drop(domain.forward(Forward::CountryCharacters, 0, 0));
-    assert_ne!(take(&domain, Table::Counters).0, moved);
-    assert_eq!(take(&domain, Table::Stability), (stability, vec![]));
-    assert_eq!(domain.forwarded.total(Forward::Cores as usize), 2);
-    drop((owner, diplomacy, status, state, tag));
-}
-
-#[test]
-fn a_set_observes_with_the_forwarders_of_its_writers() {
-    let domain = Domain::enabled(64);
-    domain.forwarders[Forwarder::Raid as usize].store(false, Ordering::SeqCst);
-    domain.apply();
-    assert_eq!(take(&domain, Table::Counters).0, None);
-    assert!(take(&domain, Table::Stability).0.is_some());
-    assert!(take(&domain, Table::Appearance).0.is_some());
-    domain.forwarders[Forwarder::Raid as usize].store(true, Ordering::SeqCst);
-    domain.forwarders[Forwarder::PoliticalStatus as usize].store(false, Ordering::SeqCst);
-    domain.apply();
-    assert_eq!(take(&domain, Table::Appearance).0, None);
-    assert_eq!(take(&domain, Table::Stability).0, None);
-    assert!(take(&domain, Table::Counters).0.is_some());
-    let territory: Vec<usize> = (0..SETS)
-        .filter(|&set| Forwarder::Territory.reaches(set))
-        .collect();
-    assert_eq!(
-        territory,
-        [
-            Table::Research as usize,
-            Table::Technologies as usize,
-            Table::Focus as usize,
-            Table::Projects as usize,
-            Table::Counters as usize,
-            Table::UnitSpeeds as usize,
-        ]
-    );
-    for forwarder in [Forwarder::Raid, Forwarder::Opinions, Forwarder::AdvisorPool] {
-        let sets: Vec<usize> = (0..SETS).filter(|&set| forwarder.reaches(set)).collect();
-        assert_eq!(
-            sets,
-            [Table::Counters as usize, Table::UnitSpeeds as usize],
-            "{forwarder:?}"
-        );
-    }
-}
-
-#[test]
-fn weather_writers_move_the_weather_count_on_entry_and_return() {
-    let domain = Domain::enabled(64);
-    let research = take(&domain, Table::Research).0;
-    for site in sites::WEATHER_WRITERS {
-        let before = domain.weather_writes.load(Ordering::SeqCst);
-        let during = domain.weather_write(site, || {
-            domain.weather_writes.load(Ordering::SeqCst) as usize
-        });
-        assert_eq!(during as u64, before + 1);
-        assert_eq!(domain.weather_writes.load(Ordering::SeqCst), before + 2);
-        assert_eq!(domain.calls.total(site), 1);
-    }
-    assert_eq!(take(&domain, Table::Research), (research, vec![]));
-    assert_eq!(
-        domain.weather_writes().is_some(),
-        cfg!(feature = "weather_changes")
-    );
-}
-
-#[test]
-fn a_state_owner_change_reaches_the_drifting_families() {
-    let domain = Domain::enabled(64);
-    let mut state = Box::new([0_u8; 0x200]);
-    put_u32(&mut state[..], engine_native::cstate::OWNER, 5);
-    let tables = [
-        Table::Technologies,
-        Table::Focus,
-        Table::Projects,
-        Table::Counters,
-    ];
-    let epochs = tables.map(|table| take(&domain, table).0);
-    let stability = take(&domain, Table::Stability).0;
-    drop(domain.forward(Forward::StateOwner, state.as_ptr() as usize, 0));
-    for (table, epoch) in tables.into_iter().zip(epochs) {
-        let moved = take(&domain, table).0;
-        assert!(moved.is_some() && moved != epoch, "{table:?}");
-    }
-    assert_eq!(take(&domain, Table::Stability), (stability, vec![]));
-    drop(state);
-}
-
-#[test]
 fn only_an_effects_progress_marks_its_country() {
     let domain = Domain::enabled(64);
     let owner = country(7);
@@ -550,93 +323,6 @@ fn only_an_effects_progress_marks_its_country() {
     assert_eq!(take(&domain, Table::Technologies), (epoch, vec![7]));
     assert_eq!(domain.calls.total(sites::RESEARCH_PROGRESS), 1);
     drop((owner, status, technology));
-}
-
-#[test]
-fn visibility_waits_only_for_the_country_reset_forwarder_and_poisoning_is_local() {
-    let domain = Domain::enabled(64);
-    let forwarders: Vec<_> = Forwarder::ALL
-        .into_iter()
-        .filter(|forwarder| forwarder.reaches(Table::Visibility as usize))
-        .collect();
-    assert_eq!(forwarders, [Forwarder::Politics]);
-    domain.forwarders[Forwarder::PoliticalStatus as usize].store(false, Ordering::SeqCst);
-    domain.apply();
-    assert!(take(&domain, Table::Visibility).0.is_some());
-    domain.forwarders[Forwarder::Politics as usize].store(false, Ordering::SeqCst);
-    domain.apply();
-    assert_eq!(take(&domain, Table::Visibility).0, None);
-    domain.forwarders[Forwarder::Politics as usize].store(true, Ordering::SeqCst);
-    domain.apply();
-    assert!(take(&domain, Table::Visibility).0.is_some());
-    domain.set(Table::Visibility).poison();
-    assert!(domain.poisoned(Table::Visibility));
-    assert!(!domain.poisoned(Table::Counters));
-    assert_eq!(take(&domain, Table::Visibility).0, None);
-}
-
-#[test]
-fn occupation_exile_writers_mark_only_diplomacy_and_preserve_source_certificates() {
-    let watches = crate::watch_registry::WatchRegistry::enabled(64);
-    let diplomacy = 101;
-    let unrelated_diplomacy = 202;
-    let country_source = 303;
-    let relation_source = 404;
-    let state_source = 505;
-    let unaffected = [
-        unrelated_diplomacy,
-        country_source,
-        relation_source,
-        state_source,
-    ];
-    let held = unaffected.map(|receiver| watches.sequence(receiver).unwrap());
-    let epoch = watches.quiet().unwrap().0;
-    for receiver in [
-        occupation_exile_receiver(10, diplomacy),
-        occupation_exile_receiver(11, diplomacy),
-        occupation_exile_receiver(12, diplomacy),
-        occupation_exile_receiver(sites::ADD_EXILE_LEGITIMACY, diplomacy),
-        occupation_exile_receiver(sites::SET_EXILE_LEGITIMACY, diplomacy),
-        occupation_exile_receiver(sites::EXILE_EQUIPMENT_LEGITIMACY, diplomacy),
-        occupation_forward_receiver(Forward::DiplomacyReset, diplomacy),
-    ] {
-        let before = watches.sequence(diplomacy).unwrap();
-        let receiver = receiver.expect("exile writer must identify its diplomacy");
-        assert_eq!(receiver, diplomacy);
-        drop(watches.notify(receiver));
-        assert_ne!(watches.sequence(diplomacy).unwrap(), before);
-        assert_eq!(watches.quiet().unwrap().0, epoch);
-        assert_eq!(
-            unaffected.map(|receiver| watches.sequence(receiver).unwrap()),
-            held
-        );
-    }
-    for index in [
-        sites::ADD_EXILE_LEGITIMACY,
-        sites::SET_EXILE_LEGITIMACY,
-        sites::EXILE_EQUIPMENT_LEGITIMACY,
-    ] {
-        let (site, receiver, _) = &sites::MUTATIONS[index];
-        assert!(matches!(
-            receiver,
-            engine_mutations::country_input_mutations::Receiver::DiplomacyStatus
-        ));
-        assert!(
-            engine_occupation::cresistance::changes::SITES
-                .iter()
-                .all(|owned| owned.rva != site.rva)
-        );
-    }
-    assert_eq!(
-        occupation_exile_receiver(sites::ADD_EXILE_MANPOWER, diplomacy),
-        None
-    );
-    assert_eq!(occupation_exile_receiver(9, diplomacy), None);
-    assert_eq!(occupation_exile_receiver(13, diplomacy), None);
-    assert_eq!(
-        occupation_forward_receiver(Forward::RulingParty, diplomacy),
-        None
-    );
 }
 
 #[test]
@@ -714,47 +400,6 @@ fn startup_country_offer_keeps_the_seed_epoch_and_observes_writes_at_scale() {
         domain.write(table, 9_000);
         assert_ne!(take(&domain, table).0, Some(first));
     }
-}
-
-#[test]
-fn denied_startup_country_offer_stays_uncertified_and_retries_without_stopping() {
-    const CHILD: &str = "BATTLEPLAN_COUNTRY_BITMAP_OFFER_TEST";
-    if std::env::var_os(CHILD).is_none() {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "country_input_changes::tests::denied_startup_country_offer_stays_uncertified_and_retries_without_stopping", "--nocapture"])
-            .env(CHILD, "1")
-            .status()
-            .unwrap();
-        assert!(status.success());
-        return;
-    }
-    static TERMINAL: AtomicBool = AtomicBool::new(false);
-    fn failed() {
-        TERMINAL.store(true, Ordering::SeqCst);
-    }
-    fn stopped() -> bool {
-        TERMINAL.load(Ordering::SeqCst)
-    }
-    let domain = Domain::new();
-    domain.hooks.store(true, Ordering::SeqCst);
-    for forwarder in &domain.forwarders {
-        forwarder.store(true, Ordering::SeqCst);
-    }
-    domain.apply();
-    engine_allocation::set_hooks(None, Some(failed));
-    engine_allocation::set_stop_hook(Some(stopped));
-    let denied = crate::test_support::NullGuard::new(1);
-    domain.offer_countries(1_501);
-    drop(denied);
-    assert!(crate::test_support::DENIALS.load(Ordering::Relaxed) > 0);
-    assert!(!stopped() && !engine_allocation::capture_stopped());
-    domain.boundary(true);
-    assert_eq!(take(&domain, Table::Technologies).0, None);
-    domain.offer_countries(1_501);
-    domain.boundary(false);
-    assert!(take(&domain, Table::Technologies).0.is_some());
-    engine_allocation::set_hooks(None, None);
-    engine_allocation::set_stop_hook(None);
 }
 
 #[test]

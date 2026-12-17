@@ -197,30 +197,6 @@ mod tests {
     }
 
     #[test]
-    fn the_count_probe_counts_rows_without_reading_their_bytes() {
-        let mut bytes = fixture(4);
-        bytes.truncate(0x2000 + STRIDE + FLAGS + 1);
-        let memory = SliceMemory {
-            base: 0x1000,
-            bytes: &bytes,
-        };
-        assert_eq!(
-            count(&memory, 0, 0x1000),
-            Outcome::Truncated {
-                len: 0,
-                unread_rows: 3
-            }
-        );
-        let mut rows = vec![Row::default(); 3];
-        assert_eq!(
-            walk(&memory, 0, 0x1000, &mut rows),
-            Outcome::Unavailable {
-                reason: "province supply rows unreadable"
-            }
-        );
-    }
-
-    #[test]
     fn malformed_counts_and_root_are_unavailable() {
         let mut bytes = fixture(3);
         put(

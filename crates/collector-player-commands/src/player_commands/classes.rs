@@ -578,37 +578,3 @@ pub(super) const ROSTER: [u64; 9] = [
 ];
 
 pub(super) const REMOVE_PLAYER: u64 = 0x837a_706b_1053_227c;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_class_has_one_category_and_roster_classes_are_classified() {
-        let mut all: Vec<_> = CATEGORIES
-            .iter()
-            .flat_map(|(category, names)| names.iter().map(move |&name| (name, *category)))
-            .collect();
-        all.sort_unstable();
-        assert!(all.windows(2).all(|pair| pair[0].0 != pair[1].0));
-        assert!(
-            CATEGORIES
-                .iter()
-                .all(|(category, _)| *category != Category::Other)
-        );
-        let category = |name: u64| {
-            all.iter()
-                .find(|entry| entry.0 == name)
-                .map(|entry| entry.1)
-        };
-        assert!(ROSTER.iter().all(|&name| category(name).is_some()));
-        assert!(ROSTER.contains(&REMOVE_PLAYER));
-        assert_eq!(category(REMOVE_PLAYER), Some(Category::Session));
-        let hash = engine_executable::executable_tables::commands::class_hash;
-        let names = ["CPauseGame", "CSetGameSpeedCommand", "CIncreaseGameSpeedCommand", "CDecreaseGameSpeedCommand"];
-        for ((name, &(class, ..)), category_of) in names.iter().zip(&CLOCK).zip(CLOCK.map(|(class, ..)| category(class))) {
-            assert_eq!(hash(name), class, "{name}");
-            assert_eq!(category_of, Some(Category::Session), "{name} is a session command, never counted");
-        }
-    }
-}

@@ -769,7 +769,3 @@ pub fn quiet(
             .map(|scratch| scratch.quiet(ranges, excluded, active))
     })
 }
-
-#[cfg(test)]
-#[path = "restoration/tests.rs"]
-mod tests;

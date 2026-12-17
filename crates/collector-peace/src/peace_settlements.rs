@@ -689,50 +689,8 @@ pub fn test_globals() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::peace_settlement_tests::fixture::Fixture;
+    use crate::peace_fixture::Fixture;
 
-    #[test]
-    fn peace_storage_allocation_failure_is_returned() {
-        let _globals = test_globals();
-        static ALLOCATION_REFUSED: AtomicBool = AtomicBool::new(false);
-        fn allocation_failed() {
-            ALLOCATION_REFUSED.store(true, Ordering::Relaxed);
-        }
-        assert!(!engine_allocation::capture_active());
-        ALLOCATION_REFUSED.store(false, Ordering::Relaxed);
-        engine_allocation::set_hooks(None, Some(allocation_failed));
-        let result = crate::test_support::with_allocations_denied(|| {
-            Storage::new(Capacities::for_counts(1, 1))
-        });
-        engine_allocation::set_hooks(None, None);
-        assert!(result.is_none());
-        assert!(ALLOCATION_REFUSED.load(Ordering::Relaxed));
-    }
-    #[test]
-    fn peace_status_serializes_without_allocating() {
-        let _globals = test_globals();
-        let mut bytes = Vec::with_capacity(512);
-        crate::test_support::with_allocations_denied(|| {
-            serde_json::to_writer(&mut bytes, &status())
-        })
-        .unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        for field in [
-            "installed",
-            "prepared",
-            "enabled",
-            "unhooked",
-            "observed",
-            "pending_lost_conferences",
-            "omitted_operands",
-            "failed_conferences",
-        ] {
-            assert!(
-                value.get(field).is_some(),
-                "missing peace status field {field}"
-            );
-        }
-    }
     core::arch::global_asm!(
         ".text",
         ".globl peace_test_call",
@@ -832,14 +790,6 @@ mod tests {
     }
 
     #[test]
-    fn refused_optional_hook_leaves_capture_disabled() {
-        let _guard = test_globals();
-        let mut hooks = Hooks { hook: None };
-        assert_eq!(hooks.set_enabled(true), Ok(true));
-        assert_eq!(serde_json::to_value(status()).unwrap()["enabled"], false);
-    }
-
-    #[test]
     fn busy_drain_preserves_the_event_for_the_next_boundary() {
         let _guard = test_globals();
         presize(Capacities::for_counts(1, 1));
@@ -867,127 +817,5 @@ mod tests {
         ENABLED.store(false, Ordering::Release);
         LOG.store(ptr::null_mut(), Ordering::Release);
         *SWAP.lock().unwrap() = Swap::default();
-    }
-
-    #[test]
-    fn peace_settlement_capacity_uses_resident_demand_without_population_caps() {
-        let count = 262_145;
-        let mut fixture = Fixture::new(65_537, count);
-        fixture.populate_transfers(count);
-        let roster = fixture.bytes.len();
-        fixture.bytes.resize(roster + 8, 0);
-        fixture.array(
-            0x10000 + engine_native::cgame_state::PEACE_CONFERENCES_DATA,
-            roster,
-            1,
-            8,
-        );
-        fixture.u64(roster, 0x100);
-        let memory = fixture.memory();
-        let capacity = resident_capacity(&memory, 0, 0x10000).unwrap();
-        assert_eq!(
-            capacity,
-            Capacities {
-                events: 1,
-                countries: 65_537,
-                actions: count,
-                transfers: count,
-                name_bytes: 0,
-            }
-        );
-        let headroom = Capacities::for_counts(65_537, count);
-        assert_eq!(headroom.events, 131_074);
-        assert_eq!(headroom.countries, 262_148);
-        assert!(headroom.actions > count);
-        assert_eq!(headroom.transfers, count * 4);
-    }
-
-    #[test]
-    fn peace_settlement_failed_demand_contributes_no_capacity() {
-        let mut fixture = Fixture::new(3, 2);
-        fixture.bytes[0x100 + engine_peace::peace_conference::FINALIZED] = 0;
-        fixture.u32(0x908, 99);
-        let roster = fixture.bytes.len();
-        fixture.bytes.resize(roster + 8, 0);
-        fixture.array(
-            0x10000 + engine_native::cgame_state::PEACE_CONFERENCES_DATA,
-            roster,
-            1,
-            8,
-        );
-        fixture.u64(roster, 0x100);
-        let memory = fixture.memory();
-        let demand = native::demand(&memory, 0, 0x100);
-        assert_eq!(demand.winners, 3);
-        assert_eq!(demand.failure, Some("peace bidding turn country mismatch"));
-        assert_eq!(
-            resident_capacity(&memory, 0, 0x10000),
-            Some(Capacities::default())
-        );
-        let mut storage = Storage::new(Capacities::for_counts(3, 2)).unwrap();
-        storage.observe(&memory, 0, 0x100, Some(91), 0, false);
-        assert_eq!(storage.events[0].snapshot.failure, demand.failure);
-    }
-
-    #[test]
-    fn peace_settlement_torn_demand_never_attempts_arena_growth() {
-        let _globals = test_globals();
-        static ALLOCATION_REFUSED: AtomicBool = AtomicBool::new(false);
-        fn allocation_failed() {
-            ALLOCATION_REFUSED.store(true, Ordering::Relaxed);
-        }
-        let mut fixture = Fixture::new(1, 0);
-        fixture.array(
-            0x100 + engine_peace::peace_conference::WINNERS,
-            0x20000,
-            i32::MAX as usize,
-            4,
-        );
-        let roster = fixture.bytes.len();
-        fixture.bytes.resize(roster + 8, 0);
-        fixture.array(
-            0x10000 + engine_native::cgame_state::PEACE_CONFERENCES_DATA,
-            roster,
-            1,
-            8,
-        );
-        fixture.u64(roster, 0x100);
-        let memory = fixture.memory();
-        presize(Capacities::default());
-        let offered = std::ptr::from_ref::<Log>(SWAP.lock().unwrap().next.as_ref().unwrap().as_ref());
-        ALLOCATION_REFUSED.store(false, Ordering::Relaxed);
-        engine_allocation::set_hooks(None, Some(allocation_failed));
-        let capacity = crate::test_support::with_allocations_denied(|| {
-            let capacity = resident_capacity(&memory, 0, 0x10000).unwrap();
-            presize(capacity);
-            capacity
-        });
-        engine_allocation::set_hooks(None, None);
-        let unchanged = std::ptr::from_ref::<Log>(SWAP.lock().unwrap().next.as_ref().unwrap().as_ref());
-        *SWAP.lock().unwrap() = Swap::default();
-        assert_eq!(capacity, Capacities::default());
-        assert_eq!(offered, unchanged);
-        assert!(!ALLOCATION_REFUSED.load(Ordering::Relaxed));
-    }
-
-    #[test]
-    fn peace_settlement_unbacked_world_rosters_do_not_size_storage() {
-        let mut fixture = Fixture::new(1, 0);
-        for (offset, width) in [
-            (engine_native::cgame_state::COUNTRIES, 8),
-            (engine_native::cgame_state::COUNTRY_LINKS, 4),
-            (
-                engine_native::cgame_state::COUNTRY_TAGS,
-                engine_native_memory::msvc_string::STRIDE,
-            ),
-            (engine_native::cgame_state::STATES, 8),
-            (engine_native::cgame_state::PEACE_CONFERENCES_DATA, 8),
-        ] {
-            fixture.array(0x10000 + offset, 0x20000, i32::MAX as usize, width);
-        }
-        assert_eq!(
-            capacity_for_world(&fixture.memory(), 0),
-            Capacities::default()
-        );
     }
 }

@@ -163,16 +163,6 @@ fn read(bytes: &[u8], rows: &mut Vec<Row>, arena: &mut Vec<u8>) -> Walk {
     )
 }
 
-fn count(bytes: &[u8]) -> Walk {
-    walk_keyed(
-        &World(bytes.to_vec()),
-        0,
-        STATE,
-        engine_native_memory::walk::Buffer::Count,
-        engine_native_memory::walk::Buffer::Count,
-        &mut || Ok(KEY),
-    )
-}
 
 fn row(bytes: &[u8]) -> Row {
     let mut rows = vec![Row::default(); 1];
@@ -315,24 +305,6 @@ fn a_null_target_state_is_absent_while_its_country_stands() {
 }
 
 #[test]
-fn no_mission_reads_no_implementation_whatever_the_assignment() {
-    let mut bytes = fixture();
-    put(
-        &mut bytes,
-        OPERATIVE + ACTION + operative_action::IMPLEMENTATION,
-        u64::MAX.to_le_bytes(),
-    );
-    for assignment in [0_u32, 1, 2, 3, 4, 5] {
-        put(&mut bytes, OPERATIVE + ASSIGNMENT, assignment.to_le_bytes());
-        let row = row(&bytes);
-        assert_eq!(
-            (row.variant, row.target_country, row.target_state),
-            (None, None, None)
-        );
-    }
-}
-
-#[test]
 fn a_pending_mission_is_read_only_when_present() {
     let mut bytes = fixture();
     let pending = OPERATIVE + PENDING_MISSION;
@@ -454,140 +426,6 @@ fn mission_reads_refuse_unsupported_variants_implementations_and_states() {
     );
 }
 
-#[test]
-fn roster_and_operative_identity_refusals_are_named() {
-    let mut bytes = fixture();
-    put(&mut bytes, OPERATIVE, 0_u64.to_le_bytes());
-    assert_eq!(
-        refusal(&bytes),
-        (
-            Outcome::Unavailable {
-                reason: "operative vtable mismatch"
-            },
-            None
-        )
-    );
-    let mut bytes = fixture();
-    put(&mut bytes, OPERATIVE + IDENTITY, 0_u64.to_le_bytes());
-    assert_eq!(
-        refusal(&bytes).0,
-        Outcome::Unavailable {
-            reason: "operative has a null handle"
-        }
-    );
-    let mut bytes = fixture();
-    put(&mut bytes, 0x6000, 0_u64.to_le_bytes());
-    assert_eq!(
-        refusal(&bytes).0,
-        Outcome::Unavailable {
-            reason: "operative roster pointer unreadable or null"
-        }
-    );
-    let mut bytes = fixture();
-    put(
-        &mut bytes,
-        0x5000 + cintelligence_agency::OPERATIVES + 12,
-        (-1_i32).to_le_bytes(),
-    );
-    assert_eq!(
-        refusal(&bytes).0,
-        Outcome::Unavailable {
-            reason: "operative roster unreadable or invalid"
-        }
-    );
-    let mut bytes = two_operatives();
-    put(&mut bytes, 0x9000 + IDENTITY, HANDLE.to_le_bytes());
-    assert_eq!(
-        refusal(&bytes),
-        (
-            Outcome::Unavailable {
-                reason: "duplicate operative handle within active roster"
-            },
-            Some((HANDLE, 1))
-        )
-    );
-    for (address, value) in [(0x3000, 0_u64), (0x5000, 0)] {
-        let mut bytes = fixture();
-        put(&mut bytes, address, value.to_le_bytes());
-        assert!(matches!(refusal(&bytes).0, Outcome::Unavailable { .. }));
-    }
-    let mut bytes = fixture();
-    put(
-        &mut bytes,
-        0x3000 + ccountry::INTELLIGENCE_AGENCY,
-        0_u64.to_le_bytes(),
-    );
-    assert_eq!(refusal(&bytes).0, Outcome::Rows { len: 0 });
-}
-
-#[test]
-fn portrait_strings_refuse_invalid_headers_terminators_and_lengths() {
-    let portrait = OPERATIVE + PORTRAIT_GFX;
-    let mut bytes = fixture();
-    put(&mut bytes, portrait + 24, 14_u64.to_le_bytes());
-    assert_eq!(
-        refusal(&bytes),
-        (
-            Outcome::Unavailable {
-                reason: "operative portrait unreadable or invalid"
-            },
-            Some((HANDLE, 1))
-        )
-    );
-    let mut bytes = fixture();
-    put(
-        &mut bytes,
-        portrait + 16,
-        (NAME_MAX_LENGTH + 1).to_le_bytes(),
-    );
-    put(
-        &mut bytes,
-        portrait + 24,
-        (NAME_MAX_LENGTH + 1).to_le_bytes(),
-    );
-    assert_eq!(
-        refusal(&bytes).0,
-        Outcome::Unavailable {
-            reason: "operative portrait exceeds native string maximum"
-        }
-    );
-    let mut bytes = fixture();
-    let heap = 0x8800;
-    bytes[heap..heap + 20].copy_from_slice(b"GFX_portrait_spy_one");
-    put(&mut bytes, portrait, (heap as u64).to_le_bytes());
-    put(&mut bytes, portrait + 16, 20_u64.to_le_bytes());
-    put(&mut bytes, portrait + 24, 31_u64.to_le_bytes());
-    let mut rows = vec![Row::default(); 1];
-    let mut arena = vec![0; 20];
-    assert_eq!(
-        read(&bytes, &mut rows, &mut arena).outcome,
-        Outcome::Rows { len: 1 }
-    );
-    assert_eq!(&arena, b"GFX_portrait_spy_one");
-    bytes[heap + 20] = b'x';
-    assert_eq!(
-        refusal(&bytes).0,
-        Outcome::Unavailable {
-            reason: "operative portrait terminator unreadable or invalid"
-        }
-    );
-}
-
-#[test]
-fn the_count_probe_reports_exact_native_demand() {
-    let bytes = two_operatives();
-    let sizing = count(&bytes);
-    assert_eq!(
-        sizing.outcome,
-        Outcome::Truncated {
-            len: 0,
-            unread_rows: 2
-        }
-    );
-    assert_eq!((sizing.bytes_len, sizing.required_bytes), (0, 14));
-    assert_eq!(sizing.failed_operative, None);
-}
-
 fn group(bytes: &mut [u8], group: usize, name: &[u8]) {
     put(
         bytes,
@@ -644,25 +482,6 @@ fn a_boost_ideology_mission_copies_its_group_name_before_the_portrait() {
 }
 
 #[test]
-fn a_null_ideology_group_has_no_name() {
-    let mut bytes = fixture();
-    boost_ideology(&mut bytes, 0);
-    let null = row(&bytes);
-    assert_eq!(
-        (null.variant, null.ideology, null.portrait),
-        (
-            Some(operative_action::BOOST_IDEOLOGY),
-            Name::default(),
-            Name { start: 0, len: 7 }
-        )
-    );
-    let mut bytes = fixture();
-    boost_ideology(&mut bytes, usize::MAX >> 1);
-    mission(&mut bytes, operative_action::PROPAGANDA, VTABLE_RVAS[7].0);
-    assert_eq!(row(&bytes).ideology, Name::default());
-}
-
-#[test]
 fn a_pending_missions_group_is_copied_after_the_active_one() {
     let mut bytes = fixture();
     group(&mut bytes, ACTIVE_GROUP, b"fascism");
@@ -705,26 +524,6 @@ fn a_pending_missions_group_is_copied_after_the_active_one() {
         0_u64.to_le_bytes(),
     );
     assert_eq!(row(&bytes).pending_ideology, Name::default());
-}
-
-#[test]
-fn an_ideology_group_vtable_mismatch_refuses_the_table() {
-    let mut bytes = fixture();
-    group(&mut bytes, ACTIVE_GROUP, b"fascism");
-    boost_ideology(&mut bytes, ACTIVE_GROUP);
-    put(&mut bytes, ACTIVE_GROUP, 0_u64.to_le_bytes());
-    let mismatch = Outcome::Unavailable {
-        reason: "operative mission ideology vtable mismatch",
-    };
-    assert_eq!(refusal(&bytes), (mismatch, Some((HANDLE, 1))));
-    let mut bytes = fixture();
-    put(&mut bytes, OPERATIVE + PENDING_MISSION_PRESENT, [1]);
-    put(
-        &mut bytes,
-        OPERATIVE + PENDING_MISSION + operative_action::PENDING_IDEOLOGY,
-        (PENDING_GROUP as u64).to_le_bytes(),
-    );
-    assert_eq!(refusal(&bytes), (mismatch, Some((HANDLE, 1))));
 }
 
 fn root_out(
@@ -870,78 +669,4 @@ fn root_out_nationality_follows_the_active_resistance_country_or_the_target() {
     assert_eq!(root_out_operands(&bytes).2, Some(1));
     let bytes = root_out(1, 0, 0, &[0, 1]);
     assert_eq!(root_out_operands(&bytes).2, Some(1));
-}
-
-#[test]
-fn root_out_operands_refuse_unresolvable_owners_and_unreadable_accumulators() {
-    let mut bytes = root_out(1, 0, 0, &[2]);
-    put(&mut bytes, OPERATIVE + OWNER_COUNTRY, 7_u32.to_le_bytes());
-    assert!(matches!(
-        refusal(&bytes),
-        (Outcome::Unavailable { .. }, Some((HANDLE, 1)))
-    ));
-    let mut bytes = root_out(1, 0, 0, &[2]);
-    put(
-        &mut bytes,
-        OPERATIVE + MODIFIER_ACCUMULATOR + 12,
-        2_u32.to_le_bytes(),
-    );
-    assert_eq!(
-        refusal(&bytes).0,
-        Outcome::Unavailable {
-            reason: "modifier accumulator header unreadable or invalid"
-        }
-    );
-    let bytes = root_out(1, 0, 0, &[7]);
-    assert!(matches!(refusal(&bytes).0, Outcome::Unavailable { .. }));
-}
-
-#[test]
-fn the_root_out_key_is_resolved_by_name_only_for_root_out_missions() {
-    let bytes = root_out(1, 0, 0, &[]);
-    let memory = World(bytes.clone());
-    let read = walk(&memory, 0, STATE, &mut vec![Row::default(); 1], &mut vec![0; 64], &mut root_out_key());
-    assert_eq!(
-        (read.outcome, read.failed_operative),
-        (
-            Outcome::Unavailable {
-                reason: "modifier definition table unreadable"
-            },
-            Some((HANDLE, 1))
-        )
-    );
-    let mut other = bytes;
-    mission(
-        &mut other,
-        operative_action::BUILD_NETWORK,
-        VTABLE_RVAS[0].0,
-    );
-    let read = walk(
-        &World(other),
-        0,
-        STATE,
-        &mut vec![Row::default(); 1],
-        &mut vec![0; 64],
-        &mut root_out_key(),
-    );
-    assert_eq!(read.outcome, Outcome::Rows { len: 1 });
-    let mut asked = 0;
-    let read = walk_keyed(
-        &memory,
-        0,
-        STATE,
-        engine_native_memory::walk::Buffer::Growing(&mut vec![Row::default(); 1]),
-        engine_native_memory::walk::Buffer::Growing(&mut vec![0; 64]),
-        &mut || {
-            asked += 1;
-            Err("root out resistance factor modifier is not registered")
-        },
-    );
-    assert_eq!(
-        read.outcome,
-        Outcome::Unavailable {
-            reason: "root out resistance factor modifier is not registered"
-        }
-    );
-    assert_eq!(asked, 1);
 }

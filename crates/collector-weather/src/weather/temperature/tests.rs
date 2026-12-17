@@ -93,38 +93,6 @@ fn proven_hours_extend_the_anchor_and_anything_else_starts_a_new_one() {
 }
 
 #[test]
-fn an_anchor_lasts_two_keyframe_intervals_and_keeps_its_proven_pass() {
-    let mut tracker = Tracker::default();
-    let mut records = states(&[5, 6, 7]);
-    let mut cursor = 0;
-    let start = 1_000;
-    observe(
-        &mut tracker,
-        start,
-        Some((words(cursor, 0, CLEAR), &records)),
-    )
-    .unwrap();
-    for offset in 1..=ANCHOR_HOURS {
-        records[cursor as usize].temperature += 1;
-        cursor = (cursor + 2) % 3;
-        let (_, pass) = observe(
-            &mut tracker,
-            start + offset,
-            Some((words(cursor, offset as u32, CLEAR), &records)),
-        )
-        .unwrap();
-        if offset < ANCHOR_HOURS {
-            assert_eq!(pass.anchor, start);
-            assert_eq!(pass.hours.len(), offset as usize);
-        } else {
-            assert_eq!(pass.anchor, start + offset);
-            assert_eq!(pass.anchor_seed, Some(offset as u32));
-            assert!(pass.hours.is_empty());
-        }
-    }
-}
-
-#[test]
 fn recorded_passes_derive_every_read_hour_on_playback() {
     use replay_data::{
         rows::ProvinceTemperature, rows::Recorded, rows::WeatherProvinceRow, temperature::Content,

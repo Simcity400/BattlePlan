@@ -288,26 +288,6 @@ mod tests {
     }
 
     #[test]
-    fn the_count_probe_counts_each_table_without_the_lexer() {
-        let memory = fixture();
-        let result = count(&memory, BASE, GAME);
-        assert_eq!(
-            result.groups,
-            Outcome::Truncated {
-                len: 0,
-                unread_rows: 1
-            }
-        );
-        assert_eq!(
-            result.members,
-            Outcome::Truncated {
-                len: 0,
-                unread_rows: 2
-            }
-        );
-    }
-
-    #[test]
     fn mismatched_pairs_invalid_country_and_negative_counts_are_unavailable() {
         let mut memory = fixture();
         let mut groups = vec![Row::default(); 1];

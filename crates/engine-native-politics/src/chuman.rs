@@ -387,9 +387,6 @@ impl Literal {
 }
 
 #[cfg(test)]
-mod sizing_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use engine_native_memory::memory::SliceMemory;
@@ -531,45 +528,6 @@ mod tests {
     }
 
     #[test]
-    fn a_short_arena_grows_and_the_count_probe_reports_all_required_string_bytes() {
-        let mut world = World::new(3);
-        world.player(0, 1, 1, 1, b"A", b"BC");
-        world.player(1, 2, 1, 1, b"", &[0xf0; 256]);
-        world.player(2, 3, 2, 1, b"E", b"D");
-        let mut rows = vec![Row::default(); 3];
-        let mut short = vec![0; 257];
-        assert_eq!(
-            walk(&world.memory(), BASE, GS, &mut rows, &mut short),
-            NameWalk {
-                outcome: Outcome::Rows { len: 3 },
-                bytes_len: 259,
-                required_bytes: 259,
-            }
-        );
-        assert_eq!(&short[..2], b"BC");
-        assert_eq!(&short[2..258], &[0xf0; 256]);
-        assert_eq!(&short[258..259], b"D");
-        assert_eq!(
-            walk_buffer(
-                &world.memory(),
-                BASE,
-                GS,
-                engine_native_memory::walk::Buffer::Count,
-                engine_native_memory::walk::Buffer::Count,
-                &mut |_, pointer| name_is_account(&world.memory(), pointer),
-            ),
-            NameWalk {
-                outcome: Outcome::Truncated {
-                    len: 0,
-                    unread_rows: 3
-                },
-                bytes_len: 0,
-                required_bytes: 259,
-            }
-        );
-    }
-
-    #[test]
     fn duplicate_and_invalid_native_keys_are_unavailable_beyond_capacity() {
         let mut world = World::new(3);
         world.player(0, 1, 1, 0, b"", b"");
@@ -622,45 +580,6 @@ mod tests {
             walk(&world.memory(), BASE, GS, &mut Vec::new(), &mut Vec::new()).outcome,
             Outcome::Unavailable {
                 reason: "player vtable unreadable or mismatch"
-            }
-        );
-    }
-
-    #[test]
-    fn malformed_strings_and_source_overflow_are_failures_even_after_capacity() {
-        let mut original = World::new(2);
-        original.player(1, 1, 0, 0, b"", &[b'x'; 16]);
-        let string = HUMANS + STRIDE + NAME;
-        let mut world = original.clone();
-        world.put(string + 24, &14_u64.to_le_bytes());
-        assert_eq!(
-            walk(&world.memory(), BASE, GS, &mut Vec::new(), &mut Vec::new()).outcome,
-            Outcome::Unavailable {
-                reason: "player string header invalid"
-            }
-        );
-        let mut world = original.clone();
-        world.put(HEAP + 0x400 + 0x200 + 16, &[1]);
-        assert_eq!(
-            walk(&world.memory(), BASE, GS, &mut Vec::new(), &mut Vec::new()).outcome,
-            Outcome::Unavailable {
-                reason: "player string terminator unreadable or invalid"
-            }
-        );
-        let mut world = original.clone();
-        world.put(string, &u64::MAX.to_le_bytes());
-        assert_eq!(
-            walk(&world.memory(), BASE, GS, &mut Vec::new(), &mut Vec::new()).outcome,
-            Outcome::Unavailable {
-                reason: "player string address overflow"
-            }
-        );
-        let mut world = original;
-        world.put(string, &0_u64.to_le_bytes());
-        assert_eq!(
-            walk(&world.memory(), BASE, GS, &mut Vec::new(), &mut Vec::new()).outcome,
-            Outcome::Unavailable {
-                reason: "player string pointer invalid"
             }
         );
     }

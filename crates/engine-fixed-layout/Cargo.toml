@@ -14,13 +14,11 @@ doctest = false
 [dependencies]
 engine-native-memory.workspace = true
 engine-native-parts.workspace = true
-engine-native-air.workspace = true
 engine-executable.workspace = true
 
 [dev-dependencies]
 engine-native-parts = { workspace = true, features = ["test-support"] }
 engine-native-memory = { workspace = true, features = ["test-support"] }
-engine-native-air = { workspace = true, features = ["test-support"] }
 synthetic-game.workspace = true
 
 [lints]

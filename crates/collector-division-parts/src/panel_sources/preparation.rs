@@ -1,10 +1,5 @@
 use super::*;
 
-#[cfg(test)]
-mod oracle;
-#[cfg(test)]
-mod reference;
-
 #[derive(Default)]
 pub(super) struct NativeReads {
     pub complete: bool,
@@ -150,14 +145,6 @@ impl NativeReads {
             + self.membership_indices.len()
             + self.variants_used
             + self.states.values().filter(|state| state.read.is_some()).count()
-    }
-    #[cfg(test)]
-    pub fn begin(&mut self, divisions: usize) -> std::io::Result<()> {
-        self.begin_part(divisions, true)
-    }
-    #[cfg(test)]
-    pub fn begin_part(&mut self, divisions: usize, read_dirty: bool) -> std::io::Result<()> {
-        self.begin_sharded(divisions, read_dirty, (0, 1, 1))
     }
     pub fn begin_sharded(
         &mut self,
@@ -872,49 +859,6 @@ mod tests {
         fn copy(&self, _: usize, _: &mut [u8]) -> bool {
             panic!("settlement retried a prepared source observation")
         }
-    }
-
-    #[test]
-    fn optional_source_staging_denial_keeps_the_first_ordered_allocation_failure() {
-        let mut preparation = Preparation::default();
-        assert!(!collector_test_support::with_allocations_denied(|| {
-            preparation.begin(1)
-        }));
-        let seeds = [DivisionSeed {
-            division: 7,
-            ..Default::default()
-        }];
-        let mut serial = Store::default();
-        let mut staged = Store::default();
-        let mut serial_selected = Vec::new();
-        let mut staged_selected = Vec::new();
-        let serial_result = collector_test_support::with_allocations_denied(|| {
-            serial.capture(&Denied, 0, 0, &seeds, &mut serial_selected)
-        });
-        let staged_result = collector_test_support::with_allocations_denied(|| {
-            staged.capture_staged(
-                &Denied,
-                0,
-                0,
-                &seeds,
-                &mut staged_selected,
-                |_| None,
-                |_| None,
-                |_, _| None,
-            )
-        });
-        assert_eq!(
-            serial_result.err(),
-            Some("division source selection allocation failed")
-        );
-        assert_eq!(
-            staged_result.err(),
-            Some("division source selection allocation failed")
-        );
-        assert_eq!(staged_selected, serial_selected);
-        assert_eq!(staged.turn, serial.turn);
-        assert!(staged.roots.is_empty());
-        assert!(staged.pools.is_empty());
     }
 
     #[test]

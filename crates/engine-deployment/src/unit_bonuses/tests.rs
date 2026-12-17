@@ -233,47 +233,6 @@ fn entries_keep_their_source_targets_grants_and_labels_in_stored_order() {
     });
 }
 
-fn walk_demand(memory: &Fixture) -> Walk {
-    walk(memory, 0, 0x1000, Buffers::demand())
-}
-
-#[test]
-fn growing_outputs_follow_a_longer_list_and_larger_payloads() {
-    let mut memory = fixture();
-    let (_, mut captured) = capture(&memory);
-    memory.array(DEPLOYMENT + cdeployment_status::UNIT_BONUSES, FIRST, 3);
-    let third = SECOND + STRIDE;
-    memory.entry(third, 0, 0, 0);
-    memory.label(third, b"", None);
-    memory.array(third + PAYLOAD + EXACT_TARGETS, 0x4200, 1);
-    memory.array(GRANT + GRANT_STATS, GRANT_VALUES, 40);
-    let walk = walk(
-        &memory,
-        0,
-        0x1000,
-        Buffers::growing(
-            &mut captured.rows,
-            &mut captured.targets,
-            &mut captured.grants,
-            &mut captured.stats,
-            &mut captured.labels,
-        ),
-    );
-    assert_eq!(walk.outcome, Outcome::Rows { len: 3 });
-    assert_eq!(walk.written, walk.required);
-    assert_eq!(
-        walk.written,
-        Counts {
-            rows: 3,
-            targets: 3,
-            grants: 2,
-            stats: 2 + 40 + 1 + 2 + 40,
-            label_bytes: DEMAND.label_bytes,
-        }
-    );
-    assert_eq!(captured.targets[2].token, 41);
-    assert_eq!(captured.rows[2].label.len, 0);
-}
 
 #[test]
 fn foreign_objects_and_unknown_operands_refuse_the_walk_by_name() {

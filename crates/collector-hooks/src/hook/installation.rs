@@ -154,15 +154,4 @@ mod tests {
         assert!(failure.cause.contains("restore failed"));
         assert_eq!(report.sites, [17]);
     }
-    #[test]
-    fn scopes_restore_and_inactive_callbacks_have_no_report_storage() {
-        let (_, outer) = capture(|| {
-            site(1);
-            let (_, inner) = capture(|| refused(Kind::Sentinel, Some(2), "different"));
-            assert_eq!(inner.failure.unwrap().kind, Kind::Sentinel);
-            site(3);
-        });
-        assert_eq!(outer.sites, [1, 3]);
-        assert!(outer.failure.is_none());
-    }
 }

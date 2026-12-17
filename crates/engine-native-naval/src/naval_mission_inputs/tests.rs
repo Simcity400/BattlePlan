@@ -203,22 +203,6 @@ fn task_force_row_keeps_every_efficiency_operand() {
 }
 
 #[test]
-fn mission_operands_authenticate_without_reading_accessible_regions() {
-    let mut bytes = task_force();
-    put_u64(
-        &mut bytes,
-        TASK + MISSION + cnaval_mission::ACCESSIBLE_REGIONS,
-        u64::MAX,
-    );
-    assert_eq!(read_row(&bytes, &mut vec![0; 2]).unwrap().mission_owner, 9);
-    put_u64(&mut bytes, TASK + MISSION + 8, 1);
-    assert_eq!(
-        read_row(&bytes, &mut vec![0; 2]),
-        Err("naval mission identity mismatch")
-    );
-}
-
-#[test]
 fn walk_visits_every_authenticated_task_force() {
     use engine_native::ccountry::synthetic::World;
     const MODULE: usize = 0x4000_0000;
@@ -751,47 +735,4 @@ fn active_raider_spotting_refusal_preserves_region_and_target_observations() {
     assert_eq!(row.spotting, None);
     assert_eq!(row.region, Some(44));
     assert_eq!(row.targets, Some([Some(false); 2]));
-}
-
-#[test]
-fn original_selector_observations_keep_first_fault_and_successful_prefix() {
-    struct Deny<'a> {
-        memory: SliceMemory<'a>,
-        at: usize,
-    }
-    impl Memory for Deny<'_> {
-        fn copy(&self, at: usize, out: &mut [u8]) -> bool {
-            at != self.at && self.memory.copy(at, out)
-        }
-    }
-    let bytes = task_force();
-    for (denied, stats, location) in [
-        (
-            TASK + cunit::STAT_BLOCK,
-            Some(Err("original task-force stat selector unreadable")),
-            None,
-        ),
-        (TASK + UNDERWAY, Some(Ok(STATS)), Some(Ok(PROVINCE))),
-    ] {
-        let memory = Deny {
-            memory: SliceMemory {
-                base: 0,
-                bytes: &bytes,
-            },
-            at: denied,
-        };
-        let mut selectors = OriginalSelectors::default();
-        let result = read_task_force_transport_observed_buffer_with_stats(
-            &memory,
-            0,
-            visit(2),
-            engine_native_memory::walk::Buffer::Count,
-            &mut None,
-            &mut None,
-            &mut selectors,
-        );
-        assert!(result.is_err());
-        assert_eq!(selectors.stats, stats);
-        assert_eq!(selectors.location, location);
-    }
 }

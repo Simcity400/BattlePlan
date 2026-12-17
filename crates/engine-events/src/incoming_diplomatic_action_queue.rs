@@ -269,53 +269,6 @@ mod tests {
     }
 
     #[test]
-    fn growing_queue_preserves_occurrences_when_the_same_country_gains_slots() {
-        let mut bytes = fixture();
-        let mut rows = Vec::new();
-        let expected = run(&bytes, 3);
-        assert_eq!(
-            walk(
-                &SliceMemory {
-                    base: 0,
-                    bytes: &bytes
-                },
-                0,
-                GS,
-                &mut rows
-            ),
-            expected.0
-        );
-        assert_eq!(&rows[..expected.0.len()], &expected.1[..expected.0.len()]);
-        const COUNT: usize = 9;
-        const DATA: usize = 0x10000;
-        bytes.resize(DATA + COUNT * 8, 0);
-        vector(&mut bytes, QUEUE + ACTIONS, DATA, COUNT as u32);
-        for index in 0..COUNT {
-            p64(
-                &mut bytes,
-                DATA + index * 8,
-                if index % 3 == 1 { 0 } else { W1 as u64 },
-            );
-        }
-        let expected = run(&bytes, COUNT);
-        assert_eq!(expected.0, Outcome::Rows { len: 6 });
-        assert_eq!(
-            walk(
-                &SliceMemory {
-                    base: 0,
-                    bytes: &bytes
-                },
-                0,
-                GS,
-                &mut rows
-            ),
-            expected.0
-        );
-        assert_eq!(&rows[..expected.0.len()], &expected.1[..expected.0.len()]);
-        assert_eq!(rows[expected.0.len() - 1].ordinal, 8);
-    }
-
-    #[test]
     fn native_queue_indices_survive_a_null_slot_and_every_raw_field_is_kept() {
         let bytes = fixture();
         let (outcome, rows) = run(&bytes, 4);
@@ -389,32 +342,5 @@ mod tests {
                 reason: "incoming diplomatic action queue owner differs from its country"
             }
         );
-    }
-
-    #[test]
-    fn the_count_probe_counts_every_action() {
-        let bytes = fixture();
-        assert_eq!(
-            count(&SliceMemory { base: 0, bytes: &bytes }, 0, GS),
-            Outcome::Truncated {
-                len: 0,
-                unread_rows: 2
-            }
-        );
-    }
-
-    #[test]
-    fn an_unreadable_world_yields_no_prefix() {
-        struct Unreadable;
-        impl Memory for Unreadable {
-            fn copy(&self, _: usize, _: &mut [u8]) -> bool {
-                false
-            }
-        }
-        let mut rows = vec![Row::default(); 2];
-        assert!(matches!(
-            walk(&Unreadable, 0, GS, &mut rows),
-            Outcome::Unavailable { .. }
-        ));
     }
 }

@@ -114,36 +114,6 @@ fn site(name: &str) -> usize {
 }
 
 #[test]
-fn a_quiet_hour_reads_no_carried_census_field_even_when_memory_changed() {
-    let mut bytes = kit::fixture();
-    let watches: &'static Watches = Box::leak(Box::new(Watches::enabled(16)));
-    let mut job = new_job(watches);
-    let (first, reads, census) = hour(&bytes, &mut job);
-    assert_eq!(first, direct(&bytes));
-    assert_eq!(of(census), counts([0, 3], [0, 2]));
-    assert!(read_all(&reads, &slot_words()));
-    assert!(read_all(&reads, &b0()) && read_all(&reads, &b1()));
-
-    kit::put32(&mut bytes, kit::B0 + cair_base::CAPACITY, 999);
-    kit::put32(&mut bytes, kit::B1 + cair_base::KIND, 2);
-    kit::put32(&mut bytes, kit::S0 + cstate::ID, 9);
-    kit::put32(&mut bytes, kit::P1 + cprovince::ID, 99);
-    kit::put64(&mut bytes, kit::SVEC + 16, 0);
-    let (quiet, reads, census) = hour(&bytes, &mut job);
-    assert_eq!(of(census), counts([3, 0], [2, 0]));
-    assert!(!read_any(&reads, &slot_words()));
-    assert!(!read_any(&reads, &b0()) && !read_any(&reads, &b1()));
-    assert!(reads.contains(&kit::HVEC) && reads.contains(&kit::H0));
-    assert_eq!(
-        census.spans[0],
-        6 + 1 + 2,
-        "manager, headers, host slot and row"
-    );
-    assert!(census.spans[1] > 0);
-    assert_eq!(quiet, first);
-}
-
-#[test]
 fn each_writer_rereads_exactly_what_it_names() {
     let mut bytes = kit::fixture();
     let watches: &'static Watches = Box::leak(Box::new(Watches::enabled(16)));

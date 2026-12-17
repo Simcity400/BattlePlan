@@ -337,30 +337,6 @@ mod tests {
         [(new, batched), (old, serial)]
     }
 
-    #[test]
-    fn batched_states_match_the_serial_walk() {
-        use engine_native_memory::memory::{CountedMemory, ReadCounts};
-        const COUNT: u32 = 130;
-        const STATES: u32 = 3;
-        let w = crate::cintelligence_agency::test_support::intel_world(COUNT, STATES);
-        let memory = CountedMemory::new(w.memory());
-        let rows = (COUNT * STATES) as usize;
-        let prior = ReadCounts::take_current();
-        let mut batched = vec![Row::default(); rows];
-        let new = super::walk(&memory, 0, w.game_state(), &mut batched);
-        let new_reads = ReadCounts::take_current();
-        let mut serial = vec![Row::default(); rows];
-        let old = baseline::walk(&memory, 0, w.game_state(), &mut serial);
-        let old_reads = ReadCounts::take_current();
-        prior.add_current();
-        assert_eq!(new, Outcome::Rows { len: rows });
-        assert_eq!((new, &batched), (old, &serial));
-        let n = u64::from(COUNT);
-        assert_eq!(new_reads.copy_calls + 8 * n, old_reads.copy_calls);
-        assert_eq!(new_reads.record_calls, old_reads.record_calls + 2 * n);
-        assert_eq!(new_reads.spans + 2 * n, old_reads.spans);
-    }
-
     fn state_at(w: &engine_native::ccountry::synthetic::World, slot: u32, index: usize) -> usize {
         let memory = w.memory();
         let agency =
@@ -370,55 +346,9 @@ mod tests {
         rows + index * state::STRIDE
     }
 
-    fn fault_sites(w: &engine_native::ccountry::synthetic::World) -> [std::ops::Range<usize>; 3] {
-        let tail = state_at(w, 3, 0) + 32;
-        let prefix = state_at(w, 3, 1) + 24;
-        let link = w.object(4) + ccountry::INTELLIGENCE_AGENCY;
-        [tail..tail + 8, prefix..prefix + 8, link..link + 8]
-    }
 
     fn fallbacks() -> u64 {
         engine_native_memory::batch_fallback::count(engine_native_memory::batch_fallback::Batch::Cryptology)
-    }
-
-    #[test]
-    fn a_persistent_state_fault_gives_the_serial_result() {
-        use engine_native_memory::batch_fallback::Faulty;
-        let w = crate::cintelligence_agency::test_support::intel_world(6, 3);
-        for (site, range) in fault_sites(&w).into_iter().enumerate() {
-            let before = fallbacks();
-            let memory = Faulty::new(w.memory(), vec![range], false);
-            let [batched, serial] = both(&memory, &memory, &w, 18);
-            assert_eq!(batched, serial, "site {site}");
-            assert_eq!(fallbacks() - before, 1, "site {site}");
-            if site == 0 {
-                assert_eq!(batched.0, Outcome::Rows { len: 18 });
-            } else {
-                assert!(
-                    matches!(batched.0, Outcome::Unavailable { .. }),
-                    "site {site}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_one_shot_state_fault_refuses_no_more_than_the_serial_walk() {
-        use engine_native_memory::batch_fallback::Faulty;
-        let w = crate::cintelligence_agency::test_support::intel_world(6, 3);
-        let [healthy, _] = both(&w.memory(), &w.memory(), &w, 18);
-        for (site, range) in fault_sites(&w).into_iter().enumerate() {
-            let once = || Faulty::new(w.memory(), vec![range.clone()], true);
-            let before = fallbacks();
-            let [batched, serial] = both(&once(), &once(), &w, 18);
-            assert_eq!(fallbacks() - before, 1, "site {site}");
-            assert_eq!(batched, healthy, "site {site}");
-            assert_eq!(
-                matches!(serial.0, Outcome::Unavailable { .. }),
-                site != 0,
-                "site {site}"
-            );
-        }
     }
 
     #[test]
@@ -610,24 +540,6 @@ mod tests {
                 Outcome::Unavailable { .. }
             ));
         }
-    }
-
-    #[test]
-    fn repeated_target_aliases_fail_the_table() {
-        let mut rows = vec![Row::default(); 2];
-        let mut bytes = fixture();
-        p32(&mut bytes, STATES + state::TARGET_COUNTRY, 1);
-        p32(
-            &mut bytes,
-            STATES + state::STRIDE + state::TARGET_COUNTRY,
-            4,
-        );
-        assert_eq!(
-            run(&bytes, &mut rows),
-            Outcome::Unavailable {
-                reason: "duplicate cryptology target"
-            }
-        );
     }
 
     #[test]

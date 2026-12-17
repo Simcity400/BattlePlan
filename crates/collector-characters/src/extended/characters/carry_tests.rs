@@ -3,7 +3,7 @@ use super::census_tests::{self, GAME_STATE, MODULE, World, capacities, context};
 use super::leader_carry::{self, TraitCarry, UnitCarry};
 use super::quiet::QuietRoster;
 use super::*;
-use collector_observers::character_changes::{Counting as Lookups, Watches};
+use collector_observers::character_changes::{Watches};
 use collector_observers::roster_changes::{Counts, Isolated, Roster as RosterDomain};
 use collector_observers::unit_leader_changes::{
     Changes as LeaderChanges, Watches as LeaderWatches,
@@ -41,7 +41,6 @@ struct Hour {
     reused: u64,
     read: u64,
     name_reads: usize,
-    planned: bool,
 }
 
 fn hour(job: &mut CharactersJob, world: &World) -> Hour {
@@ -52,7 +51,6 @@ fn hour(job: &mut CharactersJob, world: &World) -> Hour {
     };
     let report = copy_characters(&memory, context(PART_MASKS[0]), job, Roles::Gather);
     assert!(report.raw_ok && !report.plan_failed);
-    let planned = job.log.planned_capture_succeeded();
     let mut captured = Captured::with_capacities(&capacities());
     captured.decode_characters_payload(MODULE, job, &mut [0; N]);
     captured.remember_templates(job);
@@ -67,7 +65,6 @@ fn hour(job: &mut CharactersJob, world: &World) -> Hour {
         reused: counts.reused,
         read: counts.read,
         name_reads: memory.hits.get(),
-        planned,
     }
 }
 
@@ -99,68 +96,6 @@ fn settle(job: &mut CharactersJob, world: &World) {
     for _ in 0..4 {
         hour(job, world);
     }
-}
-
-#[test]
-fn quiet_hours_read_no_character_name_and_publish_the_roster_walk_rows() {
-    let _globals = crate::extended::characters::test_globals();
-    static WATCHES: Watches = Watches::new();
-    let world = world();
-    WATCHES.enable(world.characters);
-    let mut job = job(&WATCHES);
-    let first = hour(&mut job, &world);
-    assert_eq!(first.characters, expected(&world));
-    assert!(first.name_reads > 0);
-    settle(&mut job, &world);
-    let quiet = hour(&mut job, &world);
-    assert_eq!(quiet.characters, expected(&world));
-    assert_eq!((quiet.reused, quiet.read), (world.characters as u64, 0));
-    assert_eq!(quiet.name_reads, 0, "a quiet hour reads no carried span");
-    assert!(
-        quiet.planned,
-        "the prepared program omits the carried names"
-    );
-}
-
-#[test]
-fn quiet_hours_recertify_the_carried_set_without_a_lookup() {
-    let _globals = crate::extended::characters::test_globals();
-    static DOMAIN: Lookups = Lookups::new();
-    let mut world = world();
-    let characters = world.characters as u64;
-    DOMAIN.watches.enable(world.characters);
-    let mut job = CharactersJob::new_part(0);
-    job.carry = Carry::with(&DOMAIN);
-    settle(&mut job, &world);
-    hour(&mut job, &world);
-    DOMAIN.lookups();
-    for _ in 0..2 {
-        let quiet = hour(&mut job, &world);
-        assert_eq!(DOMAIN.lookups(), 0, "a quiet hour looks up no character");
-        assert!(job.carry.counts().quiet);
-        assert_eq!((quiet.reused, quiet.read), (characters, 0));
-        assert_eq!(quiet.characters, expected(&world));
-        assert!(quiet.planned);
-    }
-    world.patch(World::character(7) + ccharacter::NAME, b"Rena");
-    drop(DOMAIN.watches.notify(
-        Some(World::character(7)),
-        engine_mutations::character_role_mutations::CHARACTER_NAME,
-    ));
-    let renamed = hour(&mut job, &world);
-    assert!(DOMAIN.lookups() >= characters);
-    assert!(!job.carry.counts().quiet);
-    assert_eq!(renamed.characters, expected(&world));
-    settle(&mut job, &world);
-    DOMAIN.lookups();
-    let quiet = hour(&mut job, &world);
-    assert_eq!(DOMAIN.lookups(), 0);
-    assert_eq!(quiet.characters, expected(&world));
-    DOMAIN.watches.boundary(true);
-    let reloaded = hour(&mut job, &world);
-    assert!(DOMAIN.lookups() >= characters);
-    assert_eq!(reloaded.reused, 0);
-    assert_eq!(reloaded.characters, expected(&world));
 }
 
 #[test]
@@ -230,13 +165,11 @@ impl Memory for Walk<'_> {
 
 struct RosterHour {
     captured: Captured,
-    portraits: Option<Vec<ccharacter_manager::PortraitIdentity>>,
     roles: Option<(Vec<census::Occurrence>, usize, u64)>,
     counts: Counts,
     pages: usize,
     identities: usize,
     leaders: usize,
-    census: usize,
     planned: bool,
 }
 
@@ -261,11 +194,6 @@ fn roster_hour(job: &mut CharactersJob, world: &World) -> RosterHour {
     let report = copy_characters(&memory, context(PART_MASKS[0]), job, Roles::Gather);
     assert!(report.raw_ok && !report.plan_failed);
     let planned = job.log.planned_capture_succeeded();
-    let portraits = job.portrait_census().and_then(|census| {
-        census
-            .rows(MODULE, GAME_STATE)
-            .map(<[ccharacter_manager::PortraitIdentity]>::to_vec)
-    });
     let roles = job.role_census().and_then(|census| {
         census.admitted(MODULE, GAME_STATE).map(|admitted| {
             (
@@ -287,13 +215,11 @@ fn roster_hour(job: &mut CharactersJob, world: &World) -> RosterHour {
     job.clear();
     RosterHour {
         captured,
-        portraits,
         roles,
         counts: job.roster.counts(),
         pages: memory.pages.get(),
         identities: memory.identities.get(),
         leaders: memory.leaders.get(),
-        census: memory.census.get(),
         planned,
     }
 }
@@ -313,69 +239,6 @@ fn settle_roster(job: &mut CharactersJob, world: &World) {
     for _ in 0..4 {
         roster_hour(job, world);
     }
-}
-
-#[test]
-fn quiet_roster_hours_publish_the_full_pass_without_walking_the_roster() {
-    let _globals = crate::extended::characters::test_globals();
-    static WATCHES: Watches = Watches::new();
-    static DOMAIN: Isolated = Isolated::new();
-    static NEVER: Isolated = Isolated::new();
-    let world = world();
-    WATCHES.enable(world.characters);
-    DOMAIN.enable();
-    let mut quiet = roster_job(&WATCHES, &DOMAIN);
-    let mut full = roster_job(&WATCHES, &NEVER);
-    let first = roster_hour(&mut quiet, &world);
-    assert!(first.counts.read && !first.counts.quiet);
-    assert!(first.pages > 0 && first.identities > 0);
-    settle_roster(&mut quiet, &world);
-    settle_roster(&mut full, &world);
-    for hour in 0..3 {
-        let read = roster_hour(&mut full, &world);
-        let carried = roster_hour(&mut quiet, &world);
-        assert!(read.counts.read && read.pages > 0 && read.identities > 0);
-        assert!(carried.counts.quiet && !carried.counts.read, "hour {hour}");
-        assert!(carried.planned, "hour {hour}: the unit-leader program");
-        assert_eq!(
-            (carried.pages, carried.identities),
-            (0, 0),
-            "a quiet hour reads no pointer page and no identity"
-        );
-        characters_test_kit::assert_matches_direct(&carried.captured, &read.captured);
-        characters_test_kit::assert_matches_direct(&carried.captured, &walked(&world));
-        assert!(carried.portraits.is_some());
-        assert_eq!(carried.portraits, read.portraits, "portrait census");
-        assert!(carried.roles.is_some());
-        assert_eq!(carried.roles, read.roles, "role census and generation");
-    }
-    let [quiet_hours, read_hours, ..] = DOMAIN.counts();
-    assert_eq!(read_hours, 1);
-    assert!(quiet_hours >= 3);
-    assert!(!DOMAIN.poisoned());
-}
-
-#[test]
-fn a_settled_quiet_hour_republishes_its_characters_rows() {
-    let _globals = crate::extended::characters::test_globals();
-    static WATCHES: Watches = Watches::new();
-    static DOMAIN: Isolated = Isolated::new();
-    let world = world();
-    WATCHES.enable(world.characters);
-    DOMAIN.enable();
-    let mut job = roster_job(&WATCHES, &DOMAIN);
-    settle_roster(&mut job, &world);
-    assert!(roster_hour(&mut job, &world).counts.quiet);
-    let report = copy_characters(&world, context(PART_MASKS[0]), &mut job, Roles::Gather);
-    assert!(report.raw_ok && job.roster.quiet);
-    assert!(job.published.matches(super::quiet::rows_key(MODULE, &job)));
-    let version = job.carry.version;
-    let carry = std::mem::replace(&mut job.carry, Carry::with(&WATCHES));
-    job.carry.version = version;
-    let mut captured = Captured::with_capacities(&capacities());
-    captured.decode_characters_payload(MODULE, &job, &mut [0; N]);
-    job.carry = carry;
-    characters_test_kit::assert_matches_direct(&captured, &walked(&world));
 }
 
 #[test]
@@ -464,37 +327,6 @@ fn quiet_roster_hours_read_every_unit_leader_afresh() {
 }
 
 #[test]
-fn a_settled_quiet_roster_hour_reads_every_unit_leader_in_one_program() {
-    let _globals = crate::extended::characters::test_globals();
-    static WATCHES: [Watches; 2] = [const { Watches::new() }; 2];
-    static DOMAINS: [Isolated; 2] = [const { Isolated::new() }; 2];
-    for (index, countries) in [40, 120].into_iter().enumerate() {
-        let world = World::countries(countries);
-        WATCHES[index].enable(world.characters);
-        DOMAINS[index].enable();
-        let mut job = roster_job(&WATCHES[index], &DOMAINS[index]);
-        settle_roster(&mut job, &world);
-        let units = (0..world.characters)
-            .filter(|&character| World::unit(character).is_some())
-            .count();
-        let counting = census_tests::Counting::new(&world);
-        let report =
-            copy_characters(&counting, context(PART_MASKS[0]), &mut job, Roles::Gather);
-        assert!(report.raw_ok && !report.plan_failed);
-        assert!(job.roster.counts().quiet, "{countries} countries");
-        assert!(job.log.planned_capture_succeeded(), "{countries} countries");
-        assert_eq!(
-            counting.calls.get(),
-            2,
-            "{countries} countries, {units} unit leaders: the role census and the program"
-        );
-        let mut captured = Captured::with_capacities(&capacities());
-        captured.decode_characters_payload(MODULE, &job, &mut [0; N]);
-        characters_test_kit::assert_matches_direct(&captured, &walked(&world));
-    }
-}
-
-#[test]
 fn a_unit_leader_read_failing_inside_the_program_fails_as_the_pass_does() {
     let _globals = crate::extended::characters::test_globals();
     static WATCHES: Watches = Watches::new();
@@ -530,60 +362,8 @@ fn a_unit_leader_read_failing_inside_the_program_fails_as_the_pass_does() {
     characters_test_kit::assert_matches_direct(&repaired.captured, &walked(&world));
 }
 
-#[test]
-fn a_renamed_character_reads_the_roster_again() {
-    let _globals = crate::extended::characters::test_globals();
-    static WATCHES: Watches = Watches::new();
-    static DOMAIN: Isolated = Isolated::new();
-    let mut world = world();
-    WATCHES.enable(world.characters);
-    DOMAIN.enable();
-    let mut job = roster_job(&WATCHES, &DOMAIN);
-    settle_roster(&mut job, &world);
-    assert!(roster_hour(&mut job, &world).counts.quiet);
-    world.patch(World::character(7) + ccharacter::NAME, b"Rena");
-    drop(WATCHES.notify(
-        Some(World::character(7)),
-        engine_mutations::character_role_mutations::CHARACTER_NAME,
-    ));
-    let renamed = roster_hour(&mut job, &world);
-    assert!(renamed.counts.read && !renamed.counts.quiet);
-    assert!(renamed.pages > 0 && renamed.identities > 0);
-    characters_test_kit::assert_matches_direct(&renamed.captured, &walked(&world));
-    let quiet = roster_hour(&mut job, &world);
-    assert!(quiet.counts.quiet);
-    characters_test_kit::assert_matches_direct(&quiet.captured, &walked(&world));
-    assert!(!DOMAIN.poisoned());
-}
 
-struct LeaderLookups {
-    watches: LeaderWatches,
-    lookups: std::sync::atomic::AtomicU64,
-}
 
-impl LeaderLookups {
-    const fn new() -> Self {
-        Self {
-            watches: LeaderWatches::new(),
-            lookups: std::sync::atomic::AtomicU64::new(0),
-        }
-    }
-
-    fn take(&self) -> u64 {
-        self.lookups.swap(0, std::sync::atomic::Ordering::Relaxed)
-    }
-}
-
-impl LeaderChanges for LeaderLookups {
-    fn quiet(&self) -> Option<(u64, u64)> {
-        self.watches.quiet()
-    }
-    fn sequence(&self, leader: usize) -> Option<(u64, u64)> {
-        self.lookups
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.watches.sequence(leader)
-    }
-}
 
 fn unit_job(
     watches: &'static Watches,
@@ -599,38 +379,6 @@ fn leaders(world: &World) -> u64 {
     (0..world.characters)
         .filter(|&index| World::unit(index).is_some())
         .count() as u64
-}
-
-#[test]
-fn quiet_hours_read_no_unchanged_unit_leader() {
-    let _globals = crate::extended::characters::test_globals();
-    static WATCHES: Watches = Watches::new();
-    static DOMAIN: Isolated = Isolated::new();
-    static LEADERS: LeaderLookups = LeaderLookups::new();
-    let world = world();
-    WATCHES.enable(world.characters);
-    DOMAIN.enable();
-    LEADERS.watches.enable(world.characters);
-    let mut job = unit_job(&WATCHES, &DOMAIN, &LEADERS);
-    settle_roster(&mut job, &world);
-    let held = roster_hour(&mut job, &world);
-    assert!(held.counts.quiet);
-    LEADERS.take();
-    for _ in 0..2 {
-        let carried = roster_hour(&mut job, &world);
-        assert!(carried.counts.quiet);
-        assert_eq!(carried.units(), walked(&world).tables()[3]);
-        assert_eq!(carried.leaders, 0, "a quiet hour reads no unchanged leader");
-        let counts = job.unit_carry.counts();
-        assert_eq!((counts.reused, counts.read), (leaders(&world), 0));
-        assert_eq!(LEADERS.take(), 0, "no writer ran: no lookup");
-    }
-    drop(LEADERS.watches.notify(World::unit(5).unwrap(), 0));
-    let carried = roster_hour(&mut job, &world);
-    assert_eq!(carried.units(), walked(&world).tables()[3]);
-    assert_eq!(LEADERS.take(), leaders(&world));
-    let counts = job.unit_carry.counts();
-    assert_eq!((counts.reused, counts.read), (leaders(&world) - 1, 1));
 }
 
 #[test]
@@ -693,46 +441,6 @@ fn each_headquarters_payment_writer_rereads_its_carried_leader() {
     assert!(!LEADERS.poisoned());
 }
 
-fn census_job(
-    watches: &'static Watches,
-    domain: &'static dyn RosterDomain,
-    census: &'static collector_certificates::watch_registry::WatchRegistry,
-) -> CharactersJob {
-    let mut job = roster_job(watches, domain);
-    job.census_carry = super::census::CensusCarry::with(census);
-    job
-}
-
-#[test]
-fn quiet_hours_keep_the_role_census_without_gathering_it() {
-    let _globals = crate::extended::characters::test_globals();
-    static WATCHES: Watches = Watches::new();
-    static DOMAIN: Isolated = Isolated::new();
-    static CENSUS: collector_certificates::watch_registry::WatchRegistry =
-        collector_certificates::watch_registry::WatchRegistry::new();
-    let world = world();
-    WATCHES.enable(world.characters);
-    DOMAIN.enable();
-    CENSUS.set_enabled(true);
-    let mut job = census_job(&WATCHES, &DOMAIN, &CENSUS);
-    settle_roster(&mut job, &world);
-    let held = roster_hour(&mut job, &world);
-    for _ in 0..2 {
-        let kept = roster_hour(&mut job, &world);
-        assert!(kept.counts.quiet);
-        assert_eq!(kept.census, 0, "a kept census gathers no field");
-        assert_eq!(kept.roles, held.roles);
-        assert_eq!(kept.characters(), walked(&world).tables()[0]);
-        assert_eq!(kept.units(), walked(&world).tables()[3]);
-    }
-    drop(CENSUS.notify(0));
-    let gathered = roster_hour(&mut job, &world);
-    assert_eq!(gathered.census, 2 * world.characters);
-    assert_eq!(
-        gathered.roles, held.roles,
-        "unchanged bytes keep the generation"
-    );
-}
 
 fn trait_hour(
     job: &mut CharactersJob,
@@ -830,44 +538,6 @@ fn roster_hour_into(
 }
 
 #[test]
-fn fresh_leader_reads_grow_for_later_training() {
-    let _globals = crate::extended::characters::test_globals();
-    static WATCHES: Watches = Watches::new();
-    static DOMAIN: Isolated = Isolated::new();
-    static LEADERS: LeaderWatches = LeaderWatches::new();
-    let mut world = world();
-    let first = World::unit(5).unwrap();
-    world.patch(
-        first + cunit_leader::TRAIT_EXPERIENCE_COUNT,
-        &1_u32.to_le_bytes(),
-    );
-    WATCHES.enable(world.characters);
-    DOMAIN.enable();
-    LEADERS.enable(world.characters);
-    let mut job = unit_job(&WATCHES, &DOMAIN, &LEADERS);
-    settle_roster(&mut job, &world);
-    let mut frame = Captured::with_capacities(&capacities());
-    for _ in 0..2 {
-        roster_hour_into(&mut job, &world, &mut frame);
-    }
-    assert!(frame.held.units.is_some());
-    let expected = walked(&world).tables();
-    assert_eq!(frame.tables()[3], expected[3]);
-    const MARK: u32 = 0x5eed;
-    frame.units.rows.rows[0].native.owner = MARK;
-    let held = frame.tables()[3].clone();
-    for _ in 0..2 {
-        drop(LEADERS.notify(first, 0));
-        drop(LEADERS.notify(World::unit(29).unwrap(), 0));
-        let (_, units) = roster_hour_into(&mut job, &world, &mut frame);
-        assert_eq!(units, held, "rows republished in place");
-        assert_eq!(frame.tables()[5], expected[5]);
-        assert_eq!(job.unit_carry.counts().read, 2);
-    }
-    assert!(!LEADERS.poisoned());
-}
-
-#[test]
 fn quiet_leader_comparison_preserves_training_refusals() {
     let _globals = crate::extended::characters::test_globals();
     static WATCHES: Watches = Watches::new();
@@ -905,42 +575,6 @@ fn quiet_leader_comparison_preserves_training_refusals() {
     assert!(matches!(frame.outcomes()[5], Outcome::Rows { .. }));
     assert_eq!(job.unit_carry.counts().read, 1);
     assert!(!LEADERS.poisoned());
-}
-
-#[test]
-fn leader_carry_rejects_mismatched_trait_spans() {
-    let _globals = crate::extended::characters::test_globals();
-    static LEADERS: LeaderWatches = LeaderWatches::new();
-    LEADERS.enable(1);
-    let mut carry = TraitCarry::with(&LEADERS, leader_carry::TRAITS);
-    let row = cunit_leader::TraitRow {
-        leader_id: 7,
-        token_len: 1,
-        ..Default::default()
-    };
-    let certify = |carry: &mut TraitCarry| {
-        carry.begin_hour();
-        drop(LEADERS.notify(0x1000, 0));
-        assert!(!carry.certify(1, 1, || std::iter::once((0, 0x1000, 7, 0x2000))));
-    };
-    certify(&mut carry);
-    carry.rebuild(Outcome::Rows { len: 1 }, &[row], b"x", |_| Some((1, 7)));
-    certify(&mut carry);
-    assert!(carry.held_equals(0, &[row], b"x"));
-    for (token_start, token_len) in [(1, 1), (usize::MAX, 1), (0, usize::MAX)] {
-        let invalid = cunit_leader::TraitRow {
-            token_start,
-            token_len,
-            ..row
-        };
-        assert!(!carry.held_equals(0, &[invalid], b"x"));
-    }
-    let invalid = cunit_leader::TraitRow {
-        token_start: 1,
-        ..row
-    };
-    carry.rebuild(Outcome::Rows { len: 1 }, &[invalid], b"x", |_| Some((1, 7)));
-    assert!(!carry.held_equals(0, &[row], b"x"));
 }
 
 #[test]

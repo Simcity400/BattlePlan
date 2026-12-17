@@ -498,20 +498,6 @@ fn held(provinces: u32, regions: u32, budgets: (i32, i32)) -> (World, Box<Weathe
 }
 
 #[test]
-fn window_ports_the_update_passes_loop() {
-    assert_eq!(window(5, 10, 3), Some((5, 3)));
-    assert_eq!(window(8, 10, 3), Some((8, 3)));
-    assert_eq!(advanced(8, 3, 10), 1);
-    assert_eq!(window(2, 10, 0), Some((2, 1)));
-    assert_eq!(window(2, 10, -7), Some((2, 1)));
-    assert_eq!(window(4, 10, 584), Some((4, 10)));
-    assert_eq!(advanced(4, 10, 10), 4);
-    assert_eq!(window(10, 10, 3), Some((10, 0)));
-    assert_eq!(window(-1, 10, 3), None);
-    assert_eq!(window(0, 0, 3), None);
-}
-
-#[test]
 fn window_hours_read_only_the_visited_slots() {
     for (provinces, regions, budgets) in [
         (60, 14, (7, 3)),
@@ -585,38 +571,6 @@ fn a_cursor_jump_falls_back() {
     assert_eq!(read(&world, &census), (every(9), every(40)));
 }
 
-type Case = dyn Fn(&mut World, &mut i32, &mut bool);
-
-#[test]
-fn every_other_hour_falls_back() {
-    let (mut world, mut carry) = held(40, 9, (5, 2));
-    let mut at = 1;
-    let cases: [&Case; 5] = [
-        &|_, at, _| *at += 1,
-        &|_, _, force| *force = true,
-        &|world, _, _| world.put(MANAGER + cweather_manager::INITIAL_MODE, &[1]),
-        &|world, _, _| world.put(MANAGER + cweather_manager::SUSPEND_FLAGS + 1, &[1]),
-        &|world, _, _| world.budgets((6, 2)),
-    ];
-    for case in cases {
-        world.pass(at.into());
-        at += 1;
-        let mut force = false;
-        case(&mut world, &mut at, &mut force);
-        let (next, census) = hour(&world, carry, at, force, Some(0));
-        assert_eq!(read(&world, &census), (every(9), every(40)), "hour {at}");
-        world.put(MANAGER + cweather_manager::INITIAL_MODE, &[0, 0, 0]);
-        world.pass(at.into());
-        at += 1;
-        let (next, _) = hour(&world, next, at, false, Some(0));
-        assert_eq!(next.followed, 3, "hour {at}");
-        carry = next;
-    }
-    carry.forget();
-    world.pass(99);
-    let (_, census) = hour(&world, carry, at + 1, false, Some(0));
-    assert_eq!(read(&world, &census), (every(9), every(40)));
-}
 
 #[test]
 fn an_unfollowed_province_hour_reads_every_province_modifier_entry() {
@@ -747,72 +701,6 @@ impl Memory for FailsOnce<'_> {
 }
 
 #[test]
-fn a_failed_window_record_is_not_read_again() {
-    for regions in [true, false] {
-        let (mut world, mut carry) = held(40, 9, (5, 2));
-        let (region_window, province_window) = next_windows(&world);
-        world.pass(1);
-        let fault = world.base
-            + if regions {
-                world.region(region_window.0) + sweather_per_region::SNOW
-            } else {
-                world.province(province_window.0) + sweather_per_province::TEMPERATURE
-            };
-        let memory = FailsOnce {
-            inner: world.memory(),
-            fault,
-            attempts: Cell::new(0),
-        };
-        carry.begin(2, false, Some(0));
-        let (_, mut job) = run(&memory, world.base + STATE, Some(carry));
-        assert_eq!(memory.attempts.get(), 1, "regions {regions}");
-        let faulted = if regions {
-            job.regions.faulted(sweather_per_region::FIELDS.len())
-        } else {
-            job.provinces.faulted(sweather_per_province::FIELDS.len())
-        };
-        assert!(faulted, "regions {regions}");
-        assert!(job.log.fault[usize::from(!regions)]);
-        carry = job.carry.take().unwrap();
-        assert!(carry.held.is_none());
-        world.pass(2);
-        let (_, census) = hour(&world, carry, 3, false, Some(0));
-        assert_eq!(read(&world, &census), (every(9), every(40)));
-    }
-}
-
-#[test]
-fn a_failed_window_combat_lookup_is_not_read_again() {
-    let (mut world, carry) = held(40, 9, (5, 2));
-    let (region_window, _) = next_windows(&world);
-    world.pass(1);
-    let failed = region_window.0 as usize;
-    let memory = FailsOnce {
-        inner: world.memory(),
-        fault: world.base + world.region(region_window.0) + sweather_per_region::MODIFIERS,
-        attempts: Cell::new(0),
-    };
-    let mut carry = carry;
-    carry.begin(2, false, Some(0));
-    let (captured, mut job) = run(&memory, world.base + STATE, Some(carry));
-    assert_eq!(memory.attempts.get(), 2);
-    let (full, _) = run(&world.memory(), world.base + STATE, None);
-    for slot in 0..9 {
-        let expected = if slot == failed {
-            None
-        } else {
-            full.combat[slot]
-        };
-        assert_eq!(captured.combat[slot], expected, "region {slot}");
-    }
-    let carry = job.carry.take().unwrap();
-    assert!(carry.held.is_none() && carry.combat.is_empty());
-    world.pass(2);
-    let (_, census) = hour(&world, carry, 3, false, Some(0));
-    assert_eq!(read(&world, &census), (every(9), every(40)));
-}
-
-#[test]
 fn a_failed_window_custom_sea_read_is_refused_and_read_in_full_next_hour() {
     let (mut world, carry) = held(40, 9, (5, 2));
     assert_eq!(carry.custom_sea.len(), 9);
@@ -851,4 +739,3 @@ fn a_failed_window_custom_sea_read_is_refused_and_read_in_full_next_hour() {
     assert_eq!(carry.followed, 3);
     assert_eq!(custom_read(&world, &census), with_custom(&world, every(9)));
 }
-

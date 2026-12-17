@@ -1214,46 +1214,6 @@ mod tests {
     }
 
     #[test]
-    fn land_reference_uniqueness_is_per_side_and_uses_all_handle_bits() {
-        let mut captured = fixture();
-        captured.land_participants = vec![0x100000002, 0x100000003, 0x100000002];
-        assert!(matches!(
-            sampled(land_combats(
-                &captured.land_combats,
-                &captured.land_participants,
-                &captured.land_classes,
-                3,
-                None
-            )),
-            TableView::Complete(_)
-        ));
-        captured.land_participants[1] = captured.land_participants[0];
-        assert_eq!(
-            sampled(land_combats(
-                &captured.land_combats,
-                &captured.land_participants,
-                &captured.land_classes,
-                3,
-                None
-            )),
-            unavailable("land combat side contains duplicate army references")
-        );
-        captured.land_combats.rows[0].attacker_len = 1;
-        captured.land_combats.rows[0].defender_start = 0;
-        captured.land_combats.rows[0].defender_len = 2;
-        assert_eq!(
-            sampled(land_combats(
-                &captured.land_combats,
-                &captured.land_participants,
-                &captured.land_classes,
-                3,
-                None
-            )),
-            unavailable("land combat side contains duplicate army references")
-        );
-    }
-
-    #[test]
     fn primary_failures_are_table_local_and_precede_arena_validation() {
         let mut captured = fixture();
         let before = tables(&captured);

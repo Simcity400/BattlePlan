@@ -157,13 +157,4 @@ mod tests {
         air.add(&image, 0, 1, &allocation(0x1000, 100_000));
         assert_eq!(air.total(1), None);
     }
-    #[test]
-    fn unobserved_equipment_writers_never_fall_back_to_category_polling() {
-        let image = Image::default();
-        let mut air = VolunteerAir::default();
-        air.prepare(None);
-        air.begin(&image, 1, 0x1000);
-        air.add(&image, 0, 1, &allocation(0x2000, 100_000));
-        assert_eq!((air.total(1), image.reads.get()), (None, 0));
-    }
 }

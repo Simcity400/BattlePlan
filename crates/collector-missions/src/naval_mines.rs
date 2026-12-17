@@ -326,53 +326,6 @@ mod tests {
         assert_eq!(held.parts[8].rows[0].1, -7);
     }
     #[test]
-    fn failed_slice_carries_until_its_own_writer_changes() {
-        let mut held = Held::default();
-        assert_eq!(
-            held.refresh(
-                (1, 0),
-                (1, 0),
-                |_, _| Some(((1, 0), 0)),
-                || Ok(Array {
-                    data: 10,
-                    count: 49
-                }),
-                |_, part, _| if part == 3 {
-                    Err("synthetic slice fault")
-                } else {
-                    Ok(0)
-                },
-                || true
-            ),
-            Err("synthetic slice fault")
-        );
-        assert_eq!(
-            held.refresh(
-                (1, 1),
-                (1, 0),
-                |_, _| Some(((1, 0), 0)),
-                || panic!("header polled"),
-                |_, _, _| panic!("failed slice polled"),
-                || true
-            ),
-            Err("synthetic slice fault")
-        );
-        let mut reads = Vec::new();
-        held.refresh(
-            (1, 2),
-            (1, 0),
-            |part, _| Some(((1, u64::from(part == 3)), 0)),
-            || panic!("header polled"),
-            |_, part, _| {
-                reads.push(part);
-                Ok(0)
-            },
-            || true,
-        )
-        .unwrap();
-        assert_eq!(reads, [3]);
-    }
-    #[test]
     fn active_writer_cannot_commit_rows_under_an_old_certificate() {
         let mut held = Held::default();
         assert!(

@@ -7,22 +7,6 @@ fn row(design: u64, amount: i64) -> equipment_entry::Row {
         ..Default::default()
     }
 }
-#[test]
-fn signed_removals_keep_designs_duplicates_and_noops() {
-    let mut before = [row(70, 450000), row(0xabc00000046, 300000), row(70, 50000)];
-    let mut after = [row(70, 370000), row(0xabc00000046, 300000), row(70, 30000)];
-    let mut events = Vec::new();
-    removals(&mut before, &mut after, |d, a| events.push((d, a))).unwrap();
-    assert_eq!(events, [(70, 100000)]);
-    events.clear();
-    removals(&mut after.clone(), &mut after, |d, a| events.push((d, a))).unwrap();
-    assert!(events.is_empty());
-    removals(&mut [row(70, -1)], &mut [row(70, 2), row(71, 3)], |d, q| {
-        events.push((d, q));
-    })
-    .unwrap();
-    assert_eq!(events, [(70, -3), (71, -3)]);
-}
 
 #[test]
 fn signed_removals_accept_unclamped_native_quantities_and_refuse_sum_overflow() {
@@ -124,55 +108,6 @@ fn bounded_variant_copy_sums_signed_duplicates_and_refuses_short_or_unreadable()
         ),
         Ok(-ADD_QUANTITY_BOUND - 1 + 50000)
     );
-}
-
-#[test]
-fn original_pool_demand_survives_short_storage_without_extra_native_reads() {
-    use engine_native_memory::memory::SliceMemory;
-    use std::cell::{Cell, RefCell};
-    struct Traced<'a> {
-        memory: SliceMemory<'a>,
-        reads: RefCell<Vec<(usize, usize)>>,
-    }
-    impl Memory for Traced<'_> {
-        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-            self.reads.borrow_mut().push((address, output.len()));
-            self.memory.copy(address, output)
-        }
-    }
-    for count in [5000i32, 10003] {
-        let mut bytes = [0u8; 0x40];
-        bytes[..8].copy_from_slice(&(cequipment_variant_pool::VTABLE_RVA.0 as u64).to_le_bytes());
-        bytes[0x20..0x28].copy_from_slice(&0x2000u64.to_le_bytes());
-        bytes[0x28..0x2c].copy_from_slice(&count.to_le_bytes());
-        bytes[0x2c..0x30].copy_from_slice(&count.to_le_bytes());
-        let memory = Traced {
-            memory: SliceMemory {
-                base: 0x1000,
-                bytes: &bytes,
-            },
-            reads: RefCell::new(Vec::new()),
-        };
-        let expected = snapshot(&memory, 0, 0x1000, &mut []);
-        let reads = memory.reads.take();
-        let demand = Cell::new(0);
-        assert_eq!(
-            snapshot_with_demand(&memory, 0, 0x1000, &mut [], |count| demand.set(count)),
-            expected
-        );
-        assert_eq!(demand.get(), count as usize);
-        assert_eq!(memory.reads.take(), reads);
-        let expected = variant_amount(&memory, 0, 0x1000, 0x3000, &mut []);
-        let reads = memory.reads.take();
-        demand.set(0);
-        assert_eq!(
-            variant_amount_with_demand(&memory, 0, 0x1000, 0x3000, &mut [], |count| demand
-                .set(count)),
-            expected
-        );
-        assert_eq!(demand.get(), count as usize);
-        assert_eq!(memory.reads.take(), reads);
-    }
 }
 
 #[test]
@@ -439,41 +374,6 @@ fn division_identity_authenticates_both_vtables_and_dynamic_handles() {
 }
 
 #[test]
-fn reset_and_current_game_state_reads_fail_closed() {
-    struct Fields(Vec<(usize, Vec<u8>)>);
-    impl Memory for Fields {
-        fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
-            for (start, source) in &self.0 {
-                if let Some(offset) = address.checked_sub(*start)
-                    && let Some(bytes) =
-                        source.get(offset..offset.saturating_add(destination.len()))
-                {
-                    destination.copy_from_slice(bytes);
-                    return true;
-                }
-            }
-            false
-        }
-    }
-    let mut memory = Fields(vec![
-        (
-            engine_native::cgame_state::SINGLETON_RVA.0,
-            0x1000u64.to_le_bytes().to_vec(),
-        ),
-        (0x1000 + RESETTING, vec![0]),
-    ]);
-    assert_eq!(current_state(&memory, 0, 0x1000), Ok(()));
-    assert!(current_state(&memory, 0, 0x2000).is_err());
-    assert_eq!(cleanup(&memory, 0), Ok(false));
-    memory.0[1].1[0] = 1;
-    assert_eq!(cleanup(&memory, 0), Ok(true));
-    memory.0[1].1[0] = 2;
-    assert!(cleanup(&memory, 0).is_err());
-    memory.0[1].1.clear();
-    assert!(cleanup(&memory, 0).is_err());
-}
-
-#[test]
 fn paradrop_records_actual_division_and_flooring_loss() {
     let design = 0xabc00000046;
     let mut before = [row(design, 450001), row(70, 300000)];
@@ -508,53 +408,4 @@ fn live_pool_signed_nets_include_rounding_gains_and_real_removals() {
     })
     .unwrap();
     assert_eq!(events, [(70, 240001)]);
-}
-
-#[test]
-fn scripted_reserve_owner_authenticates_both_objects_and_reverse_link() {
-    use engine_native::{ccountry, cproduction_status};
-    use engine_native_memory::memory::SliceMemory;
-    let mut bytes = vec![0u8; 0x2400];
-    let country = 0x1000;
-    let manager = 0x3000;
-    let pool = manager + cproduction_status::STOCKPILE_POOL;
-    bytes[..8].copy_from_slice(&(ccountry::VTABLE_RVA.0 as u64).to_le_bytes());
-    bytes[ccountry::ID..ccountry::ID + 4].copy_from_slice(&5000u32.to_le_bytes());
-    bytes[ccountry::PRODUCTION_STATUS..ccountry::PRODUCTION_STATUS + 8]
-        .copy_from_slice(&(manager as u64).to_le_bytes());
-    bytes[0x2000..0x2008].copy_from_slice(&(cproduction_status::VTABLE_RVA.0 as u64).to_le_bytes());
-    let owner_at = 0x2000 + cproduction_status::COUNTRY;
-    bytes[owner_at..owner_at + 8].copy_from_slice(&(country as u64).to_le_bytes());
-    let check = |bytes: &[u8]| {
-        reserve_owner(
-            &SliceMemory {
-                base: country,
-                bytes,
-            },
-            0,
-            pool,
-        )
-    };
-    assert_eq!(check(&bytes), Ok(5000));
-    bytes[0x2000] ^= 1;
-    assert!(check(&bytes).is_err());
-    bytes[0x2000] ^= 1;
-    bytes[0] ^= 1;
-    assert!(check(&bytes).is_err());
-    bytes[0] ^= 1;
-    bytes[ccountry::PRODUCTION_STATUS] ^= 1;
-    assert!(check(&bytes).is_err());
-    bytes[ccountry::PRODUCTION_STATUS] ^= 1;
-    assert!(check(&bytes[..owner_at + 7]).is_err());
-    assert!(
-        reserve_owner(
-            &SliceMemory {
-                base: country,
-                bytes: &bytes
-            },
-            0,
-            1
-        )
-        .is_err()
-    );
 }

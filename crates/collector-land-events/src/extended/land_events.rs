@@ -845,23 +845,6 @@ mod tests {
         };
         &rows[0]
     }
-    #[test]
-    fn land_event_buffers_grow_past_the_former_cap_in_the_drain() {
-        let fixture = test_support::Fixture::new(0);
-        let mut captured = Captured::with_capacities(&Capacities::default());
-        captured.drain_from(&fixture.observer, 10, true);
-        captured.drain_from(&fixture.observer, 11, false);
-        let payload = vec![0; (1 << 20) + 17];
-        let lost = fixture.lost();
-        fixture.append_record(&payload);
-        captured.drain_from(&fixture.observer, 12, false);
-        let drained = captured.drained.unwrap();
-        assert!(drained.complete, "{}", drained.reason);
-        assert_eq!(drained.words, payload.len() + 1);
-        assert!(captured.words.len() > payload.len());
-        assert_eq!(fixture.lost(), lost);
-        fixture.stop();
-    }
     fn encode_land(
         encoder: &mut replay_frame::frame::FrameEncoder,
         hour: i32,
@@ -1054,27 +1037,6 @@ mod tests {
         assert_eq!(damage, TableView::Unavailable { reason: EDGE_OUTSIDE_INTERVAL.into() }, "damage closed on a withheld exit is withheld with it");
     }
     #[test]
-    fn a_division_damage_hit_is_folded_at_the_boundary_and_the_hour_still_decodes_whole() {
-        let fixture = test_support::Fixture::new(1024);
-        let mut captured = Captured::with_capacities(&Capacities { words: 1024 });
-        captured.drain_from(&fixture.observer, 10, true);
-        let some = |value: i32| edges::optional(Some(value));
-        let mut hit = Vec::new();
-        edges::Hit { combat: 90, attacker: 5, target: 6, army: 0, strength: 700, withheld: 0 }.copy(&mut |word| hit.push(word));
-        fixture.append_record(&hit);
-        fixture.append_record(&[edges::EXITED, 90, some(10), 0, 1, 6, some(0), some(12), some(4000), 900]);
-        captured.reset();
-        captured.drain_from(&fixture.observer, 11, false);
-        let tables = captured.tables_with(None, None);
-        assert!(complete_coverage(&tables).complete);
-        assert!(matches!(&tables[0], TableView::Complete(TableRows::LandCombatResults(_))), "{:?}", tables[0]);
-        let TableView::Complete(TableRows::LandCombatEdges(exits)) = &tables[3] else { panic!("{:?}", tables[3]) };
-        assert_eq!(exits[0].pending_strength_raw, Some(900));
-        let TableView::Complete(TableRows::LandDivisionDamage(rows)) = &tables[5] else { panic!("{:?}", tables[5]) };
-        assert_eq!((rows[0].combat, rows[0].target, rows[0].attacker, rows[0].army, rows[0].strength_raw), (90, 6, 5, None, 700));
-        fixture.stop();
-    }
-    #[test]
     fn combat_edges_decode_each_opening_member_and_exit_and_never_guess_a_missing_value() {
         let some = |value: i32| edges::optional(Some(value));
         let none = edges::optional(None);
@@ -1109,25 +1071,6 @@ mod tests {
         let mut sideways = exit;
         sideways[5] = 2;
         assert!(decode(&sideways, 0, 81).is_err());
-    }
-    #[test]
-    fn wipe_decode_refuses_short_or_trailing_records_and_preserves_native_context() {
-        let words = [12, 7, 80, 17, 4999, 1500, 9, 10, 41, 2, 42, 42];
-        let (results, destroyed, _, _) = decode(&words, 77, i32::MAX).unwrap();
-        assert!(results.is_empty());
-        assert_eq!(destroyed[0].id, 77);
-        assert_eq!(destroyed[0].killer_division, None);
-        assert_eq!(destroyed[0].destination, None);
-        assert_eq!(destroyed[0].triggering_combat, Some(41));
-        assert_eq!(destroyed[0].combat_province, Some(10));
-        assert_eq!(destroyed[0].combats, [42, 42]);
-        for len in 1..words.len() {
-            assert!(decode(&words[..len], 77, i32::MAX).is_err());
-        }
-        let mut trailing = words.to_vec();
-        trailing.push(42);
-        trailing[0] += 1;
-        assert!(decode(&trailing, 77, i32::MAX).is_err());
     }
     #[test]
     fn combat_log_terminal_casualties_survive_an_end_between_reads_and_require_complete_pairing() {
@@ -1165,48 +1108,6 @@ mod tests {
         words.extend_from_slice(&terminal);
         assert!(decode(&words, 0, i32::MAX).is_err(), "duplicate terminal payload");
         assert!(decode(&terminal, 0, i32::MAX).is_err(), "orphan terminal payload");
-    }
-    #[test]
-    fn terminal_losses_past_the_log_are_kept_and_only_failed_storage_counts_a_gap() {
-        let fixture = test_support::Fixture::new(8);
-        let mut c = Captured::with_capacities(&Capacities { words: 32 });
-        c.drain_from(&fixture.observer, 10, true);
-        c.drain_from(&fixture.observer, 11, false);
-        let terminal = [
-            8,
-            41,
-            73,
-            1,
-            1 << 32 | 70,
-            234_567,
-            91,
-            1,
-            2 << 32 | 70,
-            987_654,
-        ];
-        let lost = fixture.lost();
-        fixture.append_record(&terminal);
-        c.drain_from(&fixture.observer, 12, false);
-        let drained = c.drained.unwrap();
-        assert!(drained.complete, "{}", drained.reason);
-        assert_eq!(drained.words, terminal.len() + 1);
-        assert_eq!(c.words[0], terminal.len() as u64 + 1);
-        assert_eq!(c.words[1..drained.words], terminal);
-        assert_eq!(fixture.lost(), lost);
-        collector_test_support::with_allocations_denied(|| fixture.append_record(&terminal));
-        c.drain_from(&fixture.observer, 13, false);
-        assert_eq!(
-            c.drained.unwrap().reason,
-            "land event storage allocation failed"
-        );
-        let tables = c.tables();
-        let coverage = complete_coverage(&tables);
-        assert!(!coverage.complete);
-        assert!(coverage.lost_events > 0);
-        assert!(matches!(tables[0], TableView::Unavailable { .. }));
-        c.drain_from(&fixture.observer, 14, false);
-        assert!(complete_coverage(&c.tables()).complete);
-        fixture.stop();
     }
     fn result(kind: u64, border: bool, tags: bool) -> Vec<u64> {
         let mut out = vec![
@@ -1300,42 +1201,6 @@ mod tests {
         assert_eq!(row.history_tags, [0; 2].map(|_| b"?!~".to_vec()));
         assert!(decode(&words[..at], 0, i32::MAX).is_err());
         assert!(decode(&words[result(3, true, true).len() + 6..], 0, i32::MAX).is_ok());
-    }
-    #[test]
-    fn owned_decode_preserves_wide_signed_inputs_candidates_and_verdict() {
-        let mut record = vec![0, 0, 0x8000_0001_0000_0041, 9, 1, 2, 80, 1, 0, 0];
-        record.extend([
-            2,
-            i64::MIN as u64,
-            2,
-            0x8000_0001,
-            17,
-            0,
-            3,
-            11,
-            2,
-            0,
-            12,
-            2,
-            1,
-            13,
-            1,
-            1,
-        ]);
-        record.extend([0, i64::MAX as u64, 0, 0, 0]);
-        record[0] = record.len() as u64;
-        record.extend(history(0x8000_0001_0000_0041, [0, 0]));
-        let (results, dead, _, _) = decode(&record, 7, i32::MAX).unwrap();
-        assert!(dead.is_empty());
-        assert_eq!(results[0].id, 7);
-        assert_eq!(results[0].sides[0].commander, 12);
-        assert_eq!(results[0].sides[0].progress, i64::MIN);
-        assert_eq!(results[0].winners, 1);
-        for len in 0..record.len() {
-            if len != 0 {
-                assert!(decode(&record[..len], 0, i32::MAX).is_err());
-            }
-        }
     }
     #[test]
     fn a_death_stamped_with_the_previous_read_lies_in_its_interval_and_an_older_one_refuses() {

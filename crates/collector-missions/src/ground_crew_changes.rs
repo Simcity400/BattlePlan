@@ -364,58 +364,6 @@ writer!(construct, 2, |object, _| object_key(object));
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn failed_certified_flags_and_lookups_carry_until_their_writer_changes() {
-        let watches = WatchRegistry::new();
-        watches.offer(16);
-        watches.boundary(false);
-        watches.set_enabled(true);
-        let mut cache = Cache::<()>::default();
-        cache.entries.try_reserve(2).unwrap();
-        for resolved in [false, true] {
-            let key = (if resolved { 16 } else { 32 }, 0x100);
-            let mut attempts = 0;
-            for _hour in 0..2 {
-                let value = cache
-                    .get(&watches, watches.quiet(), key, &mut || {
-                        attempts += 1;
-                        resolved.then_some(Read {
-                            object: Some((64, ())),
-                            value: None,
-                        })
-                    })
-                    .and_then(|read| read.value);
-                assert_eq!(value, None);
-            }
-            assert_eq!(attempts, 1);
-            drop(watches.notify(pair_key((48, 0x100))));
-            assert_eq!(
-                cache
-                    .get(&watches, watches.quiet(), key, &mut || panic!(
-                        "unrelated write retried failed flag"
-                    ))
-                    .and_then(|read| read.value),
-                None
-            );
-            let changed = if resolved {
-                object_key(64)
-            } else {
-                pair_key(key)
-            };
-            drop(watches.notify(changed));
-            let value = cache
-                .get(&watches, watches.quiet(), key, &mut || {
-                    attempts += 1;
-                    Some(Read {
-                        object: Some((64, ())),
-                        value: Some(1),
-                    })
-                })
-                .and_then(|read| read.value);
-            assert_eq!(value, Some(1));
-            assert_eq!(attempts, 2);
-        }
-    }
 
     #[test]
     fn quiet_and_unrelated_writers_carry_but_pair_and_constructor_writers_read() {

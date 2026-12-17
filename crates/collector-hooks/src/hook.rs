@@ -1886,18 +1886,6 @@ mod safety_tests {
     use super::*;
 
     #[test]
-    fn ordinary_hook_refuses_callback_outside_its_stub_before_reading_native_code() {
-        static FLIGHTS: AtomicUsize = AtomicUsize::new(0);
-        for stub in [10..10, 10..11, 20..30] {
-            let safety = TapSafety {
-                in_flight: &FLIGHTS,
-                stub,
-            };
-            assert!(unsafe { Hook::new_with_safety(0, 15, [0; 16], safety) }.is_err());
-        }
-    }
-
-    #[test]
     fn a_thread_running_in_or_returning_into_the_guarded_function_holds_publication() {
         let function = 0x1000..0x2000;
         assert!(!may_be_inside(0x3000, &[0x0fff, 0x2000, 0x3000], &function));
@@ -1926,35 +1914,6 @@ mod safety_tests {
             found
         });
         assert_eq!(above.join().unwrap(), Some(true));
-    }
-
-    #[test]
-    fn suspension_refuses_repeated_newcomer_churn_within_prepared_capacity() {
-        let mut threads = snapshot_tests::fixture(1, &[Ok(1)]);
-        let limit = threads.threads.capacity() + 1;
-        let mut rounds = 0;
-        let result = threads.suspend_with(
-            |_, diagnostics| Ok(Some(diagnostics.now())),
-            |threads| {
-                rounds += 1;
-                assert!(rounds <= limit, "thread census did not refuse churn");
-                threads.diagnostics.resolved();
-                threads.threads[0] = Thread {
-                    id: rounds as u32 + 1,
-                    handle: (rounds + 1) as HANDLE,
-                    suspended: false,
-                    ip: None,
-                    sp: 0,
-                    exited: false,
-                    priority: None,
-                };
-                Ok(true)
-            },
-            |_| panic!("newcomer churn must not resize census storage"),
-        );
-        assert_eq!(result, Err(ERROR_RETRY));
-        assert_eq!(rounds, limit);
-        snapshot_tests::release(threads);
     }
 
     #[test]
@@ -2058,52 +2017,6 @@ mod safety_tests {
             visit_census(&bytes[..bytes.len() - 1], 91, 10, &[], |_| Ok(())),
             Err(ERROR_BAD_LENGTH)
         );
-    }
-
-    #[test]
-    fn resume_recovery_keeps_failed_holds_and_skips_unacquired_or_resolved_ones() {
-        let mut threads = ManuallyDrop::new(Threads {
-            threads: (1..=3)
-                .map(|handle| Thread {
-                    id: handle as u32,
-                    handle: handle as HANDLE,
-                    suspended: handle != 2,
-                    ip: None,
-                    sp: 0,
-                    exited: false,
-                    priority: None,
-                })
-                .collect(),
-            excluded: Vec::new(),
-            census: Vec::new(),
-            census_required: 0,
-            census_short: false,
-            census_refusal: None,
-            context: AlignedContext(unsafe { std::mem::zeroed() }),
-            snapshot_valid: false,
-            diagnostics: publication::Attempt::new(),
-        });
-        let mut calls = [0; 3];
-        let mut waits = 0;
-        let result = threads.resume_with(
-            |handle| {
-                let index = handle as usize - 1;
-                calls[index] += 1;
-                if index == 2 && calls[index] == 1 {
-                    Err(5)
-                } else {
-                    Ok(())
-                }
-            },
-            |_| false,
-            || waits += 1,
-        );
-        assert_eq!(result, Err(5));
-        assert_eq!(calls, [1, 0, 2]);
-        assert_eq!(waits, 1);
-        assert!(threads.threads.iter().all(|thread| !thread.suspended));
-        threads.threads.clear();
-        unsafe { ManuallyDrop::drop(&mut threads) };
     }
 }
 

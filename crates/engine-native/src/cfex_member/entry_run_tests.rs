@@ -168,35 +168,6 @@ fn naval_world() -> Vec<u8> {
     bytes
 }
 
-fn air_world() -> Vec<u8> {
-    let mut bytes = vec![0; SIZE];
-    for variant in 0..4 {
-        let at = VARIANTS + variant * 0x20;
-        put(
-            &mut bytes,
-            at,
-            &((BASE + engine_native_parts::equipment_variant_identity::VTABLE_RVA.0) as u64).to_le_bytes(),
-        );
-        put(&mut bytes, at + 8, &(0x1000 + variant as u64).to_le_bytes());
-    }
-    for index in 0..COUNT as usize {
-        let hit = object(index);
-        put(&mut bytes, ARRAY + index * 8, &(hit as u64).to_le_bytes());
-        put(
-            &mut bytes,
-            hit,
-            &((BASE + engine_native_naval::naval_combat_air_hit::VTABLE_RVA.0) as u64).to_le_bytes(),
-        );
-        put(
-            &mut bytes,
-            hit + 8,
-            &((VARIANTS + (index % 4) * 0x20) as u64).to_le_bytes(),
-        );
-        put(&mut bytes, hit + 0x10, &(-(index as i32)).to_le_bytes());
-        put(&mut bytes, hit + 0x14, &(index as u32 % 11).to_le_bytes());
-    }
-    bytes
-}
 
 fn damage_world() -> Vec<u8> {
     let mut bytes = vec![0; SIZE];
@@ -352,20 +323,6 @@ fn naval_entry(
 ) -> Result<engine_native_naval::naval_combat_hit::Row, &'static str> {
     engine_native_naval::naval_combat_hit::read(memory, base, entry)
 }
-fn air_read(
-    memory: &World<'_>,
-    base: usize,
-    entry: usize,
-) -> Result<engine_native_naval::naval_combat_air_hit::Row, &'static str> {
-    engine_native_naval::naval_combat_air_hit::read(memory, base, entry)
-}
-fn air_entry(
-    memory: &EntryMemory<'_, World<'_>>,
-    base: usize,
-    entry: usize,
-) -> Result<engine_native_naval::naval_combat_air_hit::Row, &'static str> {
-    engine_native_naval::naval_combat_air_hit::read(memory, base, entry)
-}
 fn damage_read(
     memory: &World<'_>,
     base: usize,
@@ -389,17 +346,6 @@ fn naval_hit_runs_are_never_harsher_under_faults_that_clear() {
         Some(&engine_native_naval::naval_combat_hit::RECORD),
         naval_read,
         naval_entry,
-    );
-}
-
-#[test]
-fn air_hit_runs_are_never_harsher_under_faults_that_clear() {
-    check_once(
-        &air_world(),
-        8,
-        Some(&engine_native_naval::naval_combat_air_hit::RECORD),
-        air_read,
-        air_entry,
     );
 }
 

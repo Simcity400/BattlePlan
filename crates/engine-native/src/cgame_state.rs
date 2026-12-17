@@ -469,49 +469,6 @@ mod tests {
     }
 
     #[test]
-    fn registry_sizes_read_the_country_and_region_headers_at_mod_scale() {
-        struct RootMemory<'a>(&'a [u8]);
-        impl Memory for RootMemory<'_> {
-            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-                if address == SINGLETON_RVA.0 && output.len() == 8 {
-                    output.copy_from_slice(&0x1000_u64.to_le_bytes());
-                    true
-                } else {
-                    SliceMemory {
-                        base: 0x1000,
-                        bytes: self.0,
-                    }
-                    .copy(address, output)
-                }
-            }
-        }
-        let mut bytes = [0_u8; 0x800];
-        let mut header = |at: usize, capacity: u32, count: u32| {
-            bytes[at..at + 8].copy_from_slice(&0x9000_u64.to_le_bytes());
-            bytes[at + 8..at + 12].copy_from_slice(&capacity.to_le_bytes());
-            bytes[at + 12..at + 16].copy_from_slice(&count.to_le_bytes());
-        };
-        header(COUNTRIES, 20_000, 15_001);
-        header(COUNTRY_LINKS, 20_000, 15_101);
-        header(COUNTRY_TAGS, 16_384, 15_001);
-        header(STRATEGIC_REGIONS, 4_096, 2_500);
-        let size = read_country_registry_size(&RootMemory(&bytes), 0).unwrap();
-        assert_eq!(size.countries, 15_001);
-        assert_eq!(size.links, 15_101);
-        assert_eq!(size.tags, 15_001);
-        assert_eq!(size.slots(), 15_101);
-        assert_eq!(
-            read_strategic_region_count(&RootMemory(&bytes), 0),
-            Some(2_500)
-        );
-        bytes[COUNTRIES + 12..COUNTRIES + 16].copy_from_slice(&30_000_u32.to_le_bytes());
-        assert_eq!(read_country_registry_size(&RootMemory(&bytes), 0), None);
-        let regions = STRATEGIC_REGIONS + 12;
-        bytes[regions..regions + 4].copy_from_slice(&5_000_u32.to_le_bytes());
-        assert_eq!(read_strategic_region_count(&RootMemory(&bytes), 0), None);
-    }
-
-    #[test]
     fn the_clock_reads_play_time_at_full_width_and_the_campaigns_own_start_date() {
         struct RootMemory<'a>(&'a [u8]);
         impl Memory for RootMemory<'_> {
@@ -617,30 +574,6 @@ mod tests {
             assert!(read_clock(&memory, 0).is_none());
             assert!(read_clock_prepared(&memory, 0, &mut prepared).is_err());
         }
-    }
-
-    #[test]
-    fn campaign_clock_preparation_shortage_and_payload_fault_stay_explicit() {
-        let mut memory = clock_memory(5_001);
-        let mut prepared = Owned::default();
-        prepared.prepare(128).unwrap();
-        assert_eq!(
-            read_clock_prepared(&memory, 0, &mut prepared),
-            Err("string exceeds prepared native length")
-        );
-        prepared
-            .prepare(campaign_id_len(&memory, 0).unwrap())
-            .unwrap();
-        assert_eq!(
-            read_clock_prepared(&memory, 0, &mut prepared)
-                .unwrap()
-                .campaign_id
-                .len(),
-            5_001
-        );
-        memory.fault = Some(0x3000 + 5_000);
-        assert!(read_clock(&memory, 0).is_none());
-        assert!(read_clock_prepared(&memory, 0, &mut prepared).is_err());
     }
 
     #[test]

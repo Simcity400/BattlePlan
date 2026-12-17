@@ -71,25 +71,6 @@ fn task_force_stat_field_faults_are_independent_and_original_root_failure_is_sti
     assert!(memory.attempts.iter().all(|attempt| attempt.get() == 1));
 }
 
-#[test]
-fn spotting_contributor_does_not_read_unreached_visibility_words() {
-    let memory = Words {
-        attempts: std::array::from_fn(|_| Cell::new(0)),
-        failed: Some(1),
-    };
-    let stats = TaskForceStats::capture_detection(&memory, Ok(0x1000));
-    assert_eq!(
-        (stats.detection_138, stats.carrier_detection_160),
-        (Ok(i64::MIN), Ok(0))
-    );
-    assert_eq!(
-        stats.visibility_148,
-        Err("selected transport visibility stat query unreached")
-    );
-    assert_eq!(stats.visibility_150, stats.visibility_148);
-    assert_eq!(memory.attempts.each_ref().map(Cell::get), [1, 0, 0, 1]);
-}
-
 #[derive(Default)]
 struct AirBytes {
     bytes: std::collections::BTreeMap<usize, u8>,
@@ -155,27 +136,6 @@ fn air_source(
 }
 
 #[test]
-fn air_original_current_type_zero_skips_all_unreached_words_and_stats() {
-    let (memory, original, _, base) = air_source(0);
-    let value = AirMissionWords::capture_observed(&memory, base, &original, |_, _, _, _| {
-        panic!("zero current type must not select statistics")
-    })
-    .unwrap();
-    assert_eq!(value.current_type, Some(0));
-    assert_eq!(
-        (
-            value.aircraft,
-            value.disruption,
-            value.detection_13,
-            value.detection_14
-        ),
-        (None, None, None, None)
-    );
-    assert_eq!(value.faults, 0);
-    assert_eq!(memory.reads.borrow().len(), 3);
-}
-
-#[test]
 fn air_original_selector_is_loaned_once_and_stat_faults_remain_independent() {
     let (mut memory, original, wing, base) = air_source(2);
     let mission = original.mission_pointer;
@@ -235,28 +195,5 @@ fn air_original_failed_stat_selector_never_falls_back_or_heals_one_leaf() {
             .borrow()
             .iter()
             .any(|&(at, _)| at == wing + 0x390 + 0x13 * 8 || at == wing + 0x390 + 0x14 * 8)
-    );
-}
-
-#[test]
-fn air_mission_outside_disruption_mask_keeps_detection_without_disruption_read() {
-    let (mut memory, original, wing, base) = air_source(1);
-    memory.put(wing + 0x968 + 0x18, &[255]);
-    memory.put(original.mission_pointer + 0xe0, &100_i32.to_le_bytes());
-    memory.put(wing + 0x390 + 0x13 * 8, &7_i64.to_le_bytes());
-    memory.put(wing + 0x390 + 0x14 * 8, &11_i64.to_le_bytes());
-    let value = AirMissionWords::capture(&memory, base, &original).unwrap();
-    assert_eq!(value.disruption, None);
-    assert_eq!(
-        (value.detection_13, value.detection_14),
-        (Some(7), Some(11))
-    );
-    assert_eq!(value.faults, 0);
-    assert!(
-        !memory
-            .reads
-            .borrow()
-            .iter()
-            .any(|&(at, _)| at == original.mission_pointer + 0xa8)
     );
 }

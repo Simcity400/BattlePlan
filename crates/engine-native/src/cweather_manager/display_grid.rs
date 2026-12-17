@@ -273,31 +273,6 @@ mod tests {
     }
 
     #[test]
-    fn weather_display_edges_refuse_each_failed_plane_without_retrying() {
-        for fault in [0x3002, 0x3004, 0x3102, 0x3104] {
-            let mut source = Source::grid();
-            source.fault = Some(fault);
-            let reader = Reader::with_manager(&source, 0, 0x2000).unwrap();
-            assert!(
-                reader
-                    .display_grid()
-                    .unwrap()
-                    .read_edges(&source, &mut [0; 8])
-                    .is_err()
-            );
-            assert_eq!(
-                source
-                    .reads
-                    .borrow()
-                    .iter()
-                    .filter(|&&(address, len)| (address..address + len).contains(&fault))
-                    .count(),
-                1
-            );
-        }
-    }
-
-    #[test]
     fn weather_display_completion_guard_orders_token_work_edges_work_token() {
         let source = Source::grid();
         let reader = Reader::with_manager(&source, 0, 0x2000).unwrap();

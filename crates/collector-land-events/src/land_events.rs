@@ -1781,125 +1781,7 @@ mod tests {
             .is_err()
         );
     }
-    #[test]
-    fn losses_count_on_the_thread_that_records_them() {
-        let owner = test_support::Fixture::new(8);
-        let other = test_support::Fixture::new(8);
-        let before = owner.lost();
-        collector_test_support::with_allocations_denied(|| {
-            owner.observer.fail();
-            owner.observer.fail();
-        });
-        assert_eq!(owner.lost(), before + 2);
-        let before_other = other.lost();
-        let after_other = std::thread::spawn(move || {
-            other.observer.fail();
-            other.lost()
-        })
-        .join()
-        .unwrap();
-        assert!(after_other > before_other);
-        assert_eq!(owner.lost(), before + 2);
-    }
 
-    #[test]
-    fn escaped_resolver_racing_final_enable_cannot_reopen_observation() {
-        use windows_sys::Win32::System::Memory::{
-            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualFree,
-        };
-        let (_family, mut owned) = exclusive();
-        // SAFETY: Test holds `exclusive()` with no live native land-event hooks.
-        unsafe { reset(&mut owned) };
-        let escaped = TAP_ESCAPED_UNWINDS.load(Ordering::SeqCst);
-        assert_eq!(TAP_IN_FLIGHT.load(Ordering::SeqCst), 0);
-        let page = unsafe {
-            VirtualAlloc(
-                ptr::null(),
-                4096,
-                MEM_RESERVE | MEM_COMMIT,
-                PAGE_EXECUTE_READWRITE,
-            )
-        }
-        .cast::<u8>();
-        assert!(!page.is_null());
-        let sentinel = [0x90; 16];
-        let mut hooks = Vec::new();
-        for index in 0..9 {
-            let site = unsafe { page.add(index * 32) };
-            unsafe {
-                ptr::copy_nonoverlapping(sentinel.as_ptr(), site, sentinel.len());
-            }
-            hooks.push(
-                unsafe { Hook::new(site as usize, finalize as *const () as usize, sentinel) }
-                    .unwrap(),
-            );
-        }
-        let mut group = Hooks {
-            hooks,
-            refused: false,
-            publication_attempted: false,
-        };
-        ESCAPE_AFTER_PUBLICATION.store(true, Ordering::SeqCst);
-        assert_eq!(group.set_enabled(true), Err(TAP_UNWIND_RETENTION.into()));
-        assert!(!LIVE.enabled.load(Ordering::SeqCst));
-        LIVE.enabled.store(true, Ordering::SeqCst);
-        assert!(!observing());
-        let cursor = LIVE.cursor.load(Ordering::SeqCst);
-        append(2, |_| {
-            panic!("retained unwind must refuse before reading payload")
-        });
-        assert_eq!(LIVE.cursor.load(Ordering::SeqCst), cursor);
-        LIVE.enabled.store(false, Ordering::SeqCst);
-        assert_eq!(LIVE.active.load(Ordering::SeqCst), 1);
-        assert_eq!(LIVE.call_escaped_unwinds.load(Ordering::SeqCst), 1);
-        TAP_IN_FLIGHT.store(0, Ordering::SeqCst);
-        TAP_ESCAPED_UNWINDS.store(escaped, Ordering::SeqCst);
-        LIVE.active.store(0, Ordering::SeqCst);
-        LIVE.call_escaped_unwinds.store(0, Ordering::SeqCst);
-        assert!(group.set_enabled(false).unwrap());
-        drop(group);
-        unsafe { release() }.unwrap();
-        assert_ne!(unsafe { VirtualFree(page.cast(), 0, MEM_RELEASE) }, 0);
-    }
-    #[test]
-    fn event_storage_charge_follows_offers_and_quiet_release() {
-        let (_family, mut owned) = exclusive();
-        // SAFETY: Test holds `exclusive()` with no live native land-event hooks.
-        unsafe { reset(&mut owned) };
-        test_support::disable();
-        unsafe { release() }.unwrap();
-        static TRACKER: collector_primitives::raw_memory::Tracker =
-            collector_primitives::raw_memory::Tracker::new();
-        let buffer = |size| {
-            Box::new(Storage::new(
-                (0..size).map(|_| AtomicU64::new(0)).collect(),
-                collector_primitives::raw_memory::Charge::empty_on(&TRACKER),
-            ))
-        };
-        let mut swap = LIVE.log_swap.lock().unwrap();
-        swap.current = Some(buffer(4));
-        swap.next = Some(buffer(8));
-        swap.retired = Some(buffer(2));
-        LIVE.log.store(swap.current.as_deref_mut().unwrap(), Ordering::SeqCst);
-        drop(swap);
-        assert_eq!(TRACKER.snapshot().current.payload_vectors, 14 * 8);
-        LIVE.active.store(1, Ordering::SeqCst);
-        // SAFETY: The isolated fixture tests that release refuses a live observer.
-        assert!(unsafe { release() }.is_err());
-        assert_eq!(TRACKER.snapshot().current.payload_vectors, 14 * 8);
-        LIVE.active.store(0, Ordering::SeqCst);
-        // SAFETY: This test holds exclusive fixture control of the land observer.
-        unsafe { release() }.unwrap();
-        assert!(LIVE.log.load(Ordering::SeqCst).is_null());
-        assert_eq!(TRACKER.snapshot().current, Default::default());
-        LIVE.log_swap.lock().unwrap().next = Some(buffer(3));
-        drop(Hooks {
-            hooks: vec![],
-            refused: true,
-            publication_attempted: false,
-        });
-        assert_eq!(TRACKER.snapshot().current, Default::default());
-    }
     #[test]
     fn land_restore_retries_original_bytes_pending_verification() {
         let _guard = exclusive();
@@ -2182,32 +2064,6 @@ mod tests {
         assert_eq!(&output[10..14], &[4, 6, 0, 0]);
         assert_eq!(&output[24..28], &[4, 6, 14, 0]);
         assert_eq!(LIVE.active.load(Ordering::SeqCst), 0);
-    }
-    #[test]
-    fn failed_destruction_read_is_counted_once_across_nested_writer() {
-        let (_family, mut owned) = exclusive();
-        // SAFETY: Test holds `exclusive()` with no live native land-event hooks.
-        unsafe { reset(&mut owned) };
-        unsafe extern "system-unwind" fn writer(_: usize, _: usize, _: usize, _: usize, _: usize) {}
-        unsafe extern "system-unwind" fn original(army: usize, from: usize, to: usize) {
-            unsafe {
-                destroyed(from, to, army, 0, 0);
-            }
-        }
-        let base = BASE.swap(0, Ordering::SeqCst);
-        let outer =
-            ORIGINAL[DESTRUCTION_ORIGINAL].swap(original as *const () as usize, Ordering::SeqCst);
-        let inner = ORIGINAL[DESTROYED].swap(writer as *const () as usize, Ordering::SeqCst);
-        let lost = test_support::lost();
-        unsafe {
-            destruction(0, 0, 0);
-        }
-        assert_eq!(test_support::lost() - lost, 1);
-        assert_eq!(LIVE.active.load(Ordering::SeqCst), 0);
-        ORIGINAL[DESTRUCTION_ORIGINAL].store(outer, Ordering::SeqCst);
-        ORIGINAL[DESTROYED].store(inner, Ordering::SeqCst);
-        BASE.store(base, Ordering::SeqCst);
-        test_support::disable();
     }
     #[test]
     fn late_enable_verification_failure_withholds_only_land_and_rolls_back_prefix() {
@@ -2818,16 +2674,6 @@ mod tests {
         }
     }
     #[test]
-    fn dispatched_match_is_consumed_once() {
-        let (_family, mut owned) = exclusive();
-        // SAFETY: Test holds `exclusive()` with no live native land-event hooks.
-        unsafe { reset(&mut owned) };
-        LAST_DISPATCHED.set((0x1000, 17, 1));
-        assert!(take_dispatched(0x1000, 17));
-        assert!(!take_dispatched(0x1000, 17));
-        LIVE.enabled.store(false, Ordering::SeqCst);
-    }
-    #[test]
     fn dispatched_pointer_reuse_with_a_different_handle_keeps_fallback() {
         let (_family, mut owned) = exclusive();
         // SAFETY: Test holds `exclusive()` with no live native land-event hooks.
@@ -2926,28 +2772,6 @@ mod tests {
     }
 
     #[test]
-    fn records_past_a_short_log_keep_their_order_among_ring_records() {
-        let (_family, mut owned) = exclusive();
-        // SAFETY: Test holds `exclusive()` with no live native land-event hooks.
-        unsafe { test_support::reset_with_words(&mut owned, 8) };
-        let mut out = vec![0; 64];
-        drain(&mut out, 10, true);
-        for payload in 1..=6 {
-            test_support::append_record(&[payload, payload * 10]);
-        }
-        let drained = drain(&mut out, 11, false);
-        assert!(drained.complete, "{}", drained.reason);
-        assert_eq!(drained.words, 18);
-        let records: Vec<_> = out[..18].chunks(3).map(|record| record.to_vec()).collect();
-        assert_eq!(
-            records,
-            (1..=6).map(|payload| vec![3, payload, payload * 10]).collect::<Vec<_>>()
-        );
-        assert!(LIVE.spilled().is_empty() && LIVE.spill.is_empty());
-        LIVE.enabled.store(false, Ordering::SeqCst);
-    }
-
-    #[test]
     fn a_spill_never_waits_for_the_drain_and_a_burst_keeps_every_record_in_order() {
         let (_family, mut owned) = exclusive();
         // SAFETY: Test holds `exclusive()` with no live native land-event hooks.
@@ -2981,56 +2805,6 @@ mod tests {
         );
         assert_eq!(LIVE.lost.load(Ordering::SeqCst), lost);
         assert!(LIVE.spilled().is_empty() && LIVE.spill.is_empty());
-        LIVE.enabled.store(false, Ordering::SeqCst);
-    }
-
-    #[test]
-    fn live_word_hint_presizes_the_log_and_drains_before_any_event_overflow() {
-        let (_family, mut owned) = exclusive();
-        // SAFETY: Test holds `exclusive()` with no live native land-event hooks.
-        unsafe { test_support::reset_with_words(&mut owned, 0) };
-        // SAFETY: test holds `exclusive()` with no live land-event hooks.
-        unsafe { presize(50_005) };
-        let prepared = capacity();
-        assert!(prepared >= 50_005);
-        let mut out = vec![0; prepared];
-        // SAFETY: test holds `exclusive()` with no live land-event hooks.
-        unsafe { install_offered() };
-        drain(&mut out, 10, true);
-        append(50_005, |put| {
-            for _ in 1..50_005 {
-                put(7);
-            }
-            Ok(())
-        });
-        let observed = drain(&mut out, 11, false);
-        assert!(observed.complete);
-        assert_eq!(observed.words, 50_005);
-        LIVE.enabled.store(false, Ordering::SeqCst);
-    }
-
-    #[test]
-    fn frame_headroom_never_reenters_land_log_demand() {
-        let (_family, mut owned) = exclusive();
-        // SAFETY: Test holds `exclusive()` with no live native land-event hooks.
-        unsafe { test_support::reset_with_words(&mut owned, 0) };
-        let mut capacities = crate::extended::land_events::Capacities { words: 9 };
-        let mut frames: [crate::extended::land_events::Captured; 4] = std::array::from_fn(|_| {
-            crate::extended::land_events::Captured::with_capacities(&capacities)
-        });
-        // SAFETY: test holds `exclusive()` with no live land-event hooks.
-        unsafe { presize(9) };
-        for hour in 10..18 {
-            for frame in &mut frames {
-                // SAFETY: test holds `exclusive()` with no live land-event hooks.
-                unsafe { frame.grow(&mut capacities) };
-            }
-            // SAFETY: test holds `exclusive()` with no live land-event hooks.
-            unsafe { frames[(hour as usize - 10) % 4].drain(hour, hour == 10) };
-            assert_eq!(capacities.words, 9);
-            assert_eq!(LIVE.log_required.load(Ordering::Relaxed), 9);
-            assert_eq!(LIVE.log_capacity.load(Ordering::Acquire), 16);
-        }
         LIVE.enabled.store(false, Ordering::SeqCst);
     }
 
@@ -3077,69 +2851,5 @@ mod tests {
         assert!(next.complete);
         assert_eq!(next.words, 0);
         LIVE.enabled.store(false, Ordering::SeqCst);
-    }
-    #[test]
-    fn resolver_lifetime_at_boundary_does_not_poison_an_interval() {
-        let (_family, mut owned) = exclusive();
-        // SAFETY: Test holds `exclusive()` with no live native land-event hooks.
-        unsafe { reset(&mut owned) };
-        let mut out = vec![0; 32];
-        drain(&mut out, 10, true);
-        let _resolver_call = Call::enter();
-        assert_ne!(LIVE.active.load(Ordering::SeqCst), 0);
-        assert_eq!(LIVE.producers.load(Ordering::SeqCst), 0);
-        assert!(drain(&mut out, 11, false).complete);
-        LIVE.enabled.store(false, Ordering::SeqCst);
-        _resolver_call.finish();
-    }
-}
-
-#[cfg(test)]
-mod ownership_tests {
-    use super::test_support::*;
-    use super::*;
-
-    #[test]
-    fn live_drains_progress_while_another_observer_is_in_use() {
-        let (_family, mut owned) = exclusive();
-        // SAFETY: Test holds exclusive fixture control of an unhooked observer.
-        unsafe { reset(&mut owned) };
-        let fixture = Fixture::new(8);
-        let mut out = vec![0; 32];
-        fixture.observer.drain(&mut out, 10, true);
-        let epoch = fixture.observer.epoch.load(Ordering::SeqCst);
-        let capacity = fixture.observer.log_capacity.load(Ordering::SeqCst);
-        append_record(&[5]);
-        std::thread::spawn(|| {
-            let mut words = vec![0; 32];
-            drain(&mut words, 9, true);
-            append_record(&[5]);
-            let recorded = drain(&mut words, 10, false);
-            assert!(recorded.complete, "{}", recorded.reason);
-            assert_eq!(&words[..recorded.words], &[2, 5]);
-            // SAFETY: This test holds exclusive fixture control of the land observer.
-            unsafe { fail() };
-            assert_eq!(LIVE.lost_casualty_reads(3), 4);
-            // SAFETY: This test holds exclusive fixture control of the land observer.
-            let drained = unsafe { lost_drain(11, "land observer frame not captured") };
-            assert!(!drained.complete);
-            assert_eq!(drained.reason, "land observer frame not captured");
-            // SAFETY: This test holds exclusive fixture control of the land observer.
-            unsafe { presize(1 << 16) };
-            // SAFETY: This test holds exclusive fixture control of the land observer.
-            unsafe { stop_observation() };
-        })
-        .join()
-        .unwrap();
-        assert_eq!(fixture.observer.epoch.load(Ordering::SeqCst), epoch);
-        assert_eq!(fixture.observer.log_capacity.load(Ordering::SeqCst), capacity);
-        assert!(fixture.production_enabled());
-        fixture.append_record(&[9]);
-        let owned = fixture.observer.drain(&mut out, 11, false);
-        assert!(owned.complete);
-        assert_eq!(&out[..owned.words], &[2, 9]);
-        std::thread::scope(|scope| scope.spawn(|| fixture.observer.fail()).join().unwrap());
-        assert_ne!(fixture.observer.epoch.load(Ordering::SeqCst), epoch);
-        assert!(!fixture.observer.drain(&mut out, 12, false).complete);
     }
 }

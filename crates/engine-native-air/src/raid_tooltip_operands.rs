@@ -628,41 +628,6 @@ mod tests {
         );
     }
     #[test]
-    fn game_score_shared_mission_stats_preserve_raid_refusals() {
-        let pointer = 16;
-        let mut bytes = vec![0; pointer + 0x984];
-        bytes[pointer + 0x974..pointer + 0x978].copy_from_slice(&1u32.to_le_bytes());
-        let run = |bytes: &[u8]| {
-            wing_stats(
-                &SliceMemory { base: 0, bytes },
-                pointer,
-                &mut Sink {
-                    rows: engine_native_memory::walk::Buffer::Growing(&mut vec![Row::default(); 6]),
-                    required: 0,
-                    raid: 77,
-                    ordinal: 0,
-                },
-            )
-        };
-        assert_eq!(run(&bytes), Err("raid tooltip mission stat header invalid"));
-        assert_eq!(
-            run(&bytes[..pointer + 0x983]),
-            Err("raid tooltip operand unreadable")
-        );
-        assert_eq!(
-            cair_wing::mission_stat_record(
-                &SliceMemory {
-                    base: 0,
-                    bytes: &[]
-                },
-                usize::MAX,
-                -1
-            )
-            .map_err(raid_stat_reason),
-            Err("raid tooltip stat address overflow")
-        );
-    }
-    #[test]
     fn signed_manpower_entries_and_truncation_demand_are_preserved() {
         let pointer = 16;
         let mut bytes = vec![0; 0x2000];

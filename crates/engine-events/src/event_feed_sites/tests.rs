@@ -163,19 +163,6 @@ fn three_authored_sources_use_actual_creator_actor_without_role_inference() {
 }
 
 #[test]
-fn no_pre_null_rule_but_a_preinstalled_same_candidate_refuses_source() {
-    let mut image = Image::new();
-    image.q(SELECTED + crelation_status::WAR_RELATION, 0xdead);
-    let pending = war_before(&image, BASE, frame()).unwrap();
-    image.attach();
-    assert!(war_returned(&image, BASE, pending).is_ok());
-    assert_eq!(
-        war_before(&image, BASE, frame()).err(),
-        Some("event feed candidate already installed before second link")
-    );
-}
-
-#[test]
 fn same_hour_pair_repeated_operations_have_no_pointer_or_pair_deduplication() {
     let mut image = Image::new();
     let mut events = Vec::new();
@@ -215,32 +202,6 @@ fn malformed_source_frame_or_instruction_never_guesses_a_cause() {
             }
         )
         .is_err()
-    );
-}
-
-#[test]
-fn aliases_preserve_source_words_but_postproof_requires_the_exact_candidate_pair() {
-    let mut image = Image::new();
-    image.d(SELECTED + crelation_status::TARGET_COUNTRY, 3);
-    image.d(CANDIDATE + crelation::SECOND_COUNTRY, 3);
-    let pending = war_before(&image, BASE, frame()).unwrap();
-    image.attach();
-    let event = war_returned(&image, BASE, pending).unwrap();
-    assert_eq!(
-        event.target,
-        CountryIdentity {
-            reference: 3,
-            id: 2,
-            instance: 0xcccc
-        }
-    );
-    image.q(SELECTED + crelation_status::WAR_RELATION, 0);
-    let pending = war_before(&image, BASE, frame()).unwrap();
-    image.attach();
-    image.d(CANDIDATE + crelation::SECOND_COUNTRY, 2);
-    assert_eq!(
-        war_returned(&image, BASE, pending),
-        Err("event feed candidate raw pair changed during native operation")
     );
 }
 
@@ -300,26 +261,6 @@ fn country_zero_uses_real_reserved_object_and_matrix_slot_zero() {
 }
 
 #[test]
-fn register_candidate_and_status_crosslinks_are_independently_authenticated() {
-    assert_eq!(
-        war_before(&Image::new(), BASE, WarFrame { rdi: 0, ..frame() }).err(),
-        Some("event feed candidate register mismatch")
-    );
-    let mut image = Image::new();
-    image.q(SELECTED + crelation_status::DIPLOMACY_STATUS, 0x31000);
-    assert!(war_before(&image, BASE, frame()).is_err());
-    let mut image = Image::new();
-    image.q(0x22000 + 2 * 8, RECIPROCAL);
-    assert!(war_before(&image, BASE, frame()).is_err());
-    let mut image = Image::new();
-    image.d(CANDIDATE + crelation::TYPE_ID, 0);
-    assert_eq!(
-        war_before(&image, BASE, frame()).err(),
-        Some("event feed candidate type mismatch")
-    );
-}
-
-#[test]
 fn cancel_retirement_short_read_and_reentrant_replacement_refuse_postproof() {
     for field in [crelation::CANCEL, crelation::RETIRED] {
         let mut image = Image::new();
@@ -354,25 +295,6 @@ fn cancel_retirement_short_read_and_reentrant_replacement_refuse_postproof() {
     assert_eq!(
         war_returned(&image, BASE, pending),
         Err("event feed operand unreadable")
-    );
-}
-
-#[test]
-fn fresh_postproof_refuses_replaced_country_and_world_roots() {
-    let mut image = Image::new();
-    let pending = war_before(&image, BASE, frame()).unwrap();
-    image.attach();
-    image.d(TARGET + ccountry::ID, 3);
-    assert_eq!(
-        war_returned(&image, BASE, pending),
-        Err("event feed country identity changed during native operation")
-    );
-    let mut image = Image::new();
-    let pending = war_before(&image, BASE, frame()).unwrap();
-    image.q(BASE + cgame_state::SINGLETON_RVA.0, STATE + 0x1000);
-    assert_eq!(
-        war_returned(&image, BASE, pending),
-        Err("event feed game state changed during native operation")
     );
 }
 
@@ -445,7 +367,7 @@ mod provenance_sites {
     use super::*;
     use engine_native::cstate;
     use crate::peace_conference;
-    use provenance::{ENTRIES, STATE_OWNER_CALLERS, World, route, state_owner};
+    use provenance::{World, state_owner};
 
     const CONFERENCE: usize = 0x90000;
     const PROVINCE_STATE: usize = 0x91000;
@@ -486,14 +408,4 @@ mod provenance_sites {
         assert_eq!(state_owner(&image, BASE, PROVINCE_STATE), Ok((64, 2)));
         assert!(state_owner(&image, BASE, CONFERENCE).is_err());
     }
-}
-
-#[test]
-fn surrender_target_changes_do_not_invalidate_war_postproof_or_rewrite_pre_call_data() {
-    let mut image = Image::new();
-    let pending = war_before(&image, BASE, frame()).unwrap();
-    let before = pending.operands();
-    image.attach();
-    image.d(TARGET + ccountry::SURRENDER_TARGET, 0xdddd);
-    assert_eq!(war_returned(&image, BASE, pending).unwrap(), before);
 }

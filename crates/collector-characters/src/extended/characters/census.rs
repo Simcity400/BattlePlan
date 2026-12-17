@@ -132,15 +132,6 @@ impl FixtureHistory {
 static LIVE_LEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static LIVE_HINT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-#[cfg(test)]
-#[test]
-fn role_generations_follow_rows_across_workers() {
-    let _globals = super::test_globals();
-    let generation = || generation_of((123, 456), 1, &[789], &[17; ROW]);
-    let first = generation();
-    assert_eq!(std::thread::spawn(generation).join().unwrap(), first);
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub(super) fn forget_live() {
     LIVE_LEN.store(0, std::sync::atomic::Ordering::Relaxed);

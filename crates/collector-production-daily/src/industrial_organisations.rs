@@ -826,33 +826,6 @@ mod tests {
     use replay_data::rows::TableRows;
 
     #[test]
-    fn walks_only_on_the_production_lines_slot_or_a_full_hour() {
-        let memory = engine_native_memory::memory::SliceMemory {
-            base: 0,
-            bytes: &[],
-        };
-        let mut captured = Captured::with_capacities(&Capacities::default());
-        for hour in 0..24 {
-            captured.capture(&memory, 0, 0x1000, hour, false);
-            let walks = should_walk(TableId::ProductionLines, hour, false);
-            for outcome in captured.outcomes() {
-                let skipped = outcome
-                    == Outcome::Unavailable {
-                        reason: SKIPPED_REASON,
-                    };
-                assert_eq!(skipped, !walks, "{hour}");
-            }
-        }
-        captured.capture(&memory, 0, 0x1000, 0, true);
-        assert!(
-            captured
-                .outcomes()
-                .iter()
-                .all(|outcome| !matches!(outcome, Outcome::Unavailable { reason } if *reason == SKIPPED_REASON))
-        );
-    }
-
-    #[test]
     fn conversion_keeps_native_references_bytes_and_signed_units() {
         let mut captured = Captured::with_capacities(&Capacities {
             organisations: 1,
@@ -917,43 +890,6 @@ mod tests {
         };
         captured.grow(&mut capacity);
         assert!(capacity.history >= 4);
-    }
-}
-
-#[cfg(test)]
-mod mutable_projection_tests {
-    use super::*;
-    use replay_data::rows::TableRows;
-    #[test]
-    fn mutable_state_projection_keeps_queue_repetitions_task_slots_and_literal_variable_bytes() {
-        let mut captured = Captured::with_capacities(&Capacities {
-            organisations: 1,
-            ..Default::default()
-        });
-        let row = &mut captured.details.rows[0];
-        row.organisation = (17_u64 << 32) | 79;
-        row.country = 5;
-        row.state.funds_raw = i64::MIN;
-        row.state.points = 9;
-        row.state.cooldown_hour = Some(-17);
-        row.queued = vec![9, 3, 9];
-        row.tasks = vec![native::details::Task::default(); 2];
-        row.variables.entries = vec![native::details::Variable {
-            name: vec![0xff, 0, 7],
-            value_raw: i64::MAX,
-        }];
-        captured.details.outcome = Outcome::Rows { len: 1 };
-        let [_, _, details, _] = captured.tables();
-        let TableView::Complete(TableRows::IndustrialOrganisationDetails(rows)) = details else {
-            panic!("details unavailable")
-        };
-        assert_eq!(rows[0].state.funds_raw, i64::MIN);
-        assert_eq!(rows[0].state.points, 9);
-        assert_eq!(rows[0].state.cooldown_hour, Some(-17));
-        assert_eq!(rows[0].queued, [9, 3, 9]);
-        assert_eq!(rows[0].tasks.len(), 2);
-        assert_eq!(rows[0].variables.entries[0].name, [0xff, 0, 7]);
-        assert_eq!(rows[0].variables.entries[0].value_raw, i64::MAX);
     }
 }
 

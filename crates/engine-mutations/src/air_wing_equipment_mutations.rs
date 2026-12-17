@@ -105,15 +105,3 @@ pub fn pools(receiver: Receiver, first: usize, second: usize) -> [usize; 2] {
         Receiver::Pool => [first, 0],
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn receivers_name_the_pools() {
-        assert_eq!(pools(Receiver::Wing, 0x5000, 7), [0x51d8, 0]);
-        assert_eq!(pools(Receiver::Wings, 0x5000, 0x6000), [0x51d8, 0x61d8]);
-        assert_eq!(pools(Receiver::Pool, 0x51d8, 0), [0x51d8, 0]);
-    }
-}

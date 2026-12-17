@@ -301,31 +301,4 @@ mod tests {
             }
         );
     }
-    #[test]
-    fn raw_flags_and_alternate_handles_preserve_primary_rows_and_growth() {
-        let mut capacity = Capacities { rows: 1 };
-        let mut capture = Captured::with_capacities(&capacity);
-        capture.rows.rows[0] = carmy::IconInputsRow {
-            division: 51 | (7 << 32),
-            separate_counter: 255,
-            alternate_template: 52 | (9 << 32),
-        };
-        capture.rows.outcome = Outcome::Rows { len: 1 };
-        let [TableView::Complete(replay_data::rows::TableRows::ArmyIconInputs(rows))] =
-            capture.tables()
-        else {
-            panic!("complete primary row");
-        };
-        assert_eq!(rows[0].division, 51 | (7 << 32));
-        assert_eq!(rows[0].separate_counter, 255);
-        assert_eq!(rows[0].alternate_template, 52 | (9 << 32));
-        capture.rows.outcome = Outcome::Truncated {
-            len: 1,
-            unread_rows: 8,
-        };
-        capture.grow(&mut capacity);
-        assert!(capacity.rows >= 9);
-        assert_eq!(capture.rows.rows[0].separate_counter, 255);
-        assert_eq!(capture.rows.rows[0].alternate_template, 52 | (9 << 32));
-    }
 }

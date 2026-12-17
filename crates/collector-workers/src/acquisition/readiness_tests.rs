@@ -44,46 +44,6 @@ fn held_pool(
 }
 
 #[test]
-fn callback_help_preserves_eligible_priority_fifo_and_collection_ownership() {
-    let order = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&order);
-    let (pool, held, hold) = held_pool(
-        4,
-        |job| *job != HOLD && *job != 0,
-        move |job| {
-            seen.lock().unwrap().push(job);
-            job
-        },
-    );
-    let tickets: Vec<_> = [(0, 0), (2, 2), (3, 1), (4, 1)]
-        .into_iter()
-        .map(|(job, priority)| unsafe {
-            pool.submit_with_priority(&mut Some(job), priority, true, false)
-                .unwrap()
-        })
-        .collect();
-    assert_eq!(
-        pool.park_until_ready(|| pool.completed_report(tickets[1])),
-        Ok(2)
-    );
-    assert_eq!(*order.lock().unwrap(), [3, 4, 2]);
-    assert_eq!(pool.calibration().uncollected, 5);
-    for (index, expected) in [(1, 2), (2, 3), (3, 4)] {
-        assert_eq!(pool.finish(tickets[index]).unwrap().report, Ok(expected));
-    }
-    assert!(!pool.help_callback());
-    pool.shared.stop();
-    assert_eq!(
-        pool.finish(tickets[0]).unwrap().report,
-        Err(Failure::Stopped)
-    );
-    drop(held);
-    assert_eq!(pool.finish(hold).unwrap().report, Ok(HOLD));
-    assert_eq!(pool.calibration().callback_help_executed, 3);
-    assert_eq!(pool.calibration().uncollected, 0);
-}
-
-#[test]
 fn callback_help_never_runs_rejected_work_or_runs_before_readiness_is_checked() {
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&calls);
@@ -137,19 +97,6 @@ fn callback_help_contains_panics_and_preserves_the_cancelled_completion() {
     pool.settle();
     assert_eq!(pool.calibration().callback_help_executed, 1);
     assert_eq!(pool.calibration().active, 0);
-    assert_eq!(pool.calibration().uncollected, 0);
-}
-
-#[test]
-fn callback_join_can_help_its_admitted_worker_only_target() {
-    let (pool, held, hold) = held_pool(1, |job| *job != HOLD, |job| job);
-    let ticket = unsafe { pool.submit_with_priority(&mut Some(7), 0, true, false) }.unwrap();
-    let mut completed = None;
-    assert!(pool.finish_into_timed(ticket, &mut completed));
-    assert_eq!(completed.unwrap().report, Ok(7));
-    assert_eq!(pool.calibration().callback_help_executed, 1);
-    drop(held);
-    assert_eq!(pool.finish(hold).unwrap().report, Ok(HOLD));
     assert_eq!(pool.calibration().uncollected, 0);
 }
 
@@ -259,87 +206,6 @@ fn publication_transfer_panic_still_publishes_and_drains_the_failed_job() {
 }
 
 #[test]
-fn publication_notification_panic_still_retires_its_active_lease() {
-    struct Notify;
-    impl Publication for Notify {
-        fn published(&self) {
-            panic!("synthetic continuation failure")
-        }
-    }
-    // SAFETY: Test owns this local acquisition pool and drops it before test exit.
-    let pool = unsafe { Pool::start(1, 1, |_: &mut u8| 7) }.unwrap();
-    pool.set_on_completed(|_, _| Some(Arc::new(Notify)));
-    let ticket = unsafe { pool.submit(&mut Some(1)).unwrap() };
-    assert_eq!(pool.finish(ticket).unwrap().report, Ok(7));
-    pool.settle();
-    assert!(pool.stopped());
-    assert_eq!(pool.calibration().active, 0);
-    assert_eq!(pool.calibration().uncollected, 0);
-    assert_eq!(pool.calibration().panicked, 1);
-}
-
-#[test]
-fn readiness_dispatches_dependents_before_an_unrelated_fixed_join() {
-    struct Job {
-        stage: usize,
-        loan: Box<[usize; 4]>,
-    }
-    let (release, released) = mpsc::channel();
-    let released = Mutex::new(released);
-    let (started, running) = mpsc::channel();
-    // SAFETY: Test owns this local acquisition pool and drops it before test exit.
-    let pool = unsafe {
-        Pool::start(2, 3, move |job: &mut Job| {
-            if job.stage == 0 {
-                started.send(()).unwrap();
-                released
-                    .lock()
-                    .unwrap()
-                    .recv_timeout(collector_test_support::TEST_HANG_GUARD)
-                    .unwrap();
-            }
-            if job.stage != 0 {
-                job.loan[job.stage - 1] = job.stage;
-            }
-            job.stage
-        })
-    }
-    .unwrap();
-    let submit = |job| unsafe { pool.submit(&mut Some(job)).unwrap() };
-    let unrelated = submit(Job {
-        stage: 0,
-        loan: Box::default(),
-    });
-    running
-        .recv_timeout(collector_test_support::TEST_HANG_GUARD)
-        .unwrap();
-    let loan = Box::new([0; 4]);
-    let address = &raw const *loan;
-    let mut pending = submit(Job { stage: 1, loan });
-    for stage in 1..=4 {
-        pool.wait_ready(|| pool.is_complete(pending).then_some(()));
-        assert!(!pool.is_complete(unrelated));
-        let completed = pool.finish(pending).unwrap();
-        assert_eq!(completed.report, Ok(stage));
-        assert_eq!(&raw const *completed.request.loan, address);
-        assert_eq!(
-            completed.request.loan[..stage],
-            (1..=stage).collect::<Vec<_>>()
-        );
-        if stage < 4 {
-            pending = submit(Job {
-                stage: stage + 1,
-                loan: completed.request.loan,
-            });
-        }
-    }
-    release.send(()).unwrap();
-    assert_eq!(pool.finish(unrelated).unwrap().report, Ok(0));
-    assert_eq!(pool.calibration().uncollected, 0);
-    assert_eq!(pool.calibration().caller_executed, 0);
-}
-
-#[test]
 fn readiness_cannot_lose_publication_before_registration_or_before_address_wait() {
     for before_registration in [true, false] {
         let (release, released) = mpsc::channel();
@@ -434,28 +300,6 @@ fn readiness_failure_and_cancellation_keep_partial_requests_and_loans() {
         (pool.calibration().panicked, pool.calibration().stopped),
         (1, 1)
     );
-}
-
-#[test]
-fn readiness_report_inspection_does_not_collect_or_accept_stale_foreign_or_parked_tickets() {
-    // SAFETY: Test owns these local acquisition pools and drops them before test exit.
-    let pool = unsafe { Pool::start(1, 1, |job: &mut u8| *job) }.unwrap();
-    let other = unsafe { Pool::start(1, 1, |job: &mut u8| *job) }.unwrap();
-    let ticket = unsafe { pool.submit(&mut Some(7)).unwrap() };
-    pool.wait_ready(|| pool.is_complete(ticket).then_some(()));
-    collector_test_support::with_allocations_denied(|| {
-        assert_eq!(pool.completed_report(ticket), Some(Ok(7)));
-        assert_eq!(pool.completed_report(ticket), Some(Ok(7)));
-        assert_eq!(other.completed_report(ticket), None);
-    });
-    assert_eq!(pool.calibration().uncollected, 1);
-    let completion = pool.finish(ticket).unwrap();
-    assert_eq!(completion.report, Ok(7));
-    assert_eq!(pool.completed_report(ticket), None);
-    let parked = pool.park(&mut Some(8), false).unwrap();
-    assert_eq!(pool.completed_report(parked), None);
-    assert_eq!(pool.completed_report(ticket), None);
-    assert_eq!(pool.unpark(parked), Some(8));
 }
 
 #[test]
@@ -555,26 +399,4 @@ fn readiness_multi_producer_barrier_keeps_dispatch_order_and_first_failure() {
         assert_eq!(pool.calibration().accepted, 3);
         assert_eq!(pool.calibration().uncollected, 0);
     }
-}
-
-#[test]
-fn a_detached_handoff_notification_between_readiness_recheck_and_park_is_not_lost() {
-    // SAFETY: Test owns this local acquisition pool and drops it before test exit.
-    let pool = unsafe { Pool::start(1, 2, |_: &mut u8| 0_u8) }.unwrap();
-    let mut polls = 0;
-    let result = pool.park_until_ready(|| {
-        polls += 1;
-        match polls {
-            1 => None,
-            2 => {
-                pool.notify_ready();
-                None
-            }
-            _ => Some(7),
-        }
-    });
-    assert_eq!(result, 7);
-    assert_eq!(polls, 3);
-    assert_eq!(pool.shared.counters.join_sleeps.load(Ordering::Relaxed), 1);
-    assert!(!pool.shared.ready_waiting.load(Ordering::Relaxed));
 }

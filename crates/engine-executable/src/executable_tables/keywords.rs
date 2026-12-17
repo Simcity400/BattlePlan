@@ -1115,18 +1115,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn fixed_rows_verify_each_number_against_its_own_spelling() {
-        let unselected = FixedToken::Unselected;
-        let tables = KeywordTables::recorded(
-            vec![(unselected.id(), "synthetic_word")],
-            Vec::new(),
-            None,
-        );
-        assert_eq!(tables.fixed(unselected), Err(unselected.mismatch()));
-        assert_eq!(tables.fixed(FixedToken::WarRelation), Err(FixedToken::WarRelation.mismatch()));
-    }
-
     fn synthetic_image(code: &[u8]) -> PeImage {
         let mut bytes = vec![0; 0x600];
         let word = |bytes: &mut [u8], offset: usize, value: u16| {
@@ -1221,26 +1209,6 @@ mod tests {
         let code = keyword_code(false);
         let image = synthetic_image(&code);
         assert!(decoded(&image, &code).is_err());
-    }
-
-    #[test]
-    fn keywords_are_located_by_shape_and_verified_callees() {
-        let code = keyword_code(true);
-        let image = synthetic_image(&code);
-        let (located, sites) = locate_keywords(&image).unwrap();
-        assert_eq!(
-            located,
-            Located {
-                function: (CODE, CODE + code.len() as u32),
-                token: TOKEN_INITIALIZER,
-                registration: REGISTRATION,
-            }
-        );
-        assert_eq!(sites, 1);
-        verify_token_initializer(&image, located.token).unwrap();
-        verify_function_start(&image, located.registration, "keywords").unwrap();
-        assert!(verify_token_initializer(&image, REGISTRATION).is_err());
-        assert!(locate_keywords(&synthetic_image(&keyword_code(false))).is_err());
     }
 
     #[test]

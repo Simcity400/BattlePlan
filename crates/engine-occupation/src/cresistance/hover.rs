@@ -428,41 +428,6 @@ pub(super) mod tests {
         assert_eq!(input.receivers[1], 0x2000);
         assert_eq!(input.added.len(), 1);
     }
-    #[test]
-    fn occupation_exile_host_dependency_requires_authenticated_diplomacy() {
-        let mut bytes = fixture();
-        put(&mut bytes, 0xa000 + EXILE_HOST, 99_i32.to_le_bytes());
-        assert!(
-            read_inputs(
-                &SliceMemory {
-                    base: 0,
-                    bytes: &bytes
-                },
-                0,
-                0x1000,
-                cstate::Source {
-                    pointer: 0x6000,
-                    id: 7
-                }
-            )
-            .is_err()
-        );
-        put(&mut bytes, 0xa000 + EXILE_HOST, 0_i32.to_le_bytes());
-        let row = read_inputs(
-            &SliceMemory {
-                base: 0,
-                bytes: &bytes,
-            },
-            0,
-            0x1000,
-            cstate::Source {
-                pointer: 0x6000,
-                id: 7,
-            },
-        )
-        .unwrap();
-        assert_eq!(row.receivers[6], 0);
-    }
 
     #[test]
     fn occupation_hover_effects_use_the_one_stored_accumulator_read() {

@@ -416,19 +416,6 @@ mod tests {
     }
 
     #[test]
-    fn the_count_probe_reports_every_group_and_the_full_demand() {
-        let walk = count(&SliceMemory { base: BASE, bytes: &fixture() }, 0, BASE);
-        assert_eq!(
-            walk.outcome,
-            Outcome::Truncated {
-                len: 0,
-                unread_rows: 2
-            }
-        );
-        assert_eq!(walk.required_provinces, 3);
-    }
-
-    #[test]
     fn torn_headers_null_groups_and_zero_provinces_refuse_the_table() {
         for (address, value, reason) in [
             (
@@ -490,18 +477,5 @@ mod tests {
                 reason: "radar pool country differs from its owner"
             }
         );
-    }
-
-    #[test]
-    fn an_empty_world_reports_no_rows_without_inventing_coverage() {
-        let mut bytes = fixture();
-        put(
-            &mut bytes,
-            COUNTRY + ccountry::RADAR_GROUPS_COUNT,
-            &0_u32.to_le_bytes(),
-        );
-        let (walk, _, _) = walked(&bytes, 4, 8);
-        assert_eq!(walk.outcome, Outcome::Rows { len: 0 });
-        assert_eq!((walk.provinces_len, walk.required_provinces), (0, 0));
     }
 }

@@ -18,7 +18,6 @@ engine-allocation.workspace = true
 engine-dlc.workspace = true
 engine-executable.workspace = true
 engine-fixed-layout.workspace = true
-engine-research.workspace = true
 replay-data.workspace = true
 replay-derive.workspace = true
 replay-frame = { workspace = true, features = ["capture"] }

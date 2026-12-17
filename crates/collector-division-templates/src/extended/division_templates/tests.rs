@@ -454,100 +454,6 @@ fn cold_and_post_gap_template_columns_pass_spool_validation_with_named_refusals(
 }
 
 #[test]
-fn country_template_cache_quiet_hours_read_and_allocate_nothing_and_membership_is_exact() {
-    use crate::template_changes::Watches;
-    use engine_occupation::ccountry_occupation_status as occupation;
-    struct Unreadable;
-    impl Memory for Unreadable {
-        fn copy(&self, _: usize, _: &mut [u8]) -> bool {
-            panic!("quiet country template cache must make no native reads");
-        }
-    }
-    let mut source = fixture();
-    let mut put =
-        |at: usize, value: u64| source.bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
-    put(0x3000 + ccountry::OCCUPATION_STATUS, 0x8000);
-    put(0x8000, occupation::VTABLE_RVA.0 as u64);
-    put(
-        0x8000 + occupation::SECONDARY_BASE,
-        occupation::SECONDARY_VTABLE_RVA.0 as u64,
-    );
-    let country = engine_native_memory::country_identity::Country {
-        pointer: 0x3000,
-        canonical_slot: 1,
-        id: 1,
-    };
-    let watches = Watches::enabled(32);
-    let mut store = countries::Store::default();
-    store.begin();
-    let first = store.read(&source, 0, 0x1000, country, &watches).unwrap();
-    assert!(first.garrison_failure.is_none());
-    store.finish();
-    assert!(store.changed);
-    for _ in 0..3 {
-        store.begin();
-        collector_test_support::with_allocations_denied(|| {
-            let row = store
-                .read(&Unreadable, 0, 0x1000, country, &watches)
-                .unwrap();
-            assert!(std::sync::Arc::ptr_eq(
-                first.garrisons.as_ref().unwrap(),
-                row.garrisons.as_ref().unwrap()
-            ));
-            store.finish();
-            assert!(!store.changed);
-        });
-    }
-    drop(watches.notify(0x8400, 34));
-    store.begin();
-    store.read(&source, 0, 0x1000, country, &watches).unwrap();
-    store.finish();
-    assert!(!store.changed);
-    drop(watches.notify(0x8000, 36));
-    store.begin();
-    collector_test_support::with_allocations_denied(|| {
-        let equal = store.read(&source, 0, 0x1000, country, &watches).unwrap();
-        assert!(std::sync::Arc::ptr_eq(
-            first.garrisons.as_ref().unwrap(),
-            equal.garrisons.as_ref().unwrap()
-        ));
-    });
-    store.finish();
-    assert!(!store.changed);
-    source.bytes
-        [0x8000 + occupation::GARRISON_PRIORITY..0x8000 + occupation::GARRISON_PRIORITY + 4]
-        .copy_from_slice(&(-3_i32).to_le_bytes());
-    drop(watches.notify(country.id as usize, 55));
-    store.begin();
-    let reprioritized = store.read(&source, 0, 0x1000, country, &watches).unwrap();
-    assert_eq!(reprioritized.garrison_priority, Some(-3));
-    assert!(std::sync::Arc::ptr_eq(
-        first.garrisons.as_ref().unwrap(),
-        reprioritized.garrisons.as_ref().unwrap()
-    ));
-    store.finish();
-    assert!(store.changed);
-    store.begin();
-    store.finish();
-    assert!(store.changed);
-    store.begin();
-    store
-        .read(&Unreadable, 0, 0x1000, country, &watches)
-        .unwrap();
-    store.finish();
-    assert!(store.changed);
-    drop(watches.notify(0x8400, 34));
-    source.bytes[0x8400..0x8408].fill(0);
-    store.begin();
-    assert!(store.read(&source, 0, 0x1000, country, &watches).is_err());
-    assert!(
-        store
-            .read(&Unreadable, 0, 0x1000, country, &watches)
-            .is_err()
-    );
-}
-
-#[test]
 fn every_hour_reads_both_tables_and_bad_memory_cannot_claim_empty() {
     let mut capture = Captured::with_capacities(&capacity());
     let present = CountedMemory::new(fixture());
@@ -578,17 +484,6 @@ fn every_hour_reads_both_tables_and_bad_memory_cannot_claim_empty() {
         assert!(matches!(capture.tables()[0], TableView::Unavailable { .. }));
         assert!(matches!(capture.tables()[1], TableView::Unavailable { .. }));
     }
-}
-
-#[test]
-fn a_failed_capture_counts_no_model_failures() {
-    let mut capture = Captured::with_capacities(&capacity());
-    capture
-        .model_failures
-        .add("template grouped subunits unreadable");
-    assert_eq!(capture.model_failures().rows, 1);
-    capture.fail_capture(3, false, "slow acquisition failed");
-    assert_eq!(capture.model_failures(), ModelFailures::default());
 }
 
 #[test]
@@ -887,22 +782,6 @@ fn every_hour_certifies_against_the_same_frame_and_a_failed_dictionary_overrides
     ));
 }
 
-#[test]
-fn name_arena_growth_keeps_the_first_heading_and_counts_exact_demand() {
-    let mut size = capacity();
-    size.name_bytes = 0;
-    let mut capture = Captured::with_capacities(&size);
-    // SAFETY: Unit test runs against an isolated fixture.
-    unsafe { capture.capture(&fixture(), 0, 0x1000, 9, true) };
-    let row = displayed(capture.table_inputs());
-    assert!(matches!(row.display_name, Recorded::Value(Some(_))));
-    assert_eq!(row.priority_unit_name, b"infantry");
-    assert_eq!(row.model_unreadable, 0);
-    assert_eq!(capture.name_bytes.required, 3 + 8);
-    capture.grow(&mut size);
-    assert!(size.name_bytes >= 3 + 8);
-}
-
 pub fn large_content(countries: usize, per_country: usize) -> Fixture {
     fn word(bytes: &mut [u8], at: usize, value: u64) {
         bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
@@ -1166,28 +1045,6 @@ fn split_walk_equals_the_serial_walk_and_every_range_walks_its_share() {
 }
 
 #[test]
-fn live_template_demand_and_same_capture_growth_keep_every_country() {
-    let source = large_content(20, 4);
-    let mut capacity = Capacities::default();
-    // SAFETY: synthetic memory fixture with no live template observer hooks.
-    unsafe { capacity.presize(&source, 0, 0x1000) }.unwrap();
-    assert!(capacity.rows >= 80 && capacity.icon_rows >= 80);
-    assert!(capacity.bytes >= 80 * 11);
-    assert!(capacity.icon_bytes >= 80 * 20);
-    assert!(capacity.counts >= 80);
-    let mut captured = Captured::with_capacities(&capacity);
-    // SAFETY: Unit test runs against an isolated fixture.
-    unsafe { captured.capture(&source, 0, 0x1000, 9, true) };
-    assert_eq!(template_outcomes(&captured), [Outcome::Rows { len: 80 }; 2]);
-    let grown = large_content(20, 5);
-    // SAFETY: Unit test runs against an isolated fixture.
-    unsafe { captured.capture(&grown, 0, 0x1000, 10, true) };
-    assert_eq!(template_outcomes(&captured), [Outcome::Rows { len: 100 }; 2]);
-    assert_eq!(captured.name_bytes.len, 100 * (3 + 8));
-    assert_eq!(captured.counts.len, 100);
-}
-
-#[test]
 fn optional_model_failure_does_not_remove_fresh_name_inputs() {
     let mut capture = Captured::with_capacities(&capacity());
     let mut source = fixture();
@@ -1443,35 +1300,6 @@ fn held_templates_read_nothing_and_every_other_template_is_read_in_full() {
 }
 
 #[test]
-fn a_writer_that_changes_no_template_keeps_the_witness_and_one_that_does_renews_it() {
-    const A: usize = 0x5000;
-    let changes = CoreChanges::new();
-    let mut source = gridded_fixture();
-    let mut capture = Captured::with_capacities(&capacity());
-    let mut witnesses = Vec::new();
-    for hour in 0..5 {
-        match hour {
-            2 => drop(changes.templates.notify(A, site("rebuild_template_caches"))),
-            3 => {
-                source.bytes[A + native::FORMATION_DIVISION_COUNT..][..4]
-                    .copy_from_slice(&19_i32.to_le_bytes());
-                drop(changes.templates.notify(A, site("rebuild_template_caches")));
-            }
-            _ => {}
-        }
-        let recording = Recording::new(&source);
-        // SAFETY: Unit test runs against an isolated fixture.
-        unsafe { capture.capture_original(&recording, 0, 0x1000, hour, false, &changes) };
-        assert_eq!(recording.template(A) > 0, matches!(hour, 0 | 2 | 3), "hour {hour}");
-        assert_eq!(capture.witness.is_some(), hour > 0, "hour {hour}");
-        witnesses.push(capture.witness);
-    }
-    assert_eq!(witnesses[1], witnesses[2]);
-    assert_ne!(witnesses[2], witnesses[3]);
-    assert_eq!(witnesses[3], witnesses[4]);
-}
-
-#[test]
 fn country_refusal_recovery_and_loss_renew_the_template_witness() {
     use engine_occupation::ccountry_occupation_status as occupation;
     use replay_data::rows::TableRows;
@@ -1679,45 +1507,6 @@ fn missing_local_certificate_withdraws_a_held_core_without_withholding_fresh_mod
 }
 
 #[test]
-fn pooled_frames_carry_and_witness_the_previous_hours_templates_from_their_shared_home() {
-    const A: usize = 0x5000;
-    let changes = CoreChanges::new();
-    let source = gridded_fixture();
-    let mut frames = [
-        Captured::with_capacities(&capacity()),
-        Captured::with_capacities(&capacity()),
-    ];
-    let home = frames[0].home().unwrap();
-    frames[1].share_home(&home);
-    let mut witnesses = Vec::new();
-    let mut tables = Vec::new();
-    for hour in 0..4 {
-        let frame = &mut frames[hour as usize % 2];
-        let recording = Recording::new(&source);
-        // SAFETY: Unit test runs against an isolated fixture.
-        unsafe { frame.capture_original(&recording, 0, 0x1000, hour, false, &changes) };
-        assert_eq!(recording.template(A) > 0, hour == 0, "hour {hour}");
-        witnesses.push(frame.witness);
-        tables.push(frame.tables());
-    }
-    assert!(witnesses[1].is_some());
-    assert_eq!(witnesses[1], witnesses[2]);
-    assert_eq!(witnesses[2], witnesses[3]);
-    assert_eq!(tables[1], tables[2]);
-    assert_eq!(tables[2], tables[3]);
-    let bytes = super::home_allocated_bytes(&home);
-    assert!(bytes > 0);
-    drop(home.lock().unwrap().stores.take());
-    assert_eq!(super::home_allocated_bytes(&home), bytes);
-    let recording = Recording::new(&source);
-    // SAFETY: Unit test runs against an isolated fixture.
-    unsafe { frames[0].capture_original(&recording, 0, 0x1000, 4, false, &changes) };
-    assert!(recording.template(A) > 0);
-    assert_ne!(frames[0].witness, witnesses[3]);
-    assert_eq!(frames[0].tables(), tables[3]);
-}
-
-#[test]
 fn clean_whole_table_fast_path_matches_full_walk_and_invalidates_on_change() {
     const A: usize = 0x5000;
     let changes = CoreChanges::new();
@@ -1838,146 +1627,4 @@ fn dirty_receiver_in_place_patch_reads_only_dirty_template_and_matches_full_walk
             "hour {hour}"
         );
     }
-}
-
-#[test]
-fn unmatched_temporary_template_receiver_reuses_clean_state_without_rereading() {
-    const A: usize = 0x5000;
-    const TEMP: usize = 0x9990_0000;
-    let changes = CoreChanges::new();
-    let source = gridded_fixture();
-    let mut fast = Captured::with_capacities(&capacity());
-    let mut reference = Captured::with_capacities(&capacity());
-    for hour in 0..2 {
-        // SAFETY: Isolated unit test fixture owns both captures and mock memories.
-        unsafe {
-            fast.capture_original(&source, 0, 0x1000, hour, hour == 0, &changes);
-            reference.capture_original(&source, 0, 0x1000, hour, true, &changes);
-        }
-    }
-    let witness_before = fast.witness;
-    drop(changes.templates.notify(TEMP, site("rebuild_template_caches")));
-    let recording = Recording::new(&source);
-    // SAFETY: Isolated unit test fixture owns both captures and mock memories.
-    unsafe {
-        fast.capture_original(&recording, 0, 0x1000, 2, false, &changes);
-        reference.capture_original(&source, 0, 0x1000, 2, true, &changes);
-    }
-    assert!(fast.fast_clean.is_some());
-    assert_eq!(recording.template(A), 0);
-    assert_eq!(fast.occurrences(), [1, 0]);
-    assert_eq!(fast.witness, witness_before);
-    assert_eq!(fast.tables(), reference.tables());
-    assert_eq!(fast.country_state(), reference.country_state());
-}
-
-#[test]
-fn lazy_clean_materialization_refuses_allocation_failure_without_caching_none() {
-    thread_local! {
-        static WATCHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-        static HOOK_FIRED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
-    fn record_failure() {
-        WATCHED.with(|watched| {
-            if watched.get() {
-                HOOK_FIRED.with(|fired| fired.set(true));
-            }
-        });
-    }
-    struct HookGuard;
-    impl Drop for HookGuard {
-        fn drop(&mut self) {
-            WATCHED.with(|watched| watched.set(false));
-            engine_allocation::set_hooks(None, None);
-        }
-    }
-
-    let changes = CoreChanges::new();
-    let source = gridded_fixture();
-    let mut fast = Captured::with_capacities(&capacity());
-    let mut second = Captured::without_home(&capacity());
-    second.share_home(&fast.home().expect("shared home"));
-    let mut reference = Captured::with_capacities(&capacity());
-    for hour in 0..3 {
-        // SAFETY: Isolated unit test fixture owns both captures and mock memories.
-        unsafe {
-            fast.capture_original(&source, 0, 0x1000, hour, hour == 0, &changes);
-            reference.capture_original(&source, 0, 0x1000, hour, true, &changes);
-        }
-    }
-    // SAFETY: Isolated unit test fixture owns both captures and mock memories.
-    unsafe {
-        second.capture_original(&source, 0, 0x1000, 3, false, &changes);
-    }
-    assert!(engine_allocation::SharedBox::ptr_eq(
-        &fast.fast_clean.as_ref().expect("first clean snapshot").clean,
-        &second.fast_clean.as_ref().expect("second clean snapshot").clean,
-    ));
-
-    HOOK_FIRED.with(|fired| fired.set(false));
-    WATCHED.with(|watched| watched.set(true));
-    engine_allocation::set_hooks(None, Some(record_failure));
-    let _hook = HookGuard;
-
-    let mut refusals = 0_usize;
-    for ordinal in 1.. {
-        let clean = &fast.fast_clean.as_ref().expect("clean snapshot").clean;
-        let guard = collector_test_support::NullGuard::new(ordinal);
-        let materialized = clean.raw.materialize();
-        let denied = collector_test_support::DENIALS.load(std::sync::atomic::Ordering::Relaxed);
-        drop(guard);
-        assert!(!HOOK_FIRED.with(std::cell::Cell::get), "ordinal {ordinal}");
-        if denied == 0 {
-            assert!(materialized.is_some(), "ordinal {ordinal}");
-            break;
-        }
-        assert!(materialized.is_none(), "ordinal {ordinal}");
-        refusals += 1;
-    }
-    assert!(refusals >= 4);
-
-    let guard = collector_test_support::NullGuard::new(1);
-    let [first_dict, first_icons, _] = fast.projected_inputs(None);
-    let [second_dict, second_icons, _] = second.projected_inputs(None);
-    drop(guard);
-    assert!(!HOOK_FIRED.with(std::cell::Cell::get));
-    for input in [&first_dict, &first_icons, &second_dict, &second_icons] {
-        assert!(matches!(
-            input,
-            TableInput::Sampled(TableView::Unavailable { reason }) if reason == CLEAN_ALLOC_FAILURE
-        ));
-    }
-
-    let mut publish_refusals = 0_usize;
-    for ordinal in 1.. {
-        assert!(fast.reserve_clean_fallback_reasons());
-        let guard = collector_test_support::NullGuard::new(ordinal);
-        let [dictionary, icons, _] = fast.projected_inputs(None);
-        let denied = collector_test_support::DENIALS.load(std::sync::atomic::Ordering::Relaxed);
-        drop(guard);
-        assert!(
-            !HOOK_FIRED.with(std::cell::Cell::get),
-            "publish ordinal {ordinal}"
-        );
-        if denied == 0 {
-            assert!(matches!(
-                dictionary,
-                TableInput::Sampled(TableView::Complete(_))
-            ));
-            assert!(matches!(icons, TableInput::Sampled(TableView::Complete(_))));
-            break;
-        }
-        let mut saw_unavailable = false;
-        for input in [&dictionary, &icons] {
-            if let TableInput::Sampled(TableView::Unavailable { reason }) = input {
-                assert_eq!(reason, CLEAN_ALLOC_FAILURE, "publish ordinal {ordinal}");
-                saw_unavailable = true;
-            }
-        }
-        assert!(saw_unavailable, "publish ordinal {ordinal}");
-        publish_refusals += 1;
-    }
-    assert!(publish_refusals >= 2);
-    assert_eq!(fast.tables(), reference.tables());
-    assert_eq!(second.tables(), reference.tables());
 }

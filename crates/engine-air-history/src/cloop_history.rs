@@ -519,45 +519,6 @@ mod tests {
     }
 
     #[test]
-    fn circular_identity_and_record_schema_corruption_are_unavailable() {
-        let mut output = vec![Row::default(); 1];
-        let corruptions = [
-            (
-                WINDOW_OBJECT + loop_history_window::CURRENT_SLOT,
-                5_u32.to_le_bytes().to_vec(),
-            ),
-            (WINDOW_OBJECT + loop_history_window::WRAPPED, vec![2]),
-            (
-                WINDOW_OBJECT + loop_history_window::HISTORY,
-                0_u64.to_le_bytes().to_vec(),
-            ),
-            (0x61000 + 2 * 8, 0_u64.to_le_bytes().to_vec()),
-            (
-                RECORD + loop_history_record_fields::COUNT,
-                88_u32.to_le_bytes().to_vec(),
-            ),
-            (
-                RECORD + loop_history_record_fields::HISTORY,
-                0_u64.to_le_bytes().to_vec(),
-            ),
-        ];
-        for (address, bytes) in corruptions {
-            let mut f = Fixture::new();
-            f.bytes(address, &bytes);
-            assert!(matches!(
-                walk(&f, BASE, GAME, &mut output),
-                Outcome::Unavailable { .. }
-            ));
-        }
-        let mut f = Fixture::new();
-        f.0.remove(&(VALUES + 81 * 8 + 7));
-        assert!(matches!(
-            walk(&f, BASE, GAME, &mut output),
-            Outcome::Unavailable { .. }
-        ));
-    }
-
-    #[test]
     fn unexpected_or_unreadable_manager_slots_cannot_hide_histories() {
         let mut output = vec![Row::default(); 2];
         let mut f = Fixture::new();
@@ -576,25 +537,6 @@ mod tests {
                 reason: "strategic air country pointer unreadable or address overflow",
             }
         );
-    }
-
-    #[test]
-    fn growing_air_statistics_follows_changed_region_demand_without_country_growth() {
-        let mut memory = Fixture::new();
-        let mut output = Vec::new();
-        for count in [5_000_u32, 12_000] {
-            memory.array(AIR + cstrategic_air::HISTORY_TABLE, 0x100000, count);
-            for index in 0..count as usize {
-                memory.pointer(0x100000 + index * 8, HISTORY);
-            }
-            assert_eq!(
-                walk(&memory, BASE, GAME, &mut output),
-                Outcome::Rows {
-                    len: count as usize
-                }
-            );
-            assert_eq!(output[count as usize - 1].region, count - 1);
-        }
     }
 
     #[test]

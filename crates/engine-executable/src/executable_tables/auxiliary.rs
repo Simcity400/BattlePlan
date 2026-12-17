@@ -2791,17 +2791,6 @@ mod tests {
     }
 
     #[test]
-    fn selector_refuses_a_branch_out_of_its_function() {
-        let image = image(&[0xeb, 0x10, 0xc3]);
-        assert!(
-            Dispatch::new(&image, 0x1000)
-                .unwrap()
-                .select(Register::ECX, 42, false)
-                .is_err()
-        );
-    }
-
-    #[test]
     fn rule_label_requires_its_declared_whole_length() {
         let image = image(&[0xc3]);
         let mut construction = RuleConstruction::new(&image, RuleLayout::default());

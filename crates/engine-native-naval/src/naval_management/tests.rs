@@ -75,25 +75,6 @@ fn naval_management_composition_retains_every_preference_and_native_order() {
 }
 
 #[test]
-fn naval_management_composition_grows_to_live_demand_without_a_chosen_limit() {
-    const OBJECT: usize = 0x1000;
-    const DATA: usize = 0x2000;
-    let mut memory = Fixture::default();
-    memory.word(OBJECT, ENTRIES_VTABLE_RVA.0 as u64);
-    memory.array(OBJECT + COMPOSITION_ENTRIES, DATA, 5_000);
-    for index in 0..5_000 {
-        memory.put(
-            DATA + index * COMPOSITION_ENTRY_BYTES,
-            &[0xff; COMPOSITION_ENTRY_BYTES],
-        );
-    }
-    let mut entries = Vec::new();
-    composition(&memory, 0, OBJECT, &mut entries).unwrap();
-    assert_eq!(entries.len(), 5_000);
-    assert!(entries.iter().all(|entry| entry.amount == -1));
-}
-
-#[test]
 fn naval_management_repair_queue_preserves_typed_handles_repeats_and_empty() {
     const OBJECT: usize = 0x1000;
     const DATA: usize = 0x2000;

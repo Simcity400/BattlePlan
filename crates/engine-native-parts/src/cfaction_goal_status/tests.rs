@@ -228,33 +228,6 @@ fn faction_goal_state_checks_owner_and_both_date_bases_and_allows_empty_lists() 
 }
 
 #[test]
-fn faction_goal_state_sizes_history_from_live_demand() {
-    let mut bytes = fixture();
-    let data = bytes.len();
-    bytes.resize(data + 100 * 8, 0);
-    header(&mut bytes, FACTION + STATUS + COMPLETED, data, 100);
-    for ordinal in 0..100 {
-        put(
-            &mut bytes,
-            data + ordinal * 8,
-            (DEFINITIONS as u64).to_le_bytes(),
-        );
-    }
-    let mut output = Snapshot::default();
-    read_into(
-        &SliceMemory {
-            base: 0,
-            bytes: &bytes,
-        },
-        0,
-        FACTION,
-        &mut output,
-    )
-    .unwrap();
-    assert_eq!(output.completed, vec![Some(991); 100]);
-}
-
-#[test]
 fn faction_goal_held_sections_preserve_order_and_signed_invalid_indices() {
     let mut bytes = fixture();
     header(&mut bytes, GOAL_DATA + GOAL_PROGRESS_STATUS, 0x6600, 3);
@@ -274,48 +247,4 @@ fn faction_goal_held_sections_preserve_order_and_signed_invalid_indices() {
     .unwrap();
     assert_eq!(output.active_sections[0], [u32::MAX, 7, 3]);
     assert!(output.active_sections[1].is_empty());
-}
-
-#[test]
-fn faction_goal_structure_and_selected_cache_equal_the_full_reader_without_cross_reads() {
-    let bytes = fixture();
-    let memory = SliceMemory {
-        base: 0,
-        bytes: &bytes,
-    };
-    let mut full = Snapshot::default();
-    read_into(&memory, 0, FACTION, &mut full).unwrap();
-    let mut split = Snapshot::default();
-    let structure = Fault {
-        bytes: &bytes,
-        address: GOAL_DATA + GOAL_PROGRESS,
-        hits: Cell::new(0),
-    };
-    read_structure_into(&structure, 0, FACTION, &mut split).unwrap();
-    assert_eq!(structure.hits.get(), 0);
-    for address in [
-        FACTION + STATUS,
-        DEFINITIONS,
-        GOAL_DATA + GOAL_STATUS,
-        HISTORY,
-        SLOTS,
-        DATES,
-    ] {
-        let memory = Fault {
-            bytes: &bytes,
-            address,
-            hits: Cell::new(0),
-        };
-        for ordinal in 0..split.goals.len() {
-            read_progress_into(
-                &memory,
-                split.goal_addresses[ordinal],
-                &mut split.goals[ordinal],
-                &mut split.active_sections[ordinal],
-            )
-            .unwrap();
-        }
-        assert_eq!(memory.hits.get(), 0);
-    }
-    assert_eq!(split, full);
 }

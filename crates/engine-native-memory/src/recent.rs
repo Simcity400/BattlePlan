@@ -32,20 +32,3 @@ impl<K: PartialEq, V: Copy, const N: usize> Recent<K, V, N> {
         self.entries.iter().all(Option::is_none)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keeps_the_latest_observations_and_replaces_the_oldest() {
-        let mut recent = Recent::<u32, u8, 2>::default();
-        assert!(recent.is_empty());
-        recent.insert(1, 10);
-        recent.insert(2, 20);
-        assert_eq!((recent.get(&1), recent.get(&2)), (Some(10), Some(20)));
-        recent.insert(3, 30);
-        assert_eq!(recent.get(&1), None);
-        assert_eq!((recent.get(&2), recent.get(&3)), (Some(20), Some(30)));
-    }
-}

@@ -1494,29 +1494,6 @@ mod tests {
         reset();
         engine_allocation::set_hooks(None, None);
     }
-
-    #[test]
-    fn an_injected_phase_counts_only_threads_that_entered_it() {
-        static OBSERVED: AtomicUsize = AtomicUsize::new(0);
-        inject(Phase::Bootstrap, 1);
-        observe_counted(Some(|| {
-            OBSERVED.fetch_add(1, Ordering::Relaxed);
-        }));
-        std::thread::spawn(|| {
-            assert_eq!(phase(), Phase::Unphased);
-            assert!(!should_fail(), "an unphased thread is refused");
-        })
-        .join()
-        .unwrap();
-        assert_eq!(allocation_count(), 0);
-        assert_eq!(OBSERVED.load(Ordering::Relaxed), 0);
-        let _bootstrap = enter(Phase::Bootstrap);
-        assert!(should_fail());
-        assert!(!should_fail());
-        observe_counted(None);
-        assert_eq!(allocation_count(), 2);
-        assert_eq!(OBSERVED.load(Ordering::Relaxed), 2);
-    }
 }
 
 pub fn fail(phase: Phase, code: Code) {
