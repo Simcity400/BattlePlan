@@ -1,0 +1,70 @@
+name: Compile cache
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: '1'
+  CARGO_TERM_COLOR: never
+
+jobs:
+  publish:
+    name: publish ${{ matrix.cache }}
+    runs-on: ${{ fromJSON('{"rust-linux":"ubuntu-24.04","rust-linux-clippy":"ubuntu-24.04"}')[matrix.cache] || 'windows-latest' }}
+    timeout-minutes: 300
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: compile-cache-${{ matrix.cache }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        cache: [rust-clippy, rust-linux, rust-linux-clippy, rust-test]
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      BATTLEPLAN_CI_CARGO: mbx
+      MBX_SUMMARY: full
+    steps:
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", $env:RUNNER_TEMP
+          } catch {
+            Write-Host "Defender exclusion skipped: $_"
+          }
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          rustup toolchain install &
+          pid_rust=$!
+          tools/linux-setup.sh --build
+          wait "$pid_rust"
+      - if: runner.os != 'Linux'
+        run: rustup toolchain install
+      - uses: jdx/mr-boxington-action@07f898513763cc2e72480bbaf7f85ba651ebfc95 # v1.9.0
+        with:
+          backend: remote
+          version: 2.2.0
+          remote-url: oci://ghcr.io/simcity400/battleplan-compile-cache
+          namespace: battleplan
+          incremental: false
+          cache-links: true
+      - shell: bash
+        env:
+          CACHE: ${{ matrix.cache }}
+        run: python tools/ci.py warm --cache "$CACHE" --target target
