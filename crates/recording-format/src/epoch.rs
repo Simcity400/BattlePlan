@@ -13,6 +13,8 @@ const BATCH: usize = 4 * CHUNK;
 
 pub type ChunkRange = Range<u32>;
 
+pub const ALL_CHUNKS: ChunkRange = 0..u32::MAX;
+
 pub fn chunks_of(keys: usize) -> ChunkRange {
     0..keys.div_ceil(CHUNK) as u32
 }
@@ -598,6 +600,13 @@ struct Run {
     numbers_read: usize,
     edits: Vec<u8>,
     edits_at: usize,
+    dict_blob: Vec<u8>,
+    dict_spans: Vec<(u32, u32)>,
+    dict_ids: Vec<u32>,
+    dict_fronts: Vec<u64>,
+    dict_backs: Vec<u64>,
+    dict_at: usize,
+    use_dict: bool,
 }
 
 impl Run {
@@ -607,6 +616,11 @@ impl Run {
             + self.states.capacity()
             + self.numbers.capacity() * 8
             + self.edits.capacity()
+            + self.dict_blob.capacity()
+            + self.dict_spans.capacity() * std::mem::size_of::<(u32, u32)>()
+            + self.dict_ids.capacity() * 4
+            + self.dict_fronts.capacity() * 8
+            + self.dict_backs.capacity() * 8
     }
 
     fn parse(&mut self, raw: &[u8], kind: ColumnKind, head: PartHead, filter: Option<&ChunkRange>) -> Result<(), Refused> {
@@ -619,32 +633,44 @@ impl Run {
         self.states.clear();
         self.numbers.clear();
         self.edits.clear();
+        self.dict_blob.clear();
+        self.dict_spans.clear();
+        self.dict_ids.clear();
+        self.dict_fronts.clear();
+        self.dict_backs.clear();
         self.group = 0;
         self.at = 0;
         self.numbers_read = 0;
         self.edits_at = 0;
+        self.dict_at = 0;
+        self.use_dict = false;
         match mode {
             RUN_HOUR_MAJOR => {
                 let days = bytes.count()?;
                 let mut total = 0u64;
                 for _ in 0..days {
-                    total += bytes.varint()?;
+                    total = total.checked_add(bytes.varint()?).ok_or_else(|| bad("counts beyond its changes"))?;
                     if total > count as u64 {
                         return Err(bad("counts beyond its changes"));
                     }
                 }
                 let groups = bytes.count()?;
-                self.groups.reserve(groups.min(count));
-                let mut hour = i64::from(head.after);
+                self.groups.reserve(groups.min(count).min(bytes.remaining()));
+                let mut prev_hour = i64::from(head.after);
                 let mut held_total = 0usize;
                 for _ in 0..groups {
-                    hour += bytes.zigzag()?;
+                    let delta = bytes.zigzag()?;
+                    let hour = prev_hour.checked_add(delta).ok_or_else(|| bad("names an hour out of range"))?;
+                    if hour <= prev_hour {
+                        return Err(bad("holds hours out of order"));
+                    }
                     let held = bytes.count()?;
                     let at = Hour::try_from(hour).map_err(|_| bad("names an hour out of range"))?;
                     if at <= head.after || at > head.through {
                         return Err(bad("holds a change outside its part"));
                     }
-                    held_total += held;
+                    prev_hour = hour;
+                    held_total = held_total.checked_add(held).ok_or_else(|| bad("holds more changes than its entry"))?;
                     if held_total > count {
                         return Err(bad("holds more changes than its entry"));
                     }
@@ -653,14 +679,14 @@ impl Run {
                 if held_total != count {
                     return Err(bad("holds another number of changes than its entry"));
                 }
-                let mut key_deltas = Vec::with_capacity(count);
+                let mut key_deltas = Vec::with_capacity(count.min(bytes.remaining()));
                 bytes.unpack_varint(count, &mut key_deltas)?;
                 self.ordinals.reserve(count);
                 let mut at = 0usize;
                 for &(_, held) in &self.groups {
                     let mut key = 0u64;
                     for &delta in &key_deltas[at..at + held] {
-                        key = key.saturating_add(delta);
+                        key = key.checked_add(delta).ok_or_else(|| bad("names a key out of range"))?;
                         self.ordinals.push(Ordinal::try_from(key).map_err(|_| bad("names a key out of range"))?);
                     }
                     at += held;
@@ -678,7 +704,7 @@ impl Run {
                     count
                 };
                 let num_mode = bytes.u8()?;
-                self.numbers.reserve(numbered_count);
+                self.numbers.reserve(numbered_count.min(bytes.remaining()));
                 match num_mode {
                     NUM_PACKED => bytes.unpack_signed(numbered_count, &mut self.numbers)?,
                     NUM_VARINT_D1 => bytes.unpack_zigzag_varint(numbered_count, &mut self.numbers)?,
@@ -720,25 +746,26 @@ impl Run {
                         }
                         EDITS_DICT => {
                             let dict_len = bytes.count()?;
-                            let mut dict = Vec::with_capacity(dict_len.min(bytes.remaining()));
+                            self.dict_spans.reserve(dict_len.min(bytes.remaining()));
                             for _ in 0..dict_len {
-                                dict.push(bytes.blob()?);
+                                let blob = bytes.blob()?;
+                                let start = u32::try_from(self.dict_blob.len()).map_err(|_| bad("dictionary exceeds 4 GiB"))?;
+                                let len = u32::try_from(blob.len()).map_err(|_| bad("dictionary entry exceeds 4 GiB"))?;
+                                self.dict_blob.extend_from_slice(blob);
+                                self.dict_spans.push((start, len));
                             }
-                            let mut ids = Vec::with_capacity(value_edits);
+                            let mut ids = Vec::with_capacity(value_edits.min(bytes.remaining()));
                             bytes.unpack_varint(value_edits, &mut ids)?;
-                            let mut fronts = Vec::with_capacity(value_edits);
-                            bytes.unpack_varint(value_edits, &mut fronts)?;
-                            let mut backs = Vec::with_capacity(value_edits);
-                            bytes.unpack_varint(value_edits, &mut backs)?;
-                            let mut expanded = Out::new();
-                            for i in 0..value_edits {
-                                let id = ids[i] as usize;
-                                let mid = dict.get(id).ok_or_else(|| bad("names a dictionary entry out of range"))?;
-                                expanded.varint(fronts[i]);
-                                expanded.varint(backs[i]);
-                                expanded.blob(mid);
+                            self.dict_ids.reserve(ids.len());
+                            for id in ids {
+                                let idx = usize::try_from(id).ok().filter(|&i| i < dict_len).ok_or_else(|| bad("names a dictionary entry out of range"))?;
+                                self.dict_ids.push(idx as u32);
                             }
-                            self.edits = expanded.bytes;
+                            self.dict_fronts.reserve(value_edits.min(bytes.remaining()));
+                            bytes.unpack_varint(value_edits, &mut self.dict_fronts)?;
+                            self.dict_backs.reserve(value_edits.min(bytes.remaining()));
+                            bytes.unpack_varint(value_edits, &mut self.dict_backs)?;
+                            self.use_dict = true;
                         }
                         _ => return Err(bad("names an unknown byte edit encoding")),
                     }
@@ -763,7 +790,6 @@ impl Run {
                 if total != count {
                     return Err(bad("holds another number of changes than its entry"));
                 }
-                let span = (i64::from(head.through) - i64::from(head.after)).max(0) as usize;
                 let mut kept_entries: Vec<(Hour, Ordinal, u8, i64)> = Vec::new();
                 let mut any_marked = false;
                 for (chunk_idx, &(c_count, c_len)) in meta.iter().enumerate() {
@@ -785,7 +811,7 @@ impl Run {
                         .checked_mul(CHUNK)
                         .and_then(|v| Ordinal::try_from(v).ok())
                         .ok_or_else(|| bad("names a chunk out of range"))?;
-                    let mut key_counts = Vec::with_capacity(active_keys.min(c_count));
+                    let mut key_counts = Vec::with_capacity(active_keys.min(c_count).min(cb.remaining()));
                     let mut ord = base_ord;
                     let mut key_total = 0usize;
                     for j in 0..active_keys {
@@ -811,16 +837,16 @@ impl Run {
                     let c_marked = cb.u8()? != 0;
                     any_marked |= c_marked;
                     let c_plane = if c_marked { cb.raw(plane_bytes(c_count))? } else { &[] };
-                    let mut hours_out = Vec::with_capacity(c_count);
-                    let mut states_out = Vec::with_capacity(c_count);
+                    let mut hours_out = Vec::with_capacity(c_count.min(cb.remaining()));
+                    let mut states_out = Vec::with_capacity(c_count.min(cb.remaining()));
                     let mut ci = 0usize;
                     for &(_, kcnt) in &key_counts {
                         let mut prev_h = i64::from(head.after);
                         let mut prev_hd = 1i64;
                         for _ in 0..kcnt {
                             let hdd = cb.zigzag()?;
-                            let hd = prev_hd.wrapping_add(hdd);
-                            let h_i64 = prev_h.wrapping_add(hd);
+                            let hd = prev_hd.checked_add(hdd).ok_or_else(|| bad("names an hour out of range"))?;
+                            let h_i64 = prev_h.checked_add(hd).ok_or_else(|| bad("names an hour out of range"))?;
                             let h = Hour::try_from(h_i64).map_err(|_| bad("names an hour out of range"))?;
                             if h <= head.after || h > head.through || h_i64 <= prev_h {
                                 return Err(bad("holds a change outside its part or out of hour order"));
@@ -869,45 +895,78 @@ impl Run {
                     return Ok(());
                 }
                 let n = kept_entries.len();
-                let mut counts = vec![0u32; span];
-                for &(h, _, _, _) in &kept_entries {
-                    let slot = (h - head.after - 1) as usize;
-                    counts[slot] += 1;
-                }
-                let mut offsets = vec![0usize; span];
-                let mut acc = 0usize;
-                for (slot, &c) in counts.iter().enumerate() {
-                    if c > 0 {
-                        self.groups.push((head.after + 1 + slot as Hour, c as usize));
-                        offsets[slot] = acc;
-                        acc += c as usize;
+                let span_i64 = i64::from(head.through) - i64::from(head.after);
+                let use_counting = span_i64 > 0
+                    && usize::try_from(span_i64).is_ok_and(|s| s <= n.saturating_mul(4).max(4096));
+                if use_counting {
+                    let span = span_i64 as usize;
+                    let mut counts = vec![0u32; span];
+                    for &(h, _, _, _) in &kept_entries {
+                        let slot = (h - head.after - 1) as usize;
+                        counts[slot] += 1;
                     }
-                }
-                self.ordinals.resize(n, 0);
-                self.planed = any_marked;
-                let mut tmp_vals = vec![0i64; n];
-                if any_marked {
-                    self.states.resize(n, VALUE);
-                }
-                for (h, ord, st, val) in kept_entries {
-                    let slot = (h - head.after - 1) as usize;
-                    let dst = offsets[slot];
-                    offsets[slot] = dst + 1;
-                    self.ordinals[dst] = ord;
-                    if any_marked {
-                        self.states[dst] = st;
-                    }
-                    tmp_vals[dst] = val;
-                }
-                if any_marked {
-                    self.numbers.reserve(n);
-                    for i in 0..n {
-                        if carries(self.states[i]) {
-                            self.numbers.push(tmp_vals[i]);
+                    let mut offsets = vec![0usize; span];
+                    let mut acc = 0usize;
+                    for (slot, &c) in counts.iter().enumerate() {
+                        if c > 0 {
+                            self.groups.push((head.after + 1 + slot as Hour, c as usize));
+                            offsets[slot] = acc;
+                            acc += c as usize;
                         }
                     }
+                    self.ordinals.resize(n, 0);
+                    self.planed = any_marked;
+                    let mut tmp_vals = vec![0i64; n];
+                    if any_marked {
+                        self.states.resize(n, VALUE);
+                    }
+                    for (h, ord, st, val) in kept_entries {
+                        let slot = (h - head.after - 1) as usize;
+                        let dst = offsets[slot];
+                        offsets[slot] = dst + 1;
+                        self.ordinals[dst] = ord;
+                        if any_marked {
+                            self.states[dst] = st;
+                        }
+                        tmp_vals[dst] = val;
+                    }
+                    if any_marked {
+                        self.numbers.reserve(n);
+                        for i in 0..n {
+                            if carries(self.states[i]) {
+                                self.numbers.push(tmp_vals[i]);
+                            }
+                        }
+                    } else {
+                        self.numbers = tmp_vals;
+                    }
                 } else {
-                    self.numbers = tmp_vals;
+                    kept_entries.sort_unstable_by_key(|&(h, ord, _, _)| (h, ord));
+                    self.ordinals.reserve(n);
+                    self.planed = any_marked;
+                    if any_marked {
+                        self.states.reserve(n);
+                    }
+                    self.numbers.reserve(n);
+                    let mut i = 0usize;
+                    while i < n {
+                        let h = kept_entries[i].0;
+                        let start = i;
+                        while i < n && kept_entries[i].0 == h {
+                            let (_, ord, st, val) = kept_entries[i];
+                            self.ordinals.push(ord);
+                            if any_marked {
+                                self.states.push(st);
+                                if carries(st) {
+                                    self.numbers.push(val);
+                                }
+                            } else {
+                                self.numbers.push(val);
+                            }
+                            i += 1;
+                        }
+                        self.groups.push((h, i - start));
+                    }
                 }
                 Ok(())
             }
@@ -1133,10 +1192,16 @@ fn check_part_end(part: usize, run: &Run) -> Result<(), Refused> {
     if run.group < run.groups.len() {
         return Ok(());
     }
+    let what = if part == 0 { "an epoch" } else { "an epoch's part" };
+    if run.use_dict {
+        if run.dict_at == run.dict_ids.len() {
+            return Ok(());
+        }
+        return Err(Refused::damaged(what, "has unread byte edits after its end"));
+    }
     if run.edits_at == run.edits.len() {
         return Ok(());
     }
-    let what = if part == 0 { "an epoch" } else { "an epoch's part" };
     Err(Refused::damaged(what, format!("has {} bytes after its end", run.edits.len().saturating_sub(run.edits_at))))
 }
 
@@ -1255,7 +1320,8 @@ fn decode_group<S: EpochSink + ?Sized>(
         }
         ColumnKind::Bytes => {
             let Scratch { bytes_buf, .. } = scratch;
-            let mut edits = Bytes::new(&run.edits[run.edits_at..]);
+            let use_dict = run.use_dict;
+            let mut edits = Bytes::new(if use_dict { &[] } else { &run.edits[run.edits_at..] });
             let mut offset = 0usize;
             for &(hour, count) in &run.groups[run.group..end] {
                 for i in 0..count {
@@ -1273,21 +1339,45 @@ fn decode_group<S: EpochSink + ?Sized>(
                         && (key < lo || key >= hi)
                     {
                         if state == VALUE {
-                            let _ = edits.count()?;
-                            let _ = edits.count()?;
-                            let _ = edits.blob()?;
+                            if use_dict {
+                                if run.dict_at >= run.dict_ids.len() {
+                                    return Err(bad("lacks a byte edit"));
+                                }
+                                run.dict_at += 1;
+                            } else {
+                                let _ = edits.count()?;
+                                let _ = edits.count()?;
+                                let _ = edits.blob()?;
+                            }
                         }
                         continue;
                     }
+                    let mut next_edit = || -> Result<(usize, usize, &[u8]), Refused> {
+                        if use_dict {
+                            let di = run.dict_at;
+                            if di >= run.dict_ids.len() {
+                                return Err(bad("lacks a byte edit"));
+                            }
+                            run.dict_at += 1;
+                            let keep_front = usize::try_from(run.dict_fronts[di]).map_err(|_| bad("keeps more of a value than it held"))?;
+                            let keep_back = usize::try_from(run.dict_backs[di]).map_err(|_| bad("keeps more of a value than it held"))?;
+                            let (ds, dl) = run.dict_spans[run.dict_ids[di] as usize];
+                            let middle = &run.dict_blob[ds as usize..(ds + dl) as usize];
+                            Ok((keep_front, keep_back, middle))
+                        } else {
+                            let keep_front = edits.count()?;
+                            let keep_back = edits.count()?;
+                            let middle = edits.blob()?;
+                            Ok((keep_front, keep_back, middle))
+                        }
+                    };
                     if sink_prior {
                         let ordinal = key as Ordinal;
                         let cell = match State::from_bits(state) {
                             State::Value => {
-                                let keep_front = edits.count()?;
-                                let keep_back = edits.count()?;
-                                let middle = edits.blob()?;
+                                let (keep_front, keep_back, middle) = next_edit()?;
                                 let prev = sink.prior_bytes(ordinal).unwrap_or(&[]);
-                                if keep_front + keep_back > prev.len() {
+                                if keep_front.checked_add(keep_back).is_none_or(|sum| sum > prev.len()) {
                                     return Err(bad("keeps more of a value than it held"));
                                 }
                                 bytes_buf.clear();
@@ -1315,10 +1405,8 @@ fn decode_group<S: EpochSink + ?Sized>(
                     let number = if state != VALUE {
                         raw
                     } else {
-                        let keep_front = edits.count()?;
-                        let keep_back = edits.count()?;
-                        let middle = edits.blob()?;
-                        if keep_front + keep_back > old_len as usize {
+                        let (keep_front, keep_back, middle) = next_edit()?;
+                        if keep_front.checked_add(keep_back).is_none_or(|sum| sum > old_len as usize) {
                             return Err(bad("keeps more of a value than it held"));
                         }
                         let begin = prior.heap.len();
@@ -1342,7 +1430,9 @@ fn decode_group<S: EpochSink + ?Sized>(
                 }
                 offset += count;
             }
-            run.edits_at += edits.at();
+            if !use_dict {
+                run.edits_at += edits.at();
+            }
         }
     }
     run.at += held;

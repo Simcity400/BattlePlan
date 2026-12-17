@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
@@ -14,15 +14,31 @@ use crate::cache::{expected_groups, version_of};
 pub const FORM_CACHE_ENV: &str = "BATTLEPLAN_FORM_CACHE";
 pub const FORM_CACHE_MAX_BYTES_ENV: &str = "BATTLEPLAN_FORM_CACHE_MAX_BYTES";
 pub const DEFAULT_FORM_CACHE_MAX_BYTES: u64 = 2 << 30;
+pub const PRIMARY_SECTION: &str = "bp.primary";
 
 const USED_MARKER: &str = ".used";
+const CACHE_MARKER: &str = ".bp-form-cache";
+const ACTIVE_LOCK: &str = ".active";
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static CACHE_ROOT: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+pub fn set_cache_root(dir: PathBuf) {
+    *CACHE_ROOT.write().unwrap_or_else(PoisonError::into_inner) = (!dir.as_os_str().is_empty()).then_some(dir);
+}
+
+pub struct ActiveCacheGuard {
+    #[expect(dead_code, reason = "holds shared OS file lock until the cache operation finishes")]
+    lock: File,
+}
 
 pub fn cache_root() -> PathBuf {
     if let Some(dir) = std::env::var_os(FORM_CACHE_ENV)
         && !dir.is_empty()
     {
         return PathBuf::from(dir);
+    }
+    if let Some(dir) = CACHE_ROOT.read().unwrap_or_else(PoisonError::into_inner).clone() {
+        return dir;
     }
     if let Some(dir) = std::env::var_os("BATTLEPLAN_CACHE")
         && !dir.is_empty()
@@ -70,12 +86,42 @@ pub fn hex_digest(digest: [u8; 16]) -> String {
     out
 }
 
+fn is_hex_fingerprint(name: &str) -> bool {
+    name.len() == 32 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 pub fn recording_fingerprint(file: &RecordingFile) -> String {
     hex_digest(file.revision().root)
 }
 
+pub fn recording_dir_in(root: &Path, file: &RecordingFile) -> PathBuf {
+    root.join(recording_fingerprint(file))
+}
+
 pub fn recording_dir(file: &RecordingFile) -> PathBuf {
-    cache_root().join(recording_fingerprint(file))
+    recording_dir_in(&cache_root(), file)
+}
+
+pub fn mark_and_lock_dir(dir: &Path) -> io::Result<ActiveCacheGuard> {
+    fs::create_dir_all(dir)?;
+    let marker = dir.join(CACHE_MARKER);
+    if !marker.exists() {
+        let _ = fs::write(&marker, b"bp-form-cache-v2");
+    }
+    let lock_path = dir.join(ACTIVE_LOCK);
+    let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path)?;
+    lock.lock_shared()?;
+    Ok(ActiveCacheGuard { lock })
+}
+
+fn try_lock_dir_shared(dir: &Path) -> Option<ActiveCacheGuard> {
+    let lock_path = dir.join(ACTIVE_LOCK);
+    if !lock_path.is_file() {
+        return None;
+    }
+    let lock = fs::OpenOptions::new().write(true).open(&lock_path).ok()?;
+    lock.try_lock_shared().ok()?;
+    Some(ActiveCacheGuard { lock })
 }
 
 pub fn bucket_file_name(groups: &[String]) -> String {
@@ -108,13 +154,29 @@ pub fn temp_path_for(final_path: &Path) -> PathBuf {
     final_path.with_file_name(format!("{file_name}.{pid}.{seq}.tmp"))
 }
 
-pub fn publish_shard(tmp_path: &Path, final_path: &Path) -> io::Result<()> {
+pub fn publish_shard(
+    tmp_path: &Path,
+    final_path: &Path,
+    primary: &RecordingFile,
+    groups: &[String],
+) -> io::Result<()> {
     match fs::rename(tmp_path, final_path) {
         Ok(()) => Ok(()),
         Err(err) if final_path.exists() => {
-            let _ = fs::remove_file(tmp_path);
-            let _ = err;
-            Ok(())
+            if open_valid_overlay_for_groups(primary, final_path, groups).is_some() {
+                let _ = fs::remove_file(tmp_path);
+                Ok(())
+            } else {
+                let _ = fs::remove_file(final_path);
+                match fs::rename(tmp_path, final_path) {
+                    Ok(()) => Ok(()),
+                    Err(retry_err) => {
+                        let _ = fs::remove_file(tmp_path);
+                        let _ = err;
+                        Err(retry_err)
+                    }
+                }
+            }
         }
         Err(err) => {
             let _ = fs::remove_file(tmp_path);
@@ -132,6 +194,12 @@ fn overlay_matches_primary(primary: &RecordingFile, overlay: &RecordingFile) -> 
     if !overlay.root().open.is_empty() {
         return false;
     }
+    let Ok(Some(bound)) = overlay.named(PRIMARY_SECTION) else {
+        return false;
+    };
+    if bound.as_slice() != primary.revision().root.as_slice() {
+        return false;
+    }
     let p_runs = primary.runs();
     let o_runs = overlay.runs();
     if p_runs.len() != o_runs.len() {
@@ -139,6 +207,9 @@ fn overlay_matches_primary(primary: &RecordingFile, overlay: &RecordingFile) -> 
     }
     for (p, o) in p_runs.iter().zip(o_runs.iter()) {
         if p.run != o.run || p.first != o.first || p.through != o.through {
+            return false;
+        }
+        if overlay.run_dir(o.run).is_err() {
             return false;
         }
     }
@@ -155,7 +226,32 @@ fn overlay_matches_primary(primary: &RecordingFile, overlay: &RecordingFile) -> 
     derived_count > 0
 }
 
+pub fn overlay_covers_groups(overlay: &RecordingFile, groups: &[String]) -> bool {
+    let mut present: BTreeMap<&str, u32> = BTreeMap::new();
+    for decl in &overlay.root().forms {
+        if decl.derived {
+            present.insert(decl.name.as_str(), decl.version);
+        }
+    }
+    let expected = expected_groups();
+    for wanted in groups {
+        let Some(group) = expected.iter().find(|g| g.name == *wanted) else {
+            return false;
+        };
+        let ok = group.mandatory.iter().all(|name| present.get(name.as_str()) == Some(&group.version))
+            && group.optional.iter().all(|name| present.get(name.as_str()).is_none_or(|&v| v == group.version));
+        if !ok {
+            return false;
+        }
+    }
+    !groups.is_empty()
+}
+
 pub fn open_valid_overlay(primary: &RecordingFile, path: &Path) -> Option<Arc<RecordingSource>> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
     let file = File::open(path).ok()?;
     let source = Reader::open_source(Arc::new(file)).ok()?;
     if overlay_matches_primary(primary, source.recording_file()) {
@@ -165,11 +261,25 @@ pub fn open_valid_overlay(primary: &RecordingFile, path: &Path) -> Option<Arc<Re
     }
 }
 
-pub fn load_overlays(primary: &RecordingFile) -> Vec<Arc<RecordingSource>> {
+pub fn open_valid_overlay_for_groups(
+    primary: &RecordingFile,
+    path: &Path,
+    groups: &[String],
+) -> Option<Arc<RecordingSource>> {
+    let source = open_valid_overlay(primary, path)?;
+    if overlay_covers_groups(source.recording_file(), groups) {
+        Some(source)
+    } else {
+        None
+    }
+}
+
+pub fn load_overlays_in(root: &Path, primary: &RecordingFile) -> Vec<Arc<RecordingSource>> {
     if !primary.root().open.is_empty() || primary.runs().is_empty() {
         return Vec::new();
     }
-    let dir = recording_dir(primary);
+    let dir = recording_dir_in(root, primary);
+    let _guard = try_lock_dir_shared(&dir);
     let Ok(entries) = fs::read_dir(&dir) else {
         return Vec::new();
     };
@@ -194,8 +304,12 @@ pub fn load_overlays(primary: &RecordingFile) -> Vec<Arc<RecordingSource>> {
     overlays
 }
 
-pub fn cached_groups_on_disk(primary: &RecordingFile) -> BTreeSet<String> {
-    let overlays = load_overlays(primary);
+pub fn load_overlays(primary: &RecordingFile) -> Vec<Arc<RecordingSource>> {
+    load_overlays_in(&cache_root(), primary)
+}
+
+pub fn cached_groups_on_disk_in(root: &Path, primary: &RecordingFile) -> BTreeSet<String> {
+    let overlays = load_overlays_in(root, primary);
     let mut present: BTreeMap<String, u32> = BTreeMap::new();
     for decl in &primary.root().forms {
         if decl.derived {
@@ -220,6 +334,10 @@ pub fn cached_groups_on_disk(primary: &RecordingFile) -> BTreeSet<String> {
     ready
 }
 
+pub fn cached_groups_on_disk(primary: &RecordingFile) -> BTreeSet<String> {
+    cached_groups_on_disk_in(&cache_root(), primary)
+}
+
 pub fn present_groups(reader: &Reader) -> BTreeSet<String> {
     let mut ready = BTreeSet::new();
     for group in expected_groups() {
@@ -241,54 +359,115 @@ pub fn missing_groups(reader: &Reader) -> BTreeSet<String> {
         .collect()
 }
 
+fn is_known_cache_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    name == USED_MARKER
+        || name == CACHE_MARKER
+        || name == ACTIVE_LOCK
+        || path.extension().and_then(|e| e.to_str()) == Some("form")
+}
+
+fn remove_owned_cache_dir(dir: &Path) -> bool {
+    let lock_path = dir.join(ACTIVE_LOCK);
+    let lock = if lock_path.exists() {
+        let Ok(file) = fs::OpenOptions::new().write(true).open(&lock_path) else {
+            return false;
+        };
+        if file.try_lock().is_err() {
+            return false;
+        }
+        Some(file)
+    } else {
+        None
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    let mut to_remove = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            return false;
+        };
+        if !meta.is_file() || !is_known_cache_file(&path) {
+            return false;
+        }
+        if path.file_name().and_then(|n| n.to_str()) != Some(ACTIVE_LOCK) {
+            to_remove.push(path);
+        }
+    }
+    for path in to_remove {
+        let _ = fs::remove_file(&path);
+    }
+    drop(lock);
+    let _ = fs::remove_file(&lock_path);
+    fs::remove_dir(dir).is_ok()
+}
+
 pub fn evict_lru(root: &Path, keep_fingerprint: &str, max_bytes: u64) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
-    let mut dirs: Vec<(PathBuf, String, SystemTime, u64)> = Vec::new();
+    let mut dirs: Vec<(PathBuf, String, SystemTime, u64, bool)> = Vec::new();
     let mut total: u64 = 0;
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_dir() {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_dir() {
             continue;
         }
         let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
             continue;
         };
+        if !is_hex_fingerprint(&name) {
+            continue;
+        }
+        if !fs::symlink_metadata(path.join(CACHE_MARKER)).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
         let mut size = 0u64;
+        let mut has_tmp = false;
         let mut touched = fs::metadata(path.join(USED_MARKER))
             .and_then(|m| m.modified())
-            .or_else(|_| fs::metadata(&path).and_then(|m| m.modified()))
+            .or_else(|_| meta.modified())
             .unwrap_or(SystemTime::UNIX_EPOCH);
         if let Ok(files) = fs::read_dir(&path) {
             for file in files.flatten() {
-                if let Ok(meta) = file.metadata() {
-                    if meta.is_file() {
-                        size = size.saturating_add(meta.len());
-                        if let Ok(m) = meta.modified()
-                            && m > touched
-                        {
-                            touched = m;
-                        }
+                let fpath = file.path();
+                if let Ok(fmeta) = fs::symlink_metadata(&fpath)
+                    && fmeta.is_file()
+                {
+                    if fpath.extension().and_then(|e| e.to_str()) == Some("tmp") {
+                        has_tmp = true;
+                    }
+                    size = size.saturating_add(fmeta.len());
+                    if let Ok(m) = fmeta.modified()
+                        && m > touched
+                    {
+                        touched = m;
                     }
                 }
             }
         }
         total = total.saturating_add(size);
-        dirs.push((path, name, touched, size));
+        dirs.push((path, name, touched, size, has_tmp));
     }
     if total <= max_bytes {
         return;
     }
-    dirs.sort_by_key(|(_, _, touched, _)| *touched);
-    for (path, name, _, size) in dirs {
+    dirs.sort_by_key(|(_, _, touched, _, _)| *touched);
+    for (path, name, _, size, has_tmp) in dirs {
         if total <= max_bytes {
             break;
         }
-        if name == keep_fingerprint {
+        if name == keep_fingerprint || has_tmp {
             continue;
         }
-        if fs::remove_dir_all(&path).is_ok() {
+        if remove_owned_cache_dir(&path) {
             total = total.saturating_sub(size);
         }
     }

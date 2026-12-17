@@ -329,13 +329,13 @@ impl RecordingFile {
     }
 
     pub fn epoch_into_upto<S: EpochSink + ?Sized>(&self, entry: &EpochEntry, upto: Hour, sink: &mut S) -> Result<(), Refused> {
-        self.epoch_into_chunks_upto(entry, entry.chunks(), upto, sink)
+        self.epoch_into_chunks_upto(entry, crate::epoch::ALL_CHUNKS, upto, sink)
     }
 
     pub fn epoch_into_chunks_upto<S: EpochSink + ?Sized>(&self, entry: &EpochEntry, chunks: ChunkRange, upto: Hour, sink: &mut S) -> Result<(), Refused> {
         let last_part = Self::check_parts(entry)?;
         let full = upto >= last_part;
-        let filter = (chunks != entry.chunks() && chunks != (0..u32::MAX)).then_some(chunks);
+        let filter = (chunks != crate::epoch::ALL_CHUNKS).then_some(chunks);
         let mut checked = Checked { sink, entry, first: None, keys: 0, changes: 0, full };
         decode_parts_streaming(
             entry.parts.len(),

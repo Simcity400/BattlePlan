@@ -767,6 +767,7 @@ pub struct CacheBuildOptions {
     pub cancel: Option<Arc<AtomicBool>>,
     pub progress: Option<ProgressSink>,
     pub on_shard_ready: Option<ShardReadySink>,
+    pub cache_root: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -823,7 +824,8 @@ pub fn build_groups_to_cache(
         return Ok(CacheBuildReport { runs: src.runs().len(), total_hours, ..CacheBuildReport::default() });
     }
 
-    let already = crate::local_cache::cached_groups_on_disk(src);
+    let root = options.cache_root.clone().unwrap_or_else(crate::local_cache::cache_root);
+    let already = crate::local_cache::cached_groups_on_disk_in(&root, src);
     let remaining: BTreeSet<String> = options.wanted_groups.difference(&already).cloned().collect();
     let cached_groups = options.wanted_groups.len().saturating_sub(remaining.len());
     if remaining.is_empty() {
@@ -836,8 +838,8 @@ pub fn build_groups_to_cache(
         });
     }
 
-    let cache_dir = crate::local_cache::recording_dir(src);
-    std::fs::create_dir_all(&cache_dir)?;
+    let cache_dir = crate::local_cache::recording_dir_in(&root, src);
+    let _active_guard = crate::local_cache::mark_and_lock_dir(&cache_dir)?;
     crate::local_cache::touch_used(&cache_dir);
 
     let priority_set: BTreeSet<String> = remaining.intersection(&options.priority_groups).cloned().collect();
@@ -908,12 +910,15 @@ pub fn build_groups_to_cache(
     let run_one = |task: &BucketTask| -> io::Result<()> {
         let names = bucket_group_names(task);
         let final_path = cache_dir.join(crate::local_cache::bucket_file_name(&names));
-        if final_path.exists() && crate::local_cache::open_valid_overlay(src, &final_path).is_some() {
-            ready_paths.lock().unwrap_or_else(PoisonError::into_inner).push(final_path.clone());
-            if let Some(cb) = on_shard_ready {
-                cb(final_path, names);
+        if final_path.exists() {
+            if crate::local_cache::open_valid_overlay_for_groups(src, &final_path, &names).is_some() {
+                ready_paths.lock().unwrap_or_else(PoisonError::into_inner).push(final_path.clone());
+                if let Some(cb) = on_shard_ready {
+                    cb(final_path, names);
+                }
+                return Ok(());
             }
-            return Ok(());
+            let _ = std::fs::remove_file(&final_path);
         }
         let tmp_path = crate::local_cache::temp_path_for(&final_path);
         let write_result = (|| -> io::Result<()> {
@@ -922,6 +927,7 @@ pub fn build_groups_to_cache(
             if let Some(c) = codec {
                 writer = writer.with_codec(c);
             }
+            writer.named(crate::local_cache::PRIMARY_SECTION, &src.revision().root)?;
             let run_lexicons: Vec<(Lexicon, Arc<Mutex<LexiconWriter>>)> = source_lexicons
                 .iter()
                 .map(|src_lex| (src_lex.clone(), Arc::new(Mutex::new(LexiconWriter::new()))))
@@ -946,7 +952,7 @@ pub fn build_groups_to_cache(
             let _ = std::fs::remove_file(&tmp_path);
             return Err(err);
         }
-        crate::local_cache::publish_shard(&tmp_path, &final_path)?;
+        crate::local_cache::publish_shard(&tmp_path, &final_path, src, &names)?;
         ready_paths.lock().unwrap_or_else(PoisonError::into_inner).push(final_path.clone());
         if let Some(cb) = on_shard_ready {
             cb(final_path, names);
@@ -975,7 +981,6 @@ pub fn build_groups_to_cache(
     check_cancelled(cancel)?;
     tracker.emit(built_groups, total_hours);
 
-    let root = crate::local_cache::cache_root();
     let keep = crate::local_cache::recording_fingerprint(src);
     crate::local_cache::evict_lru(&root, &keep, crate::local_cache::max_cache_bytes());
 

@@ -761,7 +761,7 @@ fn next_refresh_signal(rx: &std::sync::mpsc::Receiver<RefreshSignal>) -> Option<
 enum RefreshSignal {
     Waiting,
     Progress(replay::campaign::recorded::UpdateProgress),
-    ShardReady(PathBuf),
+    ShardReady { reader: Arc<Reader>, groups: Vec<String> },
     Done(Box<std::io::Result<Result<(Recording, Reader), replay::campaign::recorded::Views>>>),
 }
 
@@ -1530,6 +1530,7 @@ impl Shell {
         let launch_target = overrides.launch.as_ref().or_else(|| resumed.as_ref().map(|(launch, _)| launch));
         crate::native::show_hidden(app.settings().value().show_hidden);
         recording_facts::set_cache_dir(folders.content_cache.clone());
+        recorder_forms::local_cache::set_cache_root(folders.content_cache.join("form-cache"));
         for effect in effects {
             match effect {
                 AppEffect::Library(LibraryEffect::List { token, folder }) => {
@@ -8451,21 +8452,49 @@ impl Shell {
         groups
     }
 
-    fn apply_analytics_shards(&mut self, role: Role, from_revision: &str, paths: &[PathBuf]) {
-        if paths.is_empty() {
+    fn rebind_reader_caches(&mut self, role: Role, new_reader: &Arc<Reader>) {
+        let weak = Arc::downgrade(new_reader);
+        if let Some((scope, _)) = self.countries.get_mut(&role) {
+            scope.reader = weak.clone();
+        }
+        if let Some((scope, _)) = self.countries_failed.get_mut(&role) {
+            scope.reader = weak.clone();
+        }
+        if let Some(scope) = self.countries_asked.get_mut(&role) {
+            scope.reader = weak.clone();
+        }
+        if let Some((scope, _)) = self.picker_countries.as_mut()
+            && scope.role == role
+        {
+            scope.reader = weak.clone();
+        }
+        if let Some((held, _, _)) = self.groups.get_mut(&role) {
+            *held = weak;
+        }
+    }
+
+    fn apply_analytics_shards(
+        &mut self,
+        role: Role,
+        from_revision: &str,
+        new_reader: Arc<Reader>,
+        ready_groups: &std::collections::BTreeSet<String>,
+    ) {
+        if ready_groups.is_empty() {
             return;
         }
-        let joins = match self.app.campaigns().slot(role).map(app_state::session::Slot::state) {
-            Some(Campaign::Open { recording, joins, following: None, .. }) if recording.revision == from_revision => joins.clone(),
-            _ => return,
-        };
-        let Some(reader) = self.readers.get(&role).cloned() else { return };
-        let path = reader.path();
-        if let Ok(Some((_, new_reader))) = io::attach_overlay_paths(&path, &reader, &joins, paths) {
-            self.readers.insert(role, Arc::new(new_reader));
-            self.readers_rev = self.readers_rev.wrapping_add(1);
-            self.prewarmed.remove(&role);
-            self.dashboard.refresh_not_up_to_date(role);
+        let matches_open = matches!(
+            self.app.campaigns().slot(role).map(app_state::session::Slot::state),
+            Some(Campaign::Open { recording, following: None, .. }) if recording.revision == from_revision
+        );
+        if !matches_open {
+            return;
+        }
+        self.rebind_reader_caches(role, &new_reader);
+        self.readers.insert(role, new_reader);
+        self.readers_rev = self.readers_rev.wrapping_add(1);
+        let retried = self.dashboard.refresh_not_up_to_date_for(role, ready_groups);
+        if retried || ready_groups.contains("map.engaged") {
             self.redraw = true;
         }
     }
@@ -8477,6 +8506,7 @@ impl Shell {
         let (path, joins, from_revision) = (reader.path(), joins.clone(), recording.revision.clone());
         let priority_groups = self.priority_groups_for(role);
         let reader = Arc::clone(reader);
+        let live_reader = Arc::new(std::sync::Mutex::new(Arc::clone(&reader)));
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
         let wake_progress = Arc::clone(&self.wake);
@@ -8487,9 +8517,26 @@ impl Shell {
         });
         let wake_shard = Arc::clone(&self.wake);
         let tx_shard = tx.clone();
-        let on_shard_ready = Arc::new(move |shard_path: PathBuf, _groups: Vec<String>| {
-            let _ = tx_shard.send(RefreshSignal::ShardReady(shard_path));
-            (wake_shard)();
+        let cancel_shard = Arc::clone(&cancel);
+        let shard_reader = Arc::clone(&live_reader);
+        let on_shard_ready = Arc::new(move |shard_path: PathBuf, groups: Vec<String>| {
+            if cancel_shard.load(std::sync::atomic::Ordering::Acquire) {
+                return;
+            }
+            let attached = {
+                let mut guard = shard_reader.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(next) = io::attach_overlay_path(&guard, &shard_path, &groups) {
+                    let next = Arc::new(next);
+                    *guard = Arc::clone(&next);
+                    Some(next)
+                } else {
+                    None
+                }
+            };
+            if let Some(updated) = attached {
+                let _ = tx_shard.send(RefreshSignal::ShardReady { reader: updated, groups });
+                (wake_shard)();
+            }
         });
         let wake_wait = Arc::clone(&self.wake);
         let tx_wait = tx.clone();
@@ -8592,6 +8639,7 @@ impl Shell {
             Ok(Ok((new_recording, new_reader))) => {
                 dashboard_base::stamps::first("analytics: current");
                 let new_reader = Arc::new(new_reader);
+                self.rebind_reader_caches(role, &new_reader);
                 self.readers.insert(role, Arc::clone(&new_reader));
                 self.readers_rev = self.readers_rev.wrapping_add(1);
                 self.prewarmed.remove(&role);
@@ -9262,11 +9310,12 @@ impl Shell {
         }
         let mut finished_refreshes = Vec::new();
         let mut updated_roles = Vec::new();
-        let mut ready_shards: Vec<(Role, String, Vec<PathBuf>)> = Vec::new();
+        let mut ready_shards: Vec<(Role, String, Arc<Reader>, std::collections::BTreeSet<String>)> = Vec::new();
         for (&role, entry) in &mut self.analytics_refreshes {
             let mut changed = false;
             let mut done = None;
-            let mut shards = Vec::new();
+            let mut latest_reader: Option<Arc<Reader>> = None;
+            let mut ready_groups = std::collections::BTreeSet::new();
             let prev_pct = entry.upgrade.progress.map(|fraction| (fraction.clamp(0.0, 1.0) * 100.0).round() as u32);
             let prev_waiting = entry.waiting;
             while let Some(signal) = next_refresh_signal(&entry.rx) {
@@ -9281,8 +9330,9 @@ impl Shell {
                         entry.waiting = false;
                         changed = true;
                     }
-                    RefreshSignal::ShardReady(path) => {
-                        shards.push(path);
+                    RefreshSignal::ShardReady { reader, groups } => {
+                        latest_reader = Some(reader);
+                        ready_groups.extend(groups);
                     }
                     RefreshSignal::Done(result) => {
                         done = Some(*result);
@@ -9290,8 +9340,10 @@ impl Shell {
                     }
                 }
             }
-            if !shards.is_empty() && done.is_none() {
-                ready_shards.push((role, entry.from_revision.clone(), shards));
+            if let Some(reader) = latest_reader
+                && done.is_none()
+            {
+                ready_shards.push((role, entry.from_revision.clone(), reader, ready_groups));
             }
             if changed {
                 let next_pct = entry.upgrade.progress.map(|fraction| (fraction.clamp(0.0, 1.0) * 100.0).round() as u32);
@@ -9304,8 +9356,8 @@ impl Shell {
                 finished_refreshes.push((role, entry.from_revision.clone(), result));
             }
         }
-        for (role, from_revision, paths) in ready_shards {
-            self.apply_analytics_shards(role, &from_revision, &paths);
+        for (role, from_revision, reader, groups) in ready_shards {
+            self.apply_analytics_shards(role, &from_revision, reader, &groups);
         }
         for role in updated_roles {
             let updating = self.analytics_updating_for(role);

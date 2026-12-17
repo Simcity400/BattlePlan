@@ -355,21 +355,44 @@ pub fn refresh_analytics(
 ) -> io::Result<Result<(Recording, Reader), replay::campaign::recorded::Views>> {
     off_frame();
     match reader.native().refresh_analytics(path, reader.id.clone(), joins, control, on_waiting)? {
-        Ok((opened, _)) => Ok(Ok(wrap_opened(path, opened))),
+        Ok((opened, _)) => {
+            let (recording, refreshed) = wrap_opened(path, opened);
+            *refreshed.countries.lock().unwrap_or_else(PoisonError::into_inner) =
+                reader.countries.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            *refreshed.idea_presets.lock().unwrap_or_else(PoisonError::into_inner) =
+                reader.idea_presets.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            Ok(Ok((recording, refreshed)))
+        }
         Err(views) => Ok(Err(views)),
     }
 }
 
-pub fn attach_overlay_paths(
-    path: &Path,
+pub fn attach_overlay_path(
     reader: &Reader,
-    joins: &app_state::session::Joins,
-    paths: &[PathBuf],
-) -> Result<Option<(Recording, Reader)>, String> {
-    match reader.native().attach_overlay_paths(path, reader.id.clone(), joins, paths)? {
-        Some(opened) => Ok(Some(wrap_opened(path, opened))),
-        None => Ok(None),
-    }
+    shard_path: &Path,
+    groups: &[String],
+) -> Option<Reader> {
+    off_frame();
+    let native = reader.native.attach_overlay_path(shard_path, groups)?;
+    let countries = reader.countries.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let idea_presets = reader.idea_presets.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let feed_counts = if groups.iter().any(|group| group == "politics.feed") {
+        std::collections::BTreeMap::new()
+    } else {
+        reader.feed_counts.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    };
+    Some(Reader {
+        id: reader.id.clone(),
+        path: std::sync::RwLock::new(reader.path()),
+        identity: reader.identity.clone(),
+        choices: reader.choices.clone(),
+        countries: Mutex::new(countries),
+        idea_presets: Mutex::new(idea_presets),
+        feed_counts: Mutex::new(feed_counts),
+        unheld: Arc::clone(&reader.unheld),
+        dlc: reader.dlc.clone(),
+        native,
+    })
 }
 
 fn wrap_opened(path: &Path, crate::native::Opened { native, mut recording, identity, choices }: crate::native::Opened) -> (Recording, Reader) {

@@ -581,7 +581,7 @@ fn epochs_close_by_the_rule(changes: &[[bool; 2]], rule: CloseRule, commits: &[b
             prop_assert!(span >= rule.floor.max(1), "column {} closed before the floor: {:?}", value, entry);
             prop_assert!(u64::from(entry.changes) >= threshold || span >= rule.ceiling, "column {} closed before the rule: {:?}", value, entry);
             if entry.last - 1 > entry.first {
-                let epoch = file.epoch(entry, entry.chunks()).expect("the epoch decodes");
+                let epoch = file.epoch(entry, crate::epoch::ALL_CHUNKS).expect("the epoch decodes");
                 let before = epoch.through(entry.last - 1) as u64;
                 let earlier = span - 1 >= rule.floor.max(1) && (before >= threshold || span - 1 >= rule.ceiling);
                 prop_assert!(!earlier, "column {} could have closed an hour earlier: {:?}", value, entry);

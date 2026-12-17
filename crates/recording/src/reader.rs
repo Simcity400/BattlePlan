@@ -83,7 +83,7 @@ pub(crate) struct Inner {
     pub limits: Limits,
     pub clock: Arc<dyn Clock>,
     pub branches: Branches,
-    pub cache: Cache,
+    pub cache: Arc<Cache>,
     pub lanes: Mutex<Lanes>,
     pub work: Work,
     pub lexicons: Vec<OnceLock<Lexicon>>,
@@ -156,9 +156,60 @@ impl Reader {
     }
 
     pub fn attach_overlays(&self, added: Vec<Arc<crate::file::File>>) -> Option<Reader> {
+        let primary = self.inner.primary_file.as_ref()?;
         let mut combined = self.inner.source.overlays().to_vec();
+        let stable_ids = primary.recording_file().root().forms.iter().all(|decl| !decl.derived);
+        let added_lex_runs: Vec<bool> = self
+            .inner
+            .source
+            .runs()
+            .iter()
+            .map(|run| added.iter().any(|ov| ov.lexicon_len(run.id) > 0))
+            .collect();
         combined.extend(added);
-        self.with_overlays(combined)
+        let source: Arc<dyn Source> = if combined.is_empty() {
+            Arc::clone(primary) as Arc<dyn Source>
+        } else {
+            Arc::new(crate::overlay::OverlaySource::new(Arc::clone(primary), combined))
+        };
+        let reused_cache = stable_ids.then(|| Arc::clone(&self.inner.cache));
+        let lexicons: Vec<OnceLock<Lexicon>> = self
+            .inner
+            .lexicons
+            .iter()
+            .zip(added_lex_runs)
+            .map(|(old, lex_changed)| {
+                let cell = OnceLock::new();
+                if !lex_changed
+                    && let Some(lex) = old.get()
+                {
+                    let _ = cell.set(lex.clone());
+                }
+                cell
+            })
+            .collect();
+        let marks: Vec<OnceLock<Result<Option<Marks>, Refused>>> = self
+            .inner
+            .marks
+            .iter()
+            .map(|old| {
+                let cell = OnceLock::new();
+                if let Some(held) = old.get() {
+                    let _ = cell.set(held.clone());
+                }
+                cell
+            })
+            .collect();
+        Some(Self::with_threads_primary_cached(
+            source,
+            Some(Arc::clone(primary)),
+            self.inner.limits,
+            Arc::clone(&self.inner.clock),
+            self.inner.threads.clone(),
+            reused_cache,
+            Some(lexicons),
+            Some(marks),
+        ))
     }
 
     pub fn primary_file(&self) -> Option<Arc<crate::file::File>> {
@@ -211,17 +262,32 @@ impl Reader {
         clock: Arc<dyn Clock>,
         threads: Threads,
     ) -> Reader {
+        Self::with_threads_primary_cached(source, primary_file, limits, clock, threads, None, None, None)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "internal Reader constructor sharing optional caches across overlay attachment")]
+    fn with_threads_primary_cached(
+        source: Arc<dyn Source>,
+        primary_file: Option<Arc<crate::file::File>>,
+        limits: Limits,
+        clock: Arc<dyn Clock>,
+        threads: Threads,
+        cache: Option<Arc<Cache>>,
+        lexicons: Option<Vec<OnceLock<Lexicon>>>,
+        marks: Option<Vec<OnceLock<Result<Option<Marks>, Refused>>>>,
+    ) -> Reader {
         let runs = source.runs();
         let branches = Branches::of(runs);
-        let lexicons = runs.iter().map(|_| OnceLock::new()).collect();
-        let marks = runs.iter().map(|_| OnceLock::new()).collect();
+        let lexicons = lexicons.filter(|v| v.len() == runs.len()).unwrap_or_else(|| runs.iter().map(|_| OnceLock::new()).collect());
+        let marks = marks.filter(|v| v.len() == runs.len()).unwrap_or_else(|| runs.iter().map(|_| OnceLock::new()).collect());
+        let cache = cache.unwrap_or_else(|| Arc::new(Cache::new(limits.epoch_cache)));
         let inner = Inner {
             revision: source.revision(),
             primary_file,
             limits,
             clock,
             branches,
-            cache: Cache::new(limits.epoch_cache),
+            cache,
             lanes: Mutex::new(Lanes::default()),
             work: Work::default(),
             lexicons,

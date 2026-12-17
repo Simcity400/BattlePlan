@@ -2958,3 +2958,122 @@ fn overlay_source_merges_multiple_form_overlays_and_shifts_lexicon_reasons() {
     assert_eq!(reader_ab.text(run, b_reason), Some("overlay-b-reason"));
     assert_eq!(reader_ab.text(run, crate::StringId(0)), Some("primary-reason"));
 }
+
+#[test]
+fn point_reads_find_keys_born_past_the_snapshot_chunk_boundary_across_parts() {
+    use std::borrow::Cow;
+    use recording_format::{Carry, Class, ColumnKind, FileWriter, FormDecl, FormKind, Refresh, RunStart, Seed, StartReason, TableSpec};
+
+    let mut w = FileWriter::create(Vec::new()).expect("writer");
+    let form = w.form(FormDecl::derived("test.chunk_boundary".into(), FormKind::Points, Carry::None, Seed::Branch, true, 1));
+    let run = RunId(0);
+    let start = RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None };
+    let table_id = TableId::Form(form);
+    let table_at = {
+        let started = w.begin_run(run, start).expect("begin run");
+        started.declare(TableSpec::state(
+            table_id,
+            Refresh::Hourly,
+            false,
+            &[
+                (ColumnKind::Number, Class::Hourly),
+                (ColumnKind::Number, Class::Rare),
+                (ColumnKind::Bytes, Class::Rare),
+            ],
+        ))
+    };
+    let snapshot_keys = recording_format::epoch::CHUNK;
+    let total_hours = 16;
+
+    {
+        let held = w.run(run).expect("run open");
+        let table = held.state(table_at).expect("table");
+        table.standing(recording_format::Standing::Complete);
+        for k in 0..snapshot_keys {
+            let ord = table.born((k + 1) as u128);
+            table.set(ord, 0, recording_format::Cell::number(k as i64));
+            table.set(ord, 1, recording_format::Cell::number((k * 3) as i64));
+            let text = format!("init-{k}");
+            table.set(ord, 2, recording_format::Cell::Value(recording_format::Value::Bytes(text.as_bytes())));
+        }
+    }
+    w.end_hour(run, 0).expect("hour 0");
+    w.commit().expect("commit snapshot part");
+
+    for hour in 1..total_hours {
+        {
+            let held = w.run(run).expect("run open");
+            let table = held.state(table_at).expect("table");
+            table.standing(recording_format::Standing::Complete);
+            for k in 0..32 {
+                table.set(k as u32, 0, recording_format::Cell::number((k as i64) + i64::from(hour) * 10));
+            }
+            if hour == 1 {
+                for extra in 0..6 {
+                    let ord = table.born((snapshot_keys + extra + 1) as u128);
+                    table.set(ord, 0, recording_format::Cell::number(10_000 + extra as i64));
+                    table.set(ord, 1, recording_format::Cell::number(20_000 + extra as i64));
+                    let text = format!("born-p1-{extra}");
+                    table.set(ord, 2, recording_format::Cell::Value(recording_format::Value::Bytes(text.as_bytes())));
+                }
+            } else if hour == 9 {
+                let ord = table.born((snapshot_keys + 7) as u128);
+                table.set(ord, 0, recording_format::Cell::number(30_000));
+                table.set(ord, 1, recording_format::Cell::number(40_000));
+                table.set(ord, 2, recording_format::Cell::Value(recording_format::Value::Bytes(b"born-p2-late")));
+            }
+            if hour >= 2 {
+                table.set(snapshot_keys as u32, 0, recording_format::Cell::number(10_000 + i64::from(hour) * 100));
+                let text = format!("upd-h{hour}");
+                table.set(snapshot_keys as u32, 2, recording_format::Cell::Value(recording_format::Value::Bytes(text.as_bytes())));
+            }
+        }
+        w.end_hour(run, hour).expect("end hour");
+        if hour == 5 {
+            w.commit().expect("commit mid-epoch part");
+        }
+    }
+    w.finish_run(run).expect("finish");
+
+    let reader = Reader::open(Arc::new(w.into_sink()), Limits::ASSIGNED).expect("open");
+    let line = reader.line(0, &Choices::default()).expect("line");
+    let generation = Generation::new(0);
+    let late_keys = [
+        (snapshot_keys + 1) as u128,
+        (snapshot_keys + 6) as u128,
+        (snapshot_keys + 7) as u128,
+    ];
+
+    for hour in [1, 5, 9, total_hours - 1] {
+        let at = reader_at(&reader, &line, hour);
+        for field in [Field::Value(0), Field::Value(1), Field::Value(2)] {
+            let col = ColumnId { table: table_id, field };
+            let mut full_b = reader.batch(&generation);
+            let full_s = full_b.column(&at, col, Keys::All);
+            let full = full_b.run(None).take(full_s).expect("full read");
+
+            let mut pt_b = reader.batch(&generation);
+            let pt_s = pt_b.column(&at, col, Keys::Listed(&late_keys));
+            let pt = pt_b.run(None).take(pt_s).expect("point read");
+
+            let mut ch_b = reader.batch(&generation);
+            let ch_s = ch_b.column(&at, col, Keys::Chunks(1..2));
+            let ch = ch_b.run(None).take(ch_s).expect("chunk read");
+
+            for &k in &late_keys {
+                assert_eq!(pt.values.get(k), full.values.get(k), "listed hour {hour} field {field:?} key {k}");
+                assert_eq!(ch.values.get(k), full.values.get(k), "chunk hour {hour} field {field:?} key {k}");
+            }
+        }
+    }
+    let final_at = reader_at(&reader, &line, total_hours - 1);
+    let mut pt_b = reader.batch(&generation);
+    let s0 = pt_b.column(&final_at, ColumnId { table: table_id, field: Field::Value(0) }, Keys::Listed(&late_keys));
+    let s2 = pt_b.column(&final_at, ColumnId { table: table_id, field: Field::Value(2) }, Keys::Listed(&late_keys));
+    let mut ans = pt_b.run(None);
+    assert_eq!(ans.take(s0).expect("s0").values.get((snapshot_keys + 7) as u128), Cell::Value(Scalar::Int(30_000)));
+    assert_eq!(
+        ans.take(s2).expect("s2").values.get((snapshot_keys + 7) as u128),
+        Cell::Value(Scalar::Bytes(Cow::Borrowed(b"born-p2-late")))
+    );
+}

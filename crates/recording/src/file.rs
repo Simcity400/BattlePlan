@@ -1552,7 +1552,7 @@ impl File {
         }
         let run_first = self.dir(run)?.start.first;
         let mut sink = Sink { convert: Convert { kind, alive: column.field == Field::Alive, run_first, reason_offset }, epoch: None };
-        match self.file.epoch_into(entry, chunks.within(entry.chunks()), &mut sink) {
+        match self.file.epoch_into(entry, chunks.first..chunks.end, &mut sink) {
             Ok(()) => sink.epoch.ok_or_else(|| damaged(format!("{} from hour {}: an epoch decoded nothing", info.title, entry.first))),
             Err(error) => Err(damaged_epoch(error, &info.title, entry.first)),
         }
@@ -1566,7 +1566,7 @@ impl File {
         }
         let run_first = self.dir(run)?.start.first;
         let mut sink = Points { convert: Convert { kind, alive: column.field == Field::Alive, run_first, reason_offset }, wanted, hour, at: 0, held: vec![Cell::Absent; wanted.len()] };
-        self.file.epoch_into_chunks_upto(entry, chunks.within(entry.chunks()), hour, &mut sink).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
+        self.file.epoch_into_chunks_upto(entry, chunks.first..chunks.end, hour, &mut sink).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
         Ok(sink.held)
     }
 

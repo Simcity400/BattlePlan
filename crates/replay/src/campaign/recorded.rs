@@ -170,6 +170,7 @@ pub struct OpenControl {
     pub wanted_groups: Option<BTreeSet<String>>,
     pub priority_groups: BTreeSet<String>,
     pub on_shard_ready: Option<ShardReady>,
+    pub cache_root: Option<PathBuf>,
 }
 
 pub fn is_cancelled(error: &io::Error) -> bool {
@@ -306,7 +307,11 @@ impl Recorded {
     }
 
     pub fn open_path_immediate(path: &Path, threads: Threads) -> io::Result<Self> {
-        Self::open_saved_from(path, None, threads)
+        Self::open_saved_from(path, None, threads, None)
+    }
+
+    pub fn open_path_immediate_in(path: &Path, threads: Threads, cache_root: Option<&Path>) -> io::Result<Self> {
+        Self::open_saved_from(path, None, threads, cache_root)
     }
 
     pub fn is_refresh_active(path: &Path) -> bool {
@@ -335,7 +340,7 @@ impl Recorded {
         let _guard = refresh_lock::acquire(path, control.cancel.as_deref(), on_waiting)?;
         match refresh_locked(path, control, opened)? {
             RefreshOutcome::Unchanged => {
-                let recorded = Self::open_saved_from(path, None, threads)?;
+                let recorded = Self::open_saved_from(path, None, threads, control.cache_root.as_deref())?;
                 Ok(Refreshed::Updated { recorded: Box::new(recorded), replaced_in_place: false })
             }
             RefreshOutcome::Kept(views) => Ok(Refreshed::Kept(views)),
@@ -350,7 +355,7 @@ impl Recorded {
         _on_waiting: impl Fn(),
     ) -> io::Result<Refreshed> {
         check_cancelled(control.cancel.as_deref())?;
-        let recorded = Self::open_saved_from(path, None, threads)?;
+        let recorded = Self::open_saved_from(path, None, threads, control.cache_root.as_deref())?;
         Ok(Refreshed::Updated { recorded: Box::new(recorded), replaced_in_place: false })
     }
 
@@ -363,20 +368,39 @@ impl Recorded {
                 added.push(ov);
             }
         }
+        self.attach_overlays(added)
+    }
+
+    #[cfg(feature = "recording")]
+    pub fn attach_overlay_path_for_groups(&self, path: &Path, groups: &[String]) -> Option<Self> {
+        let primary = self.reader.primary_file()?;
+        let ov = recorder_forms::local_cache::open_valid_overlay_for_groups(primary.recording_file(), path, groups)?;
+        self.attach_overlays(vec![ov])
+    }
+
+    #[cfg(feature = "recording")]
+    pub fn attach_overlays(&self, added: Vec<Arc<recording::RecordingSource>>) -> Option<Self> {
         if added.is_empty() {
             return None;
         }
+        let primary = self.reader.primary_file()?;
+        let stable_cache = primary.recording_file().root().forms.iter().all(|decl| !decl.derived);
         let new_reader = self.reader.attach_overlays(added)?;
-        let mut lines = BTreeMap::new();
-        for run in &new_reader.branches().runs {
-            if run.last < run.first {
-                continue;
+        let lines = if stable_cache {
+            self.lines.clone()
+        } else {
+            let mut rebuilt = BTreeMap::new();
+            for run in &new_reader.branches().runs {
+                if run.last < run.first {
+                    continue;
+                }
+                let alone = Choices { parents: BTreeMap::from([(run.id, None)]) };
+                if let Ok(line) = new_reader.line(BranchId::from(run.id.0), &alone) {
+                    rebuilt.insert(run.id.0, line);
+                }
             }
-            let alone = Choices { parents: BTreeMap::from([(run.id, None)]) };
-            if let Ok(line) = new_reader.line(BranchId::from(run.id.0), &alone) {
-                lines.insert(run.id.0, line);
-            }
-        }
+            rebuilt
+        };
         let missing = recorder_forms::local_cache::missing_groups(&new_reader);
         let views = if missing.is_empty() {
             Views::Current
@@ -441,9 +465,9 @@ impl Recorded {
         }
     }
 
-    fn open_saved_from(path: &Path, fallback: Option<PathBuf>, threads: Threads) -> io::Result<Self> {
+    fn open_saved_from(path: &Path, fallback: Option<PathBuf>, threads: Threads, cache_root: Option<&Path>) -> io::Result<Self> {
         let views = fallback.is_some().then_some(Views::ThisSession);
-        Self::open_revision(path, fallback, Which::Saved, threads, views)
+        Self::open_revision(path, fallback, Which::Saved, threads, views, cache_root)
     }
 
     pub fn open_path_cli(path: &Path) -> io::Result<Self> {
@@ -533,11 +557,11 @@ impl Recorded {
         #[cfg(not(feature = "recording"))]
         let (fallback, replaced_in_place, views): (Option<PathBuf>, bool, Option<Views>) = (None, false, Some(Views::Current));
 
-        let recorded = Self::open_revision(path, fallback, which, threads, views)?;
+        let recorded = Self::open_revision(path, fallback, which, threads, views, control.cache_root.as_deref())?;
         Ok((recorded, replaced_in_place))
     }
 
-    fn open_revision(path: &Path, fallback: Option<PathBuf>, which: Which, threads: Threads, views: Option<Views>) -> io::Result<Self> {
+    fn open_revision(path: &Path, fallback: Option<PathBuf>, which: Which, threads: Threads, views: Option<Views>, cache_root: Option<&Path>) -> io::Result<Self> {
         let file: Arc<dyn ReadAt + Send + Sync> = match fallback {
             Some(temp) => Arc::new(TempReadFile::open(temp)?),
             None => Arc::new(file::PooledFile::open(path)?),
@@ -553,7 +577,7 @@ impl Recorded {
             Which::Saved => newest.saved.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, NotSaved))?,
         };
         let held: Arc<dyn ReadAt + Send + Sync> = Arc::new(Upto { file, length: revision.length });
-        let mut recorded = Self::read(held, newest.campaign.unwrap_or_default(), threads, newest.damaged_roots)?;
+        let mut recorded = Self::read_in(held, newest.campaign.unwrap_or_default(), threads, newest.damaged_roots, cache_root)?;
         if recorded.revision != revision {
             return Err(invalid_static("the recording changed while it was opened"));
         }
@@ -563,15 +587,21 @@ impl Recorded {
     }
 
     pub fn from_bytes(bytes: Vec<u8>, campaign_id: Vec<u8>) -> io::Result<Self> {
-        Self::read(Arc::new(bytes), campaign_id, Threads::Global, 0)
+        Self::read_in(Arc::new(bytes), campaign_id, Threads::Global, 0, None)
     }
 
-    fn read(held: Arc<dyn ReadAt + Send + Sync>, campaign_id: Vec<u8>, threads: Threads, damaged_roots: usize) -> io::Result<Self> {
+    fn read_in(held: Arc<dyn ReadAt + Send + Sync>, campaign_id: Vec<u8>, threads: Threads, damaged_roots: usize, cache_root: Option<&Path>) -> io::Result<Self> {
         let primary = Reader::open_source(held).map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused))?;
         #[cfg(feature = "recording")]
-        let overlays = recorder_forms::local_cache::load_overlays(primary.recording_file());
+        let overlays = match cache_root {
+            Some(root) => recorder_forms::local_cache::load_overlays_in(root, primary.recording_file()),
+            None => recorder_forms::local_cache::load_overlays(primary.recording_file()),
+        };
         #[cfg(not(feature = "recording"))]
-        let overlays = Vec::new();
+        let overlays = {
+            let _ = cache_root;
+            Vec::new()
+        };
         let reader = Reader::open_with_overlays(primary, overlays, Limits::ASSIGNED, threads);
         let file = reader.file().ok_or_else(|| invalid_static("the reader opened no recording file"))?;
         let revision = file.revision();
@@ -932,6 +962,7 @@ fn cache_options_from(control: &OpenControl, wanted_groups: BTreeSet<String>) ->
         cancel: control.cancel.clone(),
         progress,
         on_shard_ready: control.on_shard_ready.clone(),
+        cache_root: control.cache_root.clone(),
     }
 }
 
@@ -950,11 +981,19 @@ fn refresh_locked(path: &Path, control: &OpenControl, opened: Option<&Recorded>)
         Err(error) => return Ok(RefreshOutcome::Kept(Views::NotUpdated(error.to_string()))),
     };
     let src = &source.file;
+    if let Some(opened) = opened
+        && src.revision() != opened.revision
+    {
+        return Ok(RefreshOutcome::Kept(Views::NotUpdated("The recording changed while its analytics were updating".to_owned())));
+    }
     if src.runs().is_empty() {
         return Ok(RefreshOutcome::Unchanged);
     }
     let wanted = control.wanted_groups.clone().unwrap_or_else(recorder_forms::cache::all_group_names);
-    let already = recorder_forms::local_cache::cached_groups_on_disk(src);
+    let already = match control.cache_root.as_deref() {
+        Some(root) => recorder_forms::local_cache::cached_groups_on_disk_in(root, src),
+        None => recorder_forms::local_cache::cached_groups_on_disk(src),
+    };
     if wanted.is_subset(&already) {
         return Ok(RefreshOutcome::Unchanged);
     }
@@ -1377,9 +1416,10 @@ mod open_refresh_tests {
         dir
     }
 
-    fn clean_cache(path: &Path) {
-        if let Ok(src) = file::open_reading(path) {
-            let _ = std::fs::remove_dir_all(recorder_forms::local_cache::recording_dir(&src));
+    fn test_control(cache: &Path) -> OpenControl {
+        OpenControl {
+            cache_root: Some(cache.to_path_buf()),
+            ..OpenControl::default()
         }
     }
 
@@ -1419,6 +1459,7 @@ mod open_refresh_tests {
     #[test]
     fn open_path_with_reports_progress_and_caches_derived_forms_locally() {
         let dir = scratch_dir("progress");
+        let cache = scratch_dir("progress-cache");
         let path = dir.join("campaign.battleplan");
         write_recording(&path, "progress");
         let original_bytes = std::fs::read(&path).expect("read original bytes");
@@ -1429,7 +1470,7 @@ mod open_refresh_tests {
             progress: Some(Arc::new(move |update| {
                 let _ = tx.send(update);
             })),
-            ..OpenControl::default()
+            ..test_control(&cache)
         };
         let (recorded, replaced) = Recorded::open_path_reporting(&path, &control).expect("open builds local form cache");
         drop(control);
@@ -1444,30 +1485,31 @@ mod open_refresh_tests {
         assert_eq!(last.hours_done, last.hours_total);
         assert!(last.hours_total >= 4);
 
-        let warm = Recorded::open_path_immediate(&path, Threads::Global).expect("warm reopen");
+        let warm = Recorded::open_path_immediate_in(&path, Threads::Global, Some(&cache)).expect("warm reopen");
         assert_eq!(warm.views, Views::Current, "warm reopen loads cached overlays immediately");
         drop(warm);
         drop(recorded);
-        clean_cache(&path);
+        let _ = std::fs::remove_dir_all(&cache);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_stale_recording_still_open_for_recording_opens_with_its_views_kept_and_says_so() {
         let dir = scratch_dir("still-recording");
+        let cache = scratch_dir("still-recording-cache");
         let path = dir.join("campaign.battleplan");
         write_root_changing(&path, "still-recording", |root, runs| {
             root.open = runs.to_vec();
             root.finished = None;
         });
         let original_bytes = std::fs::read(&path).expect("read original bytes");
-        let (recorded, replaced) = Recorded::open_path_reporting(&path, &OpenControl::default()).expect("a recording still open for recording opens");
+        let (recorded, replaced) = Recorded::open_path_reporting(&path, &test_control(&cache)).expect("a recording still open for recording opens");
         assert!(!replaced, "a file the recorder may still write is never rewritten on open");
         assert_eq!(recorded.views, Views::StillRecording, "its views stay uncached while open");
         assert_eq!(recorded.hour_span(), Some((10, 13)));
         drop(recorded);
         assert_eq!(std::fs::read(&path).expect("read after open"), original_bytes, "the file is untouched");
-        clean_cache(&path);
+        let _ = std::fs::remove_dir_all(&cache);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1482,13 +1524,13 @@ mod open_refresh_tests {
         let err = rebuild_forms_file(&path, &alias, &recorder_forms::rebuild::RebuildOptions::default()).unwrap_err();
         assert!(std::fs::read(&path).unwrap() == original, "the input must survive a refused rebuild");
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
-        clean_cache(&path);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn refresh_respects_the_saved_revision_when_a_closed_run_has_an_unsaved_tail() {
         let dir = scratch_dir("unsaved");
+        let cache = scratch_dir("unsaved-cache");
         let path = dir.join("campaign.battleplan");
         write_recording(&path, "unsaved");
         let saved = file::newest(&path).unwrap().revision;
@@ -1497,12 +1539,12 @@ mod open_refresh_tests {
         assert_eq!(file::newest(&path).unwrap().saved, Some(saved));
         let original = std::fs::read(&path).unwrap();
 
-        let (opened, replaced) = Recorded::open_path_reporting(&path, &OpenControl::default()).unwrap();
+        let (opened, replaced) = Recorded::open_path_reporting(&path, &test_control(&cache)).unwrap();
         assert_eq!(opened.revision(), saved, "opening must never publish an unsaved revision");
         assert!(!replaced);
         assert_eq!(opened.views, Views::StillRecording);
         drop(opened);
-        let immediate = Recorded::open_path_immediate(&path, Threads::Global).unwrap();
+        let immediate = Recorded::open_path_immediate_in(&path, Threads::Global, Some(&cache)).unwrap();
         assert_eq!(immediate.views, Views::StillRecording);
         drop(immediate);
         assert!(refresh_if_stale(&path).unwrap().is_none());
@@ -1514,7 +1556,7 @@ mod open_refresh_tests {
         let root = damaged.len() - recording_format::envelope::FOOTER_BYTES - 2;
         damaged[root] ^= 0x5a;
         std::fs::write(&path, &damaged).unwrap();
-        let (opened, replaced) = Recorded::open_path_reporting(&path, &OpenControl::default()).unwrap();
+        let (opened, replaced) = Recorded::open_path_reporting(&path, &test_control(&cache)).unwrap();
         assert_eq!(opened.revision(), saved);
         assert_eq!(opened.damaged_parts, 1);
         assert!(matches!(opened.views, Views::NotUpdated(_)));
@@ -1526,13 +1568,14 @@ mod open_refresh_tests {
         assert!(!copy.exists());
         assert!(live::save_recording(&path, b"open-refresh-unsaved").is_err(), "the earlier save must not acknowledge a damaged continuation");
         assert!(std::fs::read(&path).unwrap() == damaged);
-        clean_cache(&path);
+        let _ = std::fs::remove_dir_all(&cache);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn refresh_respects_a_new_revision_committed_while_folding() {
         let dir = scratch_dir("new-revision");
+        let cache = scratch_dir("new-revision-cache");
         let path = dir.join("campaign.battleplan");
         write_recording(&path, "new-revision");
         let written = Arc::new(std::sync::OnceLock::new());
@@ -1543,36 +1586,40 @@ mod open_refresh_tests {
             progress: Some(Arc::new(move |_| {
                 committed.get_or_init(|| live::revise(&writing, None, None, true).unwrap());
             })),
-            ..OpenControl::default()
+            ..test_control(&cache)
         };
         let refreshed = Recorded::refresh_in_background(&path, Threads::Global, &control, || {}).unwrap();
         assert_eq!(file::newest(&path).unwrap().revision, *written.get().unwrap());
         assert!(matches!(refreshed, Refreshed::Kept(_)));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        clean_cache(&path);
+        let _ = std::fs::remove_dir_all(&cache);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn refresh_respects_the_recorder_taking_up_a_closed_file() {
         let dir = scratch_dir("writer");
+        let cache = scratch_dir("writer-cache");
         let path = dir.join("campaign.battleplan");
         write_recording(&path, "writer");
         let writer = live::LiveWriter::open_with(&path, "resumed", 1, recorder_derive::writers()).unwrap();
         let original = file::newest(&path).unwrap().revision;
-        let refreshed = Recorded::refresh_in_background(&path, Threads::Global, &OpenControl::default(), || {}).unwrap();
+        let refreshed = Recorded::refresh_in_background(&path, Threads::Global, &test_control(&cache), || {}).unwrap();
         assert_eq!(file::newest(&path).unwrap().revision, original);
         assert!(matches!(refreshed, Refreshed::Kept(Views::StillRecording)));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         drop(writer);
-        assert!(refresh_if_stale(&path).unwrap().is_some(), "the file can update once the writer lets go");
-        clean_cache(&path);
+        let after = Recorded::refresh_in_background(&path, Threads::Global, &test_control(&cache), || {}).unwrap();
+        assert!(matches!(after, Refreshed::Updated { ref recorded, .. } if recorded.views == Views::Current), "the file can update once the writer lets go");
+        drop(after);
+        let _ = std::fs::remove_dir_all(&cache);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn refresh_respects_a_replacement_at_the_same_path_even_with_the_same_revision() {
         let dir = scratch_dir("replacement");
+        let cache = scratch_dir("replacement-cache");
         let path = dir.join("campaign.battleplan");
         write_recording(&path, "replacement");
         let original = file::newest(&path).unwrap().revision;
@@ -1587,19 +1634,20 @@ mod open_refresh_tests {
                     std::fs::rename(copy, &destination).unwrap();
                 });
             })),
-            ..OpenControl::default()
+            ..test_control(&cache)
         };
         let refreshed = Recorded::refresh_in_background(&path, Threads::Global, &control, || {}).unwrap();
         assert_eq!(file::newest(&path).unwrap().revision, original);
         assert!(matches!(refreshed, Refreshed::Kept(_)));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        clean_cache(&path);
+        let _ = std::fs::remove_dir_all(&cache);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn open_path_with_cancel_aborts_and_keeps_original_intact() {
         let dir = scratch_dir("cancel");
+        let cache = scratch_dir("cancel-cache");
         let path = dir.join("campaign.battleplan");
         write_recording(&path, "cancel");
         let original_bytes = std::fs::read(&path).expect("read original bytes");
@@ -1611,7 +1659,7 @@ mod open_refresh_tests {
             progress: Some(Arc::new(move |_| {
                 trigger.store(true, Ordering::Release);
             })),
-            ..OpenControl::default()
+            ..test_control(&cache)
         };
         let err = match Recorded::open_path_with(&path, &control) {
             Ok(_) => panic!("cancelled open must not succeed"),
@@ -1619,13 +1667,14 @@ mod open_refresh_tests {
         };
         assert!(is_cancelled(&err), "expected cancellation error, got: {err}");
         assert_eq!(std::fs::read(&path).expect("read after cancel"), original_bytes, "original file must stay intact on cancel");
-        clean_cache(&path);
+        let _ = std::fs::remove_dir_all(&cache);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn open_path_with_readonly_file_caches_persistently_and_keeps_original_intact() {
         let dir = scratch_dir("readonly");
+        let cache = scratch_dir("readonly-cache");
         let path = dir.join("campaign.battleplan");
         write_recording(&path, "readonly");
         let original_bytes = std::fs::read(&path).expect("read original bytes");
@@ -1641,7 +1690,7 @@ mod open_refresh_tests {
             progress: Some(Arc::new(move |update| {
                 let _ = tx.send(update);
             })),
-            ..OpenControl::default()
+            ..test_control(&cache)
         };
         let opened = Recorded::open_path_reporting(&path, &control);
         drop(control);
@@ -1658,17 +1707,18 @@ mod open_refresh_tests {
         let updates: Vec<_> = rx.try_iter().collect();
         assert!(!updates.is_empty(), "cache build delivers progress updates");
         drop(recorded);
-        clean_cache(&path);
+        let _ = std::fs::remove_dir_all(&cache);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn immediate_open_returns_stale_and_background_refresh_streams_shards_and_updates() {
         let dir = scratch_dir("bg-replace");
+        let cache = scratch_dir("bg-replace-cache");
         let path = dir.join("campaign.battleplan");
         write_recording(&path, "bg-replace");
 
-        let opened_now = Recorded::open_path_immediate(&path, Threads::Global).expect("immediate open succeeds");
+        let opened_now = Recorded::open_path_immediate_in(&path, Threads::Global, Some(&cache)).expect("immediate open succeeds");
         assert!(
             matches!(opened_now.views, Views::Stale { stale_groups, total_groups } if stale_groups >= 1 && total_groups >= stale_groups),
             "expected Stale views, got {:?}",
@@ -1686,7 +1736,7 @@ mod open_refresh_tests {
             on_shard_ready: Some(Arc::new(move |shard_path, _groups| {
                 let _ = shard_tx.send(shard_path);
             })),
-            ..OpenControl::default()
+            ..test_control(&cache)
         };
         let refreshed = Recorded::refresh_from_reader(&path, Threads::Global, &control, || {}, Some(&opened_now)).expect("background refresh succeeds while initial handle is open");
         drop(control);
@@ -1716,13 +1766,14 @@ mod open_refresh_tests {
         drop(attached);
         drop(updated);
         drop(opened_now);
-        clean_cache(&path);
+        let _ = std::fs::remove_dir_all(&cache);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn still_recording_immediate_open_and_background_refresh_leave_file_untouched() {
         let dir = scratch_dir("bg-still-recording");
+        let cache = scratch_dir("bg-still-recording-cache");
         let path = dir.join("campaign.battleplan");
         write_root_changing(&path, "bg-still-recording", |root, runs| {
             root.open = runs.to_vec();
@@ -1730,20 +1781,21 @@ mod open_refresh_tests {
         });
         let original_bytes = std::fs::read(&path).expect("read original bytes");
 
-        let opened_now = Recorded::open_path_immediate(&path, Threads::Global).expect("still recording opens immediately");
+        let opened_now = Recorded::open_path_immediate_in(&path, Threads::Global, Some(&cache)).expect("still recording opens immediately");
         assert_eq!(opened_now.views, Views::StillRecording);
 
-        let refreshed = Recorded::refresh_in_background(&path, Threads::Global, &OpenControl::default(), || {}).expect("refresh returns kept");
+        let refreshed = Recorded::refresh_in_background(&path, Threads::Global, &test_control(&cache), || {}).expect("refresh returns kept");
         assert!(matches!(refreshed, Refreshed::Kept(Views::StillRecording)));
         drop(opened_now);
         assert_eq!(std::fs::read(&path).expect("read after"), original_bytes);
-        clean_cache(&path);
+        let _ = std::fs::remove_dir_all(&cache);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn background_refresh_cancel_aborts_and_keeps_original_intact() {
         let dir = scratch_dir("bg-cancel");
+        let cache = scratch_dir("bg-cancel-cache");
         let path = dir.join("campaign.battleplan");
         write_recording(&path, "bg-cancel");
         let original_bytes = std::fs::read(&path).expect("read original bytes");
@@ -1755,7 +1807,7 @@ mod open_refresh_tests {
             progress: Some(Arc::new(move |_| {
                 trigger.store(true, Ordering::Release);
             })),
-            ..OpenControl::default()
+            ..test_control(&cache)
         };
         let err = match Recorded::refresh_in_background(&path, Threads::Global, &control, || {}) {
             Ok(_) => panic!("cancelled background refresh must return Interrupted"),
@@ -1770,23 +1822,25 @@ mod open_refresh_tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(entries, vec!["campaign.battleplan".to_owned()]);
-        clean_cache(&path);
+        let _ = std::fs::remove_dir_all(&cache);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn two_windows_on_one_recording_serialize_and_second_reuses_first_cache() {
         let dir = scratch_dir("bg-two-windows");
+        let cache = scratch_dir("bg-two-windows-cache");
         let path = dir.join("campaign.battleplan");
         write_recording(&path, "bg-two-windows");
 
-        let win1_open = Recorded::open_path_immediate(&path, Threads::Global).expect("window 1 opens immediately");
+        let win1_open = Recorded::open_path_immediate_in(&path, Threads::Global, Some(&cache)).expect("window 1 opens immediately");
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         let entered_tx = std::sync::Mutex::new(Some(entered_tx));
         let release_rx = std::sync::Mutex::new(Some(release_rx));
 
         let path1 = path.clone();
+        let cache1 = cache.clone();
         let first = std::thread::spawn(move || {
             let control = OpenControl {
                 cancel: None,
@@ -1798,14 +1852,14 @@ mod open_refresh_tests {
                         let _ = rx.recv();
                     }
                 })),
-                ..OpenControl::default()
+                ..test_control(&cache1)
             };
             Recorded::refresh_in_background(&path1, Threads::Global, &control, || {})
         });
 
         entered_rx.recv().expect("window 1 entered cache build");
         assert!(Recorded::is_refresh_active(&path), "refresh lock must be visible while window 1 builds cache");
-        let win2_open = Recorded::open_path_immediate(&path, Threads::Global).expect("window 2 opens immediately while window 1 updates");
+        let win2_open = Recorded::open_path_immediate_in(&path, Threads::Global, Some(&cache)).expect("window 2 opens immediately while window 1 updates");
         assert_eq!(win2_open.views, Views::Updating, "window 2 sees that an update is already running");
 
         let waited = Arc::new(AtomicBool::new(false));
@@ -1815,13 +1869,14 @@ mod open_refresh_tests {
         let win2_progress = Arc::new(AtomicU64::new(0));
         let win2_progress_cb = Arc::clone(&win2_progress);
         let path2 = path.clone();
+        let cache2 = cache.clone();
         let second = std::thread::spawn(move || {
             let control = OpenControl {
                 cancel: None,
                 progress: Some(Arc::new(move |_| {
                     win2_progress_cb.fetch_add(1, Ordering::Relaxed);
                 })),
-                ..OpenControl::default()
+                ..test_control(&cache2)
             };
             Recorded::refresh_in_background(&path2, Threads::Global, &control, move || {
                 waited_flag.store(true, Ordering::Release);
@@ -1845,13 +1900,14 @@ mod open_refresh_tests {
         drop(r2);
         drop(win2_open);
         drop(win1_open);
-        clean_cache(&path);
+        let _ = std::fs::remove_dir_all(&cache);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn two_windows_second_takes_over_when_first_cancels() {
         let dir = scratch_dir("bg-two-windows-takeover");
+        let cache = scratch_dir("bg-two-windows-takeover-cache");
         let path = dir.join("campaign.battleplan");
         write_recording(&path, "bg-two-windows-takeover");
 
@@ -1863,6 +1919,7 @@ mod open_refresh_tests {
         let cancel1_cb = Arc::clone(&cancel1);
 
         let path1 = path.clone();
+        let cache1 = cache.clone();
         let first = std::thread::spawn(move || {
             let control = OpenControl {
                 cancel: Some(cancel1_cb),
@@ -1874,7 +1931,7 @@ mod open_refresh_tests {
                         let _ = rx.recv();
                     }
                 })),
-                ..OpenControl::default()
+                ..test_control(&cache1)
             };
             Recorded::refresh_in_background(&path1, Threads::Global, &control, || {})
         });
@@ -1883,8 +1940,9 @@ mod open_refresh_tests {
         let (wait_tx, wait_rx) = mpsc::channel();
         let wait_tx = std::sync::Mutex::new(Some(wait_tx));
         let path2 = path.clone();
+        let cache2 = cache.clone();
         let second = std::thread::spawn(move || {
-            Recorded::refresh_in_background(&path2, Threads::Global, &OpenControl::default(), move || {
+            Recorded::refresh_in_background(&path2, Threads::Global, &test_control(&cache2), move || {
                 if let Some(tx) = wait_tx.lock().unwrap().take() {
                     let _ = tx.send(());
                 }
@@ -1901,13 +1959,14 @@ mod open_refresh_tests {
         assert!(matches!(r2, Refreshed::Updated { ref recorded, replaced_in_place: false } if recorded.views == Views::Current));
         assert!(!Recorded::is_refresh_active(&path));
         drop(r2);
-        clean_cache(&path);
+        let _ = std::fs::remove_dir_all(&cache);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn failed_background_refresh_keeps_original_intact_and_reports_not_updated() {
         let dir = scratch_dir("bg-failed");
+        let cache = scratch_dir("bg-failed-cache");
         let path = dir.join("campaign.battleplan");
         write_root_changing(&path, "bg-failed", |root, _| {
             if let Some(named) = root.named.first_mut() {
@@ -1918,7 +1977,7 @@ mod open_refresh_tests {
         });
         let original_bytes = std::fs::read(&path).expect("read original bytes");
 
-        let refreshed = Recorded::refresh_in_background(&path, Threads::Global, &OpenControl::default(), || {}).expect("failed refresh returns Kept(NotUpdated)");
+        let refreshed = Recorded::refresh_in_background(&path, Threads::Global, &test_control(&cache), || {}).expect("failed refresh returns Kept(NotUpdated)");
         match refreshed {
             Refreshed::Kept(Views::NotUpdated(why)) => assert!(!why.is_empty()),
             other => panic!("expected Kept(NotUpdated), got {}", match other { Refreshed::Updated { .. } => "Updated".to_owned(), Refreshed::Kept(v) => format!("Kept({v:?})") }),
@@ -1931,7 +1990,7 @@ mod open_refresh_tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(entries, vec!["campaign.battleplan".to_owned()]);
-        clean_cache(&path);
+        let _ = std::fs::remove_dir_all(&cache);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

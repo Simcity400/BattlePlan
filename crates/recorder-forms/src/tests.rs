@@ -2911,8 +2911,9 @@ fn parallel_chunked_rebuild_matches_sequential_recorded_forms_across_loads_and_g
     let raw_bytes = raw_writer.into_sink();
     let raw_file = RecordingFile::open(Arc::new(raw_bytes.clone())).expect("raw-only opens");
 
-    let rec_dir = crate::local_cache::recording_dir(&raw_file);
-    let _ = std::fs::remove_dir_all(&rec_dir);
+    let test_cache_root = std::env::temp_dir().join(format!("bp-form-cache-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&test_cache_root);
+    let rec_dir = crate::local_cache::recording_dir_in(&test_cache_root, &raw_file);
 
     let priority: BTreeSet<String> = all_groups.iter().take(2).cloned().collect();
     let ready_shards = Arc::new(std::sync::Mutex::new(Vec::<std::path::PathBuf>::new()));
@@ -2923,6 +2924,7 @@ fn parallel_chunked_rebuild_matches_sequential_recorded_forms_across_loads_and_g
         on_shard_ready: Some(Arc::new(move |path, _groups| {
             ready_shards_cb.lock().unwrap().push(path);
         })),
+        cache_root: Some(test_cache_root.clone()),
         ..Default::default()
     };
     let cache_report = crate::rebuild::build_groups_to_cache(&raw_file, &facts, &cache_opts).expect("cache build succeeds");
@@ -2934,6 +2936,7 @@ fn parallel_chunked_rebuild_matches_sequential_recorded_forms_across_loads_and_g
     let mut overlays = Vec::new();
     for path in &cache_report.shard_paths {
         let ov = crate::local_cache::open_valid_overlay(&raw_file, path).expect("valid overlay shard");
+        assert!(crate::local_cache::open_valid_overlay(&orig, path).is_none(), "shard bound to raw_file must reject a different primary fingerprint");
         overlays.push(ov);
     }
     let primary_src = recording::Reader::open_source(Arc::new(raw_bytes)).expect("primary source");
@@ -2991,17 +2994,51 @@ fn parallel_chunked_rebuild_matches_sequential_recorded_forms_across_loads_and_g
 
     let lru_root = std::env::temp_dir().join(format!("bp-form-cache-lru-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&lru_root);
-    let keep_dir = lru_root.join("keep");
-    let old_dir = lru_root.join("00000000000000000000000000000000");
-    std::fs::create_dir_all(&keep_dir).unwrap();
-    std::fs::create_dir_all(&old_dir).unwrap();
+    let keep_fp = "11111111111111111111111111111111";
+    let old_fp = "00000000000000000000000000000000";
+    let active_fp = "22222222222222222222222222222222";
+    let keep_dir = lru_root.join(keep_fp);
+    let old_dir = lru_root.join(old_fp);
+    let active_dir = lru_root.join(active_fp);
+    let unrelated_dir = lru_root.join("unrelated-user-dir");
+    let _keep_guard = crate::local_cache::mark_and_lock_dir(&keep_dir).unwrap();
+    let old_guard = crate::local_cache::mark_and_lock_dir(&old_dir).unwrap();
+    drop(old_guard);
+    let _active_guard = crate::local_cache::mark_and_lock_dir(&active_dir).unwrap();
+    std::fs::create_dir_all(&unrelated_dir).unwrap();
     std::fs::write(keep_dir.join("a.form"), vec![0u8; 2048]).unwrap();
     std::fs::write(old_dir.join("stale.form"), vec![0u8; 4096]).unwrap();
-    crate::local_cache::evict_lru(&lru_root, "keep", 1);
-    assert!(!old_dir.exists(), "LRU eviction removes older fingerprint directory");
-    assert!(keep_dir.exists(), "LRU eviction keeps active fingerprint directory");
+    std::fs::write(active_dir.join("busy.form"), vec![0u8; 4096]).unwrap();
+    std::fs::write(unrelated_dir.join("keep.txt"), vec![0u8; 4096]).unwrap();
+    crate::local_cache::evict_lru(&lru_root, keep_fp, 1);
+    assert!(!old_dir.exists(), "LRU eviction removes unlocked cache-owned fingerprint directory");
+    assert!(keep_dir.exists(), "LRU eviction keeps active keep_fingerprint directory");
+    assert!(active_dir.exists(), "LRU eviction skips cache directory locked by an active build");
+    assert!(unrelated_dir.exists(), "LRU eviction never deletes unrelated directories");
+    drop(_keep_guard);
+    drop(_active_guard);
+
+    let corrupt_dest = rec_dir.join("corrupt-target.form");
+    std::fs::write(&corrupt_dest, b"damaged").unwrap();
+    let good_src = cache_report.shard_paths[0].clone();
+    let staged = rec_dir.join("staged-replacement.tmp");
+    std::fs::copy(&good_src, &staged).unwrap();
+    let first_group: Vec<String> = crate::local_cache::open_valid_overlay(&raw_file, &good_src)
+        .unwrap()
+        .recording_file()
+        .root()
+        .forms
+        .iter()
+        .filter(|d| d.derived)
+        .filter_map(|d| crate::cache::expected_groups().into_iter().find(|g| g.owns(&d.name)).map(|g| g.name))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    crate::local_cache::publish_shard(&staged, &corrupt_dest, &raw_file, &first_group).expect("publish replaces corrupt destination");
+    assert!(crate::local_cache::open_valid_overlay_for_groups(&raw_file, &corrupt_dest, &first_group).is_some());
+
     let _ = std::fs::remove_dir_all(&lru_root);
-    let _ = std::fs::remove_dir_all(&rec_dir);
+    let _ = std::fs::remove_dir_all(&test_cache_root);
 }
 
 #[test]
