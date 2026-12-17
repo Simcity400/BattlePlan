@@ -535,10 +535,6 @@ impl<'a> In<'a> {
     }
 }
 
-pub(crate) fn visit(rows: usize) {
-    let _ = rows;
-}
-
 const UNKNOWN: u32 = u32::MAX;
 const NONE: u32 = u32::MAX;
 const UNKNOWN_REASONS: [&str; 3] = ["Countries were not recorded in full at these hours", "Which country each tag belonged to was not recorded in full at these hours", "Countries and which country each tag belonged to were not recorded in full at these hours"];
@@ -906,7 +902,6 @@ impl Holders {
         self.last = Some(hour);
         self.renamed = unresolved_changed || first_hour;
         if self.renamed || self.whole {
-            visit(self.holding.slots().count());
             self.countries.clear();
             for slot in self.holding.slots() {
                 if let Some(country) = country(&self.holding, identities, slot, hour) {
@@ -916,7 +911,6 @@ impl Holders {
             return;
         }
         if identity_changed {
-            visit(self.holding.slots().count());
             let mut any = false;
             for &slot in &self.changed {
                 if !self.holding.held(slot) && self.countries.remove(&slot).is_some() {

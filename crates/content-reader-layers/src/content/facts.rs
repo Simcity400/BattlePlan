@@ -50,12 +50,37 @@ fn decompress_fact_into(compressed: &[u8], raw_len: usize, out: &mut Vec<u8>) ->
             None => guard.insert(engine_allocation::zstd::Decompressor::new(&FACTS_ZSTD)?),
         };
         out.clear();
-        if out.capacity() < raw_len {
-            out.reserve_exact(raw_len - out.capacity());
-        }
+        out.reserve_exact(raw_len);
         decompressor.decompress_append(compressed, out)?;
         Ok(())
     })
+}
+
+pub(super) fn unused_by_playback(path: &[u8]) -> bool {
+    let lower = path.to_ascii_lowercase();
+    if below(&lower, b"history/units")
+        || below(&lower, b"history/general")
+        || below(&lower, b"common/ai_strategy")
+        || below(&lower, b"common/ai_strategy_plans")
+        || below(&lower, b"common/ai_equipment")
+        || below(&lower, b"common/ai_areas")
+        || below(&lower, b"common/ai_templates")
+        || below(&lower, b"common/ai_peace")
+        || below(&lower, b"common/ai_focuses")
+        || below(&lower, b"common/ai_faction_theaters")
+        || below(&lower, b"common/scripted_guis")
+        || below(&lower, b"common/bookmarks")
+        || below(&lower, b"common/units/names")
+    {
+        return true;
+    }
+    if below(&lower, b"interface") && lower.ends_with(b".sfx") {
+        return true;
+    }
+    if below(&lower, b"localisation") && !lower.ends_with(b".yml") {
+        return true;
+    }
+    false
 }
 
 pub fn is_art(path: &[u8]) -> bool {
@@ -1276,7 +1301,31 @@ fn layout(
         }
         layer_files.push(Ok(carried));
     }
-    Ok(Layout { layer_files, stream })
+    fn ext_of(p: &[u8]) -> &[u8] {
+        p.rsplit(|&byte| byte == b'/')
+            .next()
+            .and_then(|name| name.iter().rposition(|&byte| byte == b'.').map(|at| &name[at..]))
+            .unwrap_or_default()
+    }
+    let mut order: Vec<usize> = (0..stream.len()).collect();
+    order.sort_by(|&a, &b| {
+        let pa = stream[a].1.to_ascii_lowercase();
+        let pb = stream[b].1.to_ascii_lowercase();
+        ext_of(&pa).cmp(ext_of(&pb)).then_with(|| pa.cmp(&pb)).then_with(|| a.cmp(&b))
+    });
+    let mut remap = vec![0u32; stream.len()];
+    let mut sorted_stream = Vec::with_capacity(stream.len());
+    let mut old_stream: Vec<Option<(usize, LayerPath, [u8; 32])>> = stream.into_iter().map(Some).collect();
+    for (new_idx, old_idx) in order.into_iter().enumerate() {
+        remap[old_idx] = new_idx as u32;
+        sorted_stream.push(old_stream[old_idx].take().expect("unique index"));
+    }
+    for carried in layer_files.iter_mut().flatten() {
+        for file in carried.values_mut() {
+            *file = remap[*file as usize];
+        }
+    }
+    Ok(Layout { layer_files, stream: sorted_stream })
 }
 
 struct Spool {
@@ -1516,7 +1565,7 @@ fn write_holding(
         let files: Vec<(LayerPath, [u8; 32])> = layer
             .hashes
             .iter()
-            .filter(|(path, _)| super::fact_class(path) && !is_art(path))
+            .filter(|(path, _)| super::fact_class(path) && !is_art(path) && !unused_by_playback(path))
             .map(|(path, digest)| (path.clone(), *digest))
             .collect();
         let sizes = files

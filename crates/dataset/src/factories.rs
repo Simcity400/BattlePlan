@@ -431,7 +431,6 @@ impl Factories {
 
     fn unplaced(&self, holders: &Holders) -> (u32, Option<Reason>) {
         let holding = holders.holding();
-        fold::visit(self.readings.len());
         let mut count = 0i64;
         let mut seen: BTreeSet<u32> = BTreeSet::new();
         for &id in self.readings.keys() {
@@ -539,7 +538,6 @@ impl Fold for Factories {
             self.unplaced = Some((unplaced, refused));
         }
         if all {
-            fold::visit(self.readings.len());
             touched.extend(self.shown.ids());
             touched.extend(self.readings.keys().flat_map(|&id| holding.slots_of_id(id)));
         }

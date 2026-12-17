@@ -645,7 +645,6 @@ impl<K: Ord + Copy> Day<K> {
             if touched {
                 let skipped = self.cells[next..].iter().take_while(|(other, ..)| *other < id).count();
                 let own = self.cells[next + skipped..].iter().take_while(|(other, ..)| *other == id).count();
-                crate::fold::visit(skipped + own);
                 for (_, column, was) in &self.cells[next + skipped..next + skipped + own] {
                     cells[*column as usize] = was.cell();
                 }
@@ -671,7 +670,6 @@ impl<K: Ord + Copy> Day<K> {
             if touched {
                 let skipped = self.cells[next..].iter().take_while(|(other, ..)| *other < id).count();
                 let own = self.cells[next + skipped..].iter().take_while(|(other, ..)| *other == id).count();
-                crate::fold::visit(skipped + own);
                 for (_, column, was) in &self.cells[next + skipped..next + skipped + own] {
                     cells[*column as usize] = was.cell();
                 }
@@ -970,7 +968,6 @@ fn advance<K: Ord + Copy + Debug>(base: &mut Arc<State>, ids: &mut Vec<K>, row_k
         }
         return true;
     }
-    crate::fold::visit(ids.len());
     if handles.enabled {
         for &at in &removed {
             let handle = handles.of[at];
@@ -1313,7 +1310,6 @@ fn advance_compact<K: Ord + Copy + Debug>(base: &mut CompactStore, ids: &mut Vec
         base.apply_sorted(&[], Vec::new(), changed);
         return true;
     }
-    crate::fold::visit(ids.len());
     if handles.enabled {
         for &at in &removed {
             let handle = handles.of[at];
@@ -1546,7 +1542,6 @@ impl<K: Ord + Copy + Debug> Shown<K> {
     }
 
     pub fn clear(&mut self) {
-        crate::fold::visit(self.ids.len());
         self.cells.clear();
         self.rows.clear();
         self.bulk_sorted = None;
@@ -1719,7 +1714,6 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         let changed = if self.day.reset_day {
             self.day.reset_day = false;
             self.day.start = None;
-            crate::fold::visit(self.ids.len());
             w.u8(RESET);
             let state = self.shown();
             put_full(&mut w, &[], state);
@@ -1727,7 +1721,6 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         } else {
             match self.day.start.take() {
                 Some(start) => {
-                    crate::fold::visit(self.ids.len());
                     w.u8(RESET);
                     let state = self.shown();
                     put_full(&mut w, &[], state);
@@ -1795,7 +1788,6 @@ impl<K: Ord + Copy + Debug> Shown<K> {
 
     fn day_delta(&self, w: &mut Writer) -> (bool, Option<K>) {
         let mut lost = None;
-        crate::fold::visit(self.day.rows.len() + self.day.cells.len());
         let state = self.shown();
         let rows = state.table.rows();
         let mut removed: Vec<usize> = Vec::new();
@@ -1846,7 +1838,6 @@ impl<K: Ord + Copy + Debug> Shown<K> {
 
     fn day_start(&self) -> (State, bool) {
         let mut whole = true;
-        crate::fold::visit(self.ids.len());
         let state = self.shown();
         let mut table = Table::new(state.table.columns().to_vec());
         let rows = state.table.rows();
@@ -1883,7 +1874,6 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         let width = columns.len();
         let mut table = Table::new(columns);
         let mut ids = Vec::new();
-        crate::fold::visit(self.rows.len());
         if let Some(&(id, column, _)) = self.cells.iter().find(|(id, ..)| !self.rows.contains_key(id)) {
             misplaced(&mut self.fault, || format!("the columns changed this hour and row {id:?} was not set whole, so column {column} has nowhere to go"));
         }

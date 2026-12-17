@@ -22,7 +22,7 @@ opaque_value!(MarketPool);
 macro_rules! shared_market_value {
     ($name:ident, $value:ty) => {
         #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
         pub struct $name(pub std::sync::Arc<$value>);
         impl Default for $name {
             fn default() -> Self {

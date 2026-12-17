@@ -104,7 +104,7 @@ macro_rules! define_tables {
     };
     ($($table:ident = $id:literal => $variant:ident($row:ident)),+ $(,)?) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
         #[repr(u16)]
         pub enum TableId { $($table = $id),+ }
         pub enum TableRows { $($table(Vec<$row>)),+ }
@@ -196,7 +196,7 @@ macro_rules! define_tables {
                     .finish()),+ }
             }
         }
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(feature = "test-support")]
         impl replay_spool::Spooled for TableRows {
             fn spool(&self, out: &mut replay_spool::Writer<'_>) -> io::Result<()> {
                 match self { $(Self::$table(rows) => {
@@ -235,7 +235,7 @@ macro_rules! define_tables {
                     _ => false,
                 }),+ }
             }
-            #[cfg(any(test, feature = "capture", feature = "test-support"))]
+            #[cfg(any(feature = "capture", feature = "test-support"))]
             pub(crate) fn encode_range_update(&self, previous: &TableRows, ranges: &[std::ops::Range<u128>], output: &mut Vec<u8>, deleted: &mut Vec<u8>, changed: Option<&mut ChangedRows>) -> io::Result<bool> {
                 match self { $(Self::$table(fresh) => match previous {
                     Self::$table(old) => (crate::ops::$table.range_encode)(old, fresh, ranges, output, deleted, changed),
@@ -248,21 +248,21 @@ macro_rules! define_tables {
                     _ => Err(invalid("key range table type mismatch")),
                 }),+ }
             }
-            #[cfg(any(test, feature = "capture", feature = "test-support"))]
+            #[cfg(any(feature = "capture", feature = "test-support"))]
             pub fn capture<T>(&self, visit: impl FnOnce(&dyn replay_rows::rows::capture::CaptureRows) -> T) -> T {
                 let mut visit = Some(visit);
                 let mut out = None;
                 self.capture_with(None, &mut |rows| out = visit.take().map(|visit| visit(rows)));
                 out.expect("a table's rows are visited once")
             }
-            #[cfg(any(test, feature = "capture", feature = "test-support"))]
+            #[cfg(any(feature = "capture", feature = "test-support"))]
             pub fn capture_pair<T>(&self, previous: &Self, visit: impl FnOnce(&dyn replay_rows::rows::capture::CaptureRows) -> T) -> Option<T> {
                 let mut visit = Some(visit);
                 let mut out = None;
                 self.capture_with(Some(previous), &mut |rows| out = visit.take().map(|visit| visit(rows)));
                 out
             }
-            #[cfg(any(test, feature = "capture", feature = "test-support"))]
+            #[cfg(any(feature = "capture", feature = "test-support"))]
             fn capture_with(&self, previous: Option<&Self>, visit: &mut dyn FnMut(&dyn replay_rows::rows::capture::CaptureRows)) {
                 match self { $(Self::$table(rows) => {
                     let previous = match previous {
@@ -301,7 +301,7 @@ macro_rules! define_tables {
             pub fn empty(table: TableId) -> Self {
                 match table { $(TableId::$table => Self::$table(Vec::new())),+ }
             }
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(feature = "test-support")]
             pub fn one_default(table: TableId) -> Self {
                 match table { $(TableId::$table => Self::$table((crate::ops::fixtures::$table.one_default)())),+ }
             }
@@ -356,14 +356,14 @@ macro_rules! define_tables {
                     _ => Err(invalid("table rows have different types")),
                 }),+ }
             }
-            #[cfg(any(test, feature = "capture", feature = "test-support"))]
+            #[cfg(any(feature = "capture", feature = "test-support"))]
             pub fn encode_replacements(&self, previous: &Self, indices: &[usize], output: &mut Vec<u8>) -> io::Result<bool> {
                 match self { $(Self::$table(rows) => match previous {
                     Self::$table(previous) => (crate::ops::$table.encode_replacements)(rows, previous, indices, output),
                     _ => Err(invalid("replacement rows have different types")),
                 }),+ }
             }
-            #[cfg(any(test, feature = "capture", feature = "test-support"))]
+            #[cfg(any(feature = "capture", feature = "test-support"))]
             pub fn install_replacements(&mut self, mut replacement: Self, indices: &[usize]) -> Self {
                 match self { $(Self::$table(previous) => match &mut replacement {
                     Self::$table(rows) => (crate::ops::$table.install_replacements)(previous, rows, indices),

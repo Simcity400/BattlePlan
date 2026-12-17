@@ -3294,7 +3294,7 @@
             "type": "boolean"
           },
           "timeout": {
-            "description": "seconds to wait for the change to settle and be pictured (default 10)",
+            "description": "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)",
             "type": "number"
           },
           "ui": {
@@ -3538,7 +3538,7 @@
             "type": "integer"
           },
           "timeout": {
-            "description": "seconds to wait for the change to settle and be pictured (default 10)",
+            "description": "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)",
             "type": "number"
           },
           "ui": {
@@ -3765,7 +3765,7 @@
             "type": "boolean"
           },
           "timeout": {
-            "description": "seconds to wait for the change to settle and be pictured (default 10)",
+            "description": "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)",
             "type": "number"
           },
           "ui": {
@@ -3951,7 +3951,7 @@
             "type": "boolean"
           },
           "timeout": {
-            "description": "seconds to wait for the change to settle and be pictured (default 10)",
+            "description": "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)",
             "type": "number"
           },
           "title": {
@@ -4238,7 +4238,7 @@
             "type": "boolean"
           },
           "timeout": {
-            "description": "seconds to wait for the change to settle and be pictured (default 10)",
+            "description": "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)",
             "type": "number"
           },
           "ui": {
@@ -4423,7 +4423,7 @@
             "type": "string"
           },
           "timeout": {
-            "description": "seconds to wait for the change to settle and be pictured (default 10)",
+            "description": "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)",
             "type": "number"
           },
           "ui": {
@@ -4645,7 +4645,7 @@
             "type": "string"
           },
           "timeout": {
-            "description": "seconds to wait for the change to settle and be pictured (default 10)",
+            "description": "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)",
             "type": "number"
           },
           "ui": {
@@ -4819,7 +4819,7 @@
             "type": "boolean"
           },
           "timeout": {
-            "description": "seconds to wait for the change to settle and be pictured (default 10)",
+            "description": "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)",
             "type": "number"
           },
           "ui": {
@@ -4969,7 +4969,7 @@
             "type": "string"
           },
           "timeout": {
-            "description": "seconds to wait for the change to settle and be pictured (default 10)",
+            "description": "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)",
             "type": "number"
           },
           "ui": {
@@ -5126,7 +5126,7 @@
             "type": "string"
           },
           "timeout": {
-            "description": "seconds to wait for the change to settle and be pictured (default 10)",
+            "description": "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)",
             "type": "number"
           },
           "ui": {
@@ -5310,7 +5310,7 @@
             "type": "string"
           },
           "timeout": {
-            "description": "seconds to wait for the change to settle and be pictured (default 10)",
+            "description": "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)",
             "type": "number"
           },
           "to": {

@@ -202,7 +202,7 @@ macro_rules! side_value {
                     + <i64 as Value>::heap_bytes(&self.organisation_loss_sum)
                     $(+ <$after_ty as Value>::heap_bytes(&self.$after))*
             }
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(feature = "test-support")]
             const STRUCT_FIELDS: usize =
                 2 + [$(stringify!($before)),*].len() + [$(stringify!($after)),*].len();
             const MINIMUM_ENCODED_BYTES: usize = <Vec<u64> as Value>::MINIMUM_ENCODED_BYTES

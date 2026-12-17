@@ -61,7 +61,7 @@ pub fn answers(root: &Path, recording: &Path, datasets: &[(String, String)], (fi
                     let ran = command(root).args(&args).output().expect("the program starts");
                     let answer = match serde_json::from_slice::<Value>(&ran.stdout) {
                         Ok(reply) => clean(json!({ "result": reply["result"], "error": reply["error"] }), &hide),
-                        Err(_) => clean(json!({ "unparsed": { "exit": ran.status.code(), "stderr": String::from_utf8_lossy(&ran.stderr) } }), &hide),
+                        Err(_) => clean(json!({ "unparsed": { "exit": ran.status.code(), "stderr": String::from_utf8_lossy(&ran.stderr), "stdout": String::from_utf8_lossy(&ran.stdout) } }), &hide),
                     };
                     found.lock().unwrap_or_else(PoisonError::into_inner).insert(name.clone(), answer);
                 }

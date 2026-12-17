@@ -46,7 +46,7 @@ Use these words for these things.
 
 ## Proving it works
 
-- Check by running the real thing. Write no unit tests. End-to-end tests live in `crates/app-shell/tests` and drive the app and its command line; add a case there when a fixed bug could come back.
+- Check by running the real thing. End-to-end tests live in `crates/app-shell/tests` and drive the app and its command line; add a case there when a fixed bug could come back. Unit tests live only in the collector and engine crates; `tools/check-unit-tests.py` refuses them anywhere else.
 - Show evidence, not claims: the command and what it printed, a picture from `python tools/dev.py shot`, or the same `battleplan-cli` read before and after.
 - Before review run `python tools/cargo.py clippy --changed`. Just before pushing run `python tools/ci.py check` once. CI runs the suite; merge on green `check` only.
 - Build `--release` only for perf runs or non-UI binaries; ship via Actions. Use Boat only on request or with overflow enabled.

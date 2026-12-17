@@ -47,13 +47,16 @@ def scrub(value, recording):
 def dump(args):
     program, recording, out = Path(args.program).resolve(), Path(args.recording).resolve(), Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    if any(out.glob("*.txt")):
+        sys.exit(f"{out} already holds a dump; give an empty folder")
     home = out / "_home"
     info = run(program, home, ["recording", "info", str(recording), "--fields", "span,mainBranch"])
     if not info.get("ok"):
         sys.exit(f"recording info failed: {json.dumps(info)[:600]}")
     span = info["result"]["span"]
     first, last = span["first"]["hour"], span["last"]["hour"]
-    hours = sorted({first + round((last - first) * step / max(args.points - 1, 1)) for step in range(args.points)})
+    every = max(1, (last - first) // max(args.points - 1, 1))
+    hours = sorted({*range(first, last + 1, every), last})
     listed = run(program, home, ["data", "datasets"])
     datasets = listed["result"]["datasets"]
 
@@ -64,7 +67,6 @@ def dump(args):
             for hour in hours:
                 replies.append((f"hour {hour}", run(program, home, ["data", "read", str(recording), name, "--hour", str(hour), "--limit", "0"])))
         else:
-            every = max(1, (last - first) // max(args.points - 1, 1))
             replies.append((f"from {first} to {last} every {every}", run(program, home, ["data", "read", str(recording), name, "--from", str(first), "--to", str(last), "--every", str(every), "--limit", "0"])))
         text = "".join(f"== {name} {label}\n{json.dumps(scrub(reply, recording), indent=1, sort_keys=True, ensure_ascii=False)}\n" for label, reply in replies)
         (out / f"{name}.txt").write_text(text, encoding="utf-8")

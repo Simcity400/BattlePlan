@@ -242,6 +242,7 @@ pub struct EpochPart {
     pub through: Hour,
     pub changes: u32,
     pub extent: Extent,
+    pub slot: Option<u16>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -429,12 +430,19 @@ fn write_part(out: &mut Out, first: Hour, part: &EpochPart) {
     out.varint(u64::from((part.through - part.after) as u32));
     out.varint(u64::from(part.changes));
     part.extent.write(out);
+    out.varint(part.slot.map_or(0, |s| u64::from(s) + 1));
 }
 
 fn read_part(bytes: &mut Bytes<'_>, first: Hour) -> Result<EpochPart, Refused> {
     let after = after_span(bytes, first, "an epoch's part")?;
     let through = after_span(bytes, after, "an epoch's part")?;
-    Ok(EpochPart { after, through, changes: bytes.varint_u32()?, extent: Extent::read(bytes)? })
+    let changes = bytes.varint_u32()?;
+    let extent = Extent::read(bytes)?;
+    let slot = match bytes.varint_u32()? {
+        0 => None,
+        n => Some(u16::try_from(n - 1).map_err(|_| Refused::damaged("an epoch's part", "names a bundle slot out of range"))?),
+    };
+    Ok(EpochPart { after, through, changes, extent, slot })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

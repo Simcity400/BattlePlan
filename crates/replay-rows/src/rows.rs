@@ -1096,7 +1096,7 @@ macro_rules! typed_codec {
     ($ty:ident, $bits:literal, |$row:ident| $key:expr, |$key_name:ident| $initial:expr,
      { $($index:literal => ($($field:tt)+) : $kind:ident $(@ $step:path)?),+ $(,)? }, |$checked:ident, $mask:ident| $check:expr, |$wf:ident, $wfmt:ident| $withhold:expr, settle |$settled:ident| $settle:expr) => {
         $crate::row!($ty, |$key_name| $initial, { $(($($field)+): $kind),+ });
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(feature = "test-support")]
         impl $crate::checkpoint::endpoint::sparse::SparseReference for $ty {
             fn sparse_fixture(&self, field: usize) -> $crate::checkpoint::endpoint::sparse::SparseFixture<Self> {
                 use $crate::checkpoint::endpoint::sparse::{SparseFixture, different, native_bytes, native_copy};

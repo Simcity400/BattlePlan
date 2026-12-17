@@ -331,7 +331,7 @@ fn every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_las
     if bless {
         return;
     }
-    let Ok(was) = std::fs::read_to_string(&golden) else {
+    let Ok(was) = std::fs::read_to_string(&golden).map(|was| was.replace("\r\n", "\n")) else {
         panic!("The golden file {} is missing. Run this test once with BATTLEPLAN_BLESS=1 to write it from what the widgets show now, read it, and commit it. What they show now is at {}", golden.display(), fresh.display());
     };
     if was != text {

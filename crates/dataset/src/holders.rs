@@ -140,7 +140,6 @@ impl HolderHistory {
         }
         touched.sort_unstable();
         touched.dedup();
-        crate::fold::visit(touched.len());
         for id in touched {
             self.put(id, hour);
         }

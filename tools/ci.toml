@@ -138,6 +138,14 @@ inputs = ["design/family-styles.json", "crates/**/*.rs", "tools/check-design-tok
 command = ["{python}", "tools/check-design-tokens.py"]
 
 [[job]]
+name = "test-placement"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["crates/**/*.rs", "crates/*/Cargo.toml", "tools/check-unit-tests.py"]
+command = ["{python}", "tools/check-unit-tests.py"]
+
+[[job]]
 name = "label-case"
 group = "linux"
 tier = "check"

@@ -70,7 +70,6 @@ impl Fold for Countries {
         let mut slots: Vec<u32> = if all { self.shown.ids().chain(held.slots()).collect() } else { held.changed().iter().copied().collect() };
         slots.sort_unstable();
         slots.dedup();
-        fold::visit(slots.len());
         for slot in slots {
             match held.country(slot) {
                 Some(country) => self.shown.set(slot, country.key.clone(), country.cells.to_vec()),

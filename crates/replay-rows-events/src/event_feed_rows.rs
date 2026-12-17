@@ -165,7 +165,7 @@ macro_rules! routes {
     ($($(#[$doc:meta])* $name:ident = $value:literal,)*) => {
         #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         #[repr(u8)]
-        #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+        #[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
         pub enum EventFeedRoute {
             #[default]
             None = 0,

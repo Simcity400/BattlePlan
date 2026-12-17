@@ -23,6 +23,9 @@ pub trait Frames {
         self.shot()?.crop(clip[0], clip[1], clip[2], clip[3])
     }
     fn popout_shot(&mut self) -> Result<Option<app_capture::Shot>, String>;
+    fn drawing(&self) -> bool {
+        true
+    }
     fn set_drawing(&mut self, _on: bool) {}
     fn draw_once(&mut self) -> Result<(), String> {
         self.turn(0.0, Vec::new(), Vec::new())
@@ -420,38 +423,66 @@ impl Operator<'_> {
         (pictured, waiting)
     }
 
+    fn without_drawing<T>(&mut self, body: impl FnOnce(&mut Self) -> T) -> T {
+        if self.frames.window() {
+            return body(self);
+        }
+        let was = self.frames.drawing();
+        self.frames.set_drawing(false);
+        let out = body(self);
+        self.frames.set_drawing(was);
+        out
+    }
+
+    fn draw_once(&mut self) -> Result<(), Failure> {
+        if self.cancel.load(Ordering::Acquire) {
+            return Err(super::cancelled());
+        }
+        self.frames.draw_once().map_err(|why| Failure::failed("gpu.lost", why))?;
+        if self.frames.view().agent_stop {
+            return Err(super::window::stopped());
+        }
+        if self.cancel.load(Ordering::Acquire) {
+            return Err(super::cancelled());
+        }
+        Ok(())
+    }
+
     fn settle(&mut self, request: &Request) -> Result<Settled, Failure> {
         if request.flag("noSettle") {
             self.turn(0.0, Vec::new(), Vec::new())?;
             return Ok(Settled { settled: false, pictured: false, waiting: Vec::new() });
         }
-        let timeout = Duration::from_secs_f64(request.number("timeout").unwrap_or(10.0).clamp(0.0, 600.0));
+        let default_timeout = if self.frames.view().analytics_updating() { 60.0 } else { 10.0 };
+        let timeout = Duration::from_secs_f64(request.number("timeout").unwrap_or(default_timeout).clamp(0.0, 600.0));
         let deadline = Instant::now() + timeout;
-        self.turn(0.0, Vec::new(), Vec::new())?;
-        loop {
-            let (pictured, waiting) = self.pictured();
-            let scrolling = self.frames.view().any_scrolling();
-            if pictured && !scrolling {
-                return Ok(Settled { settled: true, pictured: true, waiting: Vec::new() });
-            }
-            let shell = self.frames.view();
-            if !pictured && !scrolling && shell.app.page() == Location::Map && !shell.map.is_open() && !shell.map.loading() {
-                let failed = shell.app.snapshot().json().ok().and_then(|snapshot| snapshot["map"]["why"].as_str().map(str::to_owned));
-                let why = failed.or_else(|| shell.map.refused.clone()).unwrap_or_else(|| "The map isn't open, so nothing on it can be pictured.".to_owned());
-                return Ok(Settled { settled: true, pictured: false, waiting: vec![json!({ "widget": 0, "title": "Map", "reason": why })] });
-            }
-            if Instant::now() >= deadline {
-                let mut waiting = waiting;
-                if scrolling {
-                    waiting.push(json!({ "widget": 0, "title": "Scroll", "reason": "Scrolling is still settling." }));
+        self.without_drawing(|this| {
+            this.turn(0.0, Vec::new(), Vec::new())?;
+            loop {
+                let (pictured, waiting) = this.pictured();
+                let scrolling = this.frames.view().any_scrolling();
+                if pictured && !scrolling {
+                    return Ok(Settled { settled: true, pictured: true, waiting: Vec::new() });
                 }
-                return Ok(Settled { settled: true, pictured: false, waiting });
+                let shell = this.frames.view();
+                if !pictured && !scrolling && shell.app.page() == Location::Map && !shell.map.is_open() && !shell.map.loading() {
+                    let failed = shell.app.snapshot().json().ok().and_then(|snapshot| snapshot["map"]["why"].as_str().map(str::to_owned));
+                    let why = failed.or_else(|| shell.map.refused.clone()).unwrap_or_else(|| "The map isn't open, so nothing on it can be pictured.".to_owned());
+                    return Ok(Settled { settled: true, pictured: false, waiting: vec![json!({ "widget": 0, "title": "Map", "reason": why })] });
+                }
+                if Instant::now() >= deadline {
+                    let mut waiting = waiting;
+                    if scrolling {
+                        waiting.push(json!({ "widget": 0, "title": "Scroll", "reason": "Scrolling is still settling." }));
+                    }
+                    return Ok(Settled { settled: true, pictured: false, waiting });
+                }
+                this.turn(1.0 / 60.0, vec![AppEvent::Tick(0.0)], Vec::new())?;
+                if !scrolling {
+                    this.breathe();
+                }
             }
-            self.turn(1.0 / 60.0, vec![AppEvent::Tick(0.0)], Vec::new())?;
-            if !scrolling {
-                self.breathe();
-            }
-        }
+        })
     }
 
     pub(super) fn breathe(&self) {
@@ -683,7 +714,7 @@ impl Operator<'_> {
     }
 
     fn shot_of(&mut self, region: Option<[f32; 4]>, edge: u32, popout: bool) -> Result<Value, Failure> {
-        self.turn(0.0, Vec::new(), Vec::new())?;
+        self.draw_once()?;
         let shot = if popout { self.frames.popout_shot() } else { self.frames.shot().map(Some) }.map_err(|why| Failure::failed("gpu.lost", why))?;
         let shot = shot.ok_or_else(|| Failure::usage("popout.none", crate::headless::NO_POPOUT_TO_SHOOT))?;
         let ppp = self.frames.view().pixels_per_point;
@@ -814,8 +845,8 @@ impl Operator<'_> {
         use app_state::session::Campaign;
         let interrupted = || Failure::failed("recording.unreadable", format!("Opening {} was interrupted.", path.display()));
         let role = self.frames.view().app.campaigns().holding(path).ok_or_else(interrupted)?;
-        loop {
-            let app = &self.frames.view().app;
+        self.without_drawing(|this| loop {
+            let app = &this.frames.view().app;
             let campaigns = app.campaigns();
             let slot = campaigns.slot(role).filter(|slot| slot.path() == Some(path)).ok_or_else(interrupted)?;
             match slot.state() {
@@ -827,9 +858,9 @@ impl Operator<'_> {
             if Instant::now() > deadline {
                 return Err(Failure::timeout(format!("{} didn't open within the timeout.", path.display())));
             }
-            self.turn(1.0 / 60.0, Vec::new(), Vec::new())?;
-            self.breathe();
-        }
+            this.turn(1.0 / 60.0, Vec::new(), Vec::new())?;
+            this.breathe();
+        })
     }
 
     fn act(&mut self, request: &Request) -> Result<Value, Failure> {
@@ -1154,22 +1185,22 @@ impl Operator<'_> {
             return Ok(json!({ "met": true, "waitedSeconds": started.elapsed().as_secs_f64() }));
         }
         let deadline = Instant::now() + Duration::from_secs_f64(timeout);
-        loop {
+        self.without_drawing(|this| loop {
             let met = match (request.str("shown"), request.str("gone"), request.flag("pictured")) {
-                (Some(name), _, _) => self.listing().iter().any(|node| node.visible && node.name == name),
-                (_, Some(name), _) => !self.listing().iter().any(|node| node.name == name),
-                (_, _, true) => self.pictured().0,
+                (Some(name), _, _) => this.listing().iter().any(|node| node.visible && node.name == name),
+                (_, Some(name), _) => !this.listing().iter().any(|node| node.name == name),
+                (_, _, true) => this.pictured().0,
                 _ => return Err(Failure::usage("args.missing", "`app wait` needs --shown, --gone, --pictured or --seconds.")),
             };
             if met {
                 return Ok(json!({ "met": true, "waitedSeconds": started.elapsed().as_secs_f64() }));
             }
             if Instant::now() >= deadline {
-                return Err(Failure::timeout(format!("The condition wasn't met within {timeout} seconds.")).details(json!({ "waiting": self.pictured().1 })));
+                return Err(Failure::timeout(format!("The condition wasn't met within {timeout} seconds.")).details(json!({ "waiting": this.pictured().1 })));
             }
-            self.turn(1.0 / 60.0, vec![AppEvent::Tick(0.0)], Vec::new())?;
-            self.breathe();
-        }
+            this.turn(1.0 / 60.0, vec![AppEvent::Tick(0.0)], Vec::new())?;
+            this.breathe();
+        })
     }
 }
 

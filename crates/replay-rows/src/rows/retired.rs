@@ -131,10 +131,10 @@ macro_rules! retired_fixed {
     ($(#[$doc:meta])* $name:ident($ty:ty), $kind:ident) => {
         $(#[$doc])*
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
         pub struct $name(pub $ty);
 
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(feature = "test-support")]
         impl $name {
             pub const fn holding(value: $ty) -> Self {
                 Self(value)

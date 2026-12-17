@@ -815,7 +815,6 @@ impl Army {
 
     fn piece_set(&mut self, holders: &Holders, inputs: &Inputs<'_>) -> Vec<Piece> {
         let slots: Vec<u32> = self.totals.keys().copied().filter(|&slot| holders.holding().held(slot)).collect();
-        fold::visit(slots.len());
         let mut keys: BTreeMap<String, Piece> = BTreeMap::new();
         match self.measure {
             Split::Without(_) => {}
@@ -878,7 +877,6 @@ impl Army {
     }
 
     fn unplaced(&self, holders: &Holders) -> (u32, Option<Reason>) {
-        fold::visit(self.totals.len());
         let count = u32::try_from(self.totals.keys().filter(|&&slot| !holders.holding().held(slot)).count()).unwrap_or(u32::MAX);
         (count, holders.holding().unresolved().map(|_| reason(UNPLACED_WHY)))
     }
@@ -1274,7 +1272,6 @@ impl Fold for Army {
             self.unplaced = Some(self.unplaced(held));
         }
         if all {
-            fold::visit(self.totals.len());
             touched.extend(self.shown.ids());
             touched.extend(self.totals.keys().copied());
         }

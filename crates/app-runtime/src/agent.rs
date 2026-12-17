@@ -634,7 +634,7 @@ fn stream_cli_data_read(request: &Request, ctx: &Ctx<'_>) -> Option<u8> {
         Err(data::StreamError::BeforeOutput(failure)) => failed(failure),
         Err(data::StreamError::MidStream(failure)) => {
             eprintln!("{CLI_NAME} {}: {}", request.command.name, failure.message);
-            println!();
+            print_text("\n");
             failed(failure)
         }
     })

@@ -596,7 +596,7 @@ macro_rules! value_struct {
     ($ty:ty { $($field:ident $(@ $step:path)? : $field_ty:ty),* $(,)? } $(appended $record:ident { $($appended:ident $(@ $appended_step:path)? : $appended_ty:ty),* $(,)? })?) => {
         $crate::checkpoint::values::structure!($ty { $($field: $field_ty,)* $($($appended: $appended_ty,)*)? });
         impl $crate::value::Value for $ty {
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(feature = "test-support")]
             const STRUCT_FIELDS: usize = [$(stringify!($field)),*].len()
                 $(+ [$(stringify!($appended)),*].len())?;
             const MINIMUM_ENCODED_BYTES: usize = 0_usize
