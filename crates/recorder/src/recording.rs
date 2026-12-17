@@ -3433,10 +3433,30 @@ fn classify_terminal(
                 outcome.warnings.push(warning.to_owned());
             }
         }
-        let truncated = status["truncated_hours"].as_u64().unwrap_or(0);
-        if truncated > 0 {
+        if let Some(truncated) = status["truncated_hours"].as_u64().filter(|&hours| hours > 0) {
+            const SHOWN: usize = 5;
+            let mut tables: Vec<(u64, &str)> = status["truncated_table_hours"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(table, hours)| Some((hours.as_u64()?, table.as_str())))
+                .collect();
+            tables.sort_by_key(|&(hours, table)| (std::cmp::Reverse(hours), table));
+            let mut named: Vec<String> = tables
+                .iter()
+                .take(SHOWN)
+                .map(|(hours, table)| format!("{table} in {hours}"))
+                .collect();
+            if tables.len() > SHOWN {
+                named.push(format!("and {} more", tables.len() - SHOWN));
+            }
+            let named = if named.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", named.join(", "))
+            };
             outcome.warnings.push(format!(
-                "{truncated} of {} recorded hours have a table the collector could not read whole; the recording marks those tables as truncated at those hours",
+                "{truncated} of {} recorded hours have a table the collector could not read whole{named}; the recording marks those tables as truncated, or at a keyframe unavailable, at those hours",
                 status["hours"].as_u64().unwrap_or(0)
             ));
         }
@@ -4362,8 +4382,11 @@ fn print_status(path: &Path) {
             ),
             _ => String::new(),
         };
+        let truncated = value["truncated_hours"]
+            .as_u64()
+            .map_or_else(String::new, |hours| format!(", {hours} hours with a truncated table"));
         println!(
-            "{}: {:.0} hours, last {:.3} ms, p95 {:.3} ms, {:.2} h/s, spool {:.1} MB, {:.0} dropped, {:.0} hours with a truncated table{behind}",
+            "{}: {:.0} hours, last {:.3} ms, p95 {:.3} ms, {:.2} h/s, spool {:.1} MB, {:.0} dropped{truncated}{behind}",
             value["state"].as_str().unwrap_or("recording"),
             number("hours"),
             number("total_ns") / 1e6,
@@ -4371,7 +4394,6 @@ fn print_status(path: &Path) {
             number("hours_per_second"),
             number("spool_bytes") / 1e6,
             number("dropped_frames"),
-            number("truncated_hours")
         );
     } else {
         println!("Attached; waiting for the first recorded game hour.");
