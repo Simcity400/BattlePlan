@@ -322,7 +322,6 @@ pub static SHARE: View = View {
     kind: "territory",
     view: "share",
     title: "Territory",
-    group: "World",
     label: "Share",
     family: Family::Breakdown,
     reads: &[

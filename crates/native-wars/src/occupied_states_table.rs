@@ -76,7 +76,6 @@ pub static TABLE: View = View {
     kind: "occupied-states",
     view: "default",
     title: "Occupied States",
-    group: "Occupation",
     label: "Table",
     family: Family::Table,
     reads: &[Read { dataset: &OCCUPIED_STATES, params: &[] }],

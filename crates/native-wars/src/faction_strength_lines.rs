@@ -34,7 +34,6 @@ pub static LINES: View = View {
     kind: "faction-strength",
     view: "lines",
     title: "Faction Strength",
-    group: "Diplomacy",
     label: "Lines",
     family: Family::TimeChart,
     reads: READS,

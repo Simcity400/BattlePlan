@@ -214,6 +214,12 @@ fn compared(golden: &str, now: &str) -> (BTreeSet<String>, Vec<String>) {
 
 #[test]
 fn every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_last_time() {
+    let unplaced = app_shell::catalogue::unplaced();
+    assert!(
+        unplaced.is_empty(),
+        "Every widget kind needs exactly one row in CATEGORIES in crates/app-base/src/catalogue.rs, on the page it belongs to, carrying its icon, its time choices and any view order. A kind without a row is not offered at all:\n  {}",
+        unplaced.join("\n  ")
+    );
     let root = Dir(std::env::temp_dir().join(format!("battleplan-widgets-sweep-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&root.0);
     std::fs::create_dir_all(&root.0).unwrap();

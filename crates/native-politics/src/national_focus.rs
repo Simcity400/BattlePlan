@@ -164,7 +164,6 @@ pub static DEFAULT: View = View {
     kind: "national-focus",
     view: "default",
     title: "National Focus",
-    group: "Politics",
     label: "Cards",
     family: Family::Card,
     reads: READS,

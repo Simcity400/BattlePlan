@@ -118,7 +118,6 @@ pub static DEFAULT: View = View {
     kind: "next-elections",
     view: "default",
     title: "Next Elections",
-    group: "Politics",
     label: "Table",
     family: Family::Table,
     reads: READS,

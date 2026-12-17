@@ -247,7 +247,6 @@ pub static MINEFIELDS: View = View {
     kind: "minefields",
     view: "default",
     title: "Minefields",
-    group: "Navy",
     label: "Bars",
     family: Family::Bars,
     reads: READS,

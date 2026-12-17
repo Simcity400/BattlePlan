@@ -179,7 +179,6 @@ pub static DEFAULT: View = View {
     kind: "air-statistics",
     view: "default",
     title: "Air Statistics",
-    group: "Air",
     label: "Butterfly",
     family: Family::Bars,
     reads: READS,

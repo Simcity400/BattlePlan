@@ -120,7 +120,6 @@ pub static BARS_VIEW: View = View {
     kind: "resource-balance",
     view: "bars",
     title: "Resource Balance",
-    group: "Economy",
     label: "Bars",
     family: Family::Bars,
     reads: READS,

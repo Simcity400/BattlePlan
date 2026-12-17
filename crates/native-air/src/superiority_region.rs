@@ -595,7 +595,6 @@ pub static REGION: View = View {
     kind: "air-superiority",
     view: "region",
     title: "Air Superiority",
-    group: "Air",
     label: "By Region",
     family: Family::Bars,
     reads: READS,

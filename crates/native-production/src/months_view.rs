@@ -62,7 +62,6 @@ pub static DOCKYARD_MONTHS: View = View {
     kind: "dockyard-spending",
     view: "months",
     title: "Dockyard Spending",
-    group: "Economy",
     label: "Over Time",
     family: Family::TimeChart,
     reads: &[Read { dataset: &MONTHS, params: &[("scope", Param::Fixed("dockyards"))] }, HOLDERS, Read { dataset: &MONTH_TOTALS, params: &[("scope", Param::Fixed("dockyards"))] }],
@@ -75,7 +74,6 @@ pub static FACTORY_MONTHS: View = View {
     kind: "military-factory-spending",
     view: "months",
     title: "Military Factory Spending",
-    group: "Economy",
     label: "Over Time",
     family: Family::TimeChart,
     reads: &[

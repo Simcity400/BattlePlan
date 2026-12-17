@@ -82,7 +82,6 @@ pub static TABLE: View = View {
     kind: "dockyards-and-repairs",
     view: "default",
     title: "Dockyards & Repairs",
-    group: "Navy",
     label: "Table",
     family: Family::Table,
     reads: &[Read { dataset: &REPAIRS, params: &[] }],

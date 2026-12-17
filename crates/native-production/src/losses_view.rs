@@ -289,7 +289,6 @@ const BASE: View = View {
     kind: "equipment-losses",
     view: "parts",
     title: TITLE,
-    group: "Army",
     label: "Parts",
     family: Family::Breakdown,
     reads: READS,

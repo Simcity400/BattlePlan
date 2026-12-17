@@ -89,7 +89,6 @@ pub static DEFAULT: View = View {
     kind: "clock-changes",
     view: "default",
     title: "Pauses & Speed",
-    group: "Overview",
     label: "Table",
     family: Family::Table,
     reads: READS,

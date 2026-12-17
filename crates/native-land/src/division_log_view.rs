@@ -153,7 +153,6 @@ pub static DEFAULT: View = View {
     kind: "division-log",
     view: "default",
     title: "Division Log",
-    group: "Army",
     label: "Log",
     family: Family::Table,
     reads: READS,

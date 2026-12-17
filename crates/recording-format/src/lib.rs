@@ -24,6 +24,8 @@ pub mod tables;
 pub mod writer;
 
 #[cfg(test)]
+mod schema_tests;
+#[cfg(test)]
 mod tests;
 
 pub use cell::{Birth, Cell, ColumnKind, OwnedCell, State, Value};

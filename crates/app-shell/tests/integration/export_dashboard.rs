@@ -55,7 +55,6 @@ static SIDED: View = View {
     kind: "export-test",
     view: "sided",
     title: "Sided meter",
-    group: "Test",
     label: "Meter",
     family: Family::Meter,
     reads: &[Read { dataset: &catalogue::ARMY, params: &[] }, Read { dataset: &dataset::countries::COUNTRIES, params: &[] }],

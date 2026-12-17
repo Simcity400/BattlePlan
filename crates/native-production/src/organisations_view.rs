@@ -50,7 +50,6 @@ pub static DEFAULT: View = View {
     kind: "industrial-organisations",
     view: "default",
     title: "Industrial Organisations",
-    group: "Economy",
     label: "Table",
     family: Family::Table,
     reads: READS,

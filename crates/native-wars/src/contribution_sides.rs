@@ -270,7 +270,6 @@ pub static SIDES_VIEW: View = View {
     kind: "war-contribution",
     view: "sides",
     title: "War Contribution",
-    group: "Diplomacy",
     label: "Sides",
     family: Family::Table,
     reads: READS,

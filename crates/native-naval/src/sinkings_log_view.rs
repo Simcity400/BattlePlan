@@ -112,7 +112,6 @@ pub static SHIPS_SUNK: View = View {
     kind: "ships-sunk",
     view: "default",
     title: "Ships Sunk",
-    group: "Navy",
     label: "Log",
     family: Family::Table,
     reads: READS,

@@ -679,7 +679,6 @@ pub static DEFAULT: View = View {
     kind: "research",
     view: "default",
     title: "Research History",
-    group: "Research",
     label: "Timeline",
     family: Family::Timeline,
     reads: READS,

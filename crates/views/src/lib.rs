@@ -307,7 +307,6 @@ pub struct View {
     pub kind: &'static str,
     pub view: &'static str,
     pub title: &'static str,
-    pub group: &'static str,
     pub label: &'static str,
     pub family: Family,
     pub reads: &'static [Read],

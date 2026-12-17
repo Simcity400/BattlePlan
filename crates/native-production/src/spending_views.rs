@@ -18,7 +18,6 @@ use crate::lines::{ACTIVE, EFFICIENCY, LINES, OUTPUT, REQUESTED};
 use crate::repairs::REPAIRS;
 use crate::spending::SPENDING;
 
-pub(crate) const GROUP: &str = "Economy";
 
 pub const SCOPE: OptionSpec = OptionSpec {
     name: "scope",
@@ -796,7 +795,6 @@ const FACTORY_BASE: View = View {
     kind: "military-factory-spending",
     view: "parts",
     title: FACTORY_TITLE,
-    group: GROUP,
     label: "Parts",
     family: Family::Breakdown,
     reads: FACTORY_READS,
@@ -813,7 +811,6 @@ const DOCKYARD_BASE: View = View {
     kind: "dockyard-spending",
     view: "parts",
     title: DOCKYARD_TITLE,
-    group: GROUP,
     label: "Parts",
     family: Family::Breakdown,
     reads: DOCKYARD_READS,
@@ -830,7 +827,6 @@ const BUILDING_BASE: View = View {
     kind: "construction-spending",
     view: "parts",
     title: BUILDING_TITLE,
-    group: GROUP,
     label: "Parts",
     family: Family::Breakdown,
     reads: BUILDING_READS,

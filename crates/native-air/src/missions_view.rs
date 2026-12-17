@@ -99,7 +99,6 @@ pub static DEFAULT: View = View {
     kind: "air-missions",
     view: "default",
     title: "Air Missions",
-    group: "Air",
     label: "Table",
     family: Family::Table,
     reads: READS,

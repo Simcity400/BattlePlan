@@ -239,7 +239,6 @@ pub static TABLE: View = View {
     kind: "faction-goals",
     view: "default",
     title: "Faction Goals",
-    group: "Diplomacy",
     label: "Table",
     family: Family::Table,
     reads: &[Read { dataset: &FACTION_GOALS, params: &[] }, Read { dataset: &FACTIONS, params: &[] }, views::series::HOLDERS],

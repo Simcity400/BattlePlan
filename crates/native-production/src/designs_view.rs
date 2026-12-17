@@ -163,7 +163,6 @@ pub static DEFAULT: View = View {
     kind: "equipment-designs",
     view: "default",
     title: "Equipment Designs",
-    group: "Economy",
     label: "Table",
     family: Family::Table,
     reads: READS,

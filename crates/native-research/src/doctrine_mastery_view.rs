@@ -308,7 +308,6 @@ pub static DEFAULT: View = View {
     kind: "doctrine-mastery",
     view: "default",
     title: "Doctrine Mastery",
-    group: "Research",
     label: "Meters",
     family: Family::Meter,
     reads: READS,

@@ -82,7 +82,6 @@ pub static RACE: View = View {
     kind: "occupation-trend",
     view: "race",
     title: "Occupation Trend",
-    group: "Occupation",
     label: "Race",
     family: Family::Bars,
     reads: READS,

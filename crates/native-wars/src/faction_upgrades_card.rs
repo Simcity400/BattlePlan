@@ -256,7 +256,6 @@ pub static DEFAULT: View = View {
     kind: "faction-upgrades",
     view: "default",
     title: "Faction Upgrades & Rules",
-    group: "Diplomacy",
     label: "Cards",
     family: Family::Card,
     reads: READS,

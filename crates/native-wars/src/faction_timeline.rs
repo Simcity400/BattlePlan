@@ -497,7 +497,6 @@ pub static DEFAULT: View = View {
     kind: "factions",
     view: "default",
     title: "Factions",
-    group: "Diplomacy",
     label: "Timeline",
     family: Family::Timeline,
     reads: READS,

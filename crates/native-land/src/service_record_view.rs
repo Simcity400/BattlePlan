@@ -258,7 +258,6 @@ pub static DEFAULT: View = View {
     kind: "division-service-record",
     view: "default",
     title: "Division Service Record",
-    group: "Army",
     label: "Log",
     family: Family::Table,
     reads: READS,

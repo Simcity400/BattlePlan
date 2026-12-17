@@ -576,7 +576,6 @@ pub static TIMELINE: View = View {
     kind: "air-superiority",
     view: "timeline",
     title: "Air Superiority",
-    group: "Air",
     label: "Timeline",
     family: Family::HeatLanes,
     reads: TIMELINE_READS,

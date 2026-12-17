@@ -349,7 +349,6 @@ pub static LEDGER_VIEW: View = View {
     kind: "market-ledger",
     view: "default",
     title: "Market Ledger",
-    group: "Economy",
     label: "Ledger",
     family: Family::Table,
     reads: READS,

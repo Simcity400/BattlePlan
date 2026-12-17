@@ -133,7 +133,6 @@ pub static RACE: View = View {
     kind: "navy-size",
     view: "race",
     title: "Navy Size",
-    group: "Naval",
     label: "Race",
     family: Family::Bars,
     reads: &[Read { dataset: &NAVY, params: PARAMS }, views::series::LABELS, Read { dataset: &crate::navy_classes::NAVY_CLASSES, params: RACE_PARAMS }],

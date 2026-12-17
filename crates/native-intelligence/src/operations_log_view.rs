@@ -197,7 +197,6 @@ pub static DEFAULT: View = View {
     kind: "espionage-log",
     view: "default",
     title: "Espionage Operations",
-    group: "Intelligence",
     label: "Table",
     family: Family::Table,
     reads: READS,

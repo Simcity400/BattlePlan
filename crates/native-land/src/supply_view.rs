@@ -35,7 +35,6 @@ pub static DEFAULT: View = View {
     kind: "supply-health",
     view: "default",
     title: "Supply Health",
-    group: "Army",
     label: "Lines",
     family: Family::TimeChart,
     reads: &[Read { dataset: &SUPPLY, params: &[] }, HOLDERS],

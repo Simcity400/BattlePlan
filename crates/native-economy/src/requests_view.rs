@@ -33,7 +33,6 @@ pub static REQUESTS_VIEW: View = View {
     kind: "international-market",
     view: "requests",
     title: "International Market",
-    group: "Economy",
     label: "Requests",
     family: Family::Table,
     reads: READS,

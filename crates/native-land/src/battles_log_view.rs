@@ -187,7 +187,6 @@ pub static DEFAULT: View = View {
     kind: "land-battles",
     view: "default",
     title: "Land Battles",
-    group: "Army",
     label: "Log",
     family: Family::Table,
     reads: READS,

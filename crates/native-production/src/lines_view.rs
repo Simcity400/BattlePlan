@@ -98,7 +98,6 @@ pub static DEFAULT: View = View {
     kind: "production-lines",
     view: "default",
     title: "Production Lines",
-    group: "Economy",
     label: "Table",
     family: Family::Table,
     reads: READS,

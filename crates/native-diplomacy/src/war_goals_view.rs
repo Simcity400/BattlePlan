@@ -222,7 +222,6 @@ pub static DEFAULT: View = View {
     kind: "war-goals",
     view: "default",
     title: "War Goals",
-    group: "Diplomacy",
     label: "Cards",
     family: Family::Card,
     reads: READS,

@@ -391,7 +391,6 @@ pub static HISTORY_VIEW: View = View {
     kind: "special-projects",
     view: "history",
     title: "Special Projects",
-    group: "Research",
     label: "History",
     family: Family::Timeline,
     reads: READS,

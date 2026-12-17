@@ -175,7 +175,6 @@ pub static TABLE: View = View {
     kind: "training-queue",
     view: "default",
     title: "Training Queue",
-    group: "Army",
     label: "Table",
     family: Family::Table,
     reads: &[Read { dataset: &TRAINING_QUEUE, params: &[] }, views::series::HOLDERS],

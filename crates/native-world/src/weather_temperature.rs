@@ -306,7 +306,6 @@ pub static TEMPERATURE_LANES: View = View {
     kind: "weather-by-region",
     view: "temperature",
     title: "Weather By Region",
-    group: "Air",
     label: "Temperature",
     family: Family::HeatLanes,
     reads: READS,

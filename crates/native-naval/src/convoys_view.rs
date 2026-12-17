@@ -492,7 +492,6 @@ pub static CONVOY_HEALTH: View = View {
     kind: "convoy-health",
     view: "default",
     title: "Convoy Health",
-    group: "Economy",
     label: "Lanes",
     family: Family::HeatLanes,
     reads: READS,

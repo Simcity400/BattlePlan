@@ -228,7 +228,6 @@ pub static LIVE: View = View {
     kind: "special-projects",
     view: "live",
     title: "Special Projects",
-    group: "Research",
     label: "Current",
     family: Family::Card,
     reads: READS,

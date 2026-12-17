@@ -309,7 +309,6 @@ pub static LAND: View = View {
     kind: "generals",
     view: "default",
     title: "Generals",
-    group: "Army",
     label: "Table",
     family: Family::Table,
     reads: &[Read { dataset: &LEADERS, params: &[("force", Param::Option(LEADERS_OPTION.name))] }, Read { dataset: &LEADER_CAREER, params: &[] }, views::series::LABELS],

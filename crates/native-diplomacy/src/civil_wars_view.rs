@@ -317,7 +317,6 @@ pub static DEFAULT: View = View {
     kind: "civil-wars",
     view: "default",
     title: "Civil Wars",
-    group: "Politics",
     label: "Timeline",
     family: Family::Timeline,
     reads: READS,

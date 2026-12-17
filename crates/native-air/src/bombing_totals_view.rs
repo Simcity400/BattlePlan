@@ -36,7 +36,6 @@ pub static DEFAULT: View = View {
     kind: "bombing-damage",
     view: "default",
     title: "Bombing Damage",
-    group: "Air",
     label: "Butterfly",
     family: Family::Bars,
     reads: READS,

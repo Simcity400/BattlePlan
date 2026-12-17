@@ -281,7 +281,6 @@ pub static TABLE: View = View {
     kind: "division-template",
     view: "default",
     title: "Division Templates",
-    group: "Army",
     label: "Table",
     family: Family::Table,
     reads: &[Read { dataset: &TEMPLATES, params: &[("count", Param::Option("countFor"))] }],

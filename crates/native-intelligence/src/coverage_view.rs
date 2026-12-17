@@ -93,7 +93,6 @@ pub static DEFAULT: View = View {
     kind: "intel-network-coverage",
     view: "default",
     title: "Intel Network Coverage",
-    group: "Intelligence",
     label: "Matrix",
     family: Family::HeatMatrix,
     reads: READS,

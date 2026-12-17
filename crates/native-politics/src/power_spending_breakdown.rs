@@ -54,7 +54,6 @@ const BASE: View = View {
     kind: "political-power-spending-breakdown",
     view: "parts",
     title: TITLE,
-    group: "Politics",
     label: "Parts",
     family: Family::Breakdown,
     reads: READS,

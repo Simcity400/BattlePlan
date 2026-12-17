@@ -163,7 +163,6 @@ pub static METERS: View = View {
     kind: "autonomy",
     view: "meters",
     title: "Autonomy",
-    group: "Diplomacy",
     label: "Meters",
     family: Family::Meter,
     reads: READS,

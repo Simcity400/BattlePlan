@@ -33,7 +33,6 @@ pub static DEFAULT: View = View {
     kind: "campaign-clock",
     view: "default",
     title: "Campaign Clock",
-    group: "Overview",
     label: "Figures",
     family: Family::Card,
     reads: READS,

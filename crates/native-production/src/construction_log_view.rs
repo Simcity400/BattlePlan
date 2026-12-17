@@ -243,7 +243,6 @@ pub static CONSTRUCTION_LOG: View = View {
     kind: "construction-log",
     view: "default",
     title: "Construction Log",
-    group: "Economy",
     label: "Table",
     family: Family::Table,
     reads: READS,

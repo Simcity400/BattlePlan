@@ -101,7 +101,6 @@ pub static MIX: View = View {
     kind: "air-force-size",
     view: "mix",
     title: "Air Force Size",
-    group: "Air",
     label: "Mix",
     family: Family::Bars,
     reads: &[Read { dataset: &AIR_FORCE_PARTS, params: PARAMS }],

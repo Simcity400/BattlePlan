@@ -182,7 +182,6 @@ pub static DEFAULT: View = View {
     kind: "balance-of-power",
     view: "default",
     title: "Balance Of Power",
-    group: "Politics",
     label: "Lines",
     family: Family::TimeChart,
     reads: READS,

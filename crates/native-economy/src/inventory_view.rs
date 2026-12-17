@@ -33,7 +33,6 @@ pub static INVENTORY_VIEW: View = View {
     kind: "international-market",
     view: "inventory",
     title: "International Market",
-    group: "Economy",
     label: "Inventory",
     family: Family::Table,
     reads: READS,

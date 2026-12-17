@@ -281,7 +281,6 @@ pub static MATRIX_VIEW: View = View {
     kind: "who-spies-on-whom",
     view: "matrix",
     title: "Who Spies On Whom",
-    group: "Intelligence",
     label: "Matrix",
     family: Family::HeatMatrix,
     reads: READS,
