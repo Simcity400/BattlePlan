@@ -110,6 +110,7 @@ struct Work {
     vision: Option<VisionCopy>,
     scene: Option<SceneInputs>,
     unchecked_install: bool,
+    stands: Option<Hour>,
 }
 
 impl Work {
@@ -120,6 +121,7 @@ impl Work {
         for step in steps {
             self.mirrors.apply(&step);
             self.model.apply_with(&step, &self.mirrors, &Upstream::new(&[]));
+            self.stands = Some(step.last());
         }
         match seeing {
             None => {}
@@ -159,7 +161,7 @@ impl Work {
     }
 
     fn covers(&self, hour: Option<Hour>) -> bool {
-        self.model.columns.is_none() || hour.is_none_or(|hour| rows_cover(&self.mirrors, hour))
+        self.model.columns.is_none() || hour.is_none_or(|hour| self.stands == Some(hour))
     }
 
     fn settle_request(&mut self, compose: bool, request: Request, hour: Option<Hour>) -> (bool, io::Result<Option<Install>>) {
@@ -235,9 +237,10 @@ fn run(jobs: mpsc::Receiver<Job>, made: landed::Sender<Made>, wake: Option<Arc<d
             Job::Reset { epoch: of, request, hour, model, mirrors, declared, seeing, given, scene } => {
                 epoch = of;
                 revision = request.revision;
+                let stands = hour.filter(|&hour| rows_cover(&mirrors, hour));
                 let held = match (work.take(), model) {
-                    (_, Some(model)) => Work { model, mirrors, vision: None, scene: None, unchecked_install: false },
-                    (Some(held), None) => Work { mirrors, ..held },
+                    (_, Some(model)) => Work { model, mirrors, vision: None, scene: None, unchecked_install: false, stands },
+                    (Some(held), None) => Work { mirrors, stands, ..held },
                     (None, None) => return,
                 };
                 let held = work.insert(held);
