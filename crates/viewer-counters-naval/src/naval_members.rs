@@ -311,11 +311,3 @@ impl<O: Fn(u32) -> Option<u32>> NavalJoins for HourJoins<'_, '_, O> {
         self.bases.contains(&province)
     }
 }
-
-pub struct TodayNaval {
-    pub members: Vec<NavalMember>,
-    pub fleets: BTreeMap<u64, FleetMarker>,
-    pub ports: PortSummary,
-    pub peace_conference: bool,
-    pub forces_complete: bool,
-}

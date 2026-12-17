@@ -1,4 +1,4 @@
-use crate::{Decimal, block, field, integer, invalid, required_bytes, scalar};
+use crate::{Decimal, block, field, integer, invalid, insert_unique, required_bytes, scalar};
 use content_reader_parser::parser::{Item, Value};
 use std::{collections::BTreeMap, io};
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,9 +43,7 @@ fn sparse<T>(
         let value = read(
             field(fields, b"data")?.ok_or_else(|| invalid("faction sparse entry lacks data"))?,
         )?;
-        if result.insert(index, value).is_some() {
-            return Err(invalid("duplicate faction sparse array index"));
-        }
+        insert_unique(&mut result, index, value, "duplicate faction sparse array index")?;
     }
     Ok((count, result))
 }

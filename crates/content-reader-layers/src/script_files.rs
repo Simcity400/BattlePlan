@@ -1,5 +1,4 @@
 
-use content_reader_parser::{DiagnosticKind, DiagnosticMessage, parser::Document};
 use crate::{ResolvedLayers, content::LayerPath};
 use std::{borrow::Cow, fmt, io};
 
@@ -104,40 +103,4 @@ pub fn database_paths(layers: &ResolvedLayers, folder: &str) -> io::Result<Vec<S
         .collect();
     paths.sort_by(|a, b| a.0[folder.len()..].cmp(&b.0[folder.len()..]));
     Ok(paths)
-}
-
-pub fn documents<D: DiagnosticMessage>(
-    layers: &ResolvedLayers,
-    folder: &str,
-    what: &str,
-    warnings: &mut Vec<D>,
-) -> io::Result<Vec<(String, Document)>> {
-    let mut result = Vec::new();
-    for path in paths(layers, folder, Some(".txt"))? {
-        match content_reader_parser::parser::parse_unclosed(&path.read(layers)?) {
-            Ok((document, repaired)) => {
-                if repaired {
-                    warnings.push(D::from_diagnostic((
-                        DiagnosticKind::Warning,
-                        format!(
-                            "{path} ends inside an open block; it was closed as the game closes it."
-                        ),
-                    )));
-                }
-                result.push((path.to_string(), document));
-            }
-            Err(error) => warnings.push(D::from_diagnostic((
-                DiagnosticKind::ParseFailure,
-                format!("{what} unavailable in {path}: {error}"),
-            ))),
-        }
-    }
-    Ok(result)
-}
-
-pub fn trigger_files(
-    layers: &ResolvedLayers,
-    folder: &str,
-) -> io::Result<Vec<ScriptPath>> {
-    layers.directory_files(folder, ".txt")
 }

@@ -1,3 +1,5 @@
+use viewer_models::entity_animation::Random;
+use viewer_foundation::tables::whole_rows;
 use content_reader_mesh::mesh::MeshProducts as _;
 
 use viewer_models::aircraft_events::scenario_side_requests;
@@ -694,15 +696,6 @@ fn scenario_mission(kind: u8) -> AirMission {
     }
 }
 
-fn place_flights(
-    flights: &[Flight],
-    rigs: &BTreeMap<String, Rig>,
-    defines: &FlightDefines,
-    seconds: f32,
-) -> Vec<(usize, ModelInstance)> {
-    place_runs(flights, rigs, defines, seconds, &|_| None)
-}
-
 fn place_runs(
     flights: &[Flight],
     rigs: &BTreeMap<String, Rig>,
@@ -1350,27 +1343,6 @@ fn first_listings(provinces: &[u32]) -> Vec<u32> {
         .collect()
 }
 
-struct Random {
-    seed: u32,
-    index: u32,
-}
-impl Random {
-    fn new(seed: u32) -> Self {
-        Self { seed, index: 1 }
-    }
-    fn next(&mut self) -> u32 {
-        let mut n = self.seed.wrapping_add(self.index.wrapping_mul(0xb529_7a4d));
-        self.index = self.index.wrapping_add(1);
-        n = (n ^ (n >> 8)).wrapping_add(0x68e3_1da4);
-        n = (n ^ (n << 8)).wrapping_mul(0x1b56_c4e9);
-        n = (n ^ (n >> 8)).wrapping_mul(0x92d6_8ca2);
-        (n ^ (n >> 8)) & 0x7fff_ffff
-    }
-    fn unit(&mut self) -> f32 {
-        self.next() as f32 / 2147483648.0
-    }
-}
-
 #[derive(Clone, PartialEq)]
 struct Route {
     points: Vec<[f32; 3]>,
@@ -1887,9 +1859,7 @@ struct LaunchRecords {
 fn launch_entity(frame: &DecodedFrame, wing: u64) -> Result<String, String> {
     let variant = aircraft_model::wing_primary(frame, wing)?
         .ok_or("its equipment identity is not recorded")?;
-    let definitions = frame
-        .complete::<tables::VariantDefinitions>()
-        .map_err(|error| error.to_string())?;
+    let definitions = whole_rows::<tables::VariantDefinitions>(frame)?;
     let row = definitions
         .iter()
         .find(|row| row.id == variant)
@@ -2401,7 +2371,7 @@ impl NavalPatrolSources {
         rng: &mut Random,
         kinds: &BTreeMap<u32, ProvinceKind>,
     ) -> (u8, u32) {
-        let start = rng.next() as usize % reached.len();
+        let start = rng.next_word() as usize % reached.len();
         let fallback = (0, reached[start]);
         let Some(combat) = self
             .combats
@@ -2535,7 +2505,7 @@ fn effective_country(wing: &AirWingRow) -> u32 {
 }
 
 fn wing_random(wing: u64, region: u32) -> Random {
-    Random::new(SEED ^ wing as u32 ^ (wing >> 32) as u32 ^ region.rotate_left(16) ^ 0xffff)
+    Random { seed: SEED ^ wing as u32 ^ (wing >> 32) as u32 ^ region.rotate_left(16) ^ 0xffff, index: 1 }
 }
 
 fn take_off(
@@ -2653,12 +2623,10 @@ struct Actor {
 
 impl Batch<'_> {
     fn random(&self, ordinal: usize) -> Random {
-        Random::new(
-            SEED ^ self.wing as u32
-                ^ (self.wing >> 32) as u32
-                ^ self.region.rotate_left(16)
-                ^ ordinal as u32,
-        )
+        Random {
+            seed: SEED ^ self.wing as u32 ^ (self.wing >> 32) as u32 ^ self.region.rotate_left(16) ^ ordinal as u32,
+            index: 1,
+        }
     }
 }
 
@@ -2734,9 +2702,9 @@ fn training_draws<'a, B>(
             uncertain += 1;
         }
         candidates.truncate(GROUP_CAPACITY);
-        let mut rng = Random::new(SEED ^ region.rotate_left(16));
+        let mut rng = Random { seed: SEED ^ region.rotate_left(16), index: 1 };
         while !candidates.is_empty() {
-            let index = rng.next() as usize % candidates.len();
+            let index = rng.next_word() as usize % candidates.len();
             let (wing, base) = candidates.swap_remove(index);
             let Some((formation, batches)) = family.batches(family.sizing.units(wing.planes))
             else {
@@ -2835,9 +2803,9 @@ impl AircraftPlan {
         let origin = [x, map.heights.native_height(x, z), z];
         let direction = sub(origin, start);
         let yaw = -direction[0].atan2(direction[2])
-            + (10.0 + 30.0 * rng.unit().sqrt()).to_radians()
-                * if rng.next() & 1 == 0 { -1.0 } else { 1.0 };
-        let phase = rng.unit();
+            + (10.0 + 30.0 * rng.fraction().sqrt()).to_radians()
+                * if rng.next_word() & 1 == 0 { -1.0 } else { 1.0 };
+        let phase = rng.fraction();
         let key = Placing::of(batch, province, yaw, phase);
         let first = self.flights.len();
         if let Some(group) = keeping.take(&key) {
@@ -3281,7 +3249,7 @@ impl AircraftPlan {
         let mut unplaced_explosions = 0usize;
         let mut unflown_missiles = 0usize;
         for (region, groups) in regional {
-            let mut rng = Random::new(SEED ^ region.rotate_left(16));
+            let mut rng = Random { seed: SEED ^ region.rotate_left(16), index: 1 };
             let history = history
                 .as_ref()
                 .map_err(|reason| *reason)
@@ -3338,7 +3306,7 @@ impl AircraftPlan {
                             ));
                             continue;
                         };
-                        provinces[rng.next() as usize % provinces.len()]
+                        provinces[rng.next_word() as usize % provinces.len()]
                     } else if reached.is_empty() {
                         out.diagnostics.push(format!(
                             "wing {} has no reached province to anchor its scenario",
@@ -3346,7 +3314,7 @@ impl AircraftPlan {
                         ));
                         continue;
                     } else {
-                        reached[rng.next() as usize % reached.len()]
+                        reached[rng.next_word() as usize % reached.len()]
                     };
                 if !per_scenario {
                     targets.insert(draw.batch, province);
@@ -3504,7 +3472,7 @@ impl AircraftPlan {
                 continue;
             };
             let province =
-                provinces[wing_random(wing.id, region).next() as usize % provinces.len()];
+                provinces[wing_random(wing.id, region).next_word() as usize % provinces.len()];
             let batch = Batch {
                 wing: wing.id,
                 region,
@@ -3795,7 +3763,7 @@ impl AircraftPlan {
         let Ok(defines) = &assets.flight_defines else {
             return Vec::new();
         };
-        place_flights(&self.flights, &assets.rigs, defines, seconds)
+        place_runs(&self.flights, &assets.rigs, defines, seconds, &|_| None)
     }
 
     fn eased_runs(

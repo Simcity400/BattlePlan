@@ -6,13 +6,15 @@ pub const FACT_FILL: &str = "fill";
 pub const FACT_NOTE: &str = "note";
 pub const FACT_TICK: &str = "threshold";
 
-use widget_data::format::{FormatOptions, format_share_value, format_text};
+use widget_data::format::{FormatOptions, format_share_value};
 use widget_data::model::{Cell, Table};
 use widget_data::tooltip::{TipRow, TipValue};
 use widget_data::value::{Bound, Reason};
 use widget_data::{Art, Fact, Fixed, Format, Formatted, Ratio, Shown, TextValue, Value};
 
 use super::model::{Figure, MeterSpec, col};
+pub use crate::card::facts::{cell, text_of};
+use crate::bars::ratio::fixed;
 
 pub const NO_CELL: &str = "This reading holds no value for this meter.";
 pub const FLAT_TRACK: &str = "The track's full extent is not above zero, so no fill can be drawn on it.";
@@ -23,16 +25,8 @@ const FILL: &str = "Fill";
 const REACHED: &str = "reached";
 const NOT_REACHED: &str = "not reached";
 
-fn fixed(text: &'static str) -> Reason {
-    Reason::new(text).expect("a fixed reason")
-}
-
 pub fn unrecorded() -> Value {
     Value::NotRecorded(fixed(NO_CELL))
-}
-
-pub fn text_of(t: &TextValue, figure: &str) -> Formatted {
-    format_text(t, &FormatOptions { figure: Some(figure), ..FormatOptions::default() })
 }
 
 pub fn name_of(t: &TextValue) -> Formatted {
@@ -94,11 +88,6 @@ impl Cols {
             form,
         }
     }
-}
-
-pub fn cell<'a>(t: &'a Table, row: usize, column: Option<usize>) -> &'a Cell {
-    static EMPTY: Cell = Cell::Empty;
-    column.map_or(&EMPTY, |c| t.cell(row, c))
 }
 
 pub fn is_heading(t: &Table, cols: &Cols, row: usize) -> bool {

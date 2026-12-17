@@ -237,9 +237,7 @@ struct ViewpointEntry {
 }
 
 fn project_viewpoint(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32, theatres: Option<&BTreeSet<u32>>) -> Result<Valid<BarsModel>, views::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let viewer = resolve_viewer(options, beside)?;
     let order = RegionOrder::of(options);
     let col = |name: &str| state.table.column(name).ok_or_else(|| format!("air.superiority is missing column {name}"));
@@ -363,9 +361,7 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32, theatres: Op
         None => return Err(views::not_recorded(NO_SIDES_READ)),
         Some(Side::Without(why)) => return Err(views::not_recorded(why)),
         Some(Side::Read(state)) => {
-            if let Some(why) = &state.missing {
-                return Err(views::not_recorded(why));
-            }
+            views::recorded(state)?;
             state
         }
     };

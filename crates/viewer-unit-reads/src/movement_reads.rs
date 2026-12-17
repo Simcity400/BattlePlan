@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use viewer_foundation::allegiance::NativeRelations;
 use viewer_foundation::allegiance::ongoing;
 use std::collections::HashSet;
@@ -289,10 +290,7 @@ impl<'w, 'a> Moves<'w, 'a> {
     }
 
     fn table<T: TableSchema>(&self) -> Result<&'a [T::Row], String> {
-        self.world
-            .frame()
-            .complete::<T>()
-            .map_err(|error| error.to_string())
+        whole_rows::<T>(self.world.frame())
     }
 
     fn slot(&self, raw: u32) -> Fact<Country> {

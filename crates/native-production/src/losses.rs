@@ -7,11 +7,10 @@ use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::keyed::{Keyed, NameKey, Named, SharedKey};
-use dataset::handover;
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, handover};
 use dataset::parts;
 use dataset::rows::{Population, reason};
 use dataset::uncounted::{Hole, Uncounted};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use replay_data::rows::{
     EQUIPMENT_DESTRUCTION_PARTIAL_REASON, EquipmentDestructionCause, EquipmentDomain, EquipmentLossCoverageRow, EquipmentLossTotalRow, ShipLossRow, TableId,
 };
@@ -2036,28 +2035,12 @@ impl Fold for Losses {
         settled
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {

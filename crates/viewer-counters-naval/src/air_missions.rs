@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use content_reader_gui::gui::native;
 use replay_data::rows::tables;
 use replay_frame::frame::DecodedFrame;
@@ -250,15 +251,9 @@ impl Prepared {
         vision: &Vision,
     ) -> io::Result<Self> {
         let result = (|| {
-            let links = frame
-                .complete::<tables::CountryLinks>()
-                .map_err(|e| e.to_string())?;
-            let wings = frame
-                .complete::<tables::AirWings>()
-                .map_err(|e| e.to_string())?;
-            let registrations = frame
-                .complete::<tables::AirRegionalMissions>()
-                .map_err(|e| e.to_string())?;
+            let links = whole_rows::<tables::CountryLinks>(frame)?;
+            let wings = whole_rows::<tables::AirWings>(frame)?;
+            let registrations = whole_rows::<tables::AirRegionalMissions>(frame)?;
             let links: HashMap<_, _> = links
                 .iter()
                 .map(|link| (link.id, link.canonical_slot))
@@ -615,9 +610,7 @@ impl Prepared {
         #[expect(clippy::type_complexity, reason = "each region's wings with their own efficiency or refusal, refused as a whole when unread")]
         let efficiencies =
             (|| -> Result<BTreeMap<u32, Vec<(&AirWingRow, Result<i64, String>)>>, String> {
-                let links: BTreeMap<_, _> = frame
-                    .complete::<tables::CountryLinks>()
-                    .map_err(|e| e.to_string())?
+                let links: BTreeMap<_, _> = whole_rows::<tables::CountryLinks>(frame)?
                     .iter()
                     .map(|r| (r.id, r.canonical_slot))
                     .collect();

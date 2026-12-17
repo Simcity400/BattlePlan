@@ -1,5 +1,5 @@
 use crate::{map_open::{Combat, MapSide}, overlay};
-use viewer_layer_core::playhead_host::{Doing, Entry, Frame, Head, LayerParts, MapClock, OnScreen, OrdersPolicy, Overlaying, Waited, lock, views, whole_picture_drawn};
+use viewer_layer_core::playhead_host::{Doing, Frame, Head, LayerParts, MapClock, OnScreen, OrdersPolicy, Overlaying, Waited, lock, views, whole_picture_drawn};
 use viewer_layer_core::layers::{Gpu, Installs, Layer, Retirement, View, drawn_layer as drawn};
 use replay_data::Hour;
 use std::{
@@ -126,7 +126,6 @@ impl Shared {
 pub struct SideThread {
     shared: Arc<Shared>,
     clock: Arc<dyn MapClock>,
-    entry: Option<Arc<Entry>>,
     sight: Option<Arc<crate::document::Content>>,
     views: views::Views,
     buildings: Option<viewer_layers_infrastructure::buildings::Placement>,
@@ -145,7 +144,7 @@ pub struct SideThread {
 
 impl SideThread {
     pub fn new(mut side: MapSide, wake: Arc<dyn Fn() + Send + Sync>) -> io::Result<Self> {
-        let (clock, entry, sight, views) = (Arc::clone(side.clock()), side.playhead_entry().cloned(), side.sight().cloned(), side.views().handle());
+        let (clock, sight, views) = (Arc::clone(side.clock()), side.sight().cloned(), side.views().handle());
         let doing = Arc::clone(side.doing());
         let composed = Arc::clone(side.composed());
         let retirements = side.layer_retirements();
@@ -190,7 +189,7 @@ impl SideThread {
                 advance(&shared);
             }
         })?;
-        Ok(Self { shared, clock, entry, sight, views, buildings, require_lagging_buildings: false, campaign_scripts, require_lagging_scripts: false, products, installs, install_failure: None, doing, composed, thread: Some(thread), retirements, refused: None })
+        Ok(Self { shared, clock, sight, views, buildings, require_lagging_buildings: false, campaign_scripts, require_lagging_scripts: false, products, installs, install_failure: None, doing, composed, thread: Some(thread), retirements, refused: None })
     }
 
     pub fn ask(&self, view: View, at: Head, overlay: Option<overlay::Ask>, combat: Option<viewer_combat::Asking>) {
@@ -238,10 +237,10 @@ impl SideThread {
             if let Err(error) = installs.install(gpu, through, composed) {
                 self.install_failure = Some(format!("The map's layer {} stopped at an install: {error}", installs.name()));
             }
-            if viewer_runtime::publication_check::on() {
-                viewer_runtime::publication_check::judged();
+            if viewer_runtime::checks::PUBLICATION.on() {
+                viewer_runtime::checks::PUBLICATION.judged();
                 if installs.owes() {
-                    viewer_runtime::publication_check::found(installs.name(), "a change set whose hour this frame had reached was left unwritten");
+                    viewer_runtime::checks::PUBLICATION.found(installs.name(), "a change set whose hour this frame had reached was left unwritten");
                 }
             }
         }
@@ -668,11 +667,6 @@ impl SideThread {
     }
 
 
-    pub fn playhead_entry(&self) -> Option<&Arc<Entry>> {
-        self.entry.as_ref()
-    }
-
-
     pub fn clock(&self) -> &Arc<dyn MapClock> {
         &self.clock
     }
@@ -837,12 +831,6 @@ fn advance(shared: &Shared) {
                     turn = waiting(shared, turn, REST);
                     continue;
                 }
-                if !viewpoint && !turn.side.hurrying() && turn.answered == Some((ask.serial, head))
-                    && !turn.side.clock().playing() && turn.side.waits_only_for_seek()
-                {
-                    turn = wait(shared, turn);
-                    continue;
-                }
                 if turn.side.worker_composing()
                     && !viewpoint
                     && turn.answered == Some((ask.serial, head))
@@ -858,12 +846,6 @@ fn advance(shared: &Shared) {
                 };
                 if let Some(reached) = turn.reached.take() {
                     reach.took(reached, interval);
-                }
-                if moving.is_some() && late < interval && !viewpoint && !turn.side.reaches(head) {
-                    let since = Instant::now();
-                    turn = waiting(shared, turn, UNTIL_DUE);
-                    waited.for_an_hour_ns += since.elapsed().as_nanos() as u64;
-                    continue;
                 }
                 pace.take(now, interval);
                 waited.late_ns = late.as_nanos() as u64;
@@ -1054,6 +1036,7 @@ pub struct Wants {
     pub highlight: bool,
 }
 
+#[derive(Default)]
 pub struct Products {
     windows: u64,
     pub missed: Option<&'static str>,
@@ -1111,74 +1094,16 @@ pub struct Products {
     pub overlay_hour: Option<Hour>,
     pub overlay_loading: Vec<String>,
     pub overlay_missed: Vec<replay_data::rows::TableId>,
-    pub vision: Result<Landed<Arc<viewer_foundation::perspective::Vision>>, String>,
+    pub vision: SeenVision,
     pub combat_loading: Vec<String>,
     pub combat_whole: Option<Result<(), String>>,
 }
 
-impl Default for Products {
+pub struct SeenVision(pub Result<Landed<Arc<viewer_foundation::perspective::Vision>>, String>);
+
+impl Default for SeenVision {
     fn default() -> Self {
-        Self {
-            windows: 0,
-            missed: None,
-            names: Vec::new(),
-            drawn: Vec::new(),
-            on_screen: None,
-            untimed: (None, None),
-            failure: None,
-            view: View::default(),
-            composing: false,
-            applied: None,
-            mode: None,
-            quiet: None,
-            frame: Frame::default(),
-            branch: None,
-            battles: None,
-            radar: None,
-            plan: None,
-            orders_schema: None,
-            buildings_hour: None,
-            lagging_buildings: false,
-            lagging_scripts: false,
-            scripts_playing: false,
-            scripts_exact_at: None,
-            scripts_refused: false,
-            exact_raids: None,
-            scripts_schema: None,
-            drawn_raid_source: None,
-            routes: None,
-            labels: None,
-            left: Default::default(),
-            placements: None,
-            counters: Default::default(),
-            counter_kinds: Default::default(),
-            units: None,
-            movement: Arc::new(Vec::new()),
-            movement_of: None,
-            has_pick_divisions: false,
-            pick_divisions_of: None,
-            pictures: std::collections::VecDeque::new(),
-            pick_divisions: Default::default(),
-            highlight_hour: None,
-            ours: None,
-            engaged: None,
-            highlight: None,
-            snow: None,
-            music: None,
-            lines: None,
-            warning_facts: Default::default(),
-            overlay: None,
-            overlay_withdrawn: false,
-            overlay_refused: false,
-            vision_refused: None,
-            overlay_generation: None,
-            overlay_hour: None,
-            overlay_loading: Vec::new(),
-            overlay_missed: Vec::new(),
-            vision: Err("the playhead's map is not open".to_owned()),
-            combat_loading: Vec::new(),
-            combat_whole: None,
-        }
+        Self(Err("the playhead's map is not open".to_owned()))
     }
 }
 
@@ -1264,7 +1189,7 @@ impl Products {
         if self.combat_whole.as_ref() != side.combat_whole_state() {
             self.combat_whole = side.combat_whole_state().cloned();
         }
-        self.vision = side.vision();
+        self.vision = SeenVision(side.vision());
         if let Some(overlay) = side.overlay() {
             self.overlay_generation = Some(overlay.generation());
             self.overlay_hour = overlay.hour();

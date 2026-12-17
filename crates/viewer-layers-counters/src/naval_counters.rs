@@ -1,5 +1,5 @@
 
-use viewer_layer_core::layers::{Carried, Settling, Dirty, Inputs, Layer, List, Num, View};
+use viewer_layer_core::layers::{Carried, Settling, Dirty, Inputs, Layer, List, Num, Upstream, View};
 use viewer_layer_core::playhead_host::mirror::{Cell, Mirror, Mirrors};
 use playhead::{Step, changes::Changes};
 use replay_columnar::manifest::Status;
@@ -414,10 +414,6 @@ impl NavalCounters {
 
     pub fn hidden(&self) -> bool {
         self.hidden
-    }
-
-    pub fn members(&self) -> impl Iterator<Item = &NavalMember> + '_ {
-        self.members.iter().flatten()
     }
 
     pub fn fleets(&self) -> &BTreeMap<u64, FleetMarker> {
@@ -835,39 +831,6 @@ impl NavalCounters {
             _ => {}
         }
     }
-
-    pub fn compared(&self, member: &NavalMember) -> bool {
-        self.admitted(member.fields.province) || self.based(member.fields.province)
-    }
-
-    pub fn differ(&self, other: &Self) -> (u64, Option<String>) {
-        let mut differing = 0;
-        let mut first = None;
-        let mut note = |what: String| {
-            differing += 1;
-            first.get_or_insert(what);
-        };
-        if self.refused() != other.refused() {
-            note(format!("refused: {:?} against {:?}", self.refused(), other.refused()));
-        }
-        let mine: BTreeMap<u64, &NavalMember> = self.members().filter(|member| self.compared(member)).map(|member| (member.fields.id, member)).collect();
-        let theirs: BTreeMap<u64, &NavalMember> = other.members().filter(|member| other.compared(member)).map(|member| (member.fields.id, member)).collect();
-        for id in mine.keys().chain(theirs.keys()).collect::<std::collections::BTreeSet<_>>() {
-            if mine.get(id) != theirs.get(id) {
-                note(format!("task force {id}: {:?} against {:?}", mine.get(id), theirs.get(id)));
-            }
-        }
-        if self.fleets != other.fleets {
-            note("fleets differ".into());
-        }
-        if self.ports != other.ports {
-            note(format!("ports: {:?} against {:?}", self.ports, other.ports));
-        }
-        if self.peace != other.peace {
-            note("peace conference differs".into());
-        }
-        (differing, first)
-    }
 }
 
 impl Layer for NavalCounters {
@@ -937,7 +900,7 @@ impl Layer for NavalCounters {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>) -> io::Result<()> {
         let marked = self.marked;
         self.all = true;
         self.settle_dirty(mirrors);
@@ -945,7 +908,7 @@ impl Layer for NavalCounters {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         if step.gap() || self.columns.is_none() || self.hidden || self.refused.is_some() {
             return;
         }
@@ -965,7 +928,7 @@ impl Layer for NavalCounters {
         }
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
+    fn settle_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
         self.settle_dirty(mirrors);
         Ok(())
     }
@@ -991,9 +954,5 @@ impl Layer for NavalCounters {
             + self.ship_slots.bytes()
             + self.fleet_slots.bytes()
             + (self.out.capacity() + self.asked.capacity() + self.admitted.capacity()) * 8
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }

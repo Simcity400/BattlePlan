@@ -473,7 +473,6 @@ struct RecordNames {
     instanced_parts: &'static str,
     ordered: &'static str,
     bands: &'static str,
-    judged: &'static str,
     lods: [&'static str; kept::LODS],
     whole: [&'static str; kept::WHOLES],
     inputs: [&'static str; kept::MADE_INPUTS],
@@ -540,7 +539,6 @@ const CASTER_RECORD: RecordNames = RecordNames {
     instanced_parts: "caster_instanced_parts",
     ordered: "caster_ordered",
     bands: "caster_bands",
-    judged: "caster_judged",
     lods: ["caster_lod_0", "caster_lod_1", "caster_lod_2", "caster_lod_3", "caster_lod_4", "caster_lod_5_plus"],
     whole: CASTER_WHY.0,
     inputs: CASTER_WHY.1,
@@ -578,7 +576,6 @@ const LIT_RECORD: RecordNames = RecordNames {
     instanced_parts: "lit_instanced_parts",
     ordered: "lit_ordered",
     bands: "lit_bands",
-    judged: "lit_judged",
     lods: ["lit_lod_0", "lit_lod_1", "lit_lod_2", "lit_lod_3", "lit_lod_4", "lit_lod_5_plus"],
     whole: LIT_WHY.0,
     inputs: LIT_WHY.1,
@@ -591,33 +588,6 @@ fn note_entered(label: &'static str, queue: Queue, entered: &[u64; kept::ENTERED
             viewer_runtime::view_record::add(label, name, *n);
         }
     }
-}
-
-#[expect(clippy::too_many_arguments, reason = "one line names the figure, its frame and why")]
-fn note_culled(
-    label: &str,
-    mesh: &str,
-    height: f32,
-    instance: &ModelInstance,
-    offset: f32,
-    cull: Option<crate::GameCull>,
-    why: crate::Culled,
-    frame: u64,
-) {
-    static LIST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*LIST.get_or_init(|| std::env::var_os("BATTLEPLAN_CULL_LIST").is_some()) {
-        return;
-    }
-    let Some(cull) = cull else {
-        return;
-    };
-    let centre = [instance.position[0] + offset, instance.position[1] + height * instance.scale.abs() * 0.5, instance.position[2]];
-    let distance = ((centre[0] - cull.eye[0]).powi(2) + (centre[1] - cull.eye[1]).powi(2) + (centre[2] - cull.eye[2]).powi(2)).sqrt();
-    let why = match why {
-        crate::Culled::Distance => "distance",
-        crate::Culled::Planes => "planes",
-    };
-    eprintln!("culled by {why}: frame {frame} {label} {mesh} at {:.1},{:.1},{:.1}: {distance:.1}", centre[0], centre[1], centre[2]);
 }
 
 const ACTORS_POSED: &str = "actors_posed";
@@ -653,30 +623,6 @@ fn part_programs<'r>(
             order: resident.order,
         })
     }
-}
-
-#[expect(clippy::too_many_arguments, reason = "one line names the part, its place and its order")]
-fn note_part(
-    key: usize,
-    mesh: usize,
-    node: usize,
-    lod: usize,
-    part: usize,
-    blended: bool,
-    selection: &Selection,
-    source: &Part,
-    order: Option<mesh_shader::Order>,
-) {
-    static LIST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*LIST.get_or_init(|| std::env::var_os("BATTLEPLAN_ORDER_LIST").is_some()) {
-        return;
-    }
-    let technique = &selection.effect.source.techniques[selection.index].name;
-    let shader = source.material.shader_file.as_deref().unwrap_or("");
-    eprintln!(
-        "order part: key {key} mesh {mesh} node {node} lod {lod} part {part} blended {blended}          technique {technique} shader {shader} diffuse {} order {order:?}",
-        source.material.diffuse
-    );
 }
 
 fn record_names(queue: Queue) -> &'static RecordNames {
@@ -715,16 +661,6 @@ fn note_list(label: &'static str, queue: Queue, list: &mut kept::Kept) {
     for (name, nodes) in names.lods.iter().zip(list.lods()) {
         add(label, name, nodes);
     }
-}
-
-fn judge_list(label: &'static str, queue: Queue, list: &mut kept::Kept, residents: &[Resident]) {
-    if !viewer_scene_base::actor_check::due(list.checks()) {
-        return;
-    }
-    let what = if queue == Queue::Caster { "caster draws" } else { "lit draws" };
-    list.judge(what, part_programs(residents));
-    list.judge_staged(if queue == Queue::Caster { "caster staged" } else { "lit staged" });
-    viewer_runtime::view_record::add(label, record_names(queue).judged, 1);
 }
 
 struct Walk<'a> {
@@ -1465,21 +1401,13 @@ impl ModelPass {
         walk: &Walk<'_>,
         mut object: Option<&mut ObjectConstants>,
     ) -> io::Result<()> {
-        let judged = viewer_scene_base::actor_check::every().is_some();
-        if judged {
-            self.judge_view(&frame, walk.queue);
-        }
         if self.keep_list(arena, &frame, &inputs, walk, object.as_deref_mut())? {
             if let Some(native) = self.native.borrow_mut().as_mut() {
                 viewer_runtime::view_record::add(self.label, record_names(walk.queue).kept, 1);
-                let Renderer { casters, lit, residents, admission, queue_slots, .. } = native;
+                let Renderer { casters, lit, .. } = native;
                 let list = list_of(casters, lit, walk.id);
                 list.chosen_by(self.drawn_rule(&frame));
                 note_list(self.label, walk.queue, list);
-                judge_list(self.label, walk.queue, list, residents);
-                if judged {
-                    self.judge_drawn(&frame, walk.queue, list, admission, queue_slots);
-                }
             }
             return Ok(());
         }
@@ -1504,8 +1432,6 @@ impl ModelPass {
             casters,
             lit,
             residents,
-            admission,
-            queue_slots,
             ..
         } = native;
         let list = list_of(casters, lit, walk.id);
@@ -1519,10 +1445,6 @@ impl ModelPass {
         }
         viewer_runtime::view_record::add(self.label, record_names(walk.queue).walks, 1);
         note_list(self.label, walk.queue, list);
-        judge_list(self.label, walk.queue, list, residents);
-        if judged {
-            self.judge_drawn(&frame, walk.queue, list, admission, queue_slots);
-        }
         Ok(())
     }
 
@@ -1637,20 +1559,6 @@ impl ModelPass {
         Ok(true)
     }
 
-    fn judge_view(&self, frame: &ModelFrame<'_>, queue: Queue) {
-        let what = if queue == Queue::Caster { "caster view" } else { "lit view" };
-        let mut judged = 0;
-        for (view, offset) in frame.offsets.iter().enumerate() {
-            for (at, group) in self.field.groups.iter().enumerate() {
-                judged += 1;
-                if visible(group, *offset, frame.seen) && !visible(group, *offset, frame.visible) {
-                    viewer_scene_base::actor_check::differs(what, &(view, at), &"a group in view the gathering left out");
-                }
-            }
-        }
-        viewer_scene_base::actor_check::checked(what, judged);
-    }
-
     fn relevel(&self, list: &mut kept::Kept, frame: &ModelFrame<'_>, demoted: &mut [bool]) -> u64 {
         let eye = frame.camera.eye();
         if list.lods_for() == Some(eye) {
@@ -1677,49 +1585,6 @@ impl ModelPass {
 
     fn drawn_rule(&self, frame: &ModelFrame<'_>) -> kept::Drawn {
         (self.seen.get(), frame.seen.map(|ground| ground.map(f32::to_bits)))
-    }
-
-    fn judge_drawn(
-        &self,
-        frame: &ModelFrame<'_>,
-        queue: Queue,
-        list: &kept::Kept,
-        admission: &mut admission::Admission,
-        queue_slots: &[Vec<Option<[bool; 2]>>],
-    ) {
-        let what = if queue == Queue::Caster { "caster drawn" } else { "lit drawn" };
-        let route = |position: usize| self.field.native_order.get(position).copied();
-        let extras = list
-            .places()
-            .filter(|&(view, position)| {
-                route(position).is_none_or(|(group, index)| {
-                    frame.offsets.get(view).is_none_or(|offset| !self.camera_draws(frame, group, index, *offset))
-                })
-            })
-            .count();
-        let mut missing = 0;
-        let mut judged = list.figures();
-        for (view, offset) in frame.offsets.iter().enumerate() {
-            for (position, (group, index, row)) in self.native_walk.routes(&self.field).enumerate() {
-                if !visible(&self.field.groups[group], *offset, frame.seen)
-                    || self.passed_over(admission, queue_slots, queue, group, index, row)
-                    || !self.camera_draws(frame, group, index, *offset)
-                {
-                    continue;
-                }
-                judged += 1;
-                if !list.holds(view, position) {
-                    missing += 1;
-                }
-            }
-        }
-        if extras > 0 {
-            viewer_scene_base::actor_check::differs(what, &extras, &"figures held that the frame's camera does not draw");
-        }
-        if missing > 0 {
-            viewer_scene_base::actor_check::differs(what, &missing, &"figures the frame's camera draws that the list left out");
-        }
-        viewer_scene_base::actor_check::checked(what, judged as u64);
     }
 
     fn passed_over(
@@ -2496,10 +2361,6 @@ impl ModelPass {
                         if let Some(recording) = recording.as_deref_mut() {
                             recording.culled.push((view, kept::figure_key(group.mesh, &instance)));
                         }
-                        if !caster {
-                            let moved = self.seen.get().map_or(0.0, |cull| cull.x - frame.camera.center[0]);
-                            note_culled(self.label, &mesh.name, mesh.height, &instance, *offset + moved, self.seen.get(), why, arena.frame());
-                        }
                         continue;
                     }
                     if !every && self.seen.get().is_some() {
@@ -2751,17 +2612,6 @@ impl ModelPass {
                                             !source.material.diffuse.is_empty(),
                                         );
                                         let order = pipeline.order();
-                                        note_part(
-                                            native.residents.len(),
-                                            group.mesh,
-                                            descriptor.node,
-                                            lod,
-                                            part,
-                                            blended,
-                                            &lit,
-                                            source,
-                                            order,
-                                        );
                                         let (compiled, retained) =
                                             part_program(&pipeline, source.geometry.format)?;
                                         let geometry = match native

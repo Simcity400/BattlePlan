@@ -2,7 +2,7 @@
 use std::io;
 
 use super::{
-    Item, SavedDate, block, field, integer, invalid, production, required_block, required_bytes,
+    Item, SavedDate, block, field, keyed, integer, invalid, production, required_block, required_bytes,
     typed_handle,
 };
 
@@ -85,16 +85,10 @@ pub struct Month {
 
 pub fn parse(items: &[Item]) -> io::Result<Pack> {
     let mut pack = Pack::default();
-    for item in items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"combat_log"))
-    {
+    for item in keyed(items, b"combat_log") {
         pack.countries.push(parse_country(block(&item.value)?)?);
     }
-    for item in items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"combat_data_entry"))
-    {
+    for item in keyed(items, b"combat_data_entry") {
         let values = block(&item.value)?;
         let data = required_block(values, b"combat_data")?;
         pack.battles.push(Battle {
@@ -171,10 +165,7 @@ pub(crate) fn parse_battle_side(items: &[Item]) -> io::Result<BattleSide> {
 fn parse_country(items: &[Item]) -> io::Result<CountryLog> {
     let tag = required_bytes(items, b"tag")?;
     let mut groups = Vec::new();
-    for item in items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"log"))
-    {
+    for item in keyed(items, b"log") {
         groups.push(parse_group(block(&item.value)?)?);
     }
     Ok(CountryLog { tag, groups })

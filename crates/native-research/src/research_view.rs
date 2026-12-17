@@ -1,14 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dataset::rows::{holders, reason};
-use dataset::stream::{Dark, Record};
+use dataset::stream::{Record};
 use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
 use views::common::{COUNTRY, banked_days};
 use views::series::{HOLDERS, Labels};
 use views::{Base, Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View};
 use widget_data::date::format_day;
 use widget_data::format::{FormatOptions, format_value};
-use widget_data::model::{Darkness, Paint, Valid};
+use widget_data::model::{Valid};
 use widget_data::value::Reason;
 use widget_data::{Fixed, Format, Text, TextValue, Value};
 use widget_models::timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Tone, Until};
@@ -17,6 +17,8 @@ use crate::active_research_view::FOLDERS_OPTION;
 use crate::history::{Ending, HISTORY, HOLDER_MEMBER, Outcome, SlotReading, Spot, TECHNOLOGIES, lane_holder_slot, lane_slot_index, run_tech_id, spot, spot_holder_slot};
 use crate::pieces::pieces;
 use crate::slots::{COL_FOLDER_KEY, COL_FOLDER_NAME, COL_PROGRESS, COL_SLOT, COL_STATUS, FOLDERS, SLOTS, STATUS_RESEARCHING};
+use views::history::{darkness, data_paint};
+pub(crate) use crate::active_research_view::known;
 
 pub const CHOOSE: &str = "Choose a country to see its research.";
 pub(crate) const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so the chosen country cannot be followed through its slots.";
@@ -35,24 +37,6 @@ pub(crate) const READS: &[Read] = &[
 
 fn safe_reason(text: &str) -> Reason {
     reason(if text.trim().is_empty() { UNREASONED } else { text })
-}
-
-pub(crate) fn known(words: &str) -> TextValue {
-    Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason("Text could not be formatted")), TextValue::Known)
-}
-
-fn data_paint(paint: Option<Paint>) -> Option<Paint> {
-    match paint {
-        Some(Paint::Role(_)) | None => None,
-        Some(other) => Some(other),
-    }
-}
-
-fn darkness(dark: &Dark) -> Darkness {
-    match dark {
-        Dark::Gap(_) => Darkness::Gap,
-        Dark::Blind(_) => Darkness::Blind,
-    }
 }
 
 pub(crate) fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option<i32>, through: i32, gaps: &mut Vec<Gap>, slots: &[u32]) {

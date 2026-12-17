@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use super::MovementContent;
 use engine_railways::crailway_manager::fresh_inputs;
 use content_reader_unit_path::{unit_path::CounterRequest, unit_path::Fact};
@@ -31,7 +32,7 @@ pub(super) fn index<T: TableSchema, K: Ord>(
     frame: &DecodedFrame,
     key: impl Fn(&T::Row) -> K,
 ) -> Fact<BTreeMap<K, &T::Row>> {
-    let rows = frame.complete::<T>().map_err(|error| error.to_string())?;
+    let rows = whole_rows::<T>(frame)?;
     let mut indexed = BTreeMap::new();
     for row in rows {
         if indexed.insert(key(row), row).is_some() {

@@ -1,5 +1,5 @@
 use super::{
-    CountriesView, GameDate, block, boolean, bytes, field, integer, invalid, required_bytes,
+    CountriesView, GameDate, block, boolean, bytes, field, keyed, integer, invalid, insert_unique, required_bytes,
     typed_handle,
 };
 use std::{collections::BTreeMap, io};
@@ -33,9 +33,7 @@ pub(super) fn parse(countries: CountriesView<'_>) -> io::Result<BTreeMap<Vec<u8>
                     _ => continue,
                 };
                 let fields = block(&item.value)?;
-                let tags = fields
-                    .iter()
-                    .filter(|item| item.key.as_deref() == Some(b"country"))
+                let tags = keyed(fields, b"country")
                     .map(|item| super::scalar(&item.value).map(<[u8]>::to_vec))
                     .collect::<io::Result<Vec<_>>>()?;
                 if tags.len() != usize::from(kind) + 1 {
@@ -71,9 +69,7 @@ pub(super) fn parse(countries: CountriesView<'_>) -> io::Result<BTreeMap<Vec<u8>
                 });
             }
         }
-        if result.insert(tag, reports).is_some() {
-            return Err(invalid("duplicate naval incident country tag"));
-        }
+        insert_unique(&mut result, tag, reports, "duplicate naval incident country tag")?;
     }
     Ok(result)
 }

@@ -2,6 +2,7 @@ pub(crate) mod cost;
 mod edit;
 mod picker;
 
+use viewer_foundation::tables::whole_rows;
 use super::{
     ComposedPlan, ComposedSubWindow, Composition, DEFAULT_VIEWPORT, GameWindowError, GameWindowRender, GameWindowTooltip, Made, Modifiers, Prepared, Service, Wanted,
     compose::{collect_template_assets, disable_by_name, find_direct, hide_by_name, set_frame_by_name, set_sprite_by_name, set_text_by_name, spell},
@@ -854,14 +855,14 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
             let support = framed.support_category();
             let mut listed = support.and_then(|support| picker::listing(framed.rows(), raw.scope, support, view.unlocked_only, |token| framed.literal(token)));
             if let Ok(listed) = listed.as_mut() {
-                let every = frame.complete::<tables::EquipmentAvailability>().map_err(|why| why.to_string());
-                let stock = frame.complete::<tables::LogisticsEquipment>().map_err(|why| why.to_string());
-                let agreements = frame.complete::<tables::LendLeaseAgreements>().map_err(|why| why.to_string());
+                let every = whole_rows::<tables::EquipmentAvailability>(&frame);
+                let stock = whole_rows::<tables::LogisticsEquipment>(&frame);
+                let agreements = whole_rows::<tables::LendLeaseAgreements>(&frame);
                 let supply = view.unlocked_only.then(|| picker::Supply::of(framed.rows(), raw.owner, every, stock, agreements));
                 picker::field(listed, supply.as_ref());
             }
             let define = |name: &str| definitions.define_i32("NMilitary", name).ok().and_then(|value| u32::try_from(value).ok());
-            let country = Country { id: raw.scope, modifiers: frame.complete::<tables::DesignCountryModifiers>().map_err(|why| why.to_string()) };
+            let country = Country { id: raw.scope, modifiers: whole_rows::<tables::DesignCountryModifiers>(&frame) };
             let decoded: &DecodedFrame = &frame;
             let checked = replay_derive::fixed_layout::validate_recording(decoded, replay_derive::fixed_layout::DIVISION_BRIGADE_HEIGHT);
             let brigade_rows = brigade_limits(recorded, define("MIN_DIVISION_BRIGADE_HEIGHT"), define("MAX_DIVISION_BRIGADE_HEIGHT"), &country, checked);
@@ -1368,9 +1369,9 @@ fn brigade_sources(art: &Art, frame: &DecodedFrame, localisation: &Localisation,
 }
 
 fn modifier_name(frame: &DecodedFrame, index: u32) -> Result<String, String> {
-    let definitions = frame.complete::<tables::ModifierDefinitions>().map_err(|why| why.to_string())?;
+    let definitions = whole_rows::<tables::ModifierDefinitions>(frame)?;
     let row = definitions.binary_search_by_key(&index, |row| row.index).ok().map(|at| &definitions[at]).ok_or_else(|| format!("the recording's modifier definitions hold no modifier {index:#x}"))?;
-    let lexical = frame.complete::<tables::LexicalTokens>().map_err(|why| why.to_string())?;
+    let lexical = whole_rows::<tables::LexicalTokens>(frame)?;
     spell(lexical, row.token).ok_or_else(|| format!("lexical tokens do not spell modifier {index:#x}"))
 }
 

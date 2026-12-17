@@ -1,8 +1,9 @@
 
 use std::io;
+use viewer_runtime::errors::invalid;
 
 use replay_data::{rows::TableSchema, rows::tables};
-use replay_frame::{frame::DecodedFrame, frame::TableView};
+use replay_frame::{frame::DecodedFrame, frame::DecodedSource, frame::TableView};
 
 use super::perspective::Resolution;
 
@@ -28,6 +29,10 @@ pub fn core<T: TableSchema>(frame: &DecodedFrame) -> io::Result<&[T::Row]> {
              carry the political map itself, so this hour cannot be drawn"
         ))),
     }
+}
+
+pub fn whole_rows<T: TableSchema>(frame: &dyn DecodedSource) -> Result<&[T::Row], String> {
+    frame.complete::<T>().map_err(|error| error.to_string())
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -627,8 +632,4 @@ pub fn table_limitations(statuses: &dyn Statuses, facts: &RowFacts) -> Limitatio
 
 pub fn limitations(frame: &DecodedFrame) -> Limitations {
     table_limitations(frame, &RowFacts::of(frame))
-}
-
-fn invalid(message: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message.into())
 }

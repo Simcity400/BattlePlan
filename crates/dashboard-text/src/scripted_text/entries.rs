@@ -148,8 +148,6 @@ pub struct Environment {
     terrain_definitions: Database<content_reader_key_names::terrain::TerrainDefinitions>,
     leader_traits: Database<content_reader_military::leader_traits::LeaderTraits>,
     ideas: Database<std::sync::Arc<content_reader_politics::ideas::IdeaContent>>,
-    #[cfg(feature = "test-support")]
-    pub(super) inputs: std::sync::OnceLock<Result<EnvironmentInputs, String>>,
 }
 
 impl Environment {
@@ -163,8 +161,6 @@ impl Environment {
             terrain_definitions: Default::default(),
             leader_traits: Default::default(),
             ideas: Default::default(),
-            #[cfg(feature = "test-support")]
-            inputs: std::sync::OnceLock::new(),
         })
     }
 
@@ -257,107 +253,7 @@ impl Environment {
     }
 
     pub(crate) fn warnings(&self) -> &[String] {
-        #[cfg(feature = "test-support")]
-        if let Some(Ok(inputs)) = self.inputs.get() {
-            return &inputs.warnings;
-        }
         self.prepared_warnings()
-    }
-}
-
-#[cfg(feature = "test-support")]
-pub(super) struct EnvironmentInputs {
-    pub warnings: Vec<String>,
-    pub(super) state_names: BTreeMap<u32, Result<String, String>>,
-    state_provinces: BTreeMap<u32, Vec<u32>>,
-    state_error: Option<String>,
-    continents: Result<Vec<String>, String>,
-    impassable: BTreeSet<u32>,
-    neighbors: content_reader_layers::content::diagnostics::Once<Result<BTreeMap<u32, Vec<u32>>, String>>,
-    terrain:
-        content_reader_layers::content::diagnostics::Once<Option<content_reader_map::movement::MovementMap>>,
-    dlcs: BTreeSet<String>,
-    triggers: Result<content_reader_script::trigger_keys::TriggerNames, String>,
-    aliases: std::sync::Arc<content_reader_key_names::tag_aliases::TagAliases>,
-    buildings: Result<content_reader_key_names::buildings::Buildings, String>,
-    bonuses: Result<[i64; 2], String>,
-    roles: Result<LeaderRoles, String>,
-    invasion_days: Result<i32, String>,
-    constants: Result<content_reader_politics::script_constants::Constants, String>,
-    traits: Result<content_reader_key_names::unit_leader::Traits, String>,
-}
-
-#[cfg(feature = "test-support")]
-impl EnvironmentInputs {
-    fn facts<'a>(&'a self, environment: &'a Environment) -> ContentFacts<'a> {
-        ContentFacts {
-            state_provinces: &self.state_provinces,
-            state_content: self.state_error.as_deref().map_or(Ok(()), Err),
-            continents: self.continents.as_deref().map_err(String::as_str),
-            ideologies: environment
-                .ideologies_result()
-                .as_ref()
-                .map_err(String::as_str),
-            impassable: &self.impassable,
-            neighbor_states: self.neighbors.get().map_or(
-                Err("recorded-content neighbor states have not been requested"),
-                |neighbors| neighbors.as_ref().map_err(String::as_str),
-            ),
-            terrain: self.terrain.get().and_then(Option::as_ref),
-            dlcs: &self.dlcs,
-            triggers: self.triggers.as_ref().map_err(String::as_str),
-            tag_aliases: &self.aliases,
-            country_tags: Err("the content's country tags are not read for this text"),
-            buildings: self.buildings.as_ref().map_err(String::as_str),
-            resource_bonuses: self.bonuses.as_ref().copied().map_err(String::as_str),
-            leader_roles: self.roles.as_ref().map_err(String::as_str),
-            surrender_limits: environment.surrender_limits(),
-            invasion_prepare_days: self.invasion_days.as_ref().copied().map_err(String::as_str),
-            script_constants: self.constants.as_ref().map_err(String::as_str),
-            character_traits: self
-                .traits
-                .as_ref()
-                .and_then(|units| {
-                    environment
-                        .leader_traits_result()
-                        .as_ref()
-                        .map(|country| (units, country))
-                })
-                .map_err(String::as_str),
-        }
-    }
-
-    fn geography<'a>(
-        &'a self,
-        content: &'a ScriptedContent,
-        environment: &'a Environment,
-    ) -> GeographyInputs<'a> {
-        GeographyInputs {
-            neighbors: &self.neighbors,
-            terrain: &self.terrain,
-            layers: &content.layers.layers,
-            state_provinces: &self.state_provinces,
-            state_error: self.state_error.as_deref(),
-            defines: environment.defines(),
-            terrain_definitions: environment.terrain_result().as_ref().ok(),
-        }
-    }
-
-    fn world<'a>(
-        &'a self,
-        content: &'a ScriptedContent,
-        environment: &'a Environment,
-        frame: replay_frame::frame::HourFrame<'a>,
-    ) -> World<'a> {
-        World::read_in(frame, ContentFacts { country_tags: crate::triggers::PreparedContent::country_tags(content), ..self.facts(environment) })
-            .with_geography(self.geography(content, environment))
-            .with_prepared_special_projects(content)
-            .with_name_indexes(&content.name_indexes)
-            .with_template_names(
-                &content.template_names,
-                &content.layers.layers,
-                &content.recorded_language,
-            )
     }
 }
 
@@ -593,27 +489,25 @@ impl<'a> ScriptedText<'a> {
     fn state_name_for(&self, id: u32, plain: bool) -> Result<String, String> {
         crate::triggers::inputs::query(
             || crate::triggers::inputs::Key::Text(TextQuery::StateNameFor(id, plain)),
-            || self.state_name_for_unrecorded(id, plain),
-        )
-    }
-
-    pub(crate) fn state_name_for_unrecorded(&self, id: u32, plain: bool) -> Result<String, String> {
-        let (states, gap) = rows::<tables::States>(self.frame, STATE);
-        let state = keyed(&states, u128::from(id))?.ok_or_else(|| format!("state {id}: states: {gap}"))?;
-        state_name_from(
-            &state,
-            |bytes, what| self.stored_text(bytes, what),
-            |id| {
-                let key = state_template_key(self.content, id)?;
-                if plain {
-                    crate::catalogue::localised(
-                        self.localisation,
-                        key,
-                        crate::catalogue::View::Plain,
-                    )
-                } else {
-                    self.localise(key)
-                }
+            || -> Result<String, String> {
+                let (states, gap) = rows::<tables::States>(self.frame, STATE);
+                let state = keyed(&states, u128::from(id))?.ok_or_else(|| format!("state {id}: states: {gap}"))?;
+                state_name_from(
+                    &state,
+                    |bytes, what| self.stored_text(bytes, what),
+                    |id| {
+                        let key = state_template_key(self.content, id)?;
+                        if plain {
+                            crate::catalogue::localised(
+                                self.localisation,
+                                key,
+                                crate::catalogue::View::Plain,
+                            )
+                        } else {
+                            self.localise(key)
+                        }
+                    },
+                )
             },
         )
     }
@@ -622,15 +516,6 @@ impl<'a> ScriptedText<'a> {
 fn state_template_key(content: &ScriptedContent, id: u32) -> Result<&String, String> {
     static EMPTY_STATE_NAMES: StateNames = BTreeMap::new();
     content.environment()?;
-    #[cfg(feature = "test-support")]
-    let names = match content.environment()?.inputs.get() {
-        Some(Ok(inputs)) => &inputs.state_names,
-        _ => content
-            .cached_states()
-            .map(|states| &states.names)
-            .unwrap_or(&EMPTY_STATE_NAMES),
-    };
-    #[cfg(not(feature = "test-support"))]
     let names = content
         .cached_states()
         .map(|states| &states.names)
@@ -647,102 +532,88 @@ impl<'a> ScriptedText<'a> {
     pub fn province_display_name_primary(&self, id: u32) -> Result<Option<String>, String> {
         crate::triggers::inputs::query(
             || crate::triggers::inputs::Key::Text(TextQuery::ProvinceDisplayNamePrimary(id)),
-            || self.province_display_name_primary_unrecorded(id),
+            || -> Result<Option<String>, String> {
+                province_primary_name(self.localisation, self.province_name_override(id), || {
+                    self.province_victory_point_name(id)
+                })
+            },
         )
-    }
-
-    pub(crate) fn province_display_name_primary_unrecorded(
-        &self,
-        id: u32,
-    ) -> Result<Option<String>, String> {
-        province_primary_name(self.localisation, self.province_name_override(id), || {
-            self.province_victory_point_name(id)
-        })
     }
 
     pub fn province_display_name(&self, id: u32) -> Result<String, String> {
         crate::triggers::inputs::query(
             || crate::triggers::inputs::Key::Text(TextQuery::ProvinceDisplayName(id)),
-            || self.province_display_name_unrecorded(id),
+            || -> Result<String, String> {
+                if let Some(text) = self.province_display_name_primary(id)? {
+                    return Ok(text);
+                }
+                let (provinces, gap) = rows::<tables::Provinces>(self.frame, PROVINCE);
+                let province = keyed(&provinces, u128::from(id))?
+                    .ok_or_else(|| format!("province {id}: provinces: {gap}"))?;
+                if province.state != 0 {
+                    self.state_name(province.state)
+                } else {
+                    Err(format!(
+                        "province {id} effect display fallback needs unrecorded province strategic-region pointer/nullness and region instance name"
+                    ))
+                }
+            },
         )
-    }
-
-    pub(crate) fn province_display_name_unrecorded(&self, id: u32) -> Result<String, String> {
-        if let Some(text) = self.province_display_name_primary(id)? {
-            return Ok(text);
-        }
-        let (provinces, gap) = rows::<tables::Provinces>(self.frame, PROVINCE);
-        let province = keyed(&provinces, u128::from(id))?
-            .ok_or_else(|| format!("province {id}: provinces: {gap}"))?;
-        if province.state != 0 {
-            self.state_name(province.state)
-        } else {
-            Err(format!(
-                "province {id} effect display fallback needs unrecorded province strategic-region pointer/nullness and region instance name"
-            ))
-        }
     }
 
     fn province_name_override(&self, id: u32) -> Result<Option<&[u8]>, String> {
         crate::triggers::inputs::query(
             || crate::triggers::inputs::Key::Text(TextQuery::ProvinceNameOverride(id)),
-            || self.province_name_override_unrecorded(id),
+            || -> Result<Option<&[u8]>, String> {
+                let (names, gap) = rows::<tables::ProvinceNames>(self.frame, PROVINCE_NAME);
+                if let Some(name) = names
+                    .text(u128::from(id), |row| &row.name, PROVINCE_NAME_COLUMN)
+                    .map_err(built)?
+                {
+                    Ok(Some(name))
+                } else if complete::<tables::ProvinceNames>(self.frame) {
+                    Ok(None)
+                } else {
+                    Err(format!("GetName of province {id}: province names: {gap}"))
+                }
+            },
         )
-    }
-
-    pub(crate) fn province_name_override_unrecorded(
-        &self,
-        id: u32,
-    ) -> Result<Option<&[u8]>, String> {
-        let (names, gap) = rows::<tables::ProvinceNames>(self.frame, PROVINCE_NAME);
-        if let Some(name) = names
-            .text(u128::from(id), |row| &row.name, PROVINCE_NAME_COLUMN)
-            .map_err(built)?
-        {
-            Ok(Some(name))
-        } else if complete::<tables::ProvinceNames>(self.frame) {
-            Ok(None)
-        } else {
-            Err(format!("GetName of province {id}: province names: {gap}"))
-        }
     }
 
     pub fn province_victory_point_name(&self, id: u32) -> Result<String, String> {
         crate::triggers::inputs::query(
             || crate::triggers::inputs::Key::Text(TextQuery::ProvinceVictoryPointName(id)),
-            || self.province_victory_point_name_unrecorded(id),
+            || -> Result<String, String> {
+                let (provinces, gap) = rows::<tables::Provinces>(self.frame, PROVINCE);
+                let province = keyed(&provinces, u128::from(id))?
+                    .ok_or_else(|| format!("province {id}: provinces: {gap}"))?;
+                let owner = if province.state == 0 {
+                    0
+                } else {
+                    let (states, gap) = rows::<tables::States>(self.frame, STATE);
+                    let state = keyed(&states, u128::from(province.state))?
+                        .ok_or_else(|| {
+                            format!(
+                                "province {id}: state {} has no States row: {gap}",
+                                province.state
+                            )
+                        })?;
+                    if state.owner == 0 {
+                        0
+                    } else {
+                        self.scopes.slot(state.owner).ok_or_else(|| {
+                            format!(
+                                "province {id}: state owner's link {} resolves to no country",
+                                state.owner
+                            )
+                        })?
+                    }
+                };
+                let tag =
+                    content_reader_country_names::country_names::original_or_own_tag_in(&self.frame, owner)?;
+                victory_point_name(self.localisation, id, &tag)
+            },
         )
-    }
-
-    pub(crate) fn province_victory_point_name_unrecorded(&self, id: u32) -> Result<String, String> {
-        let (provinces, gap) = rows::<tables::Provinces>(self.frame, PROVINCE);
-        let province = keyed(&provinces, u128::from(id))?
-            .ok_or_else(|| format!("province {id}: provinces: {gap}"))?;
-        let owner = if province.state == 0 {
-            0
-        } else {
-            let (states, gap) = rows::<tables::States>(self.frame, STATE);
-            let state = keyed(&states, u128::from(province.state))?
-                .ok_or_else(|| {
-                    format!(
-                        "province {id}: state {} has no States row: {gap}",
-                        province.state
-                    )
-                })?;
-            if state.owner == 0 {
-                0
-            } else {
-                self.scopes.slot(state.owner).ok_or_else(|| {
-                    format!(
-                        "province {id}: state owner's link {} resolves to no country",
-                        state.owner
-                    )
-                })?
-            }
-        };
-        let tag =
-            content_reader_country_names::country_names::original_or_own_tag_in(&self.frame, owner)?;
-        victory_point_name(self.localisation, id, &tag)
     }
 
     pub fn province_terrain(&self, id: u32) -> Result<i32, String> {

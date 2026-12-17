@@ -65,7 +65,7 @@ impl Columns {
     }
 }
 
-fn known(words: &str) -> TextValue {
+pub(crate) fn known(words: &str) -> TextValue {
     Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason("Text could not be formatted")), TextValue::Known)
 }
 
@@ -82,9 +82,7 @@ fn days_note(days: &Value) -> TextValue {
 
 pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     if let Some(Side::Read(labels)) = beside.of(LABELS.dataset)
         && labels.missing.is_none()
         && holders(&labels.table, tag).next().is_none()

@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use shader_pipeline::gpu::stats::CountedPasses as _;
 use super::{arrow_shader::Arrow, order_pass::NativeInputs};
 use wgpu;
@@ -87,16 +88,12 @@ impl Field {
     ) -> Self {
         let mut out = Self::default();
         let mut read = || -> Result<(), String> {
-            let links: BTreeMap<_, _> = frame
-                .complete::<tables::CountryLinks>()
-                .map_err(|e| e.to_string())?
+            let links: BTreeMap<_, _> = whole_rows::<tables::CountryLinks>(frame)?
                 .iter()
                 .map(|r| (r.id, r.canonical_slot))
                 .collect();
             let families = Families::read(frame, &links);
-            let groups = frame
-                .complete::<tables::RadarCoverage>()
-                .map_err(|e| e.to_string())?;
+            let groups = whole_rows::<tables::RadarCoverage>(frame)?;
             out.groups(
                 groups.iter().map(|group| {
                     let country = links.get(&group.country).copied();

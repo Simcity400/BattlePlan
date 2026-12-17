@@ -3,9 +3,7 @@ use content_reader_layers::{ResolvedLayers, script_files};
 use content_reader_parser::parser;
 use std::{collections::BTreeMap, io};
 
-fn invalid(message: impl Into<String>) -> io::Error {
-    content_reader_parser::fields::invalid(message)
-}
+use content_reader_parser::fields::invalid;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CountryTag {

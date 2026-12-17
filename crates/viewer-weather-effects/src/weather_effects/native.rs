@@ -508,121 +508,9 @@ fn reads_object_time(compiled: &shader_pipeline::Compiled) -> bool {
         || reads_in(&compiled.pixel.buffers, binding(3, Stage::Pixel))
 }
 
-struct QuadUpload {
-    native: gpu::VertexLayout,
-    layout: gpu::VertexLayout,
-    vertices: gpu::Slice,
-}
-
-struct ActorUpload {
-    native: Vec<gpu::VertexLayout>,
-    layouts: [gpu::VertexLayout; 2],
-    vertices: [gpu::Slice; 2],
-}
-
 struct PacketUpload<'a> {
     layouts: &'a [gpu::VertexLayout],
     vertices: [gpu::Slice; 2],
-}
-
-#[derive(Default)]
-struct OrdinaryUploads {
-    quads: Vec<QuadUpload>,
-    actors: Vec<ActorUpload>,
-    start: u64,
-    count: u64,
-}
-
-impl OrdinaryUploads {
-    fn begin(&mut self, start: u64, end: u64) {
-        self.actors.clear();
-        self.start = start;
-        self.count = (end - start) / 48;
-    }
-
-    fn packet<'a>(
-        &'a mut self,
-        arena: &gpu::Arena,
-        layouts: &[gpu::VertexLayout],
-        ring: &InstanceRing,
-        quad: &[u8],
-        offset: u64,
-        count: u32,
-    ) -> Option<PacketUpload<'a>> {
-        use shader_pipeline::vertices::{NativeBuffer, pack_native};
-        if layouts.len() != 2
-            || layouts[0].stride != 8
-            || layouts[0].step != wgpu::VertexStepMode::Vertex
-            || layouts[1].stride != 48
-            || layouts[1].step != wgpu::VertexStepMode::Instance
-        {
-            return None;
-        }
-        let actor_count = u32::try_from(self.count).ok()?;
-        let at = if let Some(at) = self.actors.iter().position(|p| p.native == layouts) {
-            at
-        } else {
-            let q = if let Some(at) = self.quads.iter().position(|p| p.native == layouts[0]) {
-                at
-            } else {
-                let known = 0..quad.len() as u64;
-                let buffers = BTreeMap::from([(
-                    0,
-                    Some(NativeBuffer {
-                        bytes: quad,
-                        size: quad.len() as u64,
-                        offset: 0,
-                        known: std::slice::from_ref(&known),
-                    }),
-                )]);
-                let mut packed = pack_native(&layouts[..1], &buffers, 4, 1).ok()?;
-                let bytes = packed.bytes.pop()?;
-                let vertices = arena.vertices(&bytes).ok()?;
-                self.quads.push(QuadUpload {
-                    native: layouts[0].clone(),
-                    layout: packed.layouts.pop()?,
-                    vertices,
-                });
-                self.quads.len() - 1
-            };
-            let allocation = ring.allocation.lock().unwrap_or_else(|e| e.into_inner());
-            let buffers = BTreeMap::from([(
-                0,
-                Some(NativeBuffer {
-                    bytes: &allocation.bytes,
-                    size: allocation.size,
-                    offset: self.start,
-                    known: &allocation.known,
-                }),
-            )]);
-            let mut packed = pack_native(&layouts[1..], &buffers, 4, actor_count).ok()?;
-            let bytes = packed.bytes.pop()?;
-            let vertices = arena.vertices(&bytes).ok()?;
-            let quad = &self.quads[q];
-            self.actors.push(ActorUpload {
-                native: layouts.to_vec(),
-                layouts: [quad.layout.clone(), packed.layouts.pop()?],
-                vertices: [quad.vertices.clone(), vertices],
-            });
-            self.actors.len() - 1
-        };
-        let upload = &self.actors[at];
-        let first = (offset - self.start) / 48;
-        let stride = upload.layouts[1].stride;
-        let byte_offset = first.checked_mul(stride)?;
-        let byte_length = u64::from(count).checked_mul(stride)?;
-        Some(PacketUpload {
-            layouts: &upload.layouts,
-            vertices: [
-                upload.vertices[0].clone(),
-                gpu::Slice {
-                    buffer: upload.vertices[1].buffer.clone(),
-                    offset: upload.vertices[1].offset + byte_offset,
-                    size: byte_length.max(4),
-                },
-            ],
-        })
-    }
 }
 
 #[derive(Default)]
@@ -1028,7 +916,6 @@ impl Renderer {
         let mut previous: Option<PreviousDraw> = None;
         let mut bound: Vec<Option<gpu::Slice>> = Vec::new();
         let mut drawn = 0u64;
-        let mut uploads = OrdinaryUploads::default();
         shader_pipeline::gpu::stats::state();
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
         let mut ring = InstanceRing::new(allocation_size(self.max_particles, 48)?);
@@ -1049,7 +936,6 @@ impl Renderer {
                     .take_while(|p| (p.registration, p.actor) == key_actor && !p.descriptor.trail)
                     .flat_map(|p| &p.instances);
                 ordinary_offset = ring.append(instances)?;
-                uploads.begin(ordinary_offset, ring.cursor);
             }
             if packet.instances.is_empty() {
                 index += 1;
@@ -1107,8 +993,8 @@ impl Renderer {
                     .and_then(|p| p.packing.as_ref())
                     .expect("checked above");
                 match planned_uploads.packet_direct(arena, plan, quad, &merged_instances) {
-                    packing::Attempt::Handled(Some(upload)) => Some(upload),
-                    packing::Attempt::Handled(None) | packing::Attempt::Unproved => {
+                    Some(upload) => Some(upload),
+                    None => {
                         end = index + 1;
                         None
                     }
@@ -1181,7 +1067,6 @@ impl Renderer {
                             })
                             .flat_map(|p| &p.instances);
                         ordinary_offset = ring.append(instances)?;
-                        uploads.begin(ordinary_offset, ring.cursor);
                     }
                     if !next.instances.is_empty() {
                         packet_offset = ordinary_offset;
@@ -1204,25 +1089,8 @@ impl Renderer {
                 Some(upload)
             } else if trail.is_none() {
                 program.as_ref().and_then(|program| {
-                    let attempt = program
-                        .packing
-                        .as_ref()
-                        .map_or(packing::Attempt::Unproved, |plan| {
-                            planned_uploads.packet_direct(arena, plan, quad, &packet.instances)
-                        });
-                    match attempt {
-                        packing::Attempt::Handled(upload) => {
-                            upload
-                        }
-                        packing::Attempt::Unproved => uploads.packet(
-                            arena,
-                            &program.layouts,
-                            &ring,
-                            quad,
-                            packet_offset,
-                            instances,
-                        ),
-                    }
+                    let plan = program.packing.as_ref()?;
+                    planned_uploads.packet_direct(arena, plan, quad, &packet.instances)
                 })
             } else {
                 None

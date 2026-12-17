@@ -380,17 +380,7 @@ pub fn lay_out(
     layout(glyphs, sprite, text, limits, None)
 }
 
-pub fn lay_out_resolved_flags(
-    glyphs: &dyn Glyphs,
-    sprite: &dyn Fn(&[u8]) -> Option<IconSprite>,
-    text: &[char],
-    limits: Limits,
-    resolved_key: &dyn Fn(&[char]) -> Option<usize>,
-) -> Result<Laid, String> {
-    layout(glyphs, sprite, text, limits, Some(resolved_key))
-}
-
-fn layout(
+pub(crate) fn layout(
     glyphs: &dyn Glyphs,
     sprite: &dyn Fn(&[u8]) -> Option<IconSprite>,
     text: &[char],

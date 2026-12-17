@@ -36,25 +36,17 @@ impl Restore {
         format: wgpu::TextureFormat,
     ) -> io::Result<Self> {
         shader_pipeline::library::with_recorded(effect, |effect| {
-            Self::build(device, effect, format)
+            let selection = fullscreen::select(effect, "RestoreBloom").map_err(refuse)?;
+            let mut state =
+                gpu::State::authored(&effect.source, &effect.source.techniques[selection.index])
+                    .map_err(refuse)?;
+            state
+                .samplers
+                .retain(|key, _| (0..4).any(|slot| *key == binding(slot, Stage::Pixel)));
+            Fullscreen::new(device, &selection, &state, format)
+                .map(Self)
+                .map_err(refuse)
         })
-    }
-
-    fn build(
-        device: &wgpu::Device,
-        effect: &Arc<Effect>,
-        format: wgpu::TextureFormat,
-    ) -> io::Result<Self> {
-        let selection = fullscreen::select(effect, "RestoreBloom").map_err(refuse)?;
-        let mut state =
-            gpu::State::authored(&effect.source, &effect.source.techniques[selection.index])
-                .map_err(refuse)?;
-        state
-            .samplers
-            .retain(|key, _| (0..4).any(|slot| *key == binding(slot, Stage::Pixel)));
-        Fullscreen::new(device, &selection, &state, format)
-            .map(Self)
-            .map_err(refuse)
     }
 
     pub(super) fn kept(

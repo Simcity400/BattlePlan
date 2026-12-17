@@ -1,5 +1,5 @@
 use super::{
-    Decimal, GameDate, SavedDate, block, boolean, bytes, field, integer, invalid, required_block,
+    Decimal, GameDate, SavedDate, block, boolean, bytes, field, keyed, integer, invalid, optional_integer, required_integer, insert_unique, required_block,
     required_bytes, scalar, typed_handle,
 };
 use content_reader_parser::parser::Item;
@@ -197,9 +197,9 @@ fn peace_bid(items: &[Item]) -> io::Result<PeaceBid> {
                 taker: bytes(fields, b"taker")?,
                 giver: bytes(fields, b"giver")?,
                 negotiator: bytes(fields, b"negotiator")?,
-                status: number(fields, b"status")?,
-                cost: number(fields, b"cost")?,
-                state: optional_number(fields, b"state")?,
+                status: required_integer(fields, b"status")?,
+                cost: required_integer(fields, b"cost")?,
+                state: optional_integer(fields, b"state")?,
                 flags,
                 puppet: bytes(fields, b"puppet")?,
                 liberate: bytes(fields, b"liberate")?,
@@ -216,14 +216,6 @@ fn peace_bid(items: &[Item]) -> io::Result<PeaceBid> {
     })
 }
 
-fn number<T: std::str::FromStr>(items: &[Item], key: &[u8]) -> io::Result<T> {
-    integer(&required_bytes(items, key)?)
-}
-fn optional_number<T: std::str::FromStr>(items: &[Item], key: &[u8]) -> io::Result<Option<T>> {
-    field(items, key)?
-        .map(|value| integer(scalar(value)?))
-        .transpose()
-}
 fn id(items: &[Item]) -> io::Result<u64> {
     typed_handle(field(items, b"id")?.ok_or_else(|| invalid("project object lacks typed id"))?)
 }
@@ -250,8 +242,8 @@ fn parse_program(items: &[Item]) -> io::Result<Program> {
             .unwrap_or_default();
         Ok(ScientistAssignment {
             scientist: optional_handle(fields, b"scientist")?.unwrap_or(0),
-            target: optional_number(timer, b"target")?.unwrap_or(0),
-            current: optional_number(timer, b"current")?.unwrap_or(0),
+            target: optional_integer(timer, b"target")?.unwrap_or(0),
+            current: optional_integer(timer, b"current")?.unwrap_or(0),
             timed: field(timer, b"timed")?
                 .map(boolean)
                 .transpose()?
@@ -267,21 +259,21 @@ fn parse_program(items: &[Item]) -> io::Result<Program> {
     Ok(Program {
         id: id(items)?,
         country: bytes(items, b"country")?,
-        province: number(items, b"province")?,
+        province: required_integer(items, b"province")?,
         active_project: bytes(items, b"project")?,
         scientist: optional_handle(required_block(items, b"scientist")?, b"scientist")?,
         building: bytes(items, b"building")?.ok_or_else(|| invalid("program lacks building"))?,
-        unread_rewards: number(items, b"unread_prototype_rewards")?,
+        unread_rewards: required_integer(items, b"unread_prototype_rewards")?,
         assignments,
     })
 }
 fn parse_context(items: &[Item]) -> io::Result<Context> {
     let bits = |key: &[u8]| -> io::Result<Option<u32>> {
-        Ok(optional_number::<i32>(items, key)?.map(|value| value as u32))
+        Ok(optional_integer::<i32>(items, key)?.map(|value| value as u32))
     };
     Ok(Context {
-        province: number(items, b"province")?,
-        progress: number(items, b"progress")?,
+        province: required_integer(items, b"province")?,
+        progress: required_integer(items, b"progress")?,
         character: optional_handle(items, b"character")?,
         country: bits(b"country")?,
         scientist: bits(b"scientist")?,
@@ -318,20 +310,17 @@ fn parse_project(definition: &[u8], items: &[Item]) -> io::Result<Project> {
         completed: boolean(
             field(items, b"completed")?.ok_or_else(|| invalid("project lacks completed"))?,
         )?,
-        current_state: number(progress, b"current_state")?,
+        current_state: required_integer(progress, b"current_state")?,
         prototype_phase_progress: Decimal::parse(&required_bytes(prototype, b"phase_progress")?)?,
-        prototype_progress: number(prototype, b"project_progress")?,
-        iterations: number(prototype, b"iterations")?,
+        prototype_progress: required_integer(prototype, b"project_progress")?,
+        iterations: required_integer(prototype, b"iterations")?,
         stopping_phase_progress: Decimal::parse(&required_bytes(stopping, b"phase_progress")?)?,
         history,
     })
 }
 fn parse_status(items: &[Item]) -> io::Result<ProgramStatus> {
     let mut status = ProgramStatus::default();
-    for item in items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"program"))
-    {
+    for item in keyed(items, b"program") {
         let program = parse_program(block(&item.value)?)?;
         status.program_order.push(program.id);
         if let Some(previous) = status.programs.insert(program.id, program.clone())
@@ -346,22 +335,14 @@ fn parse_status(items: &[Item]) -> io::Result<ProgramStatus> {
             .as_deref()
             .ok_or_else(|| invalid("project lacks definition token"))?;
         let project = parse_project(definition, block(&item.value)?)?;
-        if status.projects.insert(project.id, project).is_some() {
-            return Err(invalid("duplicate project full handle within country pool"));
-        }
+        insert_unique(&mut status.projects, project.id, project, "duplicate project full handle within country pool")?;
     }
     for item in required_block(items, b"breakthrough")? {
         let specialization = item
             .key
             .clone()
             .ok_or_else(|| invalid("breakthrough lacks specialization token"))?;
-        if status
-            .breakthroughs
-            .insert(specialization, integer(scalar(&item.value)?)?)
-            .is_some()
-        {
-            return Err(invalid("duplicate breakthrough specialization"));
-        }
+        insert_unique(&mut status.breakthroughs, specialization, integer(scalar(&item.value)?)?, "duplicate breakthrough specialization")?;
     }
     Ok(status)
 }
@@ -378,28 +359,28 @@ fn parse_raid_source(items: &[Item]) -> io::Result<RaidSource> {
     let building = field(items, b"building")?.map(block).transpose()?;
     Ok(RaidSource {
         kind,
-        province: optional_number(items, b"province")?,
+        province: optional_integer(items, b"province")?,
         ship: optional_handle(items, b"ship")?,
         country: bytes(items, b"tag")?,
         building_template: building
             .map(|items| required_bytes(items, b"template"))
             .transpose()?,
         building_location: building
-            .map(|items| number(items, b"location"))
+            .map(|items| required_integer(items, b"location"))
             .transpose()?,
     })
 }
 fn parse_target(items: &[Item]) -> io::Result<RaidTarget> {
     let building = field(items, b"building")?.map(block).transpose()?;
     Ok(RaidTarget {
-        province: optional_number(items, b"province")?,
-        state: optional_number(items, b"state")?,
-        leader_province: optional_number(items, b"leader_province")?,
+        province: optional_integer(items, b"province")?,
+        state: optional_integer(items, b"state")?,
+        leader_province: optional_integer(items, b"leader_province")?,
         building_template: building
             .map(|items| required_bytes(items, b"template"))
             .transpose()?,
         building_location: building
-            .map(|items| number(items, b"location"))
+            .map(|items| required_integer(items, b"location"))
             .transpose()?,
         leader: optional_handle(items, b"leader")?,
     })
@@ -555,7 +536,7 @@ fn parse_raids(items: &[Item]) -> io::Result<Vec<RaidCountry>> {
                         .map(|items| {
                             Ok(RaidCooldown {
                                 raid_type: required_bytes(items, b"type")?,
-                                days: number(items, b"cooldown")?,
+                                days: required_integer(items, b"cooldown")?,
                                 target: field(items, b"target")?
                                     .map(|value| parse_target(block(value)?))
                                     .transpose()?
@@ -583,9 +564,7 @@ fn parse_raids(items: &[Item]) -> io::Result<Vec<RaidCountry>> {
 }
 fn parse_conferences(items: &[Item]) -> io::Result<BTreeMap<u64, Conference>> {
     let mut conferences = BTreeMap::new();
-    for (ordinal, item) in items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"active_peace"))
+    for (ordinal, item) in keyed(items, b"active_peace")
         .enumerate()
     {
         let items = block(&item.value)?;
@@ -609,9 +588,7 @@ fn parse_conferences(items: &[Item]) -> io::Result<BTreeMap<u64, Conference>> {
                         .checked_add(1)
                         .ok_or_else(|| invalid("peace bidding count overflow"))?;
                 }
-                if history_turns.insert(tag.clone(), count).is_some() {
-                    return Err(invalid("duplicate peace history country"));
-                }
+                insert_unique(&mut history_turns, tag.clone(), count, "duplicate peace history country")?;
                 bid_countries.push(tag.clone());
                 bids.insert(tag, turns);
             }
@@ -627,16 +604,10 @@ fn parse_conferences(items: &[Item]) -> io::Result<BTreeMap<u64, Conference>> {
             bids,
             bid_countries,
         };
-        if conferences.insert(conference.id, conference).is_some() {
-            return Err(invalid("duplicate full peace conference handle"));
-        }
+        insert_unique(&mut conferences, conference.id, conference, "duplicate full peace conference handle")?;
     }
     Ok(conferences)
 }
-pub fn parse(items: &[Item]) -> io::Result<Pack> {
-    parse_with_countries(items, super::CountriesView::from_root(items)?)
-}
-
 pub(super) fn parse_with_countries(
     items: &[Item],
     countries: super::CountriesView<'_>,
@@ -655,7 +626,7 @@ pub(super) fn parse_with_countries(
                     .map(|items| {
                         Ok(Nuke {
                             amount: Decimal::parse(&required_bytes(items, b"amount")?)?,
-                            ready: number(items, b"nukes_ready")?,
+                            ready: required_integer(items, b"nukes_ready")?,
                         })
                     })
                     .collect()
@@ -664,13 +635,7 @@ pub(super) fn parse_with_countries(
         let status = field(items, b"program_status")?
             .map(|value| parse_status(block(value)?))
             .transpose()?;
-        if pack
-            .countries
-            .insert(tag, Country { nukes, status })
-            .is_some()
-        {
-            return Err(invalid("duplicate project country"));
-        }
+        insert_unique(&mut pack.countries, tag, Country { nukes, status }, "duplicate project country")?;
     }
     pack.raids = field(items, b"raids")?
         .map(|value| parse_raids(block(value)?))

@@ -1892,39 +1892,22 @@ impl Fold for IdeaTable {
         }
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+    fn table(&self) -> &dyn dataset::ShownOut {
         match self.mode {
-            Mode::Names => self.shown_names.take_day(out),
-            Mode::Held => self.shown_held.take_day(out),
+            Mode::Names => &self.shown_names,
+            Mode::Held => &self.shown_held,
         }
     }
 
-    fn settle_day(&mut self) {
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
         match self.mode {
-            Mode::Names => self.shown_names.settle_day(),
-            Mode::Held => self.shown_held.settle_day(),
+            Mode::Names => &mut self.shown_names,
+            Mode::Held => &mut self.shown_held,
         }
     }
 
-    fn fault(&self) -> Option<&str> {
-        match self.mode {
-            Mode::Names => self.shown_names.fault(),
-            Mode::Held => self.shown_held.fault(),
-        }
-    }
-
-    fn shown(&self) -> &State {
-        match self.mode {
-            Mode::Names => self.shown_names.shown(),
-            Mode::Held => self.shown_held.shown(),
-        }
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        match self.mode {
-            Mode::Names => self.shown_names.view(),
-            Mode::Held => self.shown_held.view(),
-        }
+    fn state(&self) -> std::sync::Arc<State> {
+        std::sync::Arc::new(Fold::shown(self).clone())
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
@@ -2139,43 +2122,12 @@ impl Fold for IdeaCategoriesFold {
         self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
-        self.shown.take_changed(out)
-    }
-
-
-    fn settle(&mut self) -> bool {
-
-        self.shown.settle()
-
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn next_wake(&self) -> Option<i32> {

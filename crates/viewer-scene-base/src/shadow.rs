@@ -340,17 +340,7 @@ impl Held {
 impl Buffers {
     fn new(device: &wgpu::Device, size: [u32; 2], screen: Screen) -> Self {
         let target = |label, format, extent, usage| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: extent,
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage,
-                    view_formats: &[],
-                })
+            shader_pipeline::gpu::texture_2d(device, label, extent, 1, format, usage, &[])
                 .create_view(&Default::default())
         };
         let attachment =
@@ -382,16 +372,8 @@ impl Buffers {
 
     fn prepare_casters(&mut self, device: &wgpu::Device, [casters, receivers]: [bool; 2]) {
         let target = |label, format, usage| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: extent([DEPTH_MAP_SIZE; 2]),
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage,
-                view_formats: &[],
-            }).create_view(&Default::default())
+            shader_pipeline::gpu::texture_2d(device, label, extent([DEPTH_MAP_SIZE; 2]), 1, format, usage, &[])
+                .create_view(&Default::default())
         };
         let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
         if casters || receivers {
@@ -539,20 +521,15 @@ impl ShadowPass {
                 "Map shader shadow receivers: 1 refused pass: native R32Float linear sampling requires FLOAT32_FILTERABLE",
             ));
         }
-        let clear = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("shadow buffer (clear value)"),
-            size: wgpu::Extent3d {
-                width: 1,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: BUFFER_FORMAT,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
+        let clear = shader_pipeline::gpu::texture_2d(
+            device,
+            "shadow buffer (clear value)",
+            extent([1, 1]),
+            1,
+            BUFFER_FORMAT,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            &[],
+        );
         let clear_view = clear.create_view(&Default::default());
         Ok(Self {
             clear_view,

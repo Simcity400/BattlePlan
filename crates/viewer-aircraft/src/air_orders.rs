@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use content_reader_defines::defines::Defines;
 use replay_data::{rows::AirBaseRow, rows::AirWingRow, rows::tables};
 use replay_frame::frame::DecodedFrame;
@@ -125,15 +126,9 @@ pub struct Inputs<'a> {
 pub fn read(frame: &DecodedFrame, inputs: &Inputs<'_>) -> Prepared {
     let mut out = Prepared::default();
     let result = (|| -> Result<(), String> {
-        let wings = frame
-            .complete::<tables::AirWings>()
-            .map_err(|e| e.to_string())?;
-        let registered = frame
-            .complete::<tables::AirRegionalMissions>()
-            .map_err(|e| e.to_string())?;
-        let links = frame
-            .complete::<tables::CountryLinks>()
-            .map_err(|e| e.to_string())?;
+        let wings = whole_rows::<tables::AirWings>(frame)?;
+        let registered = whole_rows::<tables::AirRegionalMissions>(frame)?;
+        let links = whole_rows::<tables::CountryLinks>(frame)?;
         let registry = AirRegistrySources::read(frame)
             .map_err(|e| e.to_string())?
             .ok_or("Air mission-arrow base registry is unavailable")?;

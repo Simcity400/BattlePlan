@@ -5,16 +5,17 @@ use dataset::banked::Banked;
 use dataset::catalogue::PART;
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
-use dataset::handover::{self, Kept};
+use dataset::handover::{self, Kept, i32_of, put_i32, put_u32};
 use dataset::keyed::NameKey;
 use dataset::rows::{Population, reason};
-use dataset::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, Names, PAINT, ParamSpec, Shape, Shown, State, TAG};
+use dataset::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, Names, PAINT, ParamSpec, Shape, Shown, TAG};
 use game_model::naval_losses::{CONVOYS, SHIPS};
 use replay_data::rows::{NavalLossTotalRow, SunkShipEntry, TableId};
 use widget_data::model::{Cell, CodecError, Column, Paint, Reader, Writer};
 use widget_data::{Bound, Fixed, Format, TextValue, Value};
 
 use crate::losses::{Count, FIELDS, Holder, LOST, LossTracker, NOT_COUNTING, PERIOD_PARAM, Period, SUNK_BY};
+use dataset::source::u32_of;
 
 pub const ATTRIBUTION_PARAM: ParamSpec = ParamSpec {
     name: "attribution",
@@ -221,22 +222,6 @@ const INCOMPLETE: u8 = handover::OWN + 10;
 const PARTS: u8 = handover::OWN + 11;
 const CLASS_BANK: u8 = handover::OWN + 12;
 const UNCOUNTED: u8 = CLASS_BANK + 3;
-
-fn put_i32(w: &mut Writer, value: &i32) {
-    w.i64(i64::from(*value));
-}
-
-fn i32_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
-    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
-}
-
-fn put_u32(w: &mut Writer, value: &u32) {
-    w.u64(u64::from(*value));
-}
-
-fn u32_of(r: &mut Reader<'_>) -> Result<u32, CodecError> {
-    u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)
-}
 
 fn put_bytes(w: &mut Writer, bytes: &[u8]) {
     w.list(bytes, |w, byte| w.u8(*byte));
@@ -903,7 +888,6 @@ impl Fold for SunkClasses {
         self.shown.take_changed(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.settle_kept();
@@ -920,32 +904,16 @@ impl Fold for SunkClasses {
         self.class_bank.joined(lost);
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn labels(&self) -> Vec<(Arc<str>, NameKey)> {
         self.parts.iter().filter_map(|part| Some((Arc::from(format!("{PART}{}", part.key)), part.named.clone()?))).collect()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
@@ -965,10 +933,7 @@ impl Fold for SunkClasses {
         let tracker = LossTracker::parts(TRACKER);
         let own = [SCALARS, handover::SHOWN, SEEN_SHIPS, CLASS_COUNTS, OPENING_CLASSES, INCOMPLETE, PARTS, CLASS_BANK, CLASS_BANK + 1, CLASS_BANK + 2, UNCOUNTED, UNCOUNTED + 1];
         handover::claimed(records, &[&own[..], &tracker[..]].concat())?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the sunk ship classes' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the sunk ship classes' loose fields are not one record")?;
         handover::read("sunk ship classes' fields", bytes, |r| self.take_scalars(r))?;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;

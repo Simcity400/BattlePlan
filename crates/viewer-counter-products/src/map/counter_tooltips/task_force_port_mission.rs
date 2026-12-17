@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use super::*;
 use replay_data::{
     rows::NavalPortMissionInputs, rows::ShipModelRow, rows::ShipRow,
@@ -278,20 +279,14 @@ fn permits_types<'a>(
 }
 
 fn force<'a>(context: &Context<'a>, id: u64) -> Result<&'a TaskForceRow, String> {
-    let rows = context
-        .frame
-        .complete::<tables::TaskForces>()
-        .map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::TaskForces>(context.frame)?;
     rows.binary_search_by_key(&id, |row| row.id)
         .map(|i| &rows[i])
         .map_err(|_| format!("TaskForces task force {id} is absent"))
 }
 
 fn input<'a>(context: &Context<'a>, id: u64) -> Result<&'a TaskForceCounterInputRow, String> {
-    let rows = context
-        .frame
-        .complete::<tables::TaskForceCounterInputs>()
-        .map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::TaskForceCounterInputs>(context.frame)?;
     rows.binary_search_by_key(&id, |row| row.task_force)
         .map(|i| &rows[i])
         .map_err(|_| format!("TaskForceCounterInputs task force {id} is absent"))
@@ -321,10 +316,7 @@ fn roster<'a>(
     context: &Context<'a>,
     target: u64,
 ) -> Result<Vec<(&'a ShipRow, &'a ShipModelRow)>, String> {
-    let ships = context
-        .frame
-        .complete::<tables::Ships>()
-        .map_err(|e| e.to_string())?;
+    let ships = whole_rows::<tables::Ships>(context.frame)?;
     let ships = ships
         .iter()
         .filter(|ship| ship.task_force == target)
@@ -332,10 +324,7 @@ fn roster<'a>(
     if ships.is_empty() {
         return Ok(Vec::new());
     }
-    let models = context
-        .frame
-        .complete::<tables::ShipModels>()
-        .map_err(|e| e.to_string())?;
+    let models = whole_rows::<tables::ShipModels>(context.frame)?;
     let mut result = ships
         .into_iter()
         .map(|ship| {
@@ -386,10 +375,7 @@ fn avoidance(
     if roster.is_empty() {
         return Ok(true);
     }
-    let tokens = context
-        .frame
-        .complete::<tables::LexicalTokens>()
-        .map_err(|e| e.to_string())?;
+    let tokens = whole_rows::<tables::LexicalTokens>(context.frame)?;
     permits_types(
         roster.into_iter().map(|(ship, _)| {
             let token = ship.class_id as u32;
@@ -495,10 +481,7 @@ fn status(
 }
 
 fn entries<'a>(context: &Context<'a>, target: u64) -> Result<Vec<&'a TaskForceRow>, String> {
-    let countries = context
-        .frame
-        .complete::<tables::Countries>()
-        .map_err(|e| e.to_string())?;
+    let countries = whole_rows::<tables::Countries>(context.frame)?;
     let viewer = countries
         .iter()
         .find(|row| row.canonical_slot == context.vision.ours())
@@ -517,10 +500,7 @@ fn entries<'a>(context: &Context<'a>, target: u64) -> Result<Vec<&'a TaskForceRo
     let Some(region) = content.region_of.get(&(target.province)).copied() else {
         return Ok(Vec::new());
     };
-    let ledgers = context
-        .frame
-        .complete::<tables::NavalMissionLedgers>()
-        .map_err(|e| e.to_string())?;
+    let ledgers = whole_rows::<tables::NavalMissionLedgers>(context.frame)?;
     let Some(ledger) = ledgers
         .iter()
         .find(|row| row.owner == viewer && row.region == region)
@@ -591,10 +571,7 @@ fn searcher(context: &Context<'_>, first: u64) -> Result<Option<u64>, String> {
     if entries.is_empty() {
         return Ok(None);
     }
-    let countries = context
-        .frame
-        .complete::<tables::Countries>()
-        .map_err(|e| e.to_string())?;
+    let countries = whole_rows::<tables::Countries>(context.frame)?;
     let viewer = countries
         .iter()
         .find(|row| row.canonical_slot == context.vision.ours())

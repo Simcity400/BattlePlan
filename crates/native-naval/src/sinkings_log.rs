@@ -95,7 +95,7 @@ fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
     Box::new(SinkingsFold::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)))
 }
 
-fn clean_text(bytes: &[u8]) -> Option<String> {
+pub(crate) fn clean_text(bytes: &[u8]) -> Option<String> {
     if bytes.is_empty() {
         return None;
     }
@@ -505,10 +505,7 @@ impl Stream for SinkingsFold {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::LOG, SEEN])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the sinkings log's loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the sinkings log's loose fields are not one record")?;
         let (next_id, lit) = handover::read("sinkings log's fields", bytes, |r| Ok((r.u64()?, r.bool()?)))?;
         self.next_id = next_id;
         self.lit = lit;

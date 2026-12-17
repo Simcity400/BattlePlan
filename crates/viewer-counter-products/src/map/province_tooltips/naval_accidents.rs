@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{Arg, Tooltip, counter_content};
 use replay_data::{rows::AirCountryRelationRow, rows::NavalAccidentReportRow, rows::tables};
 use replay_frame::frame::DecodedFrame;
@@ -33,9 +34,7 @@ pub fn build(
 ) -> Tooltip {
     let mut out = Tooltip::default();
     let built = (|| -> Result<String, String> {
-        let links: BTreeMap<_, _> = frame
-            .complete::<tables::CountryLinks>()
-            .map_err(|e| e.to_string())?
+        let links: BTreeMap<_, _> = whole_rows::<tables::CountryLinks>(frame)?
             .iter()
             .map(|row| (row.id, row.canonical_slot))
             .collect();
@@ -50,9 +49,7 @@ pub fn build(
             }
         };
         let ours = vision.ours();
-        let reports = frame
-            .complete::<tables::NavalAccidentReports>()
-            .map_err(|e| e.to_string())?;
+        let reports = whole_rows::<tables::NavalAccidentReports>(frame)?;
         let enemies = raw_roster(frame, ours, AirCountryRelationRow::ENEMY)?;
         let mut groups: [Aggregate; 3] = Default::default();
         for report in reports

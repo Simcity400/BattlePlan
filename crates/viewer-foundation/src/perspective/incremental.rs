@@ -316,14 +316,7 @@ impl<'a> Query<'a> {
             };
             replay_derive::visibility::intel_fraction(army, defines.intel_maximums[1])?
         };
-        let mut result = 0;
-        for pair in defines.map_cutoffs.chunks_exact(2) {
-            result = super::super::visibility::rounded(pair[1]);
-            if pair[0] > fraction {
-                break;
-            }
-        }
-        Ok(result)
+        Ok(super::map_cutoff(&defines.map_cutoffs, fraction))
     }
     fn order(&self, country: (u32, u32), phase: u8, key: [u128; 4]) -> Order {
         Order(
@@ -1837,10 +1830,7 @@ fn resolve(frame: &DecodedFrame, index: &Index, choice: &Choice) -> io::Result<(
             .next()
             .map(|(&(.., slot), _)| (slot as u32, false))
             .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("hour {} records no country to view the map as", frame.hour),
-                )
+                viewer_runtime::errors::invalid(format!("hour {} records no country to view the map as", frame.hour))
             })
     };
     Ok(match &choice.country {

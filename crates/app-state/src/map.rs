@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::layout::PlacementId;
-use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Token, Transition};
+use crate::machine::{Event, Ignored, Machine, Mint, Outcome, Token};
 use crate::session::RecordingId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -203,38 +203,11 @@ pub enum MapEffect {
     Destroy { token: Token },
 }
 
-impl Kind for MapEvent {
-    fn kind(&self) -> &'static str {
-        match self {
-            MapEvent::Open => "open",
-            MapEvent::Close => "close",
-            MapEvent::Retry => "retry",
-            MapEvent::Camera(_) => "camera",
-            MapEvent::Shows(_) => "shows",
-            MapEvent::Created { .. } => "created",
-            MapEvent::NotCreated { .. } => "not-created",
-            MapEvent::Stopped { .. } => "stopped",
-            MapEvent::Changed { .. } => "changed",
-        }
-    }
-}
-
 impl Event for MapEvent {
     fn reply(&self) -> Option<Token> {
         match self {
             MapEvent::Created { token } | MapEvent::NotCreated { token, .. } | MapEvent::Stopped { token, .. } | MapEvent::Changed { token, .. } => Some(*token),
             _ => None,
-        }
-    }
-}
-
-impl Kind for MapEffect {
-    fn kind(&self) -> &'static str {
-        match self {
-            MapEffect::Create { .. } => "create",
-            MapEffect::Configure { .. } => "configure",
-            MapEffect::PointerGone => "pointer-gone",
-            MapEffect::Destroy { .. } => "destroy",
         }
     }
 }
@@ -341,34 +314,6 @@ impl Map {
 impl Machine for Map {
     type Event = MapEvent;
     type Effect = MapEffect;
-
-    const TABLE: &'static [Transition] = table! {
-        "closed", "open" => "creating" ["create"];
-        "failed", "retry" => "creating" ["create"];
-        "ready", "retry" => "creating" ["destroy", "create"];
-        "creating", "created" => "ready" ["configure"];
-        "creating", "not-created" => "failed";
-        "ready", "stopped" => "failed";
-        "ready", "changed" => "ready";
-        "creating", "close" => "closed" ["destroy"];
-        "ready", "close" => "closed" ["destroy"];
-        "failed", "close" => "closed";
-        "closed", "camera" => "closed";
-        "creating", "camera" => "creating";
-        "ready", "camera" => "ready" ["configure"];
-        "failed", "camera" => "failed";
-        "closed", "shows" => "closed";
-        "creating", "shows" => "creating";
-        "creating", "shows" => "creating" ["destroy", "create"];
-        "creating", "shows" => "closed" ["destroy"];
-        "ready", "shows" => "ready";
-        "ready", "shows" => "creating" ["destroy", "create"];
-        "ready", "shows" => "closed" ["destroy"];
-        "failed", "shows" => "failed";
-        "failed", "shows" => "creating" ["create"];
-        "failed", "shows" => "closed";
-    };
-    const RESTING: &'static [&'static str] = &["closed", "ready", "failed"];
 
     fn step(&mut self, event: MapEvent) -> Outcome<MapEffect> {
         if let Some(token) = event.reply() {
@@ -555,37 +500,11 @@ pub enum PopOutEffect {
     Drop { token: Token },
 }
 
-impl Kind for PopOutEvent {
-    fn kind(&self) -> &'static str {
-        match self {
-            PopOutEvent::Open => "open",
-            PopOutEvent::Close => "close",
-            PopOutEvent::NextMonitor => "next-monitor",
-            PopOutEvent::Retry => "retry",
-            PopOutEvent::Made { .. } => "made",
-            PopOutEvent::NotMade { .. } => "not-made",
-            PopOutEvent::Lost { .. } => "lost",
-            PopOutEvent::Moved { .. } => "moved",
-            PopOutEvent::NotMoved { .. } => "not-moved",
-        }
-    }
-}
-
 impl Event for PopOutEvent {
     fn reply(&self) -> Option<Token> {
         match self {
             PopOutEvent::Made { token } | PopOutEvent::NotMade { token, .. } | PopOutEvent::Lost { token, .. } | PopOutEvent::Moved { token } | PopOutEvent::NotMoved { token, .. } => Some(*token),
             _ => None,
-        }
-    }
-}
-
-impl Kind for PopOutEffect {
-    fn kind(&self) -> &'static str {
-        match self {
-            PopOutEffect::Make { .. } => "make",
-            PopOutEffect::NextMonitor { .. } => "next-monitor",
-            PopOutEffect::Drop { .. } => "drop",
         }
     }
 }
@@ -628,23 +547,6 @@ impl PopOut {
 impl Machine for PopOut {
     type Event = PopOutEvent;
     type Effect = PopOutEffect;
-
-    const TABLE: &'static [Transition] = table! {
-        "closed", "open" => "opening" ["make"];
-        "failed", "open" => "opening" ["make"];
-        "failed", "retry" => "opening" ["make"];
-        "opening", "made" => "open";
-        "opening", "not-made" => "failed";
-        "opening", "close" => "closed" ["drop"];
-        "open", "close" => "closed" ["drop"];
-        "failed", "close" => "closed";
-        "open", "lost" => "failed" ["drop"];
-        "open", "next-monitor" => "open" ["next-monitor"];
-        "open", "retry" => "open" ["next-monitor"];
-        "open", "moved" => "open";
-        "open", "not-moved" => "open";
-    };
-    const RESTING: &'static [&'static str] = &["closed", "open", "failed"];
 
     fn step(&mut self, event: PopOutEvent) -> Outcome<PopOutEffect> {
         if let Some(token) = event.reply() {

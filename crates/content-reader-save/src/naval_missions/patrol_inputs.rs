@@ -58,11 +58,7 @@ pub(crate) fn patrol_inputs(
                     progress: decimal(keys[1])?,
                     chance: decimal(keys[2])?,
                 };
-                if result.insert(id, row).is_some() {
-                    return Err(invalid(
-                        "duplicate full task force in patrol mission save view",
-                    ));
-                }
+                insert_unique(&mut result, id, row, "duplicate full task force in patrol mission save view")?;
             }
         }
     }

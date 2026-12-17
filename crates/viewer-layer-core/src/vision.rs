@@ -5,7 +5,7 @@ mod worker;
 
 use global::Global;
 
-use crate::layers::{Carried, Settling, Inputs, Layer, List, Num, Text, View};
+use crate::layers::{Carried, Settling, Inputs, Layer, List, Num, Text, Upstream, View};
 use crate::playhead_host::mirror::{Mirror, Mirrors};
 use playhead::Step;
 use replay_columnar::manifest::Status;
@@ -1273,7 +1273,7 @@ impl Layer for Vision {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>) -> io::Result<()> {
         let columns = self.columns();
         self.global = Global::unread("not composed yet");
         self.unit_rows.clear();
@@ -1334,7 +1334,7 @@ impl Layer for Vision {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         self.mark(step);
     }
 
@@ -1362,7 +1362,7 @@ impl Layer for Vision {
         self.copying += started.elapsed().as_nanos() as u64;
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
+    fn settle_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
         self.settle_dirty(mirrors);
         [self.marked[1], self.marked[2]] = self.fold.marked();
         Ok(())
@@ -1393,14 +1393,6 @@ impl Layer for Vision {
             + self.province_controllers.len() * 24
             + self.global.links.len() * 24
             + self.fold.held()
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
 
     fn changed(&self) -> Option<&crate::layers::Changed> {

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::banked::Banked;
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
-use dataset::handover::{self, Kept};
+use dataset::handover::{self, Kept, i32_of, put_i32};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::Facts;
 use dataset::rows::{Population, reason};
@@ -254,14 +254,6 @@ fn medals_of(r: &mut Reader<'_>) -> Result<SummaryMedals, CodecError> {
     })
 }
 
-fn put_i32(w: &mut Writer, value: &i32) {
-    w.i64(i64::from(*value));
-}
-
-fn i32_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
-    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
-}
-
 fn put_awards(awards: &BTreeMap<u32, AwardEntry>, w: &mut Writer) {
     w.usize(awards.len());
     for (&ordinal, (token, definition)) in awards {
@@ -297,11 +289,11 @@ fn put_removal(removal: &TextValue, w: &mut Writer) {
     removal.encode(w);
 }
 
-fn put_name_key(key: &NameKey, w: &mut Writer) {
+pub(crate) fn put_name_key(key: &NameKey, w: &mut Writer) {
     key.put(w);
 }
 
-fn name_key_of(r: &mut Reader<'_>) -> Result<NameKey, CodecError> {
+pub(crate) fn name_key_of(r: &mut Reader<'_>) -> Result<NameKey, CodecError> {
     NameKey::take(r)
 }
 
@@ -1169,7 +1161,6 @@ impl Fold for DivisionChoices {
         self.shown.take_changed(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.settle_kept();
@@ -1182,28 +1173,12 @@ impl Fold for DivisionChoices {
         self.seen = u64::MAX;
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
@@ -1221,10 +1196,7 @@ impl Fold for DivisionChoices {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::SHOWN, ACTIVE, MEDALS_PART, AWARDS_PART, CAREER_PART, REMOVALS, REMEMBERED, BANK, BANK + 1, BANK + 2, handover::KEYS])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the division choices' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the division choices' loose fields are not one record")?;
         let (refused, last_lit_hour) = handover::read("division choices' fields", bytes, |r| Ok((r.bool()?, r.opt(i32_of)?)))?;
         self.refused = refused;
         self.last_lit_hour = last_lit_hour;

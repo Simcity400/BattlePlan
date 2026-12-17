@@ -14,6 +14,7 @@ use widget_models::meter::{Figure, MeterBuilder, MeterModel, Who};
 use crate::doctrine::{
     COL_ART, COL_BANK, COL_EFFECTIVE_DAILY, COL_FOLDER_ID, COL_FOLDER_NAME, COL_FOLDER_ORDINAL, COL_GRAND_NAME, COL_MASTERY, COL_MAX, COL_REWARD_COUNT, COL_REWARD_ORDINAL, COL_SUB_NAME, COL_TRACK_NAME, COL_TRACK_ORDINAL, COL_UNLOCKED, DOCTRINE, DOCTRINE_FOLDERS,
 };
+use crate::active_research_view::known;
 
 pub const CHOOSE: &str = "Choose a country to see its doctrines.";
 const PER_DAY: &str = "/Day";
@@ -79,10 +80,6 @@ impl Columns {
             reward_ord: state.table.column(COL_REWARD_ORDINAL),
         })
     }
-}
-
-fn known(words: &str) -> TextValue {
-    Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason("Text could not be formatted")), TextValue::Known)
 }
 
 fn whole(cell: &Cell) -> Option<i64> {
@@ -159,9 +156,7 @@ fn fallback_track_name(t_ord: u32) -> TextValue {
 
 pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     if let Some(Side::Read(labels)) = beside.of(LABELS.dataset)
         && labels.missing.is_none()
         && holders(&labels.table, tag).next().is_none()

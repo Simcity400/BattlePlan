@@ -112,19 +112,7 @@ impl<E> Outcome<E> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Transition {
-    pub from: &'static str,
-    pub event: &'static str,
-    pub to: &'static str,
-    pub effects: &'static [&'static str],
-}
-
-pub trait Kind {
-    fn kind(&self) -> &'static str;
-}
-
-pub trait Event: Kind {
+pub trait Event {
     fn reply(&self) -> Option<Token> {
         None
     }
@@ -132,9 +120,7 @@ pub trait Event: Kind {
 
 pub trait Machine {
     type Event: Event;
-    type Effect: Kind;
-    const TABLE: &'static [Transition];
-    const RESTING: &'static [&'static str];
+    type Effect;
     fn step(&mut self, event: Self::Event) -> Outcome<Self::Effect>;
     fn kind(&self) -> &'static str;
     fn awaiting(&self) -> Vec<Token>;
@@ -142,17 +128,3 @@ pub trait Machine {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Nothing {}
-
-impl Kind for Nothing {
-    fn kind(&self) -> &'static str {
-        match *self {}
-    }
-}
-
-macro_rules! table {
-    ($($from:literal, $event:literal => $to:literal $([$($effect:literal),*])?;)*) => {
-        &[$($crate::machine::Transition { from: $from, event: $event, to: $to, effects: &[$($($effect),*)?] }),*]
-    };
-}
-
-pub(crate) use table;

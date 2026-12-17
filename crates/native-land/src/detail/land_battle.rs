@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::definitions::{Definitions, province_terrain_name};
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, HOLDER_TABLES, Holders, Hour, In, Input, Seed};
-use dataset::handover::{self, Kept};
+use dataset::handover::{self, Kept, i32_of, put_i32, put_u32, unit_of};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, Child, Filter, LogOut, Occurrence};
 use dataset::log_read::{Ask, Page};
@@ -18,14 +18,16 @@ use game_model::land_battle::{
     TERRAIN_PROVINCE_MISSING, decode_equipment_entries, design_ic_fixed5, encode_equipment_entries, total_ic_fixed5,
 };
 use game_model::land_combat_progress::land_progress;
-use replay_data::rows::{DivisionManpowerContributor, LandBattleEndRow, LandEquipmentLoss, TableId, TagHolderRow};
+use replay_data::rows::{DivisionManpowerContributor, LandBattleEndRow, LandEquipmentLoss, TableId};
 use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_data::{Bound, Text, TextValue};
 
-use crate::battles_log::{ATTACKER_WON, DEFENDER_WON, ONGOING};
+use crate::battles_log::{ATTACKER_WON, DEFENDER_WON, ONGOING, decode_end_key, dedup_slots};
 use crate::combat_edges::{self, Count, Owners, Rosters};
 use crate::division_log::{PlaceQuery, PlaceTables, place_key, place_name, place_of_key, place_query};
 use crate::template;
+use crate::battle_link::{cells_of, string_of};
+use dataset::source::u32_of;
 
 pub const COL_KEY: usize = 0;
 pub const COL_COMBAT: usize = 1;
@@ -168,10 +170,6 @@ fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
     Box::new(LandBattleDetailsFold::new(facts))
 }
 
-fn decode_end_key(key: u128) -> (u64, bool, i32) {
-    ((key >> 33) as u64, ((key >> 32) & 1) == 1, key as u32 as i32)
-}
-
 fn read_side(cell: &Cell) -> bool {
     matches!(cell, Cell::Text(TextValue::Known(_) | TextValue::Partial { .. }))
 }
@@ -203,22 +201,6 @@ fn parse_slots_cell(cell: &Cell) -> (Vec<u32>, bool) {
         }
         _ => (Vec::new(), true),
     }
-}
-
-fn dedup_slots(raw: impl IntoIterator<Item = u32>, mut map_slot: impl FnMut(u32) -> Option<u32>) -> (Vec<u32>, bool) {
-    let mut out = Vec::new();
-    let mut unknown = false;
-    for id in raw {
-        match map_slot(id).filter(|&s| s != TagHolderRow::NONE) {
-            Some(slot) => {
-                if !out.contains(&slot) {
-                    out.push(slot);
-                }
-            }
-            None => unknown = true,
-        }
-    }
-    (out, unknown)
 }
 
 fn distinct_handles(list: Option<&[u64]>) -> Option<Vec<u64>> {
@@ -617,32 +599,8 @@ const SEEN_ENDS: u8 = handover::OWN + 3;
 const ACTIVE_RESULT_ONLY: u8 = handover::OWN + 4;
 const ROSTERS: u8 = handover::OWN + 5;
 
-fn put_i32(w: &mut Writer, value: &i32) {
-    w.i64(i64::from(*value));
-}
-
-fn i32_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
-    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
-}
-
-fn put_u32(w: &mut Writer, value: &u32) {
-    w.u64(u64::from(*value));
-}
-
-fn u32_of(r: &mut Reader<'_>) -> Result<u32, CodecError> {
-    u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)
-}
-
-fn string_of(r: &mut Reader<'_>) -> Result<String, CodecError> {
-    Ok(r.str()?.to_string())
-}
-
 fn put_cells(w: &mut Writer, cells: &[Cell]) {
     w.list(cells, |w, cell| cell.encode(w));
-}
-
-fn cells_of(r: &mut Reader<'_>) -> Result<Vec<Cell>, CodecError> {
-    r.list(Cell::decode)
 }
 
 fn put_read<T>(w: &mut Writer, read: &Result<T, String>, put: impl FnOnce(&mut Writer, &T)) {
@@ -795,10 +753,6 @@ fn detail_of(r: &mut Reader<'_>) -> Result<TrackedDetail, CodecError> {
 }
 
 fn put_unit(_: &(), _: &mut Writer) {}
-
-fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
-    Ok(())
-}
 
 struct LandBattleDetailsFold {
     out: LogOut,
@@ -1457,10 +1411,7 @@ impl Stream for LandBattleDetailsFold {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::LOG, TRACKED, LIVE_KEYS, SEEN_ENDS, ACTIVE_RESULT_ONLY, ROSTERS])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the land battle details' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the land battle details' loose fields are not one record")?;
         let (next_id, last_lit_hour) = handover::read("land battle details' fields", bytes, |r| Ok((r.u64()?, r.opt(i32_of)?)))?;
         self.next_id = next_id;
         self.last_lit_hour = last_lit_hour;
@@ -1719,4 +1670,3 @@ where
     let (matched, gaps) = collect_matching(read, key, as_of_hour)?;
     Ok(decode_course(&matched, key, as_of_hour, &gaps))
 }
-

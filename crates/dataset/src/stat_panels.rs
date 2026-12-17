@@ -9,7 +9,7 @@ use crate::descriptor::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
 use crate::fold::{Dataset, Facts, Fold, Hour, Seed, Stored};
 use crate::names::Names;
 use crate::rows::{Population, reason};
-use crate::state::{Changed, Shown, State};
+use crate::state::Shown;
 
 pub const EQUIPMENT: &str = "equipment/";
 pub const DIVISION_ROW: &str = "division/";
@@ -125,36 +125,16 @@ impl Fold for StatPanels {
         self.shown.refuse(Some(why.into()));
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+    fn table(&self) -> &dyn crate::ShownOut {
+        &self.shown
     }
 
-    fn take_changed(&mut self, out: &mut Changed) -> bool {
-        self.shown.take_changed(out)
+    fn table_mut(&mut self) -> &mut dyn crate::ShownOut {
+        &mut self.shown
     }
 
-    fn settle(&mut self) -> bool {
-        self.shown.settle()
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn state(&self) -> Arc<State> {
-        self.shown.state()
+    fn shown_view(&self) -> crate::ShownView<'_> {
+        crate::ShownView::full(Fold::shown(self))
     }
 
     fn pure_snapshot(&self) -> bool {

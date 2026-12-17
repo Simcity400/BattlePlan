@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::radar_symbols::{Field, Symbol};
 use content_reader_defines::defines::Defines;
 use replay_data::{rows::AirBaseRow, rows::AirTransferInputRow, rows::AirWingRow, rows::tables};
@@ -90,9 +91,7 @@ pub fn read(frame: &DecodedFrame, inputs: &Inputs<'_>) -> Prepared {
         return out;
     }
     let result = (|| -> Result<(), String> {
-        let wings = frame
-            .complete::<tables::AirWings>()
-            .map_err(|e| e.to_string())?;
+        let wings = whole_rows::<tables::AirWings>(frame)?;
         let selected: BTreeMap<u64, &AirWingRow> = inputs
             .selected
             .iter()
@@ -109,9 +108,7 @@ pub fn read(frame: &DecodedFrame, inputs: &Inputs<'_>) -> Prepared {
         if selected.is_empty() {
             return Ok(());
         }
-        let links = frame
-            .complete::<tables::CountryLinks>()
-            .map_err(|e| e.to_string())?;
+        let links = whole_rows::<tables::CountryLinks>(frame)?;
         let own = |raw| {
             links
                 .binary_search_by_key(&raw, |row| row.id)
@@ -119,9 +116,7 @@ pub fn read(frame: &DecodedFrame, inputs: &Inputs<'_>) -> Prepared {
                 .map(|at| links[at].canonical_slot)
                 .ok_or_else(|| "Air transfer pool owner is unresolved".to_owned())
         };
-        let rows = frame
-            .complete::<tables::AirTransferInputs>()
-            .map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::AirTransferInputs>(frame)?;
         let mut incoming = BTreeMap::<u64, Vec<(&AirTransferInputRow, &AirWingRow)>>::new();
         for row in rows {
             let Some(&wing) = selected.get(&row.wing) else {
@@ -137,9 +132,7 @@ pub fn read(frame: &DecodedFrame, inputs: &Inputs<'_>) -> Prepared {
         let registry = AirRegistrySources::read(frame)
             .map_err(|e| e.to_string())?
             .ok_or("Air transfer base registry is unavailable")?;
-        let sites = frame
-            .complete::<tables::RaidAirSites>()
-            .map_err(|e| e.to_string())?;
+        let sites = whole_rows::<tables::RaidAirSites>(frame)?;
         let mut sites: Vec<_> = sites
             .iter()
             .filter(|site| site.canonical_slot == inputs.viewer && site.list == 0)

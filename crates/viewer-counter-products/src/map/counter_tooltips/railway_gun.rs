@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use super::*;
 use replay_data::rows::RailwayGunCounterInputRow;
 
@@ -12,10 +13,7 @@ fn members<'a>(
     context: &Context<'a>,
     input: &CounterHover,
 ) -> Result<Vec<&'a RailwayGunCounterInputRow>, String> {
-    let rows = context
-        .frame
-        .complete::<tables::RailwayGunCounterInputs>()
-        .map_err(|error| error.to_string())?;
+    let rows = whole_rows::<tables::RailwayGunCounterInputs>(context.frame)?;
     Ok(input
         .members
         .iter()
@@ -185,10 +183,7 @@ pub(super) fn build(
             if input.timing.len() != input.members.len() {
                 return Err("railway gun member timing is unavailable".into());
             }
-            let rows = context
-                .frame
-                .complete::<tables::RailwayGunCounterInputs>()
-                .map_err(|error| error.to_string())?;
+            let rows = whole_rows::<tables::RailwayGunCounterInputs>(context.frame)?;
             let timed: Vec<_> = input
                 .members
                 .iter()

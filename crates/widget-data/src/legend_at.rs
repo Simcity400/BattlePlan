@@ -1,7 +1,5 @@
 use scene_marks::Rect;
 
-use crate::model::{Codec, CodecError, Reader, Writer};
-
 pub const OPTION: &str = "legend";
 pub const TOP: &str = "top";
 pub const BOTTOM: &str = "bottom";
@@ -14,8 +12,6 @@ pub enum LegendAt {
     Bottom,
     Side,
 }
-
-const ALL: &[LegendAt] = &[LegendAt::Top, LegendAt::Bottom, LegendAt::Side];
 
 impl LegendAt {
     pub fn of(choice: &str) -> Self {
@@ -54,16 +50,5 @@ pub fn split(body: Rect, at: LegendAt, wide: bool, band: f32, side: f32, gap: f3
             let x = (body.x1 - clamp(side)).max(body.x0);
             Split { legend: Rect::new(x, body.y0, body.x1, body.y1), plot: Rect::new(body.x0, body.y0, (x - gap).max(body.x0), body.y1), at }
         }
-    }
-}
-
-impl Codec for LegendAt {
-    fn encode(&self, w: &mut Writer) {
-        w.u8(ALL.iter().position(|a| a == self).and_then(|i| u8::try_from(i).ok()).unwrap_or(0));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let t = r.u8()?;
-        ALL.get(usize::from(t)).copied().ok_or(CodecError::BadTag(t))
     }
 }

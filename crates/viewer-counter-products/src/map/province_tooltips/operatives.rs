@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{Arg, Context, Tooltip, line};
 use content_reader_parser::fixed5::fixed5_to_string;
 use replay_data::{rows::IntelNetworkRow, rows::tables};
@@ -57,16 +58,12 @@ pub(super) fn append(context: &Context, out: &mut Tooltip) {
     }
     let frame = context.frame;
     let section = (|| {
-        let controller = frame
-            .complete::<tables::States>()
-            .map_err(|e| e.to_string())?
+        let controller = whole_rows::<tables::States>(frame)?
             .iter()
             .find(|row| row.id == state)
             .ok_or("state row absent")?
             .controller;
-        let rows = frame
-            .complete::<tables::IntelNetworks>()
-            .map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::IntelNetworks>(frame)?;
         text(
             context,
             &Hover {

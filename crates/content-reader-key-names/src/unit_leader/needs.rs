@@ -109,6 +109,4 @@ fn text(bytes: &[u8]) -> io::Result<&str> {
     std::str::from_utf8(bytes).map_err(|_| invalid("non-UTF8 authored model key"))
 }
 
-fn invalid(message: impl Into<String>) -> io::Error {
-    content_reader_parser::fields::invalid(message)
-}
+use content_reader_parser::fields::invalid;

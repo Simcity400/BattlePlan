@@ -129,7 +129,7 @@ fn sites(
 }
 
 fn draws(seed: u32, record: u32, stream: u32) -> Random {
-    Random::new(SEED ^ seed ^ record.wrapping_mul(0x9e37_79b9) ^ stream.wrapping_mul(0x85eb_ca6b))
+    Random { seed: SEED ^ seed ^ record.wrapping_mul(0x9e37_79b9) ^ stream.wrapping_mul(0x85eb_ca6b), index: 1 }
 }
 
 const DELAY_STREAM: u32 = 2;
@@ -147,7 +147,7 @@ pub(super) struct Launch {
 
 impl Launch {
     pub(super) fn delay(seed: u32, max_delay: f32, clock_speed: f32) -> f32 {
-        let unit = draws(seed, 0, DELAY_STREAM).next() as f32 * UNIT;
+        let unit = draws(seed, 0, DELAY_STREAM).next_word() as f32 * UNIT;
         unit * max_delay / clock_speed
     }
 
@@ -170,7 +170,7 @@ impl Launch {
     }
 
     pub(super) fn heading(&self, record: u32) -> f32 {
-        let fraction = (self.random(record, 0).next() % 100_000) as f32 / FIXED5;
+        let fraction = (self.random(record, 0).next_word() % 100_000) as f32 / FIXED5;
         (fraction + fraction) * std::f32::consts::PI
     }
 
@@ -213,7 +213,7 @@ impl Launch {
             .explosions
             .as_ref()
             .filter(|places| !places.is_empty())?;
-        let (province, place) = places[self.random(record, 1).next() as usize % places.len()];
+        let (province, place) = places[self.random(record, 1).next_word() as usize % places.len()];
         place.map(|(position, bounds)| (province, position, bounds))
     }
 }

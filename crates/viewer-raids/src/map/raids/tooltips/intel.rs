@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::super::{RaidAssets, script::World};
 use replay_data::{
     rows::RaidCounterOperative, rows::RaidIntelInputRow, rows::RaidScope, rows::tables,
@@ -186,10 +187,7 @@ pub fn total(terms: Terms, lane: usize, d: &Defines) -> i64 {
 }
 
 pub fn scores(world: &World<'_>, country: u32, region: u32) -> Result<(i64, i64), String> {
-    let rows = world
-        .frame()
-        .complete::<tables::RaidAirScores>()
-        .map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::RaidAirScores>(world.frame())?;
     let mut found = false;
     for row in rows
         .iter()
@@ -223,9 +221,7 @@ pub fn current(
     let target = super::super::target_country(world, scope)?.ok_or("target has no controller")?;
     let state = target_state(world, scope)?.ok_or("target has no state")?;
     let frame = world.frame();
-    let inputs = frame
-        .complete::<tables::RaidIntelInputs>()
-        .map_err(|e| e.to_string())?;
+    let inputs = whole_rows::<tables::RaidIntelInputs>(frame)?;
     let target_inputs = inputs
         .iter()
         .find(|row| world.slot(row.country) == Some(target))
@@ -234,18 +230,14 @@ pub fn current(
         .iter()
         .find(|row| world.slot(row.country) == Some(ours))
         .ok_or("viewing country lacks RaidIntelInputs")?;
-    let intel = frame
-        .complete::<tables::CountryIntel>()
-        .map_err(|e| e.to_string())?
+    let intel = whole_rows::<tables::CountryIntel>(frame)?
         .iter()
         .find(|row| world.slot(row.owner_country) == Some(ours) && row.target_index == target)
         .map_or(0, |r| [r.civilian, r.army, r.navy, r.air][lane]);
     let network = if ours_inputs.strategic_present == 0 {
         0
     } else {
-        frame
-            .complete::<tables::IntelNetworks>()
-            .map_err(|e| e.to_string())?
+        whole_rows::<tables::IntelNetworks>(frame)?
             .iter()
             .find(|r| {
                 world.slot(r.owner_country) == Some(ours)
@@ -274,9 +266,7 @@ pub fn current(
         .get(first)
         .ok_or("target state has no strategic region")?;
     let (friendly, enemy) = scores(world, ours, region)?;
-    let cryptology = frame
-        .complete::<tables::Cryptology>()
-        .map_err(|e| e.to_string())?
+    let cryptology = whole_rows::<tables::Cryptology>(frame)?
         .iter()
         .find(|r| {
             world.slot(r.owner_country) == Some(ours)

@@ -1200,7 +1200,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             )));
         }
         document.demilitarized_override = options.demilitarized.clone();
-        for line in document.limitations(&options.perspective)?.lines() {
+        for line in document.hour()?.limitations(&options.perspective)?.lines() {
             eprintln!("Warning: {line}");
         }
         let hour = document.hour()?;
@@ -1226,9 +1226,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         omitted.gradient |= options.debug_borders;
         omitted.trees |= options.no_trees;
         println!("Omitted dump layers: {omitted:?}");
-        let snow_mud = std::sync::Arc::new(document.snow_mud()?);
+        let snow_mud = std::sync::Arc::new(document.hour()?.snow_mud()?);
         let (map_building_field, building_summary) =
-            document.map_building_field(&options.perspective)?;
+            document.hour()?.map_building_field(&options.perspective)?;
         let aircraft_assets = document.aircraft.try_load()?;
         let aircraft_plan = document.aircraft_plan(&options.perspective)?;
         for line in aircraft_plan.report(aircraft_assets) {
@@ -1248,9 +1248,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .allied_plans
             .unwrap_or(document.game_options.allied_plans);
         let order_field = if show_allied {
-            document.order_field_with_allied(&options.perspective, true)?
+            document.hour()?.order_field_with_allied(&options.perspective, true)?
         } else {
-            document.order_field(&options.perspective)?
+            document.hour()?.order_field(&options.perspective)?
         };
         let mut warnings = document.warnings.clone();
         warnings.extend(layers.warnings().iter().cloned());
@@ -1289,7 +1289,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .collect::<io::Result<Vec<_>>>()?;
         let trade_routes =
             viewer_map_modes::map_mode::visibility::of(&options.map_mode).trade_routes;
-        let (unit_model_field, unit_report) = document.unit_model_field_sailing(
+        let (unit_model_field, unit_report) = document.hour()?.unit_model_field_sailing(
             &options.perspective,
             options.presentation_time,
             &|defines| {
@@ -1301,7 +1301,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 )
             },
         )?;
-        let intel_map = document.intel_map(&options.perspective)?;
+        let intel_map = document.hour()?.intel_map(&options.perspective)?;
         let visibility = viewer_map_modes::map_mode::visibility::of(&options.map_mode);
         if visibility.fog_of_war {
             println!(
@@ -1328,12 +1328,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .join("; ");
         let hour = document.playback.hour();
         let fade = LayerFade::instant(camera);
-        let placements = document.place_names(&options.map_mode)?;
+        let placements = document.hour()?.place_names(&options.map_mode)?;
         for warning in &placements.warnings {
             eprintln!("Warning: {warning}");
         }
         let ui_scale = options.ui_scale.unwrap_or(1.0);
-        let mut dump_overlay = document.dump_overlay(
+        let mut dump_overlay = document.hour()?.dump_overlay(
             camera,
             options.size,
             ui_scale,
@@ -1415,7 +1415,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             println!("Combat window: {selection:?}, rect {:?}", drawn.rect);
             dump_overlay.extra.quads.extend(drawn.batch.quads);
         }
-        let rail_mesh = document.rail_mesh()?;
+        let rail_mesh = document.hour()?.rail_mesh()?;
         let demilitarized = document.demilitarized_zone(&layers.regions)?;
         if !demilitarized.is_empty() {
             println!(
@@ -2191,7 +2191,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         println!(
             "Counter perspective: viewing country {} ({}), fog of war {}; {} of {} counters carry the game's question mark, {} of {} combat icons do",
-            document.viewing_tag(&counter_report.perspective)?,
+            document.hour()?.viewing_tag(&counter_report.perspective)?,
             options.perspective.country,
             if counter_report.perspective.fog() {
                 "on"

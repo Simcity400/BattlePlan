@@ -36,19 +36,6 @@ pub struct Total {
 pub const IN: &str = "In";
 pub const OUT: &str = "Out";
 
-impl crate::model::Codec for Total {
-    fn encode(&self, w: &mut crate::model::Writer) {
-        self.value.encode(w);
-        self.format.encode(w);
-        w.opt(&self.unit, |w, u| w.str(u));
-        w.opt(&self.out, |w, v| v.encode(w));
-    }
-
-    fn decode(r: &mut crate::model::Reader<'_>) -> Result<Self, crate::model::CodecError> {
-        Ok(Total { value: crate::Value::decode(r)?, format: crate::Format::decode(r)?, unit: r.opt(crate::model::Reader::str)?, out: r.opt(crate::Value::decode)? })
-    }
-}
-
 const SAID: &str = " \u{b7} ";
 pub const COUNTRIES: (&str, &str) = ("Country", "Countries");
 pub const ROWS: (&str, &str) = ("Row", "Rows");
@@ -148,74 +135,6 @@ impl Phrase {
             Phrase::Ranked { lead: Some(Lead::Top(top)), by } if *top == chosen => Phrase::Ranked { lead: Some(Lead::Top(shown)), by: by.clone() },
             other => other.clone(),
         }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PhraseTag {
-    Words,
-    Count,
-    Ranked,
-    ShareOf,
-}
-
-const PHRASES: &[PhraseTag] = &[PhraseTag::Words, PhraseTag::Count, PhraseTag::Ranked, PhraseTag::ShareOf];
-const CUTS: &[Cut] = &[Cut::Whole, Cut::Of, Cut::Top];
-
-fn tag_of<T: PartialEq>(all: &[T], v: &T) -> u8 {
-    all.iter().position(|x| x == v).and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX)
-}
-
-fn tagged<T: Clone>(all: &[T], tag: u8) -> Result<T, crate::model::CodecError> {
-    all.get(usize::from(tag)).cloned().ok_or(crate::model::CodecError::BadTag(tag))
-}
-
-impl crate::model::Codec for Phrase {
-    fn encode(&self, w: &mut crate::model::Writer) {
-        match self {
-            Phrase::Words(words) => {
-                w.u8(tag_of(PHRASES, &PhraseTag::Words));
-                w.str(words);
-            }
-            Phrase::Count(count) => {
-                w.u8(tag_of(PHRASES, &PhraseTag::Count));
-                w.usize(count.rows);
-                w.opt(&count.top, |w, top| w.usize(*top));
-                w.bool(count.lowest);
-                w.str(&count.nouns.0);
-                w.str(&count.nouns.1);
-                w.u8(tag_of(CUTS, &count.cut));
-            }
-            Phrase::Ranked { lead, by } => {
-                w.u8(tag_of(PHRASES, &PhraseTag::Ranked));
-                let top = |lead: &Lead| match lead {
-                    Lead::Top(n) => Some(*n),
-                    Lead::Chosen => None,
-                };
-                w.opt(lead, |w, lead| w.opt(&top(lead), |w, n| w.u64(u64::from(*n))));
-                w.opt(by, |w, by| w.str(by));
-            }
-            Phrase::ShareOf(of) => {
-                w.u8(tag_of(PHRASES, &PhraseTag::ShareOf));
-                w.str(of);
-            }
-        }
-    }
-
-    fn decode(r: &mut crate::model::Reader<'_>) -> Result<Self, crate::model::CodecError> {
-        use crate::model::{CodecError, Reader};
-        Ok(match tagged(PHRASES, r.u8()?)? {
-            PhraseTag::Words => Phrase::Words(r.str()?),
-            PhraseTag::Count => {
-                let (rows, top, lowest, one, many) = (r.usize()?, r.opt(Reader::usize)?, r.bool()?, r.str()?, r.str()?);
-                Phrase::Count(Count { rows, top, lowest, nouns: (one, many), cut: tagged(CUTS, r.u8()?)? })
-            }
-            PhraseTag::Ranked => {
-                let lead = r.opt(|r| r.opt(|r| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)))?.map(|top| top.map_or(Lead::Chosen, Lead::Top));
-                Phrase::Ranked { lead, by: r.opt(Reader::str)? }
-            }
-            PhraseTag::ShareOf => Phrase::ShareOf(r.str()?),
-        })
     }
 }
 

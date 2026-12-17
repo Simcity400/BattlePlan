@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::*;
 use replay_data::{rows::DivisionHistoryRow, rows::SharedDivisionHistoryRow, rows::TableId};
 use viewer_foundation::tooltip_text::token_with;
@@ -22,17 +23,13 @@ fn event(
     let country = if entry.target_country == 0 {
         String::new()
     } else {
-        let links = frame
-            .complete::<tables::CountryLinks>()
-            .map_err(|e| e.to_string())?;
+        let links = whole_rows::<tables::CountryLinks>(frame)?;
         let slot = links
             .iter()
             .find(|link| link.id == entry.target_country)
             .ok_or("division history target country link unavailable")?
             .canonical_slot;
-        let countries = frame
-            .complete::<tables::Countries>()
-            .map_err(|e| e.to_string())?;
+        let countries = whole_rows::<tables::Countries>(frame)?;
         let country = countries
             .iter()
             .find(|country| country.canonical_slot == slot)
@@ -88,9 +85,7 @@ fn honors(
     let medal = entry
         .medal_token
         .ok_or("division history medal identity unavailable")? as u32;
-    let tokens = frame
-        .complete::<tables::LexicalTokens>()
-        .map_err(|e| e.to_string())?;
+    let tokens = whole_rows::<tables::LexicalTokens>(frame)?;
     let key = &tokens
         .binary_search_by_key(&medal, |token| token.token)
         .ok()
@@ -126,9 +121,7 @@ fn medal_effects(
         .as_ref()
         .map_err(Clone::clone)?;
     let token_id = entry.medal_token.ok_or("awarded medal token unavailable")? as u32;
-    let tokens = frame
-        .complete::<tables::LexicalTokens>()
-        .map_err(|why| why.to_string())?;
+    let tokens = whole_rows::<tables::LexicalTokens>(frame)?;
     let name = tokens
         .binary_search_by_key(&token_id, |token| token.token)
         .ok()
@@ -164,17 +157,13 @@ fn medal_effects(
         }
     }
     if !medal.on_grant.is_empty() || medal.officer_xp.is_some() {
-        let units = frame
-            .complete::<tables::Divisions>()
-            .map_err(|why| why.to_string())?;
+        let units = whole_rows::<tables::Divisions>(frame)?;
         let owner = units
             .binary_search_by_key(&division, |row| row.id)
             .ok()
             .map(|at| units[at].roster_owner)
             .ok_or("medal unit owner unavailable")?;
-        let links = frame
-            .complete::<tables::CountryLinks>()
-            .map_err(|why| why.to_string())?;
+        let links = whole_rows::<tables::CountryLinks>(frame)?;
         let owner = links
             .binary_search_by_key(&owner, |row| row.id)
             .ok()
@@ -233,9 +222,7 @@ pub(super) fn text(
     if !frame.recorded(TableId::DivisionHistory) {
         return Err("DivisionHistory not recorded in this recording".into());
     }
-    let rows = frame
-        .complete::<tables::DivisionHistory>()
-        .map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::DivisionHistory>(frame)?;
     let start = rows.partition_point(|row| row.division < division);
     let rows: &[SharedDivisionHistoryRow] =
         &rows[start..start + rows[start..].partition_point(|row| row.division == division)];

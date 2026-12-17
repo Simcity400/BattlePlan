@@ -3,7 +3,7 @@ use std::io;
 
 use content_reader_parser::parser::{Item, Operator, Value};
 
-use super::{block, integer, invalid};
+use super::{block, integer, invalid, keyed};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CountryNavalLaunchOccurrence {
@@ -29,7 +29,7 @@ impl From<i32> for NavalBaseOccurrence {
 
 fn singleton<'a>(items: &'a [Item], key: &[u8]) -> io::Result<Option<&'a Value>> {
     let mut found = None;
-    for item in items.iter().filter(|item| item.key.as_deref() == Some(key)) {
+    for item in keyed(items, key) {
         if item.key_quoted || item.operator != Operator::Equals {
             return Err(invalid(
                 "naval launch singleton is not an unquoted save assignment",

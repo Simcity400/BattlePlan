@@ -11,8 +11,7 @@ pub trait Family {
     type Model: crate::model::Model;
     type State: Clone + Default + PartialEq + Debug;
     type Layout;
-    type Target: Clone + Eq + Hash + Debug;
-    type Hover: Clone + Default + PartialEq + Debug;
+    type Target: Clone + Eq + Hash + Debug + 'static;
 
     const FADES_IN_PLAY: bool = true;
 
@@ -31,19 +30,7 @@ pub trait Family {
         false
     }
 
-    fn layout(model: &Self::Model, next: Option<&Self::Model>, state: &Self::State, body: Rect, cx: &Ctx<'_>) -> Self::Layout;
-
-    fn relayout(
-        model: &Self::Model,
-        next: Option<&Self::Model>,
-        state: &Self::State,
-        body: Rect,
-        cx: &Ctx<'_>,
-        previous: Previous<'_, Self>,
-    ) -> Self::Layout {
-        let _ = previous;
-        Self::layout(model, next, state, body, cx)
-    }
+    fn layout(model: &Self::Model, next: Option<&Self::Model>, state: &Self::State, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Self>>) -> Self::Layout;
 
     fn marks(model: &Self::Model, layout: &Self::Layout, state: &Self::State, cx: &Ctx<'_>, out: &mut Out<Self::Target>);
 
@@ -67,19 +54,20 @@ pub trait Family {
 
     fn pointed(model: &Self::Model, state: &Self::State, layout: &Self::Layout) -> Option<Self::Target>;
 
-    fn hover(state: &Self::State) -> Self::Hover {
+    fn list(state: &mut Self::State) -> Option<&mut crate::list::ListState<Self::Target>> {
         let _ = state;
-        Self::Hover::default()
+        None
     }
 
-    fn hovered(state: &Self::State, hover: Self::Hover) -> Self::State {
-        let _ = hover;
-        state.clone()
-    }
-
-    fn rest(model: &Self::Model, layout: &Self::Layout, hover: &Self::Hover, rest: &Rest<Self::Target>) -> Self::Hover {
-        let _ = (model, layout, rest);
-        hover.clone()
+    fn rest(model: &Self::Model, layout: &Self::Layout, state: &mut Self::State, rest: &Rest<Self::Target>) -> bool {
+        let _ = (model, layout);
+        let Some(list) = Self::list(state) else { return false };
+        let hover = rest.over.as_ref().map(|h| h.target.clone());
+        let changed = list.hover != hover;
+        if changed {
+            list.hover = hover;
+        }
+        changed
     }
 
     fn settle(model: &Self::Model, layout: &Self::Layout, state: &Self::State) -> Self::State {
@@ -88,8 +76,7 @@ pub trait Family {
     }
 
     fn scroll(state: &mut Self::State) -> Option<&mut crate::list::Scroll> {
-        let _ = state;
-        None
+        Self::list(state).map(|l| &mut l.scroll)
     }
 
     fn scroll_x(state: &mut Self::State) -> Option<&mut f32> {
@@ -139,10 +126,6 @@ pub trait Family {
     fn empty(model: &Self::Model, layout: &Self::Layout) -> bool {
         let _ = (model, layout);
         false
-    }
-
-    fn says_nothing(model: &Self::Model, layout: &Self::Layout) -> bool {
-        Self::empty(model, layout)
     }
 
     fn drillable(model: &Self::Model) -> Option<&crate::drill::Drillable> {

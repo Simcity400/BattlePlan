@@ -471,20 +471,6 @@ impl Renderer<'_, '_, '_> {
         Ok(body)
     }
 
-    pub(super) fn diplomacy_country(
-        &self,
-        item: &Item,
-        scopes: Scopes,
-        key: &[u8],
-        definite: bool,
-    ) -> Result<String, String> {
-        let Some(target) = self.country_target(item, scopes)? else {
-            return Ok(String::new());
-        };
-        let name = self.country_name(target, definite)?;
-        self.line(key, &[("COUNTRY", Argument::Text(&name))], scopes, true)
-    }
-
     pub(super) fn diplomacy_pair(
         &self,
         item: &Item,

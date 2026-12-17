@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{Arg, Context, Tooltip, refuse_or_reading};
 use replay_data::{rows::NavalSupremacyRow, rows::tables};
 use replay_derive::naval_region_control::Snapshot;
@@ -396,10 +397,7 @@ fn building_counts(
     region: u32,
 ) -> Result<replay_derive::naval_dominance_derive::BuildingCounts, String> {
     use replay_derive::naval_dominance_derive::BuildingCounts;
-    let country = context
-        .frame
-        .complete::<tables::Countries>()
-        .map_err(|e| e.to_string())?
+    let country = whole_rows::<tables::Countries>(context.frame)?
         .iter()
         .find(|row| row.canonical_slot == context.viewer)
         .ok_or("naval building viewer country is unavailable")?;
@@ -411,10 +409,7 @@ fn building_counts(
         .strategic_regions
         .get(&region)
         .ok_or("naval building region content is unavailable")?;
-    let provinces = context
-        .frame
-        .complete::<tables::Provinces>()
-        .map_err(|e| e.to_string())?;
+    let provinces = whole_rows::<tables::Provinces>(context.frame)?;
     let mut states = std::collections::BTreeSet::new();
     for &province in &definition.provinces {
         let row = provinces
@@ -429,10 +424,7 @@ fn building_counts(
     let tokens = dashboard_text::table_access::TokenNames::new(context.frame)
         .map_err(|e| e.to_string())?;
     let facts = &context.content.building_facts;
-    let buildings = context
-        .frame
-        .complete::<tables::StateBuildings>()
-        .map_err(|e| e.to_string())?;
+    let buildings = whole_rows::<tables::StateBuildings>(context.frame)?;
     count_levels(buildings, states, context.links, context.viewer, |building_type| {
         let token = tokens.name(building_type).map_err(|e| e.to_string())?;
         let key = facts
@@ -574,10 +566,7 @@ fn source_text(
 }
 
 fn access(context: &Context<'_>, region: u32) -> Result<String, String> {
-    let rows = context
-        .frame
-        .complete::<tables::NavalRegionAccess>()
-        .map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::NavalRegionAccess>(context.frame)?;
     let mode = rows
         .iter()
         .find(|row| row.region == region && context.slot(row.country) == Ok(context.vision.ours()))

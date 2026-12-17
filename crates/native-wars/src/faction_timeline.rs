@@ -1,19 +1,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use dataset::stream::Dark;
 use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
 use dataset::{NAME, State};
 use views::common::COUNTRIES;
 use views::series::{HOLDERS, Holding, Labels};
 use views::{Base, Beside, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View};
-use widget_data::model::{Column, Darkness, Paint, Table, Valid};
+use widget_data::model::{Column, Paint, Table, Valid};
 use widget_data::value::{Direction, Reason};
 use widget_data::{Text, TextValue};
 use widget_models::timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Tone, Until};
 
 use crate::faction_history::FACTION_HISTORY;
 use crate::factions::{FACTION_NAMES, name_runs};
+use views::history::{darkness, data_paint};
 
 pub const DETAIL: &str = "wars:faction";
 
@@ -38,20 +38,6 @@ pub const MEMBERS_FACT: &str = "Members";
 
 fn reason(text: &str) -> Reason {
     dataset::rows::reason(if text.trim().is_empty() { UNREASONED } else { text })
-}
-
-fn data_paint(paint: Option<Paint>) -> Option<Paint> {
-    match paint {
-        Some(Paint::Role(_)) | None => None,
-        Some(other) => Some(other),
-    }
-}
-
-fn darkness(dark: &Dark) -> Darkness {
-    match dark {
-        Dark::Gap(_) => Darkness::Gap,
-        Dark::Blind(_) => Darkness::Blind,
-    }
 }
 
 fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], through: i32, gaps: &mut Vec<Gap>) {

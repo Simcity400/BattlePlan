@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -89,12 +90,8 @@ impl<'a> Context<'a> {
         frame: &'a DecodedFrame,
         ours: u32,
     ) -> Result<Self, String> {
-        let countries = frame
-            .complete::<tables::Countries>()
-            .map_err(|e| e.to_string())?;
-        let links = frame
-            .complete::<tables::CountryLinks>()
-            .map_err(|e| e.to_string())?;
+        let countries = whole_rows::<tables::Countries>(frame)?;
+        let links = whole_rows::<tables::CountryLinks>(frame)?;
         let viewer_raw = if ours == 0 {
             0
         } else {
@@ -295,10 +292,7 @@ impl<'a> Context<'a> {
             .ordinary
             .first()
             .ok_or_else(|| "ordinary route's first province unavailable".to_owned())?;
-        let provinces = self
-            .frame
-            .complete::<tables::Provinces>()
-            .map_err(|e| e.to_string())?;
+        let provinces = whole_rows::<tables::Provinces>(self.frame)?;
         let province = |id| {
             let row = provinces
                 .binary_search_by_key(&id, |row| row.id)
@@ -451,7 +445,7 @@ fn find<T: TableSchema>(
     id: u64,
     key: impl Fn(&T::Row) -> u64,
 ) -> Result<&T::Row, String> {
-    let rows = frame.complete::<T>().map_err(|e| e.to_string())?;
+    let rows = whole_rows::<T>(frame)?;
     rows.binary_search_by_key(&id, key)
         .map(|index| &rows[index])
         .map_err(|_| format!("{:?} has no row for reference {id}", T::ID))

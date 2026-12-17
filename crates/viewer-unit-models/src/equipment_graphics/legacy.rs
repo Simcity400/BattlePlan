@@ -49,23 +49,6 @@ pub struct Context<'a> {
     pub best_candidates: &'a [Variant<'a>],
 }
 
-pub fn append_candidates(
-    context: &Context<'_>,
-    candidates: &mut Vec<Candidate>,
-    entity_exists: impl FnMut(&str) -> bool,
-) -> Result<(), String> {
-    append_candidates_with_priority(context, candidates, 0, entity_exists)
-}
-
-pub fn append_candidates_with_priority(
-    context: &Context<'_>,
-    candidates: &mut Vec<Candidate>,
-    base_priority: i32,
-    entity_exists: impl FnMut(&str) -> bool,
-) -> Result<(), String> {
-    append_candidates_with_sources(context, candidates, base_priority, entity_exists).map(|_| ())
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Variant(u64),

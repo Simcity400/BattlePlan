@@ -6003,7 +6003,6 @@ dependencies = [
  "content-reader-parser",
  "content-reader-regions",
  "map-display-data",
- "product-codec",
  "replay-data",
  "replay-frame",
  "serde",
@@ -7070,7 +7069,6 @@ version = "0.1.0"
 dependencies = [
  "replay-columnar",
  "replay-data",
- "replay-frame",
 ]
 
 [[package]]
@@ -10969,7 +10967,6 @@ dependencies = [
  "map-display-data",
  "map-products",
  "map-snow",
- "playhead",
  "png",
  "pollster",
  "recording",

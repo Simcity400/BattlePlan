@@ -462,10 +462,6 @@ impl Units {
         self.stacks.iter().any(|stack| stack.figure.is_some())
     }
 
-    pub fn figures(&self) -> BTreeMap<StackKey, &Figure> {
-        self.stacks.iter().filter_map(|stack| Some((stack.key, stack.figure.as_ref()?))).collect()
-    }
-
     pub fn pick_divisions(&self) -> HashMap<u32, Vec<PickDivision>> {
         let provinces: std::collections::HashSet<u32> =
             self.stacks.iter().filter(|stack| stack.figure.is_some()).map(|stack| stack.key.0).collect();
@@ -494,10 +490,6 @@ impl Units {
             });
         }
         divisions
-    }
-
-    pub fn stack_count(&self) -> usize {
-        self.by_key.len()
     }
 
     pub fn front(&self, size: f32) -> Option<([f32; 2], usize)> {
@@ -1321,48 +1313,6 @@ impl Units {
             .collect()
     }
 
-    pub fn differ(&self, other: &Self) -> (u64, Option<String>) {
-        let mut differing = 0;
-        let mut first = None;
-        let mut note = |what: String| {
-            differing += 1;
-            first.get_or_insert(what);
-        };
-        if self.refused() != other.refused() {
-            note(format!("refused: {:?} against {:?}", self.refused(), other.refused()));
-        }
-        let admitted_only = self.admission.is_some() || other.admission.is_some();
-        let (mut mine, mut theirs) = (self.figures(), other.figures());
-        if admitted_only {
-            mine.retain(|_, figure| figure.admitted);
-            theirs.retain(|_, figure| figure.admitted);
-        }
-        if !admitted_only && self.stack_count() != other.stack_count() {
-            note(format!("{} stacks against {}", self.stack_count(), other.stack_count()));
-        }
-        for (key, figure) in &mine {
-            match theirs.get(key) {
-                None => note(format!("stack {key:?} is not composed")),
-                Some(other) => {
-                    if figure.selection != other.selection {
-                        note(format!("stack {key:?}: selection {:?} against {:?}", figure.selection, other.selection));
-                    }
-                    if figure.admitted != other.admitted {
-                        note(format!("stack {key:?}: admitted {} against {}", figure.admitted, other.admitted));
-                    }
-                    let placed = |figure: &Figure| figure.placed.as_ref().map(|placed| placed.as_ref().map(|(target, _)| *target).map_err(|why| *why));
-                    if figure.admitted && placed(figure) != placed(other) {
-                        note(format!("stack {key:?}: figure {:?} against {:?}", placed(figure), placed(other)));
-                    }
-                }
-            }
-        }
-        for key in theirs.keys().filter(|key| !mine.contains_key(key)) {
-            note(format!("composed stack {key:?} is not held"));
-        }
-        (differing, first)
-    }
-
     fn place(&mut self, view: &View) {
         let camera = view.camera.map(|camera| (camera, view.viewport, view.projection));
         if camera != self.camera {
@@ -1508,7 +1458,6 @@ impl Layer for Units {
 
     fn views(&mut self, store: &viewer_layer_core::playhead_host::views::Store) -> io::Result<()> {
         if let Some(window) = &mut self.window {
-            store.use_columns(TableId::VariantDefinitions);
             window.views = Some(store.handle());
         }
         Ok(())
@@ -1553,11 +1502,6 @@ impl Layer for Units {
         }
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
-        self.compose_from(mirrors, None);
-        Ok(())
-    }
-
     fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
         let layer = upstream.get::<VisionLayer>().filter(|_| self.reading && self.showing);
         if let Some(vision) = layer {
@@ -1567,7 +1511,7 @@ impl Layer for Units {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         if step.gap() || !self.showing {
             return;
         }
@@ -1638,11 +1582,6 @@ impl Layer for Units {
                 _ => {}
             }
         }
-    }
-
-    fn settle(&mut self, mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
-        self.settle_dirty(mirrors, None);
-        Ok(())
     }
 
     fn ask(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<bool> {
@@ -1764,10 +1703,6 @@ impl Layer for Units {
             + self.meshes.as_ref().map_or(0, meshes::Meshes::bytes)
             + self.asking.capacity() * (8 + 4 + std::mem::size_of::<meshes::Asked>() + 8)
             + self.touched.capacity() * 4
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 
 }

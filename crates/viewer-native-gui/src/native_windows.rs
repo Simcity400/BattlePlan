@@ -159,8 +159,8 @@ impl NativeWindows {
         self.guis.refusals()
     }
 
-    pub fn text_box_named(&self, name: &[u8]) -> bool {
-        self.guis.text_box_named(name)
+    pub fn guis(&self) -> &native::Guis {
+        &self.guis
     }
 
     pub fn same(&self, other: &Self) -> bool {

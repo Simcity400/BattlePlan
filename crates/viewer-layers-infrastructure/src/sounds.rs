@@ -1,5 +1,5 @@
 
-use viewer_layer_core::{layers::{Carried, Settling, Dirty, Inputs, Layer, List, Num, Scope, Scoped, Sight, Text, View}, touched::Touched};
+use viewer_layer_core::{layers::{Carried, Settling, Dirty, Inputs, Layer, List, Num, Scope, Scoped, Sight, Text, Upstream, View}, touched::Touched};
 use viewer_layer_core::playhead_host::mirror::{Mirror, Mirrors, UNREAD_REASON};
 use playhead::{Step, changes::Changes};
 use replay_columnar::manifest::Status;
@@ -660,7 +660,7 @@ impl Layer for Sounds {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>) -> io::Result<()> {
         let marked = self.marked;
         self.whole = true;
         let inline = std::mem::replace(&mut self.mix_inline, true);
@@ -670,11 +670,11 @@ impl Layer for Sounds {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         self.apply_step(step);
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
+    fn settle_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
         self.settle_dirty(mirrors);
         Ok(())
     }
@@ -711,9 +711,5 @@ impl Layer for Sounds {
             + self.battle_dirty.bytes()
             + self.touched.bytes()
             + self.scoped.bytes()
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }

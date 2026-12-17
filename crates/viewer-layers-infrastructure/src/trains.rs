@@ -4,7 +4,7 @@ mod store;
 
 pub use maker::PlanRows;
 
-use viewer_layer_core::{layers::{Carried, Change, Settling, Due, Fed, Gpu, Inputs, Layer, List, Num, Published, Text, Upstream, View}, owned::{Delta, Shape, Standing, Tables}};
+use viewer_layer_core::{layers::{Change, Settling, Due, Fed, Gpu, Inputs, Layer, List, Num, Published, Text, Upstream, View}, owned::{Delta, Shape, Standing, Tables}};
 use super::rails::Rails;
 use viewer_layer_core::playhead_host::mirror::{Cell, Mirror, Mirrors};
 use maker::{Made, Maker, Stats};
@@ -482,7 +482,7 @@ fn run(jobs: Receiver<Job>, out: landed::Sender<Product>, due: Due) {
     let mut work: Option<Box<Work>> = None;
     let (mut epoch, mut stamp) = (0, None);
     while let Ok(job) = jobs.recv() {
-        let begun = due.hour();
+        let begun = due.get();
         let mut queue: VecDeque<Job> = std::iter::once(job).chain(jobs.try_iter()).collect();
         while let Some(job) = queue.pop_front() {
             let started = Instant::now();
@@ -778,16 +778,6 @@ impl Trains {
             self.drawn_stale = Some(if self.drawn_stale == Some(Continuity::Reset) { Continuity::Reset } else { Continuity::Continue });
         }
     }
-
-    pub fn differ(&self, other: &Self) -> (u64, Option<String>) {
-        if self.refused != other.refused {
-            return (1, Some(format!("refused: {:?} against {:?}", self.refused, other.refused)));
-        }
-        match self.plan.differ(&other.plan) {
-            Some(first) => (1, Some(first)),
-            None => (0, None),
-        }
-    }
 }
 
 impl Layer for Trains {
@@ -853,14 +843,6 @@ impl Layer for Trains {
         Ok(())
     }
 
-    fn compose(&mut self, _mirrors: &Mirrors) -> io::Result<()> {
-        Err(io::Error::other("the trains layer reads the rails layer: composed with its upstream"))
-    }
-
-    fn settle(&mut self, _mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
-        Ok(())
-    }
-
     fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
         self.take_ours(upstream);
         self.epoch += 1;
@@ -900,7 +882,7 @@ impl Layer for Trains {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         let Some(columns) = self.columns.filter(|_| self.shown) else { return };
         self.fed.applied_unpublished(step);
         let read = columns.read(TableId::SupplyNodes);
@@ -990,10 +972,6 @@ impl Layer for Trains {
         self.drawn_stale.is_none()
     }
 
-    fn carried(&self) -> Carried {
-        Carried::default()
-    }
-
     fn published(&self) -> Published {
         if !self.shown || self.columns.is_none() {
             return Published::Current;
@@ -1005,10 +983,6 @@ impl Layer for Trains {
         let [routes, nodes, variants] = self.plan.counts();
         let plans = 1 + usize::from(self.to_scene.is_some()) + self.trash.len();
         self.curved.capacity() * 8 + plans * (routes * 96 + nodes * 32 + variants * 64) + self.worker_held
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }
 

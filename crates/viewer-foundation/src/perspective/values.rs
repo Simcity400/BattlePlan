@@ -1,7 +1,4 @@
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, OnceLock},
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 pub trait Key: Copy + Ord {
     fn bits(self) -> u64;
@@ -29,22 +26,15 @@ type Map<K, V> = BTreeMap<u64, Chunk<K, V>>;
 
 pub struct Values<K, V> {
     root: Option<Arc<Map<K, V>>>,
-    flat: OnceLock<BTreeMap<K, V>>,
 }
 impl<K, V> Clone for Values<K, V> {
     fn clone(&self) -> Self {
-        Self {
-            root: self.root.clone(),
-            flat: OnceLock::new(),
-        }
+        Self { root: self.root.clone() }
     }
 }
 impl<K, V> Default for Values<K, V> {
     fn default() -> Self {
-        Self {
-            root: None,
-            flat: OnceLock::new(),
-        }
+        Self { root: None }
     }
 }
 impl<K: Key, V: Clone + Eq> Values<K, V> {
@@ -74,7 +64,6 @@ impl<K: Key, V: Clone + Eq> Values<K, V> {
             Ok(idx) => chunk[idx].1 = value,
             Err(idx) => chunk.insert(idx, (key, value)),
         }
-        self.flat.take();
     }
     pub fn remove(&mut self, key: &K) {
         if !self.contains_key(key) {
@@ -100,7 +89,6 @@ impl<K: Key, V: Clone + Eq> Values<K, V> {
         if map.is_empty() {
             self.root = None;
         }
-        self.flat.take();
     }
     pub fn from_iter(values: impl IntoIterator<Item = (K, V)>) -> Self {
         let mut raw: BTreeMap<u64, Vec<(K, V)>> = BTreeMap::new();
@@ -143,10 +131,7 @@ impl<K: Key, V: Clone + Eq> Values<K, V> {
             }
             map.insert(cid, Arc::new(chunk));
         }
-        Self {
-            root: Some(Arc::new(map)),
-            flat: OnceLock::new(),
-        }
+        Self { root: Some(Arc::new(map)) }
     }
     pub fn iter(&self) -> Iter<'_, K, V> {
         match self.root.as_deref() {
@@ -165,10 +150,6 @@ impl<K: Key, V: Clone + Eq> Values<K, V> {
     }
     pub fn values(&self) -> impl Iterator<Item = &V> {
         self.iter().map(|(_, v)| v)
-    }
-    pub fn flat(&self) -> &BTreeMap<K, V> {
-        self.flat
-            .get_or_init(|| self.iter().map(|(k, v)| (*k, v.clone())).collect())
     }
     pub fn changed(&self, previous: &Self, mut visit: impl FnMut(K)) {
         if self.same_root(previous) {

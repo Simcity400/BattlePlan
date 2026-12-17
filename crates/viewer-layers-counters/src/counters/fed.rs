@@ -1,6 +1,6 @@
 
 use super::{Admits, Counters, PHASES, Sees, TABLES, action};
-use viewer_layer_core::{layers::{Carried, Settling, Fed as Products, Inputs, Layer, Published, Upstream, View}, vision::{SightChange, SightCopy, SightKeys, Vision as VisionLayer}, playhead_host::mirror::{Mirror, Mirrors}};
+use viewer_layer_core::{layers::{Settling, Fed as Products, Inputs, Layer, Published, Upstream, View}, vision::{SightChange, SightCopy, SightKeys, Vision as VisionLayer}, playhead_host::mirror::{Mirror, Mirrors}};
 use crate::relations::{self, Relations};
 use playhead::Step;
 use replay_data::{Hour, rows::TableId};
@@ -68,7 +68,7 @@ impl Work {
         let Changes { steps, sight, relating, viewing, given, .. } = changes;
         for step in steps {
             self.mirrors.apply(&step);
-            self.model.apply(&step, &self.mirrors);
+            self.model.apply_with(&step, &self.mirrors, &Upstream::new(&[]));
         }
         self.relate(relating);
         if let Some((choice, vision)) = given {
@@ -350,10 +350,6 @@ impl Layer for Fed {
         self.spec.inputs(view, inputs)
     }
 
-    fn moved_at(&self, step: &playhead::Step, mirrors: &Mirrors, into: &mut viewer_unit_reads::counter_move::MovedHours) {
-        self.spec.moved_at(step, mirrors, into);
-    }
-
     fn moving(&self) -> Option<viewer_layer_core::layers::Moving> {
         self.spec.moving()
     }
@@ -394,11 +390,7 @@ impl Layer for Fed {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
-        self.compose_with(mirrors, &Upstream::new(&[]))
-    }
-
-    fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         self.products.applied(step);
     }
 
@@ -451,14 +443,6 @@ impl Layer for Fed {
         self.join(mirrors, upstream, settling)
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
-        self.settle_with(mirrors, &Upstream::new(&[]), settling)
-    }
-
-
-    fn carried(&self) -> Carried {
-        Carried::default()
-    }
 
     fn published(&self) -> Published {
         if self.stopped {
@@ -469,10 +453,6 @@ impl Layer for Fed {
 
     fn held(&self) -> usize {
         self.worker_held + self.waiting.capacity() * 8
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }
 

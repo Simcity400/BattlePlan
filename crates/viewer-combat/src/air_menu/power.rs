@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{Content, DecodedFrame, Vision, bind_hover, loc};
 use crate::binding::Bindings;
 use content_reader_parser::fixed5::{fixed5_percent, fixed5_to_string};
@@ -71,16 +72,12 @@ fn disabled(
     region: u32,
     links: &BTreeMap<u32, u32>,
 ) -> Result<String, String> {
-    let wings: BTreeMap<_, _> = frame
-        .complete::<tables::AirWings>()
-        .map_err(|e| e.to_string())?
+    let wings: BTreeMap<_, _> = whole_rows::<tables::AirWings>(frame)?
         .iter()
         .map(|row| (row.id, row))
         .collect();
     let mut present = false;
-    for registration in frame
-        .complete::<tables::AirRegionalMissions>()
-        .map_err(|e| e.to_string())?
+    for registration in whole_rows::<tables::AirRegionalMissions>(frame)?
     {
         let wing = wings
             .get(&registration.wing)
@@ -110,9 +107,7 @@ pub(super) fn bind(
     marked: &dyn Fn(u32) -> Result<String, String>,
 ) {
     let scores = (|| {
-        let links: BTreeMap<_, _> = frame
-            .complete::<tables::CountryLinks>()
-            .map_err(|e| e.to_string())?
+        let links: BTreeMap<_, _> = whole_rows::<tables::CountryLinks>(frame)?
             .iter()
             .map(|row| (row.id, row.canonical_slot))
             .collect();
@@ -120,9 +115,7 @@ pub(super) fn bind(
             .iter()
             .find_map(|(&raw, &slot)| (slot == vision.ours()).then_some(raw))
             .ok_or("air superiority viewing country is unresolved")?;
-        let scores = frame
-            .complete::<tables::RaidAirScores>()
-            .map_err(|e| e.to_string())?;
+        let scores = whole_rows::<tables::RaidAirScores>(frame)?;
         let score = scores
             .iter()
             .find(|row| row.region == region && row.country == owner);

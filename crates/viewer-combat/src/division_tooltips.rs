@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use content_reader_map::map::ProvinceKind;
 use content_reader_localisation::{localisation::Argument, localisation::Localisation};
 use replay_data::{
@@ -179,10 +180,6 @@ fn combat_stat(
     Ok(text)
 }
 
-fn fixed_decimal(value: i64) -> String {
-    content_reader_parser::fixed5::fixed5_to_string(value, -1)
-}
-
 fn armour_description(
     icons: &dyn TextIcons,
     loc: &Localisation,
@@ -240,7 +237,7 @@ fn base_stat(
     value: i64,
 ) -> Result<String, String> {
     let name = builtin(icons, loc, key, &[])?;
-    let number = fixed_decimal(value);
+    let number = content_reader_parser::fixed5::fixed5_to_string(value, -1);
     let mut text = builtin(
         icons,
         loc,
@@ -880,16 +877,6 @@ struct ReserveSources {
     commander: Option<Result<(String, String), String>>,
 }
 
-fn reserve_tree(
-    nodes: &[replay_data::rows::ModifierBreakdownNode],
-    definition: &replay_data::rows::ModifierDefinitionRow,
-    labels: &super::naval_labels::RecordedLabels,
-    icons: &dyn TextIcons,
-    loc: &Localisation,
-) -> Result<String, String> {
-    super::naval_trees::breakdown(nodes, definition, 100_000, "", labels, icons, loc, true)
-}
-
 fn reserve_sources(
     frame: &DecodedFrame,
     labels: &super::naval_labels::RecordedLabels,
@@ -947,7 +934,7 @@ fn reserve_sources(
         })?;
         Ok((
             &tree.name,
-            reserve_tree(nodes, definition, labels, icons, loc)?,
+            super::naval_trees::breakdown(nodes, definition, 100_000, "", labels, icons, loc, true)?,
         ))
     };
     let country = divisions
@@ -1653,17 +1640,13 @@ pub fn division_panel(
         }
     }
     let experience = (|| {
-        let status = frame
-            .complete::<tables::DivisionStatus>()
-            .map_err(|why| why.to_string())?;
+        let status = whole_rows::<tables::DivisionStatus>(frame)?;
         let status = status
             .binary_search_by_key(&id, |row| row.division)
             .ok()
             .map(|at| &status[at])
             .ok_or("division status unavailable")?;
-        let inputs = frame
-            .complete::<tables::DivisionLandInputs>()
-            .map_err(|why| why.to_string())?;
+        let inputs = whole_rows::<tables::DivisionLandInputs>(frame)?;
         let inputs = inputs
             .binary_search_by_key(&id, |row| row.division)
             .ok()
@@ -1692,9 +1675,7 @@ pub fn division_panel(
     })();
     out.line(true, 2, "division experience", experience);
     let transition = (|| {
-        let statuses = frame
-            .complete::<tables::DivisionStatus>()
-            .map_err(|why| why.to_string())?;
+        let statuses = whole_rows::<tables::DivisionStatus>(frame)?;
         let status = statuses
             .binary_search_by_key(&id, |row| row.division)
             .ok()
@@ -1707,9 +1688,7 @@ pub fn division_panel(
         if old == 0 {
             return Ok(String::new());
         }
-        let units = frame
-            .complete::<tables::Divisions>()
-            .map_err(|why| why.to_string())?;
+        let units = whole_rows::<tables::Divisions>(frame)?;
         let unit = units
             .binary_search_by_key(&id, |row| row.id)
             .ok()

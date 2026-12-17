@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Holders, Hour, In, Input, Seam, Seed};
-use dataset::handover::{self, Kept, Scalars, StateKey};
+use dataset::handover::{self, Kept, Scalars, StateKey, id_of, put_id};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, Child, IndexAdd, LogOut};
 use dataset::rows::{label, reason};
@@ -534,14 +534,6 @@ fn contract_of(r: &mut Reader<'_>) -> Result<Contract, CodecError> {
         countries,
         pending_countries,
     })
-}
-
-fn put_id(id: &u64, w: &mut Writer) {
-    w.u64(*id);
-}
-
-fn id_of(r: &mut Reader<'_>) -> Result<u64, CodecError> {
-    r.u64()
 }
 
 struct Event {
@@ -1101,10 +1093,7 @@ impl Stream for Ledger {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::LOG, CONTRACTS, OPEN, KNOWN])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the market ledger's loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the market ledger's loose fields are not one record")?;
         let (next, dark, joined, unnamed) = handover::read("market ledger's fields", bytes, |r| {
             Ok((r.u64()?, r.opt(|r| Ok((small(r)?, r.str()?)))?, r.opt(|r| Ok(Seam { last: small(r)?, first: small(r)?, handed: small(r)? }))?, r.list(|r| r.u64())?))
         })?;

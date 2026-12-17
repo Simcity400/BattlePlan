@@ -1,5 +1,5 @@
 
-use viewer_layer_core::{layers::{Carried, Settling, Dirty, Due, Fed, Gpu, Inputs, Layer, Num, Published, Text, View}, owned::{Shape, Table, Tables}, rebuilt::{Build, Built, Seen, Whole}};
+use viewer_layer_core::{layers::{Settling, Dirty, Due, Fed, Gpu, Inputs, Layer, Num, Published, Text, Upstream, View}, owned::{Shape, Table, Tables}, rebuilt::{Build, Built, Seen, Whole}};
 use viewer_layer_core::playhead_host::{mirror::{Cell, Mirror, Mirrors}, views::Recording};
 use engine_executable::executable_tables::Tables as Executable;
 use replay_frame::frame::DecodedFrame;
@@ -1328,30 +1328,6 @@ impl Names {
             }] += 1;
         }
     }
-
-    pub fn differ(&self, other: &Self) -> (u64, Option<String>) {
-        let mut differing = 0;
-        let mut first = None;
-        let mut note = |what: String| {
-            differing += 1;
-            first.get_or_insert(what);
-        };
-        if self.refused != other.refused {
-            note(format!("refused: {:?} against {:?}", self.refused, other.refused));
-        }
-        for slot in self.areas.keys().chain(other.areas.keys()).collect::<BTreeSet<_>>() {
-            let (a, b) = (self.areas.get(slot), other.areas.get(slot));
-            let same = match (a, b) {
-                (Some(a), Some(b)) => (&a.members, &a.tag, &a.text, &a.placed) == (&b.members, &b.tag, &b.text, &b.placed),
-                (None, None) => true,
-                _ => false,
-            };
-            if !same {
-                note(format!("area of slot {slot}: {:?} against {:?}", a.map(|area| (area.members.len(), &area.tag, &area.text, area.placed.len())), b.map(|area| (area.members.len(), &area.tag, &area.text, area.placed.len()))));
-            }
-        }
-        (differing, first)
-    }
 }
 
 impl Layer for Names {
@@ -1428,7 +1404,7 @@ impl Layer for Names {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
         match self.kind {
             Kind::Countries => {
                 self.restart = false;
@@ -1441,7 +1417,7 @@ impl Layer for Names {
             }
             Kind::Whole => {
                 self.kept.clear();
-                self.modes.as_mut().map_or(Ok(()), |modes| modes.compose(mirrors))
+                self.modes.as_mut().map_or(Ok(()), |modes| modes.compose_with(mirrors, upstream))
             }
             Kind::Nothing => {
                 self.kept.clear();
@@ -1457,7 +1433,7 @@ impl Layer for Names {
         }
     }
 
-    fn apply(&mut self, step: &Step, mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, mirrors: &Mirrors, upstream: &Upstream<'_>) {
         self.last_epoch = step.epoch();
         while self.kept.front().is_some_and(|kept| kept.last() <= step.last()) {
             self.kept.pop_front();
@@ -1469,7 +1445,7 @@ impl Layer for Names {
             }
             Kind::Whole => {
                 if let Some(modes) = &mut self.modes {
-                    modes.apply(step, mirrors);
+                    modes.apply_with(step, mirrors, upstream);
                 }
             }
             Kind::Nothing => {}
@@ -1503,13 +1479,13 @@ impl Layer for Names {
         }
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
+    fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
         self.frame += 1;
         match self.kind {
             Kind::Countries => self.exchange(if settling.waits() { ExchangeWait::Full } else { ExchangeWait::Bounded(Duration::from_millis(8)) }),
             Kind::Whole => {
                 if let Some(modes) = &mut self.modes {
-                    modes.settle(mirrors, settling)?;
+                    modes.settle_with(mirrors, upstream, settling)?;
                 }
                 self.take_whole();
             }
@@ -1545,14 +1521,6 @@ impl Layer for Names {
         }
     }
 
-    fn any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
-
-    fn carried(&self) -> Carried {
-        Carried::default()
-    }
-
     fn published(&self) -> Published {
         match self.kind {
             Kind::Countries => self.fed.published(),
@@ -1572,10 +1540,6 @@ impl Layer for Names {
             + self.unsent_held.capacity() * 8
             + self.applied_at.capacity() * 16
             + self.modes.as_ref().map_or(0, Layer::held)
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }
 

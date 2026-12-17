@@ -5,7 +5,7 @@ use widget_core::date::{HOUR_EPOCH, HOURS_PER_DAY, WIDEST_DAY, clock, format_day
 use widget_core::icons::Icon;
 use widget_core::model::RowKey;
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
-use widget_core::{Art, TextValue};
+use widget_core::{Art, Size, TextValue};
 
 use crate::layout::{Mark, ROW, TableTarget};
 use widget_models::table::feed as key;
@@ -17,25 +17,9 @@ pub fn of(model: &TableModel) -> Option<Feed> {
     model.spec().log.and_then(|l| l.feed)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
-enum Size {
-    Tiny,
-    Compressed,
-    Medium,
-    Wide,
-}
-
 fn size(width: f32, cx: &Ctx<'_>) -> Size {
     let st = &cx.styles.table;
-    if width >= st.feed_wide_min {
-        Size::Wide
-    } else if width >= st.feed_medium_min {
-        Size::Medium
-    } else if width >= st.feed_compressed_min {
-        Size::Compressed
-    } else {
-        Size::Tiny
-    }
+    Size::at(width, st.feed_wide_min, st.feed_medium_min, st.feed_compressed_min)
 }
 
 #[derive(Clone, Copy)]

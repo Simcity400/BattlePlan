@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use content_reader_mesh::mesh::MeshProducts as _;
 use viewer_unit_history::unit_history::MESH_FORWARD_OFFSET;
 
@@ -52,7 +53,7 @@ mod ships;
 mod retained_bridge;
 use model_selection::profile::{Stage, Stages};
 
-pub use ships::{Force, ForcePart, ResolvedHull, ResolvedRoster, ShipGround, ShipPlaces, naval_differ};
+pub use ships::{Force, ForcePart, ResolvedHull, ResolvedRoster, ShipGround, ShipPlaces};
 
 use crate::{
     camouflage,
@@ -847,9 +848,7 @@ impl UnitModelAssets {
                 "graphical_culture",
             ]),
         );
-        let [features] = frame
-            .complete::<tables::SimulationFeatures>()
-            .map_err(|error| error.to_string())?
+        let [features] = whole_rows::<tables::SimulationFeatures>(frame)?
         else {
             return Err("SimulationFeatures must have one complete row".into());
         };
@@ -861,9 +860,7 @@ impl UnitModelAssets {
             self.sub_units.equipment_key(&tokens, row)
         };
         let slot = || {
-            let links = frame
-                .complete::<tables::CountryLinks>()
-                .map_err(|error| error.to_string())?;
+            let links = whole_rows::<tables::CountryLinks>(frame)?;
             links
                 .iter()
                 .find(|link| link.id == raw_country)
@@ -872,9 +869,7 @@ impl UnitModelAssets {
         };
         let appearance = || {
             let slot = slot()?;
-            let links = frame
-                .complete::<tables::CountryLinks>()
-                .map_err(|error| error.to_string())?;
+            let links = whole_rows::<tables::CountryLinks>(frame)?;
             rows::<tables::CountryAppearance>(frame)
                 .map_err(|error| error.to_string())?
                 .rows()
@@ -897,9 +892,7 @@ impl UnitModelAssets {
             let appearance = appearance()?;
             let culture = std::str::from_utf8(&appearance.graphical_culture)
                 .map_err(|_| "aircraft graphical culture is not text")?;
-            let links = frame
-                .complete::<tables::CountryLinks>()
-                .map_err(|error| error.to_string())?;
+            let links = whole_rows::<tables::CountryLinks>(frame)?;
             let slot = slot()?;
             kept::note_table(
                 TableId::PoliticalParties,
@@ -908,9 +901,7 @@ impl UnitModelAssets {
                     "token",
                 ]),
             );
-            let parties = frame
-                .complete::<tables::PoliticalParties>()
-                .map_err(|error| error.to_string())?;
+            let parties = whole_rows::<tables::PoliticalParties>(frame)?;
             let ideology = parties
                 .iter()
                 .rfind(|party| {
@@ -986,9 +977,7 @@ impl UnitModelAssets {
                             "tag",
                         ]),
                     );
-                    let countries = frame
-                        .complete::<tables::Countries>()
-                        .map_err(|error| error.to_string())?;
+                    let countries = whole_rows::<tables::Countries>(frame)?;
                     let country = countries
                         .iter()
                         .find(|country| country.canonical_slot == slot)
@@ -1189,31 +1178,9 @@ impl UnitModelAssets {
         }
     }
 
-    pub fn prepare(&self, inputs: PrepareInputs<'_>) -> io::Result<PreparedModels> {
-        self.prepare_profiled(inputs, &mut |_| {})
-    }
-
-    pub fn prepare_profiled(
-        &self,
-        inputs: PrepareInputs<'_>,
-        lap: &mut dyn FnMut(&'static str),
-    ) -> io::Result<PreparedModels> {
-        self.prepare_with_spans(inputs, lap, &mut BuilderSpans::new(false))
-    }
-
     pub fn prepare_with_spans(
         &self,
         inputs: PrepareInputs<'_>,
-        lap: &mut dyn FnMut(&'static str),
-        spans: &mut BuilderSpans,
-    ) -> io::Result<PreparedModels> {
-        self.prepare_naval_or_not(inputs, true, lap, spans)
-    }
-
-    pub fn prepare_naval_or_not(
-        &self,
-        inputs: PrepareInputs<'_>,
-        naval: bool,
         lap: &mut dyn FnMut(&'static str),
         spans: &mut BuilderSpans,
     ) -> io::Result<PreparedModels> {
@@ -1431,22 +1398,18 @@ impl UnitModelAssets {
         }
         drop(library);
         lap("um_targets");
-        let ships = if naval {
-            let ships = self.prepare_naval_with_spans(
-                frame,
-                vision,
-                anchor,
-                world,
-                ships,
-                Some(&hour),
-                &mut report,
-                spans,
-            );
-            spans.append(hour.spans.replace(spans.fork()));
-            ships?
-        } else {
-            NavalSources::default()
-        };
+        let ships = self.prepare_naval_with_spans(
+            frame,
+            vision,
+            anchor,
+            world,
+            ships,
+            Some(&hour),
+            &mut report,
+            spans,
+        );
+        spans.append(hour.spans.replace(spans.fork()));
+        let ships = ships?;
         lap("um_naval");
         let owned = core::<tables::Provinces>(frame)?
             .iter()
@@ -1455,24 +1418,10 @@ impl UnitModelAssets {
             .collect();
         lap("um_owned");
         report.bake_warnings = self.bake_warnings();
-        Ok(PreparedModels {
-            staged_field: Mutex::new(None),
-            targets: None,
-            raid: Vec::new(),
-            convoys: None,
-            placed,
-            ships,
-            naval,
-            owned,
-            report,
-        })
+        Ok(PreparedModels::of(placed, ships, true, owned, report))
     }
 
-    pub fn prepare_without_land(
-        &self,
-        inputs: PrepareInputs<'_>,
-        naval: bool,
-    ) -> io::Result<PreparedModels> {
+    pub fn prepare_without_land(&self, inputs: PrepareInputs<'_>) -> io::Result<PreparedModels> {
         if let Some(reason) = &self.disabled {
             return Ok(PreparedModels::disabled(reason));
         }
@@ -1489,33 +1438,19 @@ impl UnitModelAssets {
         } = inputs;
         let hour = Hour::read_naval(self, frame, terrain, limits, localisation)?;
         let mut report = ModelReport::default();
-        let ships = if naval {
-            self.prepare_naval_with_spans(
-                frame,
-                vision,
-                anchor,
-                world,
-                ships,
-                Some(&hour),
-                &mut report,
-                &mut BuilderSpans::new(false),
-            )?
-        } else {
-            NavalSources::default()
-        };
+        let ships = self.prepare_naval_with_spans(
+            frame,
+            vision,
+            anchor,
+            world,
+            ships,
+            Some(&hour),
+            &mut report,
+            &mut BuilderSpans::new(false),
+        )?;
         let owned = owned(&hour, frame, vision.ours())?;
         report.bake_warnings = self.bake_warnings();
-        Ok(PreparedModels {
-            staged_field: Mutex::new(None),
-            targets: None,
-            raid: Vec::new(),
-            convoys: None,
-            placed: Vec::new(),
-            ships,
-            naval,
-            owned,
-            report,
-        })
+        Ok(PreparedModels::of(Vec::new(), ships, true, owned, report))
     }
 
     pub fn prepare_shipless(
@@ -1532,17 +1467,7 @@ impl UnitModelAssets {
         let hour = Hour::read_naval(self, frame, terrain, limits, localisation)?;
         let owned = owned(&hour, frame, ours)?;
         let report = ModelReport { bake_warnings: self.bake_warnings(), ..ModelReport::default() };
-        Ok(PreparedModels {
-            staged_field: Mutex::new(None),
-            targets: None,
-            raid: Vec::new(),
-            convoys: None,
-            placed: Vec::new(),
-            ships: NavalSources::default(),
-            naval: false,
-            owned,
-            report,
-        })
+        Ok(PreparedModels::of(Vec::new(), NavalSources::default(), false, owned, report))
     }
 
     pub fn land_models<R>(
@@ -2614,7 +2539,7 @@ impl<'a> Selector<'a, '_, '_> {
                                 u128::from(pair.variant.id),
                                 u64::MAX,
                             );
-                            self.graphical_model(pair, first, stack.roster_owner)
+                            graphics_model(self.assets, self.hour, pair, first, stack.roster_owner)
                         });
                         self.graphical_answers.borrow_mut().put(key, resolved, reads)
                     }
@@ -2629,15 +2554,6 @@ impl<'a> Selector<'a, '_, '_> {
             let country = model_selection::model_country(pair, stack.roster_owner);
             self.numbered(stack, country, pair.subunit)
         })
-    }
-
-    fn graphical_model(
-        &self,
-        pair: SelectedPair<'_>,
-        first_archetype: Option<&str>,
-        roster_owner: u32,
-    ) -> Result<Option<(Level, String)>, String> {
-        graphics_model(self.assets, self.hour, pair, first_archetype, roster_owner)
     }
 
     fn fallback(
@@ -2758,21 +2674,29 @@ struct StagedField {
 }
 
 impl PreparedModels {
-    fn disabled(reason: &str) -> Self {
+    fn of(
+        placed: Vec<(Target, counter_move::Position)>,
+        ships: NavalSources,
+        naval: bool,
+        owned: BTreeSet<u32>,
+        report: ModelReport,
+    ) -> Self {
         Self {
             staged_field: Mutex::new(None),
             targets: None,
             raid: Vec::new(),
             convoys: None,
-            placed: Vec::new(),
-            ships: NavalSources::default(),
-            naval: true,
-            owned: BTreeSet::new(),
-            report: ModelReport {
-                disabled: Some(reason.to_owned()),
-                ..ModelReport::default()
-            },
+            placed,
+            ships,
+            naval,
+            owned,
+            report,
         }
+    }
+
+    fn disabled(reason: &str) -> Self {
+        let report = ModelReport { disabled: Some(reason.to_owned()), ..ModelReport::default() };
+        Self::of(Vec::new(), NavalSources::default(), true, BTreeSet::new(), report)
     }
 
     pub fn withheld(reason: &str) -> Self {

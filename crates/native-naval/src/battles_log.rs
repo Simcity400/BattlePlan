@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Hour, In, Input, Seed};
-use dataset::handover::{self, Kept};
+use dataset::handover::{self, Kept, i32_of, id_of, put_i32, put_id, put_u32, unit_of};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, LogOut, Occurrence};
 use dataset::rows::reason;
@@ -287,7 +287,7 @@ fn side_cell(countries: &[u32], missing: &Option<String>) -> Cell {
     }
 }
 
-fn compute_ic(lost: &BTreeMap<u128, Option<i64>>, sunk: [Option<u32>; 2]) -> [Option<i64>; 2] {
+pub(crate) fn compute_ic(lost: &BTreeMap<u128, Option<i64>>, sunk: [Option<u32>; 2]) -> [Option<i64>; 2] {
     std::array::from_fn(|side| {
         let (count, sum) = lost
             .iter()
@@ -367,19 +367,7 @@ const RESULT_IDS: u8 = handover::OWN + 2;
 const BATTLES: u8 = handover::OWN + 3;
 const ACTIVE_LIVE: u8 = handover::OWN + 4;
 
-fn put_i32(w: &mut Writer, value: &i32) {
-    w.i64(i64::from(*value));
-}
-
-fn i32_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
-    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
-}
-
-fn put_u32(w: &mut Writer, value: &u32) {
-    w.u64(u64::from(*value));
-}
-
-fn u32_read(r: &mut Reader<'_>) -> Result<u32, CodecError> {
+pub(crate) fn u32_read(r: &mut Reader<'_>) -> Result<u32, CodecError> {
     u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)
 }
 
@@ -392,19 +380,7 @@ fn pair_of(r: &mut Reader<'_>) -> Result<[Option<u32>; 2], CodecError> {
     Ok([r.opt(u32_read)?, r.opt(u32_read)?])
 }
 
-fn put_id(id: &u64, w: &mut Writer) {
-    w.u64(*id);
-}
-
-fn id_of(r: &mut Reader<'_>) -> Result<u64, CodecError> {
-    r.u64()
-}
-
 fn put_unit(_: &(), _: &mut Writer) {}
-
-fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
-    Ok(())
-}
 
 fn put_battle(state: &BattleState, w: &mut Writer) {
     match state.key {
@@ -619,13 +595,13 @@ impl BattlesFold {
     }
 }
 
-fn push_unique(list: &mut Vec<u32>, slot: u32) {
+pub(crate) fn push_unique(list: &mut Vec<u32>, slot: u32) {
     if !list.contains(&slot) {
         list.push(slot);
     }
 }
 
-fn u32_of(table: &In<'_>, col: usize, slot: u32) -> Option<u32> {
+pub(crate) fn u32_of(table: &In<'_>, col: usize, slot: u32) -> Option<u32> {
     table.number(col, slot).and_then(|v| u32::try_from(v).ok())
 }
 
@@ -1041,10 +1017,7 @@ impl Stream for BattlesFold {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::LOG, LIVE_IDS, RESULT_IDS, BATTLES, ACTIVE_LIVE])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the naval battles log's loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the naval battles log's loose fields are not one record")?;
         self.next_id = handover::read("naval battles log's fields", bytes, |r| r.u64())?;
         self.told.import();
         self.out.import(handover::LOG, records)?;

@@ -10,20 +10,6 @@ use std::{
 
 const ABI: &str = "pdxshader-14/dxc-1.9.0.5402-0d3ee6b55/hlsl2016/dx-layout/naga-30.0.1";
 
-pub trait Compile: Send + Sync {
-    fn compile(
-        &self,
-        source: &Program,
-        technique: &Technique,
-        defines: &[String],
-    ) -> Result<Compiled, String>;
-    fn retry(&self) {}
-}
-impl Compile for Compiler {
-    fn compile(&self, p: &Program, t: &Technique, d: &[String]) -> Result<Compiled, String> {
-        Compiler::compile(self, p, t, d)
-    }
-}
 struct Runtime {
     discover: fn() -> Result<Compiler, String>,
     found: Mutex<Option<Arc<Result<Compiler, String>>>>,
@@ -36,7 +22,7 @@ impl Default for Runtime {
         }
     }
 }
-impl Compile for Runtime {
+impl Runtime {
     fn compile(&self, p: &Program, t: &Technique, d: &[String]) -> Result<Compiled, String> {
         let found = Arc::clone(
             self.found
@@ -100,7 +86,7 @@ pub(crate) fn persisted_cache_dir() -> Option<PathBuf> {
 
 pub struct Cache {
     root: Option<PathBuf>,
-    compiler: Arc<dyn Compile>,
+    compiler: Runtime,
     diagnostics: Mutex<Diagnostics>,
     entries: Mutex<BTreeMap<String, Cached>>,
     warning: Option<String>,
@@ -122,9 +108,9 @@ impl Default for Cache {
             UNCHOSEN.call_once(|| {
                 eprintln!("shader cache: this process chose no folder for compiled shaders, so they are compiled again on every run");
             });
-            return Self::new(None, Arc::new(Runtime::default()));
+            return Self::new(None);
         };
-        let mut cache = Self::new(root.as_ref().ok().cloned(), Arc::new(Runtime::default()));
+        let mut cache = Self::new(root.as_ref().ok().cloned());
         if let Err(unset) = root {
             let warning = format!("{unset}: compiled shaders are not persisted");
             cache.warn(warning.clone());
@@ -135,10 +121,10 @@ impl Default for Cache {
 }
 
 impl Cache {
-    pub fn new(root: Option<PathBuf>, compiler: Arc<dyn Compile>) -> Self {
+    fn new(root: Option<PathBuf>) -> Self {
         Self {
             root,
-            compiler,
+            compiler: Runtime::default(),
             diagnostics: Mutex::new(Diagnostics::default()),
             entries: Mutex::new(BTreeMap::new()),
             warning: None,

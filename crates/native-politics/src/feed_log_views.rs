@@ -187,7 +187,7 @@ fn who(labels: &Labels, cell: &Cell) -> Option<Who> {
     }
 }
 
-fn hour_of(cell: &Cell, born: i32) -> i32 {
+pub(crate) fn hour_of(cell: &Cell, born: i32) -> i32 {
     match cell {
         Cell::Int(at) => i32::try_from(*at).unwrap_or(born),
         _ => born,

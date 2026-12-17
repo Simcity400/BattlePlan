@@ -12,7 +12,9 @@ use viewer::game_windows::{
     self as games, Art, Asked, Composition, Facts, GameWindowError, GameWindowRegion, GameWindowScroll, GameWindowScrollControl, HoverState, Modifiers, Panel, Service, Tip, TipPanel, View,
 };
 
-use super::Spec;
+use super::leaders::contains;
+use super::windows::{clip_of, points, seen, topmost};
+use super::{Census, Spec};
 use app_base::draw_pass::PixelClip;
 use viewer::embed::reader_frames::Frames;
 
@@ -784,14 +786,6 @@ pub struct Laid {
     pub body: Rect,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Census {
-    pub windows: usize,
-    pub targets: usize,
-    pub gpu_bytes: u64,
-    pub cpu_bytes: u64,
-}
-
 pub struct Games {
     pub pressed: Option<(DetailId, Hit)>,
     kinds: &'static [Kind],
@@ -806,19 +800,6 @@ impl Default for Games {
     fn default() -> Self {
         Self::with_kinds(KINDS)
     }
-}
-
-fn clip_of(rect: Rect, size: [u32; 2]) -> Option<PixelClip> {
-    let x0 = rect.x0.max(0.0) as u32;
-    let y0 = rect.y0.max(0.0) as u32;
-    let x1 = (rect.x1.max(0.0) as u32).min(size[0]);
-    let y1 = (rect.y1.max(0.0) as u32).min(size[1]);
-    (x1 > x0 && y1 > y0).then_some(PixelClip { x: x0, y: y0, width: x1 - x0, height: y1 - y0 })
-}
-
-fn meet(a: Rect, b: Rect) -> Option<Rect> {
-    let cut = Rect::new(a.x0.max(b.x0), a.y0.max(b.y0), a.x1.min(b.x1), a.y1.min(b.y1));
-    (cut.x1 > cut.x0 && cut.y1 > cut.y0).then_some(cut)
 }
 
 pub struct Pane<'a> {
@@ -1086,25 +1067,12 @@ impl Games {
     }
 
     pub fn at(&self, details: &Details, px: [f32; 2]) -> Option<(usize, DetailId, Hit)> {
-        details.windows().iter().enumerate().rev().find_map(|(index, window)| {
-            let held = self.held.get(&window.id)?;
-            if held.shown.is_none() && held.unnamed().is_none() {
-                return None;
-            }
-            let r = self.viewport.map_or(Some(held.rect), |view| meet(held.rect, view))?;
-            if !(px[0] >= r.x0 && px[0] < r.x1 && px[1] >= r.y0 && px[1] < r.y1) {
-                return None;
-            }
-            let local = [px[0] - held.rect.x0, px[1] - held.rect.y0];
-            let laid = held.laid.as_ref();
-            let chrome = laid.and_then(|laid| laid.hits.iter().rev().find(|(hit, _)| local[0] >= hit.x0 && local[0] < hit.x1 && local[1] >= hit.y0 && local[1] < hit.y1).map(|(_, hit)| *hit));
-            let hit = match chrome {
-                Some(Hit::Body) => held.local(local).and_then(|at| region_at(held.regions(), at, false)).map_or(Hit::Body, Hit::Region),
-                Some(hit) => hit,
-                None => Hit::Body,
-            };
-            Some((index, window.id, hit))
-        })
+        let hit = |held: &Held, local| match held.laid.as_ref().and_then(|laid| laid.hits.iter().rev().find(|(hit, _)| contains(*hit, local)).map(|(_, hit)| *hit)) {
+            Some(Hit::Body) => held.local(local).and_then(|at| region_at(held.regions(), at, false)).map_or(Hit::Body, Hit::Region),
+            Some(hit) => hit,
+            None => Hit::Body,
+        };
+        topmost(details, px, self.viewport, &self.held, |_, held| (held.shown.is_some() || held.unnamed().is_some()).then_some(held.rect), hit)
     }
 
     pub fn hit_of(&self, id: DetailId, key: Key) -> Option<Hit> {
@@ -1123,9 +1091,9 @@ impl Games {
         for id in order {
             let Some(held) = held.remove(&id) else { continue };
             let Some(widget) = held.widget else { continue };
-            let Some(clip) = viewport.map_or(Some(held.rect), |view| meet(held.rect, view)).and_then(|rect| clip_of(rect, size)) else { continue };
+            let Some(clip) = seen(viewport, held.rect).and_then(|rect| clip_of(rect, size)) else { continue };
             let body_px = held.body().map(|body| Rect::new(body.x0 + held.rect.x0, body.y0 + held.rect.y0, body.x1 + held.rect.x0, body.y1 + held.rect.y0));
-            let body_clip = body_px.and_then(|body| viewport.map_or(Some(body), |view| meet(body, view))).and_then(|body| clip_of(body, size));
+            let body_clip = body_px.and_then(|body| seen(viewport, body)).and_then(|body| clip_of(body, size));
             let front = held.front.zip(body_clip);
             let screen_clip = viewport.map_or(Some(held.rect), Some).and_then(|screen| clip_of(screen, size));
             let origin = held.origin().map(|([x, y], scale)| ([x + held.rect.x0.round() as i32, y + held.rect.y0.round() as i32], scale));
@@ -1160,9 +1128,8 @@ impl Games {
             .filter_map(|window| {
                 let held = self.held.get(&window.id)?;
                 let laid = held.laid.as_ref()?;
-                let rect = egui::Rect::from_min_max(egui::pos2(held.rect.x0 / ppp, held.rect.y0 / ppp), egui::pos2(held.rect.x1 / ppp, held.rect.y1 / ppp));
                 let nodes = laid.nodes.iter().map(|node| crate::access::Node { key: node.key, parent: None, role: node.role, actionable: node.actionable, name: node.name.clone(), value: node.value.clone(), bounds: node.bounds }).collect();
-                Some(crate::access::Window { id: window.id, stamp: window.stamp, title: window.title.clone(), rect, nodes, controls: laid.controls.clone() })
+                Some(crate::access::Window { id: window.id, stamp: window.stamp, title: window.title.clone(), rect: points(held.rect, ppp), nodes, controls: laid.controls.clone() })
             })
             .collect()
     }
@@ -1173,11 +1140,8 @@ impl Games {
         census.gpu_bytes += service.window_bytes;
         let mut counted = service.art;
         for held in self.held.values() {
-            for scene in [&held.scene, &held.front_scene] {
-                let (pool, order) = (scene.pool_len() as u64, scene.order_len() as u64);
-                census.gpu_bytes += pool * 64 + order * 4;
-                census.cpu_bytes += pool * 64 + order * 4 + scene.record_count() as u64 * 64;
-            }
+            census.count(&held.scene);
+            census.count(&held.front_scene);
             if let Some(panel) = held.shown.as_ref().and_then(|shown| shown.tip_panel.as_ref()) {
                 let bytes = panel.bytes();
                 census.gpu_bytes += bytes.gpu;

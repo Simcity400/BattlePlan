@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{Arg, Context, keyed};
 use replay_data::{rows::AirWingRow, rows::tables};
 use replay_frame::frame::DecodedFrame;
@@ -71,10 +72,7 @@ impl<'a> Assigning<'a> {
 
     fn accepts(&self, wing: &AirWingRow, region: u32) -> Result<bool, String> {
         let feature = || -> Result<bool, String> {
-            let mask = self
-                .frame
-                .complete::<tables::SimulationFeatures>()
-                .map_err(|e| e.to_string())?
+            let mask = whole_rows::<tables::SimulationFeatures>(self.frame)?
                 .first()
                 .ok_or("simulation features absent")?
                 .dlc_mask;
@@ -117,15 +115,13 @@ fn accepted(
 }
 
 fn mission_types(frame: &DecodedFrame, wing: &AirWingRow) -> Result<u32, String> {
-    let variant = frame
-        .complete::<tables::WingEquipment>()
-        .map_err(|e| e.to_string())?
+    let variant = whole_rows::<tables::WingEquipment>(frame)?
         .iter()
         .filter(|row| row.wing == wing.id)
         .min_by_key(|row| row.ordinal)
         .ok_or_else(|| format!("wing {} holds no equipment, so its mission types are unknown", wing.id))?
         .variant;
-    let variants = frame.complete::<tables::VariantDefinitions>().map_err(|e| e.to_string())?;
+    let variants = whole_rows::<tables::VariantDefinitions>(frame)?;
     keyed(variants, variant, |row| row.id)
         .map(|row| row.mission_mask)
         .ok_or_else(|| format!("wing {}'s equipment variant is absent from VariantDefinitions", wing.id))
@@ -160,7 +156,7 @@ pub fn assignment_checks(
 ) -> Vec<Result<bool, String>> {
     let checked = (|| {
         let assigning = Assigning::new(content, reads, frame)?;
-        let wings = frame.complete::<tables::AirWings>().map_err(|e| e.to_string())?;
+        let wings = whole_rows::<tables::AirWings>(frame)?;
         Ok::<_, String>(
             selected
                 .iter()
@@ -178,10 +174,7 @@ pub(super) fn text(context: &Context<'_>, region: u32, selected: &[u64]) -> Resu
     if selected.is_empty() {
         return Ok(String::new());
     }
-    let wings = context
-        .frame
-        .complete::<tables::AirWings>()
-        .map_err(|e| e.to_string())?;
+    let wings = whole_rows::<tables::AirWings>(context.frame)?;
     let assigning = Assigning::new(context.content, context.reads, context.frame)?;
     let first = keyed(wings, selected[0], |wing| wing.id)
         .ok_or("first selected Air wing is absent from AirWings")?;
@@ -226,14 +219,10 @@ fn host<'a>(
         return Ok(None);
     }
     let base = &registry.bases[&base];
-    let ships = frame
-        .complete::<tables::Ships>()
-        .map_err(|e| e.to_string())?;
+    let ships = whole_rows::<tables::Ships>(frame)?;
     let ship = keyed(ships, base.host, |row| row.id)
         .ok_or("selected Air assignment resolved host is absent from Ships")?;
-    let forces = frame
-        .complete::<tables::TaskForces>()
-        .map_err(|e| e.to_string())?;
+    let forces = whole_rows::<tables::TaskForces>(frame)?;
     keyed(forces, ship.task_force, |row| row.id)
         .map(Some)
         .ok_or_else(|| "selected Air assignment host task force is absent".into())

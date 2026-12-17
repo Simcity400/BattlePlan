@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use std::{collections::BTreeMap, io};
 
 use content_reader_defines::defines::Defines;
@@ -64,9 +65,7 @@ pub(super) fn viewed_culture(
     frame: &DecodedFrame,
     countries: &Countries<'_>,
 ) -> Result<String, String> {
-    let rows = frame
-        .complete::<tables::CountryAppearance>()
-        .map_err(|error| error.to_string())?;
+    let rows = whole_rows::<tables::CountryAppearance>(frame)?;
     let row = rows
         .iter()
         .find(|row| countries.viewed(row.country) == Ok(true))

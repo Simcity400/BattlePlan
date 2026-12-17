@@ -1,5 +1,5 @@
 use replay_data::rows::{ModifierBreakdownNode, NavalMissionLedgerRow};
-use super::{BTreeMap, BTreeSet, Fact, HashMap, Hour, ModifierDefinitionRow, TokenError, data, derive, io, keys, naval_missions, tables};
+use super::{BTreeMap, BTreeSet, Fact, HashMap, Hour, ModifierDefinitionRow, TokenError, whole_rows, derive, io, keys, naval_missions, tables};
 use content_reader_localisation::{localisation::Argument, localisation::Localisation};
 use viewer_foundation::tooltip_text::{self, Tooltip};
 
@@ -275,14 +275,14 @@ fn pride_hover(hour: &Hour<'_>, out: &mut Prepared) -> Fact<()> {
         .ids
         .get(&hour.ours)
         .ok_or("viewing navy country is unavailable")?;
-    let country = data::<tables::CountryCounterInputs>(hour.frame)?
+    let country = whole_rows::<tables::CountryCounterInputs>(hour.frame)?
         .iter()
         .find(|row| row.country == *owner)
         .ok_or("viewing navy pride reference is unavailable")?;
     if country.pride_of_the_fleet == 0 {
         return Ok(());
     }
-    let Some(ship) = data::<tables::Ships>(hour.frame)?
+    let Some(ship) = whole_rows::<tables::Ships>(hour.frame)?
         .iter()
         .find(|row| row.id == country.pride_of_the_fleet)
     else {

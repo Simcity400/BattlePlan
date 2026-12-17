@@ -23,10 +23,7 @@ impl Tints {
             <[f64; 4]>::try_from(values)
                 .map(|rgba| rgba.map(|value| value as f32))
                 .map_err(|_| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("NDefines.NGraphics.{name} is not four numbers"),
-                    )
+                    viewer_runtime::errors::invalid(format!("NDefines.NGraphics.{name} is not four numbers"))
                 })
         };
         Ok(Self {

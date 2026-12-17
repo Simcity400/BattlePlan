@@ -1,4 +1,4 @@
-use crate::{SavedDate, block, bytes, field, integer, invalid, scalar};
+use crate::{SavedDate, block, bytes, field, integer, invalid, insert_unique, scalar};
 use content_reader_parser::parser::Item;
 use std::{collections::BTreeMap, io};
 
@@ -78,13 +78,7 @@ pub(crate) fn parse(items: &[Item]) -> io::Result<Status> {
                 .key
                 .as_ref()
                 .ok_or_else(|| invalid("faction goal slot has no term"))?;
-            if result
-                .extra_slots
-                .insert(term.clone(), integer(scalar(&item.value)?)?)
-                .is_some()
-            {
-                return Err(invalid("duplicate faction goal slot term"));
-            }
+            insert_unique(&mut result.extra_slots, term.clone(), integer(scalar(&item.value)?)?, "duplicate faction goal slot term")?;
         }
     }
     if let Some(value) = field(fields, b"game_data")? {

@@ -18,24 +18,17 @@ pub struct Catalog {
 impl Catalog {
     pub fn get(&self, token: &str) -> Result<Option<&BoundLocalization>, String> {
         let token = Token::c_str(token.as_bytes());
-        if let Some(why) = self.names.unknown(&identity(&token)) {
+        if let Some(why) = self.names.unknown(&token.key()) {
             return Err(why.to_string());
         }
         Ok(self.definitions.get(&token))
     }
     pub fn icon(&self, token: &str) -> Result<Option<&[u8]>, String> {
         let token = Token::c_str(token.as_bytes());
-        if let Some(why) = self.icon_sources.unknown(&identity(&token)) {
+        if let Some(why) = self.icon_sources.unknown(&token.key()) {
             return Err(why.to_string());
         }
         Ok(self.icons.get(&token).map(Vec::as_slice))
-    }
-}
-
-fn identity(token: &Token) -> String {
-    match token {
-        Token::Rejected => "\0".into(),
-        Token::Name(name) => String::from_utf8_lossy(name).into_owned(),
     }
 }
 
@@ -161,12 +154,12 @@ fn apply(catalogue: &mut Catalog, items: &[Item]) {
         for field in fields {
             if field.keyword_is("name") {
                 *found = BoundLocalization::from_value(&field.value);
-                catalogue.names.replace(&identity(&token));
+                catalogue.names.replace(&token.key());
             } else if field.keyword_is("icon")
                 && let Some(icon) = field.value.scalar()
             {
                 catalogue.icons.insert(token.clone(), icon.to_vec());
-                catalogue.icon_sources.replace(&identity(&token));
+                catalogue.icon_sources.replace(&token.key());
             }
         }
     }

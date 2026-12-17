@@ -833,10 +833,6 @@ impl IconContent {
         }
     }
 
-    pub fn with_geography(mut self, geography: equipment_graphics::context::Content) -> Self {
-        self.geography = LazyGeography::Ready(geography);
-        self
-    }
 
     pub fn warnings(&self) -> Vec<String> {
         let mut warnings = self.load_warnings.clone();

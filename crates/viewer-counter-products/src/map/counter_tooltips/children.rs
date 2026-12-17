@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use super::*;
 use viewer_unit_reads::{counter_action, railway_gun_counter};
 use viewer_native_gui::counter_hovers::land::CounterControl;
@@ -95,10 +96,7 @@ fn dig_in(context: &Context<'_>, input: &CounterHover) -> Result<String, String>
             ],
         );
     }
-    let divisions = context
-        .frame
-        .complete::<tables::Divisions>()
-        .map_err(|error| error.to_string())?;
+    let divisions = whole_rows::<tables::Divisions>(context.frame)?;
     let mut values = Vec::with_capacity(input.members.len());
     for &id in input.members.iter() {
         if divisions.binary_search_by_key(&id, |row| row.id).is_err() {
@@ -121,10 +119,7 @@ fn leader_enroute_eligible(context: &Context<'_>, input: &CounterHover) -> Resul
     let Some(&id) = input.members.first() else {
         return Ok(false);
     };
-    let icons = context
-        .frame
-        .complete::<tables::ArmyIconInputs>()
-        .map_err(|error| error.to_string())?;
+    let icons = whole_rows::<tables::ArmyIconInputs>(context.frame)?;
     let icon = icons
         .binary_search_by_key(&id, |row| row.division)
         .map(|index| &icons[index])
@@ -234,10 +229,7 @@ fn no_orders(context: &Context<'_>, input: &CounterHover, out: &mut Tooltip) {
 }
 
 fn railway_warning(context: &Context<'_>, input: &CounterHover) -> Result<String, String> {
-    let rows = context
-        .frame
-        .complete::<tables::RailwayGunCounterInputs>()
-        .map_err(|error| error.to_string())?;
+    let rows = whole_rows::<tables::RailwayGunCounterInputs>(context.frame)?;
     let mut unknown = None;
     for &id in input.members.iter() {
         let Ok(index) = rows.binary_search_by_key(&id, |row| row.gun) else {
@@ -258,10 +250,7 @@ fn railway_warning(context: &Context<'_>, input: &CounterHover) -> Result<String
             if let Some(result) = railway_gun_counter::location_warning(row, land, None) {
                 return Ok(result);
             }
-            let cooldowns = context
-                .frame
-                .complete::<tables::RailCooldowns>()
-                .map_err(|error| error.to_string())?;
+            let cooldowns = whole_rows::<tables::RailCooldowns>(context.frame)?;
             let rail = cooldowns
                 .binary_search_by_key(&row.province, |row| row.province)
                 .map(|index| &cooldowns[index])
@@ -293,10 +282,7 @@ fn railway_warning(context: &Context<'_>, input: &CounterHover) -> Result<String
 }
 
 fn stack_attrition(context: &Context<'_>, input: &CounterHover) -> Result<String, String> {
-    let divisions = context
-        .frame
-        .complete::<tables::Divisions>()
-        .map_err(|error| error.to_string())?;
+    let divisions = whole_rows::<tables::Divisions>(context.frame)?;
     let mut count = 0_i32;
     let mut maximum = 0_i64;
     for &id in input.members.iter() {
@@ -328,10 +314,7 @@ fn actions(context: &Context<'_>, input: &CounterHover) -> Result<String, String
         .map_err(|e| e.to_string())?;
     let mut counts = [0_i32; 13];
     if input.railway_gun {
-        let rows = context
-            .frame
-            .complete::<tables::RailwayGunCounterInputs>()
-            .map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::RailwayGunCounterInputs>(context.frame)?;
         for &id in input.members.iter() {
             let Ok(index) = rows.binary_search_by_key(&id, |row| row.gun) else {
                 continue;
@@ -346,10 +329,7 @@ fn actions(context: &Context<'_>, input: &CounterHover) -> Result<String, String
             counts[usize::from(code)] = counts[usize::from(code)].wrapping_add(1);
         }
     } else {
-        let divisions = context
-            .frame
-            .complete::<tables::Divisions>()
-            .map_err(|error| error.to_string())?;
+        let divisions = whole_rows::<tables::Divisions>(context.frame)?;
         let actions = counter_action::Actions::read(context.frame, &hostility, None)
             .map_err(|e| e.to_string())?;
         for &id in input.members.iter() {
@@ -418,10 +398,7 @@ pub(super) fn append(context: &Context<'_>, input: &CounterHover, out: &mut Tool
                     .first()
                     .ok_or("supply counter has no members")?;
                 let owner = if input.railway_gun {
-                    let rows = context
-                        .frame
-                        .complete::<tables::RailwayGunCounterInputs>()
-                        .map_err(|e| e.to_string())?;
+                    let rows = whole_rows::<tables::RailwayGunCounterInputs>(context.frame)?;
                     rows.binary_search_by_key(&first, |row| row.gun)
                         .map(|i| rows[i].roster_owner)
                         .map_err(|_| format!("RailwayGunCounterInputs gun {first} is absent"))?
@@ -444,10 +421,7 @@ pub(super) fn append(context: &Context<'_>, input: &CounterHover, out: &mut Tool
 }
 
 fn invalid_orders(context: &Context<'_>, input: &CounterHover) -> Result<String, String> {
-    let divisions = context
-        .frame
-        .complete::<tables::Divisions>()
-        .map_err(|error| error.to_string())?;
+    let divisions = whole_rows::<tables::Divisions>(context.frame)?;
     for &id in input.members.iter() {
         if divisions.binary_search_by_key(&id, |row| row.id).is_err() {
             continue;

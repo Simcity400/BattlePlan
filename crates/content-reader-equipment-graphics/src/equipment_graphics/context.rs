@@ -123,9 +123,7 @@ pub fn continent_names(input: &[u8]) -> io::Result<Vec<String>> {
     Ok(names)
 }
 
-fn invalid(message: impl Into<String>) -> io::Error {
-    content_reader_parser::fields::invalid(message)
-}
+use content_reader_parser::fields::invalid;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[derive(replay_spool::Spooled)]

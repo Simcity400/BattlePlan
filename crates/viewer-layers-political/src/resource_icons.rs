@@ -1,5 +1,5 @@
 
-use viewer_layer_core::layers::{Carried, Settling, Dirty, Inputs, Layer, Num, Text, View};
+use viewer_layer_core::layers::{Carried, Settling, Dirty, Inputs, Layer, Num, Text, Upstream, View};
 use viewer_layer_core::playhead_host::{mirror::{Mirror, Mirrors}};
 use playhead::Step;
 use replay_columnar::manifest::Status;
@@ -644,7 +644,7 @@ impl Layer for ResourceIcons {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>) -> io::Result<()> {
         if self.hidden.is_some() {
             self.release();
             return Ok(());
@@ -668,7 +668,7 @@ impl Layer for ResourceIcons {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         let Some(columns) = self.columns else { return };
         if step.gap() {
             self.refold = true;
@@ -787,7 +787,7 @@ impl Layer for ResourceIcons {
         }
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
+    fn settle_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
         self.settle_dirty(mirrors);
         Ok(())
     }
@@ -804,9 +804,5 @@ impl Layer for ResourceIcons {
         }).sum();
         let lists = |map: &HashMap<u32, Vec<(u128, u32)>>| map.values().map(|rows| rows.capacity() * 24 + 32).sum::<usize>();
         laid + lists(&self.origins) + lists(&self.buildings) + (self.origin_keys.len() + self.building_keys.len()) * 24 + self.states.bytes()
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }

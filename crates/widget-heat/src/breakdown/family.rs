@@ -72,7 +72,6 @@ impl Family for Breakdown {
     type State = BreakdownState;
     type Layout = BreakdownLayout;
     type Target = Piece;
-    type Hover = Option<Piece>;
 
     fn retime(_: &BreakdownModel, _: &BreakdownLayout, hour: i32) -> Option<BreakdownDelta> {
         Some(BreakdownDelta { hour: Some(hour), ..BreakdownDelta::default() })
@@ -82,12 +81,8 @@ impl Family for Breakdown {
         std::mem::replace(&mut state.every, on) != on
     }
 
-    fn layout(model: &BreakdownModel, next: Option<&BreakdownModel>, state: &BreakdownState, body: Rect, cx: &Ctx<'_>) -> BreakdownLayout {
-        layout::layout(model, next, state, body, cx)
-    }
-
-    fn relayout(model: &BreakdownModel, next: Option<&BreakdownModel>, state: &BreakdownState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, Breakdown>) -> BreakdownLayout {
-        layout::relayout(model, next, state, body, cx, previous)
+    fn layout(model: &BreakdownModel, next: Option<&BreakdownModel>, state: &BreakdownState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Breakdown>>) -> BreakdownLayout {
+        layout::layout(model, next, state, body, cx, previous)
     }
 
     fn marks(model: &BreakdownModel, layout: &BreakdownLayout, state: &BreakdownState, cx: &Ctx<'_>, out: &mut Out<Piece>) {
@@ -122,27 +117,13 @@ impl Family for Breakdown {
         (next, intents)
     }
 
-    fn hover(state: &BreakdownState) -> Option<Piece> {
-        state.list.hover.clone()
-    }
-
-    fn hovered(state: &BreakdownState, hover: Option<Piece>) -> BreakdownState {
-        let mut state = state.clone();
-        state.list.hover = hover;
-        state
-    }
-
-    fn rest(_: &BreakdownModel, _: &BreakdownLayout, _: &Option<Piece>, rest: &widget_core::Rest<Piece>) -> Option<Piece> {
-        rest.over.as_ref().map(|h| h.target.clone())
+    fn list(state: &mut BreakdownState) -> Option<&mut widget_core::ListState<Piece>> {
+        Some(&mut state.list)
     }
 
     fn pointed(_model: &BreakdownModel, state: &BreakdownState, layout: &BreakdownLayout) -> Option<Piece> {
         let held = |t: &Option<Piece>| t.clone().filter(|t| !matches!(t, Piece::Legend(_)) && (layout.index.contains_key(t) || layout.anchors.contains_key(t) || *t == Piece::Whole));
         held(&state.list.hover).or_else(|| if state.list.keyboard { held(&state.list.focus) } else { None })
-    }
-
-    fn scroll(state: &mut BreakdownState) -> Option<&mut widget_core::Scroll> {
-        Some(&mut state.list.scroll)
     }
 
     fn settle(model: &BreakdownModel, layout: &BreakdownLayout, state: &BreakdownState) -> BreakdownState {
@@ -189,10 +170,6 @@ impl Family for Breakdown {
 
     fn resting(model: &BreakdownModel, layout: &BreakdownLayout, _: &BreakdownState) -> Option<Piece> {
         Some(Piece::Whole).filter(|whole| tooltip(model, layout, whole).is_some())
-    }
-
-    fn says_nothing(model: &BreakdownModel, layout: &BreakdownLayout) -> bool {
-        layout::says_nothing_in(model, layout)
     }
 
     fn natural(model: &BreakdownModel, layout: &BreakdownLayout, _: &BreakdownState) -> Option<widget_core::natural::Natural> {

@@ -43,9 +43,7 @@ fn base(key: &RowKey) -> &str {
 }
 
 fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let (first, second) = measures(options);
     let table = &state.table;
     let value = table.column(RESISTANCE.key).ok_or_else(|| format!("the dataset holds no column {:?}", RESISTANCE.key)).map_err(views::not_recorded)?;
@@ -77,12 +75,7 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
         facts: vec![Arc::from(HELD_STATES)],
         ..views::common::countries(measure, options)
     };
-    let pop = widget_models::bars::Population {
-        refused: population.refused.clone(),
-        unplaced: population.unplaced,
-        breakdown: population.breakdown.clone(),
-    };
-    widget_models::bars::project_population(&views::common::followed(bind, options, beside), &filtered, &pop, hour).map_err(views::not_built)
+    widget_models::bars::project_population(&views::common::followed(bind, options, beside), &filtered, population, hour).map_err(views::not_built)
 }
 
 pub static RACE: View = View {

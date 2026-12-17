@@ -1,13 +1,11 @@
 
+use viewer_foundation::tables::whole_rows;
 use super::*;
 use replay_data::rows::TaskForceMapMotionRow;
 use viewer_native_gui::counter_hovers::task_force::Hover;
 
 fn motion<'a>(context: &Context<'a>, id: u64) -> Result<&'a TaskForceMapMotionRow, String> {
-    let rows = context
-        .frame
-        .complete::<tables::TaskForceMapMotion>()
-        .map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::TaskForceMapMotion>(context.frame)?;
     rows.binary_search_by_key(&id, |row| row.task_force)
         .map(|index| &rows[index])
         .map_err(|_| format!("TaskForceMapMotion task force {id} is absent"))
@@ -26,10 +24,7 @@ fn append_arrival(
         return Ok(false);
     };
     let arrival = (|| {
-        let forces = context
-            .frame
-            .complete::<tables::TaskForces>()
-            .map_err(|e| e.to_string())?;
+        let forces = whole_rows::<tables::TaskForces>(context.frame)?;
         let force = forces
             .binary_search_by_key(&first, |row| row.id)
             .map(|index| &forces[index])
@@ -50,10 +45,7 @@ fn append_arrival(
         if last == 0 {
             return Ok(None);
         }
-        let provinces = context
-            .frame
-            .complete::<tables::Provinces>()
-            .map_err(|e| e.to_string())?;
+        let provinces = whole_rows::<tables::Provinces>(context.frame)?;
         if provinces.binary_search_by_key(&last, |row| row.id).is_err() {
             return Ok(None);
         }

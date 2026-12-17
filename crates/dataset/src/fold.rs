@@ -135,50 +135,48 @@ pub trait Fold: Send {
         self.gap(reason);
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool;
+    fn table(&self) -> &dyn crate::ShownOut;
+
+    fn table_mut(&mut self) -> &mut dyn crate::ShownOut;
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.table_mut().take(out)
+    }
 
     fn take_changed(&mut self, out: &mut crate::Changed) -> bool {
-        let mut bytes = Vec::new();
-        if !self.take(&mut bytes) {
-            return false;
-        }
-        match crate::changed(&bytes, self.shown_view().columns().len()) {
-            Ok(changed) => {
-                *out = changed;
-                true
-            }
-            Err(_) => {
-                *out = crate::Changed { reset: true, ..crate::Changed::default() };
-                true
-            }
-        }
+        self.table_mut().take_changed(out)
     }
 
     fn settle(&mut self) -> bool {
-        self.take(&mut Vec::new())
+        self.table_mut().settle()
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool;
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.table_mut().take_day(out)
+    }
 
     fn settle_day(&mut self) {
-        let mut bytes = Vec::new();
-        let _ = self.take_day(&mut bytes);
+        self.table_mut().settle_day();
     }
 
-    fn fault(&self) -> Option<&str>;
+    fn fault(&self) -> Option<&str> {
+        self.table().fault()
+    }
 
     fn series(&mut self) -> Option<&mut crate::stream_out::SeriesOut> {
         None
     }
 
-    fn shown(&self) -> &State;
+    fn shown(&self) -> &State {
+        self.table().shown()
+    }
 
     fn shown_view(&self) -> crate::ShownView<'_> {
-        crate::ShownView::full(self.shown())
+        self.table().view()
     }
 
     fn state(&self) -> Arc<State> {
-        Arc::new(self.shown().clone())
+        self.table().state()
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
@@ -1045,6 +1043,14 @@ impl<F: Fold> Fold for Lent<F> {
     fn gap_at(&mut self, hour: i32, reason: &str) {
         self.own = None;
         self.fold.gap_at(hour, reason);
+    }
+
+    fn table(&self) -> &dyn crate::ShownOut {
+        self.fold.table()
+    }
+
+    fn table_mut(&mut self) -> &mut dyn crate::ShownOut {
+        self.fold.table_mut()
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {

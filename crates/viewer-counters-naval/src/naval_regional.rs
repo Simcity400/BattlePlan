@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use crate::base_windows;
 use content_reader_gui::gui::native;
 use crate::{naval_markers, naval_mine_badges, naval_missions, naval_windows};
@@ -281,27 +282,13 @@ pub fn prepare<'a>(
         }
     };
     let forces: BTreeMap<_, _> = context.forces.iter().map(|r| (r.id, r)).collect();
-    let ledgers = frame
-        .complete::<tables::NavalMissionLedgers>()
-        .map_err(|e| e.to_string());
-    let missions = frame
-        .complete::<tables::TaskForceMissions>()
-        .map_err(|e| e.to_string());
-    let locations = frame
-        .complete::<tables::Provinces>()
-        .map_err(|e| e.to_string());
-    let fleets = frame
-        .complete::<tables::Fleets>()
-        .map_err(|e| e.to_string());
-    let order = frame
-        .complete::<tables::ProvinceUnitOrder>()
-        .map_err(|e| e.to_string());
-    let combats = frame
-        .complete::<tables::NavalProvinceCombats>()
-        .map_err(|e| e.to_string());
-    let details = frame
-        .complete::<tables::NavalCombatDetails>()
-        .map_err(|e| e.to_string());
+    let ledgers = whole_rows::<tables::NavalMissionLedgers>(frame);
+    let missions = whole_rows::<tables::TaskForceMissions>(frame);
+    let locations = whole_rows::<tables::Provinces>(frame);
+    let fleets = whole_rows::<tables::Fleets>(frame);
+    let order = whole_rows::<tables::ProvinceUnitOrder>(frame);
+    let combats = whole_rows::<tables::NavalProvinceCombats>(frame);
+    let details = whole_rows::<tables::NavalCombatDetails>(frame);
     const RAIDING_FIELDS: u64 = replay_data::rows::mask::<replay_data::rows::NavalMissionTaskForceRow>(&[
         "raiding_region",
         "raiding_targets",

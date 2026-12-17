@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use dataset::stream::Dark;
 use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
 use dataset::{ColumnSpec, NAME, State};
 use game_model::war_overview::{self, Ending};
@@ -15,6 +14,7 @@ use widget_models::timeline::{Gap, Since, TimelineBuilder, TimelineDelta, Timeli
 
 use crate::contributions::WAR;
 use crate::war_history::{self, CAPITULATION_ROW, DEFENDER, HOUR, INSTIGATOR, KIND, LABEL, PARTICIPANTS, SLOT, VIEWPOINT, VIEWPOINT_ATTACKS, WAR_LABELS, WAR_ROW};
+use views::history::{darkness, data_paint};
 
 pub const BY_SIDE: &str = "side";
 pub const COLOUR: OptionSpec = OptionSpec { name: views::chart::COLOUR, label: "Colour", kind: OptionKind::Choice { choices: &[("war", "By War"), (BY_SIDE, "By Side")], default: BY_SIDE } };
@@ -49,20 +49,6 @@ fn phrase(name: &TextValue, say: impl Fn(&str) -> String) -> TextValue {
         TextValue::Known(text) => sentence(say(text.as_str())),
         TextValue::Partial { text, reason, bound } => TextValue::Partial { text: Text::new(say(text.as_str())).unwrap_or_else(|_| text.clone()), reason: reason.clone(), bound: *bound },
         other => other.clone(),
-    }
-}
-
-fn data_paint(paint: Option<Paint>) -> Option<Paint> {
-    match paint {
-        Some(Paint::Role(_)) | None => None,
-        Some(other) => Some(other),
-    }
-}
-
-fn darkness(dark: &Dark) -> Darkness {
-    match dark {
-        Dark::Gap(_) => Darkness::Gap,
-        Dark::Blind(_) => Darkness::Blind,
     }
 }
 

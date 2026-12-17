@@ -7,6 +7,7 @@ use scene_render::{Layer, Placement, Renderer, WidgetId};
 use widget_core::ctx::Ctx;
 use widget_data::tooltip::Tooltip;
 
+use super::windows::{Census, clip_of, points, seen, topmost};
 use crate::details::layout::{self, Laid, Part};
 use app_base::draw_pass::PixelClip;
 
@@ -28,14 +29,6 @@ struct Drawn {
     art: u64,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Census {
-    pub windows: usize,
-    pub targets: usize,
-    pub gpu_bytes: u64,
-    pub cpu_bytes: u64,
-}
-
 #[derive(Default)]
 pub struct Host {
     facts: BTreeMap<DetailId, Arc<Tooltip>>,
@@ -49,14 +42,6 @@ pub struct Host {
 
 pub fn pixels(area: app_state::details::Area, ppp: f32) -> Rect {
     Rect::new((area.x * ppp).round(), (area.y * ppp).round(), ((area.x + area.w) * ppp).round(), ((area.y + area.h) * ppp).round())
-}
-
-fn clip_of(rect: Rect, size: [u32; 2]) -> Option<PixelClip> {
-    let x0 = rect.x0.max(0.0) as u32;
-    let y0 = rect.y0.max(0.0) as u32;
-    let x1 = (rect.x1.max(0.0) as u32).min(size[0]);
-    let y1 = (rect.y1.max(0.0) as u32).min(size[1]);
-    (x1 > x0 && y1 > y0).then_some(PixelClip { x: x0, y: y0, width: x1 - x0, height: y1 - y0 })
 }
 
 impl Host {
@@ -145,26 +130,12 @@ impl Host {
     }
 
     pub fn order(&self, details: &Details, size: [u32; 2]) -> Vec<(DetailId, WidgetId, PixelClip)> {
-        details.windows().iter().filter_map(|window| self.shown.get(&window.id).and_then(|shown| clip_of(self.visible(shown.rect)?, size).map(|clip| (window.id, shown.widget, clip)))).collect()
+        details.windows().iter().filter_map(|window| self.shown.get(&window.id).and_then(|shown| clip_of(seen(self.viewport, shown.rect)?, size).map(|clip| (window.id, shown.widget, clip)))).collect()
     }
 
-    fn visible(&self, rect: Rect) -> Option<Rect> {
-        let Some(view) = self.viewport else { return Some(rect) };
-        let cut = Rect::new(rect.x0.max(view.x0), rect.y0.max(view.y0), rect.x1.min(view.x1), rect.y1.min(view.y1));
-        (cut.x1 > cut.x0 && cut.y1 > cut.y0).then_some(cut)
-    }
-
-    pub fn at(&self, details: &Details, px: [f32; 2]) -> Option<(DetailId, Part)> {
-        details.windows().iter().rev().find_map(|window| {
-            let shown = self.shown.get(&window.id)?;
-            let r = self.visible(shown.rect)?;
-            if !(px[0] >= r.x0 && px[0] < r.x1 && px[1] >= r.y0 && px[1] < r.y1) {
-                return None;
-            }
-            let local = scene_marks::Point::new(px[0] - shown.rect.x0, px[1] - shown.rect.y0);
-            let part = shown.laid.as_ref().and_then(|laid| laid.nodes.iter().find_map(|(part, node)| node.bounds.contains(local).then_some(*part)));
-            Some((window.id, part.unwrap_or(Part::Body)))
-        })
+    pub fn at(&self, details: &Details, px: [f32; 2]) -> Option<(usize, DetailId, Part)> {
+        let part = |shown: &Shown, [x, y]: [f32; 2]| shown.laid.as_ref().and_then(|laid| laid.nodes.iter().find_map(|(part, node)| node.bounds.contains(scene_marks::Point::new(x, y)).then_some(*part))).unwrap_or(Part::Body);
+        topmost(details, px, self.viewport, &self.shown, |_, shown| Some(shown.rect), part)
     }
 
     fn max_scroll(&self, id: DetailId) -> f32 {
@@ -242,7 +213,7 @@ impl Host {
                 let shown = self.shown.get(&window.id)?;
                 let laid = shown.laid.as_ref()?;
                 self.facts.get(&window.id)?;
-                let rect = egui::Rect::from_min_max(egui::pos2(shown.rect.x0 / ppp, shown.rect.y0 / ppp), egui::pos2(shown.rect.x1 / ppp, shown.rect.y1 / ppp));
+                let rect = points(shown.rect, ppp);
                 let nodes = laid
                     .nodes
                     .iter()
@@ -273,9 +244,7 @@ impl Host {
     pub fn census(&self) -> Census {
         let mut census = Census { windows: self.shown.len(), targets: 0, ..Census::default() };
         for shown in self.shown.values() {
-            let (pool, order) = (shown.scene.pool_len() as u64, shown.scene.order_len() as u64);
-            census.gpu_bytes += pool * 64 + order * 4;
-            census.cpu_bytes += pool * 64 + order * 4 + shown.scene.record_count() as u64 * 64;
+            census.count(&shown.scene);
         }
         census
     }

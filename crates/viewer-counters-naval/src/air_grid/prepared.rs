@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use content_reader_key_names::unit_leader::AirWings as _;
 use replay_data::rows::tables;
 use viewer_counter_kit::CounterInputs;
@@ -33,9 +34,7 @@ pub struct Census<'a> {
 impl<'a> Census<'a> {
     pub fn new(frame: &'a DecodedFrame) -> Result<Self, String> {
         let mut primary = HashMap::new();
-        for row in frame
-            .complete::<tables::WingEquipment>()
-            .map_err(|e| e.to_string())?
+        for row in whole_rows::<tables::WingEquipment>(frame)?
         {
             let prior: &mut &WingEquipmentRow = primary.entry(row.wing).or_insert(row);
             if prior.amount_raw < row.amount_raw {
@@ -69,10 +68,7 @@ impl<'a> Census<'a> {
         bases: &[u64],
         viewer: u32,
     ) -> Result<Vec<PreparedItem>, String> {
-        let registrations = self
-            .frame
-            .complete::<tables::AirBaseRegistrations>()
-            .map_err(|e| e.to_string())?;
+        let registrations = whole_rows::<tables::AirBaseRegistrations>(self.frame)?;
         let roster: Vec<_> = bases
             .iter()
             .filter_map(|base| {
@@ -85,10 +81,7 @@ impl<'a> Census<'a> {
         if roster.is_empty() {
             return Ok(Vec::new());
         }
-        let wings = self
-            .frame
-            .complete::<tables::AirWings>()
-            .map_err(|e| e.to_string())?;
+        let wings = whole_rows::<tables::AirWings>(self.frame)?;
         let variants = self
             .frame
             .complete_fields::<tables::VariantDefinitions>(replay_data::rows::mask::<
@@ -97,10 +90,7 @@ impl<'a> Census<'a> {
             .map_err(|e| e.to_string())?;
         let tokens = TokenNames::new(self.frame).map_err(|e| e.to_string())?;
         let equipment = inputs.equipment.map_err(str::to_owned)?;
-        let links = self
-            .frame
-            .complete::<tables::CountryLinks>()
-            .map_err(|e| e.to_string())?;
+        let links = whole_rows::<tables::CountryLinks>(self.frame)?;
         let slot = |raw: u32| {
             links
                 .binary_search_by_key(&raw, |row| row.id)
@@ -456,9 +446,7 @@ fn resolved_transfer(frame: &DecodedFrame, wing: &AirWingRow) -> Result<bool, St
     if wing.base_override == 0 {
         return Ok(false);
     }
-    let witnesses = frame
-        .complete::<tables::AirReferenceWitnesses>()
-        .map_err(|e| e.to_string())?;
+    let witnesses = whole_rows::<tables::AirReferenceWitnesses>(frame)?;
     witnesses
         .binary_search_by_key(&wing.base_override, |row| row.handle)
         .ok()
@@ -478,9 +466,7 @@ fn capacity(
     let name = units
         .name(subtype)
         .ok_or("pool sub-unit index is absent from content")??;
-    let bases = frame
-        .complete::<tables::AirBases>()
-        .map_err(|e| e.to_string())?;
+    let bases = whole_rows::<tables::AirBases>(frame)?;
     let base = |handle| {
         bases
             .binary_search_by_key(&handle, |row| row.id)
@@ -501,9 +487,7 @@ fn capacity(
     let kind = if current.state.is_some() {
         0
     } else {
-        let ships = frame
-            .complete::<tables::ShipModels>()
-            .map_err(|e| e.to_string())?;
+        let ships = whole_rows::<tables::ShipModels>(frame)?;
         let host = ships
             .binary_search_by_key(&current.host, |row| row.ship)
             .ok()
@@ -555,9 +539,7 @@ fn hover(
         let key = units
             .name(index)
             .ok_or("wing type index is absent from content")??;
-        let countries = frame
-            .complete::<tables::Countries>()
-            .map_err(|e| e.to_string())?;
+        let countries = whole_rows::<tables::Countries>(frame)?;
         let country = representative
             .country
             .and_then(|slot| countries.iter().find(|row| row.canonical_slot == slot))

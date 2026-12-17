@@ -13,6 +13,7 @@ use replay_derive::visibility::{
     reverse_zero_shared,
 };
 use replay_frame::frame::DecodedFrame;
+use viewer_runtime::errors::invalid;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -73,10 +74,7 @@ impl Topology {
                         .neighbors(p)
                         .map(|n| (p, n.to_vec()))
                         .ok_or_else(|| {
-                            io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                format!("province {p} is missing from the native adjacency"),
-                            )
+                            invalid(format!("province {p} is missing from the native adjacency"))
                         })
                 })
                 .collect::<io::Result<_>>()?,
@@ -131,10 +129,6 @@ impl Defines {
                 })?,
         })
     }
-}
-
-fn invalid(message: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
 fn complete<'a, T: replay_data::rows::TableSchema>(
@@ -342,14 +336,7 @@ impl Rebuild<'_> {
             };
             intel_fraction(army, self.maximum)?
         };
-        let mut result = 0;
-        for pair in self.cutoffs.chunks_exact(2) {
-            result = rounded(pair[1]);
-            if pair[0] > fraction {
-                break;
-            }
-        }
-        Ok(result)
+        Ok(crate::perspective::map_cutoff(self.cutoffs, fraction))
     }
     fn neighbors(&mut self, province: u32, base: i32) -> Result<(), &'static str> {
         let source = *self

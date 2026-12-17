@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use crate::naval_missions::MissionIcons;
 use content_reader_layers::ResolvedLayers;
 use content_reader_map::map::ProvinceKind;
@@ -91,10 +92,6 @@ impl Content {
     }
 }
 
-fn data<T: TableSchema>(frame: &DecodedFrame) -> Fact<&[T::Row]> {
-    frame.complete::<T>().map_err(|error| error.to_string())
-}
-
 type Topology<'a> = Fact<(
     &'a content_reader_map::province_graph::ProvinceGraph,
     &'a content_reader_map::province_geometry::ProvinceGeometry,
@@ -157,27 +154,27 @@ impl<'a> Hour<'a> {
             links: countries.0,
             ids: countries.1,
             forces,
-            inputs: data::<tables::NavalMissionTaskForces>(frame)?
+            inputs: whole_rows::<tables::NavalMissionTaskForces>(frame)?
                 .iter()
                 .map(|row| (row.task_force, row))
                 .collect(),
-            countries: data::<tables::NavalMissionCountries>(frame)?
+            countries: whole_rows::<tables::NavalMissionCountries>(frame)?
                 .iter()
                 .map(|row| (row.country, row))
                 .collect(),
-            commanders: data::<tables::NavalMissionCommanders>(frame)?
+            commanders: whole_rows::<tables::NavalMissionCommanders>(frame)?
                 .iter()
                 .map(|row| ((row.country, row.reference, row.source), row))
                 .collect(),
             fleet_forces,
             ships: OnceLock::new(),
-            fleets: data::<tables::Fleets>(frame)
+            fleets: whole_rows::<tables::Fleets>(frame)
                 .map(|rows| rows.iter().map(|row| (row.id, row)).collect()),
             flags: OnceLock::new(),
             own_distances: Mutex::new(None),
             definitions: OnceLock::new(),
             names: TokenNames::new(frame).map_err(|error| error.to_string()),
-            features: data::<tables::SimulationFeatures>(frame)
+            features: whole_rows::<tables::SimulationFeatures>(frame)
                 .ok()
                 .and_then(|rows| rows.first())
                 .map(|row| row.dlc_mask),
@@ -187,7 +184,7 @@ impl<'a> Hour<'a> {
             patrol_radar: OnceLock::new(),
             topology,
             ports: OnceLock::new(),
-            bases: data::<tables::NavalBases>(frame)
+            bases: whole_rows::<tables::NavalBases>(frame)
                 .map(|rows| rows.iter().map(|row| row.province).collect()),
             moves,
             ours,
@@ -206,7 +203,7 @@ impl<'a> Hour<'a> {
             .copied()
             .map(Ok)
             .unwrap_or_else(|| {
-                data::<tables::NavalDominanceTaskForceRanges>(self.frame)?
+                whole_rows::<tables::NavalDominanceTaskForceRanges>(self.frame)?
                     .iter()
                     .find(|row| row.task_force == handle)
                     .ok_or_else(|| {
@@ -268,7 +265,7 @@ impl<'a> Hour<'a> {
             return Ok(0);
         }
         if replay_data::sliced::read_hour(
-            data::<tables::SliceReads>(self.frame)?,
+            whole_rows::<tables::SliceReads>(self.frame)?,
             TableId::NavalMissionCommanders,
             country,
         )
@@ -302,7 +299,7 @@ impl<'a> Hour<'a> {
         Ok(self
             .ships
             .get_or_init(|| {
-                data::<tables::Ships>(self.frame).map(|rows| {
+                whole_rows::<tables::Ships>(self.frame).map(|rows| {
                     let mut ships: HashMap<_, Vec<_>> = HashMap::new();
                     for ship in rows {
                         ships.entry(ship.task_force).or_default().push(ship);
@@ -495,7 +492,7 @@ impl<'a> Hour<'a> {
     }
 
     fn dominance_design_power(&self, handle: u64) -> Fact<i64> {
-        let models = data::<tables::ShipModels>(self.frame)?;
+        let models = whole_rows::<tables::ShipModels>(self.frame)?;
         let mut power = 0_i64;
         for ship in self.ships(handle)? {
             let model = models
@@ -535,7 +532,7 @@ impl<'a> Hour<'a> {
         if counter.is_in_regions == 0 {
             return Ok(0);
         }
-        let missions = data::<tables::TaskForceMissions>(self.frame)?;
+        let missions = whole_rows::<tables::TaskForceMissions>(self.frame)?;
         let Some(mission) = missions
             .binary_search_by_key(&handle, |row| row.task_force)
             .ok()
@@ -590,7 +587,7 @@ impl<'a> Hour<'a> {
         owner: u32,
         enemies: &[u32],
     ) -> Fact<viewer_unit_reads::naval_dominance_sources::RegionalDominanceSources> {
-        let ledgers = data::<tables::NavalMissionLedgers>(self.frame)?;
+        let ledgers = whole_rows::<tables::NavalMissionLedgers>(self.frame)?;
         let mut patrol = 0_i64;
         let mut friendly_strike = 0_i64;
         let mut enemy_raiding = 0_i64;
@@ -644,7 +641,7 @@ impl<'a> Hour<'a> {
         )
     }
     fn dominance_strike(&mut self, handle: u64, region: u32) -> Fact<i64> {
-        let missions = data::<tables::TaskForceMissions>(self.frame)?;
+        let missions = whole_rows::<tables::TaskForceMissions>(self.frame)?;
         let count = missions
             .binary_search_by_key(&handle, |row| row.task_force)
             .ok()
@@ -655,12 +652,6 @@ impl<'a> Hour<'a> {
             self.content.dominance,
         ))
     }
-    pub fn dominance_sources(
-        &mut self,
-    ) -> viewer_unit_reads::naval_dominance_sources::RegionalDominanceSourcesMap {
-        self.dominance_sources_in(None)
-    }
-
     pub fn dominance_sources_in(
         &mut self,
         only: Option<u32>,
@@ -679,7 +670,7 @@ impl<'a> Hour<'a> {
         for &enemy in &enemies {
             owners.insert(self.country_id(enemy)?);
         }
-        let regions: BTreeSet<_> = data::<tables::NavalMissionLedgers>(self.frame)?
+        let regions: BTreeSet<_> = whole_rows::<tables::NavalMissionLedgers>(self.frame)?
             .iter()
             .filter(|row| owners.contains(&row.owner) && only.is_none_or(|only| only == row.region))
             .map(|row| row.region)
@@ -775,7 +766,7 @@ impl<'a> Hour<'a> {
     fn ports(&self) -> Fact<&BTreeMap<u32, u32>> {
         self.ports
             .get_or_init(|| {
-                data::<tables::Provinces>(self.frame).map(|rows| {
+                whole_rows::<tables::Provinces>(self.frame).map(|rows| {
                     rows.iter()
                         .filter(|row| row.port_sea != 0)
                         .map(|row| (row.id, row.port_sea as u32))
@@ -860,7 +851,7 @@ impl<'a> Hour<'a> {
             all_flag_seven &= self
                 .flags
                 .get_or_init(|| {
-                    data::<tables::ShipModels>(self.frame).map(|rows| {
+                    whole_rows::<tables::ShipModels>(self.frame).map(|rows| {
                         rows.iter()
                             .map(|row| (row.ship, row.formation_flags))
                             .collect()
@@ -959,7 +950,7 @@ pub fn decorate_profiled_with_hovers<'a>(
         .and_then(|mut hour| {
             icons.naval_dominance_sources = Some(std::sync::Arc::new(spans.measure(
                 "overlay.tables.counters.missions.build.dominance",
-                |_| hour.dominance_sources(),
+                |_| hour.dominance_sources_in(None),
             )));
             spans.measure(
                 "overlay.tables.counters.missions.build.controls_hovers",
@@ -976,7 +967,7 @@ pub fn decorate_profiled_with_hovers<'a>(
 
 fn decorate_inputs(icons: &mut MissionIcons, hour: &mut Hour<'_>, prepare_hovers: bool) -> Fact<()> {
     let owner = hour.ids.get(&hour.ours).copied();
-    for ledger in data::<tables::NavalMissionLedgers>(hour.frame)?
+    for ledger in whole_rows::<tables::NavalMissionLedgers>(hour.frame)?
         .iter()
         .filter(|row| owner == Some(row.owner))
     {

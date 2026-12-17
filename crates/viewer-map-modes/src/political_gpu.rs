@@ -240,23 +240,18 @@ impl Static {
             .layer_with(device, &layer, Some(Arc::clone(&self.scratch)))?;
         let [width, height] = self.size;
         let textures = ["GradientBorderChannel1", "GradientBorderChannel2"].map(|label| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING
+            shader_pipeline::gpu::texture_2d(
+                device,
+                label,
+                shader_pipeline::gpu::extent([width, height]),
+                1,
+                wgpu::TextureFormat::Rgba8Unorm,
+                wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::STORAGE_BINDING
                     | wgpu::TextureUsages::COPY_DST
                     | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
-            })
+                &[wgpu::TextureFormat::Rgba8UnormSrgb],
+            )
         });
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("restore strategic gradient"),
@@ -967,14 +962,9 @@ pub struct PoliticalGpu {
     initialized: bool,
     pending: bool,
     recorded: bool,
-    pub dispatched_cells: usize,
 }
 
 impl PoliticalGpu {
-    pub fn new(device: &wgpu::Device, map: ProvinceMap<'_>, layer: &Layer<'_>) -> io::Result<Self> {
-        Self::new_shared(device, map, layer, None, None, false)
-    }
-
     fn layer_with(
         &self,
         device: &wgpu::Device,
@@ -1090,7 +1080,6 @@ impl PoliticalGpu {
             initialized: true,
             pending: false,
             recorded: false,
-            dispatched_cells: 0,
         })
     }
 
@@ -1310,7 +1299,6 @@ impl PoliticalGpu {
             initialized: false,
             pending: false,
             recorded: false,
-            dispatched_cells: 0,
         })
     }
 
@@ -1442,7 +1430,6 @@ impl PoliticalGpu {
                             == (layer.thickness(key, self.areas[slot]).to_bits(), layer.center(key).to_bits()))
             })
         {
-            self.dispatched_cells = 0;
             return Ok(());
         }
         let limits = device.limits();
@@ -1647,91 +1634,14 @@ impl PoliticalGpu {
                 }
             }
         }
-        let rw = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
-        let mut rebind = false;
-        if self.regions.len() > self.capacity {
-            self.capacity = self
-                .regions
-                .len()
-                .max((self.capacity * 2).min((storage / REGION_BYTES) as usize));
-            self.region_buffer = zero_buffer(
-                device,
-                "political regions",
-                self.capacity as u64 * REGION_BYTES,
-                rw,
-            )?;
-            shader_pipeline::gpu::stats::write_buffer(&queue, &self.region_buffer, 0, bytemuck::cast_slice(&self.regions));
-            rebind = true;
-        } else if region_changes.len() > 8 {
-            shader_pipeline::gpu::stats::write_buffer(&queue, &self.region_buffer, 0, bytemuck::cast_slice(&self.regions));
-        } else {
-            for slot in region_changes {
-                shader_pipeline::gpu::stats::write_buffer(&queue, 
-                    &self.region_buffer,
-                    slot as u64 * REGION_BYTES,
-                    bytemuck::bytes_of(&self.regions[slot]),
-                );
-            }
-        }
-        if self.alpha.len() as u64 > self.alpha_buffer.size() {
-            let stride = self.alpha_stride as u64;
-            let size = (self.alpha.len() as u64)
-                .max((self.alpha_buffer.size() * 2).min(storage / stride * stride));
-            self.alpha_buffer = zero_buffer(device, "political exact alpha", size, rw)?;
-            shader_pipeline::gpu::stats::write_buffer(&queue, &self.alpha_buffer, 0, &self.alpha);
-            rebind = true;
-        } else if !alpha_changes.is_empty() {
-            alpha_changes.sort_unstable();
-            let alpha_runs = runs(&alpha_changes);
-            if alpha_runs.len() > 8 {
-                shader_pipeline::gpu::stats::write_buffer(&queue, &self.alpha_buffer, 0, &self.alpha);
-            } else {
-                for range in alpha_runs {
-                    shader_pipeline::gpu::stats::write_buffer(
-                        &queue,
-                        &self.alpha_buffer,
-                        (range.start * self.alpha_stride) as u64,
-                        &self.alpha[range.start * self.alpha_stride..range.end * self.alpha_stride],
-                    );
-                }
-            }
-        }
-        if rebind {
-            self.group = bind(
-                device,
-                &self.kernel.layout,
-                [
-                    &self.uniform,
-                    &self.ids,
-                    &self.mapping_buffer,
-                    &self.region_buffer,
-                    &self.alpha_buffer,
-                    &self.cells,
-                    &self.scratch.distances,
-                    self.seed_output.as_ref().unwrap_or(&self.scratch.output),
-                    &self.dirty_buffer,
-                ],
-            );
-        }
-        let mapping_runs = runs(&changed);
-        if mapping_runs.len() > 8 {
-            shader_pipeline::gpu::stats::write_buffer(&queue, &self.mapping_buffer, 0, bytemuck::cast_slice(&self.mapping));
-        } else {
-            for range in mapping_runs {
-                shader_pipeline::gpu::stats::write_buffer(&queue, 
-                    &self.mapping_buffer,
-                    (range.start * 4) as u64,
-                    bytemuck::cast_slice(&self.mapping[range]),
-                );
-            }
-        }
+        let grow = (self.regions.len() > self.capacity, self.alpha.len() as u64 > self.alpha_buffer.size());
+        self.upload(device, queue, storage, grow, region_changes, alpha_changes, &changed)?;
         let dirty = self
             .dirty
             .iter()
             .enumerate()
             .filter_map(|(i, &d)| d.then_some(i as u32))
             .collect::<Vec<_>>();
-        self.dispatched_cells = dirty.len();
         self.params.count = dirty.len() as u32;
         self.pending = !dirty.is_empty();
         self.seeded_fast = self.seed_output.is_some()
@@ -1765,6 +1675,90 @@ impl PoliticalGpu {
                 .min(self.params.columns.max(self.params.rows))
                 + 1,
         )
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the device and queue, the storage limit, which buffers grow, and the changed regions, alphas and provinces")]
+    fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        storage: u64,
+        (grow_regions, grow_alpha): (bool, bool),
+        region_changes: Vec<usize>,
+        mut alpha_changes: Vec<usize>,
+        changed: &[usize],
+    ) -> io::Result<()> {
+        let rw = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+        let mut rebind = false;
+        if grow_regions {
+            self.capacity = self
+                .regions
+                .len()
+                .max((self.capacity * 2).min((storage / REGION_BYTES) as usize));
+            self.region_buffer = zero_buffer(
+                device,
+                "political regions",
+                self.capacity as u64 * REGION_BYTES,
+                rw,
+            )?;
+            shader_pipeline::gpu::stats::write_buffer(queue, &self.region_buffer, 0, bytemuck::cast_slice(&self.regions));
+            rebind = true;
+        } else if region_changes.len() > 8 {
+            shader_pipeline::gpu::stats::write_buffer(queue, &self.region_buffer, 0, bytemuck::cast_slice(&self.regions));
+        } else {
+            for slot in region_changes {
+                shader_pipeline::gpu::stats::write_buffer(queue, &self.region_buffer, slot as u64 * REGION_BYTES, bytemuck::bytes_of(&self.regions[slot]));
+            }
+        }
+        if grow_alpha {
+            let stride = self.alpha_stride as u64;
+            let size = (self.alpha.len() as u64)
+                .max((self.alpha_buffer.size() * 2).min(storage / stride * stride));
+            self.alpha_buffer = zero_buffer(device, "political exact alpha", size, rw)?;
+            shader_pipeline::gpu::stats::write_buffer(queue, &self.alpha_buffer, 0, &self.alpha);
+            rebind = true;
+        } else if !alpha_changes.is_empty() {
+            alpha_changes.sort_unstable();
+            let alpha_runs = runs(&alpha_changes);
+            if alpha_runs.len() > 8 {
+                shader_pipeline::gpu::stats::write_buffer(queue, &self.alpha_buffer, 0, &self.alpha);
+            } else {
+                for range in alpha_runs {
+                    shader_pipeline::gpu::stats::write_buffer(
+                        queue,
+                        &self.alpha_buffer,
+                        (range.start * self.alpha_stride) as u64,
+                        &self.alpha[range.start * self.alpha_stride..range.end * self.alpha_stride],
+                    );
+                }
+            }
+        }
+        if rebind {
+            self.group = bind(
+                device,
+                &self.kernel.layout,
+                [
+                    &self.uniform,
+                    &self.ids,
+                    &self.mapping_buffer,
+                    &self.region_buffer,
+                    &self.alpha_buffer,
+                    &self.cells,
+                    &self.scratch.distances,
+                    self.seed_output.as_ref().unwrap_or(&self.scratch.output),
+                    &self.dirty_buffer,
+                ],
+            );
+        }
+        let mapping_runs = runs(changed);
+        if mapping_runs.len() > 8 {
+            shader_pipeline::gpu::stats::write_buffer(queue, &self.mapping_buffer, 0, bytemuck::cast_slice(&self.mapping));
+        } else {
+            for range in mapping_runs {
+                shader_pipeline::gpu::stats::write_buffer(queue, &self.mapping_buffer, (range.start * 4) as u64, bytemuck::cast_slice(&self.mapping[range]));
+            }
+        }
+        Ok(())
     }
 
     pub fn update_changed(
@@ -1937,79 +1931,9 @@ impl PoliticalGpu {
                 self.mark(province, 1);
             }
         }
-        let rw = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
-        let mut rebind = false;
-        if grow_regions {
-            self.capacity = self
-                .regions
-                .len()
-                .max((self.capacity * 2).min((storage / REGION_BYTES) as usize));
-            self.region_buffer = zero_buffer(
-                device,
-                "political regions",
-                self.capacity as u64 * REGION_BYTES,
-                rw,
-            )?;
-            shader_pipeline::gpu::stats::write_buffer(queue, &self.region_buffer, 0, bytemuck::cast_slice(&self.regions));
-            rebind = true;
-        } else if region_changes.len() > 8 {
-            shader_pipeline::gpu::stats::write_buffer(queue, &self.region_buffer, 0, bytemuck::cast_slice(&self.regions));
-        } else {
-            for slot in region_changes {
-                shader_pipeline::gpu::stats::write_buffer(queue, &self.region_buffer, slot as u64 * REGION_BYTES, bytemuck::bytes_of(&self.regions[slot]));
-            }
-        }
-        if grow_alpha {
-            let stride = self.alpha_stride as u64;
-            let size = (self.alpha.len() as u64)
-                .max((self.alpha_buffer.size() * 2).min(storage / stride * stride));
-            self.alpha_buffer = zero_buffer(device, "political exact alpha", size, rw)?;
-            shader_pipeline::gpu::stats::write_buffer(queue, &self.alpha_buffer, 0, &self.alpha);
-            rebind = true;
-        } else if !alpha_changes.is_empty() {
-            alpha_changes.sort_unstable();
-            let alpha_runs = runs(&alpha_changes);
-            if alpha_runs.len() > 8 {
-                shader_pipeline::gpu::stats::write_buffer(queue, &self.alpha_buffer, 0, &self.alpha);
-            } else {
-                for range in alpha_runs {
-                    shader_pipeline::gpu::stats::write_buffer(
-                        queue,
-                        &self.alpha_buffer,
-                        (range.start * self.alpha_stride) as u64,
-                        &self.alpha[range.start * self.alpha_stride..range.end * self.alpha_stride],
-                    );
-                }
-            }
-        }
-        if rebind {
-            self.group = bind(
-                device,
-                &self.kernel.layout,
-                [
-                    &self.uniform,
-                    &self.ids,
-                    &self.mapping_buffer,
-                    &self.region_buffer,
-                    &self.alpha_buffer,
-                    &self.cells,
-                    &self.scratch.distances,
-                    self.seed_output.as_ref().unwrap_or(&self.scratch.output),
-                    &self.dirty_buffer,
-                ],
-            );
-        }
         changed.sort_unstable();
-        let mapping_runs = runs(&changed);
-        if mapping_runs.len() > 8 {
-            shader_pipeline::gpu::stats::write_buffer(queue, &self.mapping_buffer, 0, bytemuck::cast_slice(&self.mapping));
-        } else {
-            for range in mapping_runs {
-                shader_pipeline::gpu::stats::write_buffer(queue, &self.mapping_buffer, (range.start * 4) as u64, bytemuck::cast_slice(&self.mapping[range]));
-            }
-        }
+        self.upload(device, queue, storage, (grow_regions, grow_alpha), region_changes, alpha_changes, &changed)?;
         self.marked.sort_unstable();
-        self.dispatched_cells = self.marked.len();
         self.params.count = self.marked.len() as u32;
         self.pending = !self.marked.is_empty();
         self.seeded_fast = self.seed_output.is_some()

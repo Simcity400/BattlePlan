@@ -14,7 +14,7 @@ impl WorkerPool {
     }
 
     pub fn workers(&self) -> Workers {
-        Workers::new(Arc::clone(&self.pool) as _)
+        Workers::new(Arc::clone(&self.pool))
     }
 
     pub fn try_submit(&self, work: Box<dyn FnOnce() + Send>, wake: impl FnOnce() + Send + 'static) -> bool {

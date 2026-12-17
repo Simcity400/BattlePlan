@@ -1,4 +1,4 @@
-use super::super::{Decimal, block, decimal, field, integer, invalid, required_bytes, scalar};
+use super::super::{Decimal, block, decimal, field, integer, invalid, insert_unique, required_bytes, scalar};
 use content_reader_parser::parser::Item;
 use std::{collections::BTreeMap, io};
 
@@ -89,12 +89,7 @@ fn records(items: &[Item], key: &[u8]) -> io::Result<Vec<Record>> {
                     .key
                     .clone()
                     .ok_or_else(|| invalid("network record operand lacks key"))?;
-                if fields
-                    .insert(key, Decimal::parse(scalar(&item.value)?)?)
-                    .is_some()
-                {
-                    return Err(invalid("duplicate network record operand"));
-                }
+                insert_unique(&mut fields, key, Decimal::parse(scalar(&item.value)?)?, "duplicate network record operand")?;
             }
             Ok(Record {
                 country: scalar(&country.value)?.to_vec(),

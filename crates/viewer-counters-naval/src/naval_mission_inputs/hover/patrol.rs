@@ -1,5 +1,5 @@
 use replay_data::rows::{NavalMissionLedgerRow, NavalPatrolMissionInputRow};
-use super::{BTreeMap, Fact, Hour, Prepared, Value, data, derive, io, keys, name, tables};
+use super::{BTreeMap, Fact, Hour, Prepared, Value, whole_rows, derive, io, keys, name, tables};
 use viewer_unit_reads::counter_order;
 use replay_derive::{directed_wars, naval_region_control};
 use viewer_foundation::visibility::Relations;
@@ -58,7 +58,7 @@ pub(in crate) fn packet<'a>(
     hour: &Hour<'a>,
     handle: u64,
 ) -> Fact<&'a NavalPatrolMissionInputRow> {
-    let rows = data::<tables::NavalPatrolMissionInputs>(hour.frame)?;
+    let rows = whole_rows::<tables::NavalPatrolMissionInputs>(hour.frame)?;
     rows.binary_search_by_key(&handle, |row| row.task_force)
         .ok()
         .map(|at| &rows[at])
@@ -118,7 +118,7 @@ pub fn combined_detection(hour: &Hour<'_>, handle: u64) -> Fact<i64> {
 }
 
 pub fn carrier_fraction(hour: &Hour<'_>, handle: u64) -> Fact<i64> {
-    let models = data::<tables::ShipModels>(hour.frame)?;
+    let models = whole_rows::<tables::ShipModels>(hour.frame)?;
     let mut sum = 0_i64;
     for ship in hour.ships(handle)? {
         let model = models
@@ -139,7 +139,7 @@ pub fn carrier_fraction(hour: &Hour<'_>, handle: u64) -> Fact<i64> {
         if base == 0 {
             continue;
         }
-        let bases = data::<tables::AirBases>(hour.frame)?;
+        let bases = whole_rows::<tables::AirBases>(hour.frame)?;
         let base = bases
             .binary_search_by_key(&base, |row| row.id)
             .ok()
@@ -154,8 +154,8 @@ pub fn carrier_fraction(hour: &Hour<'_>, handle: u64) -> Fact<i64> {
         if base.capacity == 0 {
             continue;
         }
-        let registrations = data::<tables::AirBaseRegistrations>(hour.frame)?;
-        let wings = data::<tables::AirWings>(hour.frame)?;
+        let registrations = whole_rows::<tables::AirBaseRegistrations>(hour.frame)?;
+        let wings = whole_rows::<tables::AirWings>(hour.frame)?;
         let mut aircraft = 0_i32;
         for country in countries {
             let registration = registrations
@@ -236,7 +236,7 @@ fn navy_density(
 
 fn radar_counts(hour: &Hour<'_>) -> Fact<BTreeMap<u32, i32>> {
     let mut counts = BTreeMap::<u32, i32>::new();
-    for group in data::<tables::RadarCoverage>(hour.frame)? {
+    for group in whole_rows::<tables::RadarCoverage>(hour.frame)? {
         let owner = hour.links.get(&group.country).copied().ok_or_else(|| {
             format!(
                 "patrol radar country {} has no canonical country link",
@@ -342,7 +342,7 @@ impl Breakdown {
             super::super::patrol_air::density(hour, ledger.region, visibility)?.unwrap_or(0);
         let air = saturate(air_density, defines.air)?;
         let radar = radar(hour, ledger.region)?;
-        let weather = if let Some(row) = data::<tables::WeatherRegions>(hour.frame)?
+        let weather = if let Some(row) = whole_rows::<tables::WeatherRegions>(hour.frame)?
             .iter()
             .find(|row| row.id == ledger.region)
         {
@@ -452,8 +452,8 @@ impl Breakdown {
 }
 
 fn hidden(hour: &Hour<'_>, region: u32) -> Fact<i32> {
-    let order = data::<tables::ProvinceUnitOrder>(hour.frame)?;
-    let intel = data::<tables::UnitIntel>(hour.frame)?;
+    let order = whole_rows::<tables::ProvinceUnitOrder>(hour.frame)?;
+    let intel = whole_rows::<tables::UnitIntel>(hour.frame)?;
     let relations = Relations::read(hour.frame, hour.links).map_err(str::to_owned)?;
     let mut count = 0_i32;
     for &province in hour.anchors.region_provinces(region) {

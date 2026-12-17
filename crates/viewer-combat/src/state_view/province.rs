@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use dashboard_effects::ScriptedEffects;
 use super::{loc, paths_named, withhold_named};
 use crate::binding::{self, Bindings, Flags};
@@ -96,7 +97,7 @@ fn name(content: &Content, frame: &DecodedFrame, root: &native::Element, out: &m
 fn dynamic_modifiers(content: &Content, frame: &DecodedFrame, root: &native::Element, out: &mut Bindings, facts: &Facts<'_>) -> bool {
     const GRID: &str = "dynamic_modifiers_grid";
     let entries = (|| -> Result<Vec<crate::Values>, String> {
-        let rows = frame.complete::<tables::StateDynamicModifiers>().map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::StateDynamicModifiers>(frame)?;
         let effects = content
             .scripted
             .as_ref()
@@ -260,7 +261,7 @@ fn weather(content: &Content, frame: &DecodedFrame, root: &native::Element, out:
             .region_of
             .get(&id)
             .ok_or_else(|| format!("province {id} has no strategic region"))?;
-        let regions = frame.complete::<tables::WeatherRegions>().map_err(|e| e.to_string())?;
+        let regions = whole_rows::<tables::WeatherRegions>(frame)?;
         let row = regions
             .binary_search_by_key(region, |row| row.id)
             .ok()
@@ -344,7 +345,7 @@ fn strategic_locations(content: &Content, frame: &DecodedFrame, root: &native::E
     const GRID: &str = "strategic_locations_grid";
     let id = facts.province.id;
     let entries = (|| -> Result<Vec<crate::Values>, String> {
-        let rows = frame.complete::<tables::StateCores>().map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::StateCores>(frame)?;
         let row = rows
             .iter()
             .find(|row| row.state == facts.state.id)

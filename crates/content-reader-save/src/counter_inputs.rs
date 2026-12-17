@@ -2,7 +2,7 @@
 use std::{collections::BTreeMap, io};
 
 use super::{
-    Item, block, boolean, field, integer, integer_list, invalid, object_id, scalar, typed_handle,
+    Item, block, boolean, field, keyed, integer, integer_list, invalid, insert_unique, object_id, scalar, typed_handle,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -48,10 +48,6 @@ pub struct TaskForce {
     pub spotters: Vec<u64>,
     pub strike_force_target: Option<u64>,
     pub target_ship_types: Vec<Vec<u8>>,
-}
-
-pub fn parse(items: &[Item]) -> io::Result<Pack> {
-    parse_with_countries(items, super::CountriesView::from_root(items)?)
 }
 
 pub(super) fn parse_with_countries(
@@ -100,18 +96,14 @@ pub(super) fn parse_with_countries(
         let pride = field(fields, b"pride_of_the_fleet")?
             .map(typed_handle)
             .transpose()?;
-        if pack.prides.insert(tag.to_vec(), pride).is_some() {
-            return Err(invalid("duplicate country tag in save"));
-        }
+        insert_unique(&mut pack.prides, tag.to_vec(), pride, "duplicate country tag in save")?;
         if let Some(navy) = field(fields, b"strategic_navy")? {
             for transfer in block(navy)?
                 .iter()
                 .filter(|item| item.key.as_deref() == Some(b"naval_transport"))
             {
                 let transfer = block(&transfer.value)?;
-                let units = transfer
-                    .iter()
-                    .filter(|item| item.key.as_deref() == Some(b"unit"))
+                let units = keyed(transfer, b"unit")
                     .map(|item| typed_handle(&item.value))
                     .collect::<io::Result<Vec<_>>>()?;
                 let handle = object_id(transfer)?;
@@ -134,9 +126,7 @@ pub(super) fn parse_with_countries(
                         .transpose()?
                         .unwrap_or_default(),
                 };
-                if pack.naval_transfers.insert(handle, units).is_some() {
-                    return Err(invalid("duplicate naval transfer handle in save"));
-                }
+                insert_unique(&mut pack.naval_transfers, handle, units, "duplicate naval transfer handle in save")?;
                 pack.naval_transfer_inputs.insert(handle, inputs);
             }
         }
@@ -182,10 +172,7 @@ pub(super) fn parse_with_countries(
                     .transpose()?,
                 task_forces: Vec::new(),
             };
-            for task_item in fleet_fields
-                .iter()
-                .filter(|item| item.key.as_deref() == Some(b"task_force"))
-            {
+            for task_item in keyed(fleet_fields, b"task_force") {
                 let task_fields = block(&task_item.value)?;
                 let task_id = object_id(task_fields)?;
                 fleet.task_forces.push(task_id);
@@ -231,9 +218,7 @@ pub(super) fn parse_with_countries(
                         }
                         None => 0,
                     },
-                    spotters: task_fields
-                        .iter()
-                        .filter(|item| item.key.as_deref() == Some(b"spotters"))
+                    spotters: keyed(task_fields, b"spotters")
                         .map(|item| super::null_permitted_handle(&item.value))
                         .collect::<io::Result<Vec<_>>>()?,
                     strike_force_target: field(mission, b"strike_force_target")?
@@ -254,13 +239,9 @@ pub(super) fn parse_with_countries(
                         .transpose()?
                         .unwrap_or_default(),
                 };
-                if pack.task_forces.insert(task_id, task).is_some() {
-                    return Err(invalid("duplicate full task force handle in save"));
-                }
+                insert_unique(&mut pack.task_forces, task_id, task, "duplicate full task force handle in save")?;
             }
-            if pack.fleets.insert(id, fleet).is_some() {
-                return Err(invalid("duplicate full fleet handle in save"));
-            }
+            insert_unique(&mut pack.fleets, id, fleet, "duplicate full fleet handle in save")?;
         }
     }
     Ok(pack)

@@ -78,7 +78,6 @@ struct Asked {
     open: bool,
     stop: bool,
     head: Option<Hour>,
-    seek: Option<u64>,
     views: Option<Arc<views::Reader>>,
     wanted: Vec<(u64, Hour)>,
     known: Vec<u64>,
@@ -194,7 +193,7 @@ pub struct Rosters {
 impl Rosters {
     fn new(naval: Arc<dyn Naval>) -> io::Result<Self> {
         let shared = Arc::new(Shared {
-            asked: Mutex::new(Asked { source: None, open: false, stop: false, head: None, seek: None, wanted: Vec::new(), known: Vec::new(), decided: Decided::new(), answers: Default::default(), answered: Default::default(), building: Vec::new(), answered_at: None, views: None, let_go: false, tables: ROSTER_TABLES.to_vec(), builds: Vec::new(), error: Default::default(), refused: Default::default(), loading: false, woken: false,
+            asked: Mutex::new(Asked { source: None, open: false, stop: false, head: None, wanted: Vec::new(), known: Vec::new(), decided: Decided::new(), answers: Default::default(), answered: Default::default(), building: Vec::new(), answered_at: None, views: None, let_go: false, tables: ROSTER_TABLES.to_vec(), builds: Vec::new(), error: Default::default(), refused: Default::default(), loading: false, woken: false,
             }),
             wake: Condvar::new(),
             answered: Condvar::new(),
@@ -227,16 +226,11 @@ impl Rosters {
 
     fn applied(&self, hour: Hour) {
         let mut asked = self.shared.lock();
-        let seek = asked.source.as_ref().and_then(|(from, _)| from.entry()).map(|entry| entry.playhead().epoch());
-        if asked.head == Some(hour) && asked.seek == seek {
+        if asked.head == Some(hour) {
             return;
         }
         asked.head = Some(hour);
         timeline::mark(self.maker, Mark::Asked);
-        if asked.seek.is_some_and(|before| Some(before) != seek) {
-            asked.answers.clear();
-        }
-        asked.seek = seek.or(asked.seek);
         for (_, at) in &mut asked.wanted {
             *at = (*at).min(hour);
         }
@@ -432,13 +426,7 @@ fn resolve(shared: &Shared, naval: &dyn Naval, maker: timeline::Maker) {
             limits_moved = !same || !missed.is_empty();
             asked = shared.lock();
         }
-        let Some((through, seek)) = reader.as_ref().and_then(|reader| reader.through_seek(Arc::as_ptr(&frame))) else { continue };
-        if asked.seek.is_some_and(|current| seek < current) {
-            if !std::mem::take(&mut asked.woken) {
-                let _ = shared.wake.wait_timeout(asked, Duration::from_millis(17));
-            }
-            continue;
-        }
+        let Some((through, _)) = reader.as_ref().and_then(|reader| reader.through_seek(Arc::as_ptr(&frame))) else { continue };
         let stands = through.max(frame.hour);
         let (mut batch, later): (Vec<(u64, Hour)>, Vec<(u64, Hour)>) = std::mem::take(&mut asked.wanted).into_iter().partition(|&(_, at)| at <= stands);
         asked.wanted = later;
@@ -485,12 +473,6 @@ fn resolve(shared: &Shared, naval: &dyn Naval, maker: timeline::Maker) {
         timeline::mark(maker, Mark::BuildEnded);
         let mut asked = shared.lock();
         asked.building.clear();
-        if asked.seek.is_some_and(|current| seek < current) {
-            let head = asked.head.unwrap_or(Hour::MIN);
-            asked.wanted.extend(batch.into_iter().map(|(force, at)| (force, at.min(head))));
-            last = None;
-            continue;
-        }
         if !missed.is_empty() {
             asked.wanted.extend(batch);
             let absent = asked.source.as_ref().map_or_else(Vec::new, |(from, _)| viewer_layer_core::rebuilt::absent_from(from, &missed));
@@ -743,7 +725,6 @@ impl Ships {
     }
 
     pub fn set_views(&self, store: &views::Store) {
-        store.use_columns(TableId::VariantDefinitions);
         let reader = store.reader("ship_rosters", &[]);
         reader.set_lagging(true);
         let mut asked = self.rosters.shared.lock();
@@ -819,13 +800,6 @@ impl Ships {
             }
         }
         Ok(fresh)
-    }
-
-    pub fn differ(&self, other: &Self) -> (u64, Option<String>) {
-        let (mine, theirs) = (self.sources().0, other.sources().0);
-        let (_, differing, first) = viewer_unit_models::unit_models::naval_differ(&mine, &theirs);
-        let refused = u64::from(self.refused() != other.refused());
-        (differing + refused, first.or_else(|| (refused > 0).then(|| format!("refused {:?} against {:?}", self.refused(), other.refused()))))
     }
 
     fn columns(&self) -> Columns {
@@ -1344,7 +1318,8 @@ impl Layer for Ships {
         }
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
+        self.take_vision(upstream, mirrors, true);
         if self.columns.is_none() {
             return Ok(());
         }
@@ -1356,11 +1331,6 @@ impl Layer for Ships {
         self.settle_dirty(mirrors);
         (self.marked, self.reuse) = (marked, false);
         Ok(())
-    }
-
-    fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
-        self.take_vision(upstream, mirrors, true);
-        self.compose(mirrors)
     }
 
     fn ask(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<bool> {
@@ -1391,7 +1361,7 @@ impl Layer for Ships {
         self.join(mirrors, upstream, settling)
     }
 
-    fn apply(&mut self, step: &Step, mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         self.rosters.applied(step.last());
         if step.gap() || self.columns.is_none() {
             self.rows = None;
@@ -1461,11 +1431,6 @@ impl Layer for Ships {
         }
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
-        self.settle_dirty(mirrors);
-        Ok(())
-    }
-
 
     fn carried(&self) -> Carried {
         if self.columns.is_none() || self.refused.as_deref().is_some_and(|why| why != "composing") {
@@ -1499,9 +1464,5 @@ impl Layer for Ships {
     fn held(&self) -> usize {
         let parts: usize = self.forces.iter().filter_map(|held| held.part.as_ref()).map(|part| std::mem::size_of::<ForcePart>() + part.candidate.as_ref().map_or(0, |candidate| candidate.route.capacity() * 4) + part.formation.as_ref().map_or(0, |formation| formation.roster.capacity() * std::mem::size_of::<viewer_unit_history::unit_history::naval::Hull>())).sum();
         self.forces.capacity() * std::mem::size_of::<Held>() + parts + self.by_id.len() * 40 + self.ship_force.capacity() * 24 + self.in_province.capacity() * 40 + self.dirty.bytes() + self.figures.bytes()
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }

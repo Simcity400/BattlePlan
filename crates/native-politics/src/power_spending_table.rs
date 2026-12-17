@@ -8,6 +8,7 @@ use widget_data::{Bound, Direction, Fixed, Format, NumberFormat, TextValue, Valu
 use widget_models::table::{Kind, TableBuilder, TableModel, Who};
 
 use crate::power_spending::{GAINED, LAST, LOST_AT_CAP, POWER_SPENDING};
+use views::breakdown::tag_of;
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
 const POLITICAL_READS: &[Read] = &[Read { dataset: &POWER_SPENDING, params: &[("currency", Param::Fixed("political"))] }, views::series::HOLDERS];
@@ -48,10 +49,6 @@ fn text<'t>(t: &'t Table, row: usize, column: usize) -> Option<&'t str> {
         Cell::Text(text) => text.text().map(|t| t.as_str()),
         _ => None,
     }
-}
-
-fn tag_of(owner: &str) -> &str {
-    owner.split_once('#').map_or(owner, |(tag, _)| tag)
 }
 
 fn whole_points(fixed: Fixed) -> i128 {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::required_integer;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DoctrineFolder {
@@ -82,9 +83,6 @@ fn emitted_bytes(fields: &[Item], key: &[u8]) -> io::Result<Vec<u8>> {
         .ok_or_else(|| invalid(format!("missing doctrine {}", String::from_utf8_lossy(key))))
 }
 
-fn required_integer<T: std::str::FromStr>(fields: &[Item], key: &[u8]) -> io::Result<T> {
-    integer(&required_bytes(fields, key)?)
-}
 
 fn required_decimal(fields: &[Item], key: &[u8]) -> io::Result<Decimal> {
     decimal(fields, key)?

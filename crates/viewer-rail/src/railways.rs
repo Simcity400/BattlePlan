@@ -157,15 +157,6 @@ impl RailMesh {
         }
         self.bridges.extend(bridges);
     }
-
-    pub fn assemble<'a>(runs: impl ExactSizeIterator<Item = &'a RailRun> + Clone, bridges: impl ExactSizeIterator<Item = Bridge>) -> io::Result<Self> {
-        let mut mesh = Self::with_capacity(runs.clone().map(|run| run.vertices.len()).sum(), runs.clone().filter(|run| !run.vertices.is_empty()).count(), bridges.len())?;
-        for run in runs {
-            mesh.push_run(&run.vertices, run.segments, run.unanchored, run.samples);
-        }
-        mesh.finish(bridges);
-        Ok(mesh)
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1486,22 +1477,16 @@ impl RailPass {
         format: wgpu::TextureFormat,
         assets: &RailAssets,
     ) -> io::Result<Self> {
-        let null = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("railway null SRVs"),
-                size: wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-            .create_view(&Default::default());
+        let null = shader_pipeline::gpu::texture_2d(
+            device,
+            "railway null SRVs",
+            shader_pipeline::gpu::extent([1, 1]),
+            1,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::TEXTURE_BINDING,
+            &[],
+        )
+        .create_view(&Default::default());
         Ok(Self {
             effect: assets.shader.clone(),
             compiled: RefCell::new(None),

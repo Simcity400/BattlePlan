@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use super::*;
 use content_reader_script::sub_units::SubUnits;
 use replay_data::{rows::ShipModelRow, rows::ShipRow, rows::TaskForceRow};
@@ -13,10 +14,7 @@ struct Member<'a> {
 }
 
 fn members<'a>(context: &Context<'a>, ids: &[u64]) -> Result<Vec<Member<'a>>, String> {
-    let rows = context
-        .frame
-        .complete::<tables::TaskForces>()
-        .map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::TaskForces>(context.frame)?;
     ids.iter()
         .filter_map(|&id| {
             rows.binary_search_by_key(&id, |row| row.id)
@@ -86,10 +84,7 @@ fn append_coarse(context: &Context<'_>, members: &[Member<'_>], out: &mut Toolti
         return;
     }
     let text = (|| {
-        let ships = context
-            .frame
-            .complete::<tables::Ships>()
-            .map_err(|e| e.to_string())?;
+        let ships = whole_rows::<tables::Ships>(context.frame)?;
         let count = known.iter().fold(0_i32, |total, member| {
             total.wrapping_add(
                 ships
@@ -111,10 +106,7 @@ fn append_coarse(context: &Context<'_>, members: &[Member<'_>], out: &mut Toolti
 }
 
 fn name(context: &Context<'_>, id: u64) -> Result<String, String> {
-    let rows = context
-        .frame
-        .complete::<tables::TaskForceCounterInputs>()
-        .map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::TaskForceCounterInputs>(context.frame)?;
     let row = rows
         .binary_search_by_key(&id, |row| row.task_force)
         .map(|index| &rows[index])
@@ -129,10 +121,7 @@ fn models<'a>(
     if ships.is_empty() {
         return Ok(Vec::new());
     }
-    let rows = context
-        .frame
-        .complete::<tables::ShipModels>()
-        .map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::ShipModels>(context.frame)?;
     ships
         .iter()
         .map(|&ship| {
@@ -371,10 +360,7 @@ fn append_detail(context: &Context<'_>, members: &[Member<'_>], out: &mut Toolti
         }
         return;
     }
-    let ships = context
-        .frame
-        .complete::<tables::Ships>()
-        .map_err(|e| e.to_string());
+    let ships = whole_rows::<tables::Ships>(context.frame);
     let mut organisations = Vec::new();
     let mut strengths = Vec::new();
     let mut groups = BTreeMap::new();

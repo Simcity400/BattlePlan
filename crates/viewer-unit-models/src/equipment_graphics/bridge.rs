@@ -502,7 +502,7 @@ impl<'a> Prepared<'a> {
             })
             .transpose()?;
         let mut candidates = graphical.to_vec();
-        legacy::append_candidates(
+        legacy::append_candidates_with_sources(
             &legacy::Context {
                 country,
                 subunit,
@@ -511,6 +511,7 @@ impl<'a> Prepared<'a> {
                 best_candidates: &best,
             },
             &mut candidates,
+            0,
             entity_exists,
         )?;
         Ok(candidates

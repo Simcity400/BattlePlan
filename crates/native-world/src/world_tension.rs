@@ -453,9 +453,7 @@ fn stack_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut
 }
 
 pub fn race_bars(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let t = &state.table;
     let key_col = t.column(KEY).ok_or(NOT_SERIES_STATE).map_err(views::not_recorded)?;
     let val_col = t.column(CONTRIBUTION.key).ok_or(NOT_SERIES_STATE).map_err(views::not_recorded)?;

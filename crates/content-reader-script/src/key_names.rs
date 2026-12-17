@@ -248,12 +248,3 @@ pub(crate) fn load_key_with(names: Option<&KeyNames>, field: &Field<'_>, keyword
         Load::Invalid
     }
 }
-
-#[cfg(feature = "layer-fixtures")]
-impl KeyNames {
-    pub fn unknown() -> Self {
-        let mut names = Self::default();
-        names.counts.ideologies_gap = Some("common/ideologies/a.txt is unknown from line 1".into());
-        names
-    }
-}

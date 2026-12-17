@@ -102,18 +102,13 @@ impl Family for HeatMatrix {
     type State = MatrixState;
     type Layout = MatrixLayout;
     type Target = MatrixTarget;
-    type Hover = Option<MatrixTarget>;
 
     fn retime(_: &MatrixModel, _: &MatrixLayout, hour: i32) -> Option<crate::matrix::model::MatrixDelta> {
         Some(crate::matrix::model::MatrixDelta { hour: Some(hour), ..crate::matrix::model::MatrixDelta::default() })
     }
 
-    fn layout(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixState, body: Rect, cx: &Ctx<'_>) -> MatrixLayout {
-        layout::layout(model, next, state, body, cx)
-    }
-
-    fn relayout(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, HeatMatrix>) -> MatrixLayout {
-        layout::relayout(model, next, state, body, cx, previous)
+    fn layout(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, HeatMatrix>>) -> MatrixLayout {
+        layout::layout(model, next, state, body, cx, previous)
     }
 
     fn marks(model: &MatrixModel, layout: &MatrixLayout, state: &MatrixState, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
@@ -152,7 +147,7 @@ impl Family for HeatMatrix {
             Input::Press { .. } => s.drag = pressed(input, shown, layout),
             Input::Release { .. } => {
                 if let Some(d) = s.drag.take().filter(|d| d.drag.moved) {
-                    let after = layout::layout(model, None, &MatrixState { drag: Some(d), ..state.clone() }, layout.geo.body, cx);
+                    let after = layout::layout(model, None, &MatrixState { drag: Some(d), ..state.clone() }, layout.geo.body, cx, None);
                     let order = after.shown_keys().to_vec();
                     intents.push(Intent::Rows { option: ORDER.into(), keys: order.iter().map(|k| k.0.clone()).collect() });
                     s.order = Some(order);
@@ -184,12 +179,12 @@ impl Family for HeatMatrix {
         (s, intents)
     }
 
-    fn hover(state: &MatrixState) -> Option<MatrixTarget> {
-        if state.drill.is_some() { state.parts.list.hover.clone().map(MatrixTarget::Part) } else { state.list.hover.clone() }
-    }
-
-    fn hovered(state: &MatrixState, hover: Option<MatrixTarget>) -> MatrixState {
-        let mut state = state.clone();
+    fn rest(_: &MatrixModel, _: &MatrixLayout, state: &mut MatrixState, rest: &widget_core::Rest<MatrixTarget>) -> bool {
+        let hover = rest.over.as_ref().map(|h| h.target.clone());
+        let before = if state.drill.is_some() { state.parts.list.hover.clone().map(MatrixTarget::Part) } else { state.list.hover.clone() };
+        if hover == before {
+            return false;
+        }
         if state.drill.is_some() {
             state.parts.list.hover = match hover {
                 Some(MatrixTarget::Part(p)) => Some(p),
@@ -198,11 +193,7 @@ impl Family for HeatMatrix {
         } else {
             state.list.hover = hover;
         }
-        state
-    }
-
-    fn rest(_: &MatrixModel, _: &MatrixLayout, _: &Option<MatrixTarget>, rest: &widget_core::Rest<MatrixTarget>) -> Option<MatrixTarget> {
-        rest.over.as_ref().map(|h| h.target.clone())
+        true
     }
 
     fn pointed(model: &MatrixModel, state: &MatrixState, layout: &MatrixLayout) -> Option<MatrixTarget> {

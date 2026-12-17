@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dataset::State;
-use dataset::stream::{Dark, Record};
+use dataset::stream::{Record};
 use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
 use views::common::COUNTRY;
 use views::series::{HOLDERS, Labels};
@@ -18,6 +18,7 @@ use crate::ideas::{
     CAT_NAME_AT, CAT_ORDER_AT, CAT_PARENT_AT, CAT_SEATS_AT, CAT_SLOT_AT, CAT_SLOT_NAME_AT, CATEGORIES, IDEAS, KIND_AT, NAME_AT, NAMES, NAMES_ART_AT, NAMES_CATEGORY_KEY_AT, NAMES_SLOT_KEY_AT,
     advisor_character_id, is_spirit, run_idea, run_slot,
 };
+use views::history::darkness;
 
 pub const SPIRITS_CHOOSE: &str = "Choose a country to see its national spirits over time.";
 pub const IDEAS_CHOOSE: &str = "Choose a country to see its laws, advisors and other ideas over time.";
@@ -160,13 +161,6 @@ pub(crate) struct Gap {
     pub(crate) last: Option<i32>,
     pub(crate) kind: Darkness,
     pub(crate) reason: Reason,
-}
-
-fn darkness(dark: &Dark) -> Darkness {
-    match dark {
-        Dark::Gap(_) => Darkness::Gap,
-        Dark::Blind(_) => Darkness::Blind,
-    }
 }
 
 pub(crate) fn replay(slice: &Slice, hour: i32) -> (Vec<Run>, Vec<Gap>) {

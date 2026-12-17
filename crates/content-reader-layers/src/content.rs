@@ -28,7 +28,6 @@ pub use generation::Generation;
 pub use generation::{Loading, carry as carry_generation};
 pub mod io_counts;
 mod physfs_zip;
-pub mod proof;
 pub mod reach;
 pub mod visual;
 
@@ -1546,33 +1545,14 @@ fn descriptor_layer(
         .transpose()?;
     Ok((
         ResolvedLayer {
-            content_digest: [0; 32],
-            inventory_witnesses: Default::default(),
-            inventory_paths: Default::default(),
-            released_paths: Default::default(),
-            coverage,
-            role: if is_mod {
-                LayerRole::Mod
-            } else {
-                LayerRole::Dlc
-            },
-            facts: None,
-            id,
-            source,
             descriptor: Some(path),
             replace_paths,
-            files: Default::default(),
-            lookup: Default::default(),
-            hashes: Default::default(),
-            archive_stamp: None,
             descriptor_hash: Some(DescriptorHash {
                 bytes: descriptor_hash,
                 portable,
             }),
-            overlay: None,
             display_name: scalar(&document, b"name").ok().flatten().filter(|name| !name.is_empty()),
-            art_unmounted: None,
-            unproven: None,
+            ..ResolvedLayer::new(if is_mod { LayerRole::Mod } else { LayerRole::Dlc }, id, source, coverage)
         },
         document,
     ))
@@ -1953,6 +1933,31 @@ fn walk_below(
 }
 
 impl ResolvedLayer {
+    fn new(role: LayerRole, id: String, source: LayerSource, coverage: CoveragePolicy) -> Self {
+        Self {
+            content_digest: [0; 32],
+            inventory_witnesses: Default::default(),
+            inventory_paths: Default::default(),
+            released_paths: Default::default(),
+            coverage,
+            role,
+            facts: None,
+            id,
+            source,
+            descriptor: None,
+            replace_paths: Vec::new(),
+            files: Default::default(),
+            lookup: Default::default(),
+            hashes: Default::default(),
+            archive_stamp: None,
+            descriptor_hash: None,
+            overlay: None,
+            display_name: None,
+            art_unmounted: None,
+            unproven: None,
+        }
+    }
+
     pub fn visual_mod_name(&self) -> Option<&str> {
         self.overlay.as_ref().map(|overlay| overlay.name.as_str())
     }
@@ -3586,102 +3591,26 @@ impl ResolvedLayers {
         Ok(())
     }
 
-    #[cfg(feature = "layer-fixtures")]
-    pub fn from_test_layers(layers: Vec<ResolvedLayer>) -> io::Result<Self> {
-        let mut assembled = Self {
-            layers,
-            ..Self::default()
-        };
-        assembled.finish()?;
-        Ok(assembled)
-    }
-
-    #[cfg(feature = "layer-fixtures")]
-    pub fn from_test_common_folders(folders: &[(&Path, &[&str])]) -> io::Result<Self> {
-        let (mut cache, mut stats) = (HashCache::default(), HashStats::default());
-        let mut layers = Vec::new();
-        for (index, (root, replace_paths)) in folders.iter().enumerate() {
-            let root = fs::canonicalize(root)?;
-            let mut layer = ResolvedLayer {
-                content_digest: [0; 32],
-                inventory_witnesses: Default::default(),
-                inventory_paths: Default::default(),
-                released_paths: Default::default(),
-                coverage: CoveragePolicy::default(),
-                role: LayerRole::Mod,
-                facts: None,
-                id: format!("test{index}"),
-                source: LayerSource::Folder(root.clone()),
-                descriptor: None,
-                replace_paths: replace_paths
-                    .iter()
-                    .map(|path| replace_path(path.as_bytes()))
-                    .collect::<io::Result<_>>()?,
-                files: Default::default(),
-                lookup: Default::default(),
-                hashes: Default::default(),
-                archive_stamp: None,
-                descriptor_hash: None,
-                overlay: None,
-                display_name: None,
-                art_unmounted: None,
-                unproven: None,
-            };
-            let directory = root.join("common");
-            if directory.try_exists()? {
-                collect_folder(
-                    &root,
-                    &directory,
-                    std::sync::Arc::make_mut(&mut layer.files),
-                    layer.coverage,
-                    false,
-                    &mut BTreeSet::new(),
-                )?;
-            }
-            layer.finish_inventory()?;
-            layer.hash(&mut cache, &mut stats)?;
-            layers.push(layer);
-        }
-        Self::from_test_layers(layers)
-    }
-
     #[cfg(any(feature = "test-support", feature = "layer-fixtures"))]
     pub fn from_folders(folders: &[(&Path, &[&str])]) -> io::Result<Self> {
         let (mut cache, mut stats) = (HashCache::default(), HashStats::default());
         let mut layers = Self { coverage: CoveragePolicy::default(), ..Self::default() };
         for (index, (root, replace_paths)) in folders.iter().enumerate() {
+            let source = if root.is_file()
+                && root
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+            {
+                LayerSource::Archive(root.to_path_buf())
+            } else {
+                LayerSource::Folder(root.to_path_buf())
+            };
             let mut layer = ResolvedLayer {
-                content_digest: [0; 32],
-                inventory_witnesses: Default::default(),
-                inventory_paths: Default::default(),
-                released_paths: Default::default(),
-                coverage: layers.coverage,
-                role: LayerRole::Mod,
-                facts: None,
-                id: format!("test{index}"),
-                source: if root.is_file()
-                    && root
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
-                {
-                    LayerSource::Archive(root.to_path_buf())
-                } else {
-                    LayerSource::Folder(root.to_path_buf())
-                },
-                descriptor: None,
                 replace_paths: replace_paths
                     .iter()
                     .map(|path| replace_path(path.as_bytes()))
                     .collect::<io::Result<_>>()?,
-                files: Default::default(),
-                lookup: Default::default(),
-                hashes: Default::default(),
-                archive_stamp: None,
-                descriptor_hash: None,
-                overlay: None,
-                display_name: None,
-                art_unmounted: None,
-                unproven: None,
+                ..ResolvedLayer::new(LayerRole::Mod, format!("test{index}"), source, layers.coverage)
             };
             layer.inventory()?;
             layer.hash(&mut cache, &mut stats)?;
@@ -3801,15 +3730,6 @@ impl ResolvedLayers {
             );
         }
         Ok(listed)
-    }
-
-    #[cfg(feature = "layer-fixtures")]
-    pub fn listed_paths(&self, prefix: &str) -> BTreeSet<String> {
-        self.listed_layer_paths(prefix.as_bytes())
-            .unwrap()
-            .into_iter()
-            .filter_map(|path| String::from_utf8(path).ok())
-            .collect()
     }
 
     pub fn descriptor_paths(
@@ -6355,26 +6275,10 @@ fn withheld_layer(
     missing: PathBuf,
 ) -> ResolvedLayer {
     let mut layer = ResolvedLayer {
-        content_digest: [0; 32],
-        inventory_witnesses: Default::default(),
-        inventory_paths: Default::default(),
-        released_paths: Default::default(),
-        coverage,
-        role,
-        facts: None,
-        id,
-        source: LayerSource::Folder(missing),
-        descriptor: None,
         replace_paths,
-        files: Default::default(),
-        lookup: Default::default(),
-        hashes: Default::default(),
-        archive_stamp: None,
-        descriptor_hash: None,
-        overlay: None,
         display_name: Some(display_name),
         art_unmounted: Some(reason.to_owned()),
-        unproven: None,
+        ..ResolvedLayer::new(role, id, LayerSource::Folder(missing), coverage)
     };
     withhold(&mut layer, reason);
     layer
@@ -6575,26 +6479,9 @@ fn builtin_layer(
         })
         .transpose()?;
     Ok(ResolvedLayer {
-        content_digest: [0; 32],
-        inventory_witnesses: Default::default(),
-        inventory_paths: Default::default(),
-        released_paths: Default::default(),
-        coverage,
-        role,
-        facts: None,
-        id,
-        source,
         descriptor,
-        replace_paths: Vec::new(),
-        files: Default::default(),
-        lookup: Default::default(),
-        hashes: Default::default(),
-        archive_stamp: None,
         descriptor_hash,
-        overlay: None,
-        display_name: None,
-        art_unmounted: None,
-        unproven: None,
+        ..ResolvedLayer::new(role, id, source, coverage)
     })
 }
 
@@ -6744,29 +6631,13 @@ pub fn playback(
             None => Err("the game folder is not set".to_owned()),
         };
         let mut layer = ResolvedLayer {
-            content_digest: [0; 32],
-            inventory_witnesses: Default::default(),
-            inventory_paths: Default::default(),
-            released_paths: Default::default(),
-            coverage,
-            role: recorded.role,
             facts: Some(Facts {
                 pack: Arc::clone(&pack),
                 layer: index,
             }),
-            id: recorded.id.clone(),
-            source: LayerSource::Folder(missing.clone()),
-            descriptor: None,
             replace_paths: recorded.replace_paths.clone(),
-            files: Default::default(),
-            lookup: Default::default(),
-            hashes: Default::default(),
-            archive_stamp: None,
-            descriptor_hash: None,
-            overlay: None,
             display_name: Some(layer_display_name(recorded, identity)),
-            art_unmounted: None,
-            unproven: None,
+            ..ResolvedLayer::new(recorded.role, recorded.id.clone(), LayerSource::Folder(missing.clone()), coverage)
         };
         let mut local_unshown = None;
         match installed {
@@ -7298,26 +7169,8 @@ fn gather_selected(
             }
         }
         let mut vanilla = ResolvedLayer {
-            content_digest: [0; 32],
-            inventory_witnesses: Default::default(),
-            inventory_paths: Default::default(),
-            released_paths: Default::default(),
-            coverage,
-            role: LayerRole::Vanilla,
-            facts: None,
-            id: "vanilla".into(),
-            source: LayerSource::Folder(game_dir.clone()),
-            descriptor: None,
-            replace_paths: Vec::new(),
-            files: Default::default(),
-            lookup: Default::default(),
-            hashes: Default::default(),
-            archive_stamp: None,
-            descriptor_hash: None,
-            overlay: None,
             display_name: Some("base game".to_owned()),
-            art_unmounted: None,
-            unproven: None,
+            ..ResolvedLayer::new(LayerRole::Vanilla, "vanilla".into(), LayerSource::Folder(game_dir.clone()), coverage)
         };
         vanilla.inventory()?;
         vanilla.hash(&mut cache, &mut stats)?;
@@ -7961,6 +7814,3 @@ fn save_cached_folder_inventory(
         crate::disk_cache::write_async(path, frame);
     }
 }
-
-#[cfg(feature = "layer-fixtures")]
-pub mod fixtures;

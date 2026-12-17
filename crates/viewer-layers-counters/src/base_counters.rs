@@ -1,5 +1,5 @@
 
-use viewer_layer_core::{layers::{Carried, Settling, Inputs, Layer, List, Num, Published, Scope, Scoped, Sight, View}, touched::Touched};
+use viewer_layer_core::{layers::{Carried, Settling, Inputs, Layer, List, Num, Published, Scope, Scoped, Sight, Upstream, View}, touched::Touched};
 use super::land_markers::{bytes_of, held, recorded, u64s};
 use viewer_layer_core::playhead_host::mirror::{Mirror, Mirrors};
 use playhead::Step;
@@ -1013,7 +1013,7 @@ impl Layer for BaseCounters {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>) -> io::Result<()> {
         let made = self.made;
         self.all = true;
         self.settle_dirty(mirrors);
@@ -1021,7 +1021,7 @@ impl Layer for BaseCounters {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         if step.gap() || self.columns.is_none() || self.hidden || self.refused.is_some() || self.all {
             return;
         }
@@ -1043,7 +1043,7 @@ impl Layer for BaseCounters {
         }
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
+    fn settle_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
         self.settle_dirty(mirrors);
         Ok(())
     }
@@ -1081,10 +1081,6 @@ impl Layer for BaseCounters {
             + self.index.bytes()
             + self.touched.bytes()
             + self.scoped.bytes()
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }
 

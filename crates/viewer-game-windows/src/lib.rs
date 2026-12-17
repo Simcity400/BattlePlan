@@ -8,7 +8,6 @@ use viewer_playback_support::reader_frames::{Framed, Frames};
 use eframe::wgpu;
 use serde::{Deserialize, Serialize};
 use std::{
-    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fmt, 
     path::PathBuf,
@@ -26,11 +25,12 @@ use viewer_native_gui::{
     counter_hovers::gui_authored::Authored,
     lazy_icons::LazyTextures,
     native_gui::{
-        self, Assets, Hit, Layout, Region, Resources, Sheets, SpriteInfo, Texture,
+        self, Assets, Hit, Layout, Region, Resources, Sheets,
         lifecycle::{Instance, Tick},
     },
+    gui_resources::GuiAssets,
     native_resources::GuiResources,
-    sprites::{Batch, IconTextures, Quad, SpritePass, SpriteSheet},
+    sprites::{Batch, IconTextures, Quad, SpritePass},
 };
 
 mod compose;
@@ -63,8 +63,6 @@ pub const DYNAMIC_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 pub const RENDER_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_DECODED_FRAMES: usize = 4;
 const MAX_SURFACE_DIM: u32 = 4096;
-const NO_COUNTRIES: &str =
-    "a flag's country is unknown: the hour's countries (CountryAppearance) are not recorded";
 const BITMAP_FORMAT: &str =
     "A game window bitmap is drawn only in the viewer's output format; this renderer draws into the app's frame.";
 
@@ -525,109 +523,6 @@ impl SharedInterface {
     }
 }
 
-pub struct WindowGuiAssets<'a> {
-    pub gui: &'a GuiResources,
-    pub guis: &'a native::Guis,
-    pub localisation: &'a Localisation,
-    pub physical_viewport: Option<[i32; 2]>,
-}
-
-impl Resources for WindowGuiAssets<'_> {
-    fn physical_viewport(&self) -> Option<[i32; 2]> {
-        self.physical_viewport
-    }
-
-    fn sprite(&self, name: &[u8]) -> Option<SpriteInfo> {
-        self.gui.sprite(name)
-    }
-
-    fn sprite_info(&self, name: &[u8]) -> Option<Cow<'_, SpriteInfo>> {
-        self.gui.sprite_info(name).map(Cow::Borrowed)
-    }
-
-    fn portrait_texture(&self, _name: &[u8]) -> Option<Texture> {
-        None
-    }
-
-    fn sprite_alpha(&self, name: &[u8]) -> Option<native_gui::AlphaMask> {
-        self.gui.sprite_alpha(name)
-    }
-
-    fn unloaded_sprite(&self, name: &[u8]) -> bool {
-        self.gui.registry().sprite(name).is_some()
-    }
-
-    fn font(&self, name: &[u8]) -> Option<&viewer_native_gui::native_text::Font> {
-        self.gui.font(name)
-    }
-
-    fn localisation(&self) -> &Localisation {
-        self.localisation
-    }
-
-    fn text_colors(&self) -> &native::fonts::TextColors {
-        self.gui.text_colors()
-    }
-
-    fn text_effect(&self) -> Result<viewer_native_gui::native_effects::Effect, String> {
-        self.gui.text_effect()
-    }
-
-    fn effect(&self, file: &str) -> Result<viewer_native_gui::native_effects::Effect, String> {
-        self.gui.effect(file)
-    }
-
-    fn shield_flag(&self, _small: bool, _index: i32) -> Result<Option<(Texture, [f32; 4])>, String> {
-        Err(NO_COUNTRIES.to_owned())
-    }
-
-    fn text_flag(&self, _tag: &str) -> Result<Option<Texture>, String> {
-        Err(NO_COUNTRIES.to_owned())
-    }
-
-    fn resolved_text_flag(&self, _key: &[u8]) -> Result<Option<Texture>, String> {
-        Err(NO_COUNTRIES.to_owned())
-    }
-
-    fn resolved_text_flag_key(&self, _text: &[char]) -> Option<usize> {
-        None
-    }
-
-    fn gui_type(&self, name: &[u8]) -> Option<&Element> {
-        self.guis.template(name)
-    }
-
-    fn session_text_sprite(&self, name: &[u8]) -> bool {
-        self.guis.text_box_named(name)
-    }
-
-    fn texture_file(&self, path: &[u8]) -> Option<native_gui::TextureFile> {
-        self.gui.texture_file(path)
-    }
-
-    fn sprite_animations(&self, sprite: &[u8]) -> Option<Vec<native_gui::AnimationRecord>> {
-        self.gui.sprite_animations(sprite)
-    }
-}
-
-impl Sheets for WindowGuiAssets<'_> {
-    fn sheet(&self, sprite: &[u8]) -> Option<&SpriteSheet> {
-        self.gui.sheet(sprite)
-    }
-
-    fn progress(&self, sprite: &[u8]) -> Option<[&SpriteSheet; 2]> {
-        self.gui.progress(sprite)
-    }
-
-    fn masking(&self, sprite: &[u8]) -> Option<&SpriteSheet> {
-        self.gui.masking(sprite)
-    }
-
-    fn mask(&self, sprite: &[u8]) -> Option<&SpriteSheet> {
-        self.gui.mask(sprite)
-    }
-}
-
 pub struct CachedWindow {
     pub guis: Arc<native::Guis>,
     pub gui: GuiResources,
@@ -893,12 +788,14 @@ impl CachedWindow {
         Ok(())
     }
 
-    pub fn gui_assets(&self, physical_viewport: [i32; 2]) -> WindowGuiAssets<'_> {
-        WindowGuiAssets {
+    pub fn gui_assets(&self, physical_viewport: [i32; 2]) -> GuiAssets<'_> {
+        GuiAssets {
             gui: &self.gui,
             guis: &self.guis,
             localisation: &self.localisation,
+            flags: None,
             physical_viewport: Some(physical_viewport),
+            portrait_textures: None,
         }
     }
 }
@@ -2596,46 +2493,6 @@ impl Service {
         drop(removed);
     }
 
-    pub fn render_composed_from_layers<S>(
-        &self,
-        key: WindowCacheKey,
-        layers: &ResolvedLayers,
-        params: RenderParams<'_>,
-        cancel: &AtomicBool,
-        prepare_assets: impl FnOnce(&SharedInterface) -> Result<Prepared<S>, GameWindowError>,
-        configure_main: impl FnOnce(
-            &Element,
-            &native::Guis,
-            &dyn Resources,
-            &Localisation,
-            &mut Instance,
-            &mut BTreeMap<String, GameWindowTooltip>,
-            &S,
-        ),
-        compose: impl FnOnce(
-            &mut ComposedPlan,
-            &Layout,
-            &Element,
-            &native::Guis,
-            &dyn Resources,
-            &Localisation,
-            &S,
-        ) -> Result<(), GameWindowError>,
-    ) -> Result<GameWindowRender, GameWindowError> {
-        let source_id = key.source_id.clone();
-        let (composed, expected_gen) =
-            self.compose_inner(key, layers, params, cancel, Wanted::Bitmap, prepare_assets, configure_main, compose)?;
-        match composed {
-            Composed::Hit(render, frame_key) => {
-                self.finish_render(&source_id, Some(&frame_key), expected_gen, layers, render, true)
-            }
-            Composed::Drawn(render, frame_key) => {
-                self.finish_render(&source_id, frame_key.as_ref(), expected_gen, layers, render, false)
-            }
-            Composed::Panel(_) => Err(GameWindowError::failed(NOT_A_BITMAP)),
-        }
-    }
-
     #[expect(clippy::too_many_arguments, reason = "the bitmap and the in-frame compose's own inputs, and which of the two is wanted")]
     pub fn made_from_layers<S>(
         &self,
@@ -2664,47 +2521,29 @@ impl Service {
             &S,
         ) -> Result<(), GameWindowError>,
     ) -> Result<Made, GameWindowError> {
-        match wanted {
-            Wanted::Bitmap => self.render_composed_from_layers(key, layers, params, cancel, prepare_assets, configure_main, compose).map(Made::Bitmap),
-            Wanted::Panel => self.compose_from_layers(key, layers, params, cancel, prepare_assets, configure_main, compose).map(|composition| Made::Panel(Box::new(composition))),
-        }
-    }
-
-    pub fn compose_from_layers<S>(
-        &self,
-        key: WindowCacheKey,
-        layers: &ResolvedLayers,
-        params: RenderParams<'_>,
-        cancel: &AtomicBool,
-        prepare_assets: impl FnOnce(&SharedInterface) -> Result<Prepared<S>, GameWindowError>,
-        configure_main: impl FnOnce(
-            &Element,
-            &native::Guis,
-            &dyn Resources,
-            &Localisation,
-            &mut Instance,
-            &mut BTreeMap<String, GameWindowTooltip>,
-            &S,
-        ),
-        compose: impl FnOnce(
-            &mut ComposedPlan,
-            &Layout,
-            &Element,
-            &native::Guis,
-            &dyn Resources,
-            &Localisation,
-            &S,
-        ) -> Result<(), GameWindowError>,
-    ) -> Result<Composition, GameWindowError> {
         let source_id = key.source_id.clone();
         let (composed, expected_gen) =
-            self.compose_inner(key, layers, params, cancel, Wanted::Panel, prepare_assets, configure_main, compose)?;
-        if !self.is_fresh(&source_id, expected_gen) || !layers.generation_is_current() {
-            return Err(GameWindowError::Cancelled);
-        }
-        match composed {
-            Composed::Panel(composition) => Ok(composition),
-            Composed::Hit(..) | Composed::Drawn(..) => Err(GameWindowError::failed(NOT_A_PANEL)),
+            self.compose_inner(key, layers, params, cancel, wanted, prepare_assets, configure_main, compose)?;
+        match wanted {
+            Wanted::Bitmap => match composed {
+                Composed::Hit(render, frame_key) => {
+                    self.finish_render(&source_id, Some(&frame_key), expected_gen, layers, render, true)
+                }
+                Composed::Drawn(render, frame_key) => {
+                    self.finish_render(&source_id, frame_key.as_ref(), expected_gen, layers, render, false)
+                }
+                Composed::Panel(_) => Err(GameWindowError::failed(NOT_A_BITMAP)),
+            }
+            .map(Made::Bitmap),
+            Wanted::Panel => {
+                if !self.is_fresh(&source_id, expected_gen) || !layers.generation_is_current() {
+                    return Err(GameWindowError::Cancelled);
+                }
+                match composed {
+                    Composed::Panel(composition) => Ok(Made::Panel(Box::new(composition))),
+                    Composed::Hit(..) | Composed::Drawn(..) => Err(GameWindowError::failed(NOT_A_PANEL)),
+                }
+            }
         }
     }
 

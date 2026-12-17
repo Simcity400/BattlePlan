@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use content_reader_key_names::unit_leader::AirWings as _;
 use super::{Arg, Context, Tooltip, localise, refuse};
 use replay_data::{rows::AirBaseRow, rows::AirWingRow, rows::RaidSource, rows::tables};
@@ -15,20 +16,14 @@ const REASONS: [&str; 8] = [
 
 pub(super) fn append(context: &Context<'_>, base: u64, selected: &[u64], out: &mut Tooltip) {
     let result = (|| {
-        let registrations = context
-            .frame
-            .complete::<tables::AirBaseRegistrations>()
-            .map_err(|error| error.to_string())?;
+        let registrations = whole_rows::<tables::AirBaseRegistrations>(context.frame)?;
         if !registrations
             .iter()
             .any(|row| row.base == base && row.slot == context.vision.ours())
         {
             return Ok(None);
         }
-        let bases = context
-            .frame
-            .complete::<tables::AirBases>()
-            .map_err(|error| error.to_string())?;
+        let bases = whole_rows::<tables::AirBases>(context.frame)?;
         let target = bases
             .iter()
             .find(|row| row.id == base)
@@ -36,10 +31,7 @@ pub(super) fn append(context: &Context<'_>, base: u64, selected: &[u64], out: &m
         if selected.is_empty() {
             return Ok(Some(String::new()));
         }
-        let wings = context
-            .frame
-            .complete::<tables::AirWings>()
-            .map_err(|error| error.to_string())?;
+        let wings = whole_rows::<tables::AirWings>(context.frame)?;
         let mut counts = [0_i32; 9];
         for handle in selected {
             let Some(wing) = wings.iter().find(|wing| wing.id == *handle) else {
@@ -126,10 +118,7 @@ fn destination(
 ) -> Result<usize, String> {
     let raid = raid_reference(wing)?;
     if raid.resolves {
-        let raids = context
-            .frame
-            .complete::<tables::Raids>()
-            .map_err(|error| error.to_string())?;
+        let raids = whole_rows::<tables::Raids>(context.frame)?;
         let raid = raids
             .iter()
             .find(|row| (u64::from(row.id) << 32 | u64::from(row.reference_type)) == raid.raw)
@@ -143,10 +132,7 @@ fn destination(
     } else {
         context.slot(wing.owner)?
     };
-    let registrations = context
-        .frame
-        .complete::<tables::AirBaseRegistrations>()
-        .map_err(|error| error.to_string())?;
+    let registrations = whole_rows::<tables::AirBaseRegistrations>(context.frame)?;
     let Some(registration) = registrations
         .iter()
         .find(|row| row.base == target.id && row.slot == owner)
@@ -183,10 +169,7 @@ fn destination(
         return Ok(6);
     }
     if let Some(state) = target.state {
-        let flags = context
-            .frame
-            .complete::<tables::StateFlags>()
-            .map_err(|error| error.to_string())?;
+        let flags = whole_rows::<tables::StateFlags>(context.frame)?;
         let flags = flags
             .iter()
             .find(|row| row.state == state)
@@ -219,10 +202,7 @@ fn base_province(context: &Context<'_>, base: &AirBaseRow) -> Result<u32, String
             .map(|province| province.unwrap_or(0))
             .map_err(str::to_owned);
     }
-    context
-        .frame
-        .complete::<tables::AirReferenceWitnesses>()
-        .map_err(|error| error.to_string())?
+    whole_rows::<tables::AirReferenceWitnesses>(context.frame)?
         .iter()
         .find(|row| row.handle == base.id)
         .and_then(|row| row.province)
@@ -233,17 +213,11 @@ fn ship_province(context: &Context<'_>, ship: u64) -> Result<u32, String> {
     if ship == 0 {
         return Ok(0);
     }
-    let ships = context
-        .frame
-        .complete::<tables::Ships>()
-        .map_err(|error| error.to_string())?;
+    let ships = whole_rows::<tables::Ships>(context.frame)?;
     let Some(ship) = ships.iter().find(|row| row.id == ship) else {
         return Ok(0);
     };
-    context
-        .frame
-        .complete::<tables::TaskForces>()
-        .map_err(|error| error.to_string())?
+    whole_rows::<tables::TaskForces>(context.frame)?
         .iter()
         .find(|row| row.id == ship.task_force)
         .map(|row| row.province)
@@ -264,10 +238,7 @@ fn source_province(context: &Context<'_>, source: &RaidSource) -> Result<u32, St
         }
         5 => {
             let province = source.building_location as u32;
-            context
-                .frame
-                .complete::<tables::Provinces>()
-                .map_err(|error| error.to_string())?
+            whole_rows::<tables::Provinces>(context.frame)?
                 .iter()
                 .find(|row| row.id == province)
                 .map_or(0, |row| row.id)

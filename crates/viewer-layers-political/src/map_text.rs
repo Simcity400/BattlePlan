@@ -88,7 +88,7 @@ struct Due {
 #[derive(Debug)]
 enum Slot {
     Ready(Presented),
-    Pending { serial: u64, epoch: u64 },
+    Pending { serial: u64 },
 }
 
 const WAIT: Duration = Duration::from_secs(120);
@@ -200,7 +200,7 @@ impl MapText {
                 frame.tables[TableId::MapEvents.index()] = interval.clone();
                 let provinces = read_provinces(&frame);
                 match (provinces, vision.refused()) {
-                    (Some(_), _) => Slot::Pending { serial: self.worker()?.send(worker::Job { at, seek, epoch: due.epoch, interval, choice: vision.choice().clone() }), epoch: due.epoch },
+                    (Some(_), _) => Slot::Pending { serial: self.worker()?.send(worker::Job { at, seek, epoch: due.epoch, interval, choice: vision.choice().clone() }) },
                     (None, Some(refused)) => missing(format!("map text presented hour failed: {refused}")),
                     (None, None) => {
                         self.marked[1] += 1;
@@ -215,12 +215,7 @@ impl MapText {
         Ok(())
     }
 
-    fn entry(&self) -> Option<Arc<viewer_layer_core::playhead_host::Entry>> {
-        self.rows.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|(from, _)| from.entry().cloned())
-    }
-
     fn take(&mut self, wait: Option<Duration>) -> io::Result<()> {
-        let entry = self.entry();
         if let Some(worker) = &mut self.worker {
             loop {
                 if self.retiring.requested() {
@@ -232,19 +227,9 @@ impl MapText {
                         *slot = Slot::Ready(presented);
                     }
                 }
-                let newest = entry.as_ref().map(|entry| entry.playhead().epoch());
-                if let Some(newest) = newest {
-                    self.queue.retain(|slot| !matches!(slot, Slot::Pending { epoch, .. } if *epoch < newest));
-                }
                 let pending = self.queue.iter().any(|slot| matches!(slot, Slot::Pending { .. }));
                 let Some(limit) = wait.filter(|_| pending) else { break };
-                let look = || !self.retiring.requested() && match &entry {
-                    Some(entry) => {
-                        entry.playhead().stand();
-                        Some(entry.playhead().epoch()) == newest
-                    }
-                    None => true,
-                };
+                let look = || !self.retiring.requested();
                 if !worker.wait(limit, look) {
                     return Err(io::Error::other(format!("The map text layer's worker made no interval in {limit:?}")));
                 }
@@ -254,10 +239,6 @@ impl MapText {
             self.last = Some(presented.clone());
         }
         Ok(())
-    }
-
-    pub fn differ(&self, other: &Self) -> (u64, Option<String>) {
-        differ(self.product(), other.product().map(Presented::shown).transpose().map_err(str::to_owned))
     }
 }
 
@@ -277,11 +258,6 @@ fn read_provinces(frame: &DecodedFrame) -> Option<Vec<u32>> {
             })
             .collect(),
     )
-}
-
-pub fn differ(ours: Option<&Presented>, theirs: Result<Option<map_display_data::MapText>, String>) -> (u64, Option<String>) {
-    let ours = ours.map(Presented::shown).transpose().map_err(str::to_owned);
-    if ours == theirs { (0, None) } else { (1, Some(format!("{ours:?} against {theirs:?}"))) }
 }
 
 fn touched(changes: &Changes) -> bool {
@@ -313,10 +289,6 @@ impl Layer for MapText {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
-        self.compose_with(mirrors, &Upstream::new(&[]))
-    }
-
     fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
         self.queue.clear();
         self.due.clear();
@@ -336,10 +308,6 @@ impl Layer for MapText {
         self.mark(hour, true, interval);
         self.marked[0] = stepped;
         self.settle_with(mirrors, upstream, Settling::Whole)
-    }
-
-    fn apply(&mut self, step: &Step, mirrors: &Mirrors) {
-        self.apply_with(step, mirrors, &Upstream::new(&[]));
     }
 
     fn apply_with(&mut self, step: &Step, mirrors: &Mirrors, _upstream: &Upstream<'_>) {
@@ -373,16 +341,8 @@ impl Layer for MapText {
         self.own = own;
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
-        self.settle_with(mirrors, &Upstream::new(&[]), settling)
-    }
-
     fn settle_with(&mut self, _mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
         self.frame += 1;
-        let entry = self.entry();
-        if let Some(newest) = entry.as_ref().map(|entry| entry.playhead().epoch()) {
-            self.due.retain(|due| due.epoch >= newest);
-        }
         let vision = upstream.get::<Vision>();
         while !self.due.is_empty() {
             let due = self.due.pop_front().expect("not empty");
@@ -390,7 +350,7 @@ impl Layer for MapText {
         }
         let through = self.due.front().map_or(self.applied.map(|hour| (hour, self.epoch)), |due| Some((due.hour - 1, due.epoch)));
         if let Some((hour, epoch)) = through
-            && (entry.is_some() || self.worker.is_some())
+            && self.worker.is_some()
         {
             self.worker()?.through(hour, epoch);
         }
@@ -435,9 +395,5 @@ impl Layer for MapText {
 
     fn held(&self) -> usize {
         self.kinds.capacity() + self.order.capacity() * size_of::<(u128, u32)>() + self.queue.capacity() * size_of::<Slot>() + self.due.capacity() * size_of::<Due>() + self.own.iter().map(Mirror::bytes).sum::<usize>()
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }

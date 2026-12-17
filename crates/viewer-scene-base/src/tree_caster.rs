@@ -83,40 +83,31 @@ impl Caster {
         depth: wgpu::TextureFormat,
     ) -> io::Result<Self> {
         shader_pipeline::library::with_recorded(effect, |effect| {
-            Self::build(device, effect, format, depth)
-        })
-    }
-
-    fn build(
-        device: &wgpu::Device,
-        effect: &Arc<Effect>,
-        format: wgpu::TextureFormat,
-        depth: wgpu::TextureFormat,
-    ) -> io::Result<Self> {
-        let selection = effect
-            .select("treeshadow")
-            .map_err(refuse)?
-            .ok_or_else(|| refuse("treeshadow absent; retained program unavailable"))?;
-        let compiled = effect.compiled(selection.index).map_err(refuse)?;
-        let mut state =
-            gpu::State::authored(&effect.source, &effect.source.techniques[selection.index])
+            let selection = effect
+                .select("treeshadow")
+                .map_err(refuse)?
+                .ok_or_else(|| refuse("treeshadow absent; retained program unavailable"))?;
+            let compiled = effect.compiled(selection.index).map_err(refuse)?;
+            let mut state =
+                gpu::State::authored(&effect.source, &effect.source.techniques[selection.index])
+                    .map_err(refuse)?;
+            state.samplers.retain(|key, _| {
+                [0, 3, 4, 5, 6, 14]
+                    .iter()
+                    .any(|i| *key == binding(*i, Stage::Pixel))
+            });
+            let mut pass = gpu::Pass::packed(&compiled, &state, format, 1);
+            pass.vertices = vertex_layouts(&compiled.vertex.inputs)?;
+            let raster = RasterizerState::default();
+            pass.primitive = gpu::primitive(&raster, wgpu::PrimitiveTopology::TriangleList).0;
+            pass.depth_stencil =
+                Some(gpu::depth_stencil(&DepthStencilState::default(), &raster, depth).0);
+            let pipeline = gpu::Cache::default()
+                .get_pass(device, &selection, &state, &pass)
                 .map_err(refuse)?;
-        state.samplers.retain(|key, _| {
-            [0, 3, 4, 5, 6, 14]
-                .iter()
-                .any(|i| *key == binding(*i, Stage::Pixel))
-        });
-        let mut pass = gpu::Pass::packed(&compiled, &state, format, 1);
-        pass.vertices = vertex_layouts(&compiled.vertex.inputs)?;
-        let raster = RasterizerState::default();
-        pass.primitive = gpu::primitive(&raster, wgpu::PrimitiveTopology::TriangleList).0;
-        pass.depth_stencil =
-            Some(gpu::depth_stencil(&DepthStencilState::default(), &raster, depth).0);
-        let pipeline = gpu::Cache::default()
-            .get_pass(device, &selection, &state, &pass)
-            .map_err(refuse)?;
-        super::shader_constants::tree_caster(&pipeline).map_err(refuse)?;
-        Ok(Self { pipeline })
+            super::shader_constants::tree_caster(&pipeline).map_err(refuse)?;
+            Ok(Self { pipeline })
+        })
     }
 
     pub fn bindings(

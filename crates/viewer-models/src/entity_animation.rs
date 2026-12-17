@@ -171,7 +171,7 @@ impl Random {
         x = (x ^ (x >> 8)).wrapping_mul(0x92d6_8ca2);
         (x ^ (x >> 8)) & 0x7fff_ffff
     }
-    fn fraction(&mut self) -> f32 {
+    pub fn fraction(&mut self) -> f32 {
         self.next_word() as f32 / 2147483648.0
     }
 }

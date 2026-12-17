@@ -1,9 +1,9 @@
 
-use crate::playhead_host::views::{AtHead, Need, Pace, Views};
+use crate::playhead_host::{lock, views::{AtHead, Need, Pace, Views}};
 use replay_data::{BranchId, Hour, rows::TableId};
 use replay_frame::frame::{DecodedFrame, discovering};
 use std::{
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Condvar, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 use viewer_counter_products::map::{
@@ -503,10 +503,6 @@ impl HoverRows {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 pub(crate) struct Posted {
     pub key: Key,
     pub frame: usize,
@@ -679,7 +675,7 @@ impl super::Viewer {
 
     pub(super) fn shown_vision(&self) -> Result<Arc<Vision>, String> {
         match self.playhead_map.as_ref().filter(|side| side.on_screen().is_some()) {
-            Some(side) => side.products().vision.as_ref().map(|vision| Arc::clone(&**vision)).map_err(Clone::clone),
+            Some(side) => side.products().vision.0.as_ref().map(|vision| Arc::clone(&**vision)).map_err(Clone::clone),
             None => Err("the playhead's map is not open".into()),
         }
     }

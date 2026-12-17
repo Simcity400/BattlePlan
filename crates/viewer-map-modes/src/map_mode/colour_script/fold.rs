@@ -230,20 +230,8 @@ impl State {
                 refused: true,
             });
         }
-        let mut dirty = ValueIndex::default();
-        let mut error = None;
         let old_targets = self.published_groups.clone();
-        groups.targets.visit_changes(&old_targets, |id, _, _| {
-            if error.is_none() {
-                match dirty.inserted(*id, ()) {
-                    Ok(next) => dirty = next,
-                    Err(why) => error = Some(why),
-                }
-            }
-        });
-        if let Some(why) = error {
-            return Err(why);
-        }
+        let mut dirty = super::super::country_fold::changed_keys(&groups.targets, &old_targets, ValueIndex::default(), |id| *id)?;
         {
             let previous = self.published_chosen.clone();
             if previous != chosen {

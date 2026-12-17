@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{Content, DecodedFrame, State, loc};
 use dashboard_base::products::equipment_icon::{self, Icon, IconHour};
 use content_reader_localisation::localisation::Argument;
@@ -224,10 +225,7 @@ impl<'a> Sources<'a> {
         if pool.variants.is_empty() {
             return Ok(0);
         }
-        let stats = self
-            .frame
-            .complete::<tables::VariantStats>()
-            .map_err(|e| e.to_string())?;
+        let stats = whole_rows::<tables::VariantStats>(self.frame)?;
         let mut total = 0_i64;
         let mut amount = 0_i64;
         for &(id, count) in &pool.variants {

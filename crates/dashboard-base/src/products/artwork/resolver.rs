@@ -19,6 +19,7 @@ use std::{
     io,
     sync::{Arc, Mutex},
 };
+use crate::flags::safe_flag_key;
 
 pub const CURRENT_INSTALL_ART_LABEL: &str = "Artwork from current installation";
 
@@ -776,12 +777,6 @@ fn resolve_texture_in_stack(
             retryable: true,
         },
     }
-}
-
-fn safe_flag_key(key: &str) -> bool {
-    key.split('/').all(|part| {
-        !part.is_empty() && part != "." && part != ".." && !part.contains(['\\', '\0', ':'])
-    })
 }
 
 fn atlas_index(set: FlagSet) -> usize {

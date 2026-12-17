@@ -6,14 +6,14 @@ use engine_reference_values::fixed_tokens::FixedToken;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, label, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown};
 use game_model::naval_management as rules;
 use game_model::naval_yards::ship_maximum;
 use replay_data::rows::{ShipCounterInputs, TableId};
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Fixed, Text, TextValue, Value};
 
-use crate::ports::{self, Places};
+use crate::ports::{self, Places, found};
 use crate::ships;
 
 pub const DECIMALS: u32 = 5;
@@ -278,10 +278,6 @@ fn number_of(input: &In<'_>, column: usize, row: Option<u32>, why: &str) -> Valu
         Some(n) => whole(n),
         None => Value::NotRecorded(reason(why)),
     }
-}
-
-fn found(input: &In<'_>, key: u128) -> Option<u32> {
-    input.find(key).filter(|&row| input.witnessed(row))
 }
 
 fn absent(input: &In<'_>, why: &str) -> String {
@@ -686,39 +682,11 @@ impl Fold for Management {
         self.refuse(why);
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
-        self.shown.take_changed(out)
-    }
-
-    fn settle(&mut self) -> bool {
-        self.shown.settle()
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 }

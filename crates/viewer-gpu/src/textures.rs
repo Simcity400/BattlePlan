@@ -1,6 +1,7 @@
 use std::io;
 
 use wgpu;
+use shader_pipeline::gpu::{extent, texture_2d};
 use content_reader_gui::gui::native::resources::{self, NoTexture};
 use content_reader_map::map::{MapData, ProvinceKind};
 use content_reader_key_names::terrain::TerrainDefinitions;
@@ -515,20 +516,19 @@ fn upload_unpacking(
         };
     }
     let gpu = target.map(|(gpu, _)| gpu.clone()).unwrap_or_else(|| {
-        device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
+        texture_2d(
+            device,
+            label,
+            wgpu::Extent3d {
                 width: texture.width,
                 height: texture.height,
                 depth_or_array_layers: texture.faces,
             },
-            mip_level_count: texture.mip_count() as u32,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            texture.mip_count() as u32,
             format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        })
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            &[],
+        )
     });
     let block = format.block_dimensions().0;
     let unit_bytes = format
@@ -614,39 +614,33 @@ fn upload_unaligned_bc(
         wgpu::TextureFormat::Rgba8Unorm
     };
     let gpu = target.map(|(gpu, _)| gpu.clone()).unwrap_or_else(|| {
-        device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
+        texture_2d(
+            device,
+            label,
+            wgpu::Extent3d {
                 width: texture.width,
                 height: texture.height,
                 depth_or_array_layers: texture.faces,
             },
-            mip_level_count: texture.mip_count() as u32,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
-            view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
-        })
+            texture.mip_count() as u32,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+            &[wgpu::TextureFormat::Rgba8UnormSrgb],
+        )
     });
     let mut encoder = device.create_command_encoder(&Default::default());
     for (face, mips) in texture.mips.iter().enumerate() {
         for (level, mip) in mips.iter().enumerate() {
-            let size = wgpu::Extent3d {
-                width: mip.width.div_ceil(4) * 4,
-                height: mip.height.div_ceil(4) * 4,
-                depth_or_array_layers: 1,
-            };
-            let source = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("BC padded staging mip"),
+            let size = extent([mip.width.div_ceil(4) * 4, mip.height.div_ceil(4) * 4]);
+            let source = texture_2d(
+                device,
+                "BC padded staging mip",
                 size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: format.remove_srgb_suffix(),
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
+                1,
+                format.remove_srgb_suffix(),
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                &[],
+            );
             write_texture_bounded(
                 device,
                 queue,
@@ -755,20 +749,15 @@ pub fn normal_map_texture(
         )));
     }
     let levels = size[0].max(size[1]).max(1).ilog2() + 1;
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d {
-            width: size[0],
-            height: size[1],
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: levels,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+    let texture = texture_2d(
+        device,
+        label,
+        extent(size),
+        levels,
         format,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
+        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        &[],
+    );
     let mut cur_size = size;
     let mut owned: Vec<u8> = Vec::new();
     for level in 0..levels {
@@ -834,20 +823,15 @@ fn downsample_normal_rgba8(src: &[u8], src_size: [u32; 2], dst_size: [u32; 2]) -
 }
 
 fn create_data_texture(device: &wgpu::Device, label: &str, size: [u32; 2], format: wgpu::TextureFormat) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d {
-            width: size[0],
-            height: size[1],
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+    texture_2d(
+        device,
+        label,
+        extent(size),
+        1,
         format,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    })
+        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        &[],
+    )
 }
 
 const UPLOAD_STRIP_BYTES: usize = 4 << 20;

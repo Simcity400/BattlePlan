@@ -2,7 +2,7 @@
 use std::{collections::BTreeMap, io};
 
 use super::{
-    Decimal, Item, block, boolean, field, integer, invalid, object_id, scalar, typed_handle,
+    Decimal, Item, block, boolean, field, keyed, integer, invalid, insert_unique, object_id, scalar, typed_handle,
 };
 
 mod patrol_inputs;
@@ -36,10 +36,6 @@ pub struct TaskForce {
     pub convoys: Option<i32>,
 }
 
-pub fn parse(items: &[Item]) -> io::Result<Pack> {
-    parse_with_countries(items, super::CountriesView::from_root(items)?)
-}
-
 pub(super) fn parse_with_countries(
     _items: &[Item],
     countries: super::CountriesView<'_>,
@@ -70,14 +66,10 @@ pub(super) fn parse_with_countries(
                             integer::<i32>(scalar(&entry.value)?)
                         })
                         .collect::<io::Result<Vec<_>>>()?;
-                    if rings.insert(region, values).is_some() {
-                        return Err(invalid("duplicate presence ring region"));
-                    }
+                    insert_unique(&mut rings, region, values, "duplicate presence ring region")?;
                 }
             }
-            if pack.presence.insert(tag.to_vec(), rings).is_some() {
-                return Err(invalid("duplicate strategic navy country"));
-            }
+            insert_unique(&mut pack.presence, tag.to_vec(), rings, "duplicate strategic navy country")?;
         }
         let Some(units) = field(fields, b"units")? else {
             continue;
@@ -91,13 +83,8 @@ pub(super) fn parse_with_countries(
             let leader = field(fleet_fields, b"leader")?
                 .map(typed_handle)
                 .transpose()?;
-            if pack.fleet_leaders.insert(fleet, leader).is_some() {
-                return Err(invalid("duplicate full fleet handle in save"));
-            }
-            for task_item in fleet_fields
-                .iter()
-                .filter(|item| item.key.as_deref() == Some(b"task_force"))
-            {
+            insert_unique(&mut pack.fleet_leaders, fleet, leader, "duplicate full fleet handle in save")?;
+            for task_item in keyed(fleet_fields, b"task_force") {
                 let task_fields = block(&task_item.value)?;
                 let id = object_id(task_fields)?;
                 let mission = field(task_fields, b"mission")?
@@ -128,9 +115,7 @@ pub(super) fn parse_with_countries(
                         .map(|value| integer(scalar(value)?))
                         .transpose()?,
                 };
-                if pack.task_forces.insert(id, task).is_some() {
-                    return Err(invalid("duplicate full task force handle in save"));
-                }
+                insert_unique(&mut pack.task_forces, id, task, "duplicate full task force handle in save")?;
             }
         }
     }

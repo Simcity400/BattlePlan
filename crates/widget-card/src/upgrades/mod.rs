@@ -27,17 +27,12 @@ impl Family for Upgrades {
     type State = UpgradesState;
     type Layout = UpgradesLayout;
     type Target = UpgradesTarget;
-    type Hover = Option<UpgradesTarget>;
 
     fn retime(_: &UpgradesModel, _: &UpgradesLayout, hour: i32) -> Option<UpgradesDelta> {
         Some(UpgradesDelta { hour: Some(hour), ..UpgradesDelta::default() })
     }
 
-    fn layout(model: &UpgradesModel, next: Option<&UpgradesModel>, state: &UpgradesState, body: Rect, cx: &Ctx<'_>) -> UpgradesLayout {
-        layout::layout(model, next, state, body, cx)
-    }
-
-    fn relayout(model: &UpgradesModel, next: Option<&UpgradesModel>, state: &UpgradesState, body: Rect, cx: &Ctx<'_>, _: Previous<'_, Upgrades>) -> UpgradesLayout {
+    fn layout(model: &UpgradesModel, next: Option<&UpgradesModel>, state: &UpgradesState, body: Rect, cx: &Ctx<'_>, _: Option<Previous<'_, Upgrades>>) -> UpgradesLayout {
         layout::layout(model, next, state, body, cx)
     }
 
@@ -57,26 +52,12 @@ impl Family for Upgrades {
         (UpgradesState { list }, intents)
     }
 
-    fn hover(state: &UpgradesState) -> Option<UpgradesTarget> {
-        state.list.hover.clone()
-    }
-
-    fn hovered(state: &UpgradesState, hover: Option<UpgradesTarget>) -> UpgradesState {
-        let mut state = state.clone();
-        state.list.hover = hover;
-        state
-    }
-
-    fn rest(_: &UpgradesModel, _: &UpgradesLayout, _: &Option<UpgradesTarget>, rest: &widget_core::Rest<UpgradesTarget>) -> Option<UpgradesTarget> {
-        rest.over.as_ref().map(|h| h.target.clone())
+    fn list(state: &mut UpgradesState) -> Option<&mut widget_core::ListState<UpgradesTarget>> {
+        Some(&mut state.list)
     }
 
     fn pointed(_: &UpgradesModel, state: &UpgradesState, layout: &UpgradesLayout) -> Option<UpgradesTarget> {
         state.list.pointed(layout)
-    }
-
-    fn scroll(state: &mut UpgradesState) -> Option<&mut widget_core::Scroll> {
-        Some(&mut state.list.scroll)
     }
 
     fn settle(_: &UpgradesModel, layout: &UpgradesLayout, state: &UpgradesState) -> UpgradesState {

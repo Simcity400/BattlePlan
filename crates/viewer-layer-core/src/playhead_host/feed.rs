@@ -26,7 +26,7 @@ pub struct ReaderClock {
 
 impl ReaderClock {
     pub fn new(first: Hour, last: Hour, hour: Hour) -> Self {
-        let speed = playhead::Settings::default().speed;
+        let speed = 1440.0;
         let clock = Self { clock: Mutex::new(Clock::new(first, last, speed)), epoch: AtomicU64::new(0), pace: Mutex::new((speed, step_rate())), first, last, anchors: Anchors::default() };
         Clocks::seek(&clock, hour);
         clock

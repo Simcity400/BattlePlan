@@ -47,10 +47,7 @@ impl ProvinceField {
         };
         for (id, value) in changes {
             if id >= self.len() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "province plane edit is out of bounds",
-                ));
+                return Err(crate::invalid("province plane edit is out of bounds"));
             }
             let mut page = pages.get(&(id / PAGE)).copied().unwrap_or(ZERO);
             if page[id % PAGE] == value {

@@ -19,6 +19,7 @@ use widget_data::{Art, Fact, Format, Formatted, Look, TextValue, Value};
 use crate::meter::MeterModel;
 
 use super::model::{CardSpec, FLAG_KEY, Hero, HeroLook, ItemLook, RowKind, StateMark, col, profile, then_key, tip};
+use crate::bars::ratio::fixed;
 
 pub const CHANGE_PARTIAL: &str = "The change is not shown as a figure, because a reading it compares is only partly recorded:";
 pub const CHANGE_TOO_LARGE: &str = "The change is too large to work out exactly.";
@@ -29,10 +30,6 @@ pub const MORE: &str = "more";
 const PICTURE: &str = "Picture";
 pub const SUB_JOIN: &str = " \u{00b7} ";
 pub const LEAD_PROBE: &str = "100%";
-
-fn fixed(text: &'static str) -> Reason {
-    Reason::new(text).expect("a fixed reason")
-}
 
 pub fn text_of(t: &TextValue, figure: &str) -> Formatted {
     format_text(t, &FormatOptions { figure: Some(figure), ..FormatOptions::default() })

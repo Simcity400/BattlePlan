@@ -30,6 +30,13 @@ impl Token {
     pub fn is_rejected(&self) -> bool {
         matches!(self, Self::Rejected)
     }
+
+    pub fn key(&self) -> String {
+        match self {
+            Self::Rejected => "\0".to_owned(),
+            Self::Name(name) => String::from_utf8_lossy(name).into_owned(),
+        }
+    }
 }
 
 pub fn first<'a, T>(entries: impl IntoIterator<Item = (&'a Token, T)>, token: &Token) -> Option<T> {

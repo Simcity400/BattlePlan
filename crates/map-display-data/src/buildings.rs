@@ -124,10 +124,7 @@ impl SlotChunks {
     }
     pub fn inserted(&self, index: usize, chunk: Retained<Vec<Slot>>) -> io::Result<Self> {
         if index > self.len() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "building chunk directory has a gap",
-            ));
+            return Err(crate::invalid("building chunk directory has a gap"));
         }
         Ok(self.with_values(self.0.inserted(index, chunk)?))
     }
@@ -135,10 +132,7 @@ impl SlotChunks {
         let mut len = self.len();
         for (index, value) in edits {
             if value.is_none() || *index > len {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "building chunk directory has a gap",
-                ));
+                return Err(crate::invalid("building chunk directory has a gap"));
             }
             if *index == len {
                 len += 1;

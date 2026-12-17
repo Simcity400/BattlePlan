@@ -7,7 +7,7 @@ use widget_data::{Fixed, Text, TextValue, Value};
 use crate::descriptor::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, TAG};
 use crate::fold::{Dataset, Fold, HOLDER_TABLES, Hour, Input, Seed, Stored};
 use crate::rows::{Population, reason};
-use crate::state::{Shown, State};
+use crate::state::Shown;
 use crate::tenures::{Tenure, Tenures};
 use crate::Identities;
 
@@ -161,42 +161,11 @@ impl Fold for HolderHistory {
         self.advance(hour);
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+    fn table(&self) -> &dyn crate::ShownOut {
+        &self.shown
     }
 
-    fn take_changed(&mut self, out: &mut crate::Changed) -> bool {
-        self.shown.take_changed(out)
-    }
-
-
-    fn settle(&mut self) -> bool {
-
-        self.shown.settle()
-
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> crate::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn crate::ShownOut {
+        &mut self.shown
     }
 }

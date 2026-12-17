@@ -942,7 +942,7 @@ pub fn listed(names: &[String]) -> Option<String> {
 fn met(reason: &Reason, options: &FormatOptions<'_>) {
     crate::missing::met_reason(reason, None);
     if let Some(figure) = options.figure {
-        crate::missing::met_as(figure, reason.as_str(), reason.cause(), None);
+        crate::missing::met_as(figure, reason.as_str(), None, None);
     }
 }
 

@@ -3241,18 +3241,8 @@ impl Instance {
         regions: bool,
         stamp: u64,
     ) -> Result<Option<Layout>, Refusals> {
-        self.layout_kept_arc(root, resources, regions, stamp)
-            .map(|layout| layout.map(|layout| (*layout).clone()))
-    }
-
-    pub fn layout_kept_arc(
-        &self,
-        root: &Element,
-        resources: &dyn Resources,
-        regions: bool,
-        stamp: u64,
-    ) -> Result<Option<std::sync::Arc<Layout>>, Refusals> {
         self.layout_kept_arc_flagged(root, resources, regions, stamp, None)
+            .map(|layout| layout.map(|layout| (*layout).clone()))
     }
 
     pub fn layout_kept_arc_flagged(

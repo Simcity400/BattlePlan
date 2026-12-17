@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use dataset::fold::{self, Dataset, Facts, Fold, Holders, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars};
 use dataset::rows::{Population, reason};
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, TAG};
 use game_model::war_overview::{self, LEND_LEASE_FACTORS, LEND_LEASE_SECTION, Ledger, LedgerGap};
 use game_model::war_participation::{DeliveryHistory, Scores};
 use replay_data::rows::TableId;
@@ -153,7 +153,7 @@ pub fn fixed5(raw: i64) -> Value {
     Fixed::new(i128::from(raw), 5).map_or_else(|_| Value::NotRecorded(reason("The recorded figure cannot be shown exactly")), Value::known)
 }
 
-fn integer<T: Into<i128>>(value: T) -> Cell {
+pub(crate) fn integer<T: Into<i128>>(value: T) -> Cell {
     Cell::Value(Value::known(Fixed::integer(value.into())))
 }
 
@@ -447,7 +447,6 @@ impl Fold for WarContributions {
         self.shown.take_changed(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.active_wars.settle();
@@ -456,28 +455,12 @@ impl Fold for WarContributions {
 
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {

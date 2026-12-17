@@ -1,5 +1,6 @@
 
 use eframe::{egui, wgpu};
+use viewer_layer_core::playhead_host::lock;
 use std::{
     io,
     sync::{Arc, Mutex, mpsc},
@@ -45,9 +46,7 @@ pub struct Inputs {
 
 impl Window {
     pub(crate) fn take_surface(&self) -> Result<wgpu::Surface<'static>, String> {
-        self.surface
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        lock(&self.surface)
             .take()
             .unwrap_or_else(|| Err("The map’s window gave its surface away already".into()))
     }

@@ -6,10 +6,11 @@ use dataset::designs::{self, Design, Designs};
 use dataset::fold::{Fold, HOLDER_TABLES, Holders, Hour, In, Input};
 use dataset::rows::{Population, reason};
 use dataset::definitions::Definitions;
-use dataset::{Descriptor, Names, Shown, State};
+use dataset::{Descriptor, Names, Shown};
 use replay_data::rows::{MarketPool, TableId};
 use widget_data::model::{Cell, Column, RowKey};
-use widget_data::{Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_data::{Fixed, Format, NumberFormat, TextValue, Value};
+pub use dataset::designs::{not_recorded, text};
 
 pub const FIXED5: u8 = 5;
 
@@ -35,14 +36,6 @@ pub const OWN: usize = BASE.len();
 const DESIGNS: usize = HOLDER_TABLES.len();
 
 pub const NO_COUNTRY: &str = "The recording names no country here";
-
-pub fn text(value: &str) -> TextValue {
-    Text::new(value).map_or_else(|_| TextValue::NotRecorded(reason("This text is blank in the recording")), TextValue::Known)
-}
-
-pub fn not_recorded(why: &str) -> TextValue {
-    TextValue::NotRecorded(reason(why))
-}
 
 pub fn fixed(raw: i64, scale: u8) -> Value {
     Fixed::from_i64(raw, scale).map_or_else(|_| Value::NotRecorded(reason("The recorded figure is out of range")), Value::known)
@@ -432,35 +425,15 @@ impl<R: Rows> Fold for Market<R> {
         self.refuse(why.to_owned());
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
-        self.shown.take_changed(out)
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
-    fn settle(&mut self) -> bool {
-        self.shown.settle()
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
+    fn state(&self) -> std::sync::Arc<dataset::State> {
+        std::sync::Arc::new(Fold::shown(self).clone())
     }
 }

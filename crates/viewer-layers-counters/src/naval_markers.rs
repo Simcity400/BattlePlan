@@ -586,10 +586,6 @@ impl Layer for NavalMarkers {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
-        self.compose_with(mirrors, &Upstream::new(&[]))
-    }
-
     fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
         let made = self.made;
         self.all = true;
@@ -598,7 +594,7 @@ impl Layer for NavalMarkers {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         if step.gap() || self.columns.is_none() || self.hidden || self.refused.is_some() {
             return;
         }
@@ -610,10 +606,6 @@ impl Layer for NavalMarkers {
             }
             self.apply_table(TableId::ALL[changes.table()], changes, mirrors);
         }
-    }
-
-    fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
-        self.settle_with(mirrors, &Upstream::new(&[]), settling)
     }
 
     fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
@@ -640,9 +632,5 @@ impl Layer for NavalMarkers {
                 + (values.live.len() + values.gated.len()) * 24
         });
         values + self.watched.capacity() * 16 + self.kept.len() * 32 + self.kept_owed.bytes() + self.flags.as_ref().map_or(0, |(flags, _)| flags.len() * 32)
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }

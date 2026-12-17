@@ -298,13 +298,7 @@ impl SeaBed {
     }
 }
 
-pub fn extent(size: [u32; 2]) -> wgpu::Extent3d {
-    wgpu::Extent3d {
-        width: size[0],
-        height: size[1],
-        depth_or_array_layers: 1,
-    }
-}
+pub use shader_pipeline::gpu::extent;
 
 pub fn texture_entry(
     binding: u32,

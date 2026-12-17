@@ -27,8 +27,7 @@ impl crate::Family for Family {
     type State = ();
     type Layout = ();
     type Target = ();
-    type Hover = ();
-    fn layout(_: &Self::Model, _: Option<&Self::Model>, _: &(), _: Rect, _: &Ctx<'_>) {}
+    fn layout(_: &Self::Model, _: Option<&Self::Model>, _: &(), _: Rect, _: &Ctx<'_>, _: Option<crate::Previous<'_, Self>>) {}
     fn marks(_: &Self::Model, _: &(), _: &(), _: &Ctx<'_>, _: &mut crate::Out<()>) {}
     fn reduce(_: &Self::Model, _: &(), _: &(), _: &crate::Input<()>, _: &Ctx<'_>) -> ((), Vec<Intent>) { ((), Vec::new()) }
     fn pointed(_: &Self::Model, _: &(), _: &()) -> Option<()> { None }

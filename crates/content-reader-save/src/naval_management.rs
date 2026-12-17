@@ -1,5 +1,5 @@
 use super::{
-    CountriesView, Item, block, boolean, bytes, field, integer, invalid, object_id, scalar,
+    CountriesView, Item, block, boolean, bytes, field, keyed, integer, invalid, optional_integer, insert_unique, object_id, scalar,
     typed_handle,
 };
 use std::{collections::BTreeMap, io};
@@ -61,11 +61,6 @@ pub struct Base {
     pub ships: Vec<u64>,
 }
 
-fn number<T: std::str::FromStr>(items: &[Item], key: &[u8]) -> io::Result<Option<T>> {
-    field(items, key)?
-        .map(|value| integer(scalar(value)?))
-        .transpose()
-}
 fn flag(items: &[Item], key: &[u8]) -> io::Result<Option<bool>> {
     field(items, key)?.map(boolean).transpose()
 }
@@ -136,13 +131,13 @@ pub(super) fn parse_with_countries(
         let mut country = Country::default();
         if let Some(production) = field(items, b"production")? {
             country.max_factories_for_repair =
-                number(block(production)?, b"max_factories_for_repair")?;
+                optional_integer(block(production)?, b"max_factories_for_repair")?;
         }
         if let Some(navy) = field(items, b"strategic_navy")? {
             let navy = block(navy)?;
             country.max_allowed_dockyards_to_repair =
-                number(navy, b"max_allowed_dockyards_to_repair")?;
-            country.num_used_dockyards = number(navy, b"num_used_dockyards")?;
+                optional_integer(navy, b"max_allowed_dockyards_to_repair")?;
+            country.num_used_dockyards = optional_integer(navy, b"num_used_dockyards")?;
             if let Some(bases) = field(navy, b"naval_base")? {
                 for entry in block(bases)? {
                     let province = integer(
@@ -171,15 +166,13 @@ pub(super) fn parse_with_countries(
                     output.bases.push(Base {
                         country: tag.to_vec(),
                         province,
-                        priority: number(base, b"priority")?.unwrap_or(1),
+                        priority: optional_integer(base, b"priority")?.unwrap_or(1),
                         ships,
                     });
                 }
             }
         }
-        if output.countries.insert(tag.to_vec(), country).is_some() {
-            return Err(invalid("duplicate naval repair country"));
-        }
+        insert_unique(&mut output.countries, tag.to_vec(), country, "duplicate naval repair country")?;
         let Some(units) = field(items, b"units")? else {
             continue;
         };
@@ -201,22 +194,17 @@ pub(super) fn parse_with_countries(
             {
                 return Err(invalid("duplicate naval repair fleet"));
             }
-            for task in fleet
-                .iter()
-                .filter(|item| item.key.as_deref() == Some(b"task_force"))
-            {
+            for task in keyed(fleet, b"task_force") {
                 let task = block(&task.value)?;
                 let row = TaskForce {
                     country: tag.to_vec(),
-                    repair_mode: number(task, b"repair_mode")?,
+                    repair_mode: optional_integer(task, b"repair_mode")?,
                     merge_after_repair: reference(task, b"merge_with_after_repair")?,
-                    repair_children: task
-                        .iter()
-                        .filter(|item| item.key.as_deref() == Some(b"repair_child"))
+                    repair_children: keyed(task, b"repair_child")
                         .map(|item| typed_handle(&item.value))
                         .collect::<io::Result<Vec<_>>>()?,
                     repair_split: flag(task, b"repair_split")?.unwrap_or(false),
-                    repair_target: number(task, b"repair_target")?,
+                    repair_target: optional_integer(task, b"repair_target")?,
                     auto_reinforcement: flag(task, b"auto_reinforcement")?.unwrap_or(false),
                     refit_variant: reference(task, b"refit_equipment_variant")?,
                     refit_after_repair: reference(task, b"refit_to_variant_after_repair")?,
@@ -224,13 +212,8 @@ pub(super) fn parse_with_countries(
                         .map(|value| composition(block(value)?))
                         .transpose()?,
                 };
-                if output.task_forces.insert(object_id(task)?, row).is_some() {
-                    return Err(invalid("duplicate naval repair task force"));
-                }
-                for ship in task
-                    .iter()
-                    .filter(|item| item.key.as_deref() == Some(b"ship"))
-                {
+                insert_unique(&mut output.task_forces, object_id(task)?, row, "duplicate naval repair task force")?;
+                for ship in keyed(task, b"ship") {
                     let ship = block(&ship.value)?;
                     if output
                         .ships

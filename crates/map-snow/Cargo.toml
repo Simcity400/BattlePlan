@@ -18,7 +18,6 @@ content-reader-layers.workspace = true
 content-reader-map.workspace = true
 content-reader-parser.workspace = true
 map-display-data.workspace = true
-product-codec.workspace = true
 content-reader-image.workspace = true
 content-reader-regions.workspace = true
 replay-data.workspace = true

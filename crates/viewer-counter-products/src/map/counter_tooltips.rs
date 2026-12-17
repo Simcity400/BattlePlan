@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use viewer_foundation::tooltip_text::country_localised;
 mod ability;
 mod air_base_transfer;
@@ -356,20 +357,14 @@ impl<'a> Context<'a> {
     }
 
     fn division(&self, id: u64) -> Result<&'a DivisionRow, String> {
-        let rows = self
-            .frame
-            .complete::<tables::Divisions>()
-            .map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::Divisions>(self.frame)?;
         rows.binary_search_by_key(&id, |row| row.id)
             .map(|i| &rows[i])
             .map_err(|_| format!("Divisions division {id} is absent"))
     }
 
     fn orders_group(&self, handle: u64) -> Result<&'a replay_data::rows::OrdersGroupRow, String> {
-        let rows = self
-            .frame
-            .complete::<tables::OrdersGroups>()
-            .map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::OrdersGroups>(self.frame)?;
         rows.binary_search_by_key(&handle, |row| row.handle)
             .map(|index| &rows[index])
             .map_err(|_| format!("OrdersGroups group {handle} is absent"))
@@ -379,30 +374,21 @@ impl<'a> Context<'a> {
         &self,
         handle: u64,
     ) -> Result<&'a replay_data::rows::OrdersGroupCounterInputRow, String> {
-        let rows = self
-            .frame
-            .complete::<tables::OrdersGroupCounterInputs>()
-            .map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::OrdersGroupCounterInputs>(self.frame)?;
         rows.binary_search_by_key(&handle, |row| row.group)
             .map(|index| &rows[index])
             .map_err(|_| format!("OrdersGroupCounterInputs group {handle} is absent"))
     }
 
     fn status(&self, id: u64) -> Result<&'a DivisionStatusRow, String> {
-        let rows = self
-            .frame
-            .complete::<tables::DivisionStatus>()
-            .map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::DivisionStatus>(self.frame)?;
         rows.binary_search_by_key(&id, |row| row.division)
             .map(|i| &rows[i])
             .map_err(|_| format!("DivisionStatus division {id} is absent"))
     }
 
     fn maxima(&self, id: u64) -> Result<[i64; 2], String> {
-        let rows = self
-            .frame
-            .complete::<tables::DivisionPanelStats>()
-            .map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::DivisionPanelStats>(self.frame)?;
         let panel = rows
             .binary_search_by_key(&id, |row| row.division)
             .map(|i| &rows[i])
@@ -419,10 +405,7 @@ impl<'a> Context<'a> {
     }
 
     fn movement(&self, id: u64) -> Result<&'a DivisionMovementRow, String> {
-        let rows = self
-            .frame
-            .complete::<tables::DivisionMovement>()
-            .map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::DivisionMovement>(self.frame)?;
         rows.binary_search_by_key(&id, |row| row.division)
             .map(|i| &rows[i])
             .map_err(|_| format!("DivisionMovement division {id} is absent"))
@@ -445,18 +428,12 @@ impl<'a> Context<'a> {
     }
 
     fn template(&self, handle: u64) -> Result<(u32, String), String> {
-        let rows = self
-            .frame
-            .complete::<tables::DivisionTemplates>()
-            .map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::DivisionTemplates>(self.frame)?;
         let row = rows
             .binary_search_by_key(&handle, |row| row.template)
             .map(|i| &rows[i])
             .map_err(|_| format!("DivisionTemplates template {handle} is absent"))?;
-        let icons = self
-            .frame
-            .complete::<tables::DivisionTemplateIcons>()
-            .map_err(|e| e.to_string())?;
+        let icons = whole_rows::<tables::DivisionTemplateIcons>(self.frame)?;
         let icon = icons
             .binary_search_by_key(&handle, |icon| icon.template)
             .map(|i| &icons[i])
@@ -472,10 +449,7 @@ impl<'a> Context<'a> {
         let name = if !name_key.is_empty() {
             let key =
                 std::str::from_utf8(name_key).map_err(|_| "template name key is not UTF-8")?;
-            let countries = self
-                .frame
-                .complete::<tables::Countries>()
-                .map_err(|e| e.to_string())?;
+            let countries = whole_rows::<tables::Countries>(self.frame)?;
             let country = countries
                 .binary_search_by_key(&raw, |country| country.id)
                 .map(|i| &countries[i])
@@ -567,10 +541,7 @@ impl<'a> Context<'a> {
     }
 
     fn leader_name(&self, handle: u64) -> Result<String, String> {
-        let leaders = self
-            .frame
-            .complete::<tables::UnitLeaders>()
-            .map_err(|e| e.to_string())?;
+        let leaders = whole_rows::<tables::UnitLeaders>(self.frame)?;
         let leader = leaders
             .iter()
             .find(|row| u64::from(row.id) << 32 | u64::from(row.reference_type) == handle)
@@ -882,9 +853,7 @@ impl<'a> Batch<'a> {
             comms_max_distance: content.comms_max_distance.clone(),
             frame,
             vision,
-            links: frame
-                .complete::<tables::CountryLinks>()
-                .map_err(|e| e.to_string()),
+            links: whole_rows::<tables::CountryLinks>(frame),
         };
         Self {
             context,
@@ -895,16 +864,8 @@ impl<'a> Batch<'a> {
     pub fn build_air_base(&self, province: u32, kind: i32, selected: &[u64]) -> Tooltip {
         let mut out = Tooltip::default();
         let base = (|| {
-            let rows = self
-                .context
-                .frame
-                .complete::<tables::AirBases>()
-                .map_err(|e| e.to_string())?;
-            let provinces = self
-                .context
-                .frame
-                .complete::<tables::Provinces>()
-                .map_err(|e| e.to_string())?;
+            let rows = whole_rows::<tables::AirBases>(self.context.frame)?;
+            let provinces = whole_rows::<tables::Provinces>(self.context.frame)?;
             let state = provinces
                 .iter()
                 .find(|row| row.id == province)
@@ -1050,10 +1011,7 @@ fn ordinary_destination(context: &Context<'_>, path: &[u32], count: u32) -> Resu
     let Some(&last) = path.last().filter(|&&last| last != 0) else {
         return Ok(false);
     };
-    let provinces = context
-        .frame
-        .complete::<tables::Provinces>()
-        .map_err(|error| error.to_string())?;
+    let provinces = whole_rows::<tables::Provinces>(context.frame)?;
     Ok(provinces.binary_search_by_key(&last, |row| row.id).is_ok())
 }
 
@@ -1217,9 +1175,7 @@ fn army_list(context: &Context<'_>, members: &[u64], first: u64, nato: bool, out
                         if division.reveal_skip == 0 {
                             return Ok(String::new());
                         }
-                        let icons = frame
-                            .complete::<tables::ArmyIconInputs>()
-                            .map_err(|e| e.to_string())?;
+                        let icons = whole_rows::<tables::ArmyIconInputs>(frame)?;
                         let icon = icons
                             .binary_search_by_key(&first, |row| row.division)
                             .map(|i| &icons[i])

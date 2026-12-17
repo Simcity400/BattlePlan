@@ -14,6 +14,7 @@ use widget_data::{Art, Bound, Text, TextValue, Value};
 use widget_models::table::{Feed, TableBuilder, TableModel, Who, feed as key};
 
 use crate::feed::{AIR_ACE_EVENT, BECAME_SUBJECT, CAPITULATED, FACTION_JOINED, FACTION_LEFT, FEED_LOG, NUCLEAR_STRIKE, PEACE, WAR_STARTED, column};
+use crate::feed_log_views::hour_of;
 
 pub const NO_EVENTS: &str = "No Matching Events";
 pub const NO_EVENTS_UNFILTERED: &str = "No Events";
@@ -122,13 +123,6 @@ fn picture(cell: &Cell) -> Option<Art> {
     match cell {
         Cell::Art(art) => Some(art.clone()),
         _ => None,
-    }
-}
-
-fn hour_of(cell: &Cell, born: i32) -> i32 {
-    match cell {
-        Cell::Int(at) => i32::try_from(*at).unwrap_or(born),
-        _ => born,
     }
 }
 

@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::localise;
 use content_reader_localisation::localisation::{Argument as Arg, Localisation};
 use replay_data::rows::{StateFlagRow, tables};
@@ -64,13 +65,9 @@ pub(super) fn build(
     {
         return Ok(String::new());
     }
-    let states = frame
-        .complete::<tables::States>()
-        .map_err(|e| e.to_string())?;
+    let states = whole_rows::<tables::States>(frame)?;
     let states: BTreeMap<_, _> = states.iter().map(|row| (row.id, row)).collect();
-    let countries = frame
-        .complete::<tables::Countries>()
-        .map_err(|e| e.to_string())?;
+    let countries = whole_rows::<tables::Countries>(frame)?;
     let countries: BTreeMap<_, _> = countries
         .iter()
         .map(|row| (row.canonical_slot, row))

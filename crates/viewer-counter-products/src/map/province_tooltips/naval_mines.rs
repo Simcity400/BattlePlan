@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use dashboard_effects::ScriptedEffects;
 use super::inputs::Names;
 use super::{Arg, Tooltip, counter_content};
@@ -91,9 +92,7 @@ pub fn enemy_share(
     vision: &Vision,
     region: u32,
 ) -> Fact<i64> {
-    let links: BTreeMap<u32, u32> = frame
-        .complete::<tables::CountryLinks>()
-        .map_err(|e| e.to_string())?
+    let links: BTreeMap<u32, u32> = whole_rows::<tables::CountryLinks>(frame)?
         .iter()
         .map(|row| (row.id, row.canonical_slot))
         .collect();
@@ -136,19 +135,14 @@ impl Inputs<'_> {
         }
     }
     fn raw(&self) -> Fact<u32> {
-        self.frame
-            .complete::<tables::Countries>()
-            .map_err(|e| e.to_string())?
+        whole_rows::<tables::Countries>(self.frame)?
             .iter()
             .find(|row| row.canonical_slot == self.vision.ours())
             .map(|row| row.id)
             .ok_or_else(|| "mine summary viewing country is unavailable".into())
     }
     fn positive_states(&self, raw: u32) -> Fact<bool> {
-        Ok(self
-            .frame
-            .complete::<tables::CountryCounterInputs>()
-            .map_err(|e| e.to_string())?
+        Ok(whole_rows::<tables::CountryCounterInputs>(self.frame)?
             .iter()
             .find(|row| self.slot(row.country) == self.slot(raw))
             .ok_or("mine summary owned-state count is unavailable")?
@@ -166,10 +160,7 @@ impl Inputs<'_> {
         let levels = Levels::read(self.frame, &self.links)?;
         let enemies = raw_roster(self.frame, self.vision.ours(), AirCountryRelationRow::ENEMY)?;
         let allies = raw_roster(self.frame, self.vision.ours(), AirCountryRelationRow::ALLY)?;
-        let incidents = self
-            .frame
-            .complete::<tables::NavalAccidentReports>()
-            .map_err(|e| e.to_string())?;
+        let incidents = whole_rows::<tables::NavalAccidentReports>(self.frame)?;
         let grouping = NativeRelations::read(self.frame, &self.links).map_err(|e| e.to_string())?;
         let mut ours = Side {
             mines: levels.amount(raw, self.region)?,
@@ -236,10 +227,7 @@ impl Inputs<'_> {
                 .iter()
                 .map(|&raw| self.slot(raw))
                 .collect::<Fact<BTreeSet<_>>>()?;
-            let mut countries: Vec<_> = self
-                .frame
-                .complete::<tables::Countries>()
-                .map_err(|e| e.to_string())?
+            let mut countries: Vec<_> = whole_rows::<tables::Countries>(self.frame)?
                 .iter()
                 .collect();
             countries.sort_by_key(|row| row.canonical_slot);
@@ -328,10 +316,7 @@ impl Inputs<'_> {
             if enemy as i32 <= 0 || !self.positive_states(enemy)? {
                 continue;
             }
-            let row = self
-                .frame
-                .complete::<tables::Capitulation>()
-                .map_err(|e| e.to_string())?
+            let row = whole_rows::<tables::Capitulation>(self.frame)?
                 .iter()
                 .find(|row| self.slot(row.country) == self.slot(enemy))
                 .ok_or("mine penalty enemy capitulation is unavailable")?;
@@ -352,10 +337,7 @@ impl Inputs<'_> {
             return Ok(0);
         }
         let weighted_intel = guarded_fraction(weighted_intel, amount, 0);
-        let row = self
-            .frame
-            .complete::<tables::CountryCounterInputs>()
-            .map_err(|e| e.to_string())?
+        let row = whole_rows::<tables::CountryCounterInputs>(self.frame)?
             .iter()
             .find(|row| self.slot(row.country) == self.slot(raw))
             .ok_or("mine penalty country accumulator is unavailable")?;
@@ -366,17 +348,11 @@ impl Inputs<'_> {
             .ok_or("mine reduction accumulator census was refused")?;
         let mut reduction = if let Some(raw_reduction) = raw_reduction {
             let key = engine_executable::modifier_keys::NAVAL_MINES_EFFECT_REDUCTION;
-            let definition = self
-                .frame
-                .complete::<tables::ModifierDefinitions>()
-                .map_err(|e| e.to_string())?
+            let definition = whole_rows::<tables::ModifierDefinitions>(self.frame)?
                 .iter()
                 .find(|row| row.index == key)
                 .ok_or("mine reduction modifier definition is unavailable")?;
-            let mask = self
-                .frame
-                .complete::<tables::SimulationFeatures>()
-                .map_err(|e| e.to_string())?
+            let mask = whole_rows::<tables::SimulationFeatures>(self.frame)?
                 .first()
                 .map(|row| row.dlc_mask);
             replay_derive::naval_mission_derive::effective(definition, mask, Some(raw_reduction))
@@ -403,10 +379,7 @@ impl Inputs<'_> {
         }
         let owner = self.slot(source)?;
         let target = self.slot(target)?;
-        let rows = self
-            .frame
-            .complete::<tables::CountryIntel>()
-            .map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::CountryIntel>(self.frame)?;
         let mut count = 0_u32;
         let mut value = 0;
         for row in rows {

@@ -1,5 +1,5 @@
 
-use viewer_layer_core::layers::{Carried, Settling, Dirty, Gpu, Inputs, Layer, Num, View};
+use viewer_layer_core::layers::{Carried, Settling, Dirty, Gpu, Inputs, Layer, Num, Upstream, View};
 use viewer_layer_core::playhead_host::mirror::{Mirror, Mirrors, UNREAD_REASON};
 use playhead::{Step, changes::Changes};
 use replay_columnar::{manifest::Status, store::Value};
@@ -187,30 +187,6 @@ impl Strikes {
             self.whole = true;
         }
     }
-
-    pub fn differ(&self, other: &Self) -> (u64, Option<String>) {
-        differ_impacts(&self.product(), &other.product())
-    }
-}
-
-pub fn differ_impacts(a: &Impacts, b: &Impacts) -> (u64, Option<String>) {
-    let mut differing = 0;
-    let mut first = None;
-    if a.impacts.len() != b.impacts.len() {
-        differing += 1;
-        first = Some(format!("{} impacts against {}", a.impacts.len(), b.impacts.len()));
-    }
-    for (x, y) in a.impacts.iter().zip(&b.impacts) {
-        if x != y {
-            differing += 1;
-            first.get_or_insert_with(|| format!("{x:?} against {y:?}"));
-        }
-    }
-    if a.refused != b.refused {
-        differing += 1;
-        first.get_or_insert_with(|| format!("refusals: {:?} against {:?}", a.refused, b.refused));
-    }
-    (differing, first)
 }
 
 impl Layer for Strikes {
@@ -229,18 +205,18 @@ impl Layer for Strikes {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
         let marked = self.marked;
         self.whole = true;
         self.events.clear();
         self.unplaced_events = 0;
         self.reset = true;
-        self.settle(mirrors, Settling::Whole)?;
+        self.settle_with(mirrors, upstream, Settling::Whole)?;
         self.marked = marked;
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         if self.columns.is_none() {
             return;
         }
@@ -253,7 +229,7 @@ impl Layer for Strikes {
         }
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
+    fn settle_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
         self.frame += 1;
         if self.columns.is_none() {
             return Ok(());
@@ -302,9 +278,5 @@ impl Layer for Strikes {
 
     fn held(&self) -> usize {
         self.placed.capacity() * size_of::<Placed>() + (self.impacts.capacity() + self.events.capacity()) * size_of::<Option<Impact>>() + self.dirty.bytes()
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }

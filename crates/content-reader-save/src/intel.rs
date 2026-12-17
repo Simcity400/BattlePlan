@@ -2,7 +2,7 @@
 use std::{collections::BTreeMap, io};
 
 use super::{
-    Decimal, GameDate, block, boolean, bytes, decimal, field, integer, invalid, required_block,
+    Decimal, GameDate, block, boolean, bytes, decimal, field, keyed, integer, invalid, insert_unique, required_block,
     required_bytes, scalar,
 };
 use content_reader_parser::parser::{Item, Value};
@@ -306,10 +306,7 @@ fn date(items: &[Item], key: &[u8]) -> io::Result<Option<GameDate>> {
 
 fn parse_agency(items: &[Item]) -> io::Result<Agency> {
     let mut operatives = Vec::new();
-    for item in items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"operative"))
-    {
+    for item in keyed(items, b"operative") {
         operatives.push(parse_operative_entry(block(&item.value)?)?);
     }
     let active_count = i32::try_from(operatives.len())
@@ -752,10 +749,7 @@ fn parse_strategic_operatives(items: &[Item]) -> io::Result<BTreeMap<u32, Strate
         let mut networks = Vec::new();
         let mut seen_targets = std::collections::BTreeSet::new();
         let fields = block(&item.value)?;
-        for entry in fields
-            .iter()
-            .filter(|entry| entry.key.as_deref() == Some(b"intel_network"))
-        {
+        for entry in keyed(fields, b"intel_network") {
             let network = parse_intel_network_entry(block(&entry.value)?)?;
             if !seen_targets.insert(network.target.clone()) {
                 return Err(invalid(
@@ -806,9 +800,7 @@ fn parse_strategic_operatives(items: &[Item]) -> io::Result<BTreeMap<u32, Strate
                 .transpose()?
                 .unwrap_or_default(),
         };
-        if result.insert(index, operative).is_some() {
-            return Err(invalid("duplicate strategic operative index"));
-        }
+        insert_unique(&mut result, index, operative, "duplicate strategic operative index")?;
     }
     Ok(result)
 }
@@ -1077,10 +1069,7 @@ fn parse_operation_equipment(value: &Value) -> io::Result<super::air::EquipmentP
             .ok_or_else(|| invalid("operation equipment pool lacks allow_zero_entries"))?,
     )?;
     let mut entries = Vec::new();
-    for entry in fields
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"equipment"))
-    {
+    for entry in keyed(fields, b"equipment") {
         let entry = block(&entry.value)?;
         entries.push(super::air::Equipment {
             variant: super::typed_handle(
@@ -1265,10 +1254,6 @@ fn parse_incoming_actions(items: &[Item]) -> io::Result<Vec<IncomingAction>> {
     Ok(actions)
 }
 
-pub fn parse(items: &[Item]) -> io::Result<Pack> {
-    parse_with_countries(items, super::CountriesView::from_root(items)?)
-}
-
 pub(super) fn parse_with_countries(
     items: &[Item],
     countries: super::CountriesView<'_>,
@@ -1288,9 +1273,7 @@ pub(super) fn parse_with_countries(
                 let variables = field(block(&item.value)?, b"variables")?
                     .map(|value| parse_variables(block(value)?))
                     .transpose()?;
-                if states.insert(id, variables).is_some() {
-                    return Err(invalid("duplicate state id in intel save pack"));
-                }
+                insert_unique(&mut states, id, variables, "duplicate state id in intel save pack")?;
             }
             Ok::<_, io::Error>(states)
         })
@@ -1336,9 +1319,7 @@ pub(super) fn parse_with_countries(
                 .map(|value| parse_operations(block(value)?))
                 .transpose()?,
         };
-        if countries.insert(tag.to_vec(), country).is_some() {
-            return Err(invalid("duplicate country tag in intel save pack"));
-        }
+        insert_unique(&mut countries, tag.to_vec(), country, "duplicate country tag in intel save pack")?;
     }
     Ok(Pack {
         countries,

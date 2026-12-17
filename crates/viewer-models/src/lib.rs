@@ -2306,10 +2306,6 @@ impl ModelPass {
         self.pose_epoch += 1;
     }
 
-    pub fn judge_poses(&self, animation_time: f32, interval: f32) {
-        crate::poses::judge(self.label, &self.posed, animation_time, interval);
-    }
-
     fn shader_library(&self, mesh: usize) -> usize {
         usize::from(self.alternatives.values().any(|&slot| slot == mesh))
     }
@@ -3361,7 +3357,7 @@ impl ModelPass {
         }
         let why = format!("refused actor {name}: {reason}");
         count(Count::RefusedActors, 1);
-        if crate::profiling_refusals() {
+        if viewer_runtime::profile_writer::profiling() {
             let mut named = REFUSALS.lock().unwrap_or_else(|error| error.into_inner());
             *named.entry(format!("{} {why}", self.label)).or_default() += 1;
         }
@@ -3870,10 +3866,6 @@ pub(crate) fn count(what: Count, n: u64) {
 }
 
 static REFUSALS: std::sync::Mutex<BTreeMap<String, u64>> = std::sync::Mutex::new(BTreeMap::new());
-
-fn profiling_refusals() -> bool {
-    viewer_runtime::profile_writer::profiling()
-}
 
 pub fn take_refusals() -> BTreeMap<String, u64> {
     std::mem::take(&mut *REFUSALS.lock().unwrap_or_else(|error| error.into_inner()))

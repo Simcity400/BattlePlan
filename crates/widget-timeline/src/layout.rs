@@ -778,20 +778,12 @@ fn inline_groups(model: &TimelineModel, lines: &mut [Line], cx: &Ctx<'_>) -> f32
     y
 }
 
-pub fn layout(model: &TimelineModel, next: Option<&TimelineModel>, state: &TimelineState, body: Rect, cx: &Ctx<'_>) -> TimelineLayout {
-    layout_from(model, next, state, body, cx, None)
-}
-
-pub fn relayout(model: &TimelineModel, next: Option<&TimelineModel>, state: &TimelineState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, Timeline>) -> TimelineLayout {
-    layout_from(model, next, state, body, cx, Some(previous))
-}
-
 struct Prior<'a> {
     model: &'a TimelineModel,
     layout: TimelineLayout,
 }
 
-fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &TimelineState, body: Rect, cx: &Ctx<'_>, mut previous: Option<Previous<'_, Timeline>>) -> TimelineLayout {
+pub fn layout(model: &TimelineModel, next: Option<&TimelineModel>, state: &TimelineState, body: Rect, cx: &Ctx<'_>, mut previous: Option<Previous<'_, Timeline>>) -> TimelineLayout {
     let next = next.filter(|n| facts::tweens(model, n));
     let compact = compact(model, body, cx);
     let series = series_of(model, cx.tokens);

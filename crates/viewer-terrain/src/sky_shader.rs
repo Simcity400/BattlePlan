@@ -30,72 +30,62 @@ impl Sky {
         depth: wgpu::TextureFormat,
     ) -> io::Result<Self> {
         shader_pipeline::library::with_recorded(effect, |effect| {
-            Self::build(device, effect, samples, format, depth)
-        })
-    }
-
-    fn build(
-        device: &wgpu::Device,
-        effect: &Arc<Effect>,
-        samples: u32,
-        format: wgpu::TextureFormat,
-        depth: wgpu::TextureFormat,
-    ) -> io::Result<Self> {
-        let selection = effect
-            .select("sky")
-            .map_err(refuse)?
-            .ok_or_else(|| refuse("sky technique absent; retained program unavailable"))?;
-        let compiled = effect.compiled(selection.index).map_err(refuse)?;
-        let mut state =
-            gpu::State::authored(&effect.source, &effect.source.techniques[selection.index])
-                .map_err(refuse)?;
-        state
-            .samplers
-            .retain(|slot, _| *slot == binding(0, Stage::Pixel));
-        let mut pass = gpu::Pass::packed(&compiled, &state, format, samples);
-        let attributes = compiled
-            .vertex
-            .inputs
-            .iter()
-            .map(|input| {
-                if !matches!(input.semantic.as_str(), "POSITION" | "POSITION0")
-                    || input.kind != ScalarKind::Sint
-                    || input.components > 2
-                {
-                    return Err(refuse(format!("native sky stream cannot supply {input:?}")));
-                }
-                Ok(wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Sint16x2,
-                    offset: 0,
-                    shader_location: input.location,
+            let selection = effect
+                .select("sky")
+                .map_err(refuse)?
+                .ok_or_else(|| refuse("sky technique absent; retained program unavailable"))?;
+            let compiled = effect.compiled(selection.index).map_err(refuse)?;
+            let mut state =
+                gpu::State::authored(&effect.source, &effect.source.techniques[selection.index])
+                    .map_err(refuse)?;
+            state
+                .samplers
+                .retain(|slot, _| *slot == binding(0, Stage::Pixel));
+            let mut pass = gpu::Pass::packed(&compiled, &state, format, samples);
+            let attributes = compiled
+                .vertex
+                .inputs
+                .iter()
+                .map(|input| {
+                    if !matches!(input.semantic.as_str(), "POSITION" | "POSITION0")
+                        || input.kind != ScalarKind::Sint
+                        || input.components > 2
+                    {
+                        return Err(refuse(format!("native sky stream cannot supply {input:?}")));
+                    }
+                    Ok(wgpu::VertexAttribute {
+                        format: wgpu::VertexFormat::Sint16x2,
+                        offset: 0,
+                        shader_location: input.location,
+                    })
                 })
+                .collect::<io::Result<Vec<_>>>()?;
+            pass.vertices = vec![gpu::VertexLayout {
+                stride: 4,
+                step: wgpu::VertexStepMode::Vertex,
+                attributes,
+            }];
+            let raster = RasterizerState::default();
+            let depth_state = DepthStencilState {
+                depth_write_mask: 0,
+                ..Default::default()
+            };
+            pass.primitive = gpu::primitive(&raster, wgpu::PrimitiveTopology::TriangleList).0;
+            pass.depth_stencil = Some(gpu::depth_stencil(&depth_state, &raster, depth).0);
+            let pipeline = gpu::Cache::default()
+                .get_pass(device, &selection, &state, &pass)
+                .map_err(refuse)?;
+            viewer_scene_base::shader_constants::scene(&pipeline).map_err(refuse)?;
+            let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("native sky triangle"),
+                contents: bytemuck::cast_slice(&[[3_i16, -1], [-1, -1], [-1, 3]]),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            Ok(Self {
+                clock: viewer_scene_base::shader_constants::SurfaceClock::scene(&compiled),
+                pipeline,
+                vertices,
             })
-            .collect::<io::Result<Vec<_>>>()?;
-        pass.vertices = vec![gpu::VertexLayout {
-            stride: 4,
-            step: wgpu::VertexStepMode::Vertex,
-            attributes,
-        }];
-        let raster = RasterizerState::default();
-        let depth_state = DepthStencilState {
-            depth_write_mask: 0,
-            ..Default::default()
-        };
-        pass.primitive = gpu::primitive(&raster, wgpu::PrimitiveTopology::TriangleList).0;
-        pass.depth_stencil = Some(gpu::depth_stencil(&depth_state, &raster, depth).0);
-        let pipeline = gpu::Cache::default()
-            .get_pass(device, &selection, &state, &pass)
-            .map_err(refuse)?;
-        viewer_scene_base::shader_constants::scene(&pipeline).map_err(refuse)?;
-        let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("native sky triangle"),
-            contents: bytemuck::cast_slice(&[[3_i16, -1], [-1, -1], [-1, 3]]),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        Ok(Self {
-            clock: viewer_scene_base::shader_constants::SurfaceClock::scene(&compiled),
-            pipeline,
-            vertices,
         })
     }
 

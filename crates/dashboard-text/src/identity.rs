@@ -297,31 +297,7 @@ pub struct Look {
     pub civil_war: Result<bool, String>,
 }
 
-pub const LOOK: u64 = mask::<CountryAppearanceRow>(&[
-    "name_tag",
-    "cosmetic_tag",
-    "original_tag",
-    "original_tag_reference",
-]);
-
 impl Look {
-    pub fn read<F: Tables + ?Sized>(frame: &F, row: &CountryRow) -> Option<Self> {
-        let appearances =
-            crate::triggers::refusal::complete_table::<F, tables::CountryAppearance>(frame, LOOK)
-                .ok()?;
-        let appearance = crate::triggers::refusal::reference(
-            appearances.get(u128::from(row.id)).ok().flatten(),
-            row.id != 0,
-            || {
-                crate::triggers::refusal::missing_reference(
-                    replay_data::rows::TableId::CountryAppearance,
-                    Some(crate::triggers::Store::Country(row.canonical_slot)),
-                )
-            },
-        )?;
-        Self::read_with_appearance(frame, row, &appearance)
-    }
-
     fn read_with_appearance<F: Tables + ?Sized>(
         frame: &F,
         row: &CountryRow,
@@ -359,14 +335,6 @@ impl Look {
 }
 
 impl NamingCountry {
-    #[cfg(feature = "test-support")]
-    pub fn read<F: Tables + ?Sized>(frame: &F, row: &CountryRow) -> Self {
-        Self {
-            slot: row.canonical_slot,
-            look: Look::read(frame, row),
-        }
-    }
-
     pub fn read_with_appearance<F: Tables + ?Sized>(
         frame: &F,
         row: &CountryRow,

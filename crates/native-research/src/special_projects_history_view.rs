@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dataset::rows::{holders, reason};
-use dataset::stream::{Dark, Record};
+use dataset::stream::{Record};
 use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
 use views::common::COUNTRY;
 use views::series::{HOLDERS, Labels};
 use views::{Base, Beside, Choose, Family, Gain, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View};
 use widget_data::date::format_day;
-use widget_data::model::{Cell, Darkness, Paint, Valid};
+use widget_data::model::{Cell, Paint, Valid};
 use widget_data::value::Reason;
 use widget_data::{Art, Text, TextValue, Value};
 use widget_models::timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
@@ -17,6 +17,8 @@ use crate::projects::{
     COL_ART, COL_COMPLETED_AT, COL_LOCAL, COL_NAME, COL_OWNER, COL_PROGRESS, COL_SPECIALIZATION, COL_STATE, PROJECT_HISTORY, PROJECT_NAMES, PROJECTS,
     Reading, STATE_COMPLETED, STATE_PAUSED, STATE_RUNNING, is_reading, project_lane_local, project_lane_slot,
 };
+use crate::active_research_view::known;
+use views::history::{darkness, data_paint};
 
 pub const CHOOSE: &str = "Choose a country to see its special projects.";
 const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so the chosen country cannot be followed through its slots.";
@@ -33,24 +35,6 @@ const READS: &[Read] = &[
 
 fn safe_reason(text: &str) -> Reason {
     reason(if text.trim().is_empty() { UNREASONED } else { text })
-}
-
-fn known(words: &str) -> TextValue {
-    Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason("Text could not be formatted")), TextValue::Known)
-}
-
-fn data_paint(paint: Option<Paint>) -> Option<Paint> {
-    match paint {
-        Some(Paint::Role(_)) | None => None,
-        Some(other) => Some(other),
-    }
-}
-
-fn darkness(dark: &Dark) -> Darkness {
-    match dark {
-        Dark::Gap(_) => Darkness::Gap,
-        Dark::Blind(_) => Darkness::Blind,
-    }
 }
 
 fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option<i32>, through: i32, gaps: &mut Vec<Gap>) {

@@ -4,14 +4,15 @@ use std::sync::Arc;
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::keyed::{Keyed, NameKey, Named};
-use dataset::handover::{self, Kept, Scalars, StateKey};
+use dataset::handover::{self, Kept, Scalars, StateKey, unit_of};
 use dataset::parts::{self, Row};
 use dataset::rows::{Population, reason};
 use dataset::uncounted::Uncounted;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown};
 use replay_data::rows::{BuildingBombingDamageCause, TableId};
 use widget_data::model::{Cell, CodecError, Column, Paint, Reader, Writer};
 use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use crate::aces::partial_text;
 
 pub const DIRECTION: ParamSpec = ParamSpec {
     name: "direction",
@@ -88,14 +89,6 @@ fn state_columns() -> Vec<Column> {
 
 fn known_text(value: &str) -> TextValue {
     Text::new(value).map_or_else(|_| TextValue::NotRecorded(reason("This text is blank in the recording")), TextValue::Known)
-}
-
-fn partial_text(value: &str, why: &str) -> TextValue {
-    let r = reason(why);
-    match Text::new(value) {
-        Ok(text) => TextValue::Partial { text, reason: r, bound: Bound::Partial },
-        Err(_) => TextValue::NotRecorded(r),
-    }
 }
 
 fn fixed7(raw: i128, partial: Option<&str>) -> Value {
@@ -328,10 +321,6 @@ fn ids_of(r: &mut Reader<'_>) -> Result<Vec<RowId>, CodecError> {
 }
 
 fn put_unit(_: &(), _: &mut Writer) {}
-
-fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
-    Ok(())
-}
 
 impl Bombing {
     pub fn new(dealt: bool, names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
@@ -756,7 +745,6 @@ impl Fold for Bombing {
         taken
     }
 
-
     fn settle(&mut self) -> bool {
 
         let settled = self.shown.settle();
@@ -766,28 +754,12 @@ impl Fold for Bombing {
 
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
@@ -803,10 +775,7 @@ impl Fold for Bombing {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::SHOWN, DAMAGE, TOKENS, EMITTED, UNSUPPORTED, UNCOUNTED, UNCOUNTED + 1, handover::KEYS])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the bombing damage's loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the bombing damage's loose fields are not one record")?;
         let flags = handover::read("bombing damage's fields", bytes, |r| Ok([r.bool()?, r.bool()?, r.bool()?, r.bool()?]))?;
         [self.seen_observed, self.unattributed, self.unsupported_all, self.refused] = flags;
         self.told.import();

@@ -1,5 +1,6 @@
 mod selection;
 pub use selection::assignment_checks;
+use viewer_foundation::tables::whole_rows;
 use super::{Arg, Context, Tooltip, line};
 use replay_data::rows::tables;
 use std::{cell::OnceCell, collections::BTreeMap};
@@ -69,7 +70,7 @@ pub(crate) fn pool_region(
     registry: &viewer_unit_reads::air_registry_sources::AirRegistrySources,
     base: u64,
 ) -> Result<(u32, bool), String> {
-    let provinces = frame.complete::<tables::Provinces>().map_err(|e| e.to_string())?;
+    let provinces = whole_rows::<tables::Provinces>(frame)?;
     let movement = content
         .movement
         .as_ref()
@@ -88,10 +89,10 @@ pub(crate) fn pool_region(
                     .map_err(str::to_owned)?,
             }
         } else {
-            let ships = frame.complete::<tables::Ships>().map_err(|e| e.to_string())?;
+            let ships = whole_rows::<tables::Ships>(frame)?;
             let force = match keyed(ships, base.host, |row| row.id) {
                 Some(ship) => {
-                    let forces = frame.complete::<tables::TaskForces>().map_err(|e| e.to_string())?;
+                    let forces = whole_rows::<tables::TaskForces>(frame)?;
                     keyed(forces, ship.task_force, |row| row.id)
                 }
                 None => None,
@@ -147,9 +148,7 @@ impl<'a> RegionalDetection<'a> {
         region: u32,
         updated: &'a dyn Fn(u32) -> Result<replay_data::day_night::Clock, String>,
     ) -> Result<Self, String> {
-        let links = frame
-            .complete::<tables::CountryLinks>()
-            .map_err(|e| e.to_string())?
+        let links = whole_rows::<tables::CountryLinks>(frame)?
             .iter()
             .map(|row| (row.id, row.canonical_slot))
             .collect();
@@ -240,10 +239,7 @@ fn calculate(reads: &RegionalDetection<'_>, ours: u32) -> Result<(i64, String), 
         .get(&region)
         .ok_or("strategic region content is missing")?;
     let members = &region_definition.provinces;
-    let provinces = context
-        .frame
-        .complete::<tables::Provinces>()
-        .map_err(|e| e.to_string())?;
+    let provinces = whole_rows::<tables::Provinces>(context.frame)?;
     let ours = context.ours;
     let movement = context
         .content
@@ -274,10 +270,7 @@ fn calculate(reads: &RegionalDetection<'_>, ours: u32) -> Result<(i64, String), 
         .as_ref()
         .map_err(Clone::clone)?;
     let radar = radar(context, region, members.len(), provinces)?;
-    let weather_rows = context
-        .frame
-        .complete::<tables::WeatherProvinces>()
-        .map_err(|e| e.to_string())?;
+    let weather_rows = whole_rows::<tables::WeatherProvinces>(context.frame)?;
     let mut night = 0_i64;
     for &id in members {
         let row = keyed(weather_rows, id, |row| row.id)
@@ -286,10 +279,7 @@ fn calculate(reads: &RegionalDetection<'_>, ours: u32) -> Result<(i64, String), 
             row,
             |province| (context.updated)(province),
             || {
-                context
-                    .frame
-                    .complete::<tables::SimulationFeatures>()
-                    .map_err(|e| e.to_string())?
+                whole_rows::<tables::SimulationFeatures>(context.frame)?
                     .first()
                     .ok_or("simulation features absent")?
                     .weather_suspend
@@ -300,10 +290,7 @@ fn calculate(reads: &RegionalDetection<'_>, ours: u32) -> Result<(i64, String), 
         night = night.wrapping_add(clock.night);
     }
     let mean_night = fraction(night, members.len(), 0xffff_ffff);
-    let weather = context
-        .frame
-        .complete::<tables::WeatherRegions>()
-        .map_err(|e| e.to_string())?
+    let weather = whole_rows::<tables::WeatherRegions>(context.frame)?
         .iter()
         .find(|row| row.id == region)
         .map(|row| {
@@ -318,15 +305,9 @@ fn calculate(reads: &RegionalDetection<'_>, ours: u32) -> Result<(i64, String), 
     let registered = reads
         .registered
         .get_or_init(|| {
-            let wings = context
-                .frame
-                .complete::<tables::AirWings>()
-                .map_err(|e| e.to_string())?;
+            let wings = whole_rows::<tables::AirWings>(context.frame)?;
             let mut registered = BTreeMap::<u32, Vec<(u32, &replay_data::rows::AirWingRow)>>::new();
-            for row in context
-                .frame
-                .complete::<tables::AirRegionalMissions>()
-                .map_err(|e| e.to_string())?
+            for row in whole_rows::<tables::AirRegionalMissions>(context.frame)?
             {
                 let wing = keyed(wings, row.wing, |row| row.id)
                     .ok_or("registered Air mission wing is unavailable")?;
@@ -348,10 +329,7 @@ fn calculate(reads: &RegionalDetection<'_>, ours: u32) -> Result<(i64, String), 
     let sources = &reads.sources;
     let mut missions = Vec::new();
     for &(_, wing) in registered.get(&ours).into_iter().flatten() {
-        let inputs = context
-            .frame
-            .complete::<tables::AirMissionInputs>()
-            .map_err(|e| e.to_string())?;
+        let inputs = whole_rows::<tables::AirMissionInputs>(context.frame)?;
         let input = keyed(inputs, wing.id, |row| row.wing)
             .ok_or("registered Air mission inputs are unavailable")?;
         let Some(execution) = detection::Execution::read(input)? else {
@@ -424,9 +402,7 @@ fn effective(
     if raw.is_none() {
         return Ok(0);
     }
-    let definition = frame
-        .complete::<tables::ModifierDefinitions>()
-        .map_err(|e| e.to_string())?
+    let definition = whole_rows::<tables::ModifierDefinitions>(frame)?
         .iter()
         .find(|row| row.index == key)
         .ok_or("regional Air modifier metadata is unavailable")?;
@@ -448,10 +424,7 @@ fn radar(
         .reads
         .radar_countries
         .get_or_init(|| {
-            context
-                .frame
-                .complete::<tables::CountryCounterInputs>()
-                .map_err(|e| e.to_string())?
+            whole_rows::<tables::CountryCounterInputs>(context.frame)?
                 .iter()
                 .map(|row| context.slot(row.country).map(|slot| (slot, row)))
                 .collect::<Result<BTreeMap<_, _>, _>>()
@@ -459,10 +432,7 @@ fn radar(
         .as_ref()
         .map_err(Clone::clone)?;
     let mut strength = 0_i64;
-    for group in context
-        .frame
-        .complete::<tables::RadarCoverage>()
-        .map_err(|e| e.to_string())?
+    for group in whole_rows::<tables::RadarCoverage>(context.frame)?
     {
         let covered = group
             .provinces

@@ -1,7 +1,7 @@
 use crate::{
     ProductHour,
     dependency_index::{Clock, DependencyIndex},
-    witness::{KeyText, Operand},
+    witness::Operand,
 };
 use replay_data::rows::tables;
 use std::{
@@ -112,7 +112,7 @@ struct NameAreaKey {
     states: Option<(
         Operand<content_reader_localisation::localisation::Localisation>,
         Operand<BTreeMap<u32, Result<String, String>>>,
-        KeyText,
+        Arc<str>,
     )>,
 }
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -298,10 +298,7 @@ impl ProductHour<'_> {
                 id.checked_add(1)
                     .map(|key| (key, attributes))
                     .ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "strategic region id exceeds the region key range",
-                        )
+                        viewer_runtime::errors::invalid("strategic region id exceeds the region key range")
                     })
             })
             .collect::<io::Result<_>>()?;
@@ -566,7 +563,7 @@ impl ProductHour<'_> {
                 Some((
                     Operand::new(&inputs.counter.localisation),
                     Operand::new(&inputs.counter.state_name_keys),
-                    KeyText::new(&inputs.counter.recorded_language),
+                    Arc::from(inputs.counter.recorded_language.as_str()),
                 ))
             } else {
                 None

@@ -16,7 +16,7 @@ pub enum Ratio {
     Unknown(Reason),
 }
 
-fn fixed(text: &'static str) -> Reason {
+pub(crate) fn fixed(text: &'static str) -> Reason {
     Reason::new(text).expect("a fixed reason")
 }
 

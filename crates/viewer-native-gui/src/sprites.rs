@@ -22,10 +22,7 @@ use super::{free_icons::Present, lazy_icons::{DYNAMIC_BASE, LazyTextures}, text}
 
 mod fade;
 mod packets;
-mod resident;
 mod retained;
-
-pub use resident::failures as overlay_check_failures;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpriteSheet {
@@ -976,10 +973,6 @@ pub struct SpritePass {
     unpack: Arc<wgpu::ComputePipeline>,
     written: u64,
     prepared: [u64; 2],
-    resident: resident::Record,
-    recording: bool,
-    window: Option<WindowKey>,
-    uploaded: u64,
     drawn_dynamic: Vec<usize>,
     drawn_dynamic_valid: bool,
 }
@@ -1240,10 +1233,6 @@ impl SpritePass {
             unpack: Arc::clone(&textures.unpack),
             written: 0,
             prepared: [0; 2],
-            resident: Default::default(),
-            recording: false,
-            window: None,
-            uploaded: 0,
             drawn_dynamic: Vec::new(),
             drawn_dynamic_valid: false,
         })
@@ -1515,8 +1504,6 @@ impl SpritePass {
         ui_scale: f32,
     ) {
         self.written = 0;
-        self.uploaded += 1;
-        self.recording = resident::every().is_some();
         let uploads = self
             .uploads
             .take()
@@ -1616,66 +1603,7 @@ impl SpritePass {
             arena.refuse(&reason);
         }
         viewer_runtime::redraws::note("sprite.written_bytes", self.written);
-        self.check_resident(
-            device,
-            queue,
-            &uploads,
-            batch,
-            size,
-            ui_scale,
-            same || reordered,
-        );
         self.uploads = Some(uploads);
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the upload's own inputs, which the rebuild is made with"
-    )]
-    fn check_resident(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        arena: &shader_pipeline::gpu::Arena,
-        batch: &Batch,
-        size: [u32; 2],
-        ui_scale: f32,
-        quiet: bool,
-    ) {
-        let Some(every) = resident::every() else {
-            return;
-        };
-        if quiet {
-            resident::check_quiet(self.written);
-        }
-        if self.uploaded % every != 0 {
-            return;
-        }
-        viewer_runtime::redraws::note("sprite.checked", 1);
-        let held = std::mem::take(&mut self.resident);
-        self.waited = false;
-        self.logged.clear();
-        arena.reset();
-        self.window_packets.clear();
-        self.window_packet_quads.clear();
-        self.window_packets_key = None;
-        self.changed_dynamic.clear();
-        self.upload_changed(device, queue, arena, batch, size, ui_scale, None, false);
-        self.note_waiting(arena);
-        arena.flush(queue);
-        resident::check(&held, &self.resident, self.written);
-        self.retained_valid = true;
-        if let Some(retained) = self.retained.as_mut() {
-            retained.update(batch, &self.scratch.order, size, ui_scale, self.synced);
-        } else {
-            self.retained = Some(retained::Upload::new(
-                batch,
-                &self.scratch.order,
-                size,
-                ui_scale,
-                self.synced,
-            ));
-        }
     }
 
     fn keeps_packets(&self, batch: &Batch, moved: Option<&[usize]>) -> Option<Vec<bool>> {
@@ -1732,9 +1660,6 @@ impl SpritePass {
         }
         self.native_refusals.clear();
         self.native.refused.clear();
-        if self.recording {
-            self.resident.clear();
-        }
         self.reset_stream();
         self.take_waiting();
         self.count = 0;
@@ -1857,10 +1782,6 @@ impl SpritePass {
             let _warm = viewer_runtime::profiling::thread_span("sprite_warm_static");
             self.textures.warm_pages(&batch.static_texture_indices());
         }
-        let owners = self
-            .recording
-            .then(|| resident::owners(&batch.windows().collect::<Vec<_>>(), batch.quads.len()))
-            .unwrap_or_default();
         frame.clear();
         pages.clear();
         composites.clear();
@@ -1954,12 +1875,6 @@ impl SpritePass {
                         scissor: None,
                         range: start..composites.len() as u32,
                     });
-                    if self.recording {
-                        self.resident.draws.push(resident::Draw::Composite {
-                            page,
-                            vertices: bytemuck::cast_slice(&composites[start as usize..]).to_vec(),
-                        });
-                    }
                     (
                         fade::Placement {
                             shift: [corner[0] as f32 - x as f32, corner[1] as f32 - y as f32],
@@ -1972,7 +1887,6 @@ impl SpritePass {
                 None => (icon.placement, Target::Frame),
             };
             for &index in &order[icon.quads.clone()] {
-                self.window = owners.get(index).copied().flatten();
                 self.emit(
                     (device, queue, arena),
                     (index, &batch.quads[index]),
@@ -1987,7 +1901,6 @@ impl SpritePass {
         world_icons.finish();
         let screen_icons = viewer_runtime::profiling::thread_span("sprite_emit_screen");
         for &index in &order[screen..] {
-            self.window = owners.get(index).copied().flatten();
             let placement = batch.quads[index].zoom.map_or_else(
                 || fade::Placement::identity(size),
                 |zoom| fade::Placement {
@@ -2008,7 +1921,6 @@ impl SpritePass {
                 (keeping, &mut prepared, &mut reusable, &mut eligible_clip),
             );
         }
-        self.window = None;
 
         screen_icons.finish();
         drop(emit);
@@ -2119,26 +2031,6 @@ impl SpritePass {
         if keeps.is_none() {
             self.bakes.retain(|bake| bake.used);
             self.packets.finish();
-        }
-        if self.recording {
-            let run = |run: &Run| resident::Run {
-                native: match run.pipe {
-                    Pipe::Native(index) => Some(index),
-                    _ => None,
-                },
-                composite: match run.pipe {
-                    Pipe::Composite(page) => Some(page),
-                    _ => None,
-                },
-                texture: run.texture,
-                scissor: run.scissor,
-                range: run.range.clone(),
-            };
-            self.resident.runs = self.runs.iter().map(run).collect();
-            self.resident.pages = (0..self.fade_pages)
-                .map(|page| self.fade_runs[page].iter().map(run).collect())
-                .collect();
-            self.resident.extents = (0..self.fade_pages).map(|page| self.fade.size(page)).collect();
         }
         drop(batching);
         let _write = viewer_runtime::profiling::span("sprite_write");
@@ -2277,33 +2169,6 @@ impl SpritePass {
                         },
                         None => cell_scissor,
                     };
-                    if self.recording {
-                        let viewport = super::native_shader::draw::gui_viewport(size, ui_scale);
-                        let constants = buffer_zero(native, viewport, clip);
-                        self.resident.draws.push(resident::Draw::Native {
-                            window: self.window,
-                            page: match target {
-                                Target::Frame => None,
-                                Target::Page { page, .. } => Some(page),
-                            },
-                            path: native.path.clone(),
-                            constants: bytemuck::cast_slice(&constants).to_vec(),
-                            extra: native
-                                .extra_constants
-                                .iter()
-                                .map(|(slot, values, _)| {
-                                    (*slot, bytemuck::cast_slice(values).to_vec())
-                                })
-                                .collect(),
-                            vertices: native.vertices.clone(),
-                            textures: native.textures.clone(),
-                            scissor,
-                            batched: !matches!(
-                                submission,
-                                shader_pipeline::gpu::batch::Packet::Native { .. }
-                            ),
-                        });
-                    }
                     let run = |index| Run {
                         pipe: Pipe::Native(index),
                         texture: NO_TEXTURE,
@@ -2351,18 +2216,6 @@ impl SpritePass {
         let start = vertices.len() as u32;
         vertices.extend(corners);
         let end = vertices.len() as u32;
-        if self.recording {
-            self.resident.draws.push(resident::Draw::Plain {
-                window: self.window,
-                page: match target {
-                    Target::Frame => None,
-                    Target::Page { page, .. } => Some(page),
-                },
-                texture: quad.texture,
-                scissor: cell_scissor,
-                vertices: bytemuck::cast_slice(&vertices[start as usize..end as usize]).to_vec(),
-            });
-        }
         let fresh = Run {
             pipe: Pipe::Legacy,
             texture: quad.texture,

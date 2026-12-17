@@ -2,14 +2,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::banked::Banked;
-use dataset::categories;
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, categories};
 use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs, design_of_key_cached};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept};
 use dataset::keyed::{Keyed, NameKey, Named, Spelled};
 use dataset::rows::{Population, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use game_model::production_detail::{
     DesignRow, ProductionCoverage, RocketRow, encode_design_rows, encode_rocket_row,
 };
@@ -1032,28 +1031,12 @@ impl Fold for ProducedModels {
         self.shown.settle()
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn takes_up_load_hour(&self) -> bool {
@@ -1089,10 +1072,7 @@ impl Fold for ProducedModels {
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         let parts: Vec<u8> = [SCALARS, handover::SHOWN, handover::KEYS, REASONS, HELD_REASONS, LOOKS].into_iter().chain(DESIGNS_BANK..UNCOUNTED + dataset::uncounted::Uncounted::PARTS).collect();
         handover::claimed(records, &parts)?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the produced models' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the produced models' loose fields are not one record")?;
         self.refused = handover::read("produced models' fields", bytes, |r| r.bool())?;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;

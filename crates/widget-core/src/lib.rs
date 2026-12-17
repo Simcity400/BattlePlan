@@ -18,6 +18,7 @@ pub use paint::Resolve;
 pub mod panel;
 pub mod pose;
 pub mod project;
+pub mod size;
 pub mod stamp;
 pub mod states;
 
@@ -39,6 +40,7 @@ pub use list::{ListEvent, ListRules, ListState, Rows, Scroll, Track};
 pub use out::{Axis, AxisKey, Length, Moving, Out, Picture, Pulse, Ranked, Target, TickLabel, Ticks, Wants};
 pub use panel::Panel;
 pub use pose::{Clock, Pose};
+pub use size::Size;
 pub use project::{Domain, Fade, Leader, Projection, Stack, StackItem, Window, capacity};
 pub use scene_marks::TextMeasure;
 

@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{Content, Element, enemies, links, text};
 use crate::binding::Bindings;
 use replay_data::rows::{ConvoyClientRow, ResourceOriginRow, TradeRouteRow, tables};
@@ -26,11 +27,9 @@ impl<'a> Clients<'a> {
     fn read(frame: &'a DecodedFrame) -> Result<Self, String> {
         Ok(Self {
             links: links(frame)?,
-            clients: frame.complete::<tables::ConvoyClients>().map_err(|e| e.to_string())?,
-            origins: frame.complete::<tables::ResourceOrigins>().map_err(|e| e.to_string())?,
-            routes: frame
-                .complete::<tables::TradeRoutes>()
-                .map_err(|e| e.to_string())?
+            clients: whole_rows::<tables::ConvoyClients>(frame)?,
+            origins: whole_rows::<tables::ResourceOrigins>(frame)?,
+            routes: whole_rows::<tables::TradeRoutes>(frame)?
                 .iter()
                 .map(|row| ((row.class, row.country, row.other), row))
                 .collect(),

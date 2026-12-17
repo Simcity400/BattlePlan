@@ -36,9 +36,7 @@ fn figure(state: &State, row: usize, column: usize) -> Value {
 }
 
 fn branch_bars(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let (slot, country) = chosen_slot(options, beside)?;
     let t = &state.table;
     let col = |key: &str| t.column(key).ok_or_else(|| format!("economy.fuel-consumers holds no {key} column"));

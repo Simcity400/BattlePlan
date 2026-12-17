@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::super::rules::Lines;
 use super::*;
 use engine_native_air::raid_tooltip_operands::{
@@ -30,11 +31,7 @@ impl Context<'_, '_> {
                     .token_of(key.as_bytes())
                     .map_err(|why| why.to_string())?
                     .unwrap_or(0);
-                let rows = self
-                    .world
-                    .frame()
-                    .complete::<tables::RaidTooltipOperands>()
-                    .map_err(|e| e.to_string())?;
+                let rows = whole_rows::<tables::RaidTooltipOperands>(self.world.frame())?;
                 let mut active = rows
                     .iter()
                     .filter(|r| {
@@ -70,11 +67,7 @@ impl Context<'_, '_> {
             } else {
                 source.province
             };
-            let rows = self
-                .world
-                .frame()
-                .complete::<tables::Provinces>()
-                .map_err(|e| e.to_string())?;
+            let rows = whole_rows::<tables::Provinces>(self.world.frame())?;
             self.state_name(
                 rows.iter()
                     .find(|r| r.id == province)
@@ -247,11 +240,7 @@ impl Context<'_, '_> {
         (result, lines)
     }
     fn cooldown_days(&self, owner: u32, kind: &RaidType, scope: &RaidScope) -> Result<Option<i32>> {
-        let rows = self
-            .world
-            .frame()
-            .complete::<tables::RaidCooldowns>()
-            .map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::RaidCooldowns>(self.world.frame())?;
         let Some(token) = self
             .world
             .token_of(kind.name.as_bytes())
@@ -301,11 +290,7 @@ impl Context<'_, '_> {
         } else {
             ESSENTIAL_ORDER
         };
-        let rows = self
-            .world
-            .frame()
-            .complete::<tables::RaidTooltipOperands>()
-            .map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::RaidTooltipOperands>(self.world.frame())?;
         let mut rows: Vec<_> = rows
             .iter()
             .filter(|r| r.raid == key && r.kind == family)

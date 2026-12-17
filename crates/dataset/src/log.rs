@@ -177,7 +177,7 @@ fn children(w: &mut Writer, children: &[Child]) {
     });
 }
 
-fn hour_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
+pub fn hour_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
     i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
 }
 

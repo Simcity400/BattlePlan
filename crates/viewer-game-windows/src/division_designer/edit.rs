@@ -74,11 +74,7 @@ impl Edit {
     }
 
     pub fn layout(&self, recorded: &TemplateLayout) -> TemplateLayout {
-        self.layout_with(recorded, |_| {})
-    }
-
-    pub fn layout_with(&self, recorded: &TemplateLayout, picked_line: impl Fn(&mut TemplateGrid)) -> TemplateLayout {
-        self.layout_settled(recorded, picked_line, |_| {})
+        self.layout_settled(recorded, |_| {}, |_| {})
     }
 
     pub fn layout_settled(&self, recorded: &TemplateLayout, picked_line: impl Fn(&mut TemplateGrid), settle: impl Fn(&mut TemplateLayout)) -> TemplateLayout {

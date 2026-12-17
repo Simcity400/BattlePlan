@@ -1,4 +1,3 @@
-pub mod comparison;
 pub mod counter_rows;
 pub mod layers;
 pub mod playhead_host;

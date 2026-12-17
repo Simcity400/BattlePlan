@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use dashboard_effects::ScriptedEffects;
 use super::*;
 use replay_data::{rows::ActiveAbilityRow, rows::UnitLeaderRow};
@@ -180,10 +181,7 @@ fn formation_count(context: &Context<'_>, leader: &UnitLeaderRow) -> Result<i32,
         stack.push((reference, true));
         let group = context.orders_group(reference)?;
         if group.is_army_group != 0 {
-            let children = context
-                .frame
-                .complete::<tables::ArmyGroupMembers>()
-                .map_err(|error| error.to_string())?;
+            let children = whole_rows::<tables::ArmyGroupMembers>(context.frame)?;
             let first = children.partition_point(|row| row.group < reference);
             let end = children.partition_point(|row| row.group <= reference);
             stack.extend(
@@ -193,18 +191,12 @@ fn formation_count(context: &Context<'_>, leader: &UnitLeaderRow) -> Result<i32,
                     .map(|row| (row.child, false)),
             );
         } else {
-            let members = context
-                .frame
-                .complete::<tables::OrdersGroupMembers>()
-                .map_err(|error| error.to_string())?;
+            let members = whole_rows::<tables::OrdersGroupMembers>(context.frame)?;
             let first = members.partition_point(|row| row.group < reference);
             let end = members.partition_point(|row| row.group <= reference);
             for row in &members[first..end] {
                 let division = context.division(row.unit)?;
-                let templates = context
-                    .frame
-                    .complete::<tables::DivisionTemplateIcons>()
-                    .map_err(|error| error.to_string())?;
+                let templates = whole_rows::<tables::DivisionTemplateIcons>(context.frame)?;
                 let template = templates
                     .binary_search_by_key(&division.template, |row| row.template)
                     .map(|index| &templates[index])
@@ -232,10 +224,7 @@ fn communications(context: &Context<'_>, leader: &UnitLeaderRow) -> Result<Strin
     if (leader.category as u32) >= 2 {
         return Ok(String::new());
     }
-    let features = context
-        .frame
-        .complete::<tables::SimulationFeatures>()
-        .map_err(|error| error.to_string())?;
+    let features = whole_rows::<tables::SimulationFeatures>(context.frame)?;
     let features = features
         .first()
         .ok_or("SimulationFeatures singleton is absent")?;
@@ -259,18 +248,9 @@ fn communications(context: &Context<'_>, leader: &UnitLeaderRow) -> Result<Strin
             .map_err(Clone::clone)?;
         return communication_text(context.loc, multiplier, true);
     }
-    context
-        .frame
-        .complete::<tables::ArmyOrders>()
-        .map_err(|error| error.to_string())?;
-    context
-        .frame
-        .complete::<tables::ArmyOrderPlans>()
-        .map_err(|error| error.to_string())?;
-    context
-        .frame
-        .complete::<tables::OrdersGroupPlans>()
-        .map_err(|error| error.to_string())?;
+    whole_rows::<tables::ArmyOrders>(context.frame)?;
+    whole_rows::<tables::ArmyOrderPlans>(context.frame)?;
+    whole_rows::<tables::OrdersGroupPlans>(context.frame)?;
     let orders =
         counter_inputs::OrdersIndex::read(context.frame).map_err(|error| error.to_string())?;
     let kind = orders
@@ -304,10 +284,7 @@ fn communication_leader<'a>(
     {
         Some(UnitLeader::Direct(row)) => {
             let reference = u64::from(row.id) << 32 | u64::from(row.reference_type);
-            let rows = context
-                .frame
-                .complete::<tables::UnitLeaders>()
-                .map_err(|why| why.to_string())?;
+            let rows = whole_rows::<tables::UnitLeaders>(context.frame)?;
             rows.iter()
                 .find(|candidate| candidate.character_id == row.character_id)
                 .map(Some)
@@ -353,10 +330,7 @@ fn first_commander<'a>(
     if reference == 0 {
         return Ok(None);
     }
-    let leaders = context
-        .frame
-        .complete::<tables::UnitLeaders>()
-        .map_err(|error| error.to_string())?;
+    let leaders = whole_rows::<tables::UnitLeaders>(context.frame)?;
     let leader = leaders
         .binary_search_by_key(&reference, |row| {
             u64::from(row.id) << 32 | u64::from(row.reference_type)
@@ -371,10 +345,7 @@ fn active_row<'a>(
     country: u32,
     ordinal: u32,
 ) -> Result<&'a ActiveAbilityRow, String> {
-    let rows = context
-        .frame
-        .complete::<tables::ActiveAbilities>()
-        .map_err(|error| error.to_string())?;
+    let rows = whole_rows::<tables::ActiveAbilities>(context.frame)?;
     rows.binary_search_by_key(&(country, ordinal), |row| (row.country, row.ordinal))
         .map(|index| &rows[index])
         .map_err(|_| format!("ActiveAbilities row {country}:{ordinal} is absent"))
@@ -394,10 +365,7 @@ fn late_join(
     current_count: impl FnOnce() -> Result<i32, String>,
 ) -> Result<i64, String> {
     let owner = context.slot(leader.owner)?;
-    let rows = context
-        .frame
-        .complete::<tables::ActiveAbilities>()
-        .map_err(|error| error.to_string())?;
+    let rows = whole_rows::<tables::ActiveAbilities>(context.frame)?;
     for row in rows {
         if row.caster == Some(reference)
             && row.token == token

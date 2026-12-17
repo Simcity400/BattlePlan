@@ -37,16 +37,6 @@ pub struct Catalogue {
 }
 
 impl Catalogue {
-    #[cfg(feature = "test-support")]
-    pub fn withholding<'a>(keys: impl IntoIterator<Item = &'a str>, why: &str) -> Self {
-        Self { whole: None, keys: keys.into_iter().map(|key| (key.to_ascii_lowercase(), why.to_owned())).collect(), misses: None }
-    }
-
-    #[cfg(feature = "test-support")]
-    pub fn missing(why: &str) -> Self {
-        Self { misses: Some(why.to_owned()), ..Self::default() }
-    }
-
     pub fn key(&self, key: &str) -> Result<(), String> {
         if let Some(why) = &self.whole {
             return Err(why.clone());

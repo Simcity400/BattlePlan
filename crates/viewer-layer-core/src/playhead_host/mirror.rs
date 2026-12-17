@@ -1,9 +1,7 @@
 use crate::layers::{List, Num, Number, Text};
 use playhead::{
-    Rebuild, Rows, State, Step, Wanted,
+    Step,
     changes::{Changes, Raw},
-    lane::Lane,
-    pages::Pages,
 };
 use replay_columnar::{manifest::Status, state::Kind, store::{KeyIndex, Value}};
 use replay_data::{Hour, rows::TableId, scope::CaptureMode};
@@ -11,7 +9,7 @@ use replay_data::{Hour, rows::TableId, scope::CaptureMode};
 fn unnamed(reason: u32) -> Box<str> {
     format!("reason {reason}, whose text the recording did not name here").into()
 }
-use std::{collections::HashMap, io, sync::{Arc, OnceLock}};
+use std::sync::{Arc, OnceLock};
 
 mod at_hour;
 
@@ -78,15 +76,6 @@ impl Bits {
 
     fn count(&self) -> usize {
         self.0.iter().map(|word| word.count_ones() as usize).sum()
-    }
-
-    fn same(&self, other: &Self) -> bool {
-        let (shorter, longer) = if self.0.len() <= other.0.len() { (&self.0, &other.0) } else { (&other.0, &self.0) };
-        shorter[..] == longer[..shorter.len()] && longer[shorter.len()..].iter().all(|&word| word == 0)
-    }
-
-    fn first_free(&self) -> usize {
-        self.0.iter().position(|&word| word != u64::MAX).map_or(self.0.len() * 64, |at| at * 64 + self.0[at].trailing_ones() as usize)
     }
 
     fn ones(&self) -> impl Iterator<Item = u32> + '_ {
@@ -290,75 +279,6 @@ impl Column {
         }
     }
 
-    #[inline]
-    fn set(&mut self, slot: usize, value: Value<'_>) {
-        let (missing, unrecorded) = match value {
-            Value::Number(bits) => {
-                self.cells.put(slot, bits);
-                (false, false)
-            }
-            Value::Text(id) => {
-                self.cells.put(slot, u64::from(id));
-                (false, false)
-            }
-            Value::List(bytes) => {
-                if let Cells::Lists(cells) = &mut self.cells {
-                    self.lists -= cells[slot].capacity();
-                    cells[slot].clear();
-                    cells[slot].extend_from_slice(bytes);
-                    self.lists += cells[slot].capacity();
-                }
-                (false, false)
-            }
-            Value::Missing => (true, false),
-            Value::Unrecorded => (false, true),
-        };
-        mark(&mut self.missing, slot, missing);
-        mark(&mut self.unrecorded, slot, unrecorded);
-    }
-
-    fn fill_from(&mut self, source: &replay_columnar::store::ColumnState, live: &[u32]) {
-        fn fill_scalars<T>(
-            cells: &mut [T],
-            source: &replay_columnar::store::ColumnState,
-            live: &[u32],
-            missing: &mut Option<Bits>,
-            unrecorded: &mut Option<Bits>,
-            cast: impl Fn(u64) -> T,
-        ) {
-            for &slot in live {
-                match source.value(slot) {
-                    Value::Number(bits) => cells[slot as usize] = cast(bits),
-                    Value::Text(id) => cells[slot as usize] = cast(u64::from(id)),
-                    Value::Missing => mark(missing, slot as usize, true),
-                    Value::Unrecorded => mark(unrecorded, slot as usize, true),
-                    Value::List(_) => {}
-                }
-            }
-        }
-        let Self { cells, missing, unrecorded, lists, .. } = self;
-        match cells {
-            Cells::W1(cells) => fill_scalars(cells, source, live, missing, unrecorded, |bits| bits as u8),
-            Cells::W2(cells) => fill_scalars(cells, source, live, missing, unrecorded, |bits| bits as u16),
-            Cells::W4(cells) => fill_scalars(cells, source, live, missing, unrecorded, |bits| bits as u32),
-            Cells::W8(cells) => fill_scalars(cells, source, live, missing, unrecorded, |bits| bits),
-            Cells::Lists(cells) => {
-                for &slot in live {
-                    match source.value(slot) {
-                        Value::List(bytes) if !bytes.is_empty() => {
-                            let cell = &mut cells[slot as usize];
-                            cell.extend_from_slice(bytes);
-                            *lists += cell.capacity();
-                        }
-                        Value::Missing => mark(missing, slot as usize, true),
-                        Value::Unrecorded => mark(unrecorded, slot as usize, true),
-                        Value::List(_) | Value::Number(_) | Value::Text(_) => {}
-                    }
-                }
-            }
-        }
-    }
-
     fn write(&mut self, written: &playhead::changes::Written) {
         let slots = written.slots();
         let Self { cells, missing, unrecorded, lists, .. } = self;
@@ -475,7 +395,6 @@ pub struct Mirror {
     head: Option<Hour>,
     gap: bool,
     refused: u64,
-    listed: Option<HashMap<u64, u32, Keys>>,
     rows_from: Option<Hour>,
 }
 
@@ -498,7 +417,6 @@ impl Mirror {
             head: self.head,
             gap: self.gap,
             refused: self.refused,
-            listed: self.listed.clone(),
             rows_from: self.rows_from,
         }
     }
@@ -521,72 +439,6 @@ impl Mirror {
             head: None,
             gap: false,
             refused: 0,
-            listed: self.listed.as_ref().map(|_| HashMap::default()),
-            rows_from: None,
-        }
-    }
-
-    pub fn rebuild(lane: &Lane, columns: &[usize]) -> Self {
-        let cells = lane.cells();
-        let kinds: Vec<Kind> = cells.columns().iter().map(|column| column.kind()).collect();
-        let mut position = vec![ABSENT; kinds.len()];
-        let mut held = Vec::with_capacity(columns.len());
-        for &index in columns.iter().filter(|&&index| index < kinds.len()) {
-            position[index] = held.len() as u16;
-            held.push(Column::new(index, kinds[index]));
-        }
-        let slots = cells.slots() as usize;
-        let live: Vec<u32> = cells.rows().collect();
-        let mut keys = lane.keyed().then(|| vec![0; slots]);
-        let mut words = cells.live().words().to_vec();
-        let wanted_words = slots.div_ceil(64);
-        if words.len() < wanted_words {
-            words.resize(wanted_words, 0);
-        } else if words.len() > wanted_words {
-            words.truncate(wanted_words);
-        }
-        let bits = Bits(words);
-        if let Some(keys) = &mut keys {
-            for &slot in &live {
-                keys[slot as usize] = cells.key(slot).expect("a live row has a key");
-            }
-        }
-        for column in &mut held {
-            column.cells.grow(slots);
-            let source = cells.column(column.index).expect("a selected column");
-            column.fill_from(source, &live);
-        }
-        let text = held.iter().any(|column| column.named);
-        let mut texts = MirrorTexts::default();
-        if text {
-            for (id, value) in lane.texts().iter() {
-                texts.insert(id, value);
-            }
-        }
-        let reason = match lane.status().0 {
-            Status::Unavailable { reason } => Some((reason, lane.reason().map_or_else(|| unnamed(reason), |text| String::from_utf8_lossy(text).into()))),
-            _ => None,
-        };
-        let listed = lane.log().map(|_| HashMap::default());
-        let watched = lane.declared().0.iter().copied().filter(|&column| position.get(column) == Some(&ABSENT)).collect();
-        Self {
-            table: lane.table(),
-            columns: held,
-            position,
-            watched,
-            live: bits,
-            keys,
-            index: OnceLock::new(),
-            text,
-            texts,
-            status: lane.status(),
-            reason,
-            capture: None,
-            format: lane.format(),
-            head: lane.head(),
-            gap: false,
-            refused: 0,
-            listed,
             rows_from: None,
         }
     }
@@ -595,79 +447,8 @@ impl Mirror {
         self.texts.insert(id, text);
     }
 
-    pub fn put_listed(&mut self, rows: &Rows) {
-        let Some(listed) = &mut self.listed else { return };
-        self.index.take();
-        listed.reserve(rows.ordinals().len());
-        for (place, &ordinal) in rows.ordinals().iter().enumerate() {
-            listed.insert(ordinal, place as u32);
-            self.live.set(place, true);
-            if let Some(keys) = &mut self.keys {
-                if keys.len() <= place {
-                    keys.resize(place + 1, 0);
-                }
-                keys[place] = rows.keys()[place];
-            }
-        }
-        for written in rows.columns() {
-            let Some(&at) = self.position.get(written.column()).filter(|&&at| at != ABSENT) else { continue };
-            let column = &mut self.columns[at as usize];
-            column.cells.grow(rows.len());
-            for (place, value) in written.values() {
-                column.set(place as usize, value);
-            }
-        }
-        if self.text {
-            for (id, text) in rows.texts().iter() {
-                self.name(id, text);
-            }
-        }
-    }
-
-    fn apply_log(&mut self, changes: &Changes) {
-        let (Some(log), Some(listed)) = (changes.log(), &mut self.listed) else { return };
-        let mut slots = Vec::with_capacity(log.len());
-        for (place, ordinal, _) in log.rows() {
-            let slot = self.live.first_free();
-            self.live.set(slot, true);
-            listed.insert(ordinal, slot as u32);
-            slots.push(slot);
-            if let (Some(keys), Some(held)) = (&mut self.keys, log.keys()) {
-                if keys.len() <= slot {
-                    keys.resize(slot + 1, 0);
-                }
-                keys[slot] = held[place as usize];
-                if let Some(index) = self.index.get_mut() {
-                    index.set(slot as u32, keys);
-                }
-            }
-        }
-        for written in log.columns() {
-            let Some(&at) = self.position.get(written.column()).filter(|&&at| at != ABSENT) else { continue };
-            let column = &mut self.columns[at as usize];
-            if let Some(&most) = slots.iter().max() {
-                column.cells.grow(most + 1);
-            }
-            for (place, value) in written.values() {
-                column.set(slots[place as usize], value);
-            }
-        }
-        for run in log.forgotten() {
-            for ordinal in run.from..run.to {
-                let Some(slot) = listed.remove(&ordinal) else { continue };
-                self.live.set(slot as usize, false);
-                if let (Some(keys), Some(index)) = (&self.keys, self.index.get_mut())
-                    && let Some(&key) = keys.get(slot as usize)
-                {
-                    index.remove(key, slot, keys);
-                }
-            }
-        }
-    }
-
     pub fn apply(&mut self, changes: &Changes) {
         self.gap = false;
-        self.apply_log(changes);
         let deleted = changes.deleted();
         for &slot in deleted.slots() {
             self.live.set(slot as usize, false);
@@ -872,86 +653,6 @@ impl Mirror {
         self.position.len()
     }
 
-    pub fn differs(&self, other: &Self, kinds: &[Kind]) -> Option<String> {
-        if self.status != other.status {
-            return Some(format!("its status reads {:?} against {:?}", self.status, other.status));
-        }
-        if self.head != other.head {
-            return Some(format!("its head stands at {:?} against {:?}", self.head, other.head));
-        }
-        let (mine, theirs): (Vec<u32>, Vec<u32>) = (self.rows().collect(), other.rows().collect());
-        if mine != theirs {
-            let differing = mine.iter().zip(&theirs).position(|(mine, theirs)| mine != theirs);
-            return Some(format!("it holds {} live rows against {}, differing at place {differing:?}", mine.len(), theirs.len()));
-        }
-        for &slot in &mine {
-            if self.key(slot) != other.key(slot) {
-                return Some(format!("slot {slot}'s key reads {:?} against {:?}", self.key(slot), other.key(slot)));
-            }
-            for held in &other.columns {
-                let column = held.index;
-                if !self.holds(column) {
-                    return Some(format!("it holds no column {column}"));
-                }
-                if self.cell(column, slot) != other.cell(column, slot) {
-                    return Some(format!("slot {slot}'s column {column} reads {:?} against {:?}", self.cell(column, slot), other.cell(column, slot)));
-                }
-                if self.list_cell(column, slot) != other.list_cell(column, slot) {
-                    return Some(format!("slot {slot}'s list column {column} differs"));
-                }
-                if kinds.get(column) == Some(&Kind::Bytes)
-                    && let Cell::Value(id) = self.cell(column, slot)
-                    && self.string(id as u32) != other.string(id as u32)
-                {
-                    return Some(format!("slot {slot}'s column {column} names string {id} {:?} against {:?}", self.string(id as u32).map(String::from_utf8_lossy), other.string(id as u32).map(String::from_utf8_lossy)));
-                }
-            }
-        }
-        if self.columns.len() != other.columns.len() {
-            return Some(format!("it holds {} columns against {}", self.columns.len(), other.columns.len()));
-        }
-        None
-    }
-
-    fn same_rows(&self, other: &Self) -> bool {
-        if (self.head, self.table, self.gap, self.status, self.format, self.capture, self.rows_from) != (other.head, other.table, other.gap, other.status, other.format, other.capture, other.rows_from)
-            || self.reason != other.reason
-            || self.position != other.position
-            || self.watched != other.watched
-            || self.listed != other.listed
-            || self.keys.is_some() != other.keys.is_some()
-            || !self.live.same(&other.live)
-        {
-            return false;
-        }
-        if let (Some(mine), Some(theirs)) = (&self.keys, &other.keys)
-            && self.live.ones().any(|slot| mine.get(slot as usize) != theirs.get(slot as usize))
-        {
-            return false;
-        }
-        self.columns.iter().zip(&other.columns).all(|(mine, theirs)| {
-            self.live.ones().all(|slot| {
-                let slot = slot as usize;
-                if mine.standing(slot) != theirs.standing(slot) {
-                    return false;
-                }
-                if mine.standing(slot).is_some() {
-                    return true;
-                }
-                match (&mine.cells, &theirs.cells) {
-                    (Cells::Lists(held), Cells::Lists(rebuilt)) => held.get(slot).map_or(&[][..], Vec::as_slice) == rebuilt.get(slot).map_or(&[][..], Vec::as_slice),
-                    (Cells::Lists(_), _) | (_, Cells::Lists(_)) => false,
-                    _ if slot >= mine.cells.len() || slot >= theirs.cells.len() => slot >= mine.cells.len() && slot >= theirs.cells.len(),
-                    _ => {
-                        let id = mine.cells.raw(slot);
-                        id == theirs.cells.raw(slot) && (!mine.named || self.string(id as u32) == other.string(id as u32))
-                    }
-                }
-            })
-        })
-    }
-
-
     pub fn status(&self) -> Option<Status> {
         (!self.gap).then_some(self.status.0)
     }
@@ -1004,10 +705,6 @@ impl Mirror {
         self.capture
     }
 
-    pub fn set_capture(&mut self, capture: Option<CaptureMode>) {
-        self.capture = capture;
-    }
-
     pub fn in_gap(&self) -> bool {
         self.gap
     }
@@ -1032,22 +729,17 @@ impl Mirror {
             + self.columns.iter().map(Column::bytes).sum::<usize>()
             + self.position.capacity() * 2
             + self.texts.bytes()
-            + self.listed.as_ref().map_or(0, |listed| listed.capacity() * 16)
     }
 }
 
 pub trait Notes {
     fn gap(&mut self);
     fn applied(&mut self, table: usize, changes: &Changes, moved: bool);
-    fn awake(&self, table: usize) -> bool;
 }
 
 impl Notes for () {
     fn gap(&mut self) {}
     fn applied(&mut self, _table: usize, _changes: &Changes, _moved: bool) {}
-    fn awake(&self, _table: usize) -> bool {
-        true
-    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -1105,13 +797,6 @@ impl Mirrors {
             .and_then(|prev| Arc::try_unwrap(prev).ok().map(Box::new))
     }
 
-    pub(crate) fn reseat(&mut self, rebuilt: Box<Mirror>) -> (bool, Option<Box<Mirror>>) {
-        match self.tables.get(rebuilt.table).and_then(Option::as_deref) {
-            Some(held) if held.same_rows(&rebuilt) => (false, Some(rebuilt)),
-            _ => (true, self.insert(rebuilt)),
-        }
-    }
-
     pub fn remove(&mut self, table: usize) -> Option<Box<Mirror>> {
         self.tables
             .get_mut(table)
@@ -1155,51 +840,23 @@ impl Mirrors {
     }
 
     pub fn apply(&mut self, step: &Step) {
-        self.applying(step, &[], None, &mut ());
-    }
-
-    pub fn apply_timed(&mut self, step: &Step, kept: &[usize], spent: &mut Vec<(u64, u64)>, split: &mut Split, notes: &mut dyn Notes) {
-        self.applying(step, kept, Some((spent, split)), notes);
+        self.apply_noted(step, &mut ());
     }
 
     pub(crate) fn apply_noted(&mut self, step: &Step, notes: &mut dyn Notes) {
-        self.applying(step, &[], None, notes);
-    }
-
-    fn applying(&mut self, step: &Step, kept: &[usize], mut spent: Option<(&mut Vec<(u64, u64)>, &mut Split)>, notes: &mut dyn Notes) {
         self.epoch = step.epoch();
         if step.gap() {
             self.tables.iter_mut().flatten().for_each(|mirror| Arc::make_mut(mirror).gap = true);
             notes.gap();
             return;
         }
-        let mut mark = replay_frame::cpu::thread_cycles();
-        for changes in step.tables().iter().filter(|changes| !kept.contains(&changes.table())) {
+        for changes in step.tables() {
             if let Some(Some(mirror_arc)) = self.tables.get_mut(changes.table()) {
                 let mirror = Arc::make_mut(mirror_arc);
-                let started = std::time::Instant::now();
                 let before = (mirror.status(), mirror.gap, changes.status().and_then(|_| mirror.reason.clone()));
-                let awake = notes.awake(changes.table());
                 mirror.apply(changes);
                 let moved = before != (mirror.status(), false, changes.status().and_then(|_| mirror.reason.clone()));
                 notes.applied(changes.table(), changes, moved);
-                if let Some((spent, split)) = spent.as_mut() {
-                    if spent.len() <= changes.table() {
-                        spent.resize(changes.table() + 1, (0, 0));
-                    }
-                    let now = replay_frame::cpu::thread_cycles();
-                    let took = started.elapsed().as_nanos() as u64;
-                    let held = &mut spent[changes.table()];
-                    held.0 += took;
-                    held.1 += replay_frame::cpu::cycles_between(std::mem::replace(&mut mark, now), now);
-                    if awake {
-                        (split.awake_ns, split.awake_sets) = (split.awake_ns + took, split.awake_sets + 1);
-                    } else {
-                        (split.asleep_ns, split.asleep_sets) = (split.asleep_ns + took, split.asleep_sets + 1);
-                        split.asleep_cells += changes.columns().iter().map(|written| written.slots().len() as u64).sum::<u64>();
-                        split.asleep_rows += (changes.inserted().slots().len() + changes.deleted().slots().len()) as u64;
-                    }
-                }
             }
         }
     }
@@ -1208,16 +865,4 @@ impl Mirrors {
         self.tables.iter().flatten().map(|mirror| &**mirror)
     }
 
-}
-
-pub fn rebuild(pages: Arc<dyn Pages>) -> Rebuild {
-    Arc::new(move |lane: &Lane, columns: &[usize]| -> io::Result<State> {
-        let mut mirror = Mirror::rebuild(lane, columns);
-        if let Some(log) = lane.log() {
-            let wanted = Wanted { run: lane.run(), table: lane.table(), ordinals: log.live().ones().collect(), columns: columns.to_vec() };
-            mirror.put_listed(&playhead::lane::log::rows(&*pages, &wanted)?);
-        }
-        let bytes = mirror.bytes();
-        Ok(State::new(mirror, bytes))
-    })
 }

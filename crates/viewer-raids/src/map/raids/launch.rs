@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -61,10 +62,7 @@ fn third(value: i64) -> i64 {
 }
 
 fn table<'a, T: TableSchema>(world: &World<'a>) -> Result<&'a [T::Row], String> {
-    world
-        .frame()
-        .complete::<T>()
-        .map_err(|error| error.to_string())
+    whole_rows::<T>(world.frame())
 }
 
 fn table_fields<'a, T: TableSchema>(world: &World<'a>, fields: u64) -> Result<&'a [T::Row], String> {

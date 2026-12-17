@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{Context, ModeHover, line, refuse_or_reading};
 use content_reader_localisation::localisation::Argument as Arg;
 use replay_data::{rows::Recorded, rows::tables};
@@ -29,9 +30,7 @@ impl Context<'_> {
 
     pub(super) fn state_row(&self) -> Result<&replay_data::rows::StateRow, String> {
         let id = self.province.state;
-        self.frame
-            .complete::<tables::States>()
-            .map_err(|e| e.to_string())?
+        whole_rows::<tables::States>(self.frame)?
             .iter()
             .find(|state| state.id == id)
             .ok_or_else(|| "state row absent".to_owned())
@@ -135,10 +134,7 @@ impl Context<'_> {
         } else if self.same_faction(owner_slot)? {
             self.loc("MAPMODE_FACTION", &args)?
         } else {
-            let opinion = self
-                .frame
-                .complete::<tables::RelationOpinions>()
-                .map_err(|e| e.to_string())?
+            let opinion = whole_rows::<tables::RelationOpinions>(self.frame)?
                 .iter()
                 .find(|row| {
                     self.links.get(&row.owner_country) == Some(&owner_slot)
@@ -158,10 +154,7 @@ impl Context<'_> {
     }
 
     fn same_faction(&self, owner_slot: u32) -> Result<bool, String> {
-        let members = self
-            .frame
-            .complete::<tables::FactionMembers>()
-            .map_err(|e| e.to_string())?;
+        let members = whole_rows::<tables::FactionMembers>(self.frame)?;
         let faction_of = |slot: u32| {
             members
                 .iter()
@@ -178,20 +171,14 @@ impl Context<'_> {
             return Ok(String::new());
         }
         let owner_slot = self.slot(state.owner)?;
-        let ruling = self
-            .frame
-            .complete::<tables::Politics>()
-            .map_err(|e| e.to_string())?
+        let ruling = whole_rows::<tables::Politics>(self.frame)?
             .iter()
             .find(|row| self.links.get(&row.country) == Some(&owner_slot))
             .and_then(|row| row.ruling_party);
         let Some(ruling) = ruling else {
             return Ok(String::new());
         };
-        let party = self
-            .frame
-            .complete::<tables::PoliticalParties>()
-            .map_err(|e| e.to_string())?
+        let party = whole_rows::<tables::PoliticalParties>(self.frame)?
             .iter()
             .find(|row| row.id == ruling && self.links.get(&row.country) == Some(&owner_slot))
             .ok_or("the owner's ruling party has no PoliticalParties row")?;
@@ -201,10 +188,7 @@ impl Context<'_> {
     }
 
     fn occupation(&self, out: &mut Tooltip, marker: bool) {
-        let row = self
-            .frame
-            .complete::<tables::StateResistance>()
-            .map_err(|e| e.to_string())
+        let row = whole_rows::<tables::StateResistance>(self.frame)
             .map(|rows| {
                 rows.iter()
                     .find(|row| row.state == self.province.state)
@@ -216,7 +200,7 @@ impl Context<'_> {
                 let text = if marker {
                     match (&row.hover, &row.modifier_sources) {
                         (Recorded::Value(Some(hover)), Recorded::Value(sources)) => {
-                            self.occupation_marker(row, hover, sources, &mut refused)
+                            self.occupation_sections(row, hover, sources, &mut refused, true)
                         }
                         _ => Err("occupation marker resistance description is not recorded".into()),
                     }
@@ -246,7 +230,7 @@ impl Context<'_> {
         if let (Recorded::Value(Some(hover)), Recorded::Value(sources)) =
             (&row.hover, &row.modifier_sources)
         {
-            return self.occupation_complete(row, hover, sources, refused);
+            return self.occupation_sections(row, hover, sources, refused, false);
         }
         let defines = self
             .content
@@ -427,10 +411,7 @@ impl Context<'_> {
     pub(super) fn occupation_claim(&self) -> Result<bool, String> {
         let controller = self.state_row()?.controller;
         let slot = self.slot(controller)?;
-        let state = self
-            .frame
-            .complete::<tables::StateCores>()
-            .map_err(|e| e.to_string())?
+        let state = whole_rows::<tables::StateCores>(self.frame)?
             .iter()
             .find(|row| row.state == self.province.state)
             .ok_or("the state's core and claim row is absent")?;
@@ -449,9 +430,7 @@ impl Context<'_> {
         &self,
     ) -> Result<&replay_data::rows::CountryStabilityInputRow, String> {
         let controller = self.slot(self.state_row()?.controller)?;
-        self.frame
-            .complete::<tables::CountryStabilityInputs>()
-            .map_err(|e| e.to_string())?
+        whole_rows::<tables::CountryStabilityInputs>(self.frame)?
             .iter()
             .find(|row| self.links.get(&row.country) == Some(&controller))
             .ok_or_else(|| "the controller's stability inputs are absent".into())
@@ -459,10 +438,7 @@ impl Context<'_> {
 
     pub(super) fn capitulated(&self, occupied: u32) -> Result<bool, String> {
         let slot = self.slot(occupied)?;
-        let row = self
-            .frame
-            .complete::<tables::CountryCounterInputs>()
-            .map_err(|e| e.to_string())?
+        let row = whole_rows::<tables::CountryCounterInputs>(self.frame)?
             .iter()
             .find(|row| self.links.get(&row.country) == Some(&slot))
             .ok_or("the occupied country has no CountryCounterInputs row")?;
@@ -470,10 +446,7 @@ impl Context<'_> {
     }
 
     pub(super) fn state_victory_points(&self) -> Result<i64, String> {
-        Ok(self
-            .frame
-            .complete::<tables::Provinces>()
-            .map_err(|e| e.to_string())?
+        Ok(whole_rows::<tables::Provinces>(self.frame)?
             .iter()
             .filter(|province| province.state == self.province.state)
             .map(|province| i64::from(province.victory_points))

@@ -32,7 +32,6 @@ pub type Seen = (Choice, Option<Arc<Vision>>);
 
 pub trait Build: Send + Sync + 'static {
     type Product: Send + Sync + 'static;
-    fn exact_columns(&self) -> &[TableId] { &[] }
     fn lagging(&self) -> bool { false }
     fn row_tables(&self, _view: &crate::layers::View) -> Vec<TableId> { Vec::new() }
     fn hold_picture(&self) -> bool { false }
@@ -787,9 +786,6 @@ impl<B: Build> crate::layers::Layer for Whole<B> {
     }
 
     fn views(&mut self, store: &views::Store) -> io::Result<()> {
-        for &table in self.build.exact_columns() {
-            store.use_columns(table);
-        }
         self.rebuilt.set_views(store);
         Ok(())
     }
@@ -841,7 +837,7 @@ impl<B: Build> crate::layers::Layer for Whole<B> {
         inputs.table(TableId::Clock, false)
     }
 
-    fn compose(&mut self, _mirrors: &crate::playhead_host::mirror::Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, _mirrors: &crate::playhead_host::mirror::Mirrors, _upstream: &crate::layers::Upstream<'_>) -> io::Result<()> {
         self.since = self.rebuilt.renew();
         self.behind = false;
         let dropped = !self.build.hold_picture() && self.held.take().map(|old| self.rebuilt.retire(old)).is_some();
@@ -852,7 +848,7 @@ impl<B: Build> crate::layers::Layer for Whole<B> {
         Ok(())
     }
 
-    fn apply(&mut self, step: &playhead::Step, _mirrors: &crate::playhead_host::mirror::Mirrors) {
+    fn apply_with(&mut self, step: &playhead::Step, _mirrors: &crate::playhead_host::mirror::Mirrors, _upstream: &crate::layers::Upstream<'_>) {
         self.rebuilt.applied(step.last());
         if self.open {
             self.marked[0] += 1;
@@ -924,10 +920,9 @@ impl<B: Build> crate::layers::Layer for Whole<B> {
         Ok(())
     }
 
-    fn settle(&mut self, mirrors: &crate::playhead_host::mirror::Mirrors, settling: crate::layers::Settling) -> io::Result<()> {
-        let upstream = crate::layers::Upstream::new(&[]);
-        self.ask(mirrors, &upstream)?;
-        self.join(mirrors, &upstream, settling)
+    fn settle_with(&mut self, mirrors: &crate::playhead_host::mirror::Mirrors, upstream: &crate::layers::Upstream<'_>, settling: crate::layers::Settling) -> io::Result<()> {
+        self.ask(mirrors, upstream)?;
+        self.join(mirrors, upstream, settling)
     }
 
     fn upload(&mut self, gpu: &mut crate::layers::Gpu<'_>) -> io::Result<()> {
@@ -953,10 +948,6 @@ impl<B: Build> crate::layers::Layer for Whole<B> {
         !self.build.hold_picture() || !self.open || self.held.as_ref().is_some_and(|built| built.generation >= self.since)
     }
 
-    fn carried(&self) -> crate::layers::Carried {
-        crate::layers::Carried::default()
-    }
-
     fn published(&self) -> Published {
         if !self.open {
             return Published::Current;
@@ -980,9 +971,5 @@ impl<B: Build> crate::layers::Layer for Whole<B> {
 
     fn held(&self) -> usize {
         self.held.as_ref().and_then(|built| built.product.as_ref().ok()).map_or(0, self.bytes)
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }

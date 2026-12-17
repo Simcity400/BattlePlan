@@ -1,6 +1,6 @@
 
 use super::{
-    Decimal, GameDate, block, boolean, bytes, decimal, field, integer, invalid, object_id,
+    Decimal, GameDate, block, boolean, bytes, decimal, field, integer, invalid, insert_unique, object_id,
     required_block, required_bytes, scalar, typed_handle,
 };
 use content_reader_parser::parser::Item;
@@ -260,9 +260,7 @@ fn leader_portraits(items: &[Item], out: &mut BTreeMap<u64, [Vec<u8>; 3]>) -> io
                 {
                     *value = bytes(children, key)?.unwrap_or_default();
                 }
-                if out.insert(id, values).is_some() {
-                    return Err(invalid("duplicate serialized leader portrait identity"));
-                }
+                insert_unique(out, id, values, "duplicate serialized leader portrait identity")?;
             }
             leader_portraits(children, out)?;
         }
@@ -501,11 +499,7 @@ fn manager(items: &[Item]) -> io::Result<Manager> {
                     .transpose()?,
                 operative: field(fields, b"operative")?.map(typed_handle).transpose()?,
             };
-            if manager.characters.insert(id, character).is_some() {
-                return Err(invalid(
-                    "duplicate full character handle across native rosters",
-                ));
-            }
+            insert_unique(&mut manager.characters, id, character, "duplicate full character handle across native rosters")?;
             let mut has_leader = false;
             for (category, key) in [
                 (0, b"field_marshal".as_slice()),
@@ -520,9 +514,7 @@ fn manager(items: &[Item]) -> io::Result<Manager> {
                     }
                     has_leader = true;
                     let leader = unit_leader(id, category, block(value)?)?;
-                    if manager.unit_leaders.insert(leader.id, leader).is_some() {
-                        return Err(invalid("duplicate full unit leader handle"));
-                    }
+                    insert_unique(&mut manager.unit_leaders, leader.id, leader, "duplicate full unit leader handle")?;
                 }
             }
         }
@@ -553,10 +545,6 @@ fn ability(items: &[Item]) -> io::Result<Ability> {
         strategic_region: optional_i32(items, b"strategic_region")?,
         cost,
     })
-}
-
-pub fn parse(items: &[Item]) -> io::Result<Pack> {
-    parse_with_countries(items, super::CountriesView::from_root(items)?)
 }
 
 pub(super) fn parse_with_countries(
@@ -601,9 +589,7 @@ pub(super) fn parse_with_countries(
             tag.clone(),
             character_status(block(&country.value)?, b"retired_character_status")?,
         );
-        if abilities.insert(tag, rows).is_some() {
-            return Err(invalid("duplicate country in ability roster"));
-        }
+        insert_unique(&mut abilities, tag, rows, "duplicate country in ability roster")?;
     }
     Ok(Pack {
         portraits,

@@ -49,6 +49,29 @@ impl Program {
         self.bind_textures(retained, textures);
     }
 
+    pub fn bind_frame(
+        &self,
+        retained: Option<&std::cell::RefCell<State>>,
+        pixel_b2: &crate::shader_constants::WorldPixelConstants,
+        buffers: &BTreeMap<u32, Vec<u8>>,
+        textures: &BTreeMap<u32, wgpu::TextureView>,
+        (slot, known): (u32, Range<u32>),
+    ) {
+        if let Some(retained) = retained {
+            let mut tracked = retained.borrow_mut();
+            self.bind(&mut tracked, buffers, textures);
+            pixel_b2.retain(&mut tracked);
+            for stage in [content_reader_gui::pdxshader::program::Stage::Vertex, content_reader_gui::pdxshader::program::Stage::Pixel] {
+                tracked.stream.bind_partial_constants(
+                    slot,
+                    stage,
+                    Some(&buffers[&shader_pipeline::binding(slot, stage)]),
+                    std::slice::from_ref(&known),
+                );
+            }
+        }
+    }
+
     pub fn bind_formatted(
         &self,
         retained: &mut State,
@@ -232,23 +255,7 @@ impl State {
         vertices: u32,
         instances: u32,
     ) -> io::Result<stream::NativeSubmission> {
-        self.prepare_with(arena, label, template, vertices, instances, None, None)
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "the arena, the label and template, the counts, and the prepared and previous submissions")]
-    pub fn prepare_with(
-        &mut self,
-        arena: &gpu::Arena,
-        label: impl std::fmt::Display,
-        template: &gpu::Pass,
-        vertices: u32,
-        instances: u32,
-        prepared: Option<stream::NativePrepared<'_>>,
-        previous: Option<&stream::PassSubmission>,
-    ) -> io::Result<stream::NativeSubmission> {
-        self.prepare_with_cache(
-            arena, label, template, vertices, instances, prepared, previous, None,
-        )
+        self.prepare_with_cache(arena, label, template, vertices, instances, None, None, None)
     }
 
     #[expect(clippy::too_many_arguments, reason = "the arena, the label and template, the counts, the prepared and previous submissions, and the cache")]

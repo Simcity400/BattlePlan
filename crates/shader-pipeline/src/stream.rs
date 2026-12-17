@@ -941,36 +941,6 @@ impl Stream {
         result
     }
 
-    pub fn prepare_native_pass(
-        &mut self,
-        arena: &gpu::Arena,
-        label: impl std::fmt::Display,
-        template: &gpu::Pass,
-        buffers: &BTreeMap<u32, Option<super::vertices::NativeBuffer<'_>>>,
-        vertices: u32,
-        instances: u32,
-    ) -> Result<NativeSubmission, String> {
-        self.prepare_native_pass_with(
-            arena, label, template, buffers, vertices, instances, None, None,
-        )
-    }
-
-    pub fn prepare_native_pass_with(
-        &mut self,
-        arena: &gpu::Arena,
-        label: impl std::fmt::Display,
-        template: &gpu::Pass,
-        buffers: &BTreeMap<u32, Option<super::vertices::NativeBuffer<'_>>>,
-        vertices: u32,
-        instances: u32,
-        prepared: Option<NativePrepared<'_>>,
-        previous: Option<&PassSubmission>,
-    ) -> Result<NativeSubmission, String> {
-        self.prepare_native_pass_with_cache(
-            arena, label, template, buffers, vertices, instances, prepared, previous, None,
-        )
-    }
-
     pub fn prepare_native_pass_with_cache(
         &mut self,
         arena: &gpu::Arena,

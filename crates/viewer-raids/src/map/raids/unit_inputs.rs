@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{RaidAssets, script::World};
 use content_reader_raids::{raids::RaidGraphicsDefines, raids::RaidType};
 use replay_data::{rows::RaidRow, rows::RaidTargetRow, rows::TaskForceRow, rows::tables};
@@ -22,15 +23,11 @@ pub fn source_province<'a>(
         SOURCE_CARRIER | SOURCE_SUBMARINE => {
             let ships = ships.get_or_insert_with(|| {
                 let frame = world.frame();
-                let forces: BTreeMap<u64, &TaskForceRow> = frame
-                    .complete::<tables::TaskForces>()
-                    .map_err(|error| error.to_string())?
+                let forces: BTreeMap<u64, &TaskForceRow> = whole_rows::<tables::TaskForces>(frame)?
                     .iter()
                     .map(|row| (row.id, row))
                     .collect();
-                Ok(frame
-                    .complete::<tables::Ships>()
-                    .map_err(|error| error.to_string())?
+                Ok(whole_rows::<tables::Ships>(frame)?
                     .iter()
                     .filter_map(|ship| Some((ship.id, *forces.get(&ship.task_force)?)))
                     .collect())

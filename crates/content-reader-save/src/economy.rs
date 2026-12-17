@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, io};
 pub mod market;
 
 use super::{
-    Decimal, block, boolean, bytes, decimal, field, integer, invalid, required_block,
+    Decimal, block, boolean, bytes, decimal, field, keyed, integer, invalid, required_integer, insert_unique, required_block,
     required_bytes, scalar, typed_handle,
 };
 use content_reader_parser::parser::{Item, Value};
@@ -329,10 +329,6 @@ fn required_decimal(items: &[Item], key: &[u8]) -> io::Result<Decimal> {
             String::from_utf8_lossy(key)
         ))
     })
-}
-
-fn required_integer<T: std::str::FromStr>(items: &[Item], key: &[u8]) -> io::Result<T> {
-    integer(&required_bytes(items, key)?)
 }
 
 fn optional_integer<T: std::str::FromStr>(items: &[Item], key: &[u8]) -> io::Result<Option<T>> {
@@ -734,9 +730,7 @@ fn parse_purchases(items: &[Item]) -> io::Result<Option<BTreeMap<u64, Purchase>>
             collected: required_decimal(delivery, b"collected")?,
             completed_deliveries: required_integer(meta, b"completed")?,
         };
-        if purchases.insert(id, purchase).is_some() {
-            return Err(invalid("duplicate full purchase contract handle"));
-        }
+        insert_unique(&mut purchases, id, purchase, "duplicate full purchase contract handle")?;
     }
     Ok(Some(purchases))
 }
@@ -800,10 +794,7 @@ fn parse_exports(resources: Option<&[Item]>) -> io::Result<Option<Vec<ResourceEx
         return Ok(None);
     };
     let mut exports = Vec::new();
-    for entry in resources
-        .iter()
-        .filter(|entry| entry.key.as_deref() == Some(b"export"))
-    {
+    for entry in keyed(resources, b"export") {
         let fields = block(&entry.value)?;
         exports.push(ResourceExchange {
             id: typed_handle(
@@ -831,10 +822,7 @@ fn parse_lend_lease(resources: Option<&[Item]>) -> io::Result<Option<Vec<LendLea
         return Ok(None);
     };
     let mut exchanges = Vec::new();
-    for entry in resources
-        .iter()
-        .filter(|entry| entry.key.as_deref() == Some(b"lend_lease"))
-    {
+    for entry in keyed(resources, b"lend_lease") {
         let fields = block(&entry.value)?;
         let pool = |key: &[u8]| super::production::parse_pool(required_block(fields, key)?);
         exchanges.push(LendLease {
@@ -868,18 +856,9 @@ fn parse_supply_root(items: &[Item]) -> io::Result<Option<BTreeMap<Vec<u8>, Supp
             .as_ref()
             .filter(|tag| !tag.is_empty())
             .ok_or_else(|| invalid("supply country lacks tag"))?;
-        if systems
-            .insert(tag.clone(), parse_supply(block(&entry.value)?)?)
-            .is_some()
-        {
-            return Err(invalid("duplicate supply country in save"));
-        }
+        insert_unique(&mut systems, tag.clone(), parse_supply(block(&entry.value)?)?, "duplicate supply country in save")?;
     }
     Ok(Some(systems))
-}
-
-pub fn parse(items: &[Item]) -> io::Result<Pack> {
-    parse_with_countries(items, super::CountriesView::from_root(items)?)
 }
 
 pub(super) fn parse_with_countries(

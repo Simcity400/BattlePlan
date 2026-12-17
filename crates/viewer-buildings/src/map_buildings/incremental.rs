@@ -300,12 +300,6 @@ impl SlotSummary {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum BuildPath {
-    Full(&'static str),
-    Patched { slots: usize },
-}
-
 struct VisionOperands {
     ours: u32,
     fog: bool,
@@ -430,15 +424,11 @@ pub struct BuildingsBase {
     pub(super) display: Option<Arc<map_display_data::buildings::Buildings>>,
     tallies: Chunked<Tally>,
     totals: SlotSummary,
-    path: BuildPath,
 }
 
 impl BuildingsBase {
     pub fn set_display(&mut self, display: Arc<map_display_data::buildings::Buildings>) {
         self.display = Some(display);
-    }
-    pub fn path(&self) -> &BuildPath {
-        &self.path
     }
 }
 
@@ -447,7 +437,6 @@ pub(super) struct Built {
     pub(super) summary: MapBuildingSummary,
     pub(super) tallies: Chunked<Tally>,
     pub(super) totals: SlotSummary,
-    pub(super) path: BuildPath,
     pub(super) damage_refused: bool,
     pub(super) available: Option<super::available::AvailableRows>,
     pub(super) floating: Option<FloatingInputs>,
@@ -493,7 +482,6 @@ impl Built {
             display: None,
             tallies: self.tallies.clone(),
             totals: self.totals.clone(),
-            path: self.path.clone(),
         }
     }
 }
@@ -1539,7 +1527,6 @@ pub(super) enum Ordinary<'a> {
         slots: ChunkBuilder<PreparedSlot>,
         tallies: ChunkBuilder<Tally>,
         totals: SlotSummary,
-        reason: &'static str,
     },
     Patched {
         base: &'a BuildingsBase,
@@ -1558,24 +1545,17 @@ impl Ordinary<'_> {
         Chunked<PreparedSlot>,
         Chunked<Tally>,
         SlotSummary,
-        BuildPath,
     )> {
         match self {
             Self::Full {
                 mut slots,
                 tallies,
                 totals,
-                reason,
             } => {
                 for slot in harbors.iter().cloned() {
                     slots.push(slot)?;
                 }
-                Ok((
-                    slots.finish()?,
-                    tallies.finish()?,
-                    totals,
-                    BuildPath::Full(reason),
-                ))
+                Ok((slots.finish()?, tallies.finish()?, totals))
             }
             Self::Patched {
                 base,
@@ -1583,7 +1563,6 @@ impl Ordinary<'_> {
                 tallies,
                 totals,
             } => {
-                let evaluated = slots.len();
                 let count = slots
                     .len()
                     .checked_add(harbors.changes.len())
@@ -1600,12 +1579,7 @@ impl Ordinary<'_> {
                     );
                 let (slots, tallies) =
                     patched.expect("the plan checked the base's slot and tally counts");
-                Ok((
-                    slots,
-                    tallies,
-                    totals,
-                    BuildPath::Patched { slots: evaluated },
-                ))
+                Ok((slots, tallies, totals))
             }
         }
     }

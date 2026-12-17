@@ -1,5 +1,5 @@
 
-use viewer_layer_core::{layers::{Carried, Settling, Dirty, Inputs, Layer, List, Num, Text, View}, owned::opaque};
+use viewer_layer_core::{layers::{Carried, Settling, Dirty, Inputs, Layer, List, Num, Text, Upstream, View}, owned::opaque};
 use viewer_layer_core::playhead_host::mirror::{Cell, Mirror, Mirrors};
 use playhead::{Step, changes::Changes};
 use replay_columnar::manifest::Status;
@@ -306,14 +306,6 @@ impl GunCounters {
 
     pub fn hidden(&self) -> bool {
         self.hidden
-    }
-
-    pub fn census(&self) -> Option<usize> {
-        self.census
-    }
-
-    pub fn guns(&self) -> impl Iterator<Item = &(u64, Gun)> + '_ {
-        self.guns.iter().flatten()
     }
 
     pub fn published(&self) -> Option<&Arc<LayeredGuns>> {
@@ -626,29 +618,6 @@ impl GunCounters {
             _ => {}
         }
     }
-
-    pub fn differ(&self, other: &Self) -> (u64, Option<String>) {
-        let mut differing = 0;
-        let mut first = None;
-        let mut note = |what: String| {
-            differing += 1;
-            first.get_or_insert(what);
-        };
-        if self.refused() != other.refused() {
-            note(format!("refused: {:?} against {:?}", self.refused(), other.refused()));
-        }
-        if self.census != other.census {
-            note(format!("census: {:?} against {:?}", self.census, other.census));
-        }
-        let mine: BTreeMap<u64, &Gun> = self.guns().map(|(id, gun)| (*id, gun)).collect();
-        let theirs: BTreeMap<u64, &Gun> = other.guns().map(|(id, gun)| (*id, gun)).collect();
-        for id in mine.keys().chain(theirs.keys()).collect::<std::collections::BTreeSet<_>>() {
-            if mine.get(id) != theirs.get(id) {
-                note(format!("gun {id}: {:?} against {:?}", mine.get(id), theirs.get(id)));
-            }
-        }
-        (differing, first)
-    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -718,7 +687,7 @@ impl Layer for GunCounters {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>) -> io::Result<()> {
         let (marked, phases) = (self.marked, self.phases);
         self.all = true;
         self.settle_dirty(mirrors);
@@ -727,7 +696,7 @@ impl Layer for GunCounters {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         if step.gap() || self.columns.is_none() || self.hidden || self.refused.is_some() {
             return;
         }
@@ -741,7 +710,7 @@ impl Layer for GunCounters {
         }
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
+    fn settle_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
         self.settle_dirty(mirrors);
         self.publish();
         Ok(())
@@ -767,9 +736,5 @@ impl Layer for GunCounters {
             + self.on_rail.capacity() * 8
             + self.names.iter().map(|(_, name)| 48 + name.as_ref().map_or_else(String::capacity, String::capacity)).sum::<usize>()
             + self.dirty.bytes()
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }

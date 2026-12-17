@@ -101,15 +101,6 @@ pub fn actors(
     }
 }
 
-pub(super) fn actors_at(
-    rig: &super::entity_animation::Rig,
-    samples: &[Option<super::entity_animation::NativeSample>],
-) -> Vec<Actor> {
-    actors_with(rig, false, Some(&|index| {
-        super::entity_animation::locals_at(samples, rig, index)
-    }))
-}
-
 pub(super) fn actors_uncached(
     rig: &super::entity_animation::Rig,
     player: Option<&super::entity_animation::Player>,

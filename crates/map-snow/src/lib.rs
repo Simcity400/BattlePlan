@@ -7,7 +7,6 @@ use replay_frame::frame::DecodedFrame;
 use replay_data::rows::TableRows;
 use replay_frame::frame::TableView;
 
-pub mod fold;
 pub mod winter;
 pub const SNOW_MUD_BLOCK: u32 = 4;
 
@@ -36,8 +35,6 @@ pub use map_display_data::{Refresh, SnowMud, Summary};
 pub fn grid_size(width: u32, height: u32) -> [u32; 2] {
     [width / SNOW_MUD_BLOCK, height / SNOW_MUD_BLOCK]
 }
-
-pub const TABLES: &[TableId] = &[TableId::WeatherProvinces];
 
 fn largest_province(map: &MapData) -> u32 {
     let drawn = map.province_ids.iter().copied().max().unwrap_or(0);
@@ -515,16 +512,6 @@ impl SnowCells {
     }
 }
 
-pub fn build(
-    cells: &SnowCells,
-    frame: &DecodedFrame,
-    winter: &impl winter::Factors,
-) -> io::Result<SnowMud> {
-    let mut snow = grid_from_cells(cells, frame)?;
-    snow.post_factors = Some(winter.snow_factors_paged(&snow.province_snow)?);
-    Ok(snow)
-}
-
 pub fn permanent_mask(
     definitions: &content_reader_key_names::terrain::TerrainDefinitions,
     terrain: &content_reader_image::IndexedImage,
@@ -539,15 +526,4 @@ pub fn permanent_mask(
                 .is_some_and(|kind| kind.perm_snow)
         })
         .collect()
-}
-
-pub fn display_fields() -> u64 {
-    let table = TableId::WeatherProvinces;
-    (0..table.schema().len())
-        .filter(|&field| {
-            table.field_name(field).is_some_and(|name| {
-                ["snow", "display_snow", "display_mud", "display"].contains(&name)
-            })
-        })
-        .fold(0, |mask, field| mask | (1u64 << field))
 }

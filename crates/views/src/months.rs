@@ -49,9 +49,7 @@ fn slot_at(options: &Options, beside: &Beside<'_>, hour: i32) -> Result<Option<u
         None => return Err(crate::not_recorded(NO_HOLDERS)),
         Some(Side::Without(why)) => return Err(crate::not_recorded(why)),
         Some(Side::Read(state)) => {
-            if let Some(why) = &state.missing {
-                return Err(crate::not_recorded(why));
-            }
+            crate::recorded(state)?;
         }
     }
     let labels = Labels::of(beside);

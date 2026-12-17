@@ -1,17 +1,18 @@
 use std::collections::BTreeMap;
 
-use dataset::stream::{Dark, Record};
+use dataset::stream::{Record};
 use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
 use game_model::diplomacy::{incoming_first_pact, is_mutual_pact, pact_kind_order};
 use views::common::COUNTRY;
 use views::series::{LABELS, Labels};
 use views::{Base, Beside, Choices, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, Unset, View};
-use widget_data::model::{Darkness, Paint, Valid};
+use widget_data::model::{Paint, Valid};
 use widget_data::value::Reason;
 use widget_data::{Text, TextValue};
-use widget_models::timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
+use widget_models::timeline::{Gap, TimelineBuilder, TimelineDelta, TimelineModel};
 
 use crate::pacts::{PACT_KINDS, PACTS, pact_expires, pact_first, pact_kind, pact_second};
+use views::history::{darkness, data_paint, since, until};
 
 pub const CHOOSE: &str = "Choose a country to see its diplomatic agreements.";
 pub const EXPIRES: &str = "Expires";
@@ -64,28 +65,6 @@ impl Dir {
 
 fn reason(text: &str) -> Reason {
     dataset::rows::reason(if text.trim().is_empty() { UNREASONED } else { text })
-}
-
-fn data_paint(paint: Option<Paint>) -> Option<Paint> {
-    match paint {
-        Some(Paint::Role(_)) | None => None,
-        Some(other) => Some(other),
-    }
-}
-
-fn darkness(dark: &Dark) -> Darkness {
-    match dark {
-        Dark::Gap(_) => Darkness::Gap,
-        Dark::Blind(_) => Darkness::Blind,
-    }
-}
-
-fn since(run: &Run) -> Since {
-    if run.held_before { Since::HeldBefore } else { Since::Seen }
-}
-
-fn until(run: &Run) -> Until {
-    if run.unseen { Until::Unseen } else { Until::Seen }
 }
 
 fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option<i32>, through: i32, gaps: &mut Vec<Gap>) {

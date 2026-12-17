@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use widget_data::format::{grouped, percent_text};
 
 use crate::layout::{PageId, Placement, PlacementId, Reads};
-use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Refusal, Token, Transition};
+use crate::machine::{Event, Ignored, Machine, Mint, Outcome, Refusal, Token};
 use crate::map::Place;
 use crate::session::{Campaigns, Joins, Recording, RecordingId, Role};
 
@@ -1072,45 +1072,6 @@ pub enum ExportEffect {
     Reframe { gesture: Box<Gesture>, job: Box<Job> },
 }
 
-impl Kind for ExportEvent {
-    fn kind(&self) -> &'static str {
-        match self {
-            ExportEvent::Configure { .. } => "configure",
-            ExportEvent::Moved { .. } => "moved",
-            ExportEvent::Edit(_) => "edit",
-            ExportEvent::Drilled(_) => "drilled",
-            ExportEvent::Camera(_) => "camera",
-            ExportEvent::Layout(_) => "layout",
-            ExportEvent::Widgets(_) => "widgets",
-            ExportEvent::Seek(_) => "seek",
-            ExportEvent::Frame(_) => "frame",
-            ExportEvent::Refix(_) => "refix",
-            ExportEvent::ResetFraming => "reset-framing",
-            ExportEvent::Reframe(_) => "reframe",
-            ExportEvent::Advanced(_) => "advanced",
-            ExportEvent::Destination(_) => "destination",
-            ExportEvent::Viewport(_) => "viewport",
-            ExportEvent::Preview => "preview",
-            ExportEvent::PreviewWhole => "preview-whole",
-            ExportEvent::PreviewShown { .. } => "preview-shown",
-            ExportEvent::PreviewFailed { .. } => "preview-failed",
-            ExportEvent::Start => "start",
-            ExportEvent::Picked { .. } => "picked",
-            ExportEvent::Progress { .. } => "progress",
-            ExportEvent::Finished { .. } => "finished",
-            ExportEvent::NotFinished { .. } => "not-finished",
-            ExportEvent::Cancel => "cancel",
-            ExportEvent::Retry => "retry",
-            ExportEvent::SavePartial => "save-partial",
-            ExportEvent::Reveal => "reveal",
-            ExportEvent::Dismiss => "dismiss",
-            ExportEvent::Hide => "hide",
-            ExportEvent::Show => "show",
-            ExportEvent::Closed(_) => "closed",
-        }
-    }
-}
-
 impl Event for ExportEvent {
     fn reply(&self) -> Option<Token> {
         match self {
@@ -1121,21 +1082,6 @@ impl Event for ExportEvent {
             | ExportEvent::Finished { token, .. }
             | ExportEvent::NotFinished { token, .. } => Some(*token),
             _ => None,
-        }
-    }
-}
-
-impl Kind for ExportEffect {
-    fn kind(&self) -> &'static str {
-        match self {
-            ExportEffect::RenderPreview { .. } => "render-preview",
-            ExportEffect::Pick { .. } => "pick",
-            ExportEffect::Start { .. } => "start",
-            ExportEffect::Cancel { .. } => "cancel",
-            ExportEffect::SavePartial { .. } => "save-partial",
-            ExportEffect::Forget { .. } => "forget",
-            ExportEffect::Reveal { .. } => "reveal",
-            ExportEffect::Reframe { .. } => "reframe",
         }
     }
 }
@@ -1193,62 +1139,6 @@ impl Export {
 impl Machine for Export {
     type Event = ExportEvent;
     type Effect = ExportEffect;
-
-    const TABLE: &'static [Transition] = table! {
-        "idle", "configure" => "configuring";
-        "configuring", "configure" => "configuring";
-        "done", "configure" => "configuring";
-        "failed", "configure" => "configuring";
-        "failed", "configure" => "configuring" ["forget"];
-        "cancelled", "configure" => "configuring";
-        "configuring", "edit" => "configuring";
-        "configuring", "drilled" => "configuring";
-        "configuring", "camera" => "configuring";
-        "configuring", "layout" => "configuring";
-        "configuring", "widgets" => "configuring";
-        "configuring", "seek" => "configuring";
-        "configuring", "frame" => "configuring";
-        "configuring", "refix" => "configuring";
-        "configuring", "reset-framing" => "configuring";
-        "configuring", "reframe" => "configuring" ["reframe"];
-        "configuring", "advanced" => "configuring";
-        "idle", "advanced" => "idle";
-        "configuring", "destination" => "configuring";
-        "configuring", "viewport" => "configuring";
-        "configuring", "preview" => "configuring" ["render-preview"];
-        "configuring", "preview-whole" => "configuring" ["render-preview"];
-        "configuring", "preview-shown" => "configuring";
-        "configuring", "preview-shown" => "configuring" ["render-preview"];
-        "configuring", "preview-failed" => "configuring";
-        "configuring", "preview-failed" => "configuring" ["render-preview"];
-        "configuring", "start" => "configuring" ["pick"];
-        "configuring", "start" => "running" ["start"];
-        "configuring", "picked" => "configuring";
-        "configuring", "picked" => "running" ["start"];
-        "running", "progress" => "running";
-        "running", "finished" => "done";
-        "running", "not-finished" => "failed";
-        "running", "cancel" => "cancelled" ["cancel"];
-        "failed", "retry" => "running" ["start"];
-        "failed", "retry" => "running" ["forget", "start"];
-        "cancelled", "retry" => "running" ["start"];
-        "failed", "save-partial" => "saving" ["save-partial"];
-        "saving", "finished" => "done";
-        "saving", "not-finished" => "failed";
-        "done", "reveal" => "done" ["reveal"];
-        "configuring", "dismiss" => "idle";
-        "done", "dismiss" => "idle";
-        "failed", "dismiss" => "idle";
-        "failed", "dismiss" => "idle" ["forget"];
-        "cancelled", "dismiss" => "idle";
-        "saving", "dismiss" => "idle";
-        "running", "hide" => "running";
-        "running", "show" => "running";
-        "done", "show" => "done";
-        "configuring", "closed" => "idle";
-        "configuring", "moved" => "configuring";
-    };
-    const RESTING: &'static [&'static str] = &["idle", "configuring", "done", "failed", "cancelled"];
 
     fn step(&mut self, event: ExportEvent) -> Outcome<ExportEffect> {
         if let Some(token) = event.reply() {

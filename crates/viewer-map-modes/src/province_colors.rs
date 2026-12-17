@@ -73,22 +73,17 @@ impl ProvinceColors {
             bytemuck::cast_slice(&params),
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         )?;
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("ProvinceSecondaryColorMap"),
-            size: wgpu::Extent3d {
-                width: p.width,
-                height: p.height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::STORAGE_BINDING
+        let texture = shader_pipeline::gpu::texture_2d(
+            device,
+            "ProvinceSecondaryColorMap",
+            shader_pipeline::gpu::extent([p.width, p.height]),
+            1,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::STORAGE_BINDING
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
-        });
+            &[wgpu::TextureFormat::Rgba8UnormSrgb],
+        );
         let output = texture.create_view(&wgpu::TextureViewDescriptor {
             usage: Some(wgpu::TextureUsages::STORAGE_BINDING),
             ..Default::default()

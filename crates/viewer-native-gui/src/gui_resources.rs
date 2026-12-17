@@ -2,7 +2,6 @@ use super::{
     lazy_icons::LazyFlags,
     native_flags,
     native_gui::{self, Layout, SpriteInfo, Texture},
-    native_windows::NativeWindows,
     sprites::SpriteSheet,
 };
 use content_reader_gui::gui::native;
@@ -12,7 +11,7 @@ pub type PortraitTextures<'a> = &'a dyn Fn(&[u8]) -> Option<Texture>;
 
 pub struct GuiAssets<'a> {
     pub gui: &'a crate::native_resources::GuiResources,
-    pub windows: &'a NativeWindows,
+    pub guis: &'a native::Guis,
     pub localisation: &'a content_reader_localisation::localisation::Localisation,
     pub flags: Option<GuiFlags<'a>>,
     pub physical_viewport: Option<[i32; 2]>,
@@ -97,11 +96,11 @@ impl native_gui::Resources for GuiAssets<'_> {
     }
 
     fn gui_type(&self, name: &[u8]) -> Option<&native::Element> {
-        self.windows.gui_type(name)
+        self.guis.template(name)
     }
 
     fn session_text_sprite(&self, name: &[u8]) -> bool {
-        self.windows.text_box_named(name)
+        self.guis.text_box_named(name)
     }
 
     fn texture_file(&self, path: &[u8]) -> Option<native_gui::TextureFile> {

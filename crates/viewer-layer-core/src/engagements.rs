@@ -353,15 +353,7 @@ impl Layer for Engagements {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
-        let marked = self.marked;
-        self.read_all();
-        self.settle_flags(mirrors, Settling::step())?;
-        self.marked = marked;
-        Ok(())
-    }
-
-    fn apply(&mut self, step: &Step, mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         let frame = self.frame;
         for changes in step.tables() {
             let table = TableId::ALL[changes.table()];
@@ -397,17 +389,17 @@ impl Layer for Engagements {
 
     fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
         self.take_viewer(upstream);
-        self.compose(mirrors)
+        let marked = self.marked;
+        self.read_all();
+        self.settle_flags(mirrors, Settling::step())?;
+        self.marked = marked;
+        Ok(())
     }
 
     fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
         if self.take_viewer(upstream) {
             self.read_all();
         }
-        self.settle(mirrors, settling)
-    }
-
-    fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
         self.frame += 1;
         self.settle_flags(mirrors, settling)
     }
@@ -428,9 +420,5 @@ impl Layer for Engagements {
 
     fn clear_changed(&mut self) {
         self.changed.clear();
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }

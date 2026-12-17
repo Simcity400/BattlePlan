@@ -308,12 +308,6 @@ impl PostAssets {
     }
 }
 
-impl map_snow::winter::Factors for Volumes {
-    fn snow_factors(&self, snow: &[Option<i64>]) -> io::Result<SnowFactors> {
-        Volumes::snow_factors(self, snow)
-    }
-}
-
 impl Volumes {
     pub fn winter(&self) -> Winter {
         Winter {
@@ -1358,22 +1352,16 @@ fn target(
     size: [u32; 2],
     format: wgpu::TextureFormat,
 ) -> wgpu::TextureView {
-    device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width: size[0],
-                height: size[1],
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        })
-        .create_view(&Default::default())
+    shader_pipeline::gpu::texture_2d(
+        device,
+        label,
+        shader_pipeline::gpu::extent(size),
+        1,
+        format,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        &[],
+    )
+    .create_view(&Default::default())
 }
 
 pub fn chain_bytes(world_size: [u32; 2]) -> u64 {

@@ -271,19 +271,6 @@ pub(crate) fn read_reading(r: &mut Reader<'_>, prev: &mut i128, reasons: u32) ->
     })
 }
 
-pub(crate) fn write_summary(w: &mut Writer, s: &Summary) {
-    w.u8(s.flags);
-    for v in [s.first, s.last, s.min, s.max, s.partial_min, s.partial_max] {
-        w.u64(u64::from(v.to_bits()));
-    }
-}
-
-pub(crate) fn read_summary(r: &mut Reader<'_>) -> Result<Summary, CodecError> {
-    let flags = r.u8()?;
-    let mut next = || -> Result<f32, CodecError> { Ok(f32::from_bits(u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?)) };
-    Ok(Summary { flags, first: next()?, last: next()?, min: next()?, max: next()?, partial_min: next()?, partial_max: next()? })
-}
-
 pub(crate) fn write_points(w: &mut Writer, start: u32, points: &[Point]) {
     w.usize(points.len());
     let mut at = start;
@@ -317,16 +304,6 @@ pub(crate) fn read_points(r: &mut Reader<'_>, start: u32, reasons: u32, limit: u
 
 fn write_enter(w: &mut Writer, enter: Option<&Point>) {
     w.opt(&enter.copied(), |w, p| write_points(w, 0, std::slice::from_ref(p)));
-}
-
-fn read_enter(r: &mut Reader<'_>, reasons: u32) -> Result<Option<Point>, CodecError> {
-    r.opt(|r| {
-        let p = read_points(r, 0, reasons, 1)?;
-        match p.as_slice() {
-            [one] => Ok(*one),
-            _ => Err(CodecError::BadNumber),
-        }
-    })
 }
 
 #[derive(Debug)]
@@ -383,27 +360,6 @@ impl Block {
     fn total(&self) -> Summary {
         self.summary(LEVELS - 1, 0)
     }
-
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let mut w = Writer::default();
-        w.u64(u64::from(self.index));
-        write_enter(&mut w, self.enter.as_ref());
-        w.bytes.extend_from_slice(&self.bytes);
-        w.bytes
-    }
-
-    pub fn from_bytes(bytes: &[u8], reasons: u32) -> Result<Block, CodecError> {
-        let mut r = Reader::new(bytes);
-        let index = u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
-        let enter = read_enter(&mut r, reasons)?;
-        let points = read_points(&mut r, index.checked_shl(BLOCK_SHIFT).ok_or(CodecError::BadNumber)?, reasons, u64::from(BLOCK_HOURS))?;
-        if !r.is_done() {
-            return Err(CodecError::BadNumber);
-        }
-        let mut open = Open::new(index, enter);
-        open.load(&points)?;
-        Ok(open.seal())
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -455,20 +411,6 @@ impl Open {
                 self.close(level + 1);
             }
         }
-    }
-
-    fn load(&mut self, points: &[Point]) -> Result<(), CodecError> {
-        let start = self.start();
-        for p in points {
-            let at = u64::from(p.at);
-            if at < start + u64::from(self.filled) || at >= start + u64::from(BLOCK_HOURS) {
-                return Err(CodecError::BadNumber);
-            }
-            self.extend(u32::try_from(at - start).map_err(|_| CodecError::BadNumber)? - self.filled);
-            self.points.push(*p);
-        }
-        self.extend(BLOCK_HOURS - self.filled);
-        Ok(())
     }
 
     fn summary(&self, level: usize, local: usize) -> Summary {
@@ -668,16 +610,6 @@ impl History {
         self.prefix.as_ref()
     }
 
-    pub fn window_enter(&self) -> (Option<Point>, u64) {
-        let edge = self.edge();
-        let index = usize::try_from(edge >> BLOCK_SHIFT).unwrap_or(usize::MAX);
-        let enter = match self.sealed.get(index) {
-            Some(b) => b.enter,
-            None => self.open.enter,
-        };
-        (enter, edge)
-    }
-
     fn edge(&self) -> u64 {
         self.prefix.as_ref().map_or(0, |p| p.end())
     }
@@ -794,32 +726,6 @@ impl History {
             n = self.top[level].len();
             level += 1;
         }
-    }
-
-    pub fn from_blocks(blocks: Vec<Arc<Block>>, enter: Option<Point>, points: &[Point], filled: u64) -> Result<History, PushError> {
-        let mut h = History::default();
-        for (i, b) in blocks.into_iter().enumerate() {
-            if b.index as usize != i || b.enter != h.open.enter {
-                return Err(PushError::OutOfOrder);
-            }
-            h.count += u64::from(b.count);
-            h.open = Open::new(b.index + 1, b.last);
-            h.adopt(b);
-        }
-        if enter != h.open.enter {
-            return Err(PushError::OutOfOrder);
-        }
-        for p in points {
-            if u64::from(p.at) >> BLOCK_SHIFT != u64::from(h.open.index) {
-                return Err(PushError::OutOfOrder);
-            }
-            h.push(*p)?;
-        }
-        if filled < h.filled() || filled > h.open.start() + u64::from(BLOCK_HOURS) {
-            return Err(PushError::Future);
-        }
-        h.fill(filled);
-        Ok(h)
     }
 
 

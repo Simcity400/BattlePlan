@@ -1,6 +1,7 @@
 mod movement;
 mod travel;
 
+use viewer_foundation::tables::whole_rows;
 use super::{Arg, Context, Localisation, Tooltip, localise, units};
 use replay_data::{rows::Recorded, rows::tables};
 use replay_frame::frame::DecodedFrame;
@@ -87,9 +88,7 @@ fn add_count(count: &mut Result<i32, String>, present: Result<bool, String>) {
 }
 
 fn border_presence(frame: &DecodedFrame, handle: u64) -> Result<bool, String> {
-    let divisions = frame
-        .complete::<tables::Divisions>()
-        .map_err(|e| e.to_string())?;
+    let divisions = whole_rows::<tables::Divisions>(frame)?;
     let index = divisions
         .binary_search_by_key(&handle, |row| row.id)
         .map_err(|_| format!("Divisions member {handle} is absent"))?;
@@ -97,9 +96,7 @@ fn border_presence(frame: &DecodedFrame, handle: u64) -> Result<bool, String> {
     if group == 0 {
         return Ok(false);
     }
-    let groups = frame
-        .complete::<tables::OrdersGroupCounterInputs>()
-        .map_err(|e| e.to_string())?;
+    let groups = whole_rows::<tables::OrdersGroupCounterInputs>(frame)?;
     let index = groups
         .binary_search_by_key(&group, |row| row.group)
         .map_err(|_| format!("OrdersGroupCounterInputs group {group} is absent"))?;
@@ -151,9 +148,7 @@ fn status(
 ) -> Result<(u8, &Recorded<Option<u8>>, &'static str), String> {
     match class {
         Class::Army => {
-            let rows = frame
-                .complete::<tables::DivisionMovement>()
-                .map_err(|e| e.to_string())?;
+            let rows = whole_rows::<tables::DivisionMovement>(frame)?;
             let index = rows
                 .binary_search_by_key(&handle, |row| row.division)
                 .map_err(|_| format!("DivisionMovement member {handle} is absent"))?;
@@ -164,9 +159,7 @@ fn status(
             ))
         }
         Class::Railway => {
-            let rows = frame
-                .complete::<tables::RailwayGunCounterInputs>()
-                .map_err(|e| e.to_string())?;
+            let rows = whole_rows::<tables::RailwayGunCounterInputs>(frame)?;
             let index = rows
                 .binary_search_by_key(&handle, |row| row.gun)
                 .map_err(|_| format!("RailwayGunCounterInputs member {handle} is absent"))?;

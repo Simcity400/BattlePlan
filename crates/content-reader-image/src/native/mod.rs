@@ -200,8 +200,3 @@ fn rgba(width: u32, height: u32, pixels: Vec<u8>) -> Texture {
         pixels,
     })
 }
-
-#[cfg(feature = "test-support")]
-pub mod tests_support {
-
-}

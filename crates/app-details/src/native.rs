@@ -305,23 +305,15 @@ impl Native {
         }
     }
 
-    pub fn release_dashboard(&self) {
+    pub fn release_caches(&self, all: bool) {
         let lives = self.lives.lock().unwrap_or_else(PoisonError::into_inner);
         for held in lives.values() {
             if let Ok((live, facts)) = held {
-                live.release_inactive_caches();
-                facts.definitions.release_caches();
-            }
-        }
-        drop(lives);
-        self.reader().release_inactive_caches();
-    }
-
-    pub fn release_all_caches(&self) {
-        let lives = self.lives.lock().unwrap_or_else(PoisonError::into_inner);
-        for held in lives.values() {
-            if let Ok((live, facts)) = held {
-                live.clear_all_caches();
+                if all {
+                    live.clear_all_caches();
+                } else {
+                    live.release_inactive_caches();
+                }
                 facts.definitions.release_caches();
             }
         }

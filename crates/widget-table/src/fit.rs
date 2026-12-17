@@ -869,7 +869,7 @@ pub(crate) fn kept(model: &TableModel, choices: &Choices) -> (Vec<usize>, Vec<us
             }
             let Some(reasons) = model.unheld(c) else { return true };
             for reason in &reasons {
-                widget_core::missing::met_as(&model.columns()[c].label, reason.as_str(), reason.cause(), Some(model.hour));
+                widget_core::missing::met_as(&model.columns()[c].label, reason.as_str(), None, Some(model.hour));
             }
             folded.push(c);
             false

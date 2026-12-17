@@ -481,10 +481,7 @@ impl<K: Ord + Clone + product_codec::Product, V: Clone + PartialEq + product_cod
                     .at(result.len().saturating_sub(1))
                     .is_some_and(|(previous, _)| previous >= &key)
             {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "unordered persistent index",
-                ));
+                return Err(crate::invalid("unordered persistent index"));
             }
             result = result.inserted(key, V::decode(input)?)?;
         }

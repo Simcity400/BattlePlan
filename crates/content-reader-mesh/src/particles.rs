@@ -322,15 +322,6 @@ impl Catalog {
         })
     }
 
-    #[cfg(feature = "layer-fixtures")]
-    pub fn add_test_particle(&mut self, object: &str, kind: &str, scale: f32, path: &str) {
-        let ordinal = self.registrations;
-        self.registrations += 1;
-        self.ordinals.insert(object.into(), ordinal);
-        self.objects.insert(object.into(), Ok((kind.into(), scale)));
-        self.files.insert(kind.into(), Ok(ScriptPath::from(path)));
-    }
-
     pub fn objects(&self) -> impl Iterator<Item = &str> {
         self.objects.keys().map(String::as_str)
     }

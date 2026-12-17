@@ -3205,7 +3205,7 @@ body: picture
 title: Convoy Health
 body: picture
   region: Convoy Health
-  button: Convoy Health: measure, Sea Regions = Sea Regions
+  button: Convoy Health: measure, 0 Regions = 0 Regions
   button: Convoy Health: choose countries = Zedland
   button: Expand Convoy Health
   button: Configure Convoy Health

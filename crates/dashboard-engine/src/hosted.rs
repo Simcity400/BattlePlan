@@ -1,9 +1,10 @@
 use std::any::Any;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
-use scene_marks::{Fades, Key, Node, Patch, Rect, Scene};
+use scene_marks::{Fades, Key, Rect};
 use views::{Options, Side, WindowSide};
-use widget_core::{Body, CountryChip, Ctx, FrameContent, Intent, Tooltip, ViewSwitch};
+use widget_core::panel::PanelView;
+use widget_core::{Body, CountryChip, Ctx, Intent, Tooltip, ViewSwitch};
 
 use crate::core::{Content, Decision, Reading, SourceId};
 use crate::page::{Handled, Input, Placement};
@@ -155,8 +156,6 @@ pub trait Hosted: Send {
 
     fn reset_source(&mut self, source: SourceId);
 
-    fn reset_gpu(&mut self) {}
-
     fn sides(&self) -> &[SourceId];
 
     fn set_sides(&mut self, sides: Vec<SourceId>);
@@ -165,47 +164,13 @@ pub trait Hosted: Send {
 
     fn set_presentation(&mut self, presentation: Presentation);
 
-    fn plate(&self, _room: widget_core::natural::Room) -> Option<widget_core::natural::Plate> {
-        None
-    }
-
-    fn set_plate(&mut self, _plate: Option<widget_core::natural::Plate>) {}
-
-    fn set_below(&mut self, _below: f32) {}
-
-    fn grown(&self) -> f32 {
-        1.0
-    }
-
-    fn follow_grow(&mut self, _grow: Option<f32>) {}
-
-    fn says_nothing(&self) -> bool {
-        false
-    }
-
-    fn rows_in(&self) -> Option<u32> {
-        None
-    }
-
-    fn set_analytics_updating(&mut self, _updating: Option<(Option<String>, String)>) {}
+    fn set_analytics_updating(&mut self, updating: Option<(Option<String>, String)>);
 
     fn retune(&mut self, options: views::Options);
 
-    fn drilled(&self) -> Option<(Vec<String>, String)>;
-
-    fn folded(&self) -> Option<Vec<String>>;
-
     fn held(&self) -> Vec<widget_core::HeldOption>;
 
-    fn drawn_view(&self) -> Option<widget_core::ViewDrawn> {
-        None
-    }
-
-    fn set_offering(&mut self, offering: bool) {
-        let _ = offering;
-    }
-
-    fn moved(&self) -> Option<&str>;
+    fn drawn_view(&self) -> Option<widget_core::ViewDrawn>;
 
     fn drilling(&self) -> widget_core::Drilling;
 
@@ -243,37 +208,15 @@ pub trait Hosted: Send {
 
     fn rebuild(&mut self, cx: &Ctx<'_>, fades: Fades) -> bool;
 
-    fn style_stale(&self, _cx: &Ctx<'_>) -> bool {
-        false
-    }
-
-    fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>) -> Vec<scene_marks::Painted>;
-
     fn pose(&mut self, cx: &Ctx<'_>, clock: widget_core::Clock, fades: Fades) -> bool;
-
-    fn patch(&mut self) -> Patch;
-
-    fn due(&self) -> Option<f32>;
-
-    fn scrolling(&self) -> bool {
-        false
-    }
 
     fn input(&mut self, cx: &Ctx<'_>, input: Input) -> Handled;
 
-    fn body(&self) -> &Body;
-
     fn shown(&self) -> Option<Shown>;
 
-    fn frame(&self) -> &FrameContent;
+    fn view(&self) -> &dyn PanelView;
 
-    fn scene(&self) -> &Scene;
-
-    fn scene_mut(&mut self) -> &mut Scene;
-
-    fn semantics(&self) -> Vec<Node>;
-
-    fn drawn(&self) -> Vec<widget_core::Drawn>;
+    fn view_mut(&mut self) -> &mut dyn PanelView;
 
     fn tooltip(&self) -> Option<Tooltip>;
 
@@ -298,30 +241,17 @@ pub trait Hosted: Send {
     fn panel(&self) -> &dyn Any;
 
     fn shows(&self) -> Option<(Content, i32)>;
+}
 
-    fn lanes_shown(&self) -> Option<usize> {
-        None
-    }
-
-    fn table_menu(&self) -> Option<widget_models::table::Menu> {
-        None
-    }
-
-    fn table_saved(&self) -> Option<widget_models::table::Saved> {
-        None
-    }
-
-    fn column_resize_cursor(&self) -> bool {
-        false
-    }
-
-    fn hovered_table_detail(&self) -> Option<(std::sync::Arc<str>, std::sync::Arc<str>, u64, Option<i32>)> {
-        None
-    }
-
-    fn chart_stats(&self) -> Option<(usize, u64)> {
-        None
-    }
+pub trait PanelControls: Sync {
+    fn present(&self, panel: &mut dyn Any, current: &Presentation, presentation: &Presentation);
+    fn folded(&self, panel: &dyn Any) -> Option<Vec<String>>;
+    fn lanes_shown(&self, panel: &dyn Any) -> Option<usize>;
+    fn table_menu(&self, panel: &dyn Any) -> Option<widget_models::table::Menu>;
+    fn table_saved(&self, panel: &dyn Any) -> Option<widget_models::table::Saved>;
+    fn column_resize_cursor(&self, panel: &dyn Any) -> bool;
+    fn hovered_table_detail(&self, panel: &dyn Any) -> Option<(Arc<str>, Arc<str>, u64, Option<i32>)>;
+    fn chart_stats(&self, panel: &dyn Any) -> Option<(usize, u64)>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -391,13 +321,20 @@ impl Work {
 
 pub type HostFactory = fn(Placement, SourceId) -> Box<dyn Hosted>;
 
-static HOST_FACTORY: OnceLock<HostFactory> = OnceLock::new();
+static HOST_FACTORY: OnceLock<(HostFactory, &'static dyn PanelControls)> = OnceLock::new();
 
-pub fn register_host(factory: HostFactory) {
-    let _ = HOST_FACTORY.set(factory);
+pub fn register_host(factory: HostFactory, controls: &'static dyn PanelControls) {
+    let _ = HOST_FACTORY.set((factory, controls));
+}
+
+fn installed() -> &'static (HostFactory, &'static dyn PanelControls) {
+    HOST_FACTORY.get().expect("widget host factory was not registered; install the widget families at app startup")
 }
 
 pub fn make_host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
-    let factory = HOST_FACTORY.get().expect("widget host factory was not registered; install the widget families at app startup");
-    factory(placement, source)
+    (installed().0)(placement, source)
+}
+
+pub fn controls() -> &'static dyn PanelControls {
+    installed().1
 }

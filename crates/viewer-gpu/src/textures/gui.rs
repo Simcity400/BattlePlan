@@ -346,6 +346,33 @@ struct Shape {
     unpack: bool,
 }
 
+impl Shape {
+    fn array(self, device: &wgpu::Device, layers: u32) -> (wgpu::Texture, wgpu::TextureView) {
+        let texture = shader_pipeline::gpu::texture_2d(
+            device,
+            "GUI source images",
+            wgpu::Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: layers,
+            },
+            self.levels,
+            if self.unpack { self.format.remove_srgb_suffix() } else { self.format },
+            wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | if self.unpack { wgpu::TextureUsages::STORAGE_BINDING } else { wgpu::TextureUsages::empty() },
+            if self.unpack { &[wgpu::TextureFormat::Rgba8UnormSrgb] } else { &[] },
+        );
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(self.format),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
+            ..Default::default()
+        });
+        (texture, view)
+    }
+}
+
 fn check_meta(label: &str, meta: GuiMeta) -> io::Result<()> {
     let cube = meta.faces == 6;
     if meta.faces != 1 && !cube {
@@ -501,43 +528,7 @@ fn upload_group<T: GuiUploadItem>(
     unpack: &wgpu::ComputePipeline,
     mut warnings: Option<&mut Vec<String>>,
 ) -> io::Result<()> {
-    let made = shader_pipeline::gpu::scoped(device, || {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("GUI source images"),
-            size: wgpu::Extent3d {
-                width: shape.width,
-                height: shape.height,
-                depth_or_array_layers: indices.len() as u32,
-            },
-            mip_level_count: shape.levels,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: if shape.unpack {
-                shape.format.remove_srgb_suffix()
-            } else {
-                shape.format
-            },
-            usage: wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST
-                | if shape.unpack {
-                    wgpu::TextureUsages::STORAGE_BINDING
-                } else {
-                    wgpu::TextureUsages::empty()
-                },
-            view_formats: if shape.unpack {
-                &[wgpu::TextureFormat::Rgba8UnormSrgb]
-            } else {
-                &[]
-            },
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(shape.format),
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
-            usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
-            ..Default::default()
-        });
-        (texture, view)
-    });
+    let made = shader_pipeline::gpu::scoped(device, || shape.array(device, indices.len() as u32));
     let (texture, view) = match made {
         Ok(made) => made,
         Err(reason) if indices.len() > 1 => {
@@ -589,20 +580,7 @@ fn upload_group<T: GuiUploadItem>(
                 }
                 let actual = GuiMeta::of(&decoded);
                 if actual != expected {
-                    let message = format!(
-                        "{} changed shape on reload ({}x{} {} faces {} mips {:?} -> {}x{} {} faces {} mips {:?})",
-                        images[*index].label(*index),
-                        expected.width,
-                        expected.height,
-                        expected.faces,
-                        expected.levels,
-                        expected.format,
-                        actual.width,
-                        actual.height,
-                        actual.faces,
-                        actual.levels,
-                        actual.format
-                    );
+                    let message = reshaped(&images[*index].label(*index), expected, actual);
                     if let Some(warnings) = warnings.as_deref_mut() {
                         warnings.push(message);
                         output(*index, transparent_placeholder(
@@ -643,6 +621,22 @@ fn upload_group<T: GuiUploadItem>(
         }
     }
     Ok(())
+}
+
+fn reshaped(label: &str, expected: GuiMeta, actual: GuiMeta) -> String {
+    format!(
+        "{label} changed shape on reload ({}x{} {} faces {} mips {:?} -> {}x{} {} faces {} mips {:?})",
+        expected.width,
+        expected.height,
+        expected.faces,
+        expected.levels,
+        expected.format,
+        actual.width,
+        actual.height,
+        actual.faces,
+        actual.levels,
+        actual.format
+    )
 }
 
 enum GuiPage {
@@ -713,43 +707,7 @@ impl DeferredGui {
             .get_or_init(|| {
                 let array = group.array.get_or_init(|| {
                     let shape = group.shape;
-                    let made = shader_pipeline::gpu::scoped(&self.device, || {
-                        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                            label: Some("GUI source images"),
-                            size: wgpu::Extent3d {
-                                width: shape.width,
-                                height: shape.height,
-                                depth_or_array_layers: group.indices.len() as u32,
-                            },
-                            mip_level_count: shape.levels,
-                            sample_count: 1,
-                            dimension: wgpu::TextureDimension::D2,
-                            format: if shape.unpack {
-                                shape.format.remove_srgb_suffix()
-                            } else {
-                                shape.format
-                            },
-                            usage: wgpu::TextureUsages::TEXTURE_BINDING
-                                | wgpu::TextureUsages::COPY_DST
-                                | if shape.unpack {
-                                    wgpu::TextureUsages::STORAGE_BINDING
-                                } else {
-                                    wgpu::TextureUsages::empty()
-                                },
-                            view_formats: if shape.unpack {
-                                &[wgpu::TextureFormat::Rgba8UnormSrgb]
-                            } else {
-                                &[]
-                            },
-                        });
-                        let view = texture.create_view(&wgpu::TextureViewDescriptor {
-                            format: Some(shape.format),
-                            dimension: Some(wgpu::TextureViewDimension::D2Array),
-                            usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
-                            ..Default::default()
-                        });
-                        (texture, view)
-                    });
+                    let made = shader_pipeline::gpu::scoped(&self.device, || shape.array(&self.device, group.indices.len() as u32));
                     match made {
                         Ok(made) => Ok(Some(made)),
                         Err(reason) if group.indices.len() > 1 => {
@@ -782,20 +740,7 @@ impl DeferredGui {
                             warnings.extend(item_warnings);
                             let actual = GuiMeta::of(&decoded);
                             if actual != expected {
-                                warnings.push(format!(
-                                    "{} changed shape on reload ({}x{} {} faces {} mips {:?} -> {}x{} {} faces {} mips {:?})",
-                                    self.images[index].label(index),
-                                    expected.width,
-                                    expected.height,
-                                    expected.faces,
-                                    expected.levels,
-                                    expected.format,
-                                    actual.width,
-                                    actual.height,
-                                    actual.faces,
-                                    actual.levels,
-                                    actual.format
-                                ));
+                                warnings.push(reshaped(&self.images[index].label(index), expected, actual));
                                 return transparent_placeholder(
                                     &self.device,
                                     &self.queue,

@@ -74,11 +74,6 @@ product! {
     pub enum ModeProjection {
         0 => Stock { fill: ModeFill }, 1 => Scripted { program: ScriptedProjection }
     }
-    #[derive(Clone, Debug, PartialEq)]
-    pub struct CountryStyles {
-        pub country: crate::identities::CountryKey, pub mode: String,
-        pub projection: Arc<ModeProjection>, pub evidence: Vec<crate::Evidence>
-    }
     #[derive(Clone, Debug, Default, PartialEq, Eq)]
     pub struct RailGraph {
         pub graph: BTreeMap<u32, BTreeMap<u32, i32>>,
@@ -102,10 +97,6 @@ product! {
         pub paint: Arc<Regions>, pub countries: CountryFacts,
         pub links: crate::value_index::ValueIndex<u32, u32>, pub provinces: ProvinceFacts
     }
-    #[derive(Clone, Debug, PartialEq)]
-    pub struct TerritoryProjection { pub facts: Arc<Territory>, pub evidence: Vec<crate::Evidence> }
-    #[derive(Clone, Debug, PartialEq)]
-    pub struct RailProjection { pub graph: Arc<RailGraph>, pub evidence: Vec<crate::Evidence> }
     #[derive(Clone, Debug, PartialEq)]
     pub struct WorldName {
         pub key: String, pub strategic_provinces: Option<Arc<[u32]>>, pub text: String,
@@ -705,10 +696,7 @@ impl Product for ProvinceFacts {
                 .at(values.len().saturating_sub(1))
                 .is_some_and(|(id, _)| *id >= row.province)
             {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "unordered territory provinces",
-                ));
+                return Err(crate::invalid("unordered territory provinces"));
             }
             values = values.inserted(row.province, row)?;
         }
@@ -790,10 +778,7 @@ impl Product for CountryFacts {
             .values()
             .any(|country| country.observed_hour != observed_hour)
         {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "territory countries disagree on supplying hour",
-            ));
+            return Err(crate::invalid("territory countries disagree on supplying hour"));
         }
         Ok(Self {
             values,

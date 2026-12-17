@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{
     ComposedPlan, ComposedSubWindow, Composition, DEFAULT_VIEWPORT, GameWindowError, GameWindowRegion,
     GameWindowRender, GameWindowRequest, GameWindowTooltip, Made, Prepared, RenderParams, Service,
@@ -1540,9 +1541,7 @@ fn made(
         layers,
         content,
         language,
-        country: frame
-            .complete::<tables::CountryLinks>()
-            .map_err(|error| error.to_string())
+        country: whole_rows::<tables::CountryLinks>(&frame)
             .and_then(|links| link_slot(links, definition.creator_link).ok_or_else(|| format!("The design's country (link {}) is not in CountryLinks at this hour", definition.creator_link))),
     });
     let factors = ModuleFactors { frame: &frame, lexical, country: definition.creator_link };
@@ -2588,11 +2587,6 @@ fn resolve_blueprint_window(data: &EquipmentDesignData, guis: &native::Guis) -> 
         .find(|name| guis.template(name.as_bytes()).is_some())
 }
 
-fn expand_loc_refs(localisation: &Localisation, text: &str, depth: usize) -> String {
-    expand_held_refs(localisation, text, depth)
-        .unwrap_or_else(|| content_reader_localisation::localisation::WITHHELD_TEXT.to_owned())
-}
-
 fn expand_held_refs(localisation: &Localisation, text: &str, depth: usize) -> Option<String> {
     if depth == 0 || !text.contains('$') {
         return Some(text.to_owned());
@@ -2633,7 +2627,8 @@ fn designer_text(localisation: &Localisation, key: &str) -> Option<String> {
     if raw.contains('$') && localisation.reaches_withheld(key) {
         return Some(content_reader_localisation::localisation::WITHHELD_TEXT.to_owned());
     }
-    Some(expand_loc_refs(localisation, raw, 4)).filter(|text| !text.is_empty())
+    Some(expand_held_refs(localisation, raw, 4).unwrap_or_else(|| content_reader_localisation::localisation::WITHHELD_TEXT.to_owned()))
+        .filter(|text| !text.is_empty())
 }
 
 pub(super) fn loc_or<'a>(localisation: &'a Localisation, key: &'a str) -> String {
@@ -4838,7 +4833,7 @@ fn cached_technologies(layers: &ResolvedLayers) -> Result<Arc<content_reader_mil
 }
 
 fn country_links(frame: &DecodedFrame, link: u32) -> Result<Vec<u32>, String> {
-    let links = frame.complete::<tables::CountryLinks>().map_err(|error| error.to_string())?;
+    let links = whole_rows::<tables::CountryLinks>(frame)?;
     let slot = link_slot(links, link).ok_or_else(|| format!("The design's country (link {link}) is not in CountryLinks at this hour"))?;
     Ok(links.iter().filter(|row| row.canonical_slot == slot).map(|row| row.id).collect())
 }
@@ -4882,16 +4877,12 @@ fn unlocked_modules(inputs: &EditInputs<'_>) -> Result<Vec<String>, String> {
     let ids = researched.iter().map(String::as_bytes);
     let catalog = cached_technologies(layers)?;
     let from_research = edit::unlocked_from_technologies(ids, &catalog)?;
-    let designs: Vec<u64> = frame
-        .complete::<tables::VariantDefinitions>()
-        .map_err(|error| error.to_string())?
+    let designs: Vec<u64> = whole_rows::<tables::VariantDefinitions>(frame)?
         .iter()
         .filter(|row| links.contains(&row.creator_link))
         .map(|row| row.id)
         .collect();
-    let fitted = frame
-        .complete::<tables::VariantModules>()
-        .map_err(|error| error.to_string())?
+    let fitted = whole_rows::<tables::VariantModules>(frame)?
         .iter()
         .filter(|row| row.definition_active != 0 && designs.binary_search(&row.variant).is_ok())
         .filter_map(|row| spell(lexical, row.definition_token))

@@ -42,10 +42,9 @@ fn answers_as_never_interrupted(root: &Path, campaign: &recorder::Campaign, reco
     let uninterrupted = root.join("uninterrupted").join("campaign.battleplan");
     std::fs::create_dir_all(uninterrupted.parent().unwrap()).unwrap();
     campaign.uninterrupted(&uninterrupted, 0..HOURS);
-    let at = [0, (HOURS - 1) / 2, HOURS - 1];
     let datasets = recovery::datasets(root);
-    let expected = recovery::answers(root, &uninterrupted, &datasets, at);
-    let actual = recovery::answers(root, recovered, &datasets, at);
+    let expected = recovery::answers(root, &uninterrupted, &datasets, (0, HOURS - 1));
+    let actual = recovery::answers(root, recovered, &datasets, (0, HOURS - 1));
     let valued = recovery::valued(&expected);
     assert!(valued >= LEAST_VALUED, "only {valued} of {} datasets hold a recorded value in the uninterrupted recording, too few for its answers to prove anything", datasets.len());
     let differ = recovery::differences(&expected, &actual, &root.join("answers"));

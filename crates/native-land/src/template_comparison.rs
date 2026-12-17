@@ -14,6 +14,7 @@ use widget_models::table::TableModel;
 use crate::chosen;
 use crate::template_view::NO_DESIGNER_STATS;
 use crate::templates::{COUNTER, COUNTRY, FIELDED, NAME, ORDINAL, TEMPLATES};
+use crate::leader_choices::base_tag;
 
 pub const KIND: &str = "template-comparison";
 const CHOOSE: &str = "Choose Templates";
@@ -22,10 +23,6 @@ pub const NONE_FIELDED: &str = "None of this country\u{2019}s templates fields a
 const LEADING: usize = 2;
 
 static TEMPLATE_CHOICES: Choices = Choices { dataset: &TEMPLATES, key: "", label: NAME.key, art: Some(COUNTER.key), group: Some(COUNTRY.key), choose: CHOOSE, find: "Find A Template", every: None, unset: Unset::Lead(most_fielded_of) };
-
-fn base_tag(text: &str) -> &str {
-    text.split_once('#').map_or(text, |(tag, _)| tag)
-}
 
 pub fn most_fielded_of(country: &str, state: &State, _: &Beside<'_>) -> Result<Followed<Vec<String>>, String> {
     if let Some(why) = &state.missing {

@@ -1,5 +1,5 @@
 
-use viewer_layer_core::layers::{Carried, Settling, Inputs, Layer, Published, Retirement, RetirementFlag, View};
+use viewer_layer_core::layers::{Settling, Inputs, Layer, Published, Retirement, RetirementFlag, Upstream, View};
 use viewer_layer_core::playhead_host::{MapSide, mirror::Mirrors, views::{Need, Pace, Reader as ViewReader, Stands, Views}};
 use playhead::Step;
 use replay_data::{
@@ -424,7 +424,7 @@ impl Layer for Icons {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>) -> io::Result<()> {
         self.applied = mirrors.get(TableId::Countries).and_then(|mirror| mirror.head()).or(self.applied);
         self.show(None);
         self.epoch += 1;
@@ -434,11 +434,11 @@ impl Layer for Icons {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         self.applied = Some(step.last());
     }
 
-    fn settle(&mut self, _mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
+    fn settle_with(&mut self, _mirrors: &Mirrors, _upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
         if !self.shown {
             return Ok(());
         }
@@ -463,10 +463,6 @@ impl Layer for Icons {
     }
 
 
-    fn carried(&self) -> Carried {
-        Carried::default()
-    }
-
     fn published(&self) -> Published {
         self.icons.as_ref().map_or(Published::Current, |installed| Published::Cadence(self.stands.as_ref().map_or(installed.shown.1, |stands| stands.hour().max(installed.shown.1))))
     }
@@ -479,10 +475,6 @@ impl Layer for Icons {
 
     fn held(&self) -> usize {
         self.icons.as_ref().map_or(0, |installed| Self::icon_bytes(&installed.shown.0)) + self.tables.capacity() * std::mem::size_of::<TableId>()
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }
 

@@ -2041,6 +2041,56 @@ impl<K: Ord + Copy + Debug> Shown<K> {
     }
 }
 
+pub trait ShownOut {
+    fn take(&mut self, out: &mut Vec<u8>) -> bool;
+    fn take_changed(&mut self, out: &mut Changed) -> bool;
+    fn settle(&mut self) -> bool;
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool;
+    fn settle_day(&mut self);
+    fn fault(&self) -> Option<&str>;
+    fn shown(&self) -> &State;
+    fn view(&self) -> ShownView<'_>;
+    fn state(&self) -> Arc<State>;
+}
+
+impl<K: Ord + Copy + Debug> ShownOut for Shown<K> {
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        Shown::take(self, out)
+    }
+
+    fn take_changed(&mut self, out: &mut Changed) -> bool {
+        Shown::take_changed(self, out)
+    }
+
+    fn settle(&mut self) -> bool {
+        Shown::settle(self)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        Shown::take_day(self, out)
+    }
+
+    fn settle_day(&mut self) {
+        Shown::settle_day(self);
+    }
+
+    fn fault(&self) -> Option<&str> {
+        Shown::fault(self)
+    }
+
+    fn shown(&self) -> &State {
+        Shown::shown(self)
+    }
+
+    fn view(&self) -> ShownView<'_> {
+        Shown::view(self)
+    }
+
+    fn state(&self) -> Arc<State> {
+        Shown::state(self)
+    }
+}
+
 type Header = (Vec<Column>, Option<Missing>, Population, u64, Option<String>);
 
 impl<K: Ord + Copy + Debug + StateKey> Shown<K> {

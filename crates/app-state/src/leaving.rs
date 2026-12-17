@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::layout::PageId;
-use crate::machine::{table, Event, Ignored, Kind, Machine, Outcome, Token, Transition};
+use crate::machine::{Event, Ignored, Machine, Outcome, Token};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Leave {
@@ -176,32 +176,7 @@ pub enum LeavingEffect {
     SaveAll,
 }
 
-impl Kind for LeavingEvent {
-    fn kind(&self) -> &'static str {
-        match self {
-            LeavingEvent::Request { .. } => "request",
-            LeavingEvent::Stay => "stay",
-            LeavingEvent::Discard => "discard",
-            LeavingEvent::Save => "save",
-            LeavingEvent::Unsaved(_) => "unsaved",
-            LeavingEvent::RestartFailed => "restart-failed",
-            LeavingEvent::Tick(_) => "tick",
-        }
-    }
-}
-
 impl Event for LeavingEvent {}
-
-impl Kind for LeavingEffect {
-    fn kind(&self) -> &'static str {
-        match self {
-            LeavingEffect::Exit => "exit",
-            LeavingEffect::Restart => "restart",
-            LeavingEffect::CancelExport => "cancel-export",
-            LeavingEffect::SaveAll => "save-all",
-        }
-    }
-}
 
 pub const LEAVING_NOW: &str = "The app is closing. Finish or cancel closing first.";
 pub const CLOSING: &str = "Closing BattlePlan…";
@@ -259,36 +234,6 @@ impl Leaving {
 impl Machine for Leaving {
     type Event = LeavingEvent;
     type Effect = LeavingEffect;
-
-    const TABLE: &'static [Transition] = table! {
-        "staying", "request" => "asking";
-        "staying", "request" => "finishing";
-        "staying", "request" => "going" ["exit"];
-        "asking", "request" => "asking";
-        "finishing", "request" => "asking";
-        "finishing", "request" => "finishing";
-        "finishing", "request" => "going" ["exit"];
-        "finishing", "request" => "going" ["restart"];
-        "asking", "stay" => "staying";
-        "finishing", "stay" => "staying";
-        "asking", "discard" => "finishing";
-        "asking", "discard" => "finishing" ["cancel-export"];
-        "asking", "discard" => "going" ["exit"];
-        "asking", "discard" => "going" ["restart"];
-        "asking", "discard" => "going" ["cancel-export", "exit"];
-        "asking", "discard" => "going" ["cancel-export", "restart"];
-        "asking", "save" => "finishing" ["save-all"];
-        "asking", "unsaved" => "asking";
-        "finishing", "unsaved" => "asking";
-        "finishing", "unsaved" => "finishing";
-        "finishing", "unsaved" => "going" ["exit"];
-        "finishing", "unsaved" => "going" ["restart"];
-        "finishing", "tick" => "finishing";
-        "finishing", "tick" => "going" ["exit"];
-        "finishing", "tick" => "going" ["restart"];
-        "going", "restart-failed" => "staying";
-    };
-    const RESTING: &'static [&'static str] = &["staying", "going"];
 
     fn step(&mut self, event: LeavingEvent) -> Outcome<LeavingEffect> {
         match (self.clone(), event) {

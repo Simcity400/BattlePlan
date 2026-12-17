@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use content_reader_politics::faction_templates::FactionTemplateProducts as _;
 use super::{loc, paths_named};
 use crate::binding::Bindings;
@@ -58,13 +59,13 @@ fn permission_text(loc: &Loc<'_>, permissions: [u8; 4], relation: Option<usize>,
 }
 
 fn side(content: &Content, frame: &DecodedFrame, names: &CountryNames<'_>, slot: u32) -> Result<String, String> {
-    let links = frame.complete::<tables::CountryLinks>().map_err(|e| e.to_string())?;
-    let members = frame.complete::<tables::FactionMembers>().map_err(|e| e.to_string())?;
+    let links = whole_rows::<tables::CountryLinks>(frame)?;
+    let members = whole_rows::<tables::FactionMembers>(frame)?;
     let slot_of = |raw: u32| links.binary_search_by_key(&raw, |row| row.id).ok().map(|at| links[at].canonical_slot);
     let Some(member) = members.iter().find(|row| slot_of(row.country) == Some(slot)) else {
         return names.name(slot);
     };
-    let factions = frame.complete::<tables::Factions>().map_err(|e| e.to_string())?;
+    let factions = whole_rows::<tables::Factions>(frame)?;
     let faction = factions
         .iter()
         .find(|row| row.id == member.faction)

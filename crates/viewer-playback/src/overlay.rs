@@ -404,9 +404,6 @@ fn overlay_need(
 fn declared_for(shown: Shown, by_key: bool, left_radar: bool, operatives: bool, left_out: Kinds) -> Vec<TableId> {
     let mut tables = tables_shown_for(shown, operatives, left_out);
     tables.extend(BASE_DEFERRED_EXTRAS.iter().copied());
-    if shown.naval_missions && !left_out.has(Kinds::NAVAL_MARKERS) {
-        tables.push(TableId::NavalCombatParticipants);
-    }
     if shown.naval_missions {
         tables.extend(NAVAL_LOOKUPS.iter().copied());
         tables.extend([
@@ -1214,7 +1211,6 @@ impl Overlay {
             return;
         }
         let tables = self.content.tables;
-        store.use_columns(TableId::VariantDefinitions);
         let initial_learned = overlay_learned();
         let initial_wide = false;
         let (initial_shown, initial_by_key) = self.ask.as_ref().map_or((Shown::EVERY, false), |ask| {

@@ -91,9 +91,7 @@ struct MeterRow {
 }
 
 pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, views::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let col = |name: &str| state.table.column(name).ok_or_else(|| format!("diplomacy.autonomy-levels is missing column {name}"));
     let subject_col = col(COL_SUBJECT_SLOT).map_err(views::not_recorded)?;
     let overlord_col = col(COL_OVERLORD_SLOT).map_err(views::not_recorded)?;

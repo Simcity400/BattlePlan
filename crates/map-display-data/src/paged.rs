@@ -49,10 +49,7 @@ impl<T> Paged<T> {
         let mut values = values.into_iter();
         if len == 0 {
             if values.next().is_some() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "paged display iterator length mismatch",
-                ));
+                return Err(crate::invalid("paged display iterator length mismatch"));
             }
             return Ok(Self::default());
         }
@@ -67,19 +64,13 @@ impl<T> Paged<T> {
             page.try_reserve_exact(count).map_err(|_| overflow())?;
             page.extend(values.by_ref().take(count));
             if page.len() != count {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "paged display iterator length mismatch",
-                ));
+                return Err(crate::invalid("paged display iterator length mismatch"));
             }
             pages.push(Retained::new(page));
             left -= count;
         }
         if values.next().is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "paged display iterator length mismatch",
-            ));
+            return Err(crate::invalid("paged display iterator length mismatch"));
         }
         Ok(Self::install(len, pages))
     }

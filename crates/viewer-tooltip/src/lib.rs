@@ -29,8 +29,8 @@ fn authored_wrap_width(resources: &impl native_gui::Resources) -> Result<f32, na
     }
 }
 
-pub fn draw<R: native_gui::Resources + native_gui::Sheets>(
-    resources: &R,
+fn draw(
+    resources: &GuiAssets<'_>,
     batch: &mut Batch,
     value: &str,
     point: TooltipPosition,
@@ -62,18 +62,6 @@ pub fn draw<R: native_gui::Resources + native_gui::Sheets>(
     refused
 }
 
-fn draw_assets(
-    resources: &GuiAssets<'_>,
-    batch: &mut Batch,
-    value: &str,
-    point: TooltipPosition,
-    extent: [f32; 2],
-    defines: &TooltipDefines,
-    time: f32,
-) -> BTreeMap<String, usize> {
-    draw(resources, batch, value, point, extent, defines, time)
-}
-
 pub fn install() {
-    viewer_native_gui::tooltip_state::register_painter(draw_assets);
+    viewer_native_gui::tooltip_state::register_painter(draw);
 }

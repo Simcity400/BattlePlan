@@ -1,12 +1,10 @@
 
-use crate::{invalid, lane::log::Ordinal};
-use replay_columnar::{
-    manifest::Status,
-    state::Kind,
-    store::{ColumnState, Flags, TableState, Value},
-};
+use crate::invalid;
+use replay_columnar::{manifest::Status, state::Kind, store::Value};
 use replay_data::Hour;
 use std::{io, ops::Range};
+
+pub type Ordinal = u64;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Form {
@@ -172,57 +170,6 @@ impl Written {
         }
     }
 
-    pub(crate) fn start(&mut self, column: usize, held: &ColumnState, staged: bool) {
-        self.column = column;
-        self.clear();
-        (self.form, self.width, self.signed) = match held {
-            ColumnState::Number { cells, .. } => (Form::Number, cells.width(), cells.signed()),
-            ColumnState::Bool { .. } => (Form::Number, 1, false),
-            ColumnState::Text { ids, .. } => (Form::Text, ids.width(), false),
-            ColumnState::List { .. } => (Form::List, 0, false),
-        };
-        if staged && self.form != Form::List {
-            (self.width, self.signed) = (8, false);
-        }
-    }
-
-    pub(crate) fn fit(&mut self, bits: u64) {
-        if self.form == Form::List {
-            return;
-        }
-        let needed = match self.signed {
-            false if bits <= 0xff => 1,
-            false if bits <= 0xffff => 2,
-            false if bits <= 0xffff_ffff => 4,
-            false => 8,
-            true => match bits as i64 {
-                value if i8::try_from(value).is_ok() => 1,
-                value if i16::try_from(value).is_ok() => 2,
-                value if i32::try_from(value).is_ok() => 4,
-                _ => 8,
-            },
-        };
-        self.width = self.width.max(needed);
-    }
-
-    pub(crate) fn narrow(&mut self, held: &ColumnState) {
-        if self.form == Form::List || self.width != 8 {
-            return;
-        }
-        let cells = self.slots.len();
-        let staged = |numbers: &[u8], index: usize| u64::from_le_bytes(numbers[index * 8..index * 8 + 8].try_into().expect("eight bytes"));
-        (self.width, self.signed) = (1, matches!(held, ColumnState::Number { cells, .. } if cells.signed()));
-        for index in 0..cells {
-            self.fit(staged(&self.numbers, index));
-        }
-        let width = self.width as usize;
-        for index in 0..cells {
-            let bits = staged(&self.numbers, index).to_le_bytes();
-            self.numbers[index * width..index * width + width].copy_from_slice(&bits[..width]);
-        }
-        self.numbers.truncate(cells * width);
-    }
-
     pub(crate) fn push(&mut self, slot: u32, value: Value<'_>) -> io::Result<()> {
         let index = self.slots.len() as u32;
         self.slots.push(slot);
@@ -259,80 +206,9 @@ impl Written {
         self.unrecorded.clear();
     }
 
-    pub(crate) fn fill(&mut self, held: &ColumnState) -> io::Result<()> {
-        self.numbers.clear();
-        self.ends.clear();
-        self.bytes.clear();
-        self.missing.clear();
-        self.unrecorded.clear();
-        let Self { slots, numbers, ends, bytes, missing, unrecorded, .. } = self;
-        let marked = |bits: &Option<Flags>, out: &mut Vec<u32>| {
-            if let Some(bits) = bits {
-                out.extend(slots.iter().enumerate().filter(|&(_, &slot)| bits.get(slot)).map(|(index, _)| index as u32));
-            }
-        };
-        match held {
-            ColumnState::Number { cells, present, unrecorded: bits, .. } => {
-                self.form = Form::Number;
-                (self.width, self.signed) = (cells.width(), cells.signed());
-                if bits.is_some() || present.is_some() {
-                    for (index, &slot) in slots.iter().enumerate() {
-                        if bits.as_ref().is_some_and(|bits| bits.get(slot)) {
-                            unrecorded.push(index as u32);
-                        } else if present.as_ref().is_some_and(|present| !present.get(slot)) {
-                            missing.push(index as u32);
-                        }
-                    }
-                }
-                put_numbers(numbers, self.width, slots, |slot| cells.get(slot));
-            }
-            ColumnState::Bool { cells, unrecorded: bits } => {
-                self.form = Form::Number;
-                (self.width, self.signed) = (1, false);
-                marked(bits, unrecorded);
-                numbers.extend(slots.iter().map(|&slot| u8::from(cells.get(slot))));
-            }
-            ColumnState::Text { ids, unrecorded: bits } => {
-                self.form = Form::Text;
-                (self.width, self.signed) = (ids.width(), false);
-                marked(bits, unrecorded);
-                put_numbers(numbers, self.width, slots, |slot| ids.get(slot));
-            }
-            ColumnState::List { unrecorded: bits, .. } => {
-                self.form = Form::List;
-                marked(bits, unrecorded);
-                ends.reserve(slots.len());
-                let mut next = 0;
-                for (index, &slot) in slots.iter().enumerate() {
-                    if unrecorded.get(next) == Some(&(index as u32)) {
-                        next += 1;
-                    } else if let Value::List(cell) = held.held(slot) {
-                        bytes.extend_from_slice(cell);
-                    }
-                    ends.push(u32::try_from(bytes.len()).map_err(|_| invalid("A step's list cells of one column pass 4 GiB"))?);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn bytes_held(&self) -> usize {
-        (self.slots.capacity() + self.ends.capacity() + self.missing.capacity() + self.unrecorded.capacity()) * 4 + self.numbers.capacity() + self.bytes.capacity()
-    }
 
     fn payload(&self) -> usize {
         (self.slots.len() + self.ends.len() + self.missing.len() + self.unrecorded.len()) * 4 + self.numbers.len() + self.bytes.len()
-    }
-}
-
-fn put_numbers(out: &mut Vec<u8>, width: u8, slots: &[u32], get: impl Fn(u32) -> u64) {
-    out.reserve(slots.len() * width as usize);
-    match width {
-        0 => {}
-        1 => out.extend(slots.iter().map(|&slot| get(slot) as u8)),
-        2 => slots.iter().for_each(|&slot| out.extend_from_slice(&(get(slot) as u16).to_le_bytes())),
-        4 => slots.iter().for_each(|&slot| out.extend_from_slice(&(get(slot) as u32).to_le_bytes())),
-        _ => slots.iter().for_each(|&slot| out.extend_from_slice(&get(slot).to_le_bytes())),
     }
 }
 
@@ -373,12 +249,6 @@ impl Lives {
         }
     }
 
-    pub(crate) fn reverse(&mut self) {
-        self.hours.reverse();
-        self.slots.reverse();
-        self.keys.reverse();
-    }
-
     fn clear(&mut self, keyed: bool) {
         self.hours.clear();
         self.slots.clear();
@@ -386,9 +256,6 @@ impl Lives {
         self.keyed = keyed;
     }
 
-    fn bytes_held(&self) -> usize {
-        self.hours.capacity() * 4 + self.slots.capacity() * 4 + self.keys.capacity() * 16
-    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -426,59 +293,6 @@ impl Texts {
         self.bytes.clear();
     }
 
-    fn bytes_held(&self) -> usize {
-        self.ids.capacity() * 4 + self.ends.capacity() * 4 + self.bytes.capacity()
-    }
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct Passing {
-    pub(crate) born: Vec<Hour>,
-    pub(crate) last: Vec<Hour>,
-    pub(crate) keys: Vec<u128>,
-    pub(crate) keyed: bool,
-    pub(crate) columns: Vec<Written>,
-}
-
-impl Passing {
-    pub fn len(&self) -> usize {
-        self.born.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.born.is_empty()
-    }
-
-    pub fn born(&self) -> &[Hour] {
-        &self.born
-    }
-
-    pub fn last(&self) -> &[Hour] {
-        &self.last
-    }
-
-    pub fn keys(&self) -> Option<&[u128]> {
-        self.keyed.then_some(self.keys.as_slice())
-    }
-
-    pub fn columns(&self) -> &[Written] {
-        &self.columns
-    }
-
-    fn clear(&mut self) {
-        self.born.clear();
-        self.last.clear();
-        self.keys.clear();
-        self.columns.clear();
-    }
-
-    fn bytes_held(&self) -> usize {
-        (self.born.capacity() + self.last.capacity()) * 4 + self.keys.capacity() * 16 + self.columns.iter().map(Written::bytes_held).sum::<usize>() + self.columns.capacity() * size_of::<Written>()
-    }
-
-    fn payload(&self) -> usize {
-        (self.born.len() + self.last.len()) * 4 + self.keys.len() * 16 + self.columns.iter().map(Written::payload).sum::<usize>()
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -550,37 +364,6 @@ impl Logged {
         self.listed
     }
 
-    pub(crate) fn begin(&mut self, run: usize, count: Ordinal, keyed: bool, columns: &[usize], template: &TableState) {
-        (self.run, self.first, self.count, self.keyed) = (run, count, count, keyed);
-        self.hours.clear();
-        self.keys.clear();
-        self.forgotten.clear();
-        self.columns.truncate(columns.len());
-        self.columns.resize_with(columns.len(), Written::default);
-        for (written, &column) in self.columns.iter_mut().zip(columns) {
-            written.start(column, template.column(column).expect("a selected column"), true);
-        }
-    }
-
-    pub(crate) fn push(&mut self, hour: Hour, key: u128, rows: &TableState, at: u32) -> io::Result<()> {
-        let place = self.hours.len() as u32;
-        self.hours.push(hour);
-        if self.keyed {
-            self.keys.push(key);
-        }
-        for written in &mut self.columns {
-            written.push(place, rows.value(written.column, at))?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn finish(&mut self, count: Ordinal, listed: u64, template: &TableState) {
-        (self.count, self.listed) = (count, listed);
-        for written in &mut self.columns {
-            written.narrow(template.column(written.column).expect("a selected column"));
-        }
-    }
-
     fn clear(&mut self) {
         self.hours.clear();
         self.keys.clear();
@@ -588,9 +371,6 @@ impl Logged {
         self.forgotten.clear();
     }
 
-    fn bytes_held(&self) -> usize {
-        self.hours.capacity() * 4 + self.keys.capacity() * 16 + self.forgotten.capacity() * size_of::<Forgotten>() + self.columns.iter().map(Written::bytes_held).sum::<usize>() + self.columns.capacity() * size_of::<Written>()
-    }
 
     fn payload(&self) -> usize {
         self.hours.len() * 4 + self.keys.len() * 16 + self.forgotten.len() * size_of::<Forgotten>() + self.columns.iter().map(Written::payload).sum::<usize>()
@@ -613,7 +393,6 @@ pub struct Changes {
     pub(crate) renumbered: bool,
     pub(crate) renumber: Vec<u32>,
     pub(crate) texts: Texts,
-    pub(crate) passing: Passing,
     pub(crate) is_log: bool,
     pub(crate) log: Logged,
 }
@@ -706,10 +485,6 @@ impl Changes {
         &self.texts
     }
 
-    pub fn passing(&self) -> &Passing {
-        &self.passing
-    }
-
     pub fn log(&self) -> Option<&Logged> {
         self.is_log.then_some(&self.log)
     }
@@ -723,19 +498,9 @@ impl Changes {
     }
 
     pub fn payload(&self) -> usize {
-        self.columns.iter().map(Written::payload).sum::<usize>() + (self.deleted.len() + self.inserted.len()) * 8 + self.renumber.len() * 4 + self.texts.bytes.len() + self.texts.ids.len() * 8 + self.passing.payload() + self.log.payload()
+        self.columns.iter().map(Written::payload).sum::<usize>() + (self.deleted.len() + self.inserted.len()) * 8 + self.renumber.len() * 4 + self.texts.bytes.len() + self.texts.ids.len() * 8 + self.log.payload()
     }
 
-    pub fn bytes_held(&self) -> usize {
-        self.columns.iter().map(Written::bytes_held).sum::<usize>()
-            + self.columns.capacity() * size_of::<Written>()
-            + self.deleted.bytes_held()
-            + self.inserted.bytes_held()
-            + self.renumber.capacity() * 4
-            + self.texts.bytes_held()
-            + self.passing.bytes_held()
-            + self.log.bytes_held()
-    }
 
     pub(crate) fn begin(&mut self, table: usize, columns: &[usize], keyed: bool, reset: bool) {
         self.table = table;
@@ -757,20 +522,7 @@ impl Changes {
         self.renumbered = false;
         self.renumber.clear();
         self.texts.clear();
-        self.passing.clear();
         self.is_log = false;
         self.log.clear();
-    }
-
-    pub(crate) fn set_head(&mut self, head: Hour, short: u32, stalled: bool) {
-        self.head = Some(head);
-        self.short = short;
-        self.stalled = stalled;
-    }
-
-    pub(crate) fn set_renumber(&mut self, old: impl Iterator<Item = u32>) {
-        self.renumber.clear();
-        self.renumber.extend(old);
-        self.renumbered = true;
     }
 }

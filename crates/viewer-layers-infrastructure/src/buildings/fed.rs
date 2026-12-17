@@ -1,7 +1,7 @@
 
 use std::time::Instant;
-use super::{Buildings, Declared, FromLayer, Inspected, Install, NOT_SLOTTED, Placement, READ, Seen, Upper};
-use viewer_layer_core::{layers::{Carried, Change, Changed, Settling, Fed as Products, Gpu, Inputs, Layer, Published, Scope, Scoped, Sight, Upstream, View}, playhead_host::{OrdersPolicy, mirror::{Mirror, Mirrors}, views::{Store, Views}}};
+use super::{Buildings, Declared, FromLayer, Install, NOT_SLOTTED, Placement, READ, Seen, Upper};
+use viewer_layer_core::{layers::{Change, Changed, Settling, Fed as Products, Gpu, Inputs, Layer, Published, Scope, Scoped, Sight, Upstream, View}, playhead_host::{OrdersPolicy, mirror::{Mirror, Mirrors}, views::{Store, Views}}};
 use playhead::Step;
 use replay_columnar::state::Kind;
 use replay_data::{Hour, rows::TableId};
@@ -83,7 +83,6 @@ struct Request {
 enum Job {
     Reset { epoch: u64, request: Request, hour: Option<Hour>, model: Option<Box<Buildings>>, mirrors: Box<Mirrors>, declared: Declared, seeing: Option<Seeing>, given: Option<(Choice, Arc<Vision>)>, scene: Option<SceneInputs> },
     Frame { epoch: u64, request: Request, stamp: Option<Hour>, declared: Option<Declared>, steps: Vec<Arc<Step>>, seeing: Option<Seeing>, given: Option<(Choice, Arc<Vision>)>, scene: Option<SceneInputs> },
-    Inspect(mpsc::Sender<Inspected>),
 }
 
 struct Made {
@@ -120,7 +119,7 @@ impl Work {
         }
         for step in steps {
             self.mirrors.apply(&step);
-            self.model.apply(&step, &self.mirrors);
+            self.model.apply_with(&step, &self.mirrors, &Upstream::new(&[]));
         }
         match seeing {
             None => {}
@@ -233,12 +232,6 @@ fn run(jobs: mpsc::Receiver<Job>, made: landed::Sender<Made>, wake: Option<Arc<d
             },
         };
         let product = match job {
-            Job::Inspect(reply) => {
-                if let Some(held) = &work {
-                    let _ = reply.send(held.model.inspect());
-                }
-                continue;
-            }
             Job::Reset { epoch: of, request, hour, model, mirrors, declared, seeing, given, scene } => {
                 epoch = of;
                 revision = request.revision;
@@ -413,12 +406,6 @@ impl BuildingsFed {
 
     pub fn marked(&self) -> [usize; 3] {
         self.marked
-    }
-
-    pub fn inspect(&self) -> Option<Inspected> {
-        let (reply, answer) = mpsc::channel();
-        self.jobs.as_ref()?.send(Job::Inspect(reply)).ok()?;
-        answer.recv().ok()
     }
 
     pub fn fresh(&self) -> Buildings {
@@ -655,10 +642,6 @@ impl Layer for BuildingsFed {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
-        self.compose_with(mirrors, &Upstream::new(&[]))
-    }
-
     fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
         if self.jobs.is_none() {
             let (jobs, receive) = mpsc::channel();
@@ -699,7 +682,7 @@ impl Layer for BuildingsFed {
         self.exchange(!self.policy.may_lag())
     }
 
-    fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         self.products.applied(step);
     }
 
@@ -713,10 +696,6 @@ impl Layer for BuildingsFed {
 
     fn void_ahead(&mut self, _mirrors: &Mirrors, kept: Option<Hour>) {
         self.waiting.retain(|step| kept.is_some_and(|kept| step.last() <= kept));
-    }
-
-    fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
-        self.settle_with(mirrors, &Upstream::new(&[]), settling)
     }
 
     fn settle_with(&mut self, _mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
@@ -820,10 +799,6 @@ impl Layer for BuildingsFed {
         self.declared_now().columns.is_none() || self.pending.is_none()
     }
 
-    fn carried(&self) -> Carried {
-        Carried::default()
-    }
-
     fn published(&self) -> Published {
         if self.stopped {
             return Published::Nothing;
@@ -898,10 +873,6 @@ impl Layer for BuildingsFed {
 
     fn held(&self) -> usize {
         self.worker_held + self.waiting.capacity() * 8 + self.scoped.bytes()
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 
 }

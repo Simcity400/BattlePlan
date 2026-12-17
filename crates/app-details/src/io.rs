@@ -273,6 +273,14 @@ pub fn open_watched_with(
     control: &replay::campaign::recorded::OpenControl,
     between: impl FnOnce() -> Result<(), String>,
 ) -> Result<(Recording, Reader), String> {
+    open_checked(path, between, |id| open_native_with(path, id, joins, control))
+}
+
+pub fn open_watched_immediate(path: &Path, joins: &app_state::session::Joins, between: impl FnOnce() -> Result<(), String>) -> Result<(Recording, Reader), String> {
+    open_checked(path, between, |id| open_native_immediate(path, id, joins).map(|read| (read, false)))
+}
+
+fn open_checked(path: &Path, between: impl FnOnce() -> Result<(), String>, open: impl FnOnce(RecordingId) -> Result<((Recording, Reader), bool), String>) -> Result<(Recording, Reader), String> {
     off_frame();
     if !replay_files::recording_files::is_recording(path) {
         return Err(NOT_A_RECORDING.into());
@@ -286,7 +294,7 @@ pub fn open_watched_with(
     if revision_of(path).as_ref() != Some(&before) {
         return Err(CHANGED_WHILE_OPENING.to_owned());
     }
-    let (read, replaced_in_place) = open_native_with(path, id, joins, control)?;
+    let (read, replaced_in_place) = open(id)?;
     if !replaced_in_place && revision_of(path).as_ref() != Some(&before) {
         return Err(CHANGED_WHILE_OPENING.to_owned());
     }
@@ -298,50 +306,21 @@ pub fn reopen(path: &Path, joins: &app_state::session::Joins) -> Result<(Recordi
 }
 
 pub fn reopen_with(path: &Path, joins: &app_state::session::Joins, control: &replay::campaign::recorded::OpenControl) -> Result<(Recording, Reader), String> {
-    off_frame();
-    let once = || -> Result<(Recording, Reader), String> {
-        if !path.exists() {
-            return Err(format!("The recording {} {GONE}.", path.display()));
-        }
-        let id = recording_id(path).map_err(|error| error.to_string())?;
-        open_native_with(path, id, joins, control).map(|(opened, _)| opened)
-    };
-    once().or_else(|_| once())
-}
-
-pub fn open_watched_immediate(
-    path: &Path,
-    joins: &app_state::session::Joins,
-    between: impl FnOnce() -> Result<(), String>,
-) -> Result<(Recording, Reader), String> {
-    off_frame();
-    if !replay_files::recording_files::is_recording(path) {
-        return Err(NOT_A_RECORDING.into());
-    }
-    if !path.exists() {
-        return Err(format!("The recording {} {GONE}.", path.display()));
-    }
-    let before = revision_of(path).ok_or_else(|| format!("Couldn’t read the recording {}.", path.display()))?;
-    let id = dashboard_base::stamps::span("open: recording id", || recording_id(path)).map_err(|error| error.to_string())?;
-    between()?;
-    if revision_of(path).as_ref() != Some(&before) {
-        return Err(CHANGED_WHILE_OPENING.to_owned());
-    }
-    let read = open_native_immediate(path, id, joins)?;
-    if revision_of(path).as_ref() != Some(&before) {
-        return Err(CHANGED_WHILE_OPENING.to_owned());
-    }
-    Ok(read)
+    reopen_by(path, |id| open_native_with(path, id, joins, control).map(|(opened, _)| opened))
 }
 
 pub fn reopen_immediate(path: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
+    reopen_by(path, |id| open_native_immediate(path, id, joins))
+}
+
+fn reopen_by(path: &Path, open: impl Fn(RecordingId) -> Result<(Recording, Reader), String>) -> Result<(Recording, Reader), String> {
     off_frame();
     let once = || -> Result<(Recording, Reader), String> {
         if !path.exists() {
             return Err(format!("The recording {} {GONE}.", path.display()));
         }
         let id = recording_id(path).map_err(|error| error.to_string())?;
-        open_native_immediate(path, id, joins)
+        open(id)
     };
     once().or_else(|_| once())
 }

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::document::{known, Document, Stored};
-use crate::machine::{table, Event, Ignored, Kind, Machine, Outcome, Token, Transition};
+use crate::machine::{Event, Ignored, Machine, Outcome, Token};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub struct Version {
@@ -108,18 +108,6 @@ pub enum NoticeEvent {
     Applied(String),
 }
 
-impl Kind for NoticeEvent {
-    fn kind(&self) -> &'static str {
-        match self {
-            NoticeEvent::Dismiss(_) => "dismiss",
-            NoticeEvent::Post { .. } => "post",
-            NoticeEvent::End(_) => "end",
-            NoticeEvent::Raise(_) => "raise",
-            NoticeEvent::Applied(_) => "applied",
-        }
-    }
-}
-
 impl Event for NoticeEvent {}
 
 impl Notices {
@@ -158,20 +146,6 @@ impl Notices {
 impl Machine for Notices {
     type Event = NoticeEvent;
     type Effect = crate::machine::Nothing;
-
-    const TABLE: &'static [Transition] = table! {
-        "clear", "post" => "showing";
-        "showing", "post" => "showing";
-        "clear", "raise" => "showing";
-        "showing", "raise" => "showing";
-        "showing", "dismiss" => "showing";
-        "showing", "dismiss" => "clear";
-        "showing", "end" => "showing";
-        "showing", "end" => "clear";
-        "showing", "applied" => "showing";
-        "showing", "applied" => "clear";
-    };
-    const RESTING: &'static [&'static str] = &["clear", "showing"];
 
     fn step(&mut self, event: NoticeEvent) -> Outcome<crate::machine::Nothing> {
         match event {

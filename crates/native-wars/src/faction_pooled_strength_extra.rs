@@ -53,9 +53,7 @@ fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_
         Followed::Row(faction) => faction,
         Followed::Absent(_) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION)),
     };
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let t = &state.table;
     let (owner, kind, at) = (t.column(FACTION.key), t.column(POOL.key), t.column(AMOUNT.key));
     if let Some(why) = status_refusal(state, RESEARCH_STATUS_KEY, at) {
@@ -109,9 +107,7 @@ fn doctrine(options: &Options, state: &State, _: &Population, beside: &Beside<'_
         Followed::Row(faction) => faction,
         Followed::Absent(_) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION)),
     };
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let t = &state.table;
     let (owner, kind, at) = (t.column(FACTION.key), t.column(POOL.key), t.column(AMOUNT.key));
     if let Some(why) = status_refusal(state, DOCTRINE_STATUS_KEY, at) {

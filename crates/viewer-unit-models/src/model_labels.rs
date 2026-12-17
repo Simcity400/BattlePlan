@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use content_reader_localisation::localisation::Localisation;
 use replay_data::{country_flags, rows::VariantDefinitionRow, rows::tables};
 use replay_frame::frame::DecodedFrame;
@@ -37,9 +38,7 @@ impl<'a> Labels<'a> {
             dynamic,
         };
         let read = || -> Result<BTreeMap<u32, Country>, String> {
-            let countries = frame
-                .complete::<tables::Countries>()
-                .map_err(|error| error.to_string())?;
+            let countries = whole_rows::<tables::Countries>(frame)?;
             let appearance: BTreeMap<u32, _> = match rows::<tables::CountryAppearance>(frame)
                 .map_err(|error| error.to_string())?
             {

@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{Content, DecodedFrame, State, Vision, bind_hover, equipment::Sources, loc, text};
 use crate::{
     Values,
@@ -28,12 +29,8 @@ fn retained<'a>(
     region: u32,
     state: &State,
 ) -> Result<Retained<'a>, String> {
-    let links = frame
-        .complete::<tables::CountryLinks>()
-        .map_err(|e| e.to_string())?;
-    let rows = frame
-        .complete::<tables::AirRegionCombat>()
-        .map_err(|e| e.to_string())?;
+    let links = whole_rows::<tables::CountryLinks>(frame)?;
+    let rows = whole_rows::<tables::AirRegionCombat>(frame)?;
     let Some(row) = rows.iter().find(|row| {
         row.region == region
             && links

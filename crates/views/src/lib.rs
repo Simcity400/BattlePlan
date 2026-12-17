@@ -187,6 +187,13 @@ pub fn not_recorded(reason: impl Into<widget_data::missing::Missing>) -> Blocked
     Blocked::NotRecorded(reason.into())
 }
 
+pub fn recorded(state: &State) -> Result<(), Blocked> {
+    match &state.missing {
+        Some(why) => Err(not_recorded(why)),
+        None => Ok(()),
+    }
+}
+
 pub fn not_built(why: impl fmt::Display) -> Blocked {
     Blocked::NotRecorded(why.to_string().into())
 }

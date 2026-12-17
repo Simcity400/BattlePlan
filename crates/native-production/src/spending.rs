@@ -7,14 +7,14 @@ use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept};
 use dataset::keyed::{Keyed, NameKey, Named};
-use dataset::parts;
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, parts};
 use dataset::rows::{Population, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use replay_data::rows::{EquipmentDomain, OutputPurpose, ProductionCoverageRow, ProductionTotalRow, TableId};
 use widget_data::model::{CodecError, Paint, Reader, Writer};
 use widget_data::{Bound, Fixed, Value};
 
 use crate::tree::{self, CategoryPalette, Id, Part, Tree, Whole, ic, not_recorded};
+use crate::construction::missed_of;
 
 pub const SCOPE: ParamSpec = ParamSpec {
     name: "scope",
@@ -149,10 +149,6 @@ fn line_of(r: &mut Reader<'_>) -> Result<Line, CodecError> {
 }
 
 fn put_missed(_: &(), _: &mut Writer) {}
-
-fn missed_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
-    Ok(())
-}
 
 pub(crate) fn unknown(code: u8) -> &'static str {
     match code {
@@ -1394,27 +1390,11 @@ impl Fold for Spending {
         }
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 }

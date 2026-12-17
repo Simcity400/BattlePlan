@@ -74,12 +74,12 @@ struct Config {
 }
 
 impl Config {
-    fn same(&self, other: &Self) -> bool {
-        self.revision == other.revision
-            && self.line == other.line
-            && self.stride == other.stride
-            && self.declared == other.declared
-            && same_moving(&self.moving, &other.moving)
+    fn matches(&self, revision: Revision, line: LineId, stride: Hour, declared: &BTreeMap<usize, Read>, moving: &[Moving]) -> bool {
+        self.revision == revision
+            && self.line == line
+            && self.stride == stride
+            && self.declared == *declared
+            && same_moving(&self.moving, moving)
     }
 }
 
@@ -101,6 +101,14 @@ struct State {
     blocked: bool,
     snapshot_first: bool,
     produced: u64,
+}
+
+impl State {
+    fn restart(&mut self) {
+        self.ticket += 1;
+        self.generation.move_to(self.ticket);
+        self.ready.clear();
+    }
 }
 
 struct Shared {
@@ -193,49 +201,31 @@ impl Worker {
             }
         }
         let table_set: BTreeSet<usize> = declared.keys().copied().collect();
-        let all_mirrors = |tables: &HourTables| {
-            let mirrors = tables.mirrors();
-            let mut resets = Vec::with_capacity(declared.len());
-            let mut reset_indices = Vec::with_capacity(declared.len());
-            for &index in declared.keys() {
-                if let Some(&table) = TableId::ALL.get(index)
-                    && let Some(mirror) = mirrors.get(table)
-                {
-                    resets.push(Box::new(mirror.clone()));
-                    reset_indices.push(index);
+        let whole = |tables: &HourTables, table_set: BTreeSet<usize>, moved: Option<MovedHours>, snapshot: bool| {
+            let (mut resets, mut reset_indices) = (Vec::new(), Vec::new());
+            if snapshot {
+                let mirrors = tables.mirrors();
+                (resets, reset_indices) = (Vec::with_capacity(declared.len()), Vec::with_capacity(declared.len()));
+                for &index in declared.keys() {
+                    if let Some(&table) = TableId::ALL.get(index)
+                        && let Some(mirror) = mirrors.get(table)
+                    {
+                        resets.push(Box::new(mirror.clone()));
+                        reset_indices.push(index);
+                    }
                 }
             }
-            (resets, reset_indices)
+            Prepared { from, to: next, step: Arc::new(Step::made(tables.seek(), from + 1, next, Vec::new(), Vec::new())), resets, reset_indices, moved, tables: table_set, snapshot }
         };
         match self.tables.advance_with(next, generation, None, &mut (), Some(&table_set), moving, false).ok()? {
             Moved::Same => {
                 self.at = Some(next);
-                let (resets, reset_indices) = if snapshot { all_mirrors(&self.tables) } else { (Vec::new(), Vec::new()) };
-                Some(Prepared {
-                    from,
-                    to: next,
-                    step: Arc::new(Step::made(self.tables.seek(), from + 1, next, Vec::new(), Vec::new())),
-                    resets,
-                    reset_indices,
-                    moved: Some(MovedHours::default()),
-                    tables: table_set,
-                    snapshot,
-                })
+                Some(whole(&self.tables, table_set, Some(MovedHours::default()), snapshot))
             }
             Moved::Step { step, reset, behind, moved, .. } if behind.is_empty() => {
                 self.at = Some(next);
                 if snapshot {
-                    let (resets, reset_indices) = all_mirrors(&self.tables);
-                    return Some(Prepared {
-                        from,
-                        to: next,
-                        step: Arc::new(Step::made(self.tables.seek(), from + 1, next, Vec::new(), Vec::new())),
-                        resets,
-                        reset_indices,
-                        moved,
-                        tables: table_set,
-                        snapshot: true,
-                    });
+                    return Some(whole(&self.tables, table_set, moved, true));
                 }
                 let mirrors = self.tables.mirrors();
                 let mut resets = Vec::with_capacity(reset.len());
@@ -252,17 +242,7 @@ impl Worker {
             }
             Moved::Whole { behind } if snapshot && behind.is_empty() => {
                 self.at = Some(next);
-                let (resets, reset_indices) = all_mirrors(&self.tables);
-                Some(Prepared {
-                    from,
-                    to: next,
-                    step: Arc::new(Step::made(self.tables.seek(), from + 1, next, Vec::new(), Vec::new())),
-                    resets,
-                    reset_indices,
-                    moved: None,
-                    tables: table_set,
-                    snapshot: true,
-                })
+                Some(whole(&self.tables, table_set, None, true))
             }
             Moved::Whole { .. } | Moved::Step { .. } => {
                 self.at = None;
@@ -342,10 +322,7 @@ impl LookAhead {
             return;
         }
         state.active = false;
-        state.ticket += 1;
-        let ticket = state.ticket;
-        state.generation.move_to(ticket);
-        state.ready.clear();
+        state.restart();
         state.tail = None;
         state.blocked = false;
         state.snapshot_first = false;
@@ -355,9 +332,7 @@ impl LookAhead {
     #[expect(clippy::too_many_arguments, reason = "revision, line, anchor, cadence stride, declaration, moving list and snapshot policy define one look-ahead stream")]
     pub(super) fn follow(&self, revision: Revision, line: LineId, anchor: Hour, stride: Hour, declared: &BTreeMap<usize, Read>, moving: &[Moving], snapshot_first: bool) {
         let mut state = lock(&self.shared.state);
-        let next_config = Config { revision, line, declared: declared.clone(), moving: moving.to_vec(), stride: stride.max(1) };
-        let same = state.active && state.config.as_ref().is_some_and(|held| held.same(&next_config));
-        if same {
+        if state.active && state.config.as_ref().is_some_and(|held| held.matches(revision, line, stride.max(1), declared, moving)) {
             if let Some(pos) = state.ready.iter().position(|item| item.to == anchor) {
                 state.ready.drain(..=pos);
             }
@@ -378,13 +353,10 @@ impl LookAhead {
                 return;
             }
         }
-        state.ticket += 1;
-        let ticket = state.ticket;
-        state.generation.move_to(ticket);
+        state.restart();
         state.active = true;
         state.anchor = anchor;
-        state.config = Some(next_config);
-        state.ready.clear();
+        state.config = Some(Config { revision, line, declared: declared.clone(), moving: moving.to_vec(), stride: stride.max(1) });
         state.tail = None;
         state.blocked = false;
         state.snapshot_first = snapshot_first;
@@ -406,15 +378,7 @@ impl LookAhead {
     ) -> Option<Vec<Prepared>> {
         let mut state = lock(&self.shared.state);
         loop {
-            let matches = state.active
-                && state.config.as_ref().is_some_and(|config| {
-                    config.revision == revision
-                        && config.line == line
-                        && config.stride == stride.max(1)
-                        && config.declared == *declared
-                        && same_moving(&config.moving, moving)
-                });
-            if !matches {
+            if !(state.active && state.config.as_ref().is_some_and(|config| config.matches(revision, line, stride.max(1), declared, moving))) {
                 return None;
             }
             if let Some(count) = prefix_reaching(&state.ready, from, to, require_snapshot) {
@@ -473,10 +437,7 @@ impl Drop for LookAhead {
             let mut state = lock(&self.shared.state);
             state.stop = true;
             state.active = false;
-            state.ticket += 1;
-            let ticket = state.ticket;
-            state.generation.move_to(ticket);
-            state.ready.clear();
+            state.restart();
         }
         self.shared.wake.notify_all();
         if let Some(thread) = self.thread.take() {

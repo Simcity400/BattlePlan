@@ -133,9 +133,7 @@ fn goals(options: &Options, state: &State, _population: &Population, beside: &Be
         Followed::Row(faction) => faction,
         Followed::Absent(_) => return Err(views::choices::not_here(&FACTION_OPTION)),
     };
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let t = &state.table;
     let owner = t.column(FACTION.key).ok_or(MISSING).map_err(views::not_recorded)?;
     let name_col = t.column(NAME.key).ok_or(MISSING).map_err(views::not_recorded)?;

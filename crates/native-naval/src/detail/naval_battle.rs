@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::chart_read::Source;
 use dataset::definitions::{Definitions, LEXICON, Lexicon};
 use dataset::fold::{self, Hour, In, Input, Seed};
-use dataset::handover::{self, Kept};
+use dataset::handover::{self, Kept, id_of, put_i32, put_id, put_u32, unit_of};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, Child, Filter, IndexAdd, LogOut, Occurrence};
 use dataset::log_read::{self, Ask, Page};
@@ -22,6 +22,9 @@ use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_data::{Bound, Text, TextValue};
 
 use crate::sinkings_log;
+pub(crate) use crate::sinkings_log::clean_text;
+use crate::battle_link::{dark_runs_of, i32_read, put_u64, string_read};
+use crate::battles_log::{compute_ic, push_unique, u32_of, u32_read};
 
 pub const COL_KEY: usize = 0;
 pub const COL_COMBAT: usize = 1;
@@ -214,24 +217,6 @@ impl Fields {
     }
 }
 
-pub(crate) fn clean_text(bytes: &[u8]) -> Option<String> {
-    if bytes.is_empty() {
-        return None;
-    }
-    let raw = std::str::from_utf8(bytes).ok()?;
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars();
-    while let Some(c) = chars.next() {
-        if c == '§' {
-            let _ = chars.next();
-            continue;
-        }
-        out.push(c);
-    }
-    let trimmed = out.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
-}
-
 fn stored_text(bytes: &[u8], names: &Names) -> Option<String> {
     let raw = clean_text(bytes)?;
     if names.is_withheld(&raw) {
@@ -289,28 +274,6 @@ fn place_cell(province: Option<u32>, port_strike: bool, names: &Names, definitio
             })
         }
     }
-}
-
-fn push_unique(list: &mut Vec<u32>, slot: u32) {
-    if !list.contains(&slot) {
-        list.push(slot);
-    }
-}
-
-fn u32_of(table: &In<'_>, col: usize, slot: u32) -> Option<u32> {
-    table.number(col, slot).and_then(|v| u32::try_from(v).ok())
-}
-
-fn compute_ic(lost: &BTreeMap<u128, Option<i64>>, sunk: [Option<u32>; 2]) -> [Option<i64>; 2] {
-    std::array::from_fn(|side| {
-        let (count, sum) = lost
-            .iter()
-            .filter(|(key, _)| ((*key >> 32) & 1) as usize == side)
-            .fold((0_u32, Some(0_i128)), |(count, sum), (_, cost)| {
-                (count + 1, sum.zip(*cost).map(|(sum, cost)| sum + i128::from(cost)))
-            });
-        (sunk[side] == Some(count)).then_some(sum).flatten().and_then(|sum| i64::try_from(sum).ok())
-    })
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -564,30 +527,6 @@ const EMITTED_SHIPS: u8 = handover::OWN + 6;
 
 type ShipKey = (u64, i32, u32, u64);
 
-fn put_i32(w: &mut Writer, value: &i32) {
-    w.i64(i64::from(*value));
-}
-
-fn i32_read(r: &mut Reader<'_>) -> Result<i32, CodecError> {
-    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
-}
-
-fn put_u32(w: &mut Writer, value: &u32) {
-    w.u64(u64::from(*value));
-}
-
-fn u32_read(r: &mut Reader<'_>) -> Result<u32, CodecError> {
-    u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)
-}
-
-fn put_u64(w: &mut Writer, value: &u64) {
-    w.u64(*value);
-}
-
-fn string_read(r: &mut Reader<'_>) -> Result<String, CodecError> {
-    Ok(r.str()?.to_string())
-}
-
 fn put_pair(w: &mut Writer, pair: &[Option<u32>; 2]) {
     w.opt(&pair[0], put_u32);
     w.opt(&pair[1], put_u32);
@@ -815,19 +754,7 @@ fn battle_of(r: &mut Reader<'_>) -> Result<TrackedNaval, CodecError> {
     })
 }
 
-fn put_id(id: &u64, w: &mut Writer) {
-    w.u64(*id);
-}
-
-fn id_of(r: &mut Reader<'_>) -> Result<u64, CodecError> {
-    r.u64()
-}
-
 fn put_unit(_: &(), _: &mut Writer) {}
-
-fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
-    Ok(())
-}
 
 fn put_sinkings(sinkings: &Vec<SunkShipEntry>, w: &mut Writer) {
     w.list(sinkings, crate::sunk_classes::put_sunk);
@@ -1596,10 +1523,7 @@ impl Stream for NavalBattleDetailsFold {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::LOG, LIVE_IDS, RESULT_IDS, BATTLES, ACTIVE_LIVE, SEEN_SINKINGS, EMITTED_SHIPS])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the naval battle details' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the naval battle details' loose fields are not one record")?;
         self.next_id = handover::read("naval battle details' fields", bytes, |r| r.u64())?;
         self.told.import();
         self.out.import(handover::LOG, records)?;
@@ -1650,10 +1574,6 @@ impl Stream for NavalBattleDetailsFold {
         }
         wake
     }
-}
-
-fn dark_runs_of(page: &Page) -> Vec<HourSpan> {
-    page.gaps.iter().filter_map(|run| HourSpan::new(run.first, run.last)).collect()
 }
 
 fn split_text_cell(cell: &Cell) -> (Option<String>, Option<String>) {

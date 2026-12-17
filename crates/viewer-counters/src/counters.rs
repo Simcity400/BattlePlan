@@ -1,5 +1,4 @@
 use content_reader_mesh::mesh::MeshProducts as _;
-use viewer_counters_naval::naval_members::HourJoins;
 use viewer_native_gui::{native_gui::Assets, native_windows::NativeWindows};
 pub mod carry;
 pub mod faction_pings;
@@ -62,11 +61,6 @@ use viewer_counter_kit::region_icon_position;
 use viewer_counter_kit::type_tint;
 use viewer_counter_kit::units_shown;
 use viewer_counter_kit::visible;
-use viewer_counters_land::gun_members::GunFields;
-use viewer_counters_land::gun_members::GunGround;
-use viewer_counters_land::gun_members::TodayGunJoins;
-use viewer_counters_land::gun_members::TodayGuns;
-use viewer_counters_land::gun_members::gun_member;
 use viewer_counters_land::land;
 use viewer_counters_land::land::AbilityInputs;
 use viewer_counters_land::land::CounterTables;
@@ -101,11 +95,6 @@ use viewer_counters_naval::naval_markers::MarkerContext;
 use viewer_counters_naval::naval_markers::NavalMarkerTables;
 use viewer_counters_naval::naval_markers::NavalMarkerValues;
 use viewer_counters_naval::naval_markers::Viewer;
-use viewer_counters_naval::naval_members::FleetMarker;
-use viewer_counters_naval::naval_members::ForceFields;
-use viewer_counters_naval::naval_members::SeaGround;
-use viewer_counters_naval::naval_members::TodayNaval;
-use viewer_counters_naval::naval_members::naval_member;
 use viewer_counters_naval::naval_mission_inputs;
 use viewer_counters_naval::naval_missions;
 use viewer_counters_naval::naval_missions::MissionIcons;
@@ -123,7 +112,6 @@ use viewer_foundation::building_facts::SiteSlots;
 use viewer_foundation::building_facts::SlotAdmission;
 use viewer_foundation::country_index::CountryIndex;
 use viewer_foundation::mode_visibility::PriorityTable;
-use viewer_foundation::mode_visibility::UnitKinds;
 use viewer_foundation::mode_visibility::Visibility;
 use viewer_foundation::movement_timing::Etas;
 use viewer_foundation::movement_timing::MovementContent;
@@ -1023,57 +1011,6 @@ fn peace_conference_hides_units(countries: &[replay_data::rows::CountryRow], our
     countries
         .iter()
         .any(|country| country.canonical_slot == ours && country.peace_conference_participant != 0)
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the hourly inputs come from different owners"
-)]
-pub fn hour_tables(
-    frame: &DecodedFrame,
-    map: &MapData,
-    vision: Arc<Vision>,
-    content: &CounterContent,
-    assets: &CounterArt,
-    equipment: Result<&content_reader_key_names::equipment::Database, &str>,
-    localisation: &content_reader_localisation::localisation::Localisation,
-    etas: &Etas,
-    movement_content: Option<&MovementContent>,
-    engaged: Option<&History>,
-    air_passes: Option<&dyn AirPasses>,
-    type_tints: &type_tint::Memo,
-    mission_memo: &MissionMemo,
-    reads: viewer_unit_reads::movement_reads::ReadOperands<'_>,
-    mission_topology: Result<
-        (
-            &content_reader_map::province_graph::ProvinceGraph,
-            &content_reader_map::province_geometry::ProvinceGeometry,
-        ),
-        String,
-    >,
-) -> io::Result<HourTables> {
-    hour_tables_profiled(
-        frame,
-        map,
-        vision,
-        content,
-        assets,
-        equipment,
-        localisation,
-        etas,
-        movement_content,
-        engaged,
-        air_passes,
-        type_tints,
-        mission_memo,
-        reads,
-        mission_topology,
-        Kinds::default(),
-        Need::WHOLE,
-        &Carry::default(),
-        None,
-        &mut viewer_runtime::profiling::BuilderSpans::new(false),
-    )
 }
 
 pub struct Carry {
@@ -2081,10 +2018,6 @@ impl PreparedCounters {
         self.land.as_ref().map(|land| &land.layout)
     }
 
-    pub fn motion_continuity(&self) -> u64 {
-        self.motion_continuity
-    }
-
     pub fn set_motion_continuity(&mut self, continuity: u64) {
         self.motion_continuity = continuity;
         if let Some(land) = &self.land {
@@ -2141,148 +2074,6 @@ impl PreparedCounters {
             countries: Arc::clone(countries),
             assets,
         })
-    }
-
-    pub fn draw(
-        &mut self,
-        inputs: &CounterInputs<'_>,
-        time: f32,
-        naval: &mut naval_windows::Windows,
-        pings: &mut PoolView,
-        bases: &mut BaseView,
-        land_combats: &mut land_windows::View,
-    ) -> io::Result<()> {
-        let Self {
-            fixed,
-            land,
-            drawn,
-            motion_continuity: _,
-        } = self;
-        let (counter_pointer, counter_exit) = hold_pointer(
-            &mut naval.pointer_clock,
-            &mut naval.pointer_left,
-            inputs,
-            time,
-        );
-        let DrawnCounters {
-            batch,
-            combats,
-            report,
-            missing_owners,
-            ..
-        } = drawn;
-        let report = Arc::make_mut(report);
-        fixed.pings.clear();
-        fixed.bases.clear();
-        fixed.combats.clear();
-        batch.clear();
-        combats.clear();
-        report.assign_all_but_flags(&fixed.report);
-        missing_owners.clear();
-        let span = viewer_runtime::profiling::span("dc_pings");
-        fixed.native_pings.draw(
-            inputs,
-            pings,
-            time,
-            fixed.naval.countries.as_deref(),
-            &mut fixed.pings,
-            report,
-        );
-        drop(span);
-        let span = viewer_runtime::profiling::span("dc_bases");
-        fixed.native_bases.draw(
-            inputs,
-            bases,
-            time,
-            fixed.naval.countries.as_ref(),
-            &mut fixed.bases,
-            report,
-        );
-        drop(span);
-        let mut at_sea = Vec::new();
-        let span = viewer_runtime::profiling::span("dc_land_combats");
-        fixed.native_land_combats.draw(
-            inputs,
-            land_combats,
-            time,
-            fixed.naval.countries.as_deref(),
-            &mut fixed.combats,
-            report,
-        );
-        drop(span);
-        let span = viewer_runtime::profiling::span("dc_land");
-        let columns = match land.as_mut() {
-            Some(land) => {
-                land.pointer = counter_pointer;
-                land.exits = counter_exit;
-                land.time = time;
-                land.draw(inputs, batch, report, missing_owners, &mut at_sea)?
-            }
-            None => Vec::new(),
-        };
-        drop(span);
-        {
-            let _span = viewer_runtime::profiling::span("dc_naval");
-            let plates: Vec<_> = at_sea
-                .iter()
-                .filter_map(|plate| {
-                    let land = land.as_ref()?;
-                    Some((
-                        &land.flotillas[plate.member],
-                        land.countries.as_ref(),
-                        plate,
-                    ))
-                })
-                .collect();
-            naval_windows::present(
-                inputs,
-                &fixed.naval,
-                &plates,
-                &columns,
-                time,
-                counter_pointer,
-                naval,
-                &mut fixed.bases,
-                batch,
-                combats,
-                report,
-            )?;
-            if land
-                .as_ref()
-                .is_some_and(|land| land.pointer_running.replace(false))
-            {
-                naval.keep_active();
-            }
-            let running = land
-                .as_ref()
-                .map(|land| land.exits_running.take())
-                .unwrap_or_default();
-            naval
-                .pointer_left
-                .retain(|(unit, _)| running.contains(unit));
-        }
-        batch.quads.extend_from_slice(&fixed.counters.quads);
-        let span = viewer_runtime::profiling::span("dc_air");
-        let empty_air = air_missions::Prepared::default();
-        fixed.native_air.as_deref().unwrap_or(&empty_air).draw(
-            inputs,
-            time,
-            &mut naval.air_missions,
-            combats,
-            report,
-        );
-        drop(span);
-        missing_owners.sort_unstable();
-        missing_owners.dedup();
-        let tags = land.as_ref().map(|land| land.countries.tags_map());
-        assign_union(
-            &mut report.missing_flags,
-            &fixed.report.missing_flags,
-            missing_owners
-                .iter()
-                .filter_map(|owner| tags.and_then(|tags| tags.get(owner))),
-        );
-        Ok(())
     }
 
     #[expect(
@@ -2549,10 +2340,6 @@ impl PreparedCounters {
         }
     }
 
-    pub fn drawn(&self) -> (&Batch, &CounterReport) {
-        (&self.drawn.batch, &self.drawn.report)
-    }
-
     pub fn drawn_arc(&self) -> (&Batch, &Arc<CounterReport>) {
         (&self.drawn.batch, &self.drawn.report)
     }
@@ -2586,12 +2373,6 @@ fn ideology_groups(
 }
 
 impl HourTables {
-    pub fn land_markers(&self) -> &LandMarkers {
-        &self.0.land_combats
-    }
-}
-
-impl HourTables {
     pub fn type_tints(&self) -> &Arc<type_tint::Index> {
         &self.type_tints
     }
@@ -2603,100 +2384,8 @@ impl HourTables {
 }
 
 impl HourTables {
-    pub fn gun_members(&self, ground: GunGround<'_>) -> TodayGuns {
-        let land = self.land();
-        let owner = |raw: u32| self.links().get(&raw).copied();
-        let joins = TodayGunJoins {
-            land: &land,
-            owner: &owner,
-        };
-        let guns = land
-            .guns
-            .rows
-            .iter()
-            .flatten()
-            .map(|row| (row.gun, gun_member(&GunFields::of(row), ground, &joins)))
-            .collect();
-        TodayGuns {
-            guns,
-            complete: land.guns.rows.is_some(),
-            recorded: land.guns.recorded,
-            refused: land.guns.refused.clone(),
-        }
-    }
-}
-
-impl HourTables {
     pub fn gun_hostility(&self) -> BTreeMap<u64, Result<bool, &'static str>> {
         self.guns.destination_enemy.clone()
-    }
-}
-
-impl HourTables {
-    pub fn naval_members(
-        &self,
-        ground: SeaGround<'_>,
-        kinds: UnitKinds,
-        equipment: Result<&content_reader_key_names::equipment::Database, &str>,
-    ) -> io::Result<TodayNaval> {
-        let frame = &self.frame;
-        let ideology = |slot: u32| self.ideologies.get(&slot).cloned().unwrap_or(Ok(None));
-        let sources = NavalSources {
-            type_tints: &self.type_tints,
-            equipment,
-            vision: &self.vision,
-            native: &self.native,
-            country_ids: self.country_ids(),
-            aggression: &[],
-            ideology: &ideology,
-        };
-        let context = NavalContext::cached(frame, sources, &self.naval)?;
-        let land = self.land().naval();
-        let bases: BTreeSet<u32> = rows::<tables::NavalBases>(frame)?
-            .rows()
-            .iter()
-            .map(|base| base.province)
-            .collect();
-        let owner = |raw: u32| self.links().get(&raw).copied();
-        let members = context
-            .forces
-            .iter()
-            .map(|force| {
-                naval_member(
-                    ForceFields::of(force),
-                    kinds,
-                    &HourJoins {
-                        land: &land,
-                        context: &context,
-                        owner: &owner,
-                        ground,
-                        row: force,
-                        bases: &bases,
-                    },
-                )
-            })
-            .collect();
-        let fleets = rows::<tables::FleetCounterInputs>(frame)?
-            .rows()
-            .iter()
-            .map(|row| {
-                (
-                    row.fleet,
-                    FleetMarker {
-                        reserve: context.reserve(row.fleet),
-                        colour: [row.red, row.green, row.blue, row.alpha],
-                    },
-                )
-            })
-            .collect();
-        let ports = self.ports.summary();
-        Ok(TodayNaval {
-            members,
-            fleets,
-            ports,
-            peace_conference: self.peace_conference,
-            forces_complete: context.forces_complete,
-        })
     }
 }
 
@@ -2706,11 +2395,6 @@ impl HourTables {
     }
 }
 
-impl HourTables {
-}
-
-impl HourTables {
-}
 impl HourTables {
     fn base_hour(&self) -> bases::BaseHour<'_> {
         bases::BaseHour {

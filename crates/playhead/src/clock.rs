@@ -1,14 +1,6 @@
 
 use replay_data::Hour;
-use std::time::{Duration, Instant};
-
-pub const FRAME_RATES: std::ops::RangeInclusive<f64> = 1.0..=1000.0;
-
-pub fn frame_period(rate: f64) -> Option<Duration> {
-    FRAME_RATES.contains(&rate).then_some(rate).and_then(|rate| Duration::try_from_secs_f64(1.0 / rate).ok())
-}
-
-
+use std::time::Instant;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Clock {

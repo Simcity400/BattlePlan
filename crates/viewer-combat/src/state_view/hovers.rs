@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{loc, paths_named, province::Facts};
 use crate::binding::Bindings;
 use crate::modifier_text::{Block, Definitions};
@@ -88,7 +89,7 @@ fn definitions<'f>(content: &super::Content, frame: &'f DecodedFrame) -> Result<
 }
 
 fn temperature(content: &super::Content, frame: &DecodedFrame, province: u32) -> Result<Option<(String, String)>, String> {
-    let rows = frame.complete::<tables::WeatherProvinces>().map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::WeatherProvinces>(frame)?;
     let Ok(at) = rows.binary_search_by_key(&province, |row| row.id) else {
         return Ok(None);
     };
@@ -190,7 +191,7 @@ pub(super) fn add_block(sum: &mut crate::modifier_text::Block, other: crate::mod
 
 fn region_weather(content: &super::Content, frame: &DecodedFrame, province: u32) -> Result<Option<(String, String)>, String> {
     let region = *content.region_of.get(&province).ok_or_else(|| format!("province {province} has no strategic region"))?;
-    let rows = frame.complete::<tables::WeatherRegions>().map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::WeatherRegions>(frame)?;
     let Ok(at) = rows.binary_search_by_key(&region, |row| row.id) else {
         return Ok(None);
     };
@@ -262,7 +263,7 @@ fn snow_key(snow: i64, permanent: i64, maximum: i64, [medium, high]: [[i64; 2]; 
 }
 
 fn weather(content: &super::Content, frame: &DecodedFrame, province: u32, heading: impl FnOnce(&replay_data::rows::WeatherProvinceRow) -> Result<Option<&'static str>, String>) -> Result<Option<(String, String)>, String> {
-    let rows = frame.complete::<tables::WeatherProvinces>().map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::WeatherProvinces>(frame)?;
     let Ok(at) = rows.binary_search_by_key(&province, |row| row.id) else {
         return Ok(None);
     };

@@ -488,7 +488,7 @@ impl Page {
     }
 
     pub fn set_offering(&mut self, widget: usize, offering: bool) {
-        self.widgets[widget].set_offering(offering);
+        self.widgets[widget].view_mut().set_offering(offering);
     }
 
     pub fn set_presentation(&mut self, widget: usize, presentation: crate::hosted::Presentation) {
@@ -585,15 +585,15 @@ impl Page {
     }
 
     pub fn probe(&mut self, widget: usize, probe: &Ctx<'_>, live: &Ctx<'_>) -> Option<Vec<scene_marks::Painted>> {
-        Some(self.widgets.get_mut(widget)?.probe(probe, live))
+        Some(self.widgets.get_mut(widget)?.view_mut().probe(probe, live))
     }
 
     pub fn due(&self) -> Option<f32> {
-        self.widgets.iter().filter(|w| !self.hidden.contains(&w.placement().key)).filter_map(|w| w.due()).reduce(f32::min)
+        self.widgets.iter().filter(|w| !self.hidden.contains(&w.placement().key)).filter_map(|w| w.view().due()).reduce(f32::min)
     }
 
     pub fn scrolling(&self) -> bool {
-        self.widgets.iter().any(|w| !self.hidden.contains(&w.placement().key) && w.scrolling())
+        self.widgets.iter().any(|w| !self.hidden.contains(&w.placement().key) && w.view().scrolling())
     }
 
     pub fn beside_of(&self, widget: usize, dataset: &dataset::Descriptor) -> Option<(&Side, Option<i32>)> {
@@ -698,13 +698,13 @@ impl Page {
 
     pub fn reset_gpu(&mut self) {
         for widget in &mut self.widgets {
-            widget.reset_gpu();
+            widget.view_mut().reset_gpu();
         }
     }
 
     pub fn hosted_reset_gpu(&mut self, index: usize) {
         if let Some(widget) = self.widgets.get_mut(index) {
-            widget.reset_gpu();
+            widget.view_mut().reset_gpu();
         }
     }
 
@@ -1276,7 +1276,7 @@ impl Page {
             let last_admitted = self.admitted_at.iter().find(|(held, _)| *held == key).map_or(0, |(_, at)| *at);
             let estimate = self.costs.iter().find(|(held, _)| *held == key).map_or(0, |(_, cost)| *cost);
             let admitted = admit(index);
-            let restore = admitted && widget.scene().mark_count() > 0 && (widget.scene().is_unsent() || widget.style_stale(cx));
+            let restore = admitted && widget.view().scene().mark_count() > 0 && (widget.view().scene().is_unsent() || widget.view().style_stale(cx));
             tasks.push(Task { index, key, widget, decision, readings, pose, admitted, heavy, since, last_admitted, estimate, restore, snap });
         }
         let done = build(tasks, &due, began);
@@ -1423,7 +1423,7 @@ impl Task<'_> {
         let rebuilt = widget.rebuild(cx, fades);
         let t2 = now();
         let restamped = widget.pose(cx, pose, fades);
-        let patch = widget.patch();
+        let patch = widget.view_mut().patch();
         let cost = now().saturating_sub(t0);
         Done { index, key, source, since, heavy, deferred: false, waiting, cost, patch, offered, built, rebuilt, restamped, delta: widget.work().delta(before), model_ns: t1.saturating_sub(t0), build_ns: t2.saturating_sub(t1) }
     }
@@ -1434,7 +1434,7 @@ impl Task<'_> {
         let source = widget.source();
         let rebuilt = restore && widget.rebuild(cx, Fades::NONE);
         let restamped = restore && widget.pose(cx, widget_core::Clock { fraction: 0.0, ..pose }, Fades::NONE);
-        let patch = if restore { widget.patch() } else { Patch::default() };
+        let patch = if restore { widget.view_mut().patch() } else { Patch::default() };
         Done { index, key, source, since, heavy, deferred: true, waiting: false, cost: 0, patch, offered: 0, built: false, rebuilt, restamped, delta: widget.work().delta(before), model_ns: 0, build_ns: 0 }
     }
 }

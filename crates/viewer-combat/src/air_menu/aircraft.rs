@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{Content, DecodedFrame};
 use content_reader_map::map::ProvinceKind;
 use replay_data::rows::{AirCountryRelationRow, AirWingRow, tables};
@@ -37,22 +38,16 @@ fn read(
     ours: u32,
     sides: Result<&[Vec<u32>; 2], &String>,
 ) -> Result<Figures, String> {
-    let links: BTreeMap<_, _> = frame
-        .complete::<tables::CountryLinks>()
-        .map_err(|e| e.to_string())?
+    let links: BTreeMap<_, _> = whole_rows::<tables::CountryLinks>(frame)?
         .iter()
         .map(|row| (row.id, row.canonical_slot))
         .collect();
-    let wings: BTreeMap<_, _> = frame
-        .complete::<tables::AirWings>()
-        .map_err(|e| e.to_string())?
+    let wings: BTreeMap<_, _> = whole_rows::<tables::AirWings>(frame)?
         .iter()
         .map(|row| (row.id, row))
         .collect();
     let mut registered = BTreeMap::<u32, Vec<(u32, &AirWingRow)>>::new();
-    for row in frame
-        .complete::<tables::AirRegionalMissions>()
-        .map_err(|e| e.to_string())?
+    for row in whole_rows::<tables::AirRegionalMissions>(frame)?
     {
         let wing = *wings
             .get(&row.wing)
@@ -327,9 +322,7 @@ fn read(
         }
     };
     let enemies = || {
-        frame
-            .complete::<tables::AirCountryRelations>()
-            .map_err(|e| e.to_string())?
+        whole_rows::<tables::AirCountryRelations>(frame)?
             .iter()
             .filter(|row| row.country == ours && row.kind == AirCountryRelationRow::ENEMY)
             .map(|row| {

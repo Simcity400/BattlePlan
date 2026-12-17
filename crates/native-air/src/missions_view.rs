@@ -10,6 +10,7 @@ use widget_data::{Direction, Format, Reason, TextValue, Value};
 use widget_models::table::{Col, TableBuilder, TableModel, Who, kind};
 
 use crate::missions::{MISSIONS, WINGS};
+use views::breakdown::tag_of;
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
 const READS: &[Read] = &[Read { dataset: &MISSIONS, params: &[] }, views::series::HOLDERS];
@@ -25,10 +26,6 @@ fn reason(text: &str) -> Reason {
 
 fn owner_of(key: &str) -> &str {
     key.split_once('/').map_or(key, |(owner, _)| owner)
-}
-
-fn tag_of(owner: &str) -> &str {
-    owner.split_once('#').map_or(owner, |(tag, _)| tag)
 }
 
 fn region_text(t: &Table, row: usize, column: usize) -> TextValue {

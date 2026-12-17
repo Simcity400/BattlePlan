@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, Input, Seed};
 use dataset::handover::{self, Kept, Scalars};
-use dataset::log::{Amendment, Birth, Child, Filter, LogOut};
+use dataset::log::{Amendment, Birth, Child, Filter, LogOut, hour_of};
 use dataset::log_read::Page;
 use dataset::rows::{label, reason};
 use dataset::stream::Dark;
@@ -120,10 +120,6 @@ const OPEN_PART: u8 = handover::OWN + 1;
 
 fn number_of(r: &mut Reader<'_>) -> Result<u32, CodecError> {
     u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)
-}
-
-fn hour_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
-    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
 }
 
 fn put_event(event: &OpenEvent, w: &mut Writer) {

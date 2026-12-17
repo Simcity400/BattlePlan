@@ -1,7 +1,7 @@
 use std::io;
 
 use super::{
-    Decimal, block, boolean, bytes, decimal, field, integer, invalid, object_id, required_block,
+    Decimal, block, boolean, bytes, decimal, field, integer, invalid, required_integer, object_id, required_block,
     required_bytes, scalar, typed_handle,
 };
 use content_reader_parser::parser::{Item, Value};
@@ -135,9 +135,6 @@ pub struct DailyStatistics {
     pub current_fields: [i64; 89],
 }
 
-fn number<T: std::str::FromStr>(items: &[Item], name: &[u8]) -> io::Result<T> {
-    integer(&required_bytes(items, name)?)
-}
 
 fn flag(items: &[Item], name: &[u8]) -> io::Result<bool> {
     boolean(field(items, name)?.ok_or_else(|| invalid("missing serialized air boolean"))?)
@@ -160,7 +157,7 @@ fn exact_bytes(items: &[Item], name: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 fn word(items: &[Item], name: &[u8]) -> io::Result<u32> {
-    let value: i64 = number(items, name)?;
+    let value: i64 = required_integer(items, name)?;
     if !(i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&value) {
         return Err(invalid("air word exceeds native 32 bits"));
     }
@@ -169,8 +166,8 @@ fn word(items: &[Item], name: &[u8]) -> io::Result<u32> {
 
 fn nullable_handle(value: &Value) -> io::Result<u64> {
     let fields = block(value)?;
-    Ok((u64::from(number::<u32>(fields, b"id")?) << 32)
-        | u64::from(number::<u32>(fields, b"type")?))
+    Ok((u64::from(required_integer::<u32>(fields, b"id")?) << 32)
+        | u64::from(required_integer::<u32>(fields, b"type")?))
 }
 
 fn repeated<'a>(items: &'a [Item], name: &'a [u8]) -> impl Iterator<Item = &'a Value> {
@@ -196,8 +193,8 @@ fn parse_base(fields: &[Item]) -> io::Result<AirBase> {
         id: object_id(fields)?,
         state,
         host,
-        capacity: number(fields, b"capacity")?,
-        kind: number(fields, b"base")?,
+        capacity: required_integer(fields, b"capacity")?,
+        kind: required_integer(fields, b"base")?,
         containers: repeated(fields, b"countries")
             .map(|value| {
                 let fields = block(value)?;
@@ -230,7 +227,7 @@ fn parse_ace(country: &[u8], ordinal: u32, fields: &[Item]) -> io::Result<Ace> {
         ordinal,
         modifier: bytes(fields, b"modifier")?,
         female: optional_flag(fields, b"is_female", false)?,
-        portrait: number(fields, b"portrait")?,
+        portrait: required_integer(fields, b"portrait")?,
         alive: optional_flag(fields, b"alive", true)?,
         handled: optional_flag(fields, b"handled", false)?,
         kill_type: if field(fields, b"kill_type")?.is_some() {
@@ -306,10 +303,10 @@ fn parse_record(side: u8, fields: &[Item]) -> io::Result<CombatRecord> {
     }
     Ok(CombatRecord {
         side,
-        date: number(fields, b"time")?,
-        wing_id: number(fields, b"id")?,
+        date: required_integer(fields, b"time")?,
+        wing_id: required_integer(fields, b"id")?,
         classification: flag(fields, b"ground_attack")?,
-        planes: number(fields, b"count")?,
+        planes: required_integer(fields, b"count")?,
         mission_mask: word(fields, b"mission")?,
         selection: flag(fields, b"destination")?,
         attributed_country: exact_bytes(fields, b"tag")?,
@@ -335,8 +332,8 @@ fn parse_region(country: &[u8], region: u32, fields: &[Item]) -> io::Result<Regi
 
 fn parse_statistics(country: &[u8], region: u32, fields: &[Item]) -> io::Result<Statistics> {
     let annual = required_block(required_block(fields, b"history_queue")?, b"2")?;
-    let capacity: u32 = number(annual, b"max_elements")?;
-    let year_slot: u32 = number(annual, b"offset")?;
+    let capacity: u32 = required_integer(annual, b"max_elements")?;
+    let year_slot: u32 = required_integer(annual, b"offset")?;
     if capacity != 5 || year_slot >= capacity {
         return Err(invalid(
             "air annual history has invalid native capacity or cursor",
@@ -384,8 +381,8 @@ fn parse_daily_statistics(
         return Ok(None);
     };
     let daily = block(daily)?;
-    let capacity: u32 = number(daily, b"max_elements")?;
-    let current_slot: u32 = number(daily, b"offset")?;
+    let capacity: u32 = required_integer(daily, b"max_elements")?;
+    let current_slot: u32 = required_integer(daily, b"offset")?;
     if capacity != 30 || current_slot >= capacity {
         return Err(invalid(
             "air daily history has invalid native capacity or cursor",
@@ -425,10 +422,6 @@ fn parse_daily_statistics(
     }))
 }
 
-pub fn parse(items: &[Item]) -> io::Result<Pack> {
-    parse_with_countries(items, super::CountriesView::from_root(items)?)
-}
-
 pub(super) fn parse_with_countries(
     items: &[Item],
     countries: super::CountriesView<'_>,
@@ -443,7 +436,7 @@ pub(super) fn parse_with_countries(
             let fields = block(region)?;
             pack.ground_crews.push(GroundCrews {
                 country: tag.to_vec(),
-                region: number(fields, b"strategic_region")?,
+                region: required_integer(fields, b"strategic_region")?,
                 enabled: optional_flag(fields, b"more_ground_crews_enabled", false)?,
             });
         }

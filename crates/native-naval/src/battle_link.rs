@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::fold::{self, HOLDER_TABLES, Holder, Holding, Hour, In, Input, Seed};
-use dataset::handover::{self, Kept};
+use dataset::handover::{self, Kept, id_of, put_i32, put_id, put_u32, unit_of};
 use dataset::log::{Amendment, Birth, Filter, IndexAdd, LogOut, Occurrence};
 use dataset::log_read::{Ask, Page};
 use dataset::rows::{label, reason};
@@ -17,6 +17,7 @@ use game_model::battle_link::{
 use replay_data::rows::{NavalResultObservationRow, TableId, TagHolderRow};
 use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_data::{Text, TextValue};
+use crate::battles_log::{u32_of, u32_read};
 
 pub const COL_KEY: usize = 0;
 pub const COL_COMBAT: usize = 1;
@@ -252,43 +253,19 @@ const ACTIVE_LIVE: u8 = handover::OWN + 4;
 const SEEN_SOURCES: u8 = handover::OWN + 5;
 const SOURCES_BY_RESULT: u8 = handover::OWN + 6;
 
-fn put_i32(w: &mut Writer, value: &i32) {
-    w.i64(i64::from(*value));
-}
-
-fn i32_read(r: &mut Reader<'_>) -> Result<i32, CodecError> {
+pub(crate) fn i32_read(r: &mut Reader<'_>) -> Result<i32, CodecError> {
     i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
 }
 
-fn put_u32(w: &mut Writer, value: &u32) {
-    w.u64(u64::from(*value));
-}
-
-fn u32_read(r: &mut Reader<'_>) -> Result<u32, CodecError> {
-    u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)
-}
-
-fn put_u64(w: &mut Writer, value: &u64) {
+pub(crate) fn put_u64(w: &mut Writer, value: &u64) {
     w.u64(*value);
 }
 
-fn string_read(r: &mut Reader<'_>) -> Result<String, CodecError> {
+pub(crate) fn string_read(r: &mut Reader<'_>) -> Result<String, CodecError> {
     Ok(r.str()?.to_string())
 }
 
-fn put_id(id: &u64, w: &mut Writer) {
-    w.u64(*id);
-}
-
-fn id_of(r: &mut Reader<'_>) -> Result<u64, CodecError> {
-    r.u64()
-}
-
 fn put_unit(_: &(), _: &mut Writer) {}
-
-fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
-    Ok(())
-}
 
 fn put_sources(sources: &BTreeSet<(u64, i32, i32)>, w: &mut Writer) {
     w.usize(sources.len());
@@ -531,10 +508,6 @@ fn apply_lead_tag(holding: &Holding, state: &mut TrackedNavalLink) {
             state.lead_missing = Some(LEAD_TAG_NOT_RECORDED.to_owned());
         }
     }
-}
-
-fn u32_of(table: &In<'_>, col: usize, slot: u32) -> Option<u32> {
-    table.number(col, slot).and_then(|v| u32::try_from(v).ok())
 }
 
 impl Stream for NavalBattleLinksFold {
@@ -953,10 +926,7 @@ impl Stream for NavalBattleLinksFold {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::LOG, LIVE_IDS, RESULT_IDS, TRACKED, ACTIVE_LIVE, SEEN_SOURCES, SOURCES_BY_RESULT])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the naval battle links' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the naval battle links' loose fields are not one record")?;
         let (next_id, last_lit_hour, prev_combats_complete) = handover::read("naval battle links' fields", bytes, |r| Ok((r.u64()?, r.opt(i32_read)?, r.bool()?)))?;
         self.next_id = next_id;
         self.last_lit_hour = last_lit_hour;
@@ -1127,7 +1097,7 @@ fn merge_decoded(target: &mut DecodedRow, incoming: DecodedRow) {
     target.end_seen |= incoming.end_seen;
 }
 
-fn dark_runs_of(page: &Page) -> Vec<HourSpan> {
+pub(crate) fn dark_runs_of(page: &Page) -> Vec<HourSpan> {
     page.gaps.iter().filter_map(|run| HourSpan::new(run.first, run.last)).collect()
 }
 
@@ -1414,6 +1384,3 @@ pub fn resolve_sinking_occurrence_with(
         }
     }
 }
-
-
-

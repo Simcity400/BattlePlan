@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use super::build::{Hour, Shared};
 use super::values::{self, ONE};
 use super::*;
@@ -118,10 +119,7 @@ fn defense_breakdown(
                 if !text.is_empty() {
                     text.push_str(": ");
                 }
-                let definition = hour
-                    .frame
-                    .complete::<tables::ModifierDefinitions>()
-                    .map_err(|error| error.to_string())?
+                let definition = whole_rows::<tables::ModifierDefinitions>(hour.frame)?
                     .iter()
                     .find(|definition| {
                         definition.index

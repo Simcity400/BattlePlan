@@ -5,7 +5,7 @@ use dataset::fold::{Dataset, Fold, Hour, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars};
 use dataset::rows::reason;
 use dataset::campaign::Start;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown};
 use game_model::calendar::{month_first_hour, month_index, month_last_hour};
 use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Text, TextValue, Value};
@@ -377,24 +377,16 @@ impl Fold for MonthTotals {
         self.shown.settle()
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
+    fn state(&self) -> std::sync::Arc<dataset::State> {
+        std::sync::Arc::new(Fold::shown(self).clone())
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
@@ -405,10 +397,7 @@ impl Fold for MonthTotals {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[CLAIMED.as_slice(), &[handover::SHOWN, OWN, START]].concat())?;
-        let mut own = handover::of(records, OWN);
-        let (Some((0, bytes)), None) = (own.next(), own.next()) else {
-            return Err("the spending month totals' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, OWN, "the spending month totals' loose fields are not one record")?;
         let hour = |r: &mut Reader<'_>| r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber));
         let (from, closed, gapped) = handover::read("spending month totals' fields", bytes, |r| Ok((hour(r)?, hour(r)?, !r.is_done() && r.u8()? != 0)))?;
         self.from = from;
@@ -494,10 +483,7 @@ impl Fold for MonthTotals {
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[KEPT_CLAIMED.as_slice(), &[OWN, CLOSED_ROWS, OPEN_ROWS, START]].concat())?;
-        let mut own = handover::of(records, OWN);
-        let (Some((0, bytes)), None) = (own.next(), own.next()) else {
-            return Err("the spending month totals' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, OWN, "the spending month totals' loose fields are not one record")?;
         let hour = |r: &mut Reader<'_>| r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber));
         let (from, closed, gapped) = handover::read("spending month totals' fields", bytes, |r| Ok((hour(r)?, hour(r)?, !r.is_done() && r.u8()? != 0)))?;
         self.from = from;

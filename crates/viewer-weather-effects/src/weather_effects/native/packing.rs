@@ -109,11 +109,6 @@ struct Actor {
     vertices: [gpu::Slice; 2],
 }
 
-pub(super) enum Attempt<'a> {
-    Unproved,
-    Handled(Option<PacketUpload<'a>>),
-}
-
 #[derive(Default)]
 pub(super) struct Uploads {
     quads: Vec<Quad>,
@@ -134,21 +129,14 @@ impl Uploads {
         plan: &Arc<Plan>,
         quad: &[u8],
         instances: &[viewer_scene_base::particle_shader::Instance],
-    ) -> Attempt<'a> {
-        if quad.len() != 4 * 8 {
-            return Attempt::Unproved;
-        }
+    ) -> Option<PacketUpload<'a>> {
         let q = if let Some(at) = self.quads.iter().position(|entry| {
             Arc::ptr_eq(&entry.plan, plan) || entry.plan.native[0] == plan.native[0]
         }) {
             at
         } else {
-            if plan.quad.pack(quad, 4, &mut self.bytes).is_none() {
-                return Attempt::Handled(None);
-            }
-            let Ok(vertices) = arena.vertices(&self.bytes) else {
-                return Attempt::Handled(None);
-            };
+            plan.quad.pack(quad, 4, &mut self.bytes)?;
+            let vertices = arena.vertices(&self.bytes).ok()?;
             self.quads.push(Quad {
                 plan: Arc::clone(plan),
                 vertices,
@@ -156,16 +144,8 @@ impl Uploads {
             self.quads.len() - 1
         };
         let raw: &[u8] = bytemuck::cast_slice(instances);
-        if plan
-            .instances
-            .pack(raw, instances.len(), &mut self.bytes)
-            .is_none()
-        {
-            return Attempt::Handled(None);
-        }
-        let Ok(vertices) = arena.vertices(&self.bytes) else {
-            return Attempt::Handled(None);
-        };
+        plan.instances.pack(raw, instances.len(), &mut self.bytes)?;
+        let vertices = arena.vertices(&self.bytes).ok()?;
         let quad_entry = &self.quads[q];
         self.actors.clear();
         self.actors.push(Actor {
@@ -174,10 +154,8 @@ impl Uploads {
         });
         let entry = &self.actors[0];
         let stride = entry.plan.layouts[1].stride;
-        let Some(byte_length) = (instances.len() as u64).checked_mul(stride) else {
-            return Attempt::Handled(None);
-        };
-        Attempt::Handled(Some(PacketUpload {
+        let byte_length = (instances.len() as u64).checked_mul(stride)?;
+        Some(PacketUpload {
             layouts: &entry.plan.layouts,
             vertices: [
                 entry.vertices[0].clone(),
@@ -187,6 +165,6 @@ impl Uploads {
                     size: byte_length.max(4),
                 },
             ],
-        }))
+        })
     }
 }

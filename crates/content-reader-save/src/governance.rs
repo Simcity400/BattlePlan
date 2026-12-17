@@ -2,7 +2,7 @@
 use std::{collections::BTreeMap, io};
 
 use super::{
-    Decimal, Item, SavedDate, Value, block, boolean, bytes, decimal, field, integer, invalid,
+    Decimal, Item, SavedDate, Value, block, boolean, bytes, decimal, field, keyed, integer, invalid, insert_unique, optional_integer,
     required_bytes, scalar,
 };
 
@@ -187,10 +187,6 @@ pub struct PowerBalanceOverride {
     pub gfx: Vec<u8>,
 }
 
-fn optional_integer<T: std::str::FromStr>(items: &[Item], key: &[u8]) -> io::Result<Option<T>> {
-    field(items, key)?.map(|v| integer(scalar(v)?)).transpose()
-}
-
 fn required_literal(items: &[Item], key: &[u8]) -> io::Result<Vec<u8>> {
     bytes(items, key)?.ok_or_else(|| {
         invalid(format!(
@@ -241,9 +237,7 @@ fn parse_politics(items: &[Item]) -> io::Result<Politics> {
         let popularity = Decimal::parse(&required_bytes(fields, b"popularity")?)?;
         leaders.insert(token.clone(), party_leaders(fields)?);
         names.insert(token.clone(), party_name(fields)?);
-        if parties.insert(token, popularity).is_some() {
-            return Err(invalid("duplicate political party token"));
-        }
+        insert_unique(&mut parties, token, popularity, "duplicate political party token")?;
     }
     Ok(Politics {
         parties,
@@ -323,10 +317,7 @@ fn party_leaders(items: &[Item]) -> io::Result<Vec<PartyLeader>> {
 
 fn parse_focus(items: &[Item]) -> io::Result<Focus> {
     let mut completed = Vec::new();
-    for entry in items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"completed"))
-    {
+    for entry in keyed(items, b"completed") {
         let (token, originator) = match &entry.value {
             Value::Scalar(token) => (token.clone(), None),
             Value::Block(pair) if pair.len() == 2 && pair.iter().all(|v| v.key.is_none()) => (
@@ -391,9 +382,7 @@ fn parse_research(items: &[Item]) -> io::Result<Research> {
         }) {
             let fields = block(&item.value)?;
             let repeated = |key: &[u8]| {
-                fields
-                    .iter()
-                    .filter(|field| field.key.as_deref() == Some(key))
+                keyed(fields, key)
                     .map(|field| scalar(&field.value).map(|value| value.to_vec()))
                     .collect::<io::Result<Vec<_>>>()
             };
@@ -432,7 +421,7 @@ pub fn parse_decisions(items: &[Item]) -> io::Result<Decisions> {
     .into_iter()
     .enumerate()
     {
-        for entry in items.iter().filter(|item| item.key.as_deref() == Some(key)) {
+        for entry in keyed(items, key) {
             let fields = block(&entry.value)?;
             let targeted = kind >= 3;
             let lifecycle = if kind < 2 {
@@ -495,9 +484,7 @@ pub fn parse_decisions(items: &[Item]) -> io::Result<Decisions> {
     Ok(Decisions {
         taken: list(items, b"decisions_taken")?,
         containers,
-        random_items: items
-            .iter()
-            .filter(|item| item.key.as_deref() == Some(b"random_item"))
+        random_items: keyed(items, b"random_item")
             .map(|entry| {
                 let fields = block(&entry.value)?;
                 Ok(DecisionRandomItem {
@@ -514,9 +501,7 @@ pub(crate) fn parse_dynamic_modifiers(items: &[Item]) -> io::Result<Vec<DynamicM
     let Some(items) = optional_block(items, b"dynamic_modifier")? else {
         return Ok(Vec::new());
     };
-    items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"modifier"))
+    keyed(items, b"modifier")
         .map(|entry| {
             let fields = block(&entry.value)?;
             Ok(DynamicModifier {
@@ -557,16 +542,10 @@ fn parse_power_balance(items: &[Item]) -> io::Result<PowerBalance> {
             .ok_or_else(|| invalid("missing trending side"))?,
         countries: list(items, b"countries")?,
         overrides,
-        modifiers: items
-            .iter()
-            .filter(|item| item.key.as_deref() == Some(b"modifier"))
+        modifiers: keyed(items, b"modifier")
             .map(|item| scalar(&item.value).map(<[u8]>::to_vec))
             .collect::<io::Result<_>>()?,
     })
-}
-
-pub fn parse(items: &[Item]) -> io::Result<Pack> {
-    parse_with_countries(items, super::CountriesView::from_root(items)?)
 }
 
 pub(super) fn parse_with_countries(
@@ -600,13 +579,9 @@ pub(super) fn parse_with_countries(
             dynamic_modifiers: parse_dynamic_modifiers(fields)?,
             preferred_tactic: optional_integer(fields, b"preferred_tactic")?,
         };
-        if countries.insert(tag, country).is_some() {
-            return Err(invalid("duplicate governance country"));
-        }
+        insert_unique(&mut countries, tag, country, "duplicate governance country")?;
     }
-    let tech_sharing = items
-        .iter()
-        .filter(|entry| entry.key.as_deref() == Some(b"tech_sharing_group"))
+    let tech_sharing = keyed(items, b"tech_sharing_group")
         .map(|entry| {
             let fields = block(&entry.value)?;
             let group = TechSharing {

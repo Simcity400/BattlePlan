@@ -1,9 +1,6 @@
-use std::sync::Arc;
-
 use app_state::details::Fit;
 use dataset::State;
 use views::series::Labels;
-use views::{Beside, Side};
 use widget_data::format::FormatOptions;
 use widget_data::model::Table;
 use widget_data::tooltip::Tooltip;
@@ -45,15 +42,6 @@ fn known(value: &Value) -> Option<Fixed> {
         Value::Zero => Some(Fixed::ZERO),
         _ => None,
     }
-}
-
-pub(super) fn labels_of(state: Result<Arc<State>, String>) -> Labels {
-    let side = match state {
-        Ok(state) => Side::Read(state),
-        Err(why_not) => Side::Without(why_not.into()),
-    };
-    let read = views::Read { dataset: &dataset::countries::COUNTRIES, params: &[] };
-    Labels::of(&Beside::new(std::slice::from_ref(&read), std::slice::from_ref(&side)))
 }
 
 fn slot_in(key: &str) -> Option<u32> {

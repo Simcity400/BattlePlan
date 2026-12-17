@@ -14,9 +14,7 @@ const MISSING: &str = "The dataset holds no campaign clock";
 const EMPTY: &str = "No Player Clock Entries";
 
 fn campaign_clock(_: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, views::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let t = &state.table;
     let mut b = CardBuilder::new(hour, RECORDED.label, widget_data::Format::ClockSeconds);
     let Some(row) = t.len().checked_sub(1) else {

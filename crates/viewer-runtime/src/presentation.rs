@@ -14,16 +14,6 @@ impl Continuity {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Target {
-    pub branch: BranchId,
-    pub hour: i32,
-    pub seek_sequence: Option<u64>,
-}
-
-impl Target {
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum UnitRestart {
     Keep,

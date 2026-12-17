@@ -395,7 +395,7 @@ class Design(unittest.TestCase):
             exprs = dict(re.findall(r"^\s+([a-z0-9_]+): (.*),$", body.split("fn at(", 1)[1].split("fn read(", 1)[0], re.M))
             for key in styles[family]:
                 kind = gen.kind_of(family, key)
-                expr = exprs[design.snake(key)]
+                expr = exprs.get(design.snake(key), f"d.{design.snake(key)}")
                 with self.subTest(f"{family}.{key}"):
                     if kind in ("size", "size0", "size:control"):
                         self.assertTrue(expr.startswith("scale.px("), expr)
@@ -464,6 +464,7 @@ def resolved(text):
         if "const DESIGN: Self = Self {" in body:
             design_values = dict(field.findall(body.split("const DESIGN: Self = Self {", 1)[1].split("};", 1)[0]))
             body = body.split("fn at(", 1)[1]
+            blocks |= {(head, k): v for k, v in design_values.items()}
         fill = lambda v: re.sub(r"\bd\[(\d+)\]", lambda m: element[head](int(m[1])), re.sub(r"\bd\.([a-z0-9_]+)", lambda m: design_values[m[1]], v))
         blocks |= {(head, k): fill(v) for k, v in field.findall(body)}
     body = text.split("pub(crate) const MOTIONS: Motions = Motions {", 1)[1].split(chr(10) + "};", 1)[0]

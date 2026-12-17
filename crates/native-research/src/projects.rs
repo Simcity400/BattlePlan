@@ -9,10 +9,11 @@ use dataset::keyed::{Keyed, NameKey, Named, Spelled};
 use dataset::rows::{Population, label, reason};
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::stream_out::HistoryOut;
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, Names, PAINT, Shape, Shown, State};
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, Names, PAINT, Shape, Shown};
 use replay_data::rows::{CharacterPortrait, PORTRAIT_LARGE, TableId, portrait_entry};
 use widget_data::model::{Cell, CodecError, Column, Paint, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
+use crate::doctrine::partial_text;
 
 pub const COL_OWNER: &str = "owner";
 pub const COL_LOCAL: &str = "local";
@@ -367,14 +368,6 @@ fn phase_of(r: &mut Reader<'_>) -> Result<ProjectPhase, CodecError> {
 
 fn known_text(words: &str) -> TextValue {
     Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason("Text could not be formatted")), TextValue::Known)
-}
-
-fn partial_text(words: &str, why: &str) -> TextValue {
-    let r = reason(why);
-    match Text::new(words) {
-        Ok(text) => TextValue::Partial { text, reason: r, bound: Bound::Partial },
-        Err(_) => TextValue::NotRecorded(r),
-    }
 }
 
 fn fallback_project_name(names: &Names, tag: Option<&str>, token: &str) -> TextValue {
@@ -1226,28 +1219,12 @@ impl Fold for Projects {
         self.shown.settle()
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
@@ -1257,10 +1234,7 @@ impl Fold for Projects {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::SHOWN, FIRST_STATE, handover::KEYS])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the special projects' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the special projects' loose fields are not one record")?;
         self.refused = handover::read("special projects' fields", bytes, |r| r.bool())?;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
@@ -1642,28 +1616,12 @@ impl Fold for ProjectNames {
         self.shown.settle()
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
@@ -1673,10 +1631,7 @@ impl Fold for ProjectNames {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::SHOWN, SEEN, handover::KEYS])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the project names' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the project names' loose fields are not one record")?;
         self.refused = handover::read("project names' fields", bytes, |r| r.bool())?;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;

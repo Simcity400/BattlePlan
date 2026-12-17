@@ -156,9 +156,7 @@ fn share_parts(share: &Value) -> (Value, Value, Value) {
 }
 
 pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let viewer = resolve_viewer(options, beside)?;
     let col = |name: &str| state.table.column(name).ok_or_else(|| format!("naval.supremacy is missing column {name}"));
     let viewer_col = col(COL_VIEWER).map_err(views::not_recorded)?;

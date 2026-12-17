@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::definitions::{Definitions, LEXICON, Lexicon};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, label, reason};
-use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
+use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown};
 use game_model::calendar::{HOUR_EPOCH, HOURS_PER_DAY};
 use game_model::operatives::{
     ACTIVE_ROSTER, CAPTURED, COOLDOWN, MISSION, NULL_CAPTURE_HOUR, OPERATION, OPERATIVE_CATEGORY, OPERATIVE_ROLE, capture_progress, cooldown_key, cooldown_remaining, mission_key,
@@ -753,42 +753,11 @@ impl Fold for Operatives {
         self.refused = true;
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
-        self.shown.take_changed(out)
-    }
-
-
-    fn settle(&mut self) -> bool {
-
-        self.shown.settle()
-
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 }

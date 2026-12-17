@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{loc, paths_named, province::Facts, withhold_named};
 use crate::binding::{self, Bindings};
 use crate::content::Content;
@@ -64,7 +65,7 @@ pub(super) fn bind(
     let names = content_reader_country_names::country_names::CountryNames::read(frame, &content.localisation);
     let mut refused = Vec::new();
     let claims = (|| -> Result<Vec<crate::Values>, String> {
-        let rows = frame.complete::<tables::StateCores>().map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::StateCores>(frame)?;
         let row = rows
             .iter()
             .find(|row| row.state == state.id)

@@ -243,20 +243,13 @@ impl LeaderTraits {
     }
 
     pub fn by_token(&self, token: &Token) -> Result<Option<&LeaderTrait>, &Gap> {
-        if let Some(gap) = self.tokens.before_first(&token_key(token)) {
+        if let Some(gap) = self.tokens.before_first(&token.key()) {
             return Err(gap);
         }
         Ok(tokens::first(
             self.definitions.iter().map(|(token, found)| (token, found)),
             token,
         ))
-    }
-}
-
-fn token_key(token: &Token) -> String {
-    match token {
-        Token::Rejected => "\0".to_owned(),
-        Token::Name(name) => String::from_utf8_lossy(name).into_owned(),
     }
 }
 
@@ -284,7 +277,7 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<(LeaderTraits, Vec<content_re
                     let token = Token::c_str(found.token.as_bytes());
                     let name = found.token.to_ascii_lowercase();
                     result.coverage.add(&name);
-                    result.tokens.add(&token_key(&token));
+                    result.tokens.add(&token.key());
                     result
                         .traits
                         .entry(name)

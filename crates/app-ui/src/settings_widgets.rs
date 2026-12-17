@@ -39,48 +39,6 @@ pub const EXPANDED_WIDGETS_NOTE: &str = "Where an expanded widget sits when its 
 pub const TOP_CENTRE: &str = "Top Centre";
 pub const TOP_LEFT: &str = "Top Left";
 
-pub fn search_id(key: Key) -> &'static str {
-    match key {
-        Key::Footers => "widgets.footers",
-        Key::Highlight => "widgets.highlight",
-        Key::AlwaysShow => "widgets.always_show",
-        Key::Top => "widgets.top",
-        Key::RankChanges => "widgets.rank_changes",
-        Key::RowHeight => "widgets.row_height",
-        Key::Bars => "widgets.bars",
-        Key::Legend => "widgets.legend",
-        Key::EndLabels => "widgets.end_labels",
-        Key::BarLabels => "widgets.bar_labels",
-        Key::Area => "widgets.area",
-        Key::Ratio => "widgets.ratio",
-        Key::TimeAxis => "widgets.time_axis",
-        Key::Art => "widgets.art",
-        Key::Ended => "widgets.ended",
-        Key::CountFor => "widgets.count_for",
-        Key::Names => "widgets.country_names",
-    }
-}
-
-pub fn reaches(key: Key) -> &'static str {
-    match key {
-        Key::Footers => "Counts, units and totals below each widget",
-        Key::Highlight | Key::Top => "Race, Mix, Butterfly, Tables, Lines",
-        Key::AlwaysShow => "Race, Mix, Butterfly, Tables, Lines, Event Feed",
-        Key::RankChanges => "Race, and Tables with Bars And Tables",
-        Key::RowHeight | Key::Bars => "Tables",
-        Key::Legend => "Mix, Race splits, Lines, Breakdowns",
-        Key::EndLabels => "Lines",
-        Key::BarLabels => "Bars, Parts, Rings",
-        Key::Area => "Fuel, Command Power, Lines with area",
-        Key::Ratio => "Butterfly",
-        Key::TimeAxis => "Month charts",
-        Key::Art => "Operations Log, Event Feeds, Idea Timeline",
-        Key::Ended => "Civil Wars, Pacts, Subjects, Factions Timeline, Idea Timeline",
-        Key::CountFor => "Army, Air Force, Navy",
-        Key::Names => "Bars, Tables, Meters, Matrices, Timelines, Lines, Flows",
-    }
-}
-
 pub fn widgets_count(count: usize) -> String {
     widget_core::format::counted(count, "Widget", "Widgets")
 }
@@ -328,11 +286,11 @@ fn row(m: &mut Menu<'_>, app: &App, settings: &Settings, key: Key, first: bool, 
     let labels: Vec<&str> = key.values().iter().map(|(_, label)| *label).collect();
     let at = key.values().iter().position(|(value, _)| *value == token);
     let mut chosen = None;
-    settings_row(m, search_id(key), first, Height::Row, |m| {
+    settings_row(m, key.search_id(), first, Height::Row, |m| {
         m.row(metrics.gap, |m| {
             m.boxed(Style { min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::grow(build::row(c.button_gap)) }, |m| {
                 let (label, ()) = m.hit(id.with("label"), Look::Bare, egui::Sense::hover(), build::row(0.0), |m, _| m.label(key.label(), metrics.label, c.overlay_ink, false));
-                kit_ui::on_hover_tooltip(label, &m.kit, reaches(key), false);
+                kit_ui::on_hover_tooltip(label, &m.kit, key.reaches(), false);
                 if !held.is_empty() {
                     overrides(m, key, id, &held, acts);
                 }

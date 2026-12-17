@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{
     Context,
     mode_lines::{FIXED5 as ONE, OccupationDefines, mul, percent},
@@ -154,27 +155,7 @@ fn validate_sources(
 }
 
 impl Context<'_> {
-    pub(super) fn occupation_complete(
-        &self,
-        row: &rows::StateResistanceRow,
-        hover: &rows::OccupationHover,
-        sources: &[rows::OccupationModifierSource],
-        refused: &mut Vec<(&'static str, String)>,
-    ) -> Result<String, String> {
-        self.occupation_sections(row, hover, sources, refused, false)
-    }
-
-    pub(super) fn occupation_marker(
-        &self,
-        row: &rows::StateResistanceRow,
-        hover: &rows::OccupationHover,
-        sources: &[rows::OccupationModifierSource],
-        refused: &mut Vec<(&'static str, String)>,
-    ) -> Result<String, String> {
-        self.occupation_sections(row, hover, sources, refused, true)
-    }
-
-    fn occupation_sections(
+    pub(super) fn occupation_sections(
         &self,
         row: &rows::StateResistanceRow,
         hover: &rows::OccupationHover,
@@ -525,9 +506,7 @@ impl Context<'_> {
             || (country != 0 && self.slot(selector as u32)? == self.slot(country)?))
     }
     fn modifier_definition(&self, key: u32) -> Result<&rows::ModifierDefinitionRow, String> {
-        self.frame
-            .complete::<tables::ModifierDefinitions>()
-            .map_err(|e| e.to_string())?
+        whole_rows::<tables::ModifierDefinitions>(self.frame)?
             .iter()
             .find(|row| row.index == key)
             .ok_or_else(|| format!("modifier definition {key} is absent"))

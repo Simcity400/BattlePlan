@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use crate::frame::Drill;
-use crate::model::{Codec, CodecError, Reader, Writer};
 
 pub const LABEL: &str = "n:";
 pub const COUNTRY: &str = "t:";
@@ -31,34 +30,6 @@ impl Sibling {
     }
 }
 
-impl Codec for Sibling {
-    fn encode(&self, w: &mut Writer) {
-        w.str(&self.view);
-        w.list(&self.options, |w, (name, value)| {
-            w.str(name);
-            w.str(value);
-        });
-        w.opt(&self.hour, |w, hour| w.i64(i64::from(*hour)));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Sibling { view: r.str()?, options: r.list(|r| Ok((r.str()?, r.str()?)))?, hour: r.opt(Reader::i64)?.and_then(|hour| i32::try_from(hour).ok()) })
-    }
-}
-
-impl Codec for Into {
-    fn encode(&self, w: &mut Writer) {
-        w.list(&self.ids, |w, id| w.str(id));
-        w.str(&self.name);
-        w.str(&self.title);
-        w.opt(&self.view, |w, view| view.encode(w));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Into { ids: r.list(Reader::str)?, name: r.str()?, title: r.str()?, view: r.opt(Sibling::decode)? })
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Drillable {
     pub trail: Vec<Into>,
@@ -75,28 +46,6 @@ impl Drillable {
 
     pub fn reached(&self) -> usize {
         self.trail.iter().map(|step| step.ids.len()).sum()
-    }
-}
-
-impl Codec for Drillable {
-    fn encode(&self, w: &mut Writer) {
-        w.list(&self.trail, |w, step| step.encode(w));
-        w.list(&self.parts, |w, (key, into)| {
-            w.str(key);
-            into.encode(w);
-        });
-        w.opt(&self.share, |w, s| w.str(s));
-        w.list(&self.held, |w, held| {
-            w.str(&held.option);
-            w.str(&held.why);
-        });
-        w.opt(&self.moved, |w, s| w.str(s));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let trail = r.list(Into::decode)?;
-        let parts = r.list(|r| Ok((r.str()?, Into::decode(r)?)))?;
-        Ok(Drillable { trail, parts, share: r.opt(Reader::str)?, held: r.list(|r| Ok(crate::hold::HeldOption { option: r.str()?, why: r.str()? }))?, moved: r.opt(Reader::str)? })
     }
 }
 

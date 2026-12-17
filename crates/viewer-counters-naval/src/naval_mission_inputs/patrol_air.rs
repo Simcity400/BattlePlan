@@ -1,5 +1,5 @@
 use replay_data::rows::{AirBaseRow, AirMissionInputRow, AirWingRow, ClockState, CountryCounterInputRow, TaskForceRow};
-use super::{AceRangeInputRow, BTreeMap, DecodedFrame, Fact, Hour, OnceLock, ProvinceKind, ResolvedLayers, data, io, tables};
+use super::{AceRangeInputRow, BTreeMap, DecodedFrame, Fact, Hour, OnceLock, ProvinceKind, ResolvedLayers, whole_rows, io, tables};
 use air_range::Sources;
 use viewer_unit_reads::{air_detection, air_range};
 
@@ -102,12 +102,12 @@ pub struct Prepared<'a> {
 
 impl<'a> Prepared<'a> {
     fn read(hour: &Hour<'a>) -> Fact<Self> {
-        let wings: BTreeMap<_, _> = data::<tables::AirWings>(hour.frame)?
+        let wings: BTreeMap<_, _> = whole_rows::<tables::AirWings>(hour.frame)?
             .iter()
             .map(|row| (row.id, row))
             .collect();
         let mut regions = BTreeMap::<_, Vec<_>>::new();
-        for registration in data::<tables::AirRegionalMissions>(hour.frame)? {
+        for registration in whole_rows::<tables::AirRegionalMissions>(hour.frame)? {
             let wing = *wings
                 .get(&registration.wing)
                 .ok_or("Air patrol registration has no wing")?;
@@ -155,7 +155,7 @@ impl<'a> Prepared<'a> {
     fn country(&self, slot: u32) -> Fact<&'a CountryCounterInputRow> {
         self.country_rows
             .get_or_init(|| {
-                data::<tables::CountryCounterInputs>(self.frame)?
+                whole_rows::<tables::CountryCounterInputs>(self.frame)?
                     .iter()
                     .map(|row| {
                         Ok((
@@ -177,7 +177,7 @@ impl<'a> Prepared<'a> {
     fn input(&self, wing: u64) -> Fact<&'a AirMissionInputRow> {
         self.inputs
             .get_or_init(|| {
-                Ok(data::<tables::AirMissionInputs>(self.frame)?
+                Ok(whole_rows::<tables::AirMissionInputs>(self.frame)?
                     .iter()
                     .map(|row| (row.wing, row))
                     .collect())
@@ -212,7 +212,7 @@ impl<'a> Prepared<'a> {
         if wing.air_base == 0 {
             return Ok(None);
         }
-        let rows = data::<tables::AirBases>(self.frame)?;
+        let rows = whole_rows::<tables::AirBases>(self.frame)?;
         if let Ok(at) = rows.binary_search_by_key(&wing.air_base, |row| row.id) {
             let row = &rows[at];
             return Ok(Some(AirBaseRow {
@@ -224,7 +224,7 @@ impl<'a> Prepared<'a> {
                 ..Default::default()
             }));
         }
-        let Some(witness) = data::<tables::AirReferenceWitnesses>(self.frame)?
+        let Some(witness) = whole_rows::<tables::AirReferenceWitnesses>(self.frame)?
             .iter()
             .find(|row| row.handle == wing.air_base)
         else {
@@ -246,11 +246,11 @@ impl<'a> Prepared<'a> {
         if base.host == 0 {
             return Ok(None);
         }
-        let ships = data::<tables::Ships>(self.frame)?;
+        let ships = whole_rows::<tables::Ships>(self.frame)?;
         let Some(ship) = ships.iter().find(|row| row.id == base.host) else {
             return Ok(None);
         };
-        let forces = data::<tables::TaskForces>(self.frame)?;
+        let forces = whole_rows::<tables::TaskForces>(self.frame)?;
         forces
             .iter()
             .find(|row| row.id == ship.task_force)
@@ -279,7 +279,7 @@ impl<'a> Prepared<'a> {
             let Some(force) = self.carrier_force(&base)? else {
                 return Ok(NO_HOME_REGION);
             };
-            let at = data::<tables::Provinces>(self.frame)?
+            let at = whole_rows::<tables::Provinces>(self.frame)?
                 .iter()
                 .find(|row| row.id == force.province)
                 .ok_or("Air patrol carrier province is absent")?;
@@ -388,7 +388,7 @@ impl<'a> Prepared<'a> {
                 self.countries()?,
                 &self.sources,
             )?;
-            let weather_row = data::<tables::WeatherRegions>(self.frame)?
+            let weather_row = whole_rows::<tables::WeatherRegions>(self.frame)?
                 .iter()
                 .find(|row| row.id == region)
                 .ok_or("Air patrol regional weather is absent")?;
@@ -407,7 +407,7 @@ impl<'a> Prepared<'a> {
                     weather,
                 ));
             }
-            let (clock, updated) = province_clock(hour, province)?;
+            let (clock, updated) = province_clock(hour, province, &hour.content.patrol_air.day_night, AIR_CLOCK)?;
             if clock.night_factor > defines.night_threshold {
                 let carrier_mission = match self.base(wing)? {
                     Some(base) => self
@@ -559,7 +559,18 @@ fn night_raw(defines: &Defines, applied: Option<i64>, index: usize) -> Fact<i64>
     ))
 }
 
-fn province_clock(hour: &Hour<'_>, province: u32) -> Fact<(replay_data::day_night::Clock, bool)> {
+const AIR_CLOCK: [&str; 3] = [
+    "Air patrol sampled province clock is absent",
+    "Air patrol sampled province centroid is absent",
+    "Air patrol sampled province clock was not recorded",
+];
+
+pub(super) fn province_clock(
+    hour: &Hour<'_>,
+    province: u32,
+    defines: &replay_data::day_night::Defines,
+    [absent, no_centroid, unrecorded]: [&'static str; 3],
+) -> Fact<(replay_data::day_night::Clock, bool)> {
     use replay_frame::frame::Tables as _;
     const CLOCK_MASK: u64 = replay_data::rows::mask::<replay_data::rows::WeatherProvinceRow>(&[
         "clock.local_hour",
@@ -573,7 +584,7 @@ fn province_clock(hour: &Hour<'_>, province: u32) -> Fact<(replay_data::day_nigh
     let row = rows
         .get(u128::from(province))
         .map_err(|error| error.to_string())?
-        .ok_or("Air patrol sampled province clock is absent")?;
+        .ok_or(absent)?;
     match row.clock.state(province).map_err(str::to_owned)? {
         ClockState::Held(clock) => Ok((clock, false)),
         ClockState::Updated => {
@@ -582,8 +593,7 @@ fn province_clock(hour: &Hour<'_>, province: u32) -> Fact<(replay_data::day_nigh
                 .centroids
                 .get(&province)
                 .copied()
-                .ok_or("Air patrol sampled province centroid is absent")?;
-            let defines = &hour.content.patrol_air.day_night;
+                .ok_or(no_centroid)?;
             Ok((
                 replay_data::day_night::ProvinceClock::new(
                     centroid,
@@ -597,7 +607,7 @@ fn province_clock(hour: &Hour<'_>, province: u32) -> Fact<(replay_data::day_nigh
                 true,
             ))
         }
-        ClockState::NotRecorded => Err("Air patrol sampled province clock was not recorded".into()),
+        ClockState::NotRecorded => Err(unrecorded.into()),
     }
 }
 fn multiply(left: i64, right: i64) -> i64 {
@@ -764,7 +774,7 @@ pub fn density(hour: &Hour<'_>, region: u32, visibility: [i64; 2]) -> Fact<Optio
     if sums[0].wrapping_add(sums[1]) == 0 {
         return Ok(None);
     }
-    let scores = data::<tables::RaidAirScores>(hour.frame)?;
+    let scores = whole_rows::<tables::RaidAirScores>(hour.frame)?;
     let mut witnessed = false;
     let mut scale = Some(0);
     for row in scores {

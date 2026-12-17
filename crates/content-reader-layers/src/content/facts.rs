@@ -20,11 +20,7 @@ use super::{
 
 pub const EQUIPMENT_VERSION: u32 = 1;
 
-#[cfg(feature = "layer-fixtures")]
-pub const MAGIC_FOR_FIXTURES: &[u8; 4] = MAGIC;
 const MAGIC: &[u8; 4] = b"H4FP";
-#[cfg(feature = "layer-fixtures")]
-pub const VERSION_FOR_FIXTURES: u16 = VERSION;
 const VERSION: u16 = 1;
 const ART_POLICY: u32 = 1;
 const CHUNK_BYTES: usize = 2 << 20;

@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{binding::Bindings, content::Content};
 
 mod buildings;
@@ -153,9 +154,7 @@ pub(super) fn bind(
     seed(content, root, &mut out);
     let state = state_of(frame, province);
     let row = state.as_ref().map_err(Clone::clone).and_then(|&id| {
-        frame
-            .complete::<tables::States>()
-            .map_err(|e| e.to_string())?
+        whole_rows::<tables::States>(frame)?
             .iter()
             .find(|row| row.id == id)
             .cloned()
@@ -212,14 +211,12 @@ pub(super) fn bind(
         Err(why) => withhold_named(&mut out, root, &["scorched_earth_state_button"], &format!("state view scorched earth button: {why}")),
     }
     let parts = (|| -> Result<(replay_data::rows::ProvinceRow, std::collections::BTreeMap<u32, u32>, super::binding::Flags), String> {
-        let provinces = frame.complete::<tables::Provinces>().map_err(|e| e.to_string())?;
+        let provinces = whole_rows::<tables::Provinces>(frame)?;
         let picked = provinces
             .binary_search_by_key(&province, |row| row.id)
             .map(|at| provinces[at].clone())
             .map_err(|_| format!("Provinces province {province} is absent"))?;
-        let links = frame
-            .complete::<tables::CountryLinks>()
-            .map_err(|e| e.to_string())?
+        let links = whole_rows::<tables::CountryLinks>(frame)?
             .iter()
             .map(|link| (link.id, link.canonical_slot))
             .collect();
@@ -255,7 +252,7 @@ pub(super) fn bind(
 }
 
 fn state_of(frame: &DecodedFrame, province: u32) -> Result<u32, String> {
-    let rows = frame.complete::<tables::Provinces>().map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::Provinces>(frame)?;
     let state = rows
         .binary_search_by_key(&province, |row| row.id)
         .map(|at| rows[at].state)
@@ -267,7 +264,7 @@ fn state_of(frame: &DecodedFrame, province: u32) -> Result<u32, String> {
 }
 
 fn slot(frame: &DecodedFrame, raw: u32) -> Result<u32, String> {
-    let links = frame.complete::<tables::CountryLinks>().map_err(|e| e.to_string())?;
+    let links = whole_rows::<tables::CountryLinks>(frame)?;
     links
         .binary_search_by_key(&raw, |row| row.id)
         .map(|at| links[at].canonical_slot)

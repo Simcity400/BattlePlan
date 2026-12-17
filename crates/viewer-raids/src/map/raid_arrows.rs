@@ -551,7 +551,7 @@ fn raid_entity(
         .ok_or("the raid owner has no CountryLinks row")?;
     let designer = |variant: u64| (inputs.variant_model)(variant, raw_owner);
     let wing_model = |wing: u64| -> Result<Option<String>, String> {
-        let variant = wing_primary_variant(frame, wing)?
+        let variant = aircraft_model::wing_primary(frame, wing)?
             .ok_or_else(|| format!("the raid's wing {wing} holds no equipment"))?;
         designer(variant)
     };
@@ -571,13 +571,6 @@ fn raid_entity(
         UnitEntity::WingEquipment(wing) => wing_model(wing),
         UnitEntity::None => Ok(None),
     }
-}
-
-pub fn wing_primary_variant(
-    frame: &dyn replay_frame::frame::DecodedSource,
-    wing: u64,
-) -> Result<Option<u64>, String> {
-    aircraft_model::wing_primary(frame, wing)
 }
 
 

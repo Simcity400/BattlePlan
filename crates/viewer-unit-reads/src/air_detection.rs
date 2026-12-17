@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use replay_data::{rows::AirMissionInputRow, rows::CountryCounterInputRow, rows::tables};
 use replay_frame::frame::DecodedFrame;
 use std::{cell::OnceCell, collections::BTreeMap};
@@ -7,9 +8,7 @@ const REFUSED: i64 = 0xffff_ffff;
 
 pub fn console_override(frame: &DecodedFrame, country: u32) -> Result<Option<i64>, String> {
     use replay_data::rows::AirSortieModifierRow as Row;
-    let rows = frame
-        .complete::<tables::AirSortieModifiers>()
-        .map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::AirSortieModifiers>(frame)?;
     let mut witnesses = rows
         .iter()
         .filter(|row| row.scope == Row::DETECTION_OVERRIDE_STATUS);
@@ -52,16 +51,12 @@ pub struct Countries<'a> {
 }
 impl<'a> Countries<'a> {
     pub fn read(frame: &'a DecodedFrame) -> Result<Self, String> {
-        let links: BTreeMap<_, _> = frame
-            .complete::<tables::CountryLinks>()
-            .map_err(|e| e.to_string())?
+        let links: BTreeMap<_, _> = whole_rows::<tables::CountryLinks>(frame)?
             .iter()
             .map(|row| (row.id, row.canonical_slot))
             .collect();
         let mut rows = BTreeMap::new();
-        for row in frame
-            .complete::<tables::CountryCounterInputs>()
-            .map_err(|e| e.to_string())?
+        for row in whole_rows::<tables::CountryCounterInputs>(frame)?
         {
             let slot = *links
                 .get(&row.country)

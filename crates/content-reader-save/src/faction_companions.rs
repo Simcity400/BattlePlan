@@ -1,4 +1,4 @@
-use crate::{block, field, invalid, null_permitted_handle, scalar};
+use crate::{block, field, keyed, invalid, null_permitted_handle, scalar};
 use content_reader_parser::parser::Item;
 use std::io;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -176,10 +176,7 @@ pub(crate) fn parse(items: &[Item]) -> io::Result<Snapshot> {
                 .collect::<io::Result<_>>()?;
         }
     }
-    for pool in items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"manpower_pool"))
-    {
+    for pool in keyed(items, b"manpower_pool") {
         crate::construction::append_manpower(block(&pool.value)?, &mut result.manpower)?;
     }
     Ok(result)

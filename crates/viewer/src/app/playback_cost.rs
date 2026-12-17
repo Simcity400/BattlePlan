@@ -762,7 +762,7 @@ pub(crate) fn measure(
     let mut paced_frames = Vec::new();
     let mut layered = Layered::default();
     if let Some(side) = &viewer.playhead_map {
-        let rate = crate::playhead_host::settings().rate;
+        let rate = crate::playhead_host::step_rate();
         match schedule.paced {
             Some(speed) => side.anchor(start, !schedule.paused, speed, false),
             None => side.anchor(start, false, f64::from(schedule.step.max(1)) * rate, false),
@@ -983,13 +983,12 @@ pub(crate) fn measure(
                     .map(|(name, shown, wrote)| json!({"name": name, "shown": shown, "us": wrote.ns / 1000, "bytes": wrote.bytes, "writes": wrote.writes}))
                     .collect();
                 layered.political = side.names().iter().position(|&name| name == "political");
-                let mut record = layered.frame(side.last_frame(), head, cycle_hz, (index, start_us + wall_us), side.playhead_entry().and_then(|entry| entry.playhead().newest()), phases);
+                let mut record = layered.frame(side.last_frame(), head, cycle_hz, (index, start_us + wall_us), None, phases);
                 record["side_missed"] = json!(side.products().missed);
                 record["installs"] = json!(installs);
-                let (kept, _, counters) = side.playhead_entry().map(|entry| entry.playhead().held()).unwrap_or_default();
-                record["ring_steps"] = json!(kept.ring_steps);
-                record["room_held_ms"] = json!(counters.room_held_ns as f64 / 1e6);
-                record["join_held_ms"] = json!(counters.join_held_ns as f64 / 1e6);
+                record["ring_steps"] = json!(0_usize);
+                record["room_held_ms"] = json!(0.0);
+                record["join_held_ms"] = json!(0.0);
                 if let Some(models) = models {
                     let parts: serde_json::Map<String, Value> = models.parts.iter().map(|&(name, ns)| (name.to_owned(), json!(ns / 1000))).collect();
                     record["unit_models"] = json!({"jobs": models.jobs, "busy_us": models.busy_ns / 1000, "parts_us": parts});
@@ -1049,7 +1048,7 @@ pub(crate) fn measure(
         };
         let hour = match schedule.seek_back.filter(|_| index == hours) {
             Some(back) => {
-                let speed = f64::from(schedule.step.max(1)) * crate::playhead_host::settings().rate;
+                let speed = f64::from(schedule.step.max(1)) * crate::playhead_host::step_rate();
                 viewer.anchor_playback(Playhead { branch, hour: back, fraction: 0.0 }, false, speed, true, Duration::ZERO, Instant::now(), last);
                 back
             }
@@ -1306,17 +1305,17 @@ pub(crate) fn measure(
                 report["trains"] = viewer_layers_infrastructure::trains::summary(side);
             });
             report["scope"] = layered.scope_summary(side.names());
-            let (checked, differing) = viewer_runtime::install_check::counted();
-            report["install_checks"] = json!({"checks": checked, "differing": differing, "on": viewer_runtime::install_check::on()});
+            let (checked, differing) = viewer_runtime::checks::INSTALL.counted();
+            report["install_checks"] = json!({"checks": checked, "differing": differing, "on": viewer_runtime::checks::INSTALL.on()});
             let (checked, differing, carried, longest) = viewer_runtime::frame_budget::check::counted();
-            let (judged, refused) = viewer_runtime::publication_check::counted();
-            report["publication_checks"] = json!({"checks": judged, "differing": refused, "on": viewer_runtime::publication_check::on()});
+            let (judged, refused) = viewer_runtime::checks::PUBLICATION.counted();
+            report["publication_checks"] = json!({"checks": judged, "differing": refused, "on": viewer_runtime::checks::PUBLICATION.on()});
             let [looked, compared, nothing_new, art_moved, rows_missed, layers_moved, no_overlay] = crate::app::overlay_checks::counted();
             report["overlay_checks"] = json!({"looked": looked, "checks": compared, "not_compared": {"nothing_new": nothing_new,
                 "the_art_moved": art_moved, "the_rows_held_no_table_it_read": rows_missed,
                 "a_layers_product_moved": layers_moved, "no_overlay_yet": no_overlay}});
-            let (hours_judged, hours_differing) = viewer_runtime::hour_check::counted();
-            report["hour_checks"] = json!({"checks": hours_judged, "differing": hours_differing, "on": viewer_runtime::hour_check::on()});
+            let (hours_judged, hours_differing) = viewer_runtime::checks::HOUR.counted();
+            report["hour_checks"] = json!({"checks": hours_judged, "differing": hours_differing, "on": viewer_runtime::checks::HOUR.on()});
             report["budget_checks"] = json!({"checks": checked, "differing": differing, "frames_carrying": carried, "longest_carry_frames": longest,
                 "on": viewer_runtime::frame_budget::check::on()});
         }

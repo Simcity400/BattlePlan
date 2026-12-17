@@ -2,7 +2,6 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::sync::Arc;
 
-use crate::body::Cause;
 use crate::fixed::{Fixed, NumberError, Overflow, Ratio};
 
 pub const NOT_READ: &str = "Not read yet";
@@ -45,17 +44,12 @@ pub enum Wording {
 struct ReasonInner {
     text: Arc<str>,
     wording: Wording,
-    cause: Option<Cause>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Reason(Arc<ReasonInner>);
 
 impl Reason {
-    pub fn short(&self) -> Option<&str> {
-        (self.0.wording == Wording::Label).then_some(&*self.0.text)
-    }
-
     pub fn new(text: impl Into<Arc<str>>) -> Result<Reason, ValueError> {
         Reason::worded(text, Wording::Explanation)
     }
@@ -69,15 +63,7 @@ impl Reason {
         if text.trim().is_empty() {
             return Err(ValueError::BlankReason);
         }
-        Ok(Reason(Arc::new(ReasonInner { text, wording, cause: None })))
-    }
-
-    pub fn caused(text: impl Into<Arc<str>>, cause: Cause) -> Result<Reason, ValueError> {
-        let text = text.into();
-        if text.trim().is_empty() {
-            return Err(ValueError::BlankReason);
-        }
-        Ok(Reason(Arc::new(ReasonInner { text, wording: Wording::Explanation, cause: Some(cause) })))
+        Ok(Reason(Arc::new(ReasonInner { text, wording })))
     }
 
     pub fn wording(&self) -> Wording {
@@ -88,12 +74,8 @@ impl Reason {
         &self.0.text
     }
 
-    pub fn cause(&self) -> Option<&Cause> {
-        self.0.cause.as_ref()
-    }
-
     fn same_storage(&self, other: &Reason) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || (Arc::ptr_eq(&self.0.text, &other.0.text) && self.0.wording == other.0.wording && self.0.cause == other.0.cause)
+        Arc::ptr_eq(&self.0, &other.0) || (Arc::ptr_eq(&self.0.text, &other.0.text) && self.0.wording == other.0.wording)
     }
 }
 
@@ -154,11 +136,11 @@ impl fmt::Display for Reason {
 }
 
 pub(crate) fn fixed_reason(text: &'static str) -> Reason {
-    Reason(Arc::new(ReasonInner { text: Arc::from(text), wording: Wording::Explanation, cause: None }))
+    Reason(Arc::new(ReasonInner { text: Arc::from(text), wording: Wording::Explanation }))
 }
 
 pub(crate) fn fixed_label(text: &'static str) -> Reason {
-    Reason(Arc::new(ReasonInner { text: Arc::from(text), wording: Wording::Label, cause: None }))
+    Reason(Arc::new(ReasonInner { text: Arc::from(text), wording: Wording::Label }))
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -290,12 +272,6 @@ impl<T: Scalar> From<Absent> for Value<T> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Missing {
-    NotRecorded(Reason),
-    NotApplicable(Reason),
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Direction {
     Ascending,
@@ -315,18 +291,6 @@ impl<T: Scalar> Value<T> {
             value,
             reason,
             bound,
-        }
-    }
-
-    pub fn from_option(
-        raw: Option<T>,
-        missing: Missing,
-        partial: Option<(Reason, Bound)>,
-    ) -> Value<T> {
-        match (raw, partial) {
-            (None, _) => missing.into(),
-            (Some(value), Some((reason, bound))) => Value::partial(value, reason, bound),
-            (Some(value), None) => Value::known(value),
         }
     }
 
@@ -431,15 +395,6 @@ fn directed(order: Ordering, direction: Direction) -> Ordering {
     match direction {
         Direction::Ascending => order,
         Direction::Descending => order.reverse(),
-    }
-}
-
-impl<T: Scalar> From<Missing> for Value<T> {
-    fn from(missing: Missing) -> Self {
-        match missing {
-            Missing::NotRecorded(reason) => Value::NotRecorded(reason),
-            Missing::NotApplicable(reason) => Value::NotApplicable(reason),
-        }
     }
 }
 

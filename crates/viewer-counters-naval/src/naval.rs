@@ -20,7 +20,7 @@ use viewer_foundation::allegiance::Allegiance;
 use viewer_foundation::mode_visibility::{PriorityTable, UnitKinds, Visibility};
 use viewer_foundation::movement_timing::MovementContent;
 use viewer_foundation::perspective::{Sight, Vision};
-use viewer_foundation::tables::rows;
+use viewer_foundation::tables::{rows, whole_rows};
 use viewer_gpu::province_admission::Admission;
 use viewer_unit_reads::{counter_inputs, counter_move, counter_order};
 use viewer_unit_reads::counter_inputs::NativeInputs;
@@ -234,10 +234,6 @@ pub struct NavalSources<'a> {
 
 pub type Ideology<'a> = dyn Fn(u32) -> Result<Option<i32>, String> + Sync + 'a;
 
-fn set_frame_argument(number: u32) -> i32 {
-    i32::from_ne_bytes(number.to_ne_bytes())
-}
-
 
 pub fn ideology_frame_with(
     frame: &DecodedFrame,
@@ -253,18 +249,14 @@ pub fn ideology_frame_with(
     let raw = *country_ids
         .get(&slot)
         .ok_or_else(|| format!("country slot {slot} has no Countries row at hour {hour}"))?;
-    let politics = frame
-        .complete::<tables::Politics>()
-        .map_err(|error| error.to_string())?;
+    let politics = whole_rows::<tables::Politics>(frame)?;
     let ruling = politics
         .iter()
         .find(|row| row.country == raw)
         .ok_or_else(|| format!("country {raw} has no Politics row at hour {hour}"))?
         .ruling_party
         .ok_or_else(|| format!("country {raw} has no ruling party at hour {hour}"))?;
-    let parties = frame
-        .complete::<tables::PoliticalParties>()
-        .map_err(|error| error.to_string())?;
+    let parties = whole_rows::<tables::PoliticalParties>(frame)?;
     let party = parties
         .iter()
         .find(|row| row.country == raw && row.id == ruling)
@@ -275,7 +267,7 @@ pub fn ideology_frame_with(
         })?;
     let token = String::from_utf8_lossy(&party.token);
     match ideologies.frame(&token)? {
-        Some(number) => Ok(Some(set_frame_argument(number))),
+        Some(number) => Ok(Some(i32::from_ne_bytes(number.to_ne_bytes()))),
         None => Err(format!(
             "ideology group {token} (country {raw}'s ruling party) is defined by no ideologies file"
         )),

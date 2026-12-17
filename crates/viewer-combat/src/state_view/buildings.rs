@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{entry, paths_named, province::Facts, withhold_named};
 use crate::binding::{self, Bindings};
 use crate::content::Content;
@@ -84,14 +85,14 @@ fn railway(frame: &DecodedFrame, names: &TokenNames<'_>, facts: &Facts<'_>, memb
     if (supply as i32) <= 0 {
         return Ok(Railway::default());
     }
-    let inventories = frame.complete::<tables::TrainInventory>().map_err(|e| e.to_string())?;
+    let inventories = whole_rows::<tables::TrainInventory>(frame)?;
     let access = &inventories
         .binary_search_by_key(&supply, |row| row.country)
         .map(|at| &inventories[at])
         .map_err(|_| format!("the supply country {supply} has no TrainInventory row"))?
         .controller_access;
-    let infos = frame.complete::<tables::RailCooldowns>().map_err(|e| e.to_string())?;
-    let provinces = frame.complete::<tables::Provinces>().map_err(|e| e.to_string())?;
+    let infos = whole_rows::<tables::RailCooldowns>(frame)?;
+    let provinces = whole_rows::<tables::Provinces>(frame)?;
     let edges = frame.complete::<tables::RailEdges>().map_err(|e| format!("the railway levels are not recorded: {e}"));
     let mut railway = Railway::default();
     for &id in members {
@@ -141,7 +142,7 @@ impl Railway {
 }
 
 pub(super) fn building_inputs<'f>(frame: &'f DecodedFrame, state: &StateRow) -> Result<&'f StateBuildingInputRow, String> {
-    let rows = frame.complete::<tables::StateBuildingInputs>().map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::StateBuildingInputs>(frame)?;
     rows.binary_search_by_key(&state.id, |row| row.state)
         .map(|at| &rows[at])
         .map_err(|_| format!("state {} has no StateBuildingInputs row", state.id))
@@ -197,7 +198,7 @@ pub(super) fn energy_usage(inputs: &StateBuildingInputRow, controller: u32, infr
 pub(super) fn state_energy(content: &Content, frame: &DecodedFrame, state: &StateRow) -> Result<i64, String> {
     let inputs = building_inputs(frame, state)?;
     let names = TokenNames::new(frame).map_err(|e| e.to_string())?;
-    let rows = frame.complete::<tables::StateBuildings>().map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::StateBuildings>(frame)?;
     let buildings = &content.trigger_content.buildings;
     let (mut infrastructure, mut active) = (0_i64, Vec::new());
     for (name, row) in by_location(rows, &names, state.id)? {
@@ -285,8 +286,8 @@ pub(super) fn bind(content: &Content, frame: &DecodedFrame, root: &native::Eleme
     const GRIDS: [&str; 5] = ["state_building_entries", "state_shared_slot_building_entries", "province_building_entries", "province_custom_icon_building_entries", "building_modifiers_icon"];
     let prepared = (|| -> Result<_, String> {
         let names = TokenNames::new(frame).map_err(|e| e.to_string())?;
-        let state_rows = frame.complete::<tables::StateBuildings>().map_err(|e| e.to_string())?;
-        let province_rows = frame.complete::<tables::ProvinceBuildings>().map_err(|e| e.to_string())?;
+        let state_rows = whole_rows::<tables::StateBuildings>(frame)?;
+        let province_rows = whole_rows::<tables::ProvinceBuildings>(frame)?;
         let mask = match frame.complete::<tables::SimulationFeatures>() {
             Ok([features]) => features.dlc_mask,
             Ok(_) => return Err("the DLC mask needs one SimulationFeatures row".into()),
@@ -514,7 +515,7 @@ fn level_damage_frame(health: i64) -> i64 {
 }
 
 fn queued_shared(frame: &DecodedFrame, names: &TokenNames<'_>, state: u32, shared: &[(&BuildingType, Option<&BuildingRow>)]) -> Result<(), String> {
-    let rows = frame.complete::<tables::BuildingConstruction>().map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::BuildingConstruction>(frame)?;
     for row in rows.iter().filter(|row| row.target_state == state) {
         let name = names.name(row.building_type).map_err(|e| e.to_string())?;
         if shared.iter().any(|(building, _)| building.name.eq_ignore_ascii_case(name)) {
@@ -729,9 +730,7 @@ fn modifiers_shown(
     facts: &Facts<'_>,
     buildings: &content_reader_key_names::buildings::Buildings,
 ) -> Result<bool, String> {
-    let provinces: std::collections::BTreeSet<u32> = frame
-        .complete::<tables::Provinces>()
-        .map_err(|e| e.to_string())?
+    let provinces: std::collections::BTreeSet<u32> = whole_rows::<tables::Provinces>(frame)?
         .iter()
         .filter(|row| row.state == facts.state.id)
         .map(|row| row.id)
@@ -772,7 +771,7 @@ fn modifiers_hover(
         .state_members()
         .get(&facts.state.id)
         .ok_or_else(|| format!("state {} has no provinces in the content", facts.state.id))?;
-    let provinces = frame.complete::<tables::Provinces>().map_err(|e| e.to_string())?;
+    let provinces = whole_rows::<tables::Provinces>(frame)?;
     let controller = facts.slot(facts.state.controller)?;
     let mut locations: Vec<&[BuildingRow]> = vec![located(state_rows, facts.state.id)];
     for &id in members {

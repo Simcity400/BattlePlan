@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use replay_data::rows::{
     AceRangeInputRow, AirWingRow, CountryCommandPowerRow, RaidCountryInputRow,
 };
@@ -77,10 +78,7 @@ impl Sources for FrameSources<'_> {
             .ok_or_else(|| format!("country slot {slot} has no CountryCommandPower row"))
     }
     fn wing(&self, handle: u64) -> Result<Option<&AirWingRow>, String> {
-        let rows = self
-            .frame
-            .complete::<replay_data::rows::tables::AirWings>()
-            .map_err(|e| e.to_string())?;
+        let rows = whole_rows::<replay_data::rows::tables::AirWings>(self.frame)?;
         Ok(rows
             .binary_search_by_key(&handle, |row| row.id)
             .ok()
@@ -90,10 +88,7 @@ impl Sources for FrameSources<'_> {
         let rows = self
             .aces
             .get_or_init(|| {
-                let rows = self
-                    .frame
-                    .complete::<replay_data::rows::tables::AceRangeInputs>()
-                    .map_err(|error| error.to_string())?;
+                let rows = whole_rows::<replay_data::rows::tables::AceRangeInputs>(self.frame)?;
                 let mut aces = BTreeMap::<u64, Result<&AceRangeInputRow, String>>::new();
                 for row in rows {
                     match aces.entry(row.ace) {

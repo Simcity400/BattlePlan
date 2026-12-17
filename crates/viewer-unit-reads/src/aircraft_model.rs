@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use replay_data::{rows::VariantDefinitionRow, rows::WingEquipmentRow, rows::tables};
 use replay_frame::frame::DecodedSource;
 
@@ -16,9 +17,7 @@ pub fn primary(rows: &[WingEquipmentRow], wing: u64) -> Option<u64> {
 
 pub fn wing_primary(frame: &dyn DecodedSource, wing: u64) -> Result<Option<u64>, String> {
     Ok(primary(
-        frame
-            .complete::<tables::WingEquipment>()
-            .map_err(|error| error.to_string())?,
+        whole_rows::<tables::WingEquipment>(frame)?,
         wing,
     ))
 }

@@ -325,7 +325,7 @@ impl<'a> Scheduler<'a, '_> {
             planes_sum = planes_sum.wrapping_add(planes);
         }
         let ratio = cas_ratio(weighted, planes_sum);
-        if i64::from(self.random.next() % 100_000) > ratio {
+        if i64::from(self.random.next_word() % 100_000) > ratio {
             return true;
         }
         while !candidates.is_empty() {
@@ -366,7 +366,7 @@ impl<'a> Scheduler<'a, '_> {
                 break;
             }
             let wing = take(wings, self.random);
-            let fighter = fighters[self.random.next() as usize % fighters.len()];
+            let fighter = fighters[self.random.next_word() as usize % fighters.len()];
             let Some(planes) = self.planes(&wing) else {
                 continue;
             };
@@ -449,11 +449,11 @@ impl<'a> Scheduler<'a, '_> {
 }
 
 fn take<T: Copy>(wings: &mut Vec<T>, random: &mut Random) -> T {
-    wings.swap_remove(random.next() as usize % wings.len())
+    wings.swap_remove(random.next_word() as usize % wings.len())
 }
 
 fn swap_selected<T: Copy>(wings: &mut [T], random: &mut Random) -> T {
-    let index = random.next() as usize % wings.len();
+    let index = random.next_word() as usize % wings.len();
     let selected = wings[index];
     wings[index] = wings[wings.len() - 1];
     selected

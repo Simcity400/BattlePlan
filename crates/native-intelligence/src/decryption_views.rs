@@ -190,9 +190,7 @@ fn sort_key(who: &Who, fallback: &str) -> String {
 }
 
 pub fn project_ciphers(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, views::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let col = |name: &str| state.table.column(name).ok_or_else(|| format!("intelligence.decryption is missing column {name}"));
     let from_col = col(COL_FROM).map_err(views::not_recorded)?;
     let to_col = col(COL_TO).map_err(views::not_recorded)?;

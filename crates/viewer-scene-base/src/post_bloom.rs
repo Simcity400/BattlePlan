@@ -31,20 +31,18 @@ pub(super) struct Bloom(Fullscreen);
 
 impl Bloom {
     pub(super) fn new(device: &wgpu::Device, effect: &Arc<Effect>) -> io::Result<Self> {
-        shader_pipeline::library::with_recorded(effect, |effect| Self::build(device, effect))
-    }
-
-    fn build(device: &wgpu::Device, effect: &Arc<Effect>) -> io::Result<Self> {
-        let selection = fullscreen::select(effect, "bloom").map_err(refuse)?;
-        let mut state =
-            gpu::State::authored(&effect.source, &effect.source.techniques[selection.index])
-                .map_err(refuse)?;
-        state
-            .samplers
-            .retain(|key, _| *key == binding(0, Stage::Pixel));
-        Fullscreen::new(device, &selection, &state, BLOOM_FORMAT)
-            .map(Self)
-            .map_err(refuse)
+        shader_pipeline::library::with_recorded(effect, |effect| {
+            let selection = fullscreen::select(effect, "bloom").map_err(refuse)?;
+            let mut state =
+                gpu::State::authored(&effect.source, &effect.source.techniques[selection.index])
+                    .map_err(refuse)?;
+            state
+                .samplers
+                .retain(|key, _| *key == binding(0, Stage::Pixel));
+            Fullscreen::new(device, &selection, &state, BLOOM_FORMAT)
+                .map(Self)
+                .map_err(refuse)
+        })
     }
 
     pub(super) fn kept(

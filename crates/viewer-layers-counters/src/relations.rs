@@ -379,10 +379,6 @@ impl Relations {
         }
         fresh
     }
-
-    pub fn differ(&self, other: &Self) -> (u64, Option<String>) {
-        self.index.differ(&other.index)
-    }
 }
 
 fn families(mirrors: &Mirrors, links: &BTreeMap<u32, u32>, columns: Columns) -> Result<Families, String> {
@@ -485,18 +481,13 @@ impl Layer for Relations {
         Ok(())
     }
 
-    fn compose(&mut self, _mirrors: &Mirrors) -> io::Result<()> {
-        self.everything();
-        Ok(())
-    }
-
     fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
         self.statuses = mirrors.iter().filter_map(|mirror| mirror.status().map(|status| (mirror.table().index(), status))).collect();
         self.everything();
         self.settle_with(mirrors, upstream, Settling::Whole)
     }
 
-    fn apply(&mut self, step: &Step, mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         if self.columns.is_none() {
             return;
         }
@@ -594,10 +585,6 @@ impl Layer for Relations {
         }
     }
 
-    fn settle(&mut self, _mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
-        Ok(())
-    }
-
     fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
         if self.columns.is_none() {
             return Ok(());
@@ -637,10 +624,6 @@ impl Layer for Relations {
 
     fn held(&self) -> usize {
         self.index.len() * 96 + self.changed.bytes() + self.sent.capacity() * 16 + self.owed.bytes()
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 
     fn changed(&self) -> Option<&Changed> {

@@ -1,4 +1,4 @@
-use super::{block, bytes, field, integer, invalid, null_permitted_handle, scalar};
+use super::{block, bytes, field, keyed, integer, invalid, null_permitted_handle, scalar};
 use content_reader_parser::parser::Item;
 use replay_data::rows::GlobalSavedEventTargetRow as Row;
 use std::io;
@@ -18,9 +18,7 @@ fn number(items: &[Item], key: &[u8]) -> io::Result<i32> {
         .map(|n| n.unwrap_or(0))
 }
 pub(super) fn parse(items: &[Item]) -> io::Result<Vec<Target>> {
-    items
-        .iter()
-        .filter(|i| i.key.as_deref() == Some(b"saved_event_target"))
+    keyed(items, b"saved_event_target")
         .map(|i| {
             let b = block(&i.value)?;
             let saved_kinds = || {

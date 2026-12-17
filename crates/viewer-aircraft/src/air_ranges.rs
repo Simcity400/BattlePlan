@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::radar_symbols::{Centers, Field, Symbol};
 use replay_data::rows::tables;
 use replay_frame::frame::DecodedFrame;
@@ -128,12 +129,8 @@ pub fn read_fields(
         ..Default::default()
     };
     let result = (|| -> Result<(), String> {
-        let bases = frame
-            .complete::<tables::AirBases>()
-            .map_err(|error| error.to_string())?;
-        let registrations = frame
-            .complete::<tables::AirBaseRegistrations>()
-            .map_err(|error| error.to_string())?;
+        let bases = whole_rows::<tables::AirBases>(frame)?;
+        let registrations = whole_rows::<tables::AirBaseRegistrations>(frame)?;
         for registration in registrations.iter().filter(|row| row.slot == viewer) {
             let Some(base) = bases
                 .binary_search_by_key(&registration.base, |row| row.id)
@@ -200,21 +197,11 @@ impl Fields {
         centroids: &BTreeMap<u32, [i32; 2]>,
         heights: HeightField<'_>,
     ) -> Result<(), String> {
-        let forces = frame
-            .complete::<tables::TaskForces>()
-            .map_err(|e| e.to_string())?;
-        let ships = frame
-            .complete::<tables::Ships>()
-            .map_err(|e| e.to_string())?;
-        let models = frame
-            .complete::<tables::ShipModels>()
-            .map_err(|e| e.to_string())?;
-        let bases = frame
-            .complete::<tables::AirBases>()
-            .map_err(|e| e.to_string())?;
-        let registrations = frame
-            .complete::<tables::AirBaseRegistrations>()
-            .map_err(|e| e.to_string())?;
+        let forces = whole_rows::<tables::TaskForces>(frame)?;
+        let ships = whole_rows::<tables::Ships>(frame)?;
+        let models = whole_rows::<tables::ShipModels>(frame)?;
+        let bases = whole_rows::<tables::AirBases>(frame)?;
+        let registrations = whole_rows::<tables::AirBaseRegistrations>(frame)?;
         let mut rosters: BTreeMap<u64, Vec<_>> = BTreeMap::new();
         for ship in ships {
             let model = models
@@ -362,9 +349,7 @@ fn read_at(
                 let Some(base) = base else {
                     continue;
                 };
-                let ships = frame
-                    .complete::<tables::Ships>()
-                    .map_err(|e| e.to_string())?;
+                let ships = whole_rows::<tables::Ships>(frame)?;
                 let Some(ship) = ships
                     .binary_search_by_key(&base.host, |row| row.id)
                     .ok()
@@ -372,9 +357,7 @@ fn read_at(
                 else {
                     continue;
                 };
-                let forces = frame
-                    .complete::<tables::TaskForces>()
-                    .map_err(|e| e.to_string())?;
+                let forces = whole_rows::<tables::TaskForces>(frame)?;
                 let Some(force) = forces
                     .binary_search_by_key(&ship.task_force, |row| row.id)
                     .ok()

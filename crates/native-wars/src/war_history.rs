@@ -8,14 +8,14 @@ use dataset::keyed::{self, Keyed, NameKey};
 use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::stream_out::HistoryOut;
-use dataset::{ART, Arg, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
+use dataset::{ART, Arg, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, TAG};
 use game_model::war_overview::{self, Capitulated, GoalCountry, NameArguments, NameKeys, WarGoal};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, Codec, CodecError, Column, Reader as WireReader, RowKey, Writer};
-use widget_data::{Fixed, Text, TextValue, Value};
+use widget_data::{Text, TextValue, Value};
 
 use crate::casualty_totals::{hour_of, number_of, one_record};
-use crate::contributions::WAR;
+use crate::contributions::{WAR, integer};
 use crate::war_view::{self, Follow, Reader, RelationKey, Seen, War, WarId};
 
 pub static PARTICIPANTS: Descriptor = Descriptor {
@@ -982,10 +982,6 @@ fn columns() -> Vec<Column> {
     COLUMNS.iter().chain(&LAST_COLUMNS).map(|c| Column::new(c.key, c.label)).collect()
 }
 
-fn integer<T: Into<i128>>(value: T) -> Cell {
-    Cell::Value(Value::known(Fixed::integer(value.into())))
-}
-
 fn text(value: &str) -> Cell {
     Cell::Text(Text::new(value).map_or_else(|_| TextValue::NotRecorded(reason("The text is empty")), TextValue::Known))
 }
@@ -1168,7 +1164,6 @@ impl Fold for WarLabels {
         self.shown.take_changed(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.settle_kept();
@@ -1176,28 +1171,12 @@ impl Fold for WarLabels {
 
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {

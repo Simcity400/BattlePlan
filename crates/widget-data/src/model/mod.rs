@@ -78,7 +78,7 @@ impl fmt::Display for DeltaError {
 impl std::error::Error for DeltaError {}
 
 pub trait Model: Sized {
-    type Delta: Codec + PartialEq;
+    type Delta: PartialEq;
 
     fn diff(&self, next: &Self) -> Self::Delta;
 
@@ -99,15 +99,6 @@ pub struct Valid<M>(M);
 impl<M: Model> Valid<M> {
     pub fn new(model: M) -> Result<Valid<M>, Refusal> {
         model.check()?;
-        Ok(Valid(model))
-    }
-
-    pub fn read(bytes: &[u8]) -> Result<Valid<M>, CodecError>
-    where
-        M: Codec,
-    {
-        let model = M::from_bytes(bytes)?;
-        model.check().map_err(CodecError::Refused)?;
         Ok(Valid(model))
     }
 
@@ -132,7 +123,7 @@ impl<M> std::ops::Deref for Valid<M> {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Spec<S>(pub S);
 
-impl<S: Clone + PartialEq + Codec> Model for Spec<S> {
+impl<S: Clone + PartialEq> Model for Spec<S> {
     type Delta = Option<S>;
 
     fn check(&self) -> Result<(), Refusal> {
@@ -162,16 +153,6 @@ impl<S: Codec> Codec for Option<S> {
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         r.opt(S::decode)
-    }
-}
-
-impl<S: Codec> Codec for Spec<S> {
-    fn encode(&self, w: &mut Writer) {
-        self.0.encode(w);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        S::decode(r).map(Spec)
     }
 }
 
@@ -225,46 +206,6 @@ impl Model for Scalars {
         for (k, c) in &d.set {
             self.set(k.clone(), c.clone());
         }
-        Ok(())
-    }
-}
-
-impl Codec for Scalars {
-    fn encode(&self, w: &mut Writer) {
-        w.list(&self.0, |w, (k, c)| {
-            w.str(k);
-            c.encode(w);
-        });
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let s = r.list(|r| Ok((r.str()?, Cell::decode(r)?)))?;
-        if !s.is_sorted_by(|a, b| a.0 < b.0) {
-            return Err(CodecError::BadNumber);
-        }
-        Ok(Scalars(s))
-    }
-}
-
-impl Codec for ScalarsDelta {
-    fn encode(&self, w: &mut Writer) {
-        w.list(&self.set, |w, (k, c)| {
-            w.str(k);
-            c.encode(w);
-        });
-        w.list(&self.removed, |w, k| w.str(k));
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let set = r.list(|r| Ok((r.str()?, Cell::decode(r)?)))?;
-        Ok(ScalarsDelta { set, removed: r.list(Reader::str)? })
-    }
-}
-
-impl Codec for () {
-    fn encode(&self, _: &mut Writer) {}
-
-    fn decode(_: &mut Reader<'_>) -> Result<(), CodecError> {
         Ok(())
     }
 }

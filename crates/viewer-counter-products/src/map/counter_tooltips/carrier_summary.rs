@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use super::{Arg, Context, Localisation, Tooltip, append, localise, refuse};
 use replay_data::{
     rows::AirBaseRegistrationRow, rows::AirBaseRow, rows::AirWingRow, rows::CarrierAirPool,
@@ -286,10 +287,7 @@ fn optional_registration<'a>(
     base: u64,
     slot: u32,
 ) -> Result<Option<&'a AirBaseRegistrationRow>, String> {
-    let rows = context
-        .frame
-        .complete::<tables::AirBaseRegistrations>()
-        .map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::AirBaseRegistrations>(context.frame)?;
     Ok(rows
         .binary_search_by_key(&(base, slot), |row| (row.base, row.slot))
         .ok()
@@ -297,10 +295,7 @@ fn optional_registration<'a>(
 }
 
 pub(super) fn wing<'a>(context: &Context<'a>, id: u64) -> Result<&'a AirWingRow, String> {
-    let rows = context
-        .frame
-        .complete::<tables::AirWings>()
-        .map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::AirWings>(context.frame)?;
     rows.binary_search_by_key(&id, |row| row.id)
         .map(|index| &rows[index])
         .map_err(|_| format!("AirWings wing {id} is absent"))
@@ -320,10 +315,7 @@ fn tag<'a>(context: &Context<'a>, raw: u32) -> Result<&'a str, String> {
     if raw == 0 {
         return content_reader_country_names::country_names::reserved_zero_tag(context.frame);
     }
-    let rows = context
-        .frame
-        .complete::<tables::Countries>()
-        .map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::Countries>(context.frame)?;
     let country = rows
         .binary_search_by_key(&raw, |row| row.id)
         .map(|index| &rows[index])
@@ -333,10 +325,7 @@ fn tag<'a>(context: &Context<'a>, raw: u32) -> Result<&'a str, String> {
 }
 
 fn seed(context: &Context<'_>, numeric_id: u32) -> Result<u32, String> {
-    let [clock] = context
-        .frame
-        .complete::<tables::Clock>()
-        .map_err(|e| e.to_string())?
+    let [clock] = whole_rows::<tables::Clock>(context.frame)?
     else {
         return Err("Clock singleton is unavailable for carrier count estimate".into());
     };
@@ -345,10 +334,7 @@ fn seed(context: &Context<'_>, numeric_id: u32) -> Result<u32, String> {
 
 fn host(context: &Context<'_>, base: &AirBaseRow) -> Result<(u32, u32, bool), String> {
     if let Some(id) = base.state {
-        let state = context
-            .frame
-            .complete::<tables::States>()
-            .map_err(|e| e.to_string())?
+        let state = whole_rows::<tables::States>(context.frame)?
             .iter()
             .find(|state| state.id == id)
             .ok_or("air-base state is unavailable")?;
@@ -360,10 +346,7 @@ fn host(context: &Context<'_>, base: &AirBaseRow) -> Result<(u32, u32, bool), St
             base.id
         ));
     }
-    let ships = context
-        .frame
-        .complete::<tables::Ships>()
-        .map_err(|e| e.to_string())?;
+    let ships = whole_rows::<tables::Ships>(context.frame)?;
     let ship = ships
         .binary_search_by_key(&base.host, |row| row.id)
         .map(|index| &ships[index])
@@ -373,10 +356,7 @@ fn host(context: &Context<'_>, base: &AirBaseRow) -> Result<(u32, u32, bool), St
                 base.id, base.host
             )
         })?;
-    let forces = context
-        .frame
-        .complete::<tables::TaskForces>()
-        .map_err(|e| e.to_string())?;
+    let forces = whole_rows::<tables::TaskForces>(context.frame)?;
     let force = match forces.binary_search_by_key(&ship.task_force, |row| row.id) {
         Ok(index) if ship.task_force != 0 => &forces[index],
         _ => {
@@ -395,10 +375,7 @@ fn host(context: &Context<'_>, base: &AirBaseRow) -> Result<(u32, u32, bool), St
 
 fn host_name(context: &Context<'_>, base: &AirBaseRow) -> Result<String, String> {
     if let Some(id) = base.state {
-        let state = context
-            .frame
-            .complete::<tables::States>()
-            .map_err(|e| e.to_string())?
+        let state = whole_rows::<tables::States>(context.frame)?
             .iter()
             .find(|state| state.id == id)
             .ok_or("air-base state is unavailable")?;
@@ -584,10 +561,7 @@ pub(super) fn summary(context: &Context<'_>, id: u64, out: &mut Tooltip) {
         return rocket_summary(context, id, out);
     }
     let reached = (|| {
-        let rows = context
-            .frame
-            .complete::<tables::AirBases>()
-            .map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::AirBases>(context.frame)?;
         let base = rows
             .binary_search_by_key(&id, |row| row.id)
             .map(|index| &rows[index])
@@ -805,10 +779,7 @@ fn state_levels(
     let content = context
         .content
         .ok_or("air-base building content unavailable")?;
-    let rows = context
-        .frame
-        .complete::<tables::StateBuildings>()
-        .map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::StateBuildings>(context.frame)?;
     let tokens = dashboard_text::table_access::TokenNames::new(context.frame)
         .map_err(|e| e.to_string())?;
     let mut level = 0_i32;
@@ -1111,10 +1082,7 @@ fn fuel_footer(context: &Context<'_>, base: u64, state: bool, out: &mut Tooltip)
             if pool.wing_count == 0 {
                 return Ok(0);
             }
-            let bases = context
-                .frame
-                .complete::<tables::AirBases>()
-                .map_err(|e| e.to_string())?;
+            let bases = whole_rows::<tables::AirBases>(context.frame)?;
             let base = bases
                 .binary_search_by_key(&base, |row| row.id)
                 .ok()

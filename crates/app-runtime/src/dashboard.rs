@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use app_state::layout::{PageId, Placement, PlacementId};
 use app_state::session::{RecordingId, Role};
+use dashboard_engine::hosted::controls;
 use dashboard_engine::live::At;
 use dashboard_engine::{Clock, Delivery, ExactState, FrameStats, Input, Missing, Outstanding, Page, Participant, Question, Rejected, Reply, Request, SourceId, Wanted};
 use video_export::readiness::{self, Readiness, Wait};
@@ -13,6 +14,7 @@ use playback_clock::{Extent, Sample};
 use scene_marks::{Fades, Patch, Rect};
 use scene_render::{Layer, Renderer, WidgetId};
 use widget_core::empty::Family as EmptyFamily;
+use widget_core::panel::PanelView;
 use widget_core::body::Subject;
 use widget_core::{Body, Ctx, FrameContent, Intent, Panel};
 
@@ -795,7 +797,7 @@ impl Dashboard {
         if self.widgets.len() == placements.len()
             && self.widgets.iter().zip(placements).all(|(w, p)| w.placement == p.id)
         {
-            return (0..self.widgets.len()).all(|at| self.hosted(at).and_then(|h| h.lanes_shown()) == held[at]);
+            return (0..self.widgets.len()).all(|at| self.hosted(at).and_then(|h| controls().lanes_shown(h.panel())) == held[at]);
         }
         placements.iter().zip(held).all(|(placement, &lanes)| self.lanes_shown(placement.id) == lanes)
     }
@@ -804,7 +806,7 @@ impl Dashboard {
         if self.widgets.len() == placements.len()
             && self.widgets.iter().zip(placements).all(|(w, p)| w.placement == p.id)
         {
-            return (0..self.widgets.len()).map(|at| self.hosted(at).and_then(|h| h.lanes_shown())).collect();
+            return (0..self.widgets.len()).map(|at| self.hosted(at).and_then(|h| controls().lanes_shown(h.panel()))).collect();
         }
         placements.iter().map(|placement| self.lanes_shown(placement.id)).collect()
     }
@@ -1092,7 +1094,7 @@ impl Dashboard {
         for owner in owners {
             let band = below.get(&owner).copied().unwrap_or(0.0);
             if let Some(hosted) = self.hosted_of_mut(owner) {
-                hosted.set_below(band);
+                hosted.view_mut().set_below(band);
             }
         }
     }
@@ -1152,7 +1154,7 @@ impl Dashboard {
 
     pub fn hovered_detail(&self, at: usize) -> Option<HoveredDetail> {
         let widget = self.widgets.get(at)?;
-        let (detail, subject, row_key, hour) = self.hosted(at)?.hovered_table_detail()?;
+        let (detail, subject, row_key, hour) = self.hosted(at).and_then(|h| controls().hovered_table_detail(h.panel()))?;
         Some(HoveredDetail { placement: widget.placement, detail, subject, row_key, hour: hour? })
     }
 
@@ -1430,7 +1432,7 @@ impl Dashboard {
                 Drawn::Alone(_) => continue,
             };
             let Some(hosted) = self.hosted(at) else { continue };
-            if !matches!(hosted.body(), Body::UpdatingAnalytics { .. }) && let Some(hour) = hosted.awaits() {
+            if !matches!(hosted.view().body(), Body::UpdatingAnalytics { .. }) && let Some(hour) = hosted.awaits() {
                 waiting.push((at, Waiting { read: Read { track, hour }, dataset: hosted.source(), long: hosted.waited_long() }));
             }
         }
@@ -1438,7 +1440,7 @@ impl Dashboard {
         (self.read, self.note) = widget_core::page_read::settle(self.read.take(), &waits, false);
         let mut flipped_updating = false;
         for at in 0..self.widgets.len() {
-            let quiet = match self.hosted(at).map(|hosted| hosted.body()) {
+            let quiet = match self.hosted(at).map(|hosted| hosted.view().body()) {
                 Some(Body::UpdatingAnalytics { quiet, .. }) => {
                     flipped_updating |= *quiet;
                     false
@@ -1464,12 +1466,12 @@ impl Dashboard {
     pub fn body(&self, at: usize) -> Option<&Body> {
         match &self.widgets.get(at)?.drawn {
             Drawn::Alone(panel) => Some(panel.body()),
-            _ => self.hosted(at).map(|hosted| hosted.body()),
+            _ => self.hosted(at).map(|hosted| hosted.view().body()),
         }
     }
 
     pub fn drilled(&self, at: usize) -> Option<(Vec<String>, String)> {
-        self.hosted(at)?.drilled()
+        self.hosted(at)?.view().drilled()
     }
 
     pub fn drilling(&self, placement: PlacementId) -> Option<widget_core::Drilling> {
@@ -1486,7 +1488,7 @@ impl Dashboard {
     }
 
     pub fn moves(&self) -> Vec<(PlacementId, String)> {
-        (0..self.widgets.len()).filter_map(|at| Some((self.widgets[at].placement, self.hosted(at)?.moved()?.to_owned()))).collect()
+        (0..self.widgets.len()).filter_map(|at| Some((self.widgets[at].placement, self.hosted(at)?.view().moved()?.to_owned()))).collect()
     }
 
     pub fn held(&self, at: usize) -> Vec<widget_core::HeldOption> {
@@ -1507,15 +1509,15 @@ impl Dashboard {
 
     pub fn lanes_shown(&self, placement: PlacementId) -> Option<usize> {
         let at = self.widgets.iter().position(|widget| widget.placement == placement)?;
-        self.hosted(at)?.lanes_shown()
+        self.hosted(at).and_then(|h| controls().lanes_shown(h.panel()))
     }
 
     pub fn table_menu(&self, at: usize) -> Option<widget_models::table::Menu> {
-        self.hosted(at)?.table_menu()
+        self.hosted(at).and_then(|h| controls().table_menu(h.panel()))
     }
 
     pub fn column_resize_cursor(&self) -> bool {
-        self.hovered.and_then(|at| self.hosted(at)).is_some_and(|widget| widget.column_resize_cursor())
+        self.hovered.and_then(|at| self.hosted(at)).is_some_and(|widget| controls().column_resize_cursor(widget.panel()))
     }
 
     fn saved_as(&self, at: usize) -> Option<PlacementId> {
@@ -1524,11 +1526,11 @@ impl Dashboard {
     }
 
     fn table_saved(&self, at: usize) -> Option<(PlacementId, widget_models::table::Saved)> {
-        Some((self.saved_as(at)?, self.hosted(at)?.table_saved()?))
+        Some((self.saved_as(at)?, self.hosted(at).and_then(|h| controls().table_saved(h.panel()))?))
     }
 
     fn folds_saved(&self, at: usize) -> Option<(PlacementId, Vec<String>)> {
-        Some((self.saved_as(at)?, self.hosted(at)?.folded()?))
+        Some((self.saved_as(at)?, self.hosted(at).and_then(|h| controls().folded(h.panel()))?))
     }
 
     fn keep(&mut self, at: usize, before: (Option<(PlacementId, widget_models::table::Saved)>, Option<(PlacementId, Vec<String>)>)) {
@@ -1551,7 +1553,7 @@ impl Dashboard {
     }
 
     pub fn chart(&self, at: usize) -> Option<(usize, u64)> {
-        self.hosted(at)?.chart_stats()
+        self.hosted(at).and_then(|h| controls().chart_stats(h.panel()))
     }
 
     pub fn shown_hour(&self, at: usize) -> Option<dashboard_engine::Shown> {
@@ -1569,7 +1571,7 @@ impl Dashboard {
         let Some(widget) = self.widgets.get(at) else { return Vec::new() };
         match &widget.drawn {
             Drawn::Alone(panel) => panel.drawn(),
-            _ => self.hosted(at).map(|hosted| hosted.drawn()).unwrap_or_default(),
+            _ => self.hosted(at).map(|hosted| hosted.view().drawn()).unwrap_or_default(),
         }
     }
 
@@ -1600,14 +1602,14 @@ impl Dashboard {
     fn scene(&self, at: usize) -> Option<&scene_marks::Scene> {
         match &self.widgets.get(at)?.drawn {
             Drawn::Alone(panel) => Some(panel.scene()),
-            _ => self.hosted(at).map(|hosted| hosted.scene()),
+            _ => self.hosted(at).map(|hosted| hosted.view().scene()),
         }
     }
 
     fn scene_mut(&mut self, at: usize) -> Option<&mut scene_marks::Scene> {
         match &mut self.widgets.get_mut(at)?.drawn {
             Drawn::Alone(panel) => Some(panel.scene_mut()),
-            drawn => page_in(&mut self.page, &mut self.parts, drawn).map(|(page, index)| page.hosted_mut(index).scene_mut()),
+            drawn => page_in(&mut self.page, &mut self.parts, drawn).map(|(page, index)| page.hosted_mut(index).view_mut().scene_mut()),
         }
     }
 
@@ -1638,7 +1640,7 @@ impl Dashboard {
     pub fn faults(&self, at: usize) -> Option<String> {
         let faults = match &self.widgets.get(at)?.drawn {
             Drawn::Alone(panel) => panel.scene().faults(),
-            _ => self.hosted(at)?.scene().faults(),
+            _ => self.hosted(at)?.view().scene().faults(),
         };
         (!faults.is_empty()).then(|| faults.to_string())
     }
@@ -1647,7 +1649,7 @@ impl Dashboard {
         let widget = self.widgets.get(at)?;
         match &widget.drawn {
             Drawn::Alone(panel) => Some(panel.scene().semantics_epoch()),
-            _ => self.hosted(at).map(|hosted| hosted.scene().semantics_epoch()),
+            _ => self.hosted(at).map(|hosted| hosted.view().scene().semantics_epoch()),
         }
     }
 
@@ -1655,7 +1657,7 @@ impl Dashboard {
         let Some(widget) = self.widgets.get(at) else { return Vec::new() };
         match &widget.drawn {
             Drawn::Alone(panel) => panel.semantics(),
-            _ => self.hosted(at).map(|hosted| hosted.semantics()).unwrap_or_default(),
+            _ => self.hosted(at).map(|hosted| hosted.view().semantics()).unwrap_or_default(),
         }
     }
 
@@ -1711,18 +1713,18 @@ impl Dashboard {
 
     pub fn plate(&self, placement: PlacementId, room: widget_core::natural::Room) -> Option<widget_core::natural::Plate> {
         let at = self.widgets.iter().position(|widget| widget.placement == placement)?;
-        self.hosted(at)?.plate(room)
+        self.hosted(at)?.view().plate(room)
     }
 
     pub fn set_plate(&mut self, placement: PlacementId, plate: Option<widget_core::natural::Plate>) {
         if let Some(hosted) = self.hosted_of_mut(placement) {
-            hosted.set_plate(plate);
+            hosted.view_mut().set_plate(plate);
         }
     }
 
     pub fn rows_in(&self, placement: PlacementId) -> Option<u32> {
         let at = self.widgets.iter().position(|widget| widget.placement == placement)?;
-        self.hosted(at)?.rows_in()
+        self.hosted(at)?.view().rows_in()
     }
 
     pub fn raise(&self, placement: PlacementId, renderer: &mut Renderer) {
@@ -1930,7 +1932,7 @@ impl Export {
             if let Drawn::Engine(index) = widget.drawn
                 && let Some(band) = u32::try_from(widget.key).ok().and_then(|id| bands.get(&PlacementId(id)))
             {
-                self.page.hosted_mut(index).set_below(*band);
+                self.page.hosted_mut(index).view_mut().set_below(*band);
             }
         }
         Ok(())
@@ -1994,7 +1996,7 @@ impl Export {
     pub fn body(&self, key: u64) -> Option<&Body> {
         let widget = self.widgets.iter().find(|widget| widget.key == key)?;
         Some(match &widget.drawn {
-            Drawn::Engine(index) => self.page.hosted(*index).body(),
+            Drawn::Engine(index) => self.page.hosted(*index).view().body(),
             Drawn::Alone(panel) => panel.body(),
             Drawn::Part(..) => return None,
         })

@@ -19,7 +19,6 @@ impl Family for Bars {
     type State = BarsState;
     type Layout = BarsLayout;
     type Target = BarTarget;
-    type Hover = Option<BarTarget>;
 
     fn expanded(state: &mut BarsState, on: bool) -> bool {
         std::mem::replace(&mut state.expanded, on) != on
@@ -29,12 +28,8 @@ impl Family for Bars {
         Some(crate::model::BarsDelta { hour: Some(hour), ..crate::model::BarsDelta::default() })
     }
 
-    fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, body: Rect, cx: &Ctx<'_>) -> BarsLayout {
-        layout::layout(model, next, state, body, cx)
-    }
-
-    fn relayout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, Bars>) -> BarsLayout {
-        layout::relayout(model, next, state, body, cx, previous)
+    fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Bars>>) -> BarsLayout {
+        layout::layout(model, next, state, body, cx, previous)
     }
 
     fn marks(model: &BarsModel, layout: &BarsLayout, state: &BarsState, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
@@ -110,26 +105,12 @@ impl Family for Bars {
         model.spec.0.kept.as_ref().map(|k| (model.hour, k))
     }
 
-    fn hover(state: &BarsState) -> Option<BarTarget> {
-        state.list.hover.clone()
-    }
-
-    fn hovered(state: &BarsState, hover: Option<BarTarget>) -> BarsState {
-        let mut state = state.clone();
-        state.list.hover = hover;
-        state
-    }
-
-    fn rest(_: &BarsModel, _: &BarsLayout, _: &Option<BarTarget>, rest: &widget_core::Rest<BarTarget>) -> Option<BarTarget> {
-        rest.over.as_ref().map(|h| h.target.clone())
+    fn list(state: &mut BarsState) -> Option<&mut widget_core::ListState<BarTarget>> {
+        Some(&mut state.list)
     }
 
     fn pointed(model: &BarsModel, state: &BarsState, layout: &BarsLayout) -> Option<BarTarget> {
         state.list.pointed(&layout.rows(model))
-    }
-
-    fn scroll(state: &mut BarsState) -> Option<&mut widget_core::Scroll> {
-        Some(&mut state.list.scroll)
     }
 
     fn settle(model: &BarsModel, layout: &BarsLayout, state: &BarsState) -> BarsState {

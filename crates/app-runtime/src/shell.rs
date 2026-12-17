@@ -577,7 +577,7 @@ pub enum Done {
     FeedCounts { key: (Role, usize, u64), result: Result<Option<Arc<[(Arc<str>, u64)]>>, String> },
     CachesReleased(Vec<usize>),
     Listed { token: Token, born: Option<std::time::SystemTime>, result: Result<Vec<Entry>, String> },
-    Edited { token: Token, result: Result<app_state::library::Finished, String> },
+    App(Box<AppEvent>),
     Flags(Result<app_state::library::Flags, String>),
     Written { doc: Doc, token: Token, destination: PathBuf, result: Result<Option<String>, String> },
     Filed { destination: PathBuf, event: FilesEvent, warning: Option<String> },
@@ -603,8 +603,6 @@ pub enum Done {
     VisualMods { folders: crate::map_mods::Folders, asked: u64, result: Result<Vec<content_reader_layers::content::visual::InstalledMod>, String> },
     Header { role: Role, event: app_state::country::HeaderEvent },
     Countries { scope: CountryScope, picker: bool, result: Result<(Arc<[crate::header::Country]>, (i32, i32)), String> },
-    Moved { role: Role, event: CampaignEvent },
-    FoldersChecked { token: Token, refused: Option<String> },
     ChromeArt { source: u64, art: Arc<str>, size: scene_marks::ArtSize, result: Result<dashboard_base::flags::Image, String> },
     HeaderShield { source: u64, art: Arc<str>, size: scene_marks::ArtSize, result: Result<dashboard_base::flags::Image, String> },
     Aircraft(crate::details::aircraft::JobResult),
@@ -633,6 +631,23 @@ pub enum Done {
     ExportSummarized { key: Option<ExportSummaryKey>, summary: Option<video_export::schedule::ScheduleSummary> },
     ExportRevealed(Result<(), String>),
     TabWarmed { id: u64, key: (RecordingId, u64, i32), page: app_state::layout::PageId, completed: bool },
+}
+
+struct ChromeInputs {
+    export_preview: Option<app_base::ui_types::ExportPreview>,
+    export_counts: Option<(u64, f64)>,
+    export_encoder: Option<String>,
+    export_summary: Option<video_export::schedule::ScheduleSummary>,
+    encoders: Option<app_base::chrome_host::Encoders>,
+    map: Option<app_state::map::MapView>,
+    header: Option<crate::chrome::HeaderShown>,
+    grid_height: f32,
+    inset: f32,
+    tooltips: Vec<(widget_core::Tooltip, egui::Rect, egui::Rect)>,
+    row_choices: Option<crate::arrange::RowChoices>,
+    diagnostics: Option<String>,
+    windows: Vec<crate::access::Window>,
+    aircraft_flags: BTreeMap<String, Result<egui::TextureId, String>>,
 }
 
 #[derive(Default)]
@@ -2095,7 +2110,7 @@ impl Shell {
         self.renderer.release_page_cache();
         content_reader_layers::release_playback_caches();
         for reader in self.readers.values() {
-            reader.native().release_all_caches();
+            reader.native().release_caches(true);
         }
         recording::release_scratch();
     }
@@ -2960,7 +2975,7 @@ impl Shell {
                     self.paint_frame(0.0);
                 }
             }
-            self.paint_menus();
+            self.paint_menus(FullScreen::Main, self.size, self.pixels_per_point);
         });
         self.usage_pass();
         self.dashboard.raise_previews(&mut self.renderer);
@@ -3044,7 +3059,7 @@ impl Shell {
             return;
         }
         for reader in self.readers.values() {
-            reader.native().release_dashboard();
+            reader.native().release_caches(false);
         }
         let config = app_state::export::ExportConfig { output: app_state::export::Output::Picture, at: f64::from(hour), width: MAP_STILL_SIZE[0], height: MAP_STILL_SIZE[1], date_stamp: false, ..app_state::export::ExportConfig::new(extent) };
         let framed = app_state::export::Framed { reader: app_state::export::ReaderBinding::shown(campaigns), hour, place: key.place, projection_scale: key.projection_scale, map: Box::new(key.options.clone()), ..app_state::export::Framed::default() };
@@ -3203,8 +3218,6 @@ impl Shell {
         let tooltips = self.tooltips();
         let row_choices = self.row_choices();
         let aircraft_flags = self.aircraft_pass(header.as_ref());
-        let aircraft_status = self.app.map().feedback().aircraft.as_ref();
-        let aircraft_view = self.aircraft.view(aircraft_status, &aircraft_flags);
         let windows = if self.details_shown() {
             let mut windows = self.details.access(self.app.details(), self.pixels_per_point, &self.reader_windows);
             windows.extend(self.battles.access(self.app.details(), self.pixels_per_point));
@@ -3214,76 +3227,11 @@ impl Shell {
         } else {
             Vec::new()
         };
-        let shown = crate::chrome::Shown {
-            export: crate::export::dialog::Shown {
-                preview: export_preview,
-                counts: export_counts,
-                encoder: export_encoder.as_deref(),
-                summary: export_summary.as_ref(),
-                units: self.export_units.as_ref().and_then(|(_, units)| units.as_deref()),
-                bands: &self.export_bands,
-                need: self.export_need.as_ref().and_then(|probe| probe.need.as_ref()),
-                countries: header.as_ref().map_or(&[][..], |header| &header.list[..]),
-                thumbs: &self.export_thumb_ids,
-            },
-            encoders: encoders.as_ref(),
-            version: app_update::current_version(),
-            grid_height,
-            grid_inset: inset,
-            semantics: self.seen.frames(),
-            app: &self.app,
-            map: map.as_ref(),
-            map_refused: self.map.refused.as_deref(),
-            map_pane_cut: self.map.pane_cut_note().filter(|_| matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_)))),
-            map_loading: matches!(crate::popout::busy_over(self.app.map_place(), self.map.loading()), Some(MapSurface::Page | MapSurface::Widget(_))).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
-            page_note: self.page_note(),
-            upgrades: self.save_upgrades(),
-            map_tile: match self.app.map_place() {
-                Some(MapSurface::Widget(id)) => self.dashboard.map_body(id).map(|body| self.points(body)),
-                _ => None,
-            },
-            spots: self.seen.spots(),
-            tooltips: &tooltips,
-            row_choices: row_choices.as_ref(),
-            widget_country_name: &|placement, tag| self.dashboard.country_name(self.app.role_for(placement.reads), placement, tag),
-            cells: crate::arrange::editing(&self.app).map(|_| crate::arrange::Grid {
-                page: app_state::layout::Room::new(crate::arrange::grid_width(self.central.width(), self.grid), self.grid),
-                origin: self.central.min + egui::vec2(inset, -self.dashboard.offset() / self.pixels_per_point),
-            }),
-            unavailable: &self.unavailable,
-            map_still: self.map_still.as_ref().map(|held| &held.shown),
-            header: header.as_ref(),
-            diagnostics: diagnostics.as_deref(),
-            draft_refused: &self.draft_refused,
-            detail: self.detail_modal.as_ref(),
-            icon_menu: self.icon_menu.as_ref(),
-            uses: &self.usage.uses,
-            inspected: self.usage.inspected.as_ref(),
-            fonts: match &self.installed {
-                Installed::Ready(catalogue) => Some(catalogue.families()),
-                Installed::Unasked | Installed::Listing => None,
-            },
-            pointer: self.routing.pointer,
-            announcement: self.announcement.as_deref(),
-            map_access: self.map.access().filter(|_| matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_)))).map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
-            map_ring: self.map_ring(self.pixels_per_point),
-            details: &windows,
-            recording: self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| app_base::chrome_host::RecordingMeta {
-                reader_id: std::ptr::from_ref(&**reader) as usize,
-                recorded_with: reader.recorded_with(),
-                unheld: reader.unheld.groups(),
-            }),
-            map_inputs: crate::map_gear::Inputs { game: &self.game_settings, countries: header.as_ref().map_or(&[][..], |header| &header.list[..]), mods: &self.visual_mods, visual_notes: self.map.visual_mod_notes() },
-            aircraft: Some(aircraft_view),
-            text: &*self.text,
-            brand: self.brand_art,
-            maximised: self.maximised,
-            full_screen: self.full_screen == Some(FullScreen::Main),
-            agent: self.agent.as_deref(),
-        };
+        let inputs = ChromeInputs { export_preview, export_counts, export_encoder, export_summary, encoders, map, header, grid_height, inset, tooltips, row_choices, diagnostics, windows, aircraft_flags };
         let zoom = zoom(&self.app);
         self.drawn_zoom = zoom;
-        let out = self.chrome.run(&shown, events, self.size, self.window_ppp, zoom, dt, focused);
+        let (size, window_ppp) = (self.size, self.window_ppp);
+        let out = self.with_chrome_shown(&inputs, |chrome, shown| chrome.run(shown, events, size, window_ppp, zoom, dt, focused));
         self.central = out.central;
         self.follow_main_ground();
         self.dashboard.scroll((out.scroll * self.pixels_per_point).round(), &mut self.renderer);
@@ -3501,80 +3449,85 @@ impl Shell {
         self.sync_widget_open();
         let nav_after = (self.app.location(), self.app.page(), self.app.pages().shown().clone());
         if nav_after != nav_before {
-            let aircraft_status = self.app.map().feedback().aircraft.as_ref();
-            let aircraft_view = self.aircraft.view(aircraft_status, &aircraft_flags);
-            let shown_after = crate::chrome::Shown {
-                export: crate::export::dialog::Shown {
-                    preview: export_preview,
-                    counts: export_counts,
-                    encoder: export_encoder.as_deref(),
-                    summary: export_summary.as_ref(),
-                    units: self.export_units.as_ref().and_then(|(_, units)| units.as_deref()),
-                    bands: &self.export_bands,
-                    need: self.export_need.as_ref().and_then(|probe| probe.need.as_ref()),
-                    countries: header.as_ref().map_or(&[][..], |header| &header.list[..]),
-                    thumbs: &self.export_thumb_ids,
-                },
-                encoders: encoders.as_ref(),
-                version: app_update::current_version(),
-                grid_height,
-                grid_inset: inset,
-                semantics: self.seen.frames(),
-                app: &self.app,
-                map: map.as_ref(),
-                map_refused: self.map.refused.as_deref(),
-                map_pane_cut: self.map.pane_cut_note().filter(|_| matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_)))),
-                map_loading: matches!(crate::popout::busy_over(self.app.map_place(), self.map.loading()), Some(MapSurface::Page | MapSurface::Widget(_))).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
-                page_note: self.page_note(),
-                upgrades: self.save_upgrades(),
-                map_tile: match self.app.map_place() {
-                    Some(MapSurface::Widget(id)) => self.dashboard.map_body(id).map(|body| self.points(body)),
-                    _ => None,
-                },
-                spots: self.seen.spots(),
-                tooltips: &tooltips,
-                row_choices: row_choices.as_ref(),
-                widget_country_name: &|placement, tag| self.dashboard.country_name(self.app.role_for(placement.reads), placement, tag),
-                cells: crate::arrange::editing(&self.app).map(|_| crate::arrange::Grid {
-                    page: app_state::layout::Room::new(crate::arrange::grid_width(self.central.width(), self.grid), self.grid),
-                    origin: self.central.min + egui::vec2(inset, -self.dashboard.offset() / self.pixels_per_point),
-                }),
-                unavailable: &self.unavailable,
-                map_still: self.map_still.as_ref().map(|held| &held.shown),
-                header: header.as_ref(),
-                diagnostics: diagnostics.as_deref(),
-                draft_refused: &self.draft_refused,
-                detail: self.detail_modal.as_ref(),
-                icon_menu: self.icon_menu.as_ref(),
-                uses: &self.usage.uses,
-                inspected: self.usage.inspected.as_ref(),
-                fonts: match &self.installed {
-                    Installed::Ready(catalogue) => Some(catalogue.families()),
-                    Installed::Unasked | Installed::Listing => None,
-                },
-                pointer: self.routing.pointer,
-                announcement: self.announcement.as_deref(),
-                map_access: self.map.access().filter(|_| matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_)))).map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
-                map_ring: self.map_ring(self.pixels_per_point),
-                details: &windows,
-                recording: self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| app_base::chrome_host::RecordingMeta {
-                    reader_id: std::ptr::from_ref(&**reader) as usize,
-                    recorded_with: reader.recorded_with(),
-                    unheld: reader.unheld.groups(),
-                }),
-                map_inputs: crate::map_gear::Inputs { game: &self.game_settings, countries: header.as_ref().map_or(&[][..], |header| &header.list[..]), mods: &self.visual_mods, visual_notes: self.map.visual_mod_notes() },
-                aircraft: Some(aircraft_view),
-                text: &*self.text,
-                brand: self.brand_art,
-                maximised: self.maximised,
-                full_screen: self.full_screen == Some(FullScreen::Main),
-                agent: self.agent.as_deref(),
-            };
             let zoom_after = self::zoom(&self.app);
             self.drawn_zoom = zoom_after;
-            self.chrome.refresh_layout(&shown_after, self.size, self.window_ppp, zoom_after);
+            let (size, window_ppp) = (self.size, self.window_ppp);
+            self.with_chrome_shown(&inputs, |chrome, shown| chrome.refresh_layout(shown, size, window_ppp, zoom_after));
         }
         out.platform
+    }
+
+    fn with_chrome_shown<R>(&mut self, inputs: &ChromeInputs, then: impl FnOnce(&mut dyn ChromeHost, &crate::chrome::Shown<'_>) -> R) -> R {
+        let ChromeInputs { export_encoder, export_summary, encoders, map, header, tooltips, row_choices, diagnostics, windows, aircraft_flags, .. } = inputs;
+        let aircraft_view = self.aircraft.view(self.app.map().feedback().aircraft.as_ref(), aircraft_flags);
+        let shown = crate::chrome::Shown {
+            export: crate::export::dialog::Shown {
+                preview: inputs.export_preview,
+                counts: inputs.export_counts,
+                encoder: export_encoder.as_deref(),
+                summary: export_summary.as_ref(),
+                units: self.export_units.as_ref().and_then(|(_, units)| units.as_deref()),
+                bands: &self.export_bands,
+                need: self.export_need.as_ref().and_then(|probe| probe.need.as_ref()),
+                countries: header.as_ref().map_or(&[][..], |header| &header.list[..]),
+                thumbs: &self.export_thumb_ids,
+            },
+            encoders: encoders.as_ref(),
+            version: app_update::current_version(),
+            grid_height: inputs.grid_height,
+            grid_inset: inputs.inset,
+            semantics: self.seen.frames(),
+            app: &self.app,
+            map: map.as_ref(),
+            map_refused: self.map.refused.as_deref(),
+            map_pane_cut: self.map.pane_cut_note().filter(|_| matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_)))),
+            map_loading: matches!(crate::popout::busy_over(self.app.map_place(), self.map.loading()), Some(MapSurface::Page | MapSurface::Widget(_))).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
+            page_note: self.page_note(),
+            upgrades: self.save_upgrades(),
+            map_tile: match self.app.map_place() {
+                Some(MapSurface::Widget(id)) => self.dashboard.map_body(id).map(|body| self.points(body)),
+                _ => None,
+            },
+            spots: self.seen.spots(),
+            tooltips,
+            row_choices: row_choices.as_ref(),
+            widget_country_name: &|placement, tag| self.dashboard.country_name(self.app.role_for(placement.reads), placement, tag),
+            cells: crate::arrange::editing(&self.app).map(|_| crate::arrange::Grid {
+                page: app_state::layout::Room::new(crate::arrange::grid_width(self.central.width(), self.grid), self.grid),
+                origin: self.central.min + egui::vec2(inputs.inset, -self.dashboard.offset() / self.pixels_per_point),
+            }),
+            unavailable: &self.unavailable,
+            map_still: self.map_still.as_ref().map(|held| &held.shown),
+            header: header.as_ref(),
+            diagnostics: diagnostics.as_deref(),
+            draft_refused: &self.draft_refused,
+            detail: self.detail_modal.as_ref(),
+            icon_menu: self.icon_menu.as_ref(),
+            uses: &self.usage.uses,
+            inspected: self.usage.inspected.as_ref(),
+            fonts: match &self.installed {
+                Installed::Ready(catalogue) => Some(catalogue.families()),
+                Installed::Unasked | Installed::Listing => None,
+            },
+            pointer: self.routing.pointer,
+            announcement: self.announcement.as_deref(),
+            map_access: self.map.access().filter(|_| matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_)))).map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
+            map_ring: self.map_ring(self.pixels_per_point),
+            details: windows,
+            recording: self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| app_base::chrome_host::RecordingMeta {
+                reader_id: std::ptr::from_ref(&**reader) as usize,
+                recorded_with: reader.recorded_with(),
+                unheld: reader.unheld.groups(),
+            }),
+            map_inputs: crate::map_gear::Inputs { game: &self.game_settings, countries: header.as_ref().map_or(&[][..], |header| &header.list[..]), mods: &self.visual_mods, visual_notes: self.map.visual_mod_notes() },
+            aircraft: Some(aircraft_view),
+            text: &*self.text,
+            brand: self.brand_art,
+            maximised: self.maximised,
+            full_screen: self.full_screen == Some(FullScreen::Main),
+            agent: self.agent.as_deref(),
+        };
+        then(&mut *self.chrome, &shown)
     }
 
     fn first_pictures_pending(&self) -> bool {
@@ -4275,7 +4228,7 @@ impl Shell {
             self.tab_prewarm.reset(None);
             self.dashboard.clear(&mut self.renderer);
             for reader in self.readers.values() {
-                reader.native().release_dashboard();
+                reader.native().release_caches(false);
             }
         }
     }
@@ -5538,7 +5491,7 @@ impl Shell {
             self.post(About::Fact(FRAME.into()), undrawn("The frame", &why), Dismissal::ByUser);
         }
         if apart {
-            self.draw_overlay(size);
+            self.draw_overlay(FullScreen::Main, size, (self.pixels_per_point, self.window_ppp), None);
         }
     }
 
@@ -5612,12 +5565,15 @@ impl Shell {
         self.overlay_pixels.take()
     }
 
-    fn draw_overlay(&mut self, size: [u32; 2]) {
+    fn draw_overlay(&mut self, which: FullScreen, size: [u32; 2], (scale, map_scale): (f32, f32), menus: Option<scene_render::WidgetId>) {
         use crate::headless::draw::{DrawLayout, DrawPasses, DrawTarget, Layer, PixelClip};
-        let scale = self.pixels_per_point;
-        let map_scale = self.window_ppp;
-        let apart = self.map.apart_bounds().map(|rect| scene_marks::Rect::new(rect.left(), rect.top(), rect.right(), rect.bottom()));
-        let bounds = PixelClip::union(self.chrome.drawn_bounds().and_then(|rect| PixelClip::from_points(rect, scale).intersect_target(size)), apart.and_then(|rect| PixelClip::from_points(rect, map_scale).intersect_target(size)));
+        let apart = self.map.apart_bounds().map(|rect| scene_marks::Rect::new(rect.left(), rect.top(), rect.right(), rect.bottom())).and_then(|rect| PixelClip::from_points(rect, map_scale).intersect_target(size));
+        let chrome = match which {
+            FullScreen::Main => Some(&mut self.chrome),
+            FullScreen::PopOut => self.popout_chrome.as_mut(),
+        };
+        let Some(chrome) = chrome else { return };
+        let bounds = PixelClip::union(chrome.drawn_bounds().and_then(|rect| PixelClip::from_points(rect, scale).intersect_target(size)), apart);
         let held = self.overlaying.as_ref().and_then(|held| held.drawn);
         let Some(dirty) = PixelClip::union(bounds, held) else { return };
         let (device, queue) = (self.gpu.map.device.clone(), self.gpu.map.queue.clone());
@@ -5636,7 +5592,14 @@ impl Shell {
         }
         let Some(held) = self.overlaying.as_mut() else { return };
         let mut apart_pass = crate::headless::draw::MapApart(&mut self.map);
-        let layers: Vec<Layer<'_>> = vec![Layer::Sprite { pass: &mut apart_pass, clip: None }, Layer::Above { renderer: 0 }, Layer::Chrome(&mut self.chrome)];
+        let mut layers: Vec<Layer<'_>> = vec![Layer::Sprite { pass: &mut apart_pass, clip: None }];
+        if which == FullScreen::Main {
+            layers.push(Layer::Above { renderer: 0 });
+        }
+        if let Some(id) = menus {
+            layers.push(Layer::Scene { renderer: 0, backdrop: false, only: Some(vec![id]), clip: None });
+        }
+        layers.push(Layer::Chrome(chrome));
         let passes = DrawPasses { canvas_clear: Some(scene_style::Colour::TRANSPARENT), renderers: vec![&mut self.renderer], layers };
         let drawn = DrawLayout::screen(size, scale).and_then(|layout| crate::headless::draw::draw_frame(&device, &queue, &DrawTarget { texture: &held.texture, layout, frame: app_capture::capture::FrameKey::screen(self.counts.frames) }, passes));
         if let Err(why) = drawn {
@@ -5846,24 +5809,31 @@ impl Shell {
         app_base::usage::used(&before, &after).contains(&key)
     }
 
-    fn paint_menus(&mut self) {
-        let has = self.chrome.has_menus();
-        if !has && (self.menu_scene.is_none() || self.menu_empty) {
+    fn paint_menus(&mut self, which: FullScreen, size: [u32; 2], pixels_per_point: f32) {
+        let popout = which == FullScreen::PopOut;
+        let chrome = if popout { self.popout_chrome.as_ref() } else { Some(&self.chrome) };
+        let Some(chrome) = chrome else { return };
+        let has = chrome.has_menus();
+        let held = if popout { &self.popout_menu_scene } else { &self.menu_scene };
+        if !has && (held.is_none() || (!popout && self.menu_empty)) {
             return;
         }
         let collected = self.collected();
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art).collecting(&collected);
-        let (build, wants) = self.chrome.build_menus(&cx, self.pixels_per_point);
-        let full = scene_marks::Rect::new(0.0, 0.0, self.size[0] as f32, self.size[1] as f32);
-        let placement = scene_render::Placement { rect: full, layer: scene_render::Layer::Overlay };
-        if self.menu_scene.is_none()
+        let (build, wants) = chrome.build_menus(&cx, pixels_per_point);
+        let layer = if popout { scene_render::Layer::Detached } else { scene_render::Layer::Overlay };
+        let placement = scene_render::Placement { rect: scene_marks::Rect::new(0.0, 0.0, size[0] as f32, size[1] as f32), layer };
+        let held = if popout { &mut self.popout_menu_scene } else { &mut self.menu_scene };
+        if held.is_none()
             && let Ok(id) = self.renderer.add_widget(placement)
         {
-            self.menu_scene = Some((id, scene_marks::Scene::new()));
+            *held = Some((id, scene_marks::Scene::new()));
         }
-        let Some((id, scene)) = self.menu_scene.as_mut() else { return };
-        if has {
+        let Some((id, scene)) = held.as_mut() else { return };
+        if has || popout {
             let _ = self.renderer.set_placement(*id, placement);
+        }
+        if has && !popout {
             let _ = self.renderer.raise(*id);
         }
         scene.reconcile(build, scene_marks::Fades::NONE);
@@ -5873,7 +5843,9 @@ impl Shell {
         {
             self.post(About::Fact(FRAME.into()), why.to_string(), Dismissal::ByUser);
         }
-        self.menu_empty = !has;
+        if !popout {
+            self.menu_empty = !has;
+        }
         self.frame_wants.extend(wants);
     }
 
@@ -6006,7 +5978,7 @@ impl Shell {
         if open && !over_chrome && out.platform.cursor_icon == egui::CursorIcon::Default {
             out.platform.cursor_icon = self.map_cursor;
         }
-        self.paint_popout_menus(frame.size, chrome_ppp);
+        self.paint_menus(FullScreen::PopOut, frame.size, chrome_ppp);
         let mut output = crate::popout::PopOutOutput { platform: Some(out.platform), drawn: false };
         let apart = full_screen && crate::overlay_window::NATIVE;
         let menus = self.popout_menu_scene.as_ref().map(|(id, _)| *id);
@@ -6034,79 +6006,9 @@ impl Shell {
             }
         }
         if apart {
-            self.draw_popout_overlay(frame.size, (chrome_ppp, frame.pixels_per_point), menus);
+            self.draw_overlay(FullScreen::PopOut, frame.size, (chrome_ppp, frame.pixels_per_point), menus);
         }
         output
-    }
-
-    fn paint_popout_menus(&mut self, size: [u32; 2], pixels_per_point: f32) {
-        let Some(chrome) = self.popout_chrome.as_ref() else { return };
-        if !chrome.has_menus() && self.popout_menu_scene.is_none() {
-            return;
-        }
-        let collected = self.collected();
-        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art).collecting(&collected);
-        let (build, wants) = chrome.build_menus(&cx, pixels_per_point);
-        let placement = scene_render::Placement { rect: scene_marks::Rect::new(0.0, 0.0, size[0] as f32, size[1] as f32), layer: scene_render::Layer::Detached };
-        if self.popout_menu_scene.is_none()
-            && let Ok(id) = self.renderer.add_widget(placement)
-        {
-            self.popout_menu_scene = Some((id, scene_marks::Scene::new()));
-        }
-        let Some((id, scene)) = self.popout_menu_scene.as_mut() else { return };
-        let _ = self.renderer.set_placement(*id, placement);
-        scene.reconcile(build, scene_marks::Fades::NONE);
-        let patch = scene.patch();
-        if !patch.is_empty()
-            && let Err(why) = self.renderer.apply(*id, &patch)
-        {
-            self.post(About::Fact(FRAME.into()), why.to_string(), Dismissal::ByUser);
-        }
-        self.frame_wants.extend(wants);
-    }
-
-    fn draw_popout_overlay(&mut self, size: [u32; 2], (scale, window): (f32, f32), menus: Option<scene_render::WidgetId>) {
-        use crate::headless::draw::{DrawLayout, DrawPasses, DrawTarget, Layer, PixelClip};
-        let map_scale = window;
-        let apart = self.map.apart_bounds().map(|rect| scene_marks::Rect::new(rect.left(), rect.top(), rect.right(), rect.bottom())).and_then(|rect| PixelClip::from_points(rect, map_scale).intersect_target(size));
-        let Some(chrome) = self.popout_chrome.as_mut() else { return };
-        let bounds = PixelClip::union(chrome.drawn_bounds().and_then(|rect| PixelClip::from_points(rect, scale).intersect_target(size)), apart);
-        let held = self.overlaying.as_ref().and_then(|held| held.drawn);
-        let Some(dirty) = PixelClip::union(bounds, held) else { return };
-        let (device, queue) = (self.gpu.map.device.clone(), self.gpu.map.queue.clone());
-        if self.overlaying.as_ref().is_none_or(|held| [held.texture.width(), held.texture.height()] != size) {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("full-screen controls"),
-                size: wgpu::Extent3d { width: size[0].max(1), height: size[1].max(1), depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.gpu.format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            });
-            self.overlaying = Some(Overlaying { texture, drawn: None });
-        }
-        let Some(held) = self.overlaying.as_mut() else { return };
-        let mut apart_pass = crate::headless::draw::MapApart(&mut self.map);
-        let mut layers: Vec<Layer<'_>> = vec![Layer::Sprite { pass: &mut apart_pass, clip: None }];
-        if let Some(id) = menus {
-            layers.push(Layer::Scene { renderer: 0, backdrop: false, only: Some(vec![id]), clip: None });
-        }
-        layers.push(Layer::Chrome(chrome));
-        let passes = DrawPasses { canvas_clear: Some(scene_style::Colour::TRANSPARENT), renderers: vec![&mut self.renderer], layers };
-        let drawn = DrawLayout::screen(size, scale).and_then(|layout| crate::headless::draw::draw_frame(&device, &queue, &DrawTarget { texture: &held.texture, layout, frame: app_capture::capture::FrameKey::screen(self.counts.frames) }, passes));
-        if let Err(why) = drawn {
-            self.post(About::Fact(FRAME.into()), undrawn("The full-screen controls", &why), Dismissal::ByUser);
-            return;
-        }
-        match crate::headless::read_premultiplied(&self.gpu, &held.texture, dirty) {
-            Ok(bgra) => {
-                held.drawn = bounds;
-                self.overlay_pixels = Some(crate::overlay_window::Pixels { surface: size, dirty: crate::overlay_window::Painted { origin: [dirty.x, dirty.y], size: [dirty.width, dirty.height] }, bgra });
-            }
-            Err(why) => self.post(About::Fact(FRAME.into()), format!("The full-screen controls couldn’t be read back: {why}"), Dismissal::ByUser),
-        }
     }
 
     pub fn take_popout_window_asks(&mut self) -> Vec<crate::chrome::WindowAsk> {
@@ -6452,10 +6354,7 @@ impl Shell {
         let pressed_game = self.battle_pressed.is_some_and(|(pressed, hit)| pressed == id && hit == Hit::Game);
         match event {
             egui::Event::PointerButton { pos, button, pressed: true, modifiers } => {
-                for popup in self.app.details().windows().iter().filter(|window| window.fit == app_state::details::Fit::Popup && window.id != id).map(|window| window.id).collect::<Vec<_>>() {
-                    self.act(AppEvent::Details(DetailsEvent::Close(popup)));
-                }
-                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+                self.window_press(id);
                 let hit = self.battle_hit(id, px(*pos));
                 self.battle_pressed = hit.map(|hit| (id, hit));
                 let primary = *button == egui::PointerButton::Primary;
@@ -6498,13 +6397,7 @@ impl Shell {
                 }
             }
             egui::Event::PointerMoved(at) => {
-                if let Some((dragged, from)) = self.routing.drag
-                    && dragged == id
-                {
-                    let delta = *at - from;
-                    self.routing.drag = Some((id, *at));
-                    self.act(AppEvent::Details(DetailsEvent::Drag { id, dx: delta.x, dy: delta.y }));
-                } else {
+                if !self.window_drag(id, *at) {
                     let hit = self.battle_hit(id, px(*at));
                     if on_map && hit == Some(Hit::Body) {
                         self.battle_map_input(event);
@@ -6571,39 +6464,77 @@ impl Shell {
 
     fn battle_key(&mut self, id: app_state::details::DetailId, key: egui::Key, modifiers: egui::Modifiers) {
         use egui::Key;
-        let nudge = app_state::details::NUDGE;
         let focus = self.battles.get(id).and_then(|held| held.focus);
-        match key {
-            Key::Escape => self.act(AppEvent::Details(DetailsEvent::Escape)),
-            Key::Tab => {
-                let inside = self.battles.get_mut(id).is_some_and(|held| held.focus_next(modifiers.shift));
-                if !inside {
-                    self.act(AppEvent::Input(InputEvent::Focus(Surface::Chrome)));
+        if !self.window_key(id, key, modifiers, |shell, back| shell.battles.get_mut(id).is_some_and(|held| held.focus_next(back))) {
+            match key {
+                Key::Enter | Key::Space if focus.is_some_and(crate::details::battle::presses) => {
+                    if let Some(hit) = focus {
+                        self.press_battle(id, hit);
+                    }
                 }
-            }
-            Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if modifiers.ctrl => {
-                let (dx, dy) = match key {
-                    Key::ArrowLeft => (-nudge, 0.0),
-                    Key::ArrowRight => (nudge, 0.0),
-                    Key::ArrowUp => (0.0, -nudge),
-                    _ => (0.0, nudge),
-                };
-                self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy }));
-            }
-            Key::Home if modifiers.ctrl => self.act(AppEvent::Details(DetailsEvent::Home(id))),
-            Key::Enter | Key::Space if focus.is_some_and(crate::details::battle::presses) => {
-                if let Some(hit) = focus {
-                    self.press_battle(id, hit);
-                }
-            }
-            _ => {
-                let play = app_state::keys::Chord::of(crate::input::key(key), crate::input::mods(modifiers)).is_some_and(|chord| self.app.keymap().chords(app_state::keys::Action::Play).contains(&chord));
-                if let Some(held) = self.battles.get_mut(id) {
-                    held.key(key, modifiers.shift, play);
+                _ => {
+                    let play = app_state::keys::Chord::of(crate::input::key(key), crate::input::mods(modifiers)).is_some_and(|chord| self.app.keymap().chords(app_state::keys::Action::Play).contains(&chord));
+                    if let Some(held) = self.battles.get_mut(id) {
+                        held.key(key, modifiers.shift, play);
+                    }
                 }
             }
         }
         self.redraw = true;
+    }
+
+    fn window_press(&mut self, id: app_state::details::DetailId) {
+        for popup in self.app.details().windows().iter().filter(|window| window.fit == app_state::details::Fit::Popup && window.id != id).map(|window| window.id).collect::<Vec<_>>() {
+            self.act(AppEvent::Details(DetailsEvent::Close(popup)));
+        }
+        self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+    }
+
+    fn window_drag(&mut self, id: app_state::details::DetailId, at: egui::Pos2) -> bool {
+        let Some((_, from)) = self.routing.drag.filter(|(dragged, _)| *dragged == id) else { return false };
+        let delta = at - from;
+        self.routing.drag = Some((id, at));
+        self.act(AppEvent::Details(DetailsEvent::Drag { id, dx: delta.x, dy: delta.y }));
+        true
+    }
+
+    fn window_wheel(&mut self, id: app_state::details::DetailId, unit: egui::MouseWheelUnit, dy: f32, line: f32, scroll: impl FnOnce(&mut Self, f32, bool) -> bool) {
+        let ppp = self.pixels_per_point;
+        let page = self.app.details().window(id).map_or(line, |window| window.rect.h * ppp);
+        match unit {
+            egui::MouseWheelUnit::Point => scroll(self, -dy * ppp, false),
+            egui::MouseWheelUnit::Line => scroll(self, -dy * line, true),
+            egui::MouseWheelUnit::Page => scroll(self, -dy * page, true),
+        };
+        self.redraw = true;
+    }
+
+    fn window_key(&mut self, id: app_state::details::DetailId, key: egui::Key, modifiers: egui::Modifiers, focus_next: impl FnOnce(&mut Self, bool) -> bool) -> bool {
+        use egui::Key;
+        let nudge = app_state::details::NUDGE;
+        let (dx, dy) = match key {
+            Key::Escape => {
+                self.act(AppEvent::Details(DetailsEvent::Escape));
+                return true;
+            }
+            Key::Tab => {
+                if !focus_next(self, modifiers.shift) {
+                    self.act(AppEvent::Input(InputEvent::Focus(Surface::Chrome)));
+                }
+                return true;
+            }
+            Key::Home if modifiers.ctrl => {
+                self.act(AppEvent::Details(DetailsEvent::Home(id)));
+                return true;
+            }
+            Key::ArrowLeft if modifiers.ctrl => (-nudge, 0.0),
+            Key::ArrowRight if modifiers.ctrl => (nudge, 0.0),
+            Key::ArrowUp if modifiers.ctrl => (0.0, -nudge),
+            Key::ArrowDown if modifiers.ctrl => (0.0, nudge),
+            _ => return false,
+        };
+        self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy }));
+        true
     }
 
     pub(crate) fn any_scrolling(&self) -> bool {
@@ -6696,13 +6627,7 @@ impl Shell {
     }
 
     pub fn detail_census(&self) -> crate::details::Census {
-        let (rows, battles, games, leaders) = (self.details.census(), self.battles.census(), self.games.census(), self.leaders.census());
-        crate::details::Census {
-            windows: rows.windows + battles.windows + games.windows + leaders.windows,
-            targets: rows.targets + battles.targets + games.targets + leaders.targets,
-            gpu_bytes: rows.gpu_bytes + battles.gpu_bytes + games.gpu_bytes + leaders.gpu_bytes,
-            cpu_bytes: rows.cpu_bytes + battles.cpu_bytes + games.cpu_bytes + leaders.cpu_bytes,
-        }
+        self.details.census().plus(self.battles.census()).plus(self.games.census()).plus(self.leaders.census())
     }
 
     fn leaders_pass(&mut self) {
@@ -6834,10 +6759,7 @@ impl Shell {
         let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
         match event {
             egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => {
-                for popup in self.app.details().windows().iter().filter(|window| window.fit == app_state::details::Fit::Popup && window.id != id).map(|window| window.id).collect::<Vec<_>>() {
-                    self.act(AppEvent::Details(DetailsEvent::Close(popup)));
-                }
-                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+                self.window_press(id);
                 let hit = self.leader_hit(id, px(*pos));
                 if hit.is_none_or(|hit| !hit.presses()) && self.leaders.close_menu(id) {
                     self.redraw = true;
@@ -6862,30 +6784,12 @@ impl Shell {
                 if self.leaders.hover(id, Some(px(*at))) {
                     self.redraw = true;
                 }
-                if let Some((dragged, from)) = self.routing.drag
-                    && dragged == id
-                {
-                    let delta = *at - from;
-                    self.routing.drag = Some((id, *at));
-                    self.act(AppEvent::Details(DetailsEvent::Drag { id, dx: delta.x, dy: delta.y }));
+                if self.window_drag(id, *at) {
                     self.redraw = true;
                 }
             }
             egui::Event::MouseWheel { unit, delta, .. } => {
-                let step = self.measures.dossier_line;
-                match unit {
-                    egui::MouseWheelUnit::Point => {
-                        self.leaders.scroll_by(id, -delta.y * ppp);
-                    }
-                    egui::MouseWheelUnit::Line => {
-                        self.leaders.scroll_smooth_by(id, -delta.y * step);
-                    }
-                    egui::MouseWheelUnit::Page => {
-                        let page = self.app.details().window(id).map_or(step, |window| window.rect.h * ppp);
-                        self.leaders.scroll_smooth_by(id, -delta.y * page);
-                    }
-                }
-                self.redraw = true;
+                self.window_wheel(id, *unit, delta.y, self.measures.dossier_line, |shell, by, smooth| if smooth { shell.leaders.scroll_smooth_by(id, by) } else { shell.leaders.scroll_by(id, by) });
             }
             egui::Event::PointerGone => {
                 if self.leaders.hover(id, None) {
@@ -6899,51 +6803,32 @@ impl Shell {
 
     fn leader_key(&mut self, id: app_state::details::DetailId, key: egui::Key, modifiers: egui::Modifiers) {
         use egui::Key;
-        let nudge = app_state::details::NUDGE;
         let step = self.measures.dossier_line;
         let focus = self.leaders.get(id).and_then(|held| held.focus);
-        match key {
-            Key::Escape => {
-                if !self.leaders.close_menu(id) {
-                    self.act(AppEvent::Details(DetailsEvent::Escape));
+        let closed = key == Key::Escape && self.leaders.close_menu(id);
+        if !closed && !self.window_key(id, key, modifiers, |shell, back| shell.leaders.get_mut(id).is_some_and(|held| held.focus_next(back))) {
+            match key {
+                Key::ArrowDown => {
+                    self.leaders.scroll_by(id, step);
                 }
-            }
-            Key::Tab => {
-                let inside = self.leaders.get_mut(id).is_some_and(|held| held.focus_next(modifiers.shift));
-                if !inside {
-                    self.act(AppEvent::Input(InputEvent::Focus(Surface::Chrome)));
+                Key::ArrowUp => {
+                    self.leaders.scroll_by(id, -step);
                 }
-            }
-            Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if modifiers.ctrl => {
-                let (dx, dy) = match key {
-                    Key::ArrowLeft => (-nudge, 0.0),
-                    Key::ArrowRight => (nudge, 0.0),
-                    Key::ArrowUp => (0.0, -nudge),
-                    _ => (0.0, nudge),
-                };
-                self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy }));
-            }
-            Key::Home if modifiers.ctrl => self.act(AppEvent::Details(DetailsEvent::Home(id))),
-            Key::ArrowDown => {
-                self.leaders.scroll_by(id, step);
-            }
-            Key::ArrowUp => {
-                self.leaders.scroll_by(id, -step);
-            }
-            Key::PageDown | Key::PageUp => {
-                let page = self.app.details().window(id).map_or(step, |window| window.rect.h * self.pixels_per_point - step);
-                self.leaders.scroll_by(id, if key == Key::PageDown { page } else { -page });
-            }
-            Key::Home => self.leaders.scroll_to(id, 0.0),
-            Key::End => {
-                self.leaders.scroll_by(id, f32::MAX / 4.0);
-            }
-            Key::Enter | Key::Space => {
-                if let Some(hit) = focus.filter(|hit| hit.presses()) {
-                    self.press_leader(id, hit);
+                Key::PageDown | Key::PageUp => {
+                    let page = self.app.details().window(id).map_or(step, |window| window.rect.h * self.pixels_per_point - step);
+                    self.leaders.scroll_by(id, if key == Key::PageDown { page } else { -page });
                 }
+                Key::Home => self.leaders.scroll_to(id, 0.0),
+                Key::End => {
+                    self.leaders.scroll_by(id, f32::MAX / 4.0);
+                }
+                Key::Enter | Key::Space => {
+                    if let Some(hit) = focus.filter(|hit| hit.presses()) {
+                        self.press_leader(id, hit);
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
         self.redraw = true;
     }
@@ -7095,17 +6980,18 @@ impl Shell {
         true
     }
 
+    fn detail_hit(&self, id: app_state::details::DetailId, px: [f32; 2]) -> Option<crate::details::Part> {
+        self.details.at(self.app.details(), px).filter(|(_, over, _)| *over == id).map(|(_, _, part)| part)
+    }
+
     fn detail_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
         use crate::details::Part;
         let ppp = self.pixels_per_point;
         let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
         match event {
             egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => {
-                let part = self.details.at(self.app.details(), px(*pos)).filter(|(over, _)| *over == id).map(|(_, part)| part);
-                for popup in self.app.details().windows().iter().filter(|window| window.fit == app_state::details::Fit::Popup && window.id != id).map(|window| window.id).collect::<Vec<_>>() {
-                    self.act(AppEvent::Details(DetailsEvent::Close(popup)));
-                }
-                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+                let part = self.detail_hit(id, px(*pos));
+                self.window_press(id);
                 self.routing.pressed = part.map(|part| (id, part));
                 if part == Some(Part::Title) {
                     self.routing.drag = Some((id, *pos));
@@ -7113,7 +6999,7 @@ impl Shell {
             }
             egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => {
                 self.routing.drag = None;
-                let over = self.details.at(self.app.details(), px(*pos)).filter(|(over, _)| *over == id).map(|(_, part)| part);
+                let over = self.detail_hit(id, px(*pos));
                 if let Some((pressed, part)) = self.routing.pressed.take()
                     && pressed == id
                     && over == Some(part)
@@ -7123,38 +7009,20 @@ impl Shell {
                 }
             }
             egui::Event::PointerMoved(at) => {
-                if let Some((dragged, from)) = self.routing.drag
-                    && dragged == id
-                {
-                    let delta = *at - from;
-                    self.routing.drag = Some((id, *at));
-                    self.act(AppEvent::Details(DetailsEvent::Drag { id, dx: delta.x, dy: delta.y }));
+                if self.window_drag(id, *at) {
                     self.redraw = true;
                 } else {
-                    let over = self.details.at(self.app.details(), px(*at)).filter(|(over, part)| *over == id && match part {
+                    let over = self.detail_hit(id, px(*at)).filter(|part| match part {
                         Part::Close => true,
                         Part::Row(row) => self.reader_windows.link(id, *row).is_some(),
                         Part::Title | Part::Body => false,
                     });
-                    self.redraw |= self.details.hover(over);
+                    self.redraw |= self.details.hover(over.map(|part| (id, part)));
                 }
             }
             egui::Event::PointerGone => self.redraw |= self.details.hover(None),
             egui::Event::MouseWheel { unit, delta, .. } => {
-                let line = self.measures.detail_row;
-                match unit {
-                    egui::MouseWheelUnit::Point => {
-                        self.details.scroll_by(id, -delta.y * ppp);
-                    }
-                    egui::MouseWheelUnit::Line => {
-                        self.details.scroll_smooth_by(id, -delta.y * line);
-                    }
-                    egui::MouseWheelUnit::Page => {
-                        let page = self.app.details().window(id).map_or(line, |window| window.rect.h * ppp);
-                        self.details.scroll_smooth_by(id, -delta.y * page);
-                    }
-                }
-                self.redraw = true;
+                self.window_wheel(id, *unit, delta.y, self.measures.detail_row, |shell, by, smooth| if smooth { shell.details.scroll_smooth_by(id, by) } else { shell.details.scroll_by(id, by) });
             }
             egui::Event::Key { key, pressed: true, modifiers, .. } => self.detail_key(id, *key, *modifiers),
             _ => {}
@@ -7164,58 +7032,46 @@ impl Shell {
     fn detail_key(&mut self, id: app_state::details::DetailId, key: egui::Key, modifiers: egui::Modifiers) {
         use crate::details::Part;
         use egui::Key;
-        let nudge = app_state::details::NUDGE;
         let rows = self.details.facts(id).map_or(0, |facts| facts.rows.len());
         let line = self.measures.detail_row;
         let focused = self.details.focused(id);
-        match key {
-            Key::Escape => self.act(AppEvent::Details(DetailsEvent::Escape)),
-            Key::Tab if modifiers.shift => self.act(AppEvent::Input(InputEvent::Focus(Surface::Chrome))),
-            Key::Tab => {
-                let next = match focused {
-                    None => Some(Part::Close),
-                    Some(Part::Close) if rows > 0 => Some(Part::Row(0)),
-                    Some(Part::Row(at)) if at + 1 < rows => Some(Part::Row(at + 1)),
-                    _ => None,
-                };
-                self.details.focus(id, next);
-                if next.is_none() {
-                    self.act(AppEvent::Input(InputEvent::Focus(Surface::Chrome)));
+        let tab = |shell: &mut Self, back: bool| {
+            let next = match focused {
+                _ if back => return false,
+                None => Some(Part::Close),
+                Some(Part::Close) if rows > 0 => Some(Part::Row(0)),
+                Some(Part::Row(at)) if at + 1 < rows => Some(Part::Row(at + 1)),
+                _ => None,
+            };
+            shell.details.focus(id, next);
+            next.is_some()
+        };
+        if !self.window_key(id, key, modifiers, tab) {
+            match key {
+                Key::ArrowDown | Key::ArrowUp if rows > 0 => {
+                    let at = match (focused, key) {
+                        (Some(Part::Row(at)), Key::ArrowDown) => (at + 1).min(rows - 1),
+                        (Some(Part::Row(at)), _) => at.saturating_sub(1),
+                        (_, Key::ArrowDown) => 0,
+                        _ => rows - 1,
+                    };
+                    self.details.focus(id, Some(Part::Row(at)));
                 }
-            }
-            Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if modifiers.ctrl => {
-                let (dx, dy) = match key {
-                    Key::ArrowLeft => (-nudge, 0.0),
-                    Key::ArrowRight => (nudge, 0.0),
-                    Key::ArrowUp => (0.0, -nudge),
-                    _ => (0.0, nudge),
-                };
-                self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy }));
-            }
-            Key::Home if modifiers.ctrl => self.act(AppEvent::Details(DetailsEvent::Home(id))),
-            Key::ArrowDown | Key::ArrowUp if rows > 0 => {
-                let at = match (focused, key) {
-                    (Some(Part::Row(at)), Key::ArrowDown) => (at + 1).min(rows - 1),
-                    (Some(Part::Row(at)), _) => at.saturating_sub(1),
-                    (_, Key::ArrowDown) => 0,
-                    _ => rows - 1,
-                };
-                self.details.focus(id, Some(Part::Row(at)));
-            }
-            Key::PageDown | Key::PageUp => {
-                let page = self.app.details().window(id).map_or(line, |window| window.rect.h * self.pixels_per_point - 2.0 * line);
-                self.details.scroll_by(id, if key == Key::PageDown { page } else { -page });
-            }
-            Key::Home => self.details.scroll_to(id, 0.0),
-            Key::End => {
-                self.details.scroll_by(id, f32::MAX / 4.0);
-            }
-            Key::Enter | Key::Space => {
-                if let Some(part @ (Part::Close | Part::Row(_))) = focused {
-                    self.press_detail(id, part);
+                Key::PageDown | Key::PageUp => {
+                    let page = self.app.details().window(id).map_or(line, |window| window.rect.h * self.pixels_per_point - 2.0 * line);
+                    self.details.scroll_by(id, if key == Key::PageDown { page } else { -page });
                 }
+                Key::Home => self.details.scroll_to(id, 0.0),
+                Key::End => {
+                    self.details.scroll_by(id, f32::MAX / 4.0);
+                }
+                Key::Enter | Key::Space => {
+                    if let Some(part @ (Part::Close | Part::Row(_))) = focused {
+                        self.press_detail(id, part);
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
         self.redraw = true;
     }
@@ -7404,7 +7260,7 @@ impl Shell {
 
     fn detail_at(&self, px: [f32; 2]) -> Option<app_state::details::DetailId> {
         let details = self.app.details();
-        let rows = self.details.at(details, px).and_then(|(id, _)| details.windows().iter().position(|window| window.id == id).map(|index| (index, id)));
+        let rows = self.details.at(details, px).map(|(index, id, _)| (index, id));
         let battles = self.battles.at(details, px).map(|(index, id, _)| (index, id));
         let games = self.games.at(details, px).map(|(index, id, _)| (index, id));
         let leaders = self.leaders.at(details, px).map(|(index, id, _)| (index, id));
@@ -7780,6 +7636,8 @@ impl Shell {
 
     fn intents(&mut self, from: Option<usize>, intents: Vec<widget_core::Intent>) {
         use app_state::frame::FramesEvent;
+        use widget_core::body::Action;
+        use widget_core::{FrameControl, Intent};
         let placement = from.and_then(|at| self.dashboard.widgets().get(at)).map(|widget| widget.placement);
         let tile = placement.filter(|placement| self.dashboard.map_tiles().contains(placement));
         for intent in intents {
@@ -7790,23 +7648,24 @@ impl Shell {
                 self.act(event);
                 continue;
             }
-            match classify_intent(intent) {
-                IntentAction::Copy(text) => {
+            if let Some(popover) = intent_popover(&intent) {
+                if let Some(placement) = placement {
+                    self.icon_menu = None;
+                    self.act(AppEvent::Frames(FramesEvent::Open(placement, popover)));
+                }
+                continue;
+            }
+            match intent {
+                Intent::Copy { text } => {
                     self.chrome.context().copy_text(text.clone());
                     self.copied = Some(text);
                 }
-                IntentAction::OpenDetail(open) => self.open_detail(placement, open),
-                IntentAction::Announce(text) => {
+                Intent::OpenDetail(open) => self.open_detail(placement, open),
+                Intent::Announce(text) => {
                     self.announcement = Some(text);
                     self.redraw = true;
                 }
-                IntentAction::OpenPopover(popover) => {
-                    if let Some(placement) = placement {
-                        self.icon_menu = None;
-                        self.act(AppEvent::Frames(FramesEvent::Open(placement, popover)));
-                    }
-                }
-                IntentAction::ChooseColumns => {
+                Intent::ChooseColumns => {
                     let lifted = placement.and_then(app_base::stack::owner_of).and_then(|(owner, at)| {
                         let stack = app_base::stack::moved(self.app.pages().placement(owner)?, at, 0);
                         self.act(AppEvent::Frames(FramesEvent::Set(owner, app_state::layout::Change::Stack(stack))));
@@ -7818,13 +7677,13 @@ impl Shell {
                         self.act(AppEvent::Frames(FramesEvent::Open(placement, app_state::frame::Popover::Settings)));
                     }
                 }
-                IntentAction::Choose => {
+                Intent::State(Action::Choose(_)) => {
                     if let Some((placement, entry)) = placement.and_then(|placement| Some((placement, self.app.pages().placement(placement)?))) {
                         self.icon_menu = None;
                         self.act(AppEvent::Frames(FramesEvent::Open(placement, choose_popover(&entry.view))));
                     }
                 }
-                IntentAction::OpenIconMenu { at: (x, y) } => {
+                Intent::IconMenu { at: (x, y) } => {
                     if let (Some(index), Some(placement)) = (from, placement)
                         && let Some(widget) = self.dashboard.widgets().get(index)
                         && let Some(entry) = self.app.pages().placement(placement)
@@ -7840,30 +7699,30 @@ impl Shell {
                         self.redraw = true;
                     }
                 }
-                IntentAction::Retry => {
+                Intent::State(Action::Retry(_)) => {
                     if let Some(at) = from {
                         self.retry_widget(at);
                         self.redraw = true;
                     }
                 }
-                IntentAction::ShowDetails(technical) => {
+                Intent::State(Action::Details { technical }) => {
                     let title = from.and_then(|at| self.dashboard.widgets().get(at)).map_or_else(|| "Widget".to_owned(), |widget| widget.title.clone());
                     self.detail_modal = Some(crate::chrome::FailureDetail { title, detail: technical });
                     self.redraw = true;
                 }
-                IntentAction::Collect { into, option, key } => {
+                Intent::Collect { into, option, key } => {
                     if let Some(source) = placement {
                         self.act(AppEvent::Pages(app_state::pages::PagesEvent::Collect { source, kind: into.to_string(), option: option.to_string(), key: key.to_string() }));
                     }
                 }
-                IntentAction::Rows(option, keys) => {
+                Intent::Rows { option, keys } => {
                     if let Some(placement) = placement {
                         let keys: Vec<String> = keys.iter().map(|key| key.to_string()).collect();
                         let value = if &*option == views::common::COUNTRIES.name { app_state::layout::OptionValue::Countries(keys) } else { app_state::layout::OptionValue::Rows(keys) };
                         self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(placement, app_state::layout::Change::Option(option.to_string(), value))));
                     }
                 }
-                IntentAction::Pick { option, set } => {
+                Intent::State(Action::Pick(widget_core::body::Pick { option, set, .. })) => {
                     if let Some((placement, entry)) = placement.and_then(|placement| Some((placement, self.app.pages().placement(placement)?))) {
                         let kind = crate::catalogue::find(&entry.view).and_then(|view| view.options.iter().find(|spec| *spec.name == *option)).map(|spec| spec.kind.plain());
                         if let Some(value) = picked(&set, kind) {
@@ -7871,12 +7730,12 @@ impl Shell {
                         }
                     }
                 }
-                IntentAction::Expand => {
+                Intent::Control(FrameControl::Expand) => {
                     if let Some(placement) = placement {
                         self.act(AppEvent::Expand(app_state::frame::Expand::Toggle(placement)));
                     }
                 }
-                IntentAction::ChromeOnly => {}
+                _ => {}
             }
         }
     }
@@ -9003,8 +8862,8 @@ impl Shell {
                         Ok(to) => CampaignEvent::Repointed { token, to },
                         Err(why) => CampaignEvent::NotRepointed { token, why },
                     };
-                    Done::Moved { role, event }
-                }, move |why| Done::Moved { role, event: CampaignEvent::NotRepointed { token, why } });
+                    Done::App(Box::new(AppEvent::Campaign(role, event)))
+                }, move |why| Done::App(Box::new(AppEvent::Campaign(role, CampaignEvent::NotRepointed { token, why }))));
             }
             AppEffect::Campaign(role, CampaignEffect::Repoint { path, .. }) => {
                 if let Some(reader) = self.readers.get(&role) {
@@ -9103,7 +8962,7 @@ impl Shell {
             AppEffect::Library(LibraryEffect::List { token, folder }) => self.lists_run(token, folder),
             AppEffect::Edits(app_state::library::EditsEffect::Run { token, job }) => {
                 let settings = self.folders.recorder_settings.clone();
-                self.pool.run(move || Done::Edited { token, result: crate::library_controls::run(&job, &settings) }, move |why| Done::Edited { token, result: Err(why) });
+                self.pool.run(move || Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: crate::library_controls::run(&job, &settings) }))), move |why| Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: Err(why) }))));
             }
             AppEffect::Layouts(SaveEffect::Write { token, document }) => self.write(Doc::Layouts, token, *document),
             AppEffect::Settings(SaveEffect::Write { token, document }) => {
@@ -9117,7 +8976,7 @@ impl Shell {
             }
             AppEffect::CheckFolders { token, folders } => {
                 let (roots, protection) = (self.folders.roots.clone(), crate::publish::Protection::of(Vec::new(), &folders, self.app.session()));
-                self.pool.run(move || Done::FoldersChecked { token, refused: crate::publish::holding(&roots, &protection) }, move |why| Done::FoldersChecked { token, refused: Some(why) });
+                self.pool.run(move || Done::App(Box::new(AppEvent::FoldersChecked { token, refused: crate::publish::holding(&roots, &protection) })), move |why| Done::App(Box::new(AppEvent::FoldersChecked { token, refused: Some(why) })));
             }
             AppEffect::Notes(SaveEffect::Write { token, document }) => self.write(Doc::Notes, token, *document),
             AppEffect::Export(effect) => self.export_effect(effect, queue),
@@ -9398,7 +9257,7 @@ impl Shell {
                 };
                 self.step(AppEvent::Library(event), &mut queue);
             }
-            Done::Edited { token, result } => self.step(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result }), &mut queue).map_or((), drop),
+            Done::App(event) => self.step(*event, &mut queue).map_or((), drop),
             Done::Flags(Ok(flags)) => self.step(AppEvent::Edits(app_state::library::EditsEvent::Loaded(flags)), &mut queue).map_or((), drop),
             Done::Flags(Err(why)) => self.post(About::Fact(crate::library_controls::FLAGS.into()), why, Dismissal::ByUser),
             Done::Filed { destination, event, warning } => {
@@ -9648,8 +9507,6 @@ impl Shell {
                     self.redraw = true;
                 }
             }
-            Done::Moved { role, event } => self.step(AppEvent::Campaign(role, event), &mut queue).map_or((), drop),
-            Done::FoldersChecked { token, refused } => self.step(AppEvent::FoldersChecked { token, refused }, &mut queue).map_or((), drop),
             Done::ExportPicked { token, path } => queue.push_back(AppEvent::Export(ExportEvent::Picked { token, path })),
             Done::BattleBackdrop { id, key, result } => match result {
                 Ok(shot) => self.backdrop_drawn(id, key, &shot),
@@ -9904,24 +9761,6 @@ fn saved<T>(token: Token, result: Result<Option<String>, String>) -> SaveEvent<T
 }
 
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum IntentAction {
-    Copy(String),
-    OpenDetail(widget_core::family::Open),
-    Announce(String),
-    OpenPopover(app_state::frame::Popover),
-    ChooseColumns,
-    Choose,
-    OpenIconMenu { at: (i32, i32) },
-    Retry,
-    ShowDetails(String),
-    Rows(Arc<str>, Vec<Arc<str>>),
-    Pick { option: Arc<str>, set: widget_core::body::Set },
-    Collect { into: Arc<str>, option: Arc<str>, key: Arc<str> },
-    Expand,
-    ChromeOnly,
-}
-
 fn picked(set: &widget_core::body::Set, kind: Option<views::OptionKind>) -> Option<app_state::layout::OptionValue> {
     use app_state::layout::OptionValue;
     use widget_core::body::Set;
@@ -9942,38 +9781,18 @@ fn choose_popover(view: &app_state::layout::ViewRef) -> app_state::frame::Popove
     if in_header == Some(true) { app_state::frame::Popover::Measure } else { app_state::frame::Popover::Countries }
 }
 
-fn classify_intent(intent: widget_core::Intent) -> IntentAction {
+fn intent_popover(intent: &widget_core::Intent) -> Option<app_state::frame::Popover> {
     use app_state::frame::Popover;
     use widget_core::body::Action;
     use widget_core::{FrameControl, Intent};
-    match intent {
-        Intent::Copy { text } => IntentAction::Copy(text),
-        Intent::OpenDetail(open) => IntentAction::OpenDetail(open),
-        Intent::Announce(text) => IntentAction::Announce(text),
-        Intent::Drill(_) => IntentAction::ChromeOnly,
-        Intent::Rows { option, keys } => IntentAction::Rows(option, keys),
-        Intent::Collect { into, option, key } => IntentAction::Collect { into, option, key },
-        Intent::ChooseColumns => IntentAction::ChooseColumns,
-        Intent::IconMenu { at } => IntentAction::OpenIconMenu { at },
-        Intent::Control(control) => match control {
-            FrameControl::Menu => IntentAction::OpenPopover(Popover::Settings),
-            FrameControl::Country => IntentAction::OpenPopover(Popover::Countries),
-            FrameControl::Time => IntentAction::OpenPopover(Popover::Time),
-            FrameControl::ViewMenu => IntentAction::OpenPopover(Popover::View),
-            FrameControl::Measure => IntentAction::OpenPopover(Popover::Measure),
-            FrameControl::Expand => IntentAction::Expand,
-            FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Back | FrameControl::Crumb(_) | FrameControl::Total | FrameControl::Scope => IntentAction::ChromeOnly,
-        },
-        Intent::State(action) => match action {
-            Action::ChooseCountry | Action::ChooseCountries => IntentAction::OpenPopover(Popover::Countries),
-            Action::Choose(_) => IntentAction::Choose,
-            Action::Pick(pick) => IntentAction::Pick { option: pick.option, set: pick.set },
-            Action::Back(_) => IntentAction::ChromeOnly,
-            Action::ChangeTime => IntentAction::OpenPopover(Popover::Time),
-            Action::Retry(_) => IntentAction::Retry,
-            Action::Details { technical } => IntentAction::ShowDetails(technical),
-        },
-    }
+    Some(match intent {
+        Intent::Control(FrameControl::Menu) => Popover::Settings,
+        Intent::Control(FrameControl::Country) | Intent::State(Action::ChooseCountry | Action::ChooseCountries) => Popover::Countries,
+        Intent::Control(FrameControl::Time) | Intent::State(Action::ChangeTime) => Popover::Time,
+        Intent::Control(FrameControl::ViewMenu) => Popover::View,
+        Intent::Control(FrameControl::Measure) => Popover::Measure,
+        _ => return None,
+    })
 }
 
 fn widget_wheel_delta(unit: egui::MouseWheelUnit, delta: egui::Vec2, ppp: f32, row_height: f32, zoom: f32, widget: scene_marks::Rect) -> scene_marks::Point {
@@ -10011,43 +9830,10 @@ fn nav(key: egui::Key) -> Option<widget_core::Nav> {
         egui::Key::PageDown => Nav::PageDown,
         egui::Key::Enter | egui::Key::Space => Nav::Activate,
         egui::Key::Escape => Nav::Escape,
-        egui::Key::A => Nav::Char('a'),
-        egui::Key::B => Nav::Char('b'),
-        egui::Key::C => Nav::Char('c'),
-        egui::Key::D => Nav::Char('d'),
-        egui::Key::E => Nav::Char('e'),
-        egui::Key::F => Nav::Char('f'),
-        egui::Key::G => Nav::Char('g'),
-        egui::Key::H => Nav::Char('h'),
-        egui::Key::I => Nav::Char('i'),
-        egui::Key::J => Nav::Char('j'),
-        egui::Key::K => Nav::Char('k'),
-        egui::Key::L => Nav::Char('l'),
-        egui::Key::M => Nav::Char('m'),
-        egui::Key::N => Nav::Char('n'),
-        egui::Key::O => Nav::Char('o'),
-        egui::Key::P => Nav::Char('p'),
-        egui::Key::Q => Nav::Char('q'),
-        egui::Key::R => Nav::Char('r'),
-        egui::Key::S => Nav::Char('s'),
-        egui::Key::T => Nav::Char('t'),
-        egui::Key::U => Nav::Char('u'),
-        egui::Key::V => Nav::Char('v'),
-        egui::Key::W => Nav::Char('w'),
-        egui::Key::X => Nav::Char('x'),
-        egui::Key::Y => Nav::Char('y'),
-        egui::Key::Z => Nav::Char('z'),
-        egui::Key::Num0 => Nav::Char('0'),
-        egui::Key::Num1 => Nav::Char('1'),
-        egui::Key::Num2 => Nav::Char('2'),
-        egui::Key::Num3 => Nav::Char('3'),
-        egui::Key::Num4 => Nav::Char('4'),
-        egui::Key::Num5 => Nav::Char('5'),
-        egui::Key::Num6 => Nav::Char('6'),
-        egui::Key::Num7 => Nav::Char('7'),
-        egui::Key::Num8 => Nav::Char('8'),
-        egui::Key::Num9 => Nav::Char('9'),
-        _ => return None,
+        _ => match key.name().as_bytes() {
+            [only] if only.is_ascii_alphanumeric() => Nav::Char(char::from(only.to_ascii_lowercase())),
+            _ => return None,
+        },
     })
 }
 
@@ -10153,10 +9939,7 @@ impl Shell {
         let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
         match event {
             egui::Event::PointerButton { pos, button, pressed: true, modifiers } => {
-                for popup in self.app.details().windows().iter().filter(|window| window.fit == app_state::details::Fit::Popup && window.id != id).map(|window| window.id).collect::<Vec<_>>() {
-                    self.act(AppEvent::Details(DetailsEvent::Close(popup)));
-                }
-                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+                self.window_press(id);
                 let hit = self.game_hit(id, px(*pos));
                 self.games.pressed = hit.map(|hit| (id, hit));
                 let at = self.games.get(id).and_then(|held| held.at_point(px(*pos)));
@@ -10187,13 +9970,9 @@ impl Shell {
                 }
             }
             egui::Event::PointerMoved(at) => {
-                if let Some((dragged, from)) = self.routing.drag
-                    && dragged == id
+                if !self.window_drag(id, *at)
+                    && let Some(held) = self.games.get_mut(id)
                 {
-                    let delta = *at - from;
-                    self.routing.drag = Some((id, *at));
-                    self.act(AppEvent::Details(DetailsEvent::Drag { id, dx: delta.x, dy: delta.y }));
-                } else if let Some(held) = self.games.get_mut(id) {
                     let point = held.at_point(px(*at));
                     if let Some(point) = point {
                         held.drag_thumb(point);
@@ -10223,39 +10002,23 @@ impl Shell {
     fn game_key(&mut self, id: app_state::details::DetailId, key: egui::Key, modifiers: egui::Modifiers) {
         use crate::details::game::{Hit, actionable};
         use egui::Key;
-        let nudge = app_state::details::NUDGE;
         let focus = self.games.get(id).and_then(|held| held.focus);
         let pressable = self.games.get(id).zip(focus).is_some_and(|(held, focus)| match focus {
             Hit::Close => true,
             Hit::Region(at) => held.regions().get(at).is_some_and(|region| actionable(region) && region.scroll.as_ref().is_none_or(|scroll| scroll.control != viewer::game_windows::GameWindowScrollControl::List)),
             Hit::Body => false,
         });
-        match key {
-            Key::Escape => self.act(AppEvent::Details(DetailsEvent::Escape)),
-            Key::Tab => {
-                let inside = self.games.get_mut(id).is_some_and(|held| held.focus_next(modifiers.shift));
-                if !inside {
-                    self.act(AppEvent::Input(InputEvent::Focus(Surface::Chrome)));
+        if !self.window_key(id, key, modifiers, |shell, back| shell.games.get_mut(id).is_some_and(|held| held.focus_next(back))) {
+            match key {
+                Key::Enter | Key::Space if pressable => {
+                    if let Some(hit) = focus {
+                        self.press_game(id, hit, None, modifiers);
+                    }
                 }
-            }
-            Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if modifiers.ctrl => {
-                let (dx, dy) = match key {
-                    Key::ArrowLeft => (-nudge, 0.0),
-                    Key::ArrowRight => (nudge, 0.0),
-                    Key::ArrowUp => (0.0, -nudge),
-                    _ => (0.0, nudge),
-                };
-                self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy }));
-            }
-            Key::Home if modifiers.ctrl => self.act(AppEvent::Details(DetailsEvent::Home(id))),
-            Key::Enter | Key::Space if pressable => {
-                if let Some(hit) = focus {
-                    self.press_game(id, hit, None, modifiers);
-                }
-            }
-            _ => {
-                if let Some(held) = self.games.get_mut(id) {
-                    held.key(key);
+                _ => {
+                    if let Some(held) = self.games.get_mut(id) {
+                        held.key(key);
+                    }
                 }
             }
         }

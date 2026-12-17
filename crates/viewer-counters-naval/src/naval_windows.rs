@@ -2319,16 +2319,6 @@ fn layout_stamped_arc_flagged(
     }
 }
 
-fn layout_stamped_arc(
-    instance: &Instance,
-    window: &native::Element,
-    resources: &dyn native_gui::Resources,
-    regions: bool,
-    stamp: Option<u64>,
-) -> Result<Option<Arc<Layout>>, Vec<native_gui::Refusal>> {
-    layout_stamped_arc_flagged(instance, window, resources, regions, stamp, None)
-}
-
 fn layout_stamped(
     instance: &Instance,
     window: &native::Element,
@@ -2350,7 +2340,7 @@ fn read_grids(
     stamp: Option<u64>,
 ) -> (Option<Arc<Layout>>, Option<String>) {
     let _profile = viewer_runtime::profiling::span("dc_nu_grid_layout");
-    match layout_stamped_arc(instance, window, resources, false, stamp) {
+    match layout_stamped_arc_flagged(instance, window, resources, false, stamp, None) {
         Ok(laid) => (laid, None),
         Err(refusals) => (
             None,

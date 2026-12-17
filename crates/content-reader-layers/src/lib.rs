@@ -5,8 +5,6 @@ pub mod parallel;
 pub mod script_files;
 pub mod stop;
 pub mod textures;
-#[cfg(feature = "layer-fixtures")]
-pub mod test_support;
 
 pub use content_reader_parser::fields::{invalid as content_error, is_content_error};
 pub use content::{

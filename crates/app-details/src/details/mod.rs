@@ -15,8 +15,10 @@ pub mod projects;
 pub mod reader;
 pub mod reading;
 pub mod war_windows;
+pub mod windows;
 
-pub use host::{Census, Host};
+pub use host::Host;
+pub use windows::Census;
 pub use layout::Part;
 
 use app_state::details::Fit;

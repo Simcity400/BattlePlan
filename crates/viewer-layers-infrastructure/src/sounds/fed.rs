@@ -1,6 +1,6 @@
 
 use super::{Columns, Sounds, TABLES};
-use viewer_layer_core::{layers::{Carried, Settling, Fed as Products, Inputs, Layer, Published, Scope, Scoped, Sight, Upstream, View}, playhead_host::mirror::{Mirror, Mirrors}};
+use viewer_layer_core::{layers::{Settling, Fed as Products, Inputs, Layer, Published, Scope, Scoped, Sight, Upstream, View}, playhead_host::mirror::{Mirror, Mirrors}};
 use playhead::Step;
 use replay_data::Hour;
 use std::{
@@ -67,7 +67,7 @@ fn run(jobs: mpsc::Receiver<Job>, made: landed::Sender<Made>) {
         let product = match job {
             Job::Reset { epoch: of, mut model, mirrors } => {
                 epoch = of;
-                let _ = model.compose(&mirrors);
+                let _ = model.compose_with(&mirrors, &Upstream::new(&[]));
                 work.insert(Work { model, mirrors }).made(epoch, None, 1)
             }
             Job::Frame { epoch: of, .. } if of != epoch => continue,
@@ -210,7 +210,7 @@ impl Layer for SoundsFed {
         self.spec.inputs(view, inputs)
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>) -> io::Result<()> {
         if self.jobs.is_none() {
             let (jobs, receive) = mpsc::channel();
             let (send, made) = landed::channel();
@@ -238,7 +238,7 @@ impl Layer for SoundsFed {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         self.products.applied(step);
     }
 
@@ -273,16 +273,11 @@ impl Layer for SoundsFed {
         Ok(())
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
-        let upstream = Upstream::new(&[]);
-        self.ask(mirrors, &upstream)?;
-        self.join(mirrors, &upstream, settling)
+    fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
+        self.ask(mirrors, upstream)?;
+        self.join(mirrors, upstream, settling)
     }
 
-
-    fn carried(&self) -> Carried {
-        Carried::default()
-    }
 
     fn published(&self) -> Published {
         if self.stopped {
@@ -298,9 +293,5 @@ impl Layer for SoundsFed {
 
     fn held(&self) -> usize {
         self.worker_held + self.waiting.capacity() * 8 + self.scoped.bytes()
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }

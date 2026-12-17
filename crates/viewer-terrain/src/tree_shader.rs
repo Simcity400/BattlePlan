@@ -39,55 +39,44 @@ impl Lit {
         high: bool,
     ) -> io::Result<Self> {
         shader_pipeline::library::with_recorded(effect, |effect| {
-            Self::build(device, effect, format, depth, samples, high)
-        })
-    }
-
-    fn build(
-        device: &wgpu::Device,
-        effect: &Arc<Effect>,
-        format: wgpu::TextureFormat,
-        depth: wgpu::TextureFormat,
-        samples: u32,
-        high: bool,
-    ) -> io::Result<Self> {
-        let name = technique(high);
-        let selection = effect
-            .select(name)
-            .map_err(refuse)?
-            .ok_or_else(|| refuse(format!("{name} absent; retained program unavailable")))?;
-        let compiled = effect.compiled(selection.index).map_err(refuse)?;
-        let texel_reads = viewer_scene_base::shadow::texel_reads(&compiled, SHADOW_SLOT, name);
-        let mut state =
-            gpu::State::authored(&effect.source, &effect.source.techniques[selection.index])
+            let name = technique(high);
+            let selection = effect
+                .select(name)
+                .map_err(refuse)?
+                .ok_or_else(|| refuse(format!("{name} absent; retained program unavailable")))?;
+            let compiled = effect.compiled(selection.index).map_err(refuse)?;
+            let texel_reads = viewer_scene_base::shadow::texel_reads(&compiled, SHADOW_SLOT, name);
+            let mut state =
+                gpu::State::authored(&effect.source, &effect.source.techniques[selection.index])
+                    .map_err(refuse)?;
+            state
+                .samplers
+                .retain(|key, _| (0..16).any(|slot| *key == binding(slot, Stage::Pixel)));
+            let mut pass = gpu::Pass::packed(&compiled, &state, format, samples);
+            pass.vertices = viewer_scene_base::tree_caster::vertex_layouts(&compiled.vertex.inputs)?;
+            let raster = RasterizerState::default();
+            pass.primitive = gpu::primitive(&raster, wgpu::PrimitiveTopology::TriangleList).0;
+            pass.depth_stencil =
+                Some(gpu::depth_stencil(&DepthStencilState::default(), &raster, depth).0);
+            let pipeline = gpu::Cache::default()
+                .get_pass(device, &selection, &state, &pass)
                 .map_err(refuse)?;
-        state
-            .samplers
-            .retain(|key, _| (0..16).any(|slot| *key == binding(slot, Stage::Pixel)));
-        let mut pass = gpu::Pass::packed(&compiled, &state, format, samples);
-        pass.vertices = viewer_scene_base::tree_caster::vertex_layouts(&compiled.vertex.inputs)?;
-        let raster = RasterizerState::default();
-        pass.primitive = gpu::primitive(&raster, wgpu::PrimitiveTopology::TriangleList).0;
-        pass.depth_stencil =
-            Some(gpu::depth_stencil(&DepthStencilState::default(), &raster, depth).0);
-        let pipeline = gpu::Cache::default()
-            .get_pass(device, &selection, &state, &pass)
-            .map_err(refuse)?;
-        viewer_scene_base::shader_constants::scene(&pipeline).map_err(refuse)?;
-        viewer_scene_base::shader_constants::both(&pipeline, 1, 80, std::slice::from_ref(&(0..76)))
-            .map_err(refuse)?;
-        let retained = viewer_scene_base::shader_scene::Program::new(
-            &selection,
-            &pass.vertices,
-            &state,
-            &raster,
-            &DepthStencilState::default(),
-        );
-        Ok(Self {
-            retained,
-            clock: viewer_scene_base::shader_constants::RegionClock::new(&compiled, 13),
-            pipeline,
-            texel_reads,
+            viewer_scene_base::shader_constants::scene(&pipeline).map_err(refuse)?;
+            viewer_scene_base::shader_constants::both(&pipeline, 1, 80, std::slice::from_ref(&(0..76)))
+                .map_err(refuse)?;
+            let retained = viewer_scene_base::shader_scene::Program::new(
+                &selection,
+                &pass.vertices,
+                &state,
+                &raster,
+                &DepthStencilState::default(),
+            );
+            Ok(Self {
+                retained,
+                clock: viewer_scene_base::shader_constants::RegionClock::new(&compiled, 13),
+                pipeline,
+                texel_reads,
+            })
         })
     }
 

@@ -37,7 +37,7 @@ pub fn gui_assets<'a>(
     let [width, height] = inputs.viewport.map(i32::try_from);
     GuiAssets {
         gui: &inputs.assets.gui,
-        windows: inputs.windows,
+        guis: inputs.windows.guis(),
         localisation: inputs.localisation,
         flags: flags.map(|flags| GuiFlags {
             source: flags,

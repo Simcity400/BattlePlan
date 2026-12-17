@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::super::{RaidAssets, script::World, target_country, unit_inputs};
 use super::{chance, intel};
 use engine_executable::modifier_keys as keys;
@@ -33,10 +34,7 @@ impl<'a, 'w> Inputs<'a, 'w> {
         scope: &'a RaidScope,
     ) -> Result<Self> {
         let key = u64::from(raid.id) << 32 | u64::from(raid.reference_type);
-        let rows = world
-            .frame()
-            .complete::<tables::RaidTooltipOperands>()
-            .map_err(|e| e.to_string())?
+        let rows = whole_rows::<tables::RaidTooltipOperands>(world.frame())?
             .iter()
             .filter(|r| r.raid == key)
             .collect();
@@ -75,16 +73,12 @@ impl<'a, 'w> Inputs<'a, 'w> {
             return Ok(0);
         };
         let frame = self.world.frame();
-        let definitions = frame
-            .complete::<tables::ModifierDefinitions>()
-            .map_err(|e| e.to_string())?;
+        let definitions = whole_rows::<tables::ModifierDefinitions>(frame)?;
         let definition = definitions
             .iter()
             .find(|r| r.index == key)
             .ok_or_else(|| format!("modifier definition {key:#x} absent"))?;
-        let features = frame
-            .complete::<tables::SimulationFeatures>()
-            .map_err(|e| e.to_string())?;
+        let features = whole_rows::<tables::SimulationFeatures>(frame)?;
         let features = features.first().ok_or("simulation feature flags absent")?;
         Ok(engine_native_parts::modifier_definition::Operands {
             flags: definition.flags,
@@ -227,9 +221,7 @@ impl<'a, 'w> Inputs<'a, 'w> {
                     return Ok(0);
                 };
                 let frame = self.world.frame();
-                let countries = frame
-                    .complete::<tables::RaidAirScores>()
-                    .map_err(|e| e.to_string())?;
+                let countries = whole_rows::<tables::RaidAirScores>(frame)?;
                 if !countries
                     .iter()
                     .any(|r| self.world.slot(r.country) == Some(self.raid.parent_slot))
@@ -288,11 +280,7 @@ impl<'a, 'w> Inputs<'a, 'w> {
                 let Some(target) = target_country(self.world, self.scope)? else {
                     return Ok(0);
                 };
-                let rows = self
-                    .world
-                    .frame()
-                    .complete::<tables::RadarCoverage>()
-                    .map_err(|e| e.to_string())?;
+                let rows = whole_rows::<tables::RadarCoverage>(self.world.frame())?;
                 Ok(
                     if rows.iter().any(|r| {
                         self.world.slot(r.country) == Some(target) && r.state == Some(state)

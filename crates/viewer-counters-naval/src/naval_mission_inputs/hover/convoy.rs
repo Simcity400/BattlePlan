@@ -1,5 +1,5 @@
-use replay_data::rows::{ClockState, NavalMissionLedgerRow, NavalMissionTaskForceRow};
-use super::{Fact, HashMap, Hour, Prepared, TokenError, Value, data, derive, io, keys, patrol, tables};
+use replay_data::rows::{NavalMissionLedgerRow, NavalMissionTaskForceRow};
+use super::{Fact, HashMap, Hour, Prepared, TokenError, Value, whole_rows, derive, io, keys, patrol, tables};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Defines {
@@ -217,7 +217,7 @@ pub fn decryption(hour: &Hour<'_>, owner: u32, target: u32) -> Fact<i64> {
     let target_id = hour
         .country_id(target)
         .map_err(|reason| format!("convoy decryption target country is unresolved: {reason}"))?;
-    let counters = data::<tables::CountryCounterInputs>(hour.frame)?;
+    let counters = whole_rows::<tables::CountryCounterInputs>(hour.frame)?;
     let target_has_states = counters
         .binary_search_by_key(&target_id, |row| row.country)
         .ok()
@@ -238,7 +238,7 @@ pub fn decryption(hour: &Hour<'_>, owner: u32, target: u32) -> Fact<i64> {
         .get(&target)
         .copied()
         .ok_or("convoy spotting target country link is unavailable")?;
-    let rows = data::<tables::CountryIntel>(hour.frame)?;
+    let rows = whole_rows::<tables::CountryIntel>(hour.frame)?;
     let navy = |owner, index| {
         if owner == 0 {
             return 0;
@@ -346,48 +346,6 @@ fn terrain_speed(hour: &Hour<'_>, handle: u64, class: i32) -> Fact<i64> {
             .map(|(class, count)| movement(class).map(|value| (count, value)))
             .collect::<Fact<Vec<_>>>()?,
     ))
-}
-
-fn night(hour: &Hour<'_>, province: u32) -> Fact<bool> {
-    use replay_frame::frame::Tables as _;
-    const CLOCK_MASK: u64 = replay_data::rows::mask::<replay_data::rows::WeatherProvinceRow>(&[
-        "clock.local_hour",
-        "clock.night_factor",
-        "clock.source",
-    ]);
-    let rows = hour
-        .frame
-        .complete_rows::<tables::WeatherProvinces>(CLOCK_MASK)
-        .map_err(|error| error.to_string())?;
-    let row = rows
-        .get(u128::from(province))
-        .map_err(|error| error.to_string())?
-        .ok_or("convoy spotting source day/night record is unavailable")?;
-    let clock = match row.clock.state(province).map_err(str::to_owned)? {
-        ClockState::NotRecorded => {
-            return Err("convoy spotting source day/night clock was not recorded".into());
-        }
-        ClockState::Held(clock) => clock,
-        ClockState::Updated => {
-            let (_, geometry) = hour.topology.as_ref().map_err(Clone::clone)?;
-            let centroid = geometry
-                .centroids
-                .get(&province)
-                .copied()
-                .ok_or("convoy spotting source centroid is unavailable")?;
-            let defines = &hour.content.convoy.day_night;
-            replay_data::day_night::ProvinceClock::new(
-                centroid,
-                [geometry.width, geometry.height],
-                defines,
-            )
-            .update(
-                &replay_data::day_night::HourOperands::new(hour.frame.hour, defines)
-                    .map_err(str::to_owned)?,
-            )
-        }
-    };
-    Ok(clock.night_factor > 80_000)
 }
 
 fn read(hour: &mut Hour<'_>, handle: u64, row: &NavalMissionTaskForceRow) -> Fact<Inputs> {
@@ -506,7 +464,12 @@ fn read(hour: &mut Hour<'_>, handle: u64, row: &NavalMissionTaskForceRow) -> Fac
         }
         inputs.navy_spotting_modifier =
             hour.effective(keys::SPOTTING_CHANCE_AGAINST, packet.targeted_spotting)?;
-        inputs.night = night(hour, force.province)?;
+        let (clock, _) = super::super::patrol_air::province_clock(hour, force.province, &hour.content.convoy.day_night, [
+            "convoy spotting source day/night record is unavailable",
+            "convoy spotting source centroid is unavailable",
+            "convoy spotting source day/night clock was not recorded",
+        ])?;
+        inputs.night = clock.night_factor > 80_000;
         if inputs.night {
             inputs.night_modifier = hour.combined(handle, keys::NIGHT_SPOTTING_CHANCE)?;
         }

@@ -42,7 +42,7 @@ pub fn datasets(root: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
-pub fn answers(root: &Path, recording: &Path, datasets: &[(String, String)], at: [i32; 3]) -> BTreeMap<String, Value> {
+pub fn answers(root: &Path, recording: &Path, datasets: &[(String, String)], (first, last): (i32, i32)) -> BTreeMap<String, Value> {
     let hide = hidden(recording);
     let shown = recording.display().to_string();
     let next = AtomicUsize::new(0);
@@ -54,12 +54,15 @@ pub fn answers(root: &Path, recording: &Path, datasets: &[(String, String)], at:
                 while let Some((name, kind)) = datasets.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let mut args = vec!["data".to_owned(), "read".to_owned(), shown.clone(), name.clone(), "--limit".to_owned(), "0".to_owned()];
                     if kind == "log" || kind == "history" {
-                        args.extend(["--hour".to_owned(), at[2].to_string()]);
+                        args.extend(["--hour".to_owned(), last.to_string()]);
                     } else {
-                        args.extend(["--from".to_owned(), at[0].to_string(), "--to".to_owned(), at[2].to_string(), "--every".to_owned(), (at[1] - at[0]).max(1).to_string()]);
+                        args.extend(["--from".to_owned(), first.to_string(), "--to".to_owned(), last.to_string(), "--every".to_owned(), "1".to_owned()]);
                     }
-                    let reply = read(root, &args);
-                    let answer = clean(json!({ "result": reply["result"], "error": reply["error"] }), &hide);
+                    let ran = command(root).args(&args).output().expect("the program starts");
+                    let answer = match serde_json::from_slice::<Value>(&ran.stdout) {
+                        Ok(reply) => clean(json!({ "result": reply["result"], "error": reply["error"] }), &hide),
+                        Err(_) => clean(json!({ "unparsed": { "exit": ran.status.code(), "stderr": String::from_utf8_lossy(&ran.stderr) } }), &hide),
+                    };
                     found.lock().unwrap_or_else(PoisonError::into_inner).insert(name.clone(), answer);
                 }
             });

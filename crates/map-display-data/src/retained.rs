@@ -70,12 +70,7 @@ impl Product for Retained<crate::identities::CountryKey> {
         let observed_hour = i32::decode(input)?;
         let length = input.count64(1)?;
         let bytes = input.take(length)?;
-        let text = std::str::from_utf8(bytes).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "country continuity is not UTF-8",
-            )
-        })?;
+        let text = std::str::from_utf8(bytes).map_err(|_| crate::invalid("country continuity is not UTF-8"))?;
         Ok(Self::new(crate::identities::CountryKey {
             branch,
             native,

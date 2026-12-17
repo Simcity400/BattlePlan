@@ -1,12 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use widget_data::model::{Cell, Codec, CodecError, Column, Darkness, DeltaError, Log, LogDelta, Model, Reader, Refusal, RowKey, Spec, Table, TableDelta, Valid, Writer};
+use widget_data::model::{Cell, Column, Darkness, DeltaError, Log, LogDelta, Model, Refusal, RowKey, Spec, Table, TableDelta, Valid};
 use widget_data::legend_at::LegendAt;
 use widget_data::value::Reason;
 use widget_data::{Art, Drillable, Fixed, TextValue, Value};
 
-use super::scale::{Category, Scale, check_categories, i32_of, pick, tag};
+use super::scale::{Category, Scale, check_categories};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Tile {
@@ -14,15 +14,6 @@ pub enum Tile {
     Category(Arc<str>),
     Parts(Arc<[(Arc<str>, Value)]>),
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TileTag {
-    Level,
-    Category,
-    Parts,
-}
-
-const TILES: &[TileTag] = &[TileTag::Level, TileTag::Category, TileTag::Parts];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Run {
@@ -518,135 +509,5 @@ impl LanesBuilder {
             return Err(e);
         }
         Valid::new(LanesModel { hour: self.hour, spec: Spec(self.spec), lanes: self.lanes, runs: self.runs, scores: self.scores })
-    }
-}
-
-impl Codec for Tile {
-    fn encode(&self, w: &mut Writer) {
-        match self {
-            Tile::Level(v) => {
-                w.u8(tag(TILES, &TileTag::Level));
-                v.encode(w);
-            }
-            Tile::Category(k) => {
-                w.u8(tag(TILES, &TileTag::Category));
-                w.str(k);
-            }
-            Tile::Parts(parts) => {
-                w.u8(tag(TILES, &TileTag::Parts));
-                w.list(parts, |w, (k, v)| {
-                    w.str(k);
-                    v.encode(w);
-                });
-            }
-        }
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(match pick(TILES, r.u8()?)? {
-            TileTag::Level => Tile::Level(Value::decode(r)?),
-            TileTag::Category => Tile::Category(r.str()?),
-            TileTag::Parts => Tile::Parts(r.list(|r| Ok((r.str()?, Value::decode(r)?)))?.into()),
-        })
-    }
-}
-
-impl Codec for Run {
-    fn encode(&self, w: &mut Writer) {
-        self.lane.encode(w);
-        w.i64(i64::from(self.start));
-        w.opt(&self.end, |w, e| w.i64(i64::from(*e)));
-        self.tile.encode(w);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Run { lane: RowKey::decode(r)?, start: i32_of(r.i64()?)?, end: r.opt(|r| i32_of(r.i64()?))?, tile: Tile::decode(r)? })
-    }
-}
-
-impl Codec for Score {
-    fn encode(&self, w: &mut Writer) {
-        self.lane.encode(w);
-        w.i64(i64::from(self.start));
-        w.opt(&self.end, |w, e| w.i64(i64::from(*e)));
-        self.friendly.encode(w);
-        self.enemy.encode(w);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Score { lane: RowKey::decode(r)?, start: i32_of(r.i64()?)?, end: r.opt(|r| i32_of(r.i64()?))?, friendly: Value::decode(r)?, enemy: Value::decode(r)? })
-    }
-}
-
-impl Codec for LanesSpec {
-    fn encode(&self, w: &mut Writer) {
-        self.scale.encode(w);
-        w.list(&self.categories, |w, c| c.encode(w));
-        w.i64(i64::from(self.start));
-        w.i64(i64::from(self.end));
-        w.list(&self.gaps, |w, g| {
-            w.i64(i64::from(g.first));
-            w.i64(i64::from(g.last));
-            g.kind.encode(w);
-            g.reason.encode(w);
-        });
-        w.opt(&self.empty, |w, e| e.encode(w));
-        self.legend.encode(w);
-        w.opt(&self.ends, |w, (low, high)| {
-            w.str(low);
-            w.str(high);
-        });
-        w.opt(&self.drill, |w, d| d.encode(w));
-        w.list(&self.hidden, |w, id| w.str(id));
-        w.opt(&self.scores, |w, unit| w.str(unit));
-        w.opt(&self.ships, |w, (own, enemy)| {
-            own.encode(w);
-            enemy.encode(w);
-        });
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(LanesSpec {
-            scale: Scale::decode(r)?,
-            categories: r.list(Category::decode)?,
-            start: i32_of(r.i64()?)?,
-            end: i32_of(r.i64()?)?,
-            gaps: r.list(|r| Ok(Gap { first: i32_of(r.i64()?)?, last: i32_of(r.i64()?)?, kind: Darkness::decode(r)?, reason: Reason::decode(r)? }))?,
-            empty: r.opt(widget_data::body::Empty::decode)?,
-            legend: LegendAt::decode(r)?,
-            ends: r.opt(|r| Ok((r.str()?, r.str()?)))?,
-            drill: r.opt(Drillable::decode)?,
-            hidden: r.list(Reader::str)?,
-            scores: r.opt(Reader::str)?,
-            ships: r.opt(|r| Ok((Value::decode(r)?, Value::decode(r)?)))?,
-        })
-    }
-}
-
-impl Codec for LanesModel {
-    fn encode(&self, w: &mut Writer) {
-        w.i64(i64::from(self.hour));
-        self.spec.encode(w);
-        self.lanes.encode(w);
-        self.runs.encode(w);
-        self.scores.encode(w);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(LanesModel { hour: i32_of(r.i64()?)?, spec: Spec::decode(r)?, lanes: Table::decode(r)?, runs: Log::decode(r)?, scores: Log::decode(r)? })
-    }
-}
-
-impl Codec for LanesDelta {
-    fn encode(&self, w: &mut Writer) {
-        w.opt(&self.hour, |w, h| w.i64(i64::from(*h)));
-        w.opt(&self.spec, |w, s| s.encode(w));
-        self.lanes.encode(w);
-        self.runs.encode(w);
-        self.scores.encode(w);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(LanesDelta { hour: r.opt(|r| i32_of(r.i64()?))?, spec: r.opt(LanesSpec::decode)?, lanes: TableDelta::decode(r)?, runs: LogDelta::decode(r)?, scores: LogDelta::decode(r)? })
     }
 }

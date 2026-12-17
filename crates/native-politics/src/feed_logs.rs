@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, HOLDER_TABLES, Holder, Holding, Hour, In, Input, Seed};
-use dataset::handover::{self, Kept, KeptSet, Scalars};
+use dataset::handover::{self, Kept, KeptSet, Scalars, i32_of, id_of, put_id, unit_of};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, Child, LogOut};
 use dataset::rows::{label, reason};
@@ -1107,18 +1107,6 @@ const LIFECYCLE_REASONS: [&str; 7] = [
 
 fn put_unit(_: &(), _: &mut Writer) {}
 
-fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
-    Ok(())
-}
-
-fn put_id(id: &u64, w: &mut Writer) {
-    w.u64(*id);
-}
-
-fn id_of(r: &mut Reader<'_>) -> Result<u64, CodecError> {
-    r.u64()
-}
-
 fn put_reason(why: &str, w: &mut Writer) {
     w.u8(LIFECYCLE_REASONS.iter().position(|known| *known == why).and_then(|at| u8::try_from(at).ok()).unwrap_or(u8::MAX));
 }
@@ -1152,10 +1140,6 @@ fn put_lifecycle(lifecycle: &Lifecycle, w: &mut Writer) {
             put_reason(reason, w);
         }
     }
-}
-
-fn i32_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
-    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
 }
 
 fn lifecycle_of(r: &mut Reader<'_>) -> Result<Lifecycle, CodecError> {
@@ -1238,7 +1222,7 @@ fn put_cells(cells: &[Cell], w: &mut Writer) {
     w.list(cells, |w, cell| cell.encode(w));
 }
 
-fn text_of(r: &mut Reader<'_>) -> Result<String, CodecError> {
+pub(crate) fn text_of(r: &mut Reader<'_>) -> Result<String, CodecError> {
     Ok(r.str()?.to_string())
 }
 
@@ -2202,10 +2186,7 @@ impl Stream for FeedLog {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::LOG, SEEN, PARTIAL_READS, OPEN, OCCURRENCES])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the feed log's loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the feed log's loose fields are not one record")?;
         let (next, first, dark, joined) = handover::read("feed log's fields", bytes, |r| {
             Ok((r.u64()?, r.opt(i32_of)?, r.opt(i32_of)?, r.opt(|r| Ok(dataset::fold::Seam { last: i32_of(r)?, first: i32_of(r)?, handed: i32_of(r)? }))?))
         })?;

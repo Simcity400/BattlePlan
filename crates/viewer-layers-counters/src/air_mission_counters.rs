@@ -3,7 +3,7 @@ use replay_derive::{
     air_region_derive::{Filter, Retained, last_pass},
 };
 
-use viewer_layer_core::{layers::{Carried, Settling, Dirty, Inputs, Layer, List, Num, Published, View}, owned::opaque};
+use viewer_layer_core::{layers::{Carried, Settling, Dirty, Inputs, Layer, List, Num, Published, Upstream, View}, owned::opaque};
 use viewer_layer_core::playhead_host::mirror::{Cell, Mirror, Mirrors};
 use playhead::{Step, changes::Changes};
 use replay_columnar::manifest::Status;
@@ -47,7 +47,6 @@ impl Content {
     pub fn new(counters: &CounterContent) -> Self {
         Self { timeout: counters.air_log_timeout().map_err(str::to_owned), ground: counters.ground_crew_defines().map_err(str::to_owned) }
     }
-
 }
 
 #[derive(Clone, Copy)]
@@ -310,10 +309,6 @@ impl AirMissionCounters {
         self.hidden
     }
 
-    pub fn withheld(&self) -> Option<&str> {
-        self.withheld.as_deref()
-    }
-
     pub fn values(&self) -> &BTreeMap<u32, RegionValue> {
         &self.values
     }
@@ -343,10 +338,6 @@ impl AirMissionCounters {
         if self.published.as_deref() != Some(&out) {
             self.published = Some(Arc::new(out));
         }
-    }
-
-    pub fn supply(&self) -> (bool, bool) {
-        (self.supply_complete, self.supply_unrecorded)
     }
 
     pub fn marked(&self) -> usize {
@@ -877,23 +868,6 @@ impl AirMissionCounters {
         }
     }
 
-    pub fn differ(&self, other: &Self) -> (u64, Option<String>) {
-        let mut differing = 0;
-        let mut first = None;
-        let mut note = |what: String| {
-            differing += 1;
-            first.get_or_insert(what);
-        };
-        if (self.refused(), self.withheld(), self.supply()) != (other.refused(), other.withheld(), other.supply()) {
-            note(format!("refused, withheld, supply: {:?} against {:?}", (self.refused(), self.withheld(), self.supply()), (other.refused(), other.withheld(), other.supply())));
-        }
-        for region in self.values.keys().chain(other.values.keys()).collect::<BTreeSet<_>>() {
-            if self.values.get(region) != other.values.get(region) {
-                note(format!("region {region}: {:?} against {:?}", self.values.get(region), other.values.get(region)));
-            }
-        }
-        (differing, first)
-    }
 }
 
 impl Layer for AirMissionCounters {
@@ -943,7 +917,7 @@ impl Layer for AirMissionCounters {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>) -> io::Result<()> {
         let (marked, phases) = (self.marked, self.phases);
         self.all = true;
         self.settle_dirty(mirrors, Settling::Whole);
@@ -952,7 +926,7 @@ impl Layer for AirMissionCounters {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         if step.gap() || self.columns.is_none() || self.hidden || self.refused.is_some() {
             return;
         }
@@ -966,7 +940,7 @@ impl Layer for AirMissionCounters {
         }
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
+    fn settle_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
         self.settle_dirty(mirrors, settling);
         self.publish();
         Ok(())
@@ -998,9 +972,5 @@ impl Layer for AirMissionCounters {
             + self.ours_of.borrow().capacity() * 8
             + self.registrations_dirty.bytes()
             + self.regions.bytes()
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }

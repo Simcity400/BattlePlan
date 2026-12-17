@@ -609,6 +609,28 @@ impl Content {
                         partials[idx] = Some(FastOrSlow::Slow(local));
                     }
                 }
+                fn merge<E: IntoIterator<Item = (String, Vec<Pool>)>>(
+                    merged: &mut BTreeMap<Bucket, BTreeMap<String, Vec<Pool>>>,
+                    entries: impl IntoIterator<Item = (Bucket, E)>,
+                    base: usize,
+                ) {
+                    for (bucket, eqs) in entries {
+                        let dst = merged.entry(bucket).or_default();
+                        for (eq, mut pools) in eqs {
+                            for pool in &mut pools {
+                                pool.id += base;
+                            }
+                            match dst.entry(eq) {
+                                std::collections::btree_map::Entry::Vacant(v) => {
+                                    v.insert(pools);
+                                }
+                                std::collections::btree_map::Entry::Occupied(mut o) => {
+                                    o.get_mut().extend(pools);
+                                }
+                            }
+                        }
+                    }
+                }
                 let mut merged: BTreeMap<Bucket, BTreeMap<String, Vec<Pool>>> = BTreeMap::new();
                 let mut pool_count = 0usize;
                 for part in partials.into_iter().flatten() {
@@ -616,43 +638,12 @@ impl Content {
                         FastOrSlow::Fast(entries, count) => {
                             let base = pool_count;
                             pool_count += count;
-                            for (bucket, eqs) in entries {
-                                let dst = merged.entry(bucket).or_default();
-                                for (eq, mut pools) in eqs {
-                                    for pool in &mut pools {
-                                        pool.id += base;
-                                    }
-                                    match dst.entry(eq) {
-                                        std::collections::btree_map::Entry::Vacant(v) => {
-                                            v.insert(pools);
-                                        }
-                                        std::collections::btree_map::Entry::Occupied(mut o) => {
-                                            o.get_mut().extend(pools);
-                                        }
-                                    }
-                                }
-                            }
+                            merge(&mut merged, entries, base);
                         }
                         FastOrSlow::Slow(part) => {
                             let base = pool_count;
                             pool_count += part.pool_count;
-                            let part_buckets = Arc::try_unwrap(part.buckets).unwrap_or_else(|arc| (*arc).clone());
-                            for (bucket, eqs) in part_buckets {
-                                let dst = merged.entry(bucket).or_default();
-                                for (eq, mut pools) in eqs {
-                                    for pool in &mut pools {
-                                        pool.id += base;
-                                    }
-                                    match dst.entry(eq) {
-                                        std::collections::btree_map::Entry::Vacant(v) => {
-                                            v.insert(pools);
-                                        }
-                                        std::collections::btree_map::Entry::Occupied(mut o) => {
-                                            o.get_mut().extend(pools);
-                                        }
-                                    }
-                                }
-                            }
+                            merge(&mut merged, Arc::try_unwrap(part.buckets).unwrap_or_else(|arc| (*arc).clone()), base);
                         }
                         FastOrSlow::Retry(_) => {}
                     }
@@ -1696,9 +1687,7 @@ impl Content {
     }
 }
 
-fn invalid(message: impl Into<String>) -> io::Error {
-    content_reader_parser::fields::invalid(message)
-}
+use content_reader_parser::fields::invalid;
 
 fn key(item: &Item) -> io::Result<&str> {
     let bytes = item

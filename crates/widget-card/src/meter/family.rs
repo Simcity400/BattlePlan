@@ -16,18 +16,13 @@ impl Family for Meters {
     type State = MeterState;
     type Layout = MeterLayout;
     type Target = MeterTarget;
-    type Hover = Option<MeterTarget>;
 
     fn retime(_: &MeterModel, _: &MeterLayout, hour: i32) -> Option<crate::meter::model::MeterDelta> {
         Some(crate::meter::model::MeterDelta { hour: Some(hour), ..crate::meter::model::MeterDelta::default() })
     }
 
-    fn layout(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState, body: Rect, cx: &Ctx<'_>) -> MeterLayout {
-        layout::layout(model, next, state, body, cx)
-    }
-
-    fn relayout(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, Meters>) -> MeterLayout {
-        layout::relayout(model, next, state, body, cx, previous)
+    fn layout(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Meters>>) -> MeterLayout {
+        layout::layout(model, next, state, body, cx, previous)
     }
 
     fn marks(model: &MeterModel, layout: &MeterLayout, state: &MeterState, cx: &Ctx<'_>, out: &mut Out<MeterTarget>) {
@@ -63,26 +58,12 @@ impl Family for Meters {
         (MeterState { list, folded, every: state.every }, intents)
     }
 
-    fn hover(state: &MeterState) -> Option<MeterTarget> {
-        state.list.hover.clone()
-    }
-
-    fn hovered(state: &MeterState, hover: Option<MeterTarget>) -> MeterState {
-        let mut state = state.clone();
-        state.list.hover = hover;
-        state
-    }
-
-    fn rest(_: &MeterModel, _: &MeterLayout, _: &Option<MeterTarget>, rest: &widget_core::Rest<MeterTarget>) -> Option<MeterTarget> {
-        rest.over.as_ref().map(|h| h.target.clone())
+    fn list(state: &mut MeterState) -> Option<&mut widget_core::ListState<MeterTarget>> {
+        Some(&mut state.list)
     }
 
     fn pointed(model: &MeterModel, state: &MeterState, layout: &MeterLayout) -> Option<MeterTarget> {
         state.list.pointed(&layout.rows(model))
-    }
-
-    fn scroll(state: &mut MeterState) -> Option<&mut widget_core::Scroll> {
-        Some(&mut state.list.scroll)
     }
 
     fn settle(model: &MeterModel, layout: &MeterLayout, state: &MeterState) -> MeterState {

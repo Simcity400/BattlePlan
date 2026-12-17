@@ -1,5 +1,5 @@
 use replay_data::rows::{ModifierBreakdownNode, NavalMissionLedgerRow};
-use super::{Fact, Hour, Localisation, ModifierDefinitionRow, Op, Prepared, data, keys, tables, tooltip_text};
+use super::{Fact, Hour, Localisation, ModifierDefinitionRow, Op, Prepared, whole_rows, keys, tables, tooltip_text};
 use viewer_runtime::recorded_labels::RecordedLabels;
 
 pub fn prepare_ledger(
@@ -13,7 +13,7 @@ pub fn prepare_ledger(
     let owner = if let Some(input) = hour.inputs.get(&first) {
         input.mission_owner
     } else {
-        data::<tables::NavalPatrolMissionInputs>(hour.frame)?
+        whole_rows::<tables::NavalPatrolMissionInputs>(hour.frame)?
             .iter()
             .find(|row| row.task_force == first)
             .and_then(|row| row.mission_owner)

@@ -11,6 +11,10 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
 
 mod paged;
+
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
 pub use paged::{PAGE_ITEMS, Paged};
 
 pub const CONTRACT: &str = "map-display/fog-weather/v1";
@@ -177,8 +181,6 @@ impl PartialEq for SnowMud {
     }
 }
 impl Eq for SnowMud {}
-
-pub type Snow = SnowMud;
 
 impl Intel {
     pub fn new(texels: Vec<u8>, fog: bool) -> Self {
@@ -384,10 +386,7 @@ impl Product for WeatherField {
         for _ in 0..count {
             let key = u32::decode(input)?;
             if prior.is_some_and(|previous| previous >= key) {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "product map keys are not strictly ordered",
-                ));
+                return Err(invalid("product map keys are not strictly ordered"));
             }
             kinds = kinds.inserted(key, usize::decode(input)?)?;
             prior = Some(key);

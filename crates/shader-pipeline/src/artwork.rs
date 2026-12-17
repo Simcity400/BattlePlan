@@ -514,20 +514,15 @@ impl Renderer {
         {
             return Err("artwork adapter lacks native BC texture sampling".into());
         }
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("native artwork texture"),
-            size: wgpu::Extent3d {
-                width: image.width,
-                height: image.height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: image.mips[0].len() as u32,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+        let texture = gpu::texture_2d(
+            &self.device,
+            "native artwork texture",
+            gpu::extent([image.width, image.height]),
+            image.mips[0].len() as u32,
             format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            &[],
+        );
         for (level, mip) in image.mips[0].iter().enumerate() {
             let (bw, bh) = format.block_dimensions();
             let expanded: Vec<f32> = if image.format.sample_16(0).is_some() {
@@ -650,25 +645,16 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         for (([width, height], layered, submissions, _), region) in prepared.into_iter().zip(&regions)
         {
-            let size = wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            };
-            let target = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("artwork output"),
+            let size = gpu::extent([width, height]);
+            let target = gpu::texture_2d(
+                &self.device,
+                "artwork output",
                 size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: if layered {
-                    LAYER_FORMAT
-                } else {
-                    wgpu::TextureFormat::Rgba8Unorm
-                },
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            });
+                1,
+                if layered { LAYER_FORMAT } else { wgpu::TextureFormat::Rgba8Unorm },
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                &[],
+            );
             {
                 let view = target.create_view(&Default::default());
                 let mut pass = encoder.counted_render_pass(&wgpu::RenderPassDescriptor {

@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{loc, province::Facts};
 use crate::content::Content;
 use crate::modifier_text::{Block, Definitions};
@@ -59,9 +60,7 @@ fn holds_core(facts: &Facts<'_>, cores: &[u32], country: u32) -> Result<bool, St
 }
 
 fn cores<'f>(frame: &'f DecodedFrame, state: u32) -> Result<&'f [u32], String> {
-    frame
-        .complete::<tables::StateCores>()
-        .map_err(|e| e.to_string())?
+    whole_rows::<tables::StateCores>(frame)?
         .iter()
         .find(|row| row.state == state)
         .map(|row| row.cores.as_slice())
@@ -87,9 +86,7 @@ pub(super) fn append(content: &Content, frame: &DecodedFrame, facts: &Facts<'_>,
     ensure_newlines(text, 2);
     let state = facts.state;
     let cores = cores(frame, state.id)?;
-    let resistance = frame
-        .complete::<tables::StateResistance>()
-        .map_err(|e| e.to_string())?
+    let resistance = whole_rows::<tables::StateResistance>(frame)?
         .iter()
         .find(|row| row.state == state.id)
         .ok_or_else(|| format!("state {} has no StateResistance row", state.id))?;

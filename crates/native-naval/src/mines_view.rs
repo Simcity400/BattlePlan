@@ -68,9 +68,7 @@ struct MineEntry {
 }
 
 pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     match beside.of(&dataset::countries::COUNTRIES) {
         None => return Err(views::not_recorded(NO_COUNTRIES_READ)),
         Some(Side::Without(why)) => return Err(views::not_recorded(why)),

@@ -28,7 +28,7 @@ pub use available::BuildingInput;
 pub use display::{SlotPages, WireHour};
 pub const WIRE_CHUNK: usize = incremental::CHUNK_SIZE;
 pub use floating::HarbourCounts;
-pub use incremental::{BuildPath, BuildingsBase};
+pub use incremental::BuildingsBase;
 use incremental::{Chunked, Tally};
 
 use dashboard_text::table_access::{TokenKeys, TokenNames};
@@ -1185,33 +1185,6 @@ impl MapBuildingAssets {
         self.ordinary_slot_count() + self.floating.len()
     }
 
-    pub fn field(
-        &self,
-        frame: &DecodedFrame,
-        vision: &Vision,
-        city: &CityTerrain<'_>,
-    ) -> io::Result<(PreparedBuildings, MapBuildingSummary)> {
-        self.field_profiled(
-            frame,
-            vision,
-            city,
-            &mut viewer_runtime::profiling::BuilderSpans::new(false),
-        )
-    }
-
-    pub fn field_profiled(
-        &self,
-        frame: &DecodedFrame,
-        vision: &Vision,
-        city: &CityTerrain<'_>,
-        spans: &mut viewer_runtime::profiling::BuilderSpans,
-    ) -> io::Result<(PreparedBuildings, MapBuildingSummary)> {
-        let built = self.build(frame, vision, city, Err("no base was offered"), spans)?;
-        Ok((built.prepared, built.summary))
-    }
-
-
-
     pub fn field_patched_input(
         &self,
         input: replay_frame::frame::HourInput<'_>,
@@ -1248,36 +1221,6 @@ impl MapBuildingAssets {
         let mut next = built.base(self, vision, city_bits);
         next.city_bank = bank;
         Ok((built.prepared, built.summary, next))
-    }
-
-    fn build(
-        &self,
-        frame: &DecodedFrame,
-        vision: &Vision,
-        city: &CityTerrain<'_>,
-        base: Result<&BuildingsBase, &'static str>,
-        spans: &mut viewer_runtime::profiling::BuilderSpans,
-    ) -> io::Result<incremental::Built> {
-        self.build_with_city(frame, vision, city, None, base, spans)
-    }
-
-    fn build_with_city(
-        &self,
-        frame: &DecodedFrame,
-        vision: &Vision,
-        city: &CityTerrain<'_>,
-        shared_city: Option<&map_display_data::retained::Retained<Vec<bool>>>,
-        base: Result<&BuildingsBase, &'static str>,
-        spans: &mut viewer_runtime::profiling::BuilderSpans,
-    ) -> io::Result<incremental::Built> {
-        self.build_with_input(
-            replay_frame::frame::HourInput::new(frame),
-            vision,
-            city,
-            shared_city,
-            base,
-            spans,
-        )
     }
 
     fn build_with_input(
@@ -1380,7 +1323,7 @@ impl MapBuildingAssets {
                     totals,
                 })
             }),
-            Err(reason) => spans.measure("buildings.slots", |_| {
+            Err(_) => spans.measure("buildings.slots", |_| {
                 let _cost = replay_frame::cpu::scope("buildings.slots", Some("buildings"));
                 let mut slots = incremental::ChunkBuilder::new();
                 let mut tallies = incremental::ChunkBuilder::new();
@@ -1400,7 +1343,6 @@ impl MapBuildingAssets {
                     slots,
                     tallies,
                     totals,
-                    reason,
                 })
             }),
         }?;
@@ -1429,7 +1371,7 @@ impl MapBuildingAssets {
                 rows::<tables::Provinces>(frame)?.rows().len(),
             );
         }
-        let (slots, tallies, totals, path) = {
+        let (slots, tallies, totals) = {
             let _cost = replay_frame::cpu::scope("buildings.chunks", Some("buildings"));
             ordinary.finish(&floating_output, ordinary_slots)?
         };
@@ -1447,7 +1389,6 @@ impl MapBuildingAssets {
             summary,
             tallies,
             totals,
-            path,
             damage_refused,
             available: Some(available),
             floating: Some(floating),

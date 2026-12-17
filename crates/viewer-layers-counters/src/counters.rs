@@ -1620,22 +1620,12 @@ impl Layer for Counters {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
-        let content = Arc::clone(&self.content);
-        content.scoped(|| self.compose_reading(mirrors, None))
-    }
-
-    fn moved_at(&self, step: &Step, mirrors: &Mirrors, into: &mut viewer_unit_reads::counter_move::MovedHours) {
-        let Some(columns) = self.columns.filter(|_| !self.hidden) else { return };
-        viewer_layer_core::layers::moved_provinces(step, mirrors, TableId::Divisions, columns.province.column, viewer_runtime::unit_handle::Unit::Division, into);
-    }
-
     fn moving(&self) -> Option<viewer_layer_core::layers::Moving> {
         let columns = self.columns.filter(|_| !self.hidden)?;
         Some(viewer_layer_core::layers::Moving { table: TableId::Divisions, province: columns.province.column, unit: viewer_runtime::unit_handle::Unit::Division })
     }
 
-    fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         if step.gap() || self.columns.is_none() || self.hidden || self.refused.is_some() {
             return;
         }
@@ -1671,12 +1661,6 @@ impl Layer for Counters {
         if self.columns.is_some() && self.camera_dirty && self.refused.is_none() && !self.hidden {
             self.readmit();
         }
-    }
-
-    fn settle(&mut self, mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
-        let content = Arc::clone(&self.content);
-        content.scoped(|| self.settle_dirty(mirrors, None));
-        Ok(())
     }
 
     fn upload(&mut self, _gpu: &mut Gpu<'_>) -> io::Result<()> {
@@ -1720,10 +1704,6 @@ impl Layer for Counters {
             + self.touched.len() * 32
             + self.division_rows.iter().chain(&self.plan_rows).chain([&self.order_rows, &self.input_rows, &self.destination_rows]).map(Rows::bytes).sum::<usize>()
     }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
-    }
 }
 
 pub fn published(side: viewer_layer_core::playhead_host::LayerParts<'_>) -> Option<Arc<LandStacks>> {
@@ -1743,30 +1723,3 @@ struct Acting<'a> {
 
 mod action;
 pub mod fed;
-
-pub fn fresh(layer: &dyn Layer, mirrors: &Mirrors, upstream: &viewer_layer_core::layers::Upstream<'_>) -> io::Result<viewer_layer_core::comparison::Compared> {
-    let layer = layer.any().downcast_ref::<fed::Fed>().expect("the counters line's layer");
-    let mut fresh = layer.fresh();
-    fresh.compose_with(mirrors, upstream)?;
-    fresh.settle_with(mirrors, upstream, Settling::Whole)?;
-    fresh.publish();
-    let mut compared = viewer_layer_core::comparison::Compared::default();
-    if layer.refused() != fresh.refused() {
-        compared.entries = 1;
-        compared.differing = 1;
-        compared.first = Some(format!("the product refuses {:?}, composed anew {:?}", layer.refused(), fresh.refused()));
-        return Ok(compared);
-    }
-    let product = layer.stacks().cloned().unwrap_or_default();
-    let sources: std::collections::BTreeSet<Source> = product.keys().chain(fresh.published.keys()).filter(|source| layer.admitted(source.0)).collect();
-    for source in sources {
-        let (mine, theirs) = (product.get(&source), fresh.published.get(&source));
-        compared.entries += 1 + mine.map_or(0, |members| members.len()).max(theirs.map_or(0, |members| members.len())) as u64;
-        if mine.map(|members| &members[..]) != theirs.map(|members| &members[..]) {
-            compared.differing += 1;
-            compared.first.get_or_insert_with(|| format!("source {source:?}: the product {mine:?}, composed anew {theirs:?}"));
-        }
-    }
-    compared.entries = compared.entries.max(1);
-    Ok(compared)
-}

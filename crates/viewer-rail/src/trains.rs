@@ -565,19 +565,6 @@ impl TrainPlan {
             .collect()
     }
 
-    pub fn build(
-        frame: &DecodedFrame,
-        ours: u32,
-        rails: &super::railways::RailGeometry,
-        heights: &HeightField<'_>,
-        assets: &TrainAssets,
-        cultures: &Cultures,
-    ) -> io::Result<Self> {
-        Self::build_with_graph(frame, ours, rails, heights, assets, cultures, || {
-            super::railways::RailNetwork::read(frame).map(Arc::new)
-        })
-    }
-
     pub fn build_with_graph(
         frame: &DecodedFrame,
         ours: u32,
@@ -763,31 +750,6 @@ impl TrainPlan {
         Ok(plan)
     }
 
-    pub fn differ(&self, other: &Self) -> Option<String> {
-        let bits = |values: &[f32]| values.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
-        if (self.country, self.fleet_cap, &self.weights, &self.departures, &self.allocations) != (other.country, other.fleet_cap, &other.weights, &other.departures, &other.allocations) {
-            return Some(format!("country, fleet cap, weights, departures or allocations: {} routes and {} weights against {} and {}", self.routes.len(), self.weights.len(), other.routes.len(), other.weights.len()));
-        }
-        if self.routes.len() != other.routes.len() {
-            return Some(format!("routes: {} against {}", self.routes.len(), other.routes.len()));
-        }
-        for (at, (a, b)) in self.routes.iter().zip(&other.routes).enumerate() {
-            if (&a.path, a.seed, a.open_end(), bits(a.points().as_flattened()), bits(a.distance())) != (&b.path, b.seed, b.open_end(), bits(b.points().as_flattened()), bits(b.distance())) {
-                return Some(format!("route {at} over {} provinces", a.path.len()));
-            }
-        }
-        if (&self.consists, &self.unresolved, &self.token_refusals) != (&other.consists, &other.unresolved, &other.token_refusals) {
-            return Some(format!("consists or refusals: {:?} against {:?}", self.unresolved, other.unresolved));
-        }
-        let services = |plan: &Self| plan.services.iter().map(|service| (service.route, service.departed.to_bits(), service.cars.clone())).collect::<Vec<_>>();
-        if (services(self), self.next_departure.to_bits(), self.last_time.map(f32::to_bits), (self.random.seed, self.random.index), &self.refused)
-            != (services(other), other.next_departure.to_bits(), other.last_time.map(f32::to_bits), (other.random.seed, other.random.index), &other.refused)
-        {
-            return Some("the presentation (fleet, timetable or random stream)".into());
-        }
-        None
-    }
-
     pub fn set_weights(&mut self, weights: Vec<i64>) -> bool {
         if weights.len() != self.weights.len() {
             return false;
@@ -798,15 +760,6 @@ impl TrainPlan {
 
     pub fn counts(&self) -> [usize; 3] {
         [self.routes.len(), self.weights.len(), self.consists.len()]
-    }
-
-    pub fn route_paths(&self) -> impl Iterator<Item = &[u32]> + '_ {
-        self.routes.iter().map(|route| route.path.as_slice())
-    }
-
-
-    pub fn running(&self) -> Vec<(&[u32], f64)> {
-        self.services.iter().map(|service| (self.routes[service.route].path.as_slice(), service.departed)).collect()
     }
 
     pub fn next_arrival(
@@ -1108,71 +1061,6 @@ impl NodeValues {
     }
 }
 
-pub trait SupplyNode {
-    fn province(&self) -> u32;
-    fn kind(&self) -> u32;
-    fn flag(&self) -> u8;
-    fn spare(&self) -> i64;
-    fn parent(&self) -> i32;
-    fn route_from(&self) -> u16;
-    fn break_after(&self) -> u8;
-    fn path(&self) -> &[u32];
-}
-
-impl SupplyNode for SupplyNodeRow {
-    fn province(&self) -> u32 {
-        self.province
-    }
-    fn kind(&self) -> u32 {
-        self.kind
-    }
-    fn flag(&self) -> u8 {
-        self.flag
-    }
-    fn spare(&self) -> i64 {
-        self.available.wrapping_sub(self.consumed)
-    }
-    fn parent(&self) -> i32 {
-        self.parent
-    }
-    fn route_from(&self) -> u16 {
-        self.route_from
-    }
-    fn break_after(&self) -> u8 {
-        self.break_after
-    }
-    fn path(&self) -> &[u32] {
-        &self.path
-    }
-}
-
-impl SupplyNode for NodeValues {
-    fn province(&self) -> u32 {
-        self.province
-    }
-    fn kind(&self) -> u32 {
-        self.kind
-    }
-    fn flag(&self) -> u8 {
-        self.flag
-    }
-    fn spare(&self) -> i64 {
-        self.available.wrapping_sub(self.consumed)
-    }
-    fn parent(&self) -> i32 {
-        self.parent
-    }
-    fn route_from(&self) -> u16 {
-        self.route_from
-    }
-    fn break_after(&self) -> u8 {
-        self.break_after
-    }
-    fn path(&self) -> &[u32] {
-        &self.path
-    }
-}
-
 pub fn route_curve(
     rails: &super::railways::RailGeometry,
     path: &[u32],
@@ -1371,9 +1259,9 @@ impl PlanCache {
     }
 }
 
-fn departure_weight(node: &impl SupplyNode) -> i64 {
-    let spare = node.spare();
-    if node.flag() != 0 || node.kind() & !5 == 0 || spare <= 0 {
+fn departure_weight(node: &NodeValues) -> i64 {
+    let spare = node.available.wrapping_sub(node.consumed);
+    if node.flag != 0 || node.kind & !5 == 0 || spare <= 0 {
         return 0;
     }
     (spare / 100000 + i64::from(spare % 100000 != 0)).wrapping_mul(100000)
@@ -1488,9 +1376,9 @@ impl Fallback for FallbackEndpoints {
     }
 }
 
-fn land_portions_reading<N: SupplyNode>(
-    start: &N,
-    nodes: &BTreeMap<u32, &N>,
+fn land_portions_reading(
+    start: &NodeValues,
+    nodes: &BTreeMap<u32, &NodeValues>,
     fallback: &(impl Fallback + ?Sized),
     read: &mut Vec<u32>,
 ) -> io::Result<Vec<Vec<u32>>> {
@@ -1506,21 +1394,21 @@ fn land_portions_reading<N: SupplyNode>(
         }
     };
     let mut node = start;
-    read.push(node.province());
+    read.push(node.province);
     for _ in 0..100 {
-        if node.parent() < 1 {
+        if node.parent < 1 {
             break;
         }
-        read.push(node.parent() as u32);
-        if node.route_from() != 0 {
-            path.extend_from_slice(node.path());
-            if node.break_after() != 0 {
+        read.push(node.parent as u32);
+        if node.route_from != 0 {
+            path.extend_from_slice(&node.path);
+            if node.break_after != 0 {
                 flush(&mut path, &mut out);
             }
-        } else if fallback.emits(node.parent() as u32, node.province())? {
+        } else if fallback.emits(node.parent as u32, node.province)? {
             flush(&mut path, &mut out);
         }
-        let Some(parent) = nodes.get(&(node.parent() as u32)) else {
+        let Some(parent) = nodes.get(&(node.parent as u32)) else {
             return Err(invalid(
                 "SupplyNodes parent chain reaches a province without a row",
             ));

@@ -280,8 +280,6 @@ pub fn evaluate_stamp(
     stamp
 }
 
-pub const NO_EXPORT: &str = "The map exports only a recording in the new format";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExportAsk {
     pub generation: u64,
@@ -358,7 +356,7 @@ fn failed(error: io::Error) -> Exported {
 
 impl<P: PlaybackProducts> MapSide<P> {
     pub fn export(&mut self, ask: ExportAsk) -> Exported {
-        let super::Feed::Reader(feed) = &self.feed else { return Exported::Failed(vec![NO_EXPORT.to_owned()]) };
+        let feed = &self.feed;
         if let Err(absent) = absence(feed.place(ask.hour), ask.hour) {
             return absent;
         }
@@ -373,10 +371,8 @@ impl<P: PlaybackProducts> MapSide<P> {
             let before = self.clock.epoch();
             self.anchor(ask.hour, false, 0.0, whole);
             if whole {
-                if self.clock.epoch() == before
-                    && let super::Feed::Reader(feed) = &self.feed
-                {
-                    super::Clocks::seek(&**feed.clock(), ask.hour);
+                if self.clock.epoch() == before {
+                    super::Clocks::seek(&**self.feed.clock(), ask.hour);
                 }
                 let epoch = self.clock.epoch();
                 self.export.generations.retain(|&(_, generation)| generation != ask.generation);
@@ -423,7 +419,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         if let Some(next) = ask.next
             && self.export.moved.is_none()
         {
-            let super::Feed::Reader(feed) = &self.feed else { return Exported::Failed(vec![NO_EXPORT.to_owned()]) };
+            let feed = &self.feed;
             match feed.motion((&self.layers[..], &self.reads[..], &self.ready[..]), ask.hour, next) {
                 Ok(moved) => self.export.moved = Some(Arc::new(moved)),
                 Err(why) => return Exported::Failed(vec![why]),
@@ -457,7 +453,7 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     pub fn export_check(&self, ask: ExportAsk) -> Exported {
-        let super::Feed::Reader(feed) = &self.feed else { return Exported::Failed(vec![NO_EXPORT.to_owned()]) };
+        let feed = &self.feed;
         let expected = StampExpectation { frame: self.frame, branch: feed.branch(), generation: ask.generation, requested_hour: ask.hour, max_lag_hours: 0, allowance: 0, admitted: 0 };
         let painted = self.export.generation_of(self.drawn_epoch);
         let settled = self.on_screen().is_some_and(|on| on.settled && !on.composing);
@@ -490,10 +486,7 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     fn strict(&mut self, strict: bool) -> bool {
-        match &mut self.feed {
-            super::Feed::Reader(feed) => feed.set_strict(strict),
-            super::Feed::Playhead { .. } => false,
-        }
+        self.feed.set_strict(strict)
     }
 
     fn unready(&self, hour: Hour, otherwise: ExportWait) -> Vec<ExportWait> {

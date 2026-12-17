@@ -59,5 +59,5 @@ pub use stream::{Kind, Registration, Stream, StreamDataset};
 pub use identity::{Identities, Identity};
 pub use names::{Arg, Grouping, Holds, Looked, NameSource, Names, Occurrence, OccurrenceScope, Scope, Scripted, ScriptedSource, TextScope, WITHHELD_LABEL};
 pub use compact::ShownView;
-pub use state::{Changed, MISPLACED, Shown, State, chain_row_id, changed, put_missing, take_missing};
+pub use state::{Changed, MISPLACED, Shown, ShownOut, State, chain_row_id, changed, put_missing, take_missing};
 pub use store::{CHUNK_HOURS, chunk_of, chunks, revision_identity};

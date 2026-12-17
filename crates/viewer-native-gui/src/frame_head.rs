@@ -38,7 +38,7 @@ impl FrameHead {
             .max(frame.clock - interval * BEHIND_MOST);
         let error = ((target - at) / interval).clamp(-1.0, 1.0);
         let moved = (at + advance * (1.0 + error * PULL)).clamp(at, frame.clock);
-        if viewer_runtime::hour_check::on() {
+        if viewer_runtime::checks::HOUR.on() {
             judge(at, moved, advance, frame.clock, interval);
         }
         self.clock = frame.clock;
@@ -63,16 +63,16 @@ impl FrameHead {
 }
 
 fn judge(was: f64, now: f64, advance: f64, clock: f64, interval: f64) {
-    viewer_runtime::hour_check::judged();
+    viewer_runtime::checks::HOUR.judged();
     let step = now - was;
     if advance > 0.0 && step <= 0.0 {
-        viewer_runtime::hour_check::found("the frame's head", format!("held at {was} while playback advanced {advance} hours"));
+        viewer_runtime::checks::HOUR.found("the frame's head", format!("held at {was} while playback advanced {advance} hours"));
     }
     if step > advance * (1.0 + PULL) + 1e-6 {
-        viewer_runtime::hour_check::found("the frame's head", format!("advanced {step} hours where playback advanced {advance}"));
+        viewer_runtime::checks::HOUR.found("the frame's head", format!("advanced {step} hours where playback advanced {advance}"));
     }
     if clock - now > interval * BEHIND_MOST + advance + 1e-6 {
-        viewer_runtime::hour_check::found(
+        viewer_runtime::checks::HOUR.found(
             "the frame's head",
             format!("stands {} hours behind the clock, past the {} it is allowed", clock - now, interval * BEHIND_MOST),
         );

@@ -49,11 +49,11 @@ fn usable(entry: &str) -> bool {
     !entry.is_empty() && !entry.contains('\0')
 }
 
-fn text(value: &str) -> TextValue {
+pub fn text(value: &str) -> TextValue {
     Text::new(value).map_or_else(|_| TextValue::NotRecorded(reason("This text is blank in the recording")), TextValue::Known)
 }
 
-fn not_recorded(why: &str) -> TextValue {
+pub fn not_recorded(why: &str) -> TextValue {
     TextValue::NotRecorded(reason(why))
 }
 

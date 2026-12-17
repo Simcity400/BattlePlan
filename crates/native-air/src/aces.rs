@@ -7,10 +7,11 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input
 use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::rows::{Population, reason};
-use dataset::{ART, Arg, Cadence, CellKind, ColumnSpec, Descriptor, Facts, Identities, NAME, Names, Shape, Shown, State};
+use dataset::{ART, Arg, Cadence, CellKind, ColumnSpec, Descriptor, Facts, Identities, NAME, Names, Shape, Shown};
 use replay_data::rows::{AceDeath, AirAcePresentation, TableId};
 use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
+use dataset::log::hour_of;
 
 pub const CALLSIGN: ColumnSpec = ColumnSpec::new("callsign", CellKind::Text, "The ace's recorded callsign, when non-empty").label("Callsign");
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The ace's owning country name at this hour, from the recording's identities").label("Country");
@@ -92,7 +93,7 @@ fn known_text(value: &str) -> TextValue {
     Text::new(value).map_or_else(|_| TextValue::NotRecorded(reason("This text is blank in the recording")), TextValue::Known)
 }
 
-fn partial_text(value: &str, why: &str) -> TextValue {
+pub(crate) fn partial_text(value: &str, why: &str) -> TextValue {
     let r = reason(why);
     match Text::new(value) {
         Ok(text) => TextValue::Partial { text, reason: r, bound: Bound::Partial },
@@ -389,10 +390,6 @@ fn alive_of(r: &mut Reader<'_>) -> Result<bool, CodecError> {
 
 fn put_hour(hour: &i32, w: &mut Writer) {
     w.i64(i64::from(*hour));
-}
-
-fn hour_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
-    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
 }
 
 impl Aces {
@@ -863,28 +860,12 @@ impl Fold for Aces {
         self.shown.settle()
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
@@ -894,10 +875,7 @@ impl Fold for Aces {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::SHOWN, FIRST_SEEN, DEATHS, ALIVE, handover::KEYS])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the aces' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the aces' loose fields are not one record")?;
         self.refused = handover::read("aces' fields", bytes, |r| r.bool())?;
         self.prev_wings_complete = None;
         self.told.import();

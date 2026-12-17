@@ -16,31 +16,13 @@ use std::sync::LazyLock;
 pub fn check_reuse() -> bool {
     #[cfg(feature = "test-support")]
     {
-        CHECKING.with(Cell::get)
+        true
     }
     #[cfg(not(feature = "test-support"))]
     {
         static CHECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *CHECK.get_or_init(|| std::env::var_os("BATTLEPLAN_REUSE_CHECK").is_some())
     }
-}
-
-#[cfg(feature = "test-support")]
-thread_local! {
-    static CHECKING: Cell<bool> = const { Cell::new(true) };
-}
-
-#[cfg(feature = "test-support")]
-pub fn reusing<T>(f: impl FnOnce() -> T) -> T {
-    struct Restore;
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            CHECKING.with(|checking| checking.set(true));
-        }
-    }
-    CHECKING.with(|checking| checking.set(false));
-    let _restore = Restore;
-    f()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -390,20 +372,6 @@ struct Reached {
 }
 
 impl<'a> Since<'a> {
-    pub fn hour_before(frame: &'a DecodedFrame, tables: &'a dyn TableChanges) -> Option<Self> {
-        Self::hour_before_in(HourFrame::from(frame), tables)
-    }
-
-    pub fn hour_before_in(frame: HourFrame<'a>, tables: &'a dyn TableChanges) -> Option<Self> {
-        Some(Self::span_in(
-            frame.branch(),
-            frame.hour().checked_sub(1)?,
-            frame.hour(),
-            Some(frame),
-            tables,
-        ))
-    }
-
     pub fn span(
         branch: BranchId,
         from: Hour,
@@ -1154,66 +1122,23 @@ pub fn digest<V: Hash + ?Sized>(value: &V) -> u64 {
 
 static MISSED: AtomicU64 = AtomicU64::new(0);
 
-
-#[cfg(feature = "test-support")]
-thread_local! {
-    static LOCAL_MISSED: Cell<u64> = const { Cell::new(0) };
-    static EXPECTING_MISSED: Cell<bool> = const { Cell::new(false) };
-    static DECLARED: RefCell<Option<Declaration>> = const { RefCell::new(None) };
-}
-
-#[cfg(feature = "test-support")]
-type Declaration = Box<dyn Fn(&Key) -> Option<Option<Vec<TableRead>>>>;
-
-
-
 fn missed(key: &dyn std::fmt::Debug, hour: Hour) {
     MISSED.fetch_add(1, Ordering::Relaxed);
     #[cfg(feature = "test-support")]
-    LOCAL_MISSED.with(|missed| missed.set(missed.get().wrapping_add(1)));
-    #[cfg(feature = "test-support")]
-    if !EXPECTING_MISSED.with(Cell::get) {
-        panic!(
-            "{key:?} read differently at hour {hour} although its declared dependence did not change"
-        );
-    }
+    panic!(
+        "{key:?} read differently at hour {hour} although its declared dependence did not change"
+    );
     #[cfg(not(feature = "test-support"))]
     let _ = (key, hour);
 }
 
-
-#[cfg(feature = "test-support")]
-pub fn declaring<T>(
-    declare: impl Fn(&Key) -> Option<Option<Vec<TableRead>>> + 'static,
-    f: impl FnOnce() -> T,
-) -> T {
-    struct Restore(Option<Declaration>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            DECLARED.with(|declared| *declared.borrow_mut() = self.0.take());
-        }
-    }
-    let previous = DECLARED.with(|declared| declared.borrow_mut().replace(Box::new(declare)));
-    let _restore = Restore(previous);
-    f()
-}
-
-fn dependence(key: &Key) -> Option<Vec<TableRead>> {
-    #[cfg(feature = "test-support")]
-    if let Some(declared) =
-        DECLARED.with(|declared| declared.borrow().as_ref().and_then(|f| f(key)))
-    {
-        return declared;
-    }
-    key.dependence()
-}
 
 impl Inputs {
     fn note(&mut self, key: &Key, value: &Value) {
         if self.reads.iter().any(|read| read.key == *key) {
             return;
         }
-        let uses = dependence(key).map(|reads| {
+        let uses = key.dependence().map(|reads| {
             reads
                 .iter()
                 .fold(0_u64, |uses, read| uses | self.footprint_bit(read))
@@ -1269,14 +1194,6 @@ impl Inputs {
             self.at = Some((since.branch, since.to));
         }
         unchanged
-    }
-
-    pub fn confirm(
-        &mut self,
-        frame: &DecodedFrame,
-        reread: impl FnMut(&Key) -> Option<u64>,
-    ) -> bool {
-        self.confirm_since(frame, None, reread)
     }
 
     pub fn confirm_since(

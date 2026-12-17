@@ -198,12 +198,6 @@ impl Run {
                 return false;
             }
         }
-        if pending.is_empty()
-            && let (Ok(stepped), Some((epoch, hour))) = (&mut self.stepped, through)
-            && stepped.drains_playhead()
-        {
-            stepped.take_through(hour, epoch);
-        }
         true
     }
 

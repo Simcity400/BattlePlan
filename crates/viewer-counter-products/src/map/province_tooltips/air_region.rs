@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use job_priority::SpawnCarried as _;
 use super::{Arg, Context, line};
 use replay_data::{BranchId, Hour, rows::tables};
@@ -90,12 +91,8 @@ pub trait SampleSource: Send + Sync {
 }
 
 pub fn roster(decoded: &DecodedFrame) -> Result<Roster, String> {
-    let rows = decoded
-        .complete::<tables::AirDailyRoster>()
-        .map_err(|error| error.to_string())?;
-    let links = decoded
-        .complete::<tables::CountryLinks>()
-        .map_err(|error| error.to_string())?;
+    let rows = whole_rows::<tables::AirDailyRoster>(decoded)?;
+    let links = whole_rows::<tables::CountryLinks>(decoded)?;
     Roster::of(rows, links)
 }
 

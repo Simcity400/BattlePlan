@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -90,12 +91,8 @@ struct BuildingLevels<'f> {
 impl<'f> BuildingLevels<'f> {
     fn read(world: &World<'f>) -> Self {
         let frame = world.frame();
-        let province = frame
-            .complete::<tables::ProvinceBuildings>()
-            .map_err(|error| error.to_string());
-        let state = frame
-            .complete::<tables::StateBuildings>()
-            .map_err(|error| error.to_string());
+        let province = whole_rows::<tables::ProvinceBuildings>(frame);
+        let state = whole_rows::<tables::StateBuildings>(frame);
         Self { province, state }
     }
 
@@ -768,10 +765,7 @@ pub fn allowed_types(
                 .any(|kind| !kind.any_province && allowed(kind) != Eval::False)
     };
     let mut out = Allowed::default();
-    let cache = world
-        .frame()
-        .complete::<tables::RaidPlayerAllowedTypes>()
-        .map_err(|error| error.to_string());
+    let cache = whole_rows::<tables::RaidPlayerAllowedTypes>(world.frame());
     let recorded = match &cache {
         Ok(rows) => rows
             .iter()

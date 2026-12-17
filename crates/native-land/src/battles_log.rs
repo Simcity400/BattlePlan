@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::{Definitions, Hasher, state_name};
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
-use dataset::handover::{self, Kept, KeptSet};
+use dataset::handover::{self, Kept, KeptSet, unit_of};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, LogOut, Occurrence};
 use dataset::rows::reason;
@@ -143,7 +143,7 @@ fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
     Box::new(BattlesLog::new(facts))
 }
 
-fn decode_end_key(key: u128) -> (u64, bool, i32) {
+pub(crate) fn decode_end_key(key: u128) -> (u64, bool, i32) {
     ((key >> 33) as u64, ((key >> 32) & 1) == 1, key as u32 as i32)
 }
 
@@ -233,7 +233,7 @@ fn ic_cost(pool: Option<&[LandEquipmentLoss]>, stats: &In<'_>, cost_col: usize) 
     i64::try_from(total).ok()
 }
 
-fn dedup_slots(raw: impl IntoIterator<Item = u32>, mut map_slot: impl FnMut(u32) -> Option<u32>) -> (Vec<u32>, bool) {
+pub(crate) fn dedup_slots(raw: impl IntoIterator<Item = u32>, mut map_slot: impl FnMut(u32) -> Option<u32>) -> (Vec<u32>, bool) {
     let mut out = Vec::new();
     let mut unknown = false;
     for id in raw {
@@ -432,10 +432,6 @@ pub fn province_name(query: Option<&PlaceQuery>, names: &Names, definitions: &De
 }
 
 fn put_unit(_: &(), _: &mut Writer) {}
-
-fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
-    Ok(())
-}
 
 pub struct BattlesLog {
     out: LogOut,
@@ -1034,10 +1030,7 @@ impl Stream for BattlesLog {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::LOG, TRACKED, LIVE_KEYS, SEEN_ENDS, ACTIVE_RESULT_ONLY, COUNTS, ROSTERS])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the land battles log's loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the land battles log's loose fields are not one record")?;
         self.next_id = handover::read("land battles log's fields", bytes, |r| r.u64())?;
         self.told.import();
         self.out.import(handover::LOG, records)?;

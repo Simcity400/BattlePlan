@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use super::fresh_search::{available, index};
 use content_reader_unit_path::unit_path::Fact;
 use replay_data::{
@@ -67,9 +68,7 @@ impl<'a> NavalInputs<'a> {
 
     pub(super) fn tokens(&self) -> Fact<TokenNames<'a>> {
         available(self.tokens.get_or_init(|| {
-            self.frame
-                .complete::<tables::LexicalTokens>()
-                .map_err(|error| error.to_string())?;
+            whole_rows::<tables::LexicalTokens>(self.frame)?;
             TokenNames::new(self.frame).map_err(|error| error.to_string())
         }))
         .copied()

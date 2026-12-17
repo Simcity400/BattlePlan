@@ -30,11 +30,8 @@ pub fn chosen(options: &Options, state: &State) -> Table {
 }
 
 fn pairs(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
-    let population = widget_models::bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
-    widget_models::bars::project_population(&bind(), &chosen(options, state), &population, hour).map_err(views::not_built)
+    views::recorded(state)?;
+    widget_models::bars::project_population(&bind(), &chosen(options, state), population, hour).map_err(views::not_built)
 }
 
 pub static PAIRS_VIEW: View = View {

@@ -12,35 +12,31 @@ use super::{ABSENT, Bits, Cells, Column, Keys, Mirror, mark};
 
 #[derive(Debug, Default)]
 pub struct Marks {
-    words: Vec<u64>,
+    words: Bits,
     rows: Vec<(u32, Key)>,
 }
 
 impl Marks {
     fn marked(&self, ordinal: u32) -> bool {
-        self.words.get(ordinal as usize / 64).is_some_and(|word| word & (1 << (ordinal % 64)) != 0)
+        self.words.get(ordinal as usize)
     }
 
     fn mark(&mut self, ordinal: u32, key: Key) {
-        let word = ordinal as usize / 64;
-        if word >= self.words.len() {
-            self.words.resize(word + 1, 0);
-        }
-        if self.words[word] & (1 << (ordinal % 64)) == 0 {
-            self.words[word] |= 1 << (ordinal % 64);
+        if !self.words.get(ordinal as usize) {
+            self.words.set(ordinal as usize, true);
             self.rows.push((ordinal, key));
         }
     }
 
     fn clear(&mut self) {
         for &(ordinal, _) in &self.rows {
-            self.words[ordinal as usize / 64] &= !(1 << (ordinal % 64));
+            self.words.set(ordinal as usize, false);
         }
         self.rows.clear();
     }
 
     pub fn bytes(&self) -> usize {
-        self.words.capacity() * 8 + self.rows.capacity() * 20
+        self.words.bytes() + self.rows.capacity() * 20
     }
 }
 
@@ -337,7 +333,6 @@ impl Mirror {
             head: None,
             gap: false,
             refused: 0,
-            listed: None,
             rows_from: None,
         }
     }

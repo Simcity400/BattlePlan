@@ -9,6 +9,7 @@ pub fn name_shared_pool() {
         .build_global();
 }
 
+use crate::builder_pool::Pool;
 use std::sync::MutexGuard;
 use std::{
     any::Any,
@@ -117,14 +118,9 @@ pub fn usable_processors() -> usize {
 
 pub type Beside<'a> = dyn Fn(&dyn Fn() -> bool) + Sync + 'a;
 
-pub trait Spawn: Send + Sync {
-    fn try_spawn(&self, job: Box<dyn FnOnce() + Send>) -> Result<(), Box<dyn FnOnce() + Send>>;
-    fn threads(&self) -> usize;
-}
-
 #[derive(Clone)]
 pub struct Workers {
-    pool: Option<Arc<dyn Spawn>>,
+    pool: Option<Arc<Pool>>,
     threads: usize,
 }
 
@@ -146,7 +142,7 @@ impl std::fmt::Debug for Workers {
 }
 
 impl Workers {
-    pub fn new(pool: Arc<dyn Spawn>) -> Self {
+    pub fn new(pool: Arc<Pool>) -> Self {
         let threads = (1 + pool.threads()).min(usable_processors()).max(1);
         Self {
             pool: Some(pool),
@@ -220,7 +216,7 @@ impl Workers {
         let spawned = catch_unwind(AssertUnwindSafe(|| {
             for _ in 0..helpers {
                 let turn = Arc::clone(&turns);
-                match pool.try_spawn(Box::new(job_priority::carry(move || turn.help()))) {
+                match pool.try_submit(Box::new(job_priority::carry(move || turn.help()))) {
                     Ok(()) => profile.accepted(),
                     Err(_) => break,
                 }

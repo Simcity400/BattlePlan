@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use dataset::fold::{self, HOLDER_TABLES, Holder, Holding, Hour, Input, Seed};
-use dataset::handover::{self, Kept, KeptSet};
+use dataset::handover::{self, Kept, KeptSet, i32_of, put_i32, put_u32, unit_of};
 use dataset::log::{Amendment, Birth, Filter, LogOut};
 use dataset::log_read::{self, Ask};
 use dataset::rows::{label, reason};
@@ -16,6 +16,8 @@ use game_model::battle_link::{
 use replay_data::rows::{LandBattleEndRow, TableId, TagHolderRow};
 use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_data::{Text, TextValue};
+use crate::battles_log::decode_end_key;
+use dataset::source::u32_of;
 
 pub const COL_KEY: usize = 0;
 pub const COL_COMBAT: usize = 1;
@@ -74,10 +76,6 @@ pub static DATASET: StreamDataset = StreamDataset {
 
 fn open(_: &Instance, _: &Facts) -> Box<dyn Stream> {
     Box::new(LandBattleLinksFold::new())
-}
-
-fn decode_end_key(key: u128) -> (u64, bool, i32) {
-    ((key >> 33) as u64, ((key >> 32) & 1) == 1, key as u32 as i32)
 }
 
 struct Fields {
@@ -186,27 +184,11 @@ const LIVE_KEYS: u8 = handover::OWN + 2;
 const SEEN_ENDS: u8 = handover::OWN + 3;
 const ACTIVE_RESULT_ONLY: u8 = handover::OWN + 4;
 
-fn put_i32(w: &mut Writer, value: &i32) {
-    w.i64(i64::from(*value));
-}
-
-fn i32_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
-    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
-}
-
-fn put_u32(w: &mut Writer, value: &u32) {
-    w.u64(u64::from(*value));
-}
-
-fn u32_of(r: &mut Reader<'_>) -> Result<u32, CodecError> {
-    u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)
-}
-
-fn string_of(r: &mut Reader<'_>) -> Result<String, CodecError> {
+pub(crate) fn string_of(r: &mut Reader<'_>) -> Result<String, CodecError> {
     Ok(r.str()?.to_string())
 }
 
-fn cells_of(r: &mut Reader<'_>) -> Result<Vec<Cell>, CodecError> {
+pub(crate) fn cells_of(r: &mut Reader<'_>) -> Result<Vec<Cell>, CodecError> {
     r.list(Cell::decode)
 }
 
@@ -249,10 +231,6 @@ fn link_of(r: &mut Reader<'_>) -> Result<TrackedLink, CodecError> {
 }
 
 fn put_unit(_: &(), _: &mut Writer) {}
-
-fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
-    Ok(())
-}
 
 struct LandBattleLinksFold {
     out: LogOut,
@@ -600,10 +578,7 @@ impl Stream for LandBattleLinksFold {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::LOG, TRACKED, LIVE_KEYS, SEEN_ENDS, ACTIVE_RESULT_ONLY])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the land battle links' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the land battle links' loose fields are not one record")?;
         let (next_id, last_lit_hour) = handover::read("land battle links' fields", bytes, |r| Ok((r.u64()?, r.opt(i32_of)?)))?;
         self.next_id = next_id;
         self.last_lit_hour = last_lit_hour;
@@ -758,8 +733,3 @@ pub fn resolve_key_with(
         within_hour,
     }))
 }
-
-
-
-
-

@@ -4,8 +4,8 @@ use widget_data::model::Table;
 use widget_data::tooltip::{TipRow, TipValue, Tooltip};
 use widget_data::{Format, NumberFormat, TextValue, Value};
 
-use super::drill::{SHOWN, country_name, int_at, label_text, labels_of, slot_of, text_at, value_at};
-use super::reader::Source;
+use super::drill::{SHOWN, country_name, int_at, label_text, slot_of, text_at, value_at};
+use super::reader::{Source, labels_of};
 
 pub const TITLE: &str = "Navy";
 pub const REPAIR_RATE: &str = "navy: the exact naval repair rate is not recorded";

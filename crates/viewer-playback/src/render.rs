@@ -410,11 +410,7 @@ pub fn dump_png(
             [(layers.nuclear_impacts, layers.map_text)],
             Continuity::Reset,
             |province| layers.content.counters.anchor(province, 0),
-            viewer_gpu::province_map::HeightField {
-                width: assets.heightmap.width,
-                height: assets.heightmap.height,
-                values: assets.heightmap_texels(),
-            },
+            assets.height_field(),
             &layers.content.icons.counters.gui,
         );
         let steps = settle.ceil() as u32;

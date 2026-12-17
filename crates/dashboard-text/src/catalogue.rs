@@ -41,16 +41,12 @@ fn is_kept_error(error: &io::Error) -> bool {
 pub struct CachedResult<T> {
     value: Mutex<Option<Result<Arc<T>, ContentError>>>,
     noted: Mutex<OwnRefusals>,
-    #[cfg(feature = "test-support")]
-    loads: std::sync::atomic::AtomicUsize,
 }
 impl<T> Default for CachedResult<T> {
     fn default() -> Self {
         Self {
             value: Mutex::new(None),
             noted: Mutex::default(),
-            #[cfg(feature = "test-support")]
-            loads: Default::default(),
         }
     }
 }
@@ -69,9 +65,6 @@ impl<T> CachedResult<T> {
     pub fn get_or_init_shared(&self, read: impl FnOnce() -> io::Result<Arc<T>>) -> io::Result<Arc<T>> {
         let mut value = self.value.lock().unwrap_or_else(|error| error.into_inner());
         if value.is_none() {
-            #[cfg(feature = "test-support")]
-            self.loads
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let (result, noted) = capture(read);
             match result {
                 Ok(loaded) => {
@@ -93,11 +86,6 @@ impl<T> CachedResult<T> {
             .as_ref()
             .map(Arc::clone)
             .map_err(ContentError::error)
-    }
-
-    #[cfg(feature = "test-support")]
-    pub fn loads(&self) -> usize {
-        self.loads.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -243,37 +231,6 @@ fn scripted(
     country_kind: Kind,
 ) -> Result<(String, Option<&'static str>), String> {
     content_reader_localisation::localisation::scripted(text, view, country_kind == Kind::Offline)
-}
-pub fn localised_in(
-    localisation: &Localisation,
-    key: &str,
-    arguments: &[(&str, Argument<'_>)],
-    scripted: &crate::scripted_text::ScriptedText<'_>,
-) -> Result<String, String> {
-    localised_in_details(localisation, key, arguments, scripted)
-        .0
-        .map_err(|finding| finding.message)
-}
-
-pub fn localised_in_details(
-    localisation: &Localisation,
-    key: &str,
-    arguments: &[(&str, Argument<'_>)],
-    scripted: &crate::scripted_text::ScriptedText<'_>,
-) -> (Result<String, Box<Finding>>, Vec<Finding>) {
-    localised_with_renderer(localisation, key, arguments, |text| {
-        scripted
-            .expand(text)
-            .map(|text| (text, None))
-            .map_err(|why| {
-                Box::new(Finding::grouped(
-                    Kind::Unsupported,
-                    key,
-                    "recorded-country scripted text unavailable",
-                    format!("localisation {key} holds {why}"),
-                ))
-            })
-    })
 }
 
 pub use content_reader_localisation::localisation::{display_text, plain_text};
@@ -558,8 +515,6 @@ pub struct Catalogue {
     war_names: Once<Result<content_reader_wargoals::wargoals::Names, String>>,
     pub state_content: Arc<Once<Result<crate::scripted_text::StateContent, String>>>,
     recorded: Once<Arc<Catalogue>>,
-    #[cfg(feature = "test-support")]
-    content_loads: std::sync::atomic::AtomicUsize,
 }
 
 impl Catalogue {
@@ -570,9 +525,6 @@ impl Catalogue {
 
     pub fn guis(&self) -> io::Result<&content_reader_gui::gui::native::Guis> {
         let (guis, fallbacks) = self.guis.current().get_or_init(|| {
-            #[cfg(feature = "test-support")]
-            self.content_loads
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let (guis, fallbacks) = content_reader_layers::content::observe_overlay_refusals(|| {
                 self.content.layers.artwork(
                     "interface windows",
@@ -611,9 +563,6 @@ impl Catalogue {
     pub fn war_names(&self) -> Result<&content_reader_wargoals::wargoals::Names, String> {
         self.war_names
             .get_or_init(|| {
-                #[cfg(feature = "test-support")]
-                self.content_loads
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 content_reader_wargoals::wargoals::read_names(&self.content.layers)
                     .map_err(|e| e.to_string())
             })
@@ -692,8 +641,6 @@ impl Catalogue {
             war_names: Once::new(),
             state_content: Arc::new(Once::new()),
             recorded: Once::new(),
-            #[cfg(feature = "test-support")]
-            content_loads: Default::default(),
         }
     }
 
@@ -788,9 +735,6 @@ impl Catalogue {
         used(Reader::Scripted);
         self.scripted
             .get_or_init(|| {
-                #[cfg(feature = "test-support")]
-                self.content_loads
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 crate::scripted_text::ScriptedContent::read(
                     Arc::clone(&self.content),
                     self.recorded_language.clone(),
@@ -822,20 +766,11 @@ impl Catalogue {
         used(Reader::States);
         self.state_content
             .get_or_init(|| {
-                #[cfg(feature = "test-support")]
-                self.content_loads
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 crate::scripted_text::read_state_content(&self.content.layers)
                     .map_err(|error| error.to_string())
             })
             .as_ref()
             .map_err(Clone::clone)
-    }
-
-    #[cfg(feature = "test-support")]
-    pub fn content_loads(&self) -> usize {
-        self.content_loads
-            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn refuse(&self, reason: &str, identity: &str) {
@@ -1199,117 +1134,4 @@ fn native_frame(
         height,
         pixels,
     })
-}
-
-#[cfg(feature = "test-support")]
-pub mod texture_tests;
-
-#[cfg(feature = "test-support")]
-pub mod tests {
-    use super::*;
-    pub use dashboard_core::test_fixtures::game;
-    pub mod script_game;
-
-    pub fn loaded(yml: &str) -> Localisation {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "hoi4_dashboard_localisation_{}_{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        let _folder = Folder(root.clone());
-        let file = root.join("localisation/test_l_english.yml");
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, format!("\u{feff}{yml}")).unwrap();
-        let layers = ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap();
-        content_reader_localisation::localisation::read(&layers, "english").unwrap()
-    }
-
-
-    pub struct Folder(pub std::path::PathBuf);
-
-    impl Drop for Folder {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn write_folder(files: &[(&str, &str)]) -> (ResolvedLayers, Folder) {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "hoi4_dashboard_catalogue_{}_{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        let folder = Folder(root.clone());
-        std::fs::create_dir_all(&root).unwrap();
-        if files.iter().any(|(path, _)| path.ends_with(".gfx")) {
-            super::texture_tests::write_sprite_program(&root);
-        }
-        for (path, text) in files {
-            let file = root.join(path);
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::write(&file, text).unwrap();
-        }
-        let layers = ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap();
-        (layers, folder)
-    }
-
-    pub fn folder_catalogue(files: &[(&str, &str)]) -> (Catalogue, Folder) {
-        let (layers, folder) = write_folder(files);
-        (layers_catalogue(layers), folder)
-    }
-
-
-    pub fn with_effect_describer(
-        mut catalogue: Catalogue,
-        factory: EffectDescriberFactory,
-    ) -> Catalogue {
-        assert!(catalogue.scripted.peek().is_none());
-        catalogue.effect_describer = Some(factory);
-        catalogue
-    }
-
-    pub fn layers_catalogue(layers: ResolvedLayers) -> Catalogue {
-        if engine_executable::executable_tables::current().is_none() {
-            game::enter();
-        }
-        layers_catalogue_without_tables(layers)
-    }
-
-    fn layers_catalogue_without_tables(layers: ResolvedLayers) -> Catalogue {
-        let localisation = content_reader_localisation::localisation::read(&layers, "english").unwrap();
-        let sprites = content_reader_gfx::gfx::read(&layers).unwrap();
-        Catalogue {
-            defines: layers.derived(),
-            content: Arc::new(ResolvedContent {
-                layers,
-                stats: Default::default(),
-                changed: Vec::new(),
-                notes: Vec::new(),
-            }),
-            presentation: Presentation::default(),
-            localisation: Arc::new(localisation),
-            sprites,
-            guis: Default::default(),
-            presentation_localisation: Default::default(),
-            gui_decode: Ok(Default::default()),
-            verification: Vec::new(),
-            warnings: Vec::new(),
-            recorded_language: "english".into(),
-            refused: Mutex::default(),
-            findings: None,
-            effect_describer: None,
-            scripted: Once::new(),
-            events: Default::default(),
-            war_names: Once::new(),
-            state_content: Arc::new(Once::new()),
-            recorded: Once::new(),
-            content_loads: Default::default(),
-        }
-    }
 }

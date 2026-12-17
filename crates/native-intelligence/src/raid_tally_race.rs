@@ -57,9 +57,7 @@ fn readout(launched: &Value, succeeded: &Value) -> Cell {
 }
 
 fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(views::not_recorded(why));
-    }
+    views::recorded(state)?;
     let table = &state.table;
     let value = table.column(RAIDS.columns[0].key).ok_or_else(|| format!("the dataset holds no column {:?}", RAIDS.columns[0].key)).map_err(views::not_recorded)?;
     let part_of = |at: usize| table.column(PART).and_then(|col| table.rows()[at].cells[col].int());
@@ -88,8 +86,7 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
     };
     let both = !matches!(shown, "launched" | "succeeded");
     let bind = Bind { ranks: true, readout: both.then(|| Arc::from(READOUT)), readout_header: both.then(|| Arc::from(READOUT_KEY)), ..views::common::countries(measure, options) };
-    let pop = widget_models::bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
-    widget_models::bars::project_population(&views::common::followed(bind, options, beside), &filtered, &pop, hour).map_err(views::not_built)
+    widget_models::bars::project_population(&views::common::followed(bind, options, beside), &filtered, population, hour).map_err(views::not_built)
 }
 
 pub static RACE: View = View {

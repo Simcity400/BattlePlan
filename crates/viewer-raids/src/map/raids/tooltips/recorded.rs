@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::super::{
     RaidAssets, TypeToken, launch, offers, paths,
     script::{Eval, Scope, Scopes, World},
@@ -297,11 +298,7 @@ impl<'a> Context<'a, '_> {
         localise(self.loc, &format!("raid_type_{}", kind.name), &[])
     }
     fn state_name(&self, state: u32) -> Result<String> {
-        let row = self
-            .world
-            .frame()
-            .complete::<tables::States>()
-            .map_err(|e| e.to_string())?
+        let row = whole_rows::<tables::States>(self.world.frame())?
             .iter()
             .find(|row| row.id == state)
             .ok_or("target state is absent")?;
@@ -522,11 +519,7 @@ impl<'a> Context<'a, '_> {
             .assets
             .province(scope)
             .ok_or("facility has no province")?;
-        let rows = self
-            .world
-            .frame()
-            .complete::<tables::RaidFacilities>()
-            .map_err(|e| e.to_string())?;
+        let rows = whole_rows::<tables::RaidFacilities>(self.world.frame())?;
         let program = rows
             .iter()
             .filter(|r| self.world.slot(r.country) == Some(owner) && r.province == province)
@@ -778,11 +771,7 @@ impl<'a> Context<'a, '_> {
         if scope.leader_reference == 0 {
             return Ok(None);
         }
-        let leaders = self
-            .world
-            .frame()
-            .complete::<tables::UnitLeaders>()
-            .map_err(|e| e.to_string())?;
+        let leaders = whole_rows::<tables::UnitLeaders>(self.world.frame())?;
         let leader = leaders
             .iter()
             .find(|r| {
@@ -799,15 +788,11 @@ impl<'a> Context<'a, '_> {
 
     fn raid(&self, id: u32, reference_type: u32, incoming: bool) -> Result<Tooltip> {
         let frame = self.world.frame();
-        let raid = frame
-            .complete::<tables::Raids>()
-            .map_err(|e| e.to_string())?
+        let raid = whole_rows::<tables::Raids>(frame)?
             .iter()
             .find(|r| r.id == id && r.reference_type == reference_type)
             .ok_or("hovered raid is absent")?;
-        let target = frame
-            .complete::<tables::RaidTargets>()
-            .map_err(|e| e.to_string())?
+        let target = whole_rows::<tables::RaidTargets>(frame)?
             .iter()
             .find(|r| r.id == id && r.reference_type == reference_type)
             .ok_or("hovered raid target is absent")?;

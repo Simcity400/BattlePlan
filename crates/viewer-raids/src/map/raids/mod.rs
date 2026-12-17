@@ -244,7 +244,7 @@ impl RaidAssets {
         map: &MapData,
         registry: &native::resources::Registry,
     ) -> io::Result<Self> {
-        let mut assets = Self::load_content_with_products(products, layers, defines, map)?;
+        let mut assets = Self::load_content_with_products_and_regions(products, layers, defines, map, None)?;
         assets.retain_glyphs(registry);
         Ok(assets)
     }
@@ -252,15 +252,6 @@ impl RaidAssets {
     pub fn retain_glyphs(&mut self, registry: &native::resources::Registry) {
         self.glyphs
             .retain(|name| registry.sprite(name.as_bytes()).is_some());
-    }
-
-    pub fn load_content_with_products(
-        products: Option<&map_content::loader::Loader>,
-        layers: &ResolvedLayers,
-        defines: &content_reader_defines::defines::Defines,
-        map: &MapData,
-    ) -> io::Result<Self> {
-        Self::load_content_with_products_and_regions(products, layers, defines, map, None)
     }
 
     pub fn load_content_with_products_and_regions(

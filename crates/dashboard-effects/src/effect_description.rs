@@ -607,9 +607,6 @@ impl EffectDescriber for Describer {
 
 pub trait ScriptedEffects {
     fn effects(&self) -> Result<&CachedContent, String>;
-
-    #[cfg(feature = "test-support")]
-    fn effects_read(&self) -> bool;
 }
 
 impl ScriptedEffects for ScriptedContent {
@@ -628,12 +625,6 @@ impl ScriptedEffects for ScriptedContent {
             })
             .as_ref()
             .map_err(Clone::clone)
-    }
-
-    #[cfg(feature = "test-support")]
-    fn effects_read(&self) -> bool {
-        self.effect_describer::<Describer>()
-            .is_some_and(|describer| describer.cache.get().is_some())
     }
 }
 

@@ -985,7 +985,7 @@ impl Layer for Scripts {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>) -> io::Result<()> {
         self.applied = mirrors.get(TableId::Countries).and_then(|mirror| mirror.head()).or(self.applied);
         self.show(None);
         self.epoch += 1;
@@ -1032,7 +1032,7 @@ impl Layer for Scripts {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         self.applied = Some(step.last());
     }
 
@@ -1098,10 +1098,6 @@ impl Layer for Scripts {
         Ok(())
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
-        self.settle_with(mirrors, &Upstream::new(&[]), settling)
-    }
-
     fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
         self.ask_settling(mirrors, upstream, settling)?;
         self.join(mirrors, upstream, settling)
@@ -1141,10 +1137,6 @@ impl Layer for Scripts {
                     + product.notes.as_ref().map_or(0, |(_, notes)| notes.iter().map(String::capacity).sum::<usize>())
                     + product.music.as_ref().map_or(0, |(_, music)| music.weights.capacity() * 16 + music.refusals.iter().map(String::capacity).sum::<usize>())
             })
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }
 

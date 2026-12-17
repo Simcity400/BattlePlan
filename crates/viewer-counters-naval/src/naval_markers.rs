@@ -13,7 +13,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use viewer_counter_kit::{
-    CounterColorMode, CounterDefines, CounterFrame, CounterInputs, CounterReport, Countries, coarse,
+    CounterColorMode, CounterFrame, CounterInputs, CounterReport, Countries, coarse,
     gui_windows, visible,
 };
 use viewer_counter_kit::flotilla::Flotilla;
@@ -934,10 +934,6 @@ pub fn naval_markers(
     Ok(())
 }
 
-fn combat_pass(height: f32, defines: &CounterDefines) -> bool {
-    visible(height, defines.naval_combat_cutoff)
-}
-
 fn gap<K: Ord + From<&'static str>>(gaps: &mut BTreeMap<K, usize>, reason: &'static str) {
     *gaps.entry(reason.into()).or_default() += 1;
 }
@@ -957,7 +953,7 @@ fn combat_icons(
     let window = windows.naval_combat();
     let resources = viewer_counter_kit::gui_windows::gui_assets(inputs, None);
     let defines = &inputs.content.defines;
-    if !inputs.visibility.province_icons || !inputs.passes(|height| combat_pass(height, defines)) {
+    if !inputs.visibility.province_icons || !inputs.passes(|height| visible(height, defines.naval_combat_cutoff)) {
         return Ok(());
     }
     let window_frame = match windows.naval_combat_frame(viewport(inputs.viewport, inputs.ui_scale))

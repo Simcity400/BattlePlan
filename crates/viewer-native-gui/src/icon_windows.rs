@@ -167,19 +167,6 @@ pub fn visible_layout<K: Copy>(
     visible_layout_regions(icon, root, name, resources, notes, false)
 }
 
-
-pub fn visible_layout_stamped<K: Copy>(
-    icon: &Visible<'_, K>,
-    root: &native::Element,
-    name: &str,
-    resources: &dyn native_gui::Resources,
-    notes: &mut BTreeMap<String, usize>,
-    regions: bool,
-    stamp: Option<u64>,
-) -> Option<Drawn<K>> {
-    visible_layout_flagged(icon, root, name, resources, notes, regions, stamp, None)
-}
-
 #[expect(clippy::too_many_arguments, reason = "one visible window's layout inputs with optional flag stamp")]
 pub fn visible_layout_flagged<K: Copy>(
     icon: &Visible<'_, K>,
@@ -451,7 +438,6 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
         self.present_regions(context, plan, initialize, update, notes, false)
     }
 
-
     pub fn present_kept(
         &mut self,
         context: &Context<'_, impl native_gui::Resources + native_gui::Sheets>,
@@ -461,7 +447,7 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
         unchanged: impl Fn(&K, SlotId) -> bool,
         notes: &mut BTreeMap<String, usize>,
     ) -> bool {
-        self.present_kept_regions(context, plan, initialize, update, unchanged, false, notes)
+        self.present_kept_regions_with_build(context, plan, None, initialize, update, unchanged, false, notes)
     }
 
     #[expect(clippy::too_many_arguments, reason = "one presented frame's inputs, with what the update reads")]
@@ -566,20 +552,6 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
 
     pub fn forget_writes(&mut self) {
         self.records.clear();
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "one presented frame's inputs, with the caller's keep test")]
-    fn present_kept_regions(
-        &mut self,
-        context: &Context<'_, impl native_gui::Resources + native_gui::Sheets>,
-        plan: &Plan<'_, K>,
-        initialize: native_gui::lifecycle::Setup,
-        update: impl FnMut(K, SlotId, &mut Instance, &native::Element) -> Result<(), String>,
-        unchanged: impl Fn(&K, SlotId) -> bool,
-        regions: bool,
-        notes: &mut BTreeMap<String, usize>,
-    ) -> bool {
-        self.present_kept_regions_with_build(context, plan, None, initialize, update, unchanged, regions, notes)
     }
 
     #[expect(clippy::too_many_arguments, reason = "one presented frame's inputs, with the caller's keep test and build")]
@@ -1278,7 +1250,7 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
                 if !owners.contains_key(icon.owner) {
                     continue;
                 }
-                if let Some(layout) = visible_layout_stamped(
+                if let Some(layout) = visible_layout_flagged(
                     &icon,
                     root,
                     plan.name,
@@ -1286,6 +1258,7 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
                     notes,
                     regions,
                     self.resources_stamp,
+                    None,
                 ) {
                     drawn.push(layout);
                 }

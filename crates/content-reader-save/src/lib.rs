@@ -62,6 +62,13 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
+fn insert_unique<K: Ord, V>(map: &mut BTreeMap<K, V>, key: K, value: V, message: &str) -> io::Result<()> {
+    if map.insert(key, value).is_some() {
+        return Err(invalid(message));
+    }
+    Ok(())
+}
+
 fn pack_error(pack: &str, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{pack} save tables: {error}"))
 }
@@ -294,10 +301,12 @@ pub struct Save {
     pub naval_missions: naval_missions::Pack,
 }
 
+fn keyed<'a>(items: &'a [Item], key: &[u8]) -> impl Iterator<Item = &'a Item> {
+    items.iter().filter(move |item| item.key.as_deref() == Some(key))
+}
+
 fn field<'a>(items: &'a [Item], key: &[u8]) -> io::Result<Option<&'a Value>> {
-    let mut found = items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(key))
+    let mut found = keyed(items, key)
         .map(|item| &item.value);
     let value = found.next();
     if found.next().is_some() {
@@ -359,6 +368,16 @@ fn integer<T: std::str::FromStr>(bytes: &[u8]) -> io::Result<T> {
     text.parse().map_err(|_| invalid(format!("save integer {text:?} is out of range or malformed")))
 }
 
+fn required_integer<T: std::str::FromStr>(items: &[Item], key: &[u8]) -> io::Result<T> {
+    integer(&required_bytes(items, key)?)
+}
+
+fn optional_integer<T: std::str::FromStr>(items: &[Item], key: &[u8]) -> io::Result<Option<T>> {
+    field(items, key)?
+        .map(|value| integer(scalar(value)?))
+        .transpose()
+}
+
 fn decimal(items: &[Item], key: &[u8]) -> io::Result<Option<Decimal>> {
     field(items, key)?
         .map(|value| Decimal::parse(scalar(value)?))
@@ -371,10 +390,7 @@ fn convoy_equipment(country: &[Item]) -> io::Result<Option<Vec<EquipmentAmount>>
     };
     let equipment = required_block(block(value)?, b"equipment")?;
     let mut result = Vec::new();
-    for entry in equipment
-        .iter()
-        .filter(|entry| entry.key.as_deref() == Some(b"equipment"))
-    {
+    for entry in keyed(equipment, b"equipment") {
         let entry = block(&entry.value)?;
         let id = required_block(entry, b"id")?;
         result.push(EquipmentAmount {
@@ -446,9 +462,7 @@ fn parse_country(tag: &[u8], items: &[Item]) -> io::Result<Country> {
         regional_convoy_efficiency: regional_convoy_efficiency(items)?,
         cores: integer_list(items, b"cores")?,
         claims: integer_list(items, b"claims")?,
-        civil_war_targets: items
-            .iter()
-            .filter(|item| item.key.as_deref() == Some(b"civil_war_target"))
+        civil_war_targets: keyed(items, b"civil_war_target")
             .map(|item| Ok(scalar(&item.value)?.to_vec()))
             .collect::<io::Result<_>>()?,
         stability_terms: StabilityTerms {
@@ -579,9 +593,7 @@ fn null_permitted_handle(value: &Value) -> io::Result<u64> {
 }
 
 fn volunteer_permissions(items: &[Item]) -> io::Result<Vec<VolunteerPermission>> {
-    items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"received_air_volunteer_permission"))
+    keyed(items, b"received_air_volunteer_permission")
         .map(|item| {
             let fields = block(&item.value)?;
             Ok(VolunteerPermission {
@@ -918,10 +930,7 @@ fn parse_players(items: &[Item]) -> io::Result<Vec<Player>> {
 
 fn object_id(items: &[Item]) -> io::Result<u64> {
     let mut id = None;
-    for item in items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"id"))
-    {
+    for item in keyed(items, b"id") {
         let handle = typed_handle(&item.value)?;
         if id.is_some_and(|previous| previous != handle) {
             return Err(invalid("object has conflicting repeated typed ids"));
@@ -1025,26 +1034,16 @@ fn parse_items(items: &[Item], country_view: CountriesView<'_>) -> io::Result<Sa
         let country_items = block(&item.value)?;
         war_goals::objects(country_items, &mut war_goals)?;
         wargoal_countries.insert(tag.to_vec(), war_goals::inventory(country_items)?);
-        for item in country_items
-            .iter()
-            .filter(|item| item.key.as_deref() == Some(b"division_template_id"))
-        {
+        for item in keyed(country_items, b"division_template_id") {
             let template = typed_handle(&item.value)?;
-            if division_template_owners
-                .insert(template, tag.to_vec())
-                .is_some()
-            {
-                return Err(invalid("duplicate template handle across country rosters"));
-            }
+            insert_unique(&mut division_template_owners, template, tag.to_vec(), "duplicate template handle across country rosters")?;
         }
         parse_orders(tag, country_items, &mut army_orders)?;
         plans.country(country_items)?;
         let country = parse_country(tag, country_items).map_err(|error| {
             invalid(format!("country {}: {error}", String::from_utf8_lossy(tag)))
         })?;
-        if countries.insert(tag.to_vec(), country).is_some() {
-            return Err(invalid("duplicate country tag in save"));
-        }
+        insert_unique(&mut countries, tag.to_vec(), country, "duplicate country tag in save")?;
         if let Some(units) = field(country_items, b"units")? {
             for item in block(units)?
                 .iter()
@@ -1056,11 +1055,7 @@ fn parse_items(items: &[Item], country_view: CountriesView<'_>) -> io::Result<Sa
                         String::from_utf8_lossy(tag)
                     ))
                 })?;
-                if railway_guns.insert(gun.id, gun).is_some() {
-                    return Err(invalid(
-                        "duplicate full railway gun handle across saved rosters",
-                    ));
-                }
+                insert_unique(&mut railway_guns, gun.id, gun, "duplicate full railway gun handle across saved rosters")?;
             }
             for item in block(units)?
                 .iter()
@@ -1072,11 +1067,7 @@ fn parse_items(items: &[Item], country_view: CountriesView<'_>) -> io::Result<Sa
                         String::from_utf8_lossy(tag)
                     ))
                 })?;
-                if divisions.insert(division.id, division).is_some() {
-                    return Err(invalid(
-                        "duplicate full division handle across saved rosters",
-                    ));
-                }
+                insert_unique(&mut divisions, division.id, division, "duplicate full division handle across saved rosters")?;
             }
             for item in block(units)?
                 .iter()
@@ -1084,31 +1075,20 @@ fn parse_items(items: &[Item], country_view: CountriesView<'_>) -> io::Result<Sa
             {
                 let fields = block(&item.value)?;
                 let fleet = parse_fleet(tag, fields)?;
-                for item in fields
-                    .iter()
-                    .filter(|item| item.key.as_deref() == Some(b"task_force"))
-                {
+                for item in keyed(fields, b"task_force") {
                     let fields = block(&item.value)?;
                     let task_force = parse_task_force(tag, fleet.id, fields)?;
-                    for (ordinal, item) in fields
-                        .iter()
-                        .filter(|item| item.key.as_deref() == Some(b"ship"))
+                    for (ordinal, item) in keyed(fields, b"ship")
                         .enumerate()
                     {
                         let mut ship = parse_ship(task_force.id, block(&item.value)?)?;
                         ship.roster_ordinal = u32::try_from(ordinal)
                             .map_err(|_| invalid("ship roster exceeds u32"))?;
-                        if ships.insert(ship.id, ship).is_some() {
-                            return Err(invalid("duplicate full ship handle in save"));
-                        }
+                        insert_unique(&mut ships, ship.id, ship, "duplicate full ship handle in save")?;
                     }
-                    if task_forces.insert(task_force.id, task_force).is_some() {
-                        return Err(invalid("duplicate full task force handle in save"));
-                    }
+                    insert_unique(&mut task_forces, task_force.id, task_force, "duplicate full task force handle in save")?;
                 }
-                if fleets.insert(fleet.id, fleet).is_some() {
-                    return Err(invalid("duplicate full fleet handle in save"));
-                }
+                insert_unique(&mut fleets, fleet.id, fleet, "duplicate full fleet handle in save")?;
             }
         }
         if let Some(diplomacy) = field(country_items, b"diplomacy")?
@@ -1184,20 +1164,13 @@ fn parse_items(items: &[Item], country_view: CountriesView<'_>) -> io::Result<Sa
                     "save writes an intel list only for a positive count",
                 ));
             }
-            if country_intel.insert(tag.to_vec(), records).is_some() {
-                return Err(invalid("duplicate country intel list in save"));
-            }
+            insert_unique(&mut country_intel, tag.to_vec(), records, "duplicate country intel list in save")?;
         }
     }
     let mut factions = BTreeMap::new();
-    for item in items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(b"faction"))
-    {
+    for item in keyed(items, b"faction") {
         let faction = parse_faction(block(&item.value)?)?;
-        if factions.insert(faction.id, faction).is_some() {
-            return Err(invalid("duplicate full faction handle in save"));
-        }
+        insert_unique(&mut factions, faction.id, faction, "duplicate full faction handle in save")?;
     }
     let mut land_combats = BTreeMap::new();
     let mut naval_combats = BTreeMap::new();
@@ -1213,18 +1186,14 @@ fn parse_items(items: &[Item], country_view: CountriesView<'_>) -> io::Result<Sa
                 block(&item.value)?,
                 item.key.as_deref() == Some(b"border_war_combat"),
             )?;
-            if land_combats.insert(combat.id, combat).is_some() {
-                return Err(invalid("duplicate full land combat handle in save"));
-            }
+            insert_unique(&mut land_combats, combat.id, combat, "duplicate full land combat handle in save")?;
         }
         for item in block(combat)?
             .iter()
             .filter(|item| item.key.as_deref() == Some(b"naval_combat"))
         {
             let combat = parse_naval_combat(block(&item.value)?, &mut naval_combat_participants)?;
-            if naval_combats.insert(combat.id, combat).is_some() {
-                return Err(invalid("duplicate full naval combat handle in save"));
-            }
+            insert_unique(&mut naval_combats, combat.id, combat, "duplicate full naval combat handle in save")?;
         }
     }
     let mut states = BTreeMap::new();
@@ -1315,9 +1284,7 @@ fn parse_items(items: &[Item], country_view: CountriesView<'_>) -> io::Result<Sa
                 integer(&required_bytes(id, b"id")?)?,
                 integer(&required_bytes(id, b"type")?)?,
             );
-            if equipment_definitions.insert(key, definition).is_some() {
-                return Err(invalid("duplicate typed equipment id in save"));
-            }
+            insert_unique(&mut equipment_definitions, key, definition, "duplicate typed equipment id in save")?;
         }
     }
     Ok(Save {
@@ -1401,9 +1368,7 @@ impl MapMembership {
     pub fn from_definition(bytes: &[u8]) -> io::Result<Self> {
         let mut provinces = BTreeMap::new();
         for row in content_reader_map::map::definition_rows(bytes)? {
-            if provinces.insert(u32::from(row.id), None).is_some() {
-                return Err(invalid("duplicate province id in definition.csv"));
-            }
+            insert_unique(&mut provinces, u32::from(row.id), None, "duplicate province id in definition.csv")?;
         }
         if provinces.is_empty() {
             return Err(invalid("definition.csv contains no provinces"));

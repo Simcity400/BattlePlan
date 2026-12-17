@@ -1,6 +1,6 @@
 use super::{
-    BTreeMap, BTreeSet, Decimal, Item, block, boolean, bytes, field, integer, integer_list,
-    invalid, object_id, required_block, required_bytes, scalar, typed_handle,
+    BTreeMap, BTreeSet, Decimal, Item, block, boolean, bytes, field, keyed, integer, integer_list,
+    invalid, insert_unique, object_id, required_block, required_bytes, scalar, typed_handle,
 };
 use std::io;
 
@@ -57,9 +57,7 @@ fn optional_int(items: &[Item], key: &[u8]) -> io::Result<Option<i32>> {
     field(items, key)?.map(|v| integer(scalar(v)?)).transpose()
 }
 fn repeated_ids(items: &[Item], key: &[u8]) -> io::Result<Vec<u32>> {
-    items
-        .iter()
-        .filter(|item| item.key.as_deref() == Some(key))
+    keyed(items, key)
         .map(|item| integer(scalar(&item.value)?))
         .collect()
 }
@@ -125,10 +123,7 @@ impl Tables {
                         }
                         let mut front = Front::default();
                         let mut ids = BTreeSet::new();
-                        for section in items
-                            .iter()
-                            .filter(|i| i.key.as_deref() == Some(b"section"))
-                        {
+                        for section in keyed(items, b"section") {
                             let section = block(&section.value)?;
                             let id = integer::<i32>(&required_bytes(section, b"id")?)? as u32;
                             if !ids.insert(id) {
@@ -145,9 +140,7 @@ impl Tables {
                                     .map_err(|_| invalid("saved front pair count overflow"))?,
                             );
                         }
-                        if self.fronts.insert(handle, front).is_some() {
-                            return Err(invalid("duplicate saved front reference"));
-                        }
+                        insert_unique(&mut self.fronts, handle, front, "duplicate saved front reference")?;
                     }
                     Some(b"orders_group" | b"field_marshal_group") => {
                         let group = block(&item.value)?;
@@ -164,9 +157,7 @@ impl Tables {
                         {
                             return Err(invalid("saved group RGB color invalid"));
                         }
-                        if self.colors.insert(handle, color).is_some() {
-                            return Err(invalid("duplicate saved plan group"));
-                        }
+                        insert_unique(&mut self.colors, handle, color, "duplicate saved plan group")?;
                         self.group_names.insert(handle, bytes(group, b"name")?);
                         for item in group.iter().filter(|i| {
                             matches!(
@@ -184,9 +175,7 @@ impl Tables {
                             if let Some(list) = list {
                                 self.group_orders.entry(handle).or_default()[list].push(instance);
                             }
-                            let assigned = items
-                                .iter()
-                                .filter(|i| i.key.as_deref() == Some(b"scheduled_member"))
+                            let assigned = keyed(items, b"scheduled_member")
                                 .map(|i| typed_handle(&i.value))
                                 .collect::<io::Result<_>>()?;
                             let order_type = optional_int(items, b"type")?.unwrap_or(0);
@@ -225,9 +214,7 @@ impl Tables {
                                     .transpose()?,
                                 invasion_transports: invasion_transports(items, order_type)?,
                             };
-                            if self.orders.insert((handle, instance), order).is_some() {
-                                return Err(invalid("duplicate saved plan order"));
-                            }
+                            insert_unique(&mut self.orders, (handle, instance), order, "duplicate saved plan order")?;
                         }
                     }
                     _ => {}

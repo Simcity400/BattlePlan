@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -181,9 +182,7 @@ impl<'a> Distances<'a> {
         Self {
             assets,
             frame,
-            recorded: frame
-                .complete::<tables::RaidPathDistances>()
-                .map_err(|error| error.to_string()),
+            recorded: whole_rows::<tables::RaidPathDistances>(frame),
             naval_bases: OnceLock::new(),
             states: OnceLock::new(),
             asked: Mutex::default(),

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::{Definitions, LEXICON, Lexicon};
 use dataset::fold::{self, HOLDER_TABLES, Holder, Holding, Hour, In, Input, Seed};
-use dataset::handover::{self, Kept, KeptSet, Scalars};
+use dataset::handover::{self, Kept, KeptSet, Scalars, i32_of, unit_of};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, Child, IndexAdd, LogOut};
 use dataset::rows::reason;
@@ -29,6 +29,7 @@ use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 use crate::feed_logs::{self, APPEARANCE_FIELDS, DecodedHistory, HISTORY_FIELDS, HistoryReader, LookTracker, NO_DESCRIPTION, NO_TOKEN, PARTY_FIELDS};
 use crate::occurrence::{self, Naming};
+use dataset::source::u32_of;
 
 pub mod code {
     pub const WAR_DECLARED: u8 = 0;
@@ -702,14 +703,6 @@ impl HolderHistory {
     }
 }
 
-fn i32_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
-    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
-}
-
-fn u32_of(r: &mut Reader<'_>) -> Result<u32, CodecError> {
-    u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Party {
     Held(u32),
@@ -1198,10 +1191,6 @@ const PENDING: u8 = handover::OWN + 8;
 const BLOBS: [u8; 5] = [SCALARS, HOLDERS, WAR_STATE, FACTION_STATE, PROJECT_STATE];
 
 fn put_unit(_: &(), _: &mut Writer) {}
-
-fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
-    Ok(())
-}
 
 fn put_war_party(w: &mut Writer, party: &WarParty) {
     w.u64(u64::from(party.raw));

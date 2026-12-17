@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{content::Content, rules::Text};
 use engine_native::cname_group_member as member;
 use engine_native_air::raid_tooltip_operands::*;
@@ -19,9 +20,7 @@ pub struct Name<'a> {
 impl<'a> Name<'a> {
     pub fn new(frame: &'a dyn DecodedSource, raid: &RaidRow) -> Result<Self, String> {
         let id = u64::from(raid.id) << 32 | u64::from(raid.reference_type);
-        let rows = frame
-            .complete::<tables::RaidTooltipOperands>()
-            .map_err(|e| e.to_string())?
+        let rows = whole_rows::<tables::RaidTooltipOperands>(frame)?
             .iter()
             .filter(|r| r.raid == id)
             .collect();

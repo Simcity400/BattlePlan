@@ -1,6 +1,5 @@
 pub mod build;
 pub mod choices;
-pub mod codec;
 pub mod facts;
 pub mod feed;
 pub mod model;

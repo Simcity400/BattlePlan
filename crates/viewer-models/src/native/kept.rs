@@ -551,12 +551,10 @@ pub(super) struct Kept {
     lods: [u64; LODS],
     moved: [u64; 2],
     culled: std::collections::HashSet<(usize, FigureKey)>,
-    checks: u64,
     lods_for: Option<[f32; 3]>,
     drawn: Option<Drawn>,
     posed: u64,
     wrote: Wrote,
-    resident: Vec<u8>,
     shared_reads: Vec<Vec<Range<usize>>>,
     fresh: bool,
     repeated: bool,
@@ -724,10 +722,6 @@ impl Kept {
         &self.gathered
     }
 
-    pub(super) fn places(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
-        self.figures.iter().map(|figure| (figure.view, figure.position))
-    }
-
     pub(super) fn holds(&self, view: usize, position: usize) -> bool {
         self.figures.binary_search_by_key(&(view, position), |figure| (figure.view, figure.position)).is_ok()
     }
@@ -835,39 +829,8 @@ impl Kept {
         range: Range<usize>,
     ) {
         arena.write(buffer, range.start as u64, &self.bytes[range.clone()]);
-        if !self.resident.is_empty() {
-            self.resident[range.clone()].copy_from_slice(&self.bytes[range.clone()]);
-        }
         self.wrote.staged += 1;
         self.wrote.staged_bytes += (range.end - range.start) as u64;
-    }
-
-    pub(super) fn staged_difference(&self) -> Option<usize> {
-        if self.resident.is_empty() {
-            return None;
-        }
-        self.whole().into_iter().find_map(|range| {
-            let at = self.resident[range.clone()]
-                .iter()
-                .zip(&self.bytes[range.clone()])
-                .position(|(held, wanted)| held != wanted)?;
-            Some(range.start + at)
-        })
-    }
-
-    pub(super) fn judge_staged(&self, what: &'static str) {
-        if self.resident.is_empty() {
-            return;
-        }
-        match self.staged_difference() {
-            Some(at) => {
-                viewer_scene_base::actor_check::differs(what, &at, &(self.resident[at], self.bytes[at]))
-            }
-            None => viewer_scene_base::actor_check::checked(
-                what,
-                self.whole().iter().map(|range| range.end - range.start).sum::<usize>() as u64,
-            ),
-        }
     }
 
     pub(super) fn dirty_ranges(&mut self) -> Vec<Range<usize>> {
@@ -1534,10 +1497,6 @@ impl Kept {
             blocks_read,
             made,
         );
-        self.resident = match viewer_scene_base::actor_check::every() {
-            Some(_) => vec![0; self.bytes.len()],
-            None => Vec::new(),
-        };
         for range in self.whole() {
             if !range.is_empty() {
                 self.stage(arena, &buffer, range);
@@ -1979,81 +1938,6 @@ impl Kept {
             }
             group.slots[slot] = at;
         }
-    }
-
-    pub(super) fn checks(&mut self) -> &mut u64 {
-        &mut self.checks
-    }
-
-    pub(super) fn judge<'p>(
-        &self,
-        what: &'static str,
-        parts: impl Fn(usize) -> Option<PartProgram<'p>>,
-    ) {
-        let mut bands = Bands::default();
-        let mut walked = vec![0; self.instances.len()];
-        let mut drawn = vec![false; self.groups.len()];
-        for (at, unit) in self.units.iter().enumerate() {
-            for instance in unit.draws..unit.draws + unit.parts {
-                let meta = self.metas[instance];
-                let Some(part) = parts(meta.key) else {
-                    return viewer_scene_base::actor_check::differs(what, &instance, &"its part is gone");
-                };
-                let band = bands.next(part.order);
-                walked[instance] = band;
-                let Instance { group, slot } = self.instances[instance];
-                let Some(held) = self.groups[group].as_ref() else {
-                    return viewer_scene_base::actor_check::differs(what, &instance, &"its group is gone");
-                };
-                let held = (held.key, held.view, held.live, held.band, held.slots.get(slot));
-                let wanted = (meta.key, unit.view, unit.live, band, Some(&instance));
-                if held != wanted {
-                    return viewer_scene_base::actor_check::differs(what, &instance, &(held, wanted));
-                }
-                let block = |block: Option<Block>, supply| {
-                    let (Some(block), Some(run)) = (block, self.groups[group].as_ref()?.run(supply, None))
-                    else {
-                        return None;
-                    };
-                    let end = run.stride.min(block.length);
-                    let row = run.at + slot * run.stride;
-                    (self.bytes[row..row + end] != self.blocks[block.at..block.at + end])
-                        .then_some(supply)
-                };
-                let unit = self.units[at];
-                if let Some(supply) = block(unit.vertex, Supply::Vertex)
-                    .or_else(|| block(unit.skin, Supply::Skin))
-                {
-                    return viewer_scene_base::actor_check::differs(what, &instance, &("rows", supply));
-                }
-            }
-        }
-        let mut last = 0;
-        for &group in &self.order {
-            let Some(held) = self.groups[group].as_ref() else {
-                return viewer_scene_base::actor_check::differs(what, &group, &"a drawn group is gone");
-            };
-            if std::mem::replace(&mut drawn[group], true) {
-                return viewer_scene_base::actor_check::differs(what, &group, &"drawn twice");
-            }
-            if held.band < last {
-                return viewer_scene_base::actor_check::differs(what, &group, &(held.band, last));
-            }
-            last = held.band;
-        }
-        for (group, held) in self.groups.iter().enumerate() {
-            let held = held.as_ref().is_some_and(|held| !held.slots.is_empty());
-            if held != drawn[group] {
-                return viewer_scene_base::actor_check::differs(what, &group, &"held but not drawn");
-            }
-        }
-        for (instance, &band) in walked.iter().enumerate() {
-            let held = self.groups[self.instances[instance].group].as_ref();
-            if held.is_none_or(|held| held.band != band) {
-                return viewer_scene_base::actor_check::differs(what, &instance, &"banded apart");
-            }
-        }
-        viewer_scene_base::actor_check::checked(what, self.instances.len() as u64);
     }
 
     #[expect(clippy::too_many_arguments, reason = "the walk, its layout and what it was made from")]

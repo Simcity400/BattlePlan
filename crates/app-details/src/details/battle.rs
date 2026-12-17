@@ -14,7 +14,9 @@ use widget_data::art::ArtAtlas;
 
 use super::battle_layout::{self, Arranged, Form, Metrics};
 use super::battle_rows::BattleRows;
-use super::{Spec, land_battle, naval_battle};
+use super::leaders::contains;
+use super::windows::{clip_of, points, seen, topmost};
+use super::{Census, Spec, land_battle, naval_battle};
 use app_base::draw_pass::PixelClip;
 
 pub const LAND: &str = native_land::battles_log_view::DETAIL;
@@ -1184,27 +1186,6 @@ pub struct Battles {
     freed_art: Vec<scene_marks::ArtId>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Census {
-    pub windows: usize,
-    pub targets: usize,
-    pub gpu_bytes: u64,
-    pub cpu_bytes: u64,
-}
-
-fn clip_of(rect: Rect, size: [u32; 2]) -> Option<PixelClip> {
-    let x0 = rect.x0.max(0.0) as u32;
-    let y0 = rect.y0.max(0.0) as u32;
-    let x1 = (rect.x1.max(0.0) as u32).min(size[0]);
-    let y1 = (rect.y1.max(0.0) as u32).min(size[1]);
-    (x1 > x0 && y1 > y0).then_some(PixelClip { x: x0, y: y0, width: x1 - x0, height: y1 - y0 })
-}
-
-fn meet(a: Rect, b: Rect) -> Option<Rect> {
-    let cut = Rect::new(a.x0.max(b.x0), a.y0.max(b.y0), a.x1.min(b.x1), a.y1.min(b.y1));
-    (cut.x1 > cut.x0 && cut.y1 > cut.y0).then_some(cut)
-}
-
 pub struct Pane<'a> {
     pub id: DetailId,
     pub widget: WidgetId,
@@ -1445,7 +1426,7 @@ impl Battles {
         let province = selection.province?;
         let clock = held.clock.as_ref()?;
         let body = held.pane()?;
-        let body = self.viewport.map_or(Some(body), |view| meet(body, view))?;
+        let body = seen(self.viewport, body)?;
         Some(Lend { id: window.id, body, sample: clock.sample(selection.scope.branch), province, combat: selection.combat.unwrap_or_default(), naval: held.kind == BattleKind::Naval })
     }
 
@@ -1584,16 +1565,8 @@ impl Battles {
     }
 
     pub fn at(&self, details: &Details, px: [f32; 2]) -> Option<(usize, DetailId, Hit)> {
-        details.windows().iter().enumerate().rev().find_map(|(index, window)| {
-            let held = self.held.get(&window.id)?;
-            let r = self.viewport.map_or(Some(held.rect), |view| meet(held.rect, view))?;
-            if !(px[0] >= r.x0 && px[0] < r.x1 && px[1] >= r.y0 && px[1] < r.y1) {
-                return None;
-            }
-            let local = [px[0] - held.rect.x0, px[1] - held.rect.y0];
-            let hit = held.laid.as_ref().and_then(|laid| laid.hits.iter().rev().find(|(hit, _)| local[0] >= hit.x0 && local[0] < hit.x1 && local[1] >= hit.y0 && local[1] < hit.y1).map(|(_, hit)| *hit));
-            Some((index, window.id, hit.unwrap_or(Hit::Body)))
-        })
+        let hit = |held: &Held, local| held.laid.as_ref().and_then(|laid| laid.hits.iter().rev().find(|(hit, _)| contains(*hit, local)).map(|(_, hit)| *hit)).unwrap_or(Hit::Body);
+        topmost(details, px, self.viewport, &self.held, |_, held| Some(held.rect), hit)
     }
 
     pub fn hit_of(&self, id: DetailId, key: Key) -> Option<Hit> {
@@ -1609,10 +1582,9 @@ impl Battles {
         for id in order {
             let Some(held) = held.remove(&id) else { continue };
             let Some(widget) = held.widget else { continue };
-            let Some(clip) = viewport.map_or(Some(held.rect), |view| meet(held.rect, view)).and_then(|rect| clip_of(rect, size)) else { continue };
-            let seen = |rect: Option<Rect>| rect.and_then(|rect| viewport.map_or(Some(rect), |view| meet(rect, view)));
-            let map = (held.side == Side::Map && lent == Some(id)).then(|| seen(held.pane())).flatten().and_then(|pane| clip_of(pane, size));
-            let shown = seen(held.body());
+            let Some(clip) = seen(viewport, held.rect).and_then(|rect| clip_of(rect, size)) else { continue };
+            let map = (held.side == Side::Map && lent == Some(id)).then(|| held.pane().and_then(|pane| seen(viewport, pane))).flatten().and_then(|pane| clip_of(pane, size));
+            let shown = held.body().and_then(|body| seen(viewport, body));
             let showing = held.note_free();
             let scale = held.arranged.map_or(1.0, |arranged| arranged.scale);
             let game = match (held.body(), shown) {
@@ -1622,7 +1594,7 @@ impl Battles {
             out.push(Pane { id, widget, clip, game, map });
         }
         for closing in &self.closing {
-            if let Some(clip) = viewport.map_or(Some(closing.rect), |view| meet(closing.rect, view)).and_then(|rect| clip_of(rect, size)) {
+            if let Some(clip) = seen(viewport, closing.rect).and_then(|rect| clip_of(rect, size)) {
                 out.push(Pane { id: closing.id, widget: closing.widget, clip, game: None, map: None });
             }
         }
@@ -1636,9 +1608,8 @@ impl Battles {
             .filter_map(|window| {
                 let held = self.held.get(&window.id)?;
                 let laid = held.laid.as_ref()?;
-                let rect = egui::Rect::from_min_max(egui::pos2(held.rect.x0 / ppp, held.rect.y0 / ppp), egui::pos2(held.rect.x1 / ppp, held.rect.y1 / ppp));
                 let nodes = laid.nodes.iter().map(|node| crate::access::Node { key: node.key, parent: None, role: node.role, actionable: node.actionable, name: node.name.clone(), value: node.value.clone(), bounds: node.bounds }).collect();
-                Some(crate::access::Window { id: window.id, stamp: window.stamp, title: window.title.clone(), rect, nodes, controls: laid.controls.clone() })
+                Some(crate::access::Window { id: window.id, stamp: window.stamp, title: window.title.clone(), rect: points(held.rect, ppp), nodes, controls: laid.controls.clone() })
             })
             .collect()
     }
@@ -1650,9 +1621,7 @@ impl Battles {
     pub fn census(&self) -> Census {
         let mut census = Census { windows: self.held.len(), ..Census::default() };
         for held in self.held.values() {
-            let (pool, order) = (held.scene.pool_len() as u64, held.scene.order_len() as u64);
-            census.gpu_bytes += pool * 64 + order * 4;
-            census.cpu_bytes += pool * 64 + order * 4 + held.scene.record_count() as u64 * 64;
+            census.count(&held.scene);
             if let Some(view) = &held.view {
                 let cost = view.cost();
                 census.targets += cost.targets;

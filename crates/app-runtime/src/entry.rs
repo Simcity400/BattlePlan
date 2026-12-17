@@ -206,7 +206,7 @@ fn run(args: Args) -> Result<(), String> {
     let script = match &args.script {
         Some(path) => {
             let text = std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
-            crate::script::parse(&text)?.into_iter().map(crate::script::action).collect::<Result<Vec<_>, _>>()?
+            crate::script::parse(&text)?.into_iter().map(crate::script::input).collect::<Result<Vec<_>, _>>()?
         }
         None => Vec::new(),
     };

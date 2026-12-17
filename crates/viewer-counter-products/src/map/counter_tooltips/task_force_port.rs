@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use super::*;
 use viewer_native_gui::counter_hovers::task_force_port::{Control, Hover, Metadata};
 
@@ -21,10 +22,7 @@ fn resolved(context: &Context<'_>, members: &[u64]) -> Result<Vec<u64>, String> 
     if members.is_empty() {
         return Ok(Vec::new());
     }
-    let rows = context
-        .frame
-        .complete::<tables::TaskForces>()
-        .map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::TaskForces>(context.frame)?;
     Ok(members
         .iter()
         .copied()
@@ -143,19 +141,13 @@ fn pride(context: &Context<'_>, metadata: &Metadata, out: &mut Tooltip) -> bool 
                 return Err("retained naval mission pride flag is unavailable".to_owned());
             }
             let slot = context.slot(metadata.country)?;
-            let countries = context
-                .frame
-                .complete::<tables::Countries>()
-                .map_err(|e| e.to_string())?;
+            let countries = whole_rows::<tables::Countries>(context.frame)?;
             let raw = countries
                 .iter()
                 .find(|row| row.canonical_slot == slot)
                 .map(|row| row.id)
                 .ok_or_else(|| format!("Countries canonical slot {slot} is absent"))?;
-            let inputs = context
-                .frame
-                .complete::<tables::CountryCounterInputs>()
-                .map_err(|e| e.to_string())?;
+            let inputs = whole_rows::<tables::CountryCounterInputs>(context.frame)?;
             let country = inputs
                 .binary_search_by_key(&raw, |row| row.country)
                 .map(|index| &inputs[index])
@@ -163,10 +155,7 @@ fn pride(context: &Context<'_>, metadata: &Metadata, out: &mut Tooltip) -> bool 
             if country.pride_of_the_fleet == 0 {
                 return Ok(None);
             }
-            let ships = context
-                .frame
-                .complete::<tables::Ships>()
-                .map_err(|e| e.to_string())?;
+            let ships = whole_rows::<tables::Ships>(context.frame)?;
             Ok(ships
                 .binary_search_by_key(&country.pride_of_the_fleet, |row| row.id)
                 .ok()

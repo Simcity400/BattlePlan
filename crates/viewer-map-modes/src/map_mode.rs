@@ -794,6 +794,14 @@ fn stock_fill(stock: Stock, inputs: &Inputs) -> io::Result<ModeFill> {
         second: None,
         political,
     };
+    let under_countries = |layer: Option<ModeLayer>, beside: Source| Draw {
+        channels: [built(&layer, Mode), beside],
+        strategic: None,
+        country: None,
+        layer,
+        second: None,
+        political,
+    };
     let draw = match stock {
         Stock::Default => return Ok(ModeFill::default()),
         Stock::Resources => Draw::of([Country, Empty], political),
@@ -822,28 +830,8 @@ fn stock_fill(stock: Stock, inputs: &Inputs) -> io::Result<ModeFill> {
         Stock::Resistance => over_countries(occupation(false, inputs, &mut warnings, &mut quiet)?),
         Stock::Compliance => over_countries(occupation(true, inputs, &mut warnings, &mut quiet)?),
         Stock::Operatives => over_countries(operatives(inputs, &mut warnings, &mut quiet)?),
-        Stock::Diplomacy => {
-            let layer = diplomacy(inputs, &mut warnings)?;
-            Draw {
-                channels: [built(&layer, Mode), Empty],
-                strategic: None,
-                country: None,
-                layer,
-                second: None,
-                political,
-            }
-        }
-        Stock::Manpower => {
-            let layer = manpower(inputs, &mut warnings)?;
-            Draw {
-                channels: [built(&layer, Mode), Country],
-                strategic: None,
-                country: None,
-                layer,
-                second: None,
-                political,
-            }
-        }
+        Stock::Diplomacy => under_countries(diplomacy(inputs, &mut warnings)?, Empty),
+        Stock::Manpower => under_countries(manpower(inputs, &mut warnings)?, Country),
         Stock::Terrain => {
             let layer = match &inputs.content.terrain {
                 Ok(built) => {
@@ -857,14 +845,7 @@ fn stock_fill(stock: Stock, inputs: &Inputs) -> io::Result<ModeFill> {
                     None
                 }
             };
-            Draw {
-                channels: [built(&layer, Mode), Country],
-                strategic: None,
-                country: None,
-                layer,
-                second: None,
-                political,
-            }
+            under_countries(layer, Country)
         }
         Stock::Infrastructure => {
             let layer = inputs.content.infrastructure.layer(
@@ -872,14 +853,7 @@ fn stock_fill(stock: Stock, inputs: &Inputs) -> io::Result<ModeFill> {
                 inputs,
                 &mut warnings,
             )?;
-            Draw {
-                channels: [built(&layer, Mode), Country],
-                strategic: None,
-                country: None,
-                layer,
-                second: None,
-                political,
-            }
+            under_countries(layer, Country)
         }
         Stock::Supply => {
             warnings.push(unbuilt(stock).to_owned());

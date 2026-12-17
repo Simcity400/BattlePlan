@@ -42,14 +42,7 @@ pub(crate) fn raiding_grid(
                 let region = field(mission, keys[1])?
                     .map(|value| integer(scalar(value)?))
                     .transpose()?;
-                if rows
-                    .insert(id, RaidingGridFields { spotting, region })
-                    .is_some()
-                {
-                    return Err(invalid(
-                        "duplicate full task force in raiding grid save view",
-                    ));
-                }
+                insert_unique(&mut rows, id, RaidingGridFields { spotting, region }, "duplicate full task force in raiding grid save view")?;
             }
         }
     }

@@ -8,11 +8,12 @@ use dataset::rows::{Population, count, label, reason};
 use dataset::sided::{self, Measure};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown};
 use game_model::naval_supremacy::{check_roster_ordinals, control, is_idle, mission_ships_for_ledger, share};
 use replay_data::rows::{AirCountryRelationRow, NavalRegionControlRow, TableId};
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use crate::convoys::set_err;
 
 pub const COL_VIEWER: &str = "viewer";
 pub const COL_REGION: &str = "region";
@@ -199,12 +200,6 @@ fn resolve_minimum(region: u32, definitions: &Definitions) -> Result<i64, String
         Ok(None) => Err("This sea region is not in the recording's game content".to_owned()),
         Err(why) => Err(why),
     }
-}
-
-fn set_err(slot: &mut Result<(), String>, why: String) -> bool {
-    let changed = slot.as_ref().err() != Some(&why);
-    *slot = Err(why);
-    changed
 }
 
 fn dec_tf(tf_ships: &mut HashMap<u64, i32>, tf: u64) {
@@ -839,41 +834,11 @@ impl Fold for NavalSupremacy {
         Some(&mut self.series)
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
-        self.shown.take_changed(out)
-    }
-
-    fn settle(&mut self) -> bool {
-
-        self.shown.settle()
-
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
-    }
-
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 }

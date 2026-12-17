@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::{Content, Element, enemies, links, own_raw, percent, text};
 use crate::binding::Bindings;
 use replay_data::rows::tables;
@@ -17,19 +18,15 @@ struct Ledgers {
 impl Ledgers {
     fn read(frame: &DecodedFrame, region: u32) -> Result<Self, String> {
         let mut ships = HashMap::new();
-        for ship in frame.complete::<tables::Ships>().map_err(|e| e.to_string())? {
+        for ship in whole_rows::<tables::Ships>(frame)? {
             *ships.entry(ship.task_force).or_insert(0_i32) += 1;
         }
-        let ledgers = frame
-            .complete::<tables::NavalMissionLedgers>()
-            .map_err(|e| e.to_string())?
+        let ledgers = whole_rows::<tables::NavalMissionLedgers>(frame)?
             .iter()
             .filter(|row| row.region == region)
             .map(|row| (row.owner, row.task_forces.clone()))
             .collect();
-        let ids = frame
-            .complete::<tables::Countries>()
-            .map_err(|e| e.to_string())?
+        let ids = whole_rows::<tables::Countries>(frame)?
             .iter()
             .map(|row| (row.canonical_slot, row.id))
             .collect();
@@ -57,9 +54,7 @@ pub(super) fn intel(frame: &DecodedFrame, vision: &Vision, links: &BTreeMap<u32,
     if vision.shares_vision_or_fog(target).map_err(|why| why.clause())? {
         return Ok(100_000);
     }
-    let lane = frame
-        .complete::<tables::CountryIntel>()
-        .map_err(|e| e.to_string())?
+    let lane = whole_rows::<tables::CountryIntel>(frame)?
         .iter()
         .find(|row| row.target_index == target && links.get(&row.owner_country) == Some(&vision.ours()))
         .map_or(0, |row| row.civilian);
@@ -106,9 +101,7 @@ pub(super) fn bind(content: &Content, frame: &DecodedFrame, vision: &Vision, roo
     text(out, root, "enemy_ship_text", enemy.map_err(|why| format!("naval region view enemy ships: {why}")));
     let shares = (|| -> Result<[i64; 2], String> {
         let raw = own_raw(frame, vision)?;
-        let score = frame
-            .complete::<tables::RaidAirScores>()
-            .map_err(|e| e.to_string())?
+        let score = whole_rows::<tables::RaidAirScores>(frame)?
             .iter()
             .find(|row| row.region == region && row.country == raw)
             .map_or((0, 0), |row| (row.friendly, row.enemy));

@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::*;
 use replay_data::{rows::DivisionPanelStatsRow, rows::DivisionStatusRow};
 mod attrition;
@@ -77,9 +78,7 @@ pub(super) fn text(
     frame: &DecodedFrame,
     id: u64,
 ) -> Result<(String, Vec<String>), String> {
-    let rows = frame
-        .complete::<tables::DivisionStatus>()
-        .map_err(|why| why.to_string())?;
+    let rows = whole_rows::<tables::DivisionStatus>(frame)?;
     let status = rows
         .binary_search_by_key(&id, |row| row.division)
         .ok()
@@ -95,9 +94,7 @@ pub(super) fn text(
                 .map(|at| &rows[at])
         });
     let (mut text, mut refused) = cached_text(icons, loc, status, panel);
-    let units = frame
-        .complete::<tables::Divisions>()
-        .map_err(|why| why.to_string())?;
+    let units = whole_rows::<tables::Divisions>(frame)?;
     let unit = units
         .binary_search_by_key(&id, |row| row.id)
         .ok()
@@ -144,17 +141,13 @@ pub(super) fn text(
             .movement
             .as_ref()
             .ok_or("deployed speed content unavailable")?;
-        let units = frame
-            .complete::<tables::Divisions>()
-            .map_err(|why| why.to_string())?;
+        let units = whole_rows::<tables::Divisions>(frame)?;
         let unit = units
             .binary_search_by_key(&id, |row| row.id)
             .ok()
             .map(|at| &units[at])
             .ok_or("deployed division unavailable")?;
-        let movement = frame
-            .complete::<tables::DivisionMovement>()
-            .map_err(|why| why.to_string())?;
+        let movement = whole_rows::<tables::DivisionMovement>(frame)?;
         let movement = movement
             .binary_search_by_key(&id, |row| row.division)
             .ok()
@@ -240,15 +233,9 @@ fn combat_speed(
         .require("DivisionMovement.combat_references")?
         .as_ref()
         .ok_or("deployed speed combat references unavailable")?;
-    let combats = frame
-        .complete::<tables::LandCombats>()
-        .map_err(|why| why.to_string())?;
-    let rows = frame
-        .complete::<tables::LandCombatDetails>()
-        .map_err(|why| why.to_string())?;
-    let sides = frame
-        .complete::<tables::LandCombatSides>()
-        .map_err(|why| why.to_string())?;
+    let combats = whole_rows::<tables::LandCombats>(frame)?;
+    let rows = whole_rows::<tables::LandCombatDetails>(frame)?;
+    let sides = whole_rows::<tables::LandCombatSides>(frame)?;
     for reference in &refs.entries {
         let members = combats
             .binary_search_by_key(&reference.combat, |row| row.id)
@@ -310,12 +297,8 @@ fn sources(
         .map_err(|why| why.to_string())?
         .map_err(|why| why.to_string())?;
     let registry = Registry::from_frame(frame)?;
-    let metadata = frame
-        .complete::<tables::ModifierDefinitions>()
-        .map_err(|why| why.to_string())?;
-    let rows = frame
-        .complete::<tables::DivisionPanelSources>()
-        .map_err(|why| why.to_string())?;
+    let metadata = whole_rows::<tables::ModifierDefinitions>(frame)?;
+    let rows = whole_rows::<tables::DivisionPanelSources>(frame)?;
     let selected = status
         .panel_source()
         .ok_or("selected commander source identity unavailable")?;

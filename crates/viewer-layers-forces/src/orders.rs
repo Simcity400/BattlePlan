@@ -1,5 +1,5 @@
 
-use viewer_layer_core::layers::{Carried, Inputs, Layer, Published, Retirement, Settling, Upstream, View};
+use viewer_layer_core::layers::{Inputs, Layer, Published, Retirement, Settling, Upstream, View};
 use viewer_layer_core::playhead_host::{OrdersPolicy, mirror::{Mirror, Mirrors}, timeline::{self, Mark}, views::{self, Need}};
 use playhead::Step;
 use replay_data::{Hour, rows::TableId};
@@ -624,13 +624,13 @@ impl Layer for Orders {
         Ok(())
     }
 
-    fn compose(&mut self, _mirrors: &Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, _mirrors: &Mirrors, _upstream: &Upstream<'_>) -> io::Result<()> {
         self.generation += 1;
         self.shared.lock().generation = self.generation;
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         self.head = Some(step.last());
     }
 
@@ -681,14 +681,6 @@ impl Layer for Orders {
         self.join(mirrors, upstream, settling)
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
-        self.settle_with(mirrors, &Upstream::new(&[]), settling)
-    }
-
-    fn carried(&self) -> Carried {
-        Carried::default()
-    }
-
     fn published(&self) -> Published {
         if self.policy.may_lag() && (self.hidden || (self.vision.is_none() && self.refused.is_some())) {
             return Published::Current;
@@ -715,9 +707,5 @@ impl Layer for Orders {
 
     fn held(&self) -> usize {
         self.plan().map_or(0, |(_, plan)| std::mem::size_of_val(&plan.vertices[..]) + std::mem::size_of_val(&plan.native_vertices[..]) + std::mem::size_of_val(&plan.draws[..]))
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }

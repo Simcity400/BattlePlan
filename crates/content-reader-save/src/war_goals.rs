@@ -85,9 +85,7 @@ pub(super) fn objects(country: &[Item], out: &mut BTreeMap<u64, WarGoal>) -> io:
                 .map(SavedDate::parse)
                 .transpose()?,
         };
-        if out.insert(handle, goal).is_some() {
-            return Err(invalid("duplicate full war goal handle in save"));
-        }
+        insert_unique(out, handle, goal, "duplicate full war goal handle in save")?;
     }
     Ok(())
 }

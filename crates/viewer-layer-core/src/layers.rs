@@ -81,24 +81,10 @@ pub struct Gpu<'a> {
     pub whole: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct UploadReceipt {
-    pub uploads: u64,
-    pub bytes: u64,
-    pub draws: u64,
-    pub instances: u64,
-    pub carried: bool,
-}
-
 pub trait Installs: Send {
     fn name(&self) -> &'static str;
 
     fn install(&mut self, gpu: &mut Gpu<'_>, through: Option<Hour>, composed: u64) -> io::Result<()>;
-
-    fn install_counted(&mut self, through: Option<Hour>, composed: u64) -> io::Result<UploadReceipt> {
-        let _ = (through, composed);
-        Ok(UploadReceipt::default())
-    }
 
     fn shown(&self) -> Option<Hour>;
 
@@ -124,26 +110,32 @@ pub struct Wrote {
     pub phases: [u64; 4],
 }
 
-pub struct Shown(std::sync::atomic::AtomicI64);
+pub struct Shown(AtomicI64);
+
+pub type Due = Arc<Shown>;
 
 impl Shown {
-    const NONE: i64 = i64::MIN;
-
     pub fn set(&self, hour: Hour) {
-        self.0.store(i64::from(hour), std::sync::atomic::Ordering::Release);
+        self.put(Some(hour));
+    }
+
+    pub(crate) fn put(&self, hour: Option<Hour>) {
+        self.0.store(hour.map_or(i64::MIN, i64::from), Ordering::Release);
     }
 
     pub fn get(&self) -> Option<Hour> {
-        match self.0.load(std::sync::atomic::Ordering::Acquire) {
-            Self::NONE => None,
-            hour => Some(hour as Hour),
-        }
+        let hour = self.0.load(Ordering::Acquire);
+        (hour != i64::MIN).then_some(hour as Hour)
+    }
+
+    pub fn reached(&self, last: Hour) -> bool {
+        self.0.load(Ordering::Acquire) >= i64::from(last)
     }
 }
 
 impl Default for Shown {
     fn default() -> Self {
-        Self(std::sync::atomic::AtomicI64::new(Self::NONE))
+        Self(AtomicI64::new(i64::MIN))
     }
 }
 
@@ -232,7 +224,23 @@ impl RetirementFlag {
     }
 }
 
-pub trait Layer: Send {
+pub trait AsAny {
+    fn any(&self) -> &dyn std::any::Any;
+
+    fn any_mut(&mut self) -> Option<&mut dyn std::any::Any>;
+}
+
+impl<T: Layer + 'static> AsAny for T {
+    fn any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+}
+
+pub trait Layer: AsAny + Send {
     fn name(&self) -> &'static str;
 
     fn retirement(&self) -> Option<Retirement> {
@@ -254,19 +262,15 @@ pub trait Layer: Send {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()>;
+    fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()>;
 
-    fn apply(&mut self, step: &Step, mirrors: &Mirrors);
-
-    fn moved_at(&self, step: &Step, mirrors: &Mirrors, into: &mut viewer_unit_reads::counter_move::MovedHours) {
-        let _ = (step, mirrors, into);
-    }
+    fn apply_with(&mut self, step: &Step, mirrors: &Mirrors, upstream: &Upstream<'_>);
 
     fn moving(&self) -> Option<Moving> {
         None
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()>;
+    fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()>;
 
     fn stage(&mut self) -> io::Result<()> {
         Ok(())
@@ -275,10 +279,6 @@ pub trait Layer: Send {
     fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
         let _ = gpu;
         Ok(())
-    }
-
-    fn upload_counted(&mut self) -> io::Result<UploadReceipt> {
-        Ok(UploadReceipt::default())
     }
 
     fn timed(&self) -> bool {
@@ -298,7 +298,9 @@ pub trait Layer: Send {
         None
     }
 
-    fn carried(&self) -> Carried;
+    fn carried(&self) -> Carried {
+        Carried::default()
+    }
 
     fn published(&self) -> Published {
         Published::Current
@@ -343,8 +345,6 @@ pub trait Layer: Send {
 
     fn held(&self) -> usize;
 
-    fn any(&self) -> &dyn std::any::Any;
-
     fn scope(&mut self, _sight: &Sight<'_>) -> Option<Scope> {
         None
     }
@@ -355,10 +355,6 @@ pub trait Layer: Send {
 
     fn mode_ready(&self) -> bool {
         true
-    }
-
-    fn any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
-        None
     }
 
     fn held_viewer(&self) -> Option<u32> {
@@ -384,21 +380,6 @@ pub trait Layer: Send {
     }
 
     fn clear_changed(&mut self) {}
-
-    fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
-        let _ = upstream;
-        self.compose(mirrors)
-    }
-
-    fn apply_with(&mut self, step: &Step, mirrors: &Mirrors, upstream: &Upstream<'_>) {
-        let _ = upstream;
-        self.apply(step, mirrors);
-    }
-
-    fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
-        let _ = upstream;
-        self.settle(mirrors, settling)
-    }
 
     fn ask(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<bool> {
         let _ = (mirrors, upstream);
@@ -546,7 +527,7 @@ impl<P> Fed<P> {
     pub fn compose(&mut self, hour: Option<Hour>) {
         (self.handed, self.handed_step, self.applied, self.composed, self.taken, self.stamp) = (None, None, None, hour, false, None);
         self.early.clear();
-        self.due.set(None);
+        self.due.put(None);
     }
 
     pub fn hand<'a>(&mut self, steps: &'a [Arc<Step>]) -> Vec<&'a Arc<Step>> {
@@ -593,12 +574,12 @@ impl<P> Fed<P> {
     }
 
     pub fn publish(&self) {
-        self.due.set(self.applied);
+        self.due.put(self.applied);
     }
 
     pub fn applied_through(&mut self, hour: Hour) {
         self.applied = Some(hour);
-        self.due.set(self.applied);
+        self.due.put(self.applied);
     }
 
     pub fn receive(&mut self, stamp: Option<Hour>, product: viewer_runtime::landed::Landed<P>) {
@@ -634,30 +615,6 @@ impl<P> Fed<P> {
 
     pub fn shown(&self) -> Option<Hour> {
         if self.taken { self.stamp.or(self.composed) } else { None }
-    }
-}
-
-#[derive(Clone)]
-pub struct Due(Arc<AtomicI64>);
-
-impl Default for Due {
-    fn default() -> Self {
-        Self(Arc::new(AtomicI64::new(i64::MIN)))
-    }
-}
-
-impl Due {
-    fn set(&self, hour: Option<Hour>) {
-        self.0.store(hour.map_or(i64::MIN, i64::from), Ordering::Release);
-    }
-
-    pub fn reached(&self, last: Hour) -> bool {
-        self.0.load(Ordering::Acquire) >= i64::from(last)
-    }
-
-    pub fn hour(&self) -> Option<Hour> {
-        let hour = self.0.load(Ordering::Acquire);
-        (hour != i64::MIN).then_some(hour as Hour)
     }
 }
 
@@ -958,46 +915,6 @@ pub struct Moving {
     pub table: TableId,
     pub province: usize,
     pub unit: fn(u64) -> viewer_runtime::unit_handle::Unit,
-}
-
-pub fn moved_provinces(
-    step: &Step,
-    mirrors: &Mirrors,
-    table: TableId,
-    province: usize,
-    unit: impl Fn(u64) -> viewer_runtime::unit_handle::Unit,
-    into: &mut viewer_unit_reads::counter_move::MovedHours,
-) {
-    let hours = step.hours_of(table.index());
-    if hours.is_empty() {
-        return;
-    }
-    let Some(mirror) = mirrors.get(table) else { return };
-    let lived: std::collections::BTreeSet<u128> = step
-        .table(table.index())
-        .into_iter()
-        .flat_map(|changes| {
-            changes
-                .deleted()
-                .keys()
-                .unwrap_or_default()
-                .iter()
-                .chain(changes.inserted().keys().unwrap_or_default())
-                .copied()
-        })
-        .collect();
-    for set in hours {
-        let Some(hour) = set.head() else { continue };
-        for held in set.columns().iter().filter(|held| held.column() == province) {
-            held.each(|slot, value| {
-                if let (Some(key), replay_columnar::store::Value::Number(bits)) = (mirror.key(slot).filter(|_| mirror.live(slot)), value)
-                    && !lived.contains(&key)
-                {
-                    into.note(unit(key as u64), hour, bits as u32);
-                }
-            });
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug)]

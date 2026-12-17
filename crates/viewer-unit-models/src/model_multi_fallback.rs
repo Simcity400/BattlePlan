@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet};
 use dashboard_text::table_access::TokenNames;
@@ -366,9 +367,7 @@ pub fn creator_operands<'a>(
 }
 
 pub fn view_country_ref(frame: &DecodedFrame, slot: u32) -> Result<u32, String> {
-    let countries = frame
-        .complete::<tables::Countries>()
-        .map_err(|error| error.to_string())?;
+    let countries = whole_rows::<tables::Countries>(frame)?;
     let mut matches = countries
         .iter()
         .filter(|country| country.canonical_slot == slot);

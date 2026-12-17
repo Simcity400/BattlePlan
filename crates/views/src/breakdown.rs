@@ -143,7 +143,7 @@ fn text(t: &Table, row: usize, column: usize) -> Option<&str> {
     }
 }
 
-fn tag_of(owner: &str) -> &str {
+pub fn tag_of(owner: &str) -> &str {
     owner.split_once('#').map_or(owner, |(tag, _)| tag)
 }
 

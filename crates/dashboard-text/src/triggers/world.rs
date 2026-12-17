@@ -650,7 +650,6 @@ pub struct World<'a> {
     pub(super) impassable: PreparedOperand<'a, &'a BTreeSet<u32>>,
     neighbor_states: Result<&'a BTreeMap<u32, Vec<u32>>, &'a str>,
     terrain: Option<&'a content_reader_map::movement::MovementMap>,
-    lazy_geography: Option<GeographyInputs<'a>>,
     pub(super) dlcs: &'a BTreeSet<String>,
     pub(super) triggers: PreparedOperand<'a, Result<&'a TriggerNames, &'a str>>,
     pub(super) character_traits:
@@ -1102,29 +1101,29 @@ pub enum Query {
 impl World<'_> {
     pub fn reread(&self, query: &Query) -> u64 {
         super::inputs::resolved_digest(|| match query {
-            Query::TableFresh(table) => super::inputs::digest(&self.table_fresh_unrecorded(*table)),
+            Query::TableFresh(table) => super::inputs::digest(&self.table_fresh(*table)),
             Query::TableStatus(table) => {
                 super::inputs::digest(&self.table_status_unrecorded(*table))
             }
-            Query::CountrySlots => super::inputs::digest(&self.country_slots_unrecorded()),
-            Query::StateIds => super::inputs::digest(&self.state_ids_unrecorded()),
+            Query::CountrySlots => super::inputs::digest(&self.country_slots()),
+            Query::StateIds => super::inputs::digest(&self.state_ids()),
             Query::StateContinentToken(state) => {
-                super::inputs::digest(&self.state_continent_token_unrecorded(*state))
+                super::inputs::digest(&self.state_continent_token(*state))
             }
             Query::StateExists(state) => {
-                super::inputs::digest(&self.state_exists_unrecorded(*state))
+                super::inputs::digest(&self.state_exists(*state))
             }
-            Query::FocusTree(raw) => super::inputs::digest(&self.focus_tree_unrecorded(*raw)),
-            Query::CoreGap => super::inputs::digest(&self.core_gap_unrecorded()),
-            Query::TableGap(table) => super::inputs::digest(&self.table_gap_unrecorded(table)),
+            Query::FocusTree(raw) => super::inputs::digest(&self.focus_tree(*raw)),
+            Query::CoreGap => super::inputs::digest(&self.core_gap()),
+            Query::TableGap(table) => super::inputs::digest(&self.table_gap(table)),
             Query::UnitStatus(reference) => {
-                super::inputs::fingerprint(&self.unit_status_unrecorded(*reference))
+                super::inputs::fingerprint(&self.unit_status(*reference))
             }
             Query::RaidWingName(reference) => {
-                super::inputs::digest(&self.raid_wing_name_unrecorded(*reference))
+                super::inputs::digest(&self.raid_wing_name(*reference))
             }
             Query::IndustrialOrganisation(reference) => {
-                super::inputs::fingerprint(&self.industrial_organisation_unrecorded(*reference))
+                super::inputs::fingerprint(&self.industrial_organisation(*reference))
             }
             Query::IndustrialOrganisationSize(reference) => {
                 super::inputs::fingerprint(&self.organisation_details(*reference).map(organisation_size))
@@ -1145,170 +1144,170 @@ impl World<'_> {
             Query::Slot(raw) => super::inputs::digest(&self.slot_unrecorded(*raw)),
             Query::ResearchStatus(keys) => super::inputs::digest(&self.research_status_rows(keys)),
             Query::Tag(slot) => super::inputs::digest(&self.tag_unrecorded(*slot)),
-            Query::StateRow(state) => super::inputs::digest(&self.state_row_unrecorded(*state)),
+            Query::StateRow(state) => super::inputs::digest(&self.state_row(*state)),
             Query::ProvinceRow(province) => {
-                super::inputs::digest(&self.province_row_unrecorded(*province))
+                super::inputs::digest(&self.province_row(*province))
             }
             Query::StateController(state) => {
-                super::inputs::digest(&self.state_controller_unrecorded(*state))
+                super::inputs::digest(&self.state_controller(*state))
             }
             Query::ProvinceController(province) => {
-                super::inputs::digest(&self.province_controller_unrecorded(*province))
+                super::inputs::digest(&self.province_controller(*province))
             }
             Query::Token(token) => super::inputs::digest(&self.token_unrecorded(*token)),
-            Query::TokenOf(name) => super::inputs::digest(&self.token_of_unrecorded(name)),
+            Query::TokenOf(name) => super::inputs::digest(&self.token_of(name)),
             Query::Unlinked(table, _) => super::inputs::digest(&self.unlinked_unrecorded(table)),
             Query::Faction(slot) => super::inputs::digest(&self.faction_unrecorded(*slot)),
             Query::SameFaction(a, b) => {
-                super::inputs::digest(&self.same_faction_unrecorded(*a, *b))
+                super::inputs::digest(&self.same_faction(*a, *b))
             }
-            Query::AtWar(a, b) => super::inputs::digest(&self.at_war_unrecorded(*a, *b)),
+            Query::AtWar(a, b) => super::inputs::digest(&self.at_war(*a, *b)),
             Query::Overlord(subject) => super::inputs::digest(&self.overlord_unrecorded(*subject)),
             Query::OriginalReference(slot) => {
-                super::inputs::digest(&self.original_reference_unrecorded(*slot))
+                super::inputs::digest(&self.original_reference(*slot))
             }
-            Query::SameTag(a, b) => super::inputs::digest(&self.same_tag_unrecorded(*a, *b)),
+            Query::SameTag(a, b) => super::inputs::digest(&self.same_tag(*a, *b)),
             Query::HasFocus(slot, name) => {
-                super::inputs::digest(&self.has_focus_unrecorded(*slot, name))
+                super::inputs::digest(&self.has_focus(*slot, name))
             }
             Query::HasTech(slot, name) => {
-                super::inputs::digest(&self.has_tech_unrecorded(*slot, name))
+                super::inputs::digest(&self.has_tech(*slot, name))
             }
             Query::CompletedProject(slot, name) => {
-                super::inputs::digest(&self.completed_project_unrecorded(*slot, name))
+                super::inputs::digest(&self.completed_project(*slot, name))
             }
-            Query::Government(slot) => super::inputs::digest(&self.government_unrecorded(*slot)),
+            Query::Government(slot) => super::inputs::digest(&self.government(*slot)),
             Query::NamedIdeology(token) => {
-                super::inputs::digest(&self.named_ideology_unrecorded(token))
+                super::inputs::digest(&self.named_ideology(token))
             }
-            Query::IdeologyToken(id) => super::inputs::digest(&self.ideology_token_unrecorded(*id)),
+            Query::IdeologyToken(id) => super::inputs::digest(&self.ideology_token(*id)),
             Query::RulingParty(slot) => super::inputs::digest(&self.ruling_party_unrecorded(*slot)),
             Query::ScopedRulingIdeology(slot) => {
-                super::inputs::digest(&self.scoped_ruling_ideology_unrecorded(*slot))
+                super::inputs::digest(&self.scoped_ruling_ideology(*slot))
             }
             Query::HasElections(slot) => {
-                super::inputs::digest(&self.has_elections_unrecorded(*slot))
+                super::inputs::digest(&self.has_elections(*slot))
             }
             Query::Flag(kind, id, name) => {
-                super::inputs::digest(&self.flag_unrecorded(*kind, *id, name))
+                super::inputs::digest(&self.flag(*kind, *id, name))
             }
             Query::HasCountryModifier(slot, name, target) => {
-                super::inputs::digest(&self.has_country_modifier_unrecorded(*slot, name, *target))
+                super::inputs::digest(&self.has_country_modifier(*slot, name, *target))
             }
             Query::HasStateModifier(state, name, target) => {
-                super::inputs::digest(&self.has_state_modifier_unrecorded(*state, name, *target))
+                super::inputs::digest(&self.has_state_modifier(*state, name, *target))
             }
             Query::StateResource(state, resource) => {
                 super::inputs::digest(&self.state_resource_unrecorded(*state, *resource))
             }
             Query::StateResourceAmount(state, resource, controller) => super::inputs::digest(
-                &self.state_resource_amount_unrecorded(*state, *resource, *controller),
+                &self.state_resource_amount(*state, *resource, *controller),
             ),
             Query::BuildingLevel(province, location, building_type) => super::inputs::digest(
-                &self.building_level_unrecorded(*province, *location, *building_type),
+                &self.building_level(*province, *location, *building_type),
             ),
-            Query::StateMembers => super::inputs::fingerprint(&self.state_members_unrecorded()),
-            Query::StateOrder(state) => super::inputs::digest(&self.state_order_unrecorded(*state)),
-            Query::Exists(slot) => super::inputs::digest(&self.exists_unrecorded(*slot)),
+            Query::StateMembers => super::inputs::fingerprint(&self.state_members()),
+            Query::StateOrder(state) => super::inputs::digest(&self.state_order(*state)),
+            Query::Exists(slot) => super::inputs::digest(&self.exists(*slot)),
             Query::OwnedStateCount(slot) => {
-                super::inputs::digest(&self.owned_state_count_unrecorded(*slot))
+                super::inputs::digest(&self.owned_state_count(*slot))
             }
             Query::CountryCounterInputs(slot) => {
-                super::inputs::fingerprint(&self.country_counter_inputs_unrecorded(*slot))
+                super::inputs::fingerprint(&self.country_counter_inputs(*slot))
             }
             Query::CountryStateRoster(slot, controlled) => {
-                super::inputs::digest(&self.country_state_roster_unrecorded(*slot, *controlled))
+                super::inputs::digest(&self.country_state_roster(*slot, *controlled))
             }
             Query::InvasionOrders(slot) => {
-                super::inputs::fingerprint(&self.invasion_orders_unrecorded(*slot))
+                super::inputs::fingerprint(&self.invasion_orders(*slot))
             }
             Query::IsAllyWith(slot, other) => {
-                super::inputs::digest(&self.is_ally_with_unrecorded(*slot, *other))
+                super::inputs::digest(&self.is_ally_with(*slot, *other))
             }
             Query::Variable(store, key) => {
-                super::inputs::digest(&self.variable_unrecorded(*store, key))
+                super::inputs::digest(&self.variable(*store, key))
             }
             Query::VariableSeed(store) => {
-                super::inputs::digest(&self.variable_seed_unrecorded(*store))
+                super::inputs::digest(&self.variable_seed(*store))
             }
             Query::CharacterExists(id) => {
-                super::inputs::digest(&self.character_exists_unrecorded(*id))
+                super::inputs::digest(&self.character_exists(*id))
             }
             Query::CharacterTag(character, tagged) => {
-                super::inputs::digest(&self.character_tag_unrecorded(*character, *tagged))
+                super::inputs::digest(&self.character_tag(*character, *tagged))
             }
             Query::CharacterSkill(character) => {
-                super::inputs::digest(&self.character_skill_unrecorded(*character))
+                super::inputs::digest(&self.character_skill(*character))
             }
             Query::CharacterRetired(character) => {
-                super::inputs::digest(&self.character_retired_unrecorded(*character))
+                super::inputs::digest(&self.character_retired(*character))
             }
             Query::CharacterHasTrait(character, name) => {
-                super::inputs::digest(&self.character_has_trait_unrecorded(*character, name))
+                super::inputs::digest(&self.character_has_trait(*character, name))
             }
             Query::StateOfValue(raw) => {
-                super::inputs::digest(&self.state_of_value_unrecorded(*raw))
+                super::inputs::digest(&self.state_of_value(*raw))
             }
             Query::UnitLeader(reference) => {
-                super::inputs::fingerprint(&self.unit_leader_unrecorded(*reference))
+                super::inputs::fingerprint(&self.unit_leader(*reference))
             }
             Query::PartyLeaders(slot) => {
-                super::inputs::fingerprint(&self.party_leaders_unrecorded(*slot))
+                super::inputs::fingerprint(&self.party_leaders(*slot))
             }
             Query::CountryCharacters(slot) => {
-                super::inputs::digest(&self.country_characters_unrecorded(*slot))
+                super::inputs::digest(&self.country_characters(*slot))
             }
             Query::LeaderHasTrait(slot, name) => {
-                super::inputs::digest(&self.leader_has_trait_unrecorded(*slot, name))
+                super::inputs::digest(&self.leader_has_trait(*slot, name))
             }
             Query::CivilWarCountries(raw) => {
-                super::inputs::digest(&self.civil_war_countries_unrecorded(*raw))
+                super::inputs::digest(&self.civil_war_countries(*raw))
             }
             Query::AdvisorToken(name) => {
-                super::inputs::digest(&self.advisor_token_unrecorded(name))
+                super::inputs::digest(&self.advisor_token(name))
             }
             Query::FactionAdvisors(faction) => {
-                super::inputs::digest(&self.faction_advisors_unrecorded(*faction))
+                super::inputs::digest(&self.faction_advisors(*faction))
             }
             Query::HasCivilWar(slot) => {
-                super::inputs::digest(&self.has_civil_war_unrecorded(*slot))
+                super::inputs::digest(&self.has_civil_war(*slot))
             }
-            Query::Enemies(slot) => super::inputs::digest(&self.enemies_unrecorded(*slot)),
+            Query::Enemies(slot) => super::inputs::digest(&self.enemies(*slot)),
             Query::HasIdea(slot, name) => {
-                super::inputs::digest(&self.has_idea_unrecorded(*slot, name))
+                super::inputs::digest(&self.has_idea(*slot, name))
             }
             Query::ControlledStateCount(slot) => {
-                super::inputs::digest(&self.controlled_state_count_unrecorded(*slot))
+                super::inputs::digest(&self.controlled_state_count(*slot))
             }
             Query::Opinion(owner, target) => {
-                super::inputs::digest(&self.opinion_unrecorded(*owner, *target))
+                super::inputs::digest(&self.opinion(*owner, *target))
             }
             Query::BuiltinVariable(store, name) => {
-                super::inputs::digest(&self.builtin_variable_unrecorded(*store, name))
+                super::inputs::digest(&self.builtin_variable(*store, name))
             }
             Query::HasTemplate(slot, wanted) => {
-                super::inputs::digest(&self.has_template_unrecorded(*slot, wanted))
+                super::inputs::digest(&self.has_template(*slot, wanted))
             }
-            Query::Character(id) => super::inputs::fingerprint(&self.character_unrecorded(*id)),
+            Query::Character(id) => super::inputs::fingerprint(&self.character(*id)),
             Query::Appearance(slot) => {
-                super::inputs::fingerprint(&self.appearance_unrecorded(*slot))
+                super::inputs::fingerprint(&self.appearance(*slot))
             }
             Query::IsCoreOf(state, country) => {
-                super::inputs::fingerprint(&self.is_core_of_unrecorded(*state, *country))
+                super::inputs::fingerprint(&self.is_core_of(*state, *country))
             }
             Query::IsClaimedBy(state, country) => {
-                super::inputs::fingerprint(&self.is_claimed_by_unrecorded(*state, *country))
+                super::inputs::fingerprint(&self.is_claimed_by(*state, *country))
             }
-            Query::RawCountry(slot) => super::inputs::digest(&self.raw_country_unrecorded(*slot)),
-            Query::Nukes(slot) => super::inputs::digest(&self.nukes_unrecorded(*slot)),
+            Query::RawCountry(slot) => super::inputs::digest(&self.raw_country(*slot)),
+            Query::Nukes(slot) => super::inputs::digest(&self.nukes(*slot)),
             Query::CountryScientists(slot) => {
-                super::inputs::digest(&self.country_scientists_unrecorded(*slot))
+                super::inputs::digest(&self.country_scientists(*slot))
             }
             Query::ScientistActive(character) => {
-                super::inputs::digest(&self.scientist_active_unrecorded(*character))
+                super::inputs::digest(&self.scientist_active(*character))
             }
             Query::ScientistLevel(character, specialization) => super::inputs::digest(
-                &self.scientist_level_unrecorded(*character, *specialization),
+                &self.scientist_level(*character, *specialization),
             ),
         })
     }
@@ -1318,24 +1317,22 @@ impl<'a> World<'a> {
     pub(crate) fn table_fresh(&self, table: replay_data::rows::TableId) -> Result<(), Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::TableFresh(table)),
-            || self.table_fresh_unrecorded(table),
+            || -> Result<(), Failure> {
+                if self.frame.sampled_at(table) == Some(self.frame.hour()) {
+                    Ok(())
+                } else {
+                    Err(Failure::input(
+                        table,
+                        "acquisition",
+                        None,
+                        format!(
+                            "{}: not read this hour, so the values carried from an earlier hour cannot answer this exactly",
+                            table.words()
+                        ),
+                    ))
+                }
+            },
         )
-    }
-
-    fn table_fresh_unrecorded(&self, table: replay_data::rows::TableId) -> Result<(), Failure> {
-        if self.frame.sampled_at(table) == Some(self.frame.hour()) {
-            Ok(())
-        } else {
-            Err(Failure::input(
-                table,
-                "acquisition",
-                None,
-                format!(
-                    "{}: not read this hour, so the values carried from an earlier hour cannot answer this exactly",
-                    table.words()
-                ),
-            ))
-        }
     }
 
     pub(crate) fn table_status(&self, table: replay_data::rows::TableId) -> Result<(), Failure> {
@@ -1358,90 +1355,80 @@ impl<'a> World<'a> {
     pub fn country_slots(&self) -> Result<Vec<u32>, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::CountrySlots),
-            || self.country_slots_unrecorded(),
+            || -> Result<Vec<u32>, Failure> {
+                let mut slots = each::<tables::Countries>(table::<tables::Countries>(self.frame, COUNTRY)?)
+                    .map(|row| row.map(|row| row.canonical_slot))
+                    .collect::<Result<Vec<u32>, Failure>>()?;
+                slots.sort_unstable();
+                Ok(slots)
+            },
         )
-    }
-
-    fn country_slots_unrecorded(&self) -> Result<Vec<u32>, Failure> {
-        let mut slots = each::<tables::Countries>(table::<tables::Countries>(self.frame, COUNTRY)?)
-            .map(|row| row.map(|row| row.canonical_slot))
-            .collect::<Result<Vec<u32>, Failure>>()?;
-        slots.sort_unstable();
-        Ok(slots)
     }
 
     pub(crate) fn state_ids(&self) -> Result<Vec<u32>, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::StateIds),
-            || self.state_ids_unrecorded(),
+            || -> Result<Vec<u32>, Failure> {
+                Ok(table::<tables::States>(self.frame, 0)?
+                    .keys()
+                    .map(|key| key as u32)
+                    .collect())
+            },
         )
-    }
-
-    fn state_ids_unrecorded(&self) -> Result<Vec<u32>, Failure> {
-        Ok(table::<tables::States>(self.frame, 0)?
-            .keys()
-            .map(|key| key as u32)
-            .collect())
     }
 
     pub(crate) fn state_continent_token(&self, state: u32) -> Result<u32, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::StateContinentToken(state)),
-            || self.state_continent_token_unrecorded(state),
+            || -> Result<u32, Failure> {
+                table::<tables::States>(self.frame, 0)?;
+                let row = self
+                    .state_map()
+                    .get(&state)
+                    .ok_or_else(|| -> Failure { format!("state {state} is not recorded").into() })?;
+                row.continent
+                    .require("continent of states")
+                    .map_err(|why| {
+                        Failure::input(
+                            replay_data::rows::TableId::States,
+                            "continent",
+                            Some(Store::State(state)),
+                            why,
+                        )
+                    })?
+                    .ok_or_else(|| {
+                        Failure::input(
+                            replay_data::rows::TableId::States,
+                            "continent",
+                            Some(Store::State(state)),
+                            "the native state-template continent capture failed",
+                        )
+                    })
+            },
         )
-    }
-
-    fn state_continent_token_unrecorded(&self, state: u32) -> Result<u32, Failure> {
-        table::<tables::States>(self.frame, 0)?;
-        let row = self
-            .state_map()
-            .get(&state)
-            .ok_or_else(|| -> Failure { format!("state {state} is not recorded").into() })?;
-        row.continent
-            .require("continent of states")
-            .map_err(|why| {
-                Failure::input(
-                    replay_data::rows::TableId::States,
-                    "continent",
-                    Some(Store::State(state)),
-                    why,
-                )
-            })?
-            .ok_or_else(|| {
-                Failure::input(
-                    replay_data::rows::TableId::States,
-                    "continent",
-                    Some(Store::State(state)),
-                    "the native state-template continent capture failed",
-                )
-            })
     }
 
     pub(crate) fn state_exists(&self, id: u32) -> Result<bool, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::StateExists(id)),
-            || self.state_exists_unrecorded(id),
+            || -> Result<bool, Failure> {
+                table::<tables::States>(self.frame, 0)?;
+                Ok(self.state_map().contains_key(&id))
+            },
         )
-    }
-
-    fn state_exists_unrecorded(&self, id: u32) -> Result<bool, Failure> {
-        table::<tables::States>(self.frame, 0)?;
-        Ok(self.state_map().contains_key(&id))
     }
 
     pub(crate) fn focus_tree(&self, raw: u32) -> Result<Option<Vec<u8>>, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::FocusTree(raw)),
-            || self.focus_tree_unrecorded(raw),
+            || -> Result<Option<Vec<u8>>, Failure> {
+                const TREE: u64 = mask::<replay_data::rows::FocusRow>(&["tree"]);
+                let rows = table::<tables::Focus>(self.frame, TREE)?;
+                let row = keyed::<tables::Focus>(&rows, u128::from(raw))?
+                    .ok_or_else(|| -> Failure { format!("country {raw} has no Focus row").into() })?;
+                Ok(row.into_owned().tree)
+            },
         )
-    }
-
-    fn focus_tree_unrecorded(&self, raw: u32) -> Result<Option<Vec<u8>>, Failure> {
-        const TREE: u64 = mask::<replay_data::rows::FocusRow>(&["tree"]);
-        let rows = table::<tables::Focus>(self.frame, TREE)?;
-        let row = keyed::<tables::Focus>(&rows, u128::from(raw))?
-            .ok_or_else(|| -> Failure { format!("country {raw} has no Focus row").into() })?;
-        Ok(row.into_owned().tree)
     }
 
     pub fn states(&self) -> &ReferencedRows<State> {
@@ -1644,26 +1631,18 @@ impl<'a> World<'a> {
             .is_some_and(|terrain| terrain.flags & 8 != 0))
     }
 
-    #[cfg(feature = "test-support")]
-    pub(crate) fn with_geography(mut self, geography: GeographyInputs<'a>) -> Self {
-        self.lazy_geography = Some(geography);
-        self
-    }
-
     pub fn neighbor_states(&self) -> Result<&'a BTreeMap<u32, Vec<u32>>, &'a str> {
         if let Some(content) = self.prepared_content {
             return content.geography().neighbors();
         }
-        self.lazy_geography
-            .map_or_else(|| self.neighbor_states, GeographyInputs::neighbors)
+        self.neighbor_states
     }
 
     fn terrain(&self) -> Option<&'a content_reader_map::movement::MovementMap> {
         if let Some(content) = self.prepared_content {
             return content.geography().terrain();
         }
-        self.lazy_geography
-            .map_or_else(|| self.terrain, GeographyInputs::terrain)
+        self.terrain
     }
 
     pub fn new(
@@ -1709,7 +1688,6 @@ impl<'a> World<'a> {
             impassable: content.impassable.into(),
             neighbor_states: content.neighbor_states,
             terrain: content.terrain,
-            lazy_geography: None,
             dlcs: content.dlcs,
             triggers: content.triggers.into(),
             character_traits: content.character_traits.into(),
@@ -1876,32 +1854,28 @@ impl<'a> World<'a> {
     pub fn core_gap(&self) -> Option<Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::CoreGap),
-            || self.core_gap_unrecorded(),
+            || -> Option<Failure> {
+                self.core_gaps.first().map(|(_, why)| {
+                    why.reached();
+                    why.clone()
+                })
+            },
         )
-    }
-
-    fn core_gap_unrecorded(&self) -> Option<Failure> {
-        self.core_gaps.first().map(|(_, why)| {
-            why.reached();
-            why.clone()
-        })
     }
 
     pub(super) fn table_gap(&self, table: &str) -> Option<Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::TableGap(table.to_owned())),
-            || self.table_gap_unrecorded(table),
+            || -> Option<Failure> {
+                self.core_gaps
+                    .iter()
+                    .find(|(name, _)| *name == table)
+                    .map(|(_, why)| {
+                        why.reached();
+                        why.clone()
+                    })
+            },
         )
-    }
-
-    fn table_gap_unrecorded(&self, table: &str) -> Option<Failure> {
-        self.core_gaps
-            .iter()
-            .find(|(name, _)| *name == table)
-            .map(|(_, why)| {
-                why.reached();
-                why.clone()
-            })
     }
 
     pub fn recorded(&self) -> &RecordedScopes<'a> {
@@ -1929,41 +1903,34 @@ impl<'a> World<'a> {
     ) -> Result<Cow<'a, replay_data::rows::DivisionStatusRow>, Failure> {
         super::inputs::query_typed_resolved(
             || super::inputs::Key::World(Query::UnitStatus(reference)),
-            || self.unit_status_unrecorded(reference),
+            || -> Result<Cow<'a, replay_data::rows::DivisionStatusRow>, Failure> {
+                const NAME: u64 = mask::<replay_data::rows::DivisionStatusRow>(&[
+                    "name",
+                    "naming",
+                    "country_ordinal",
+                ]);
+                self.unit(reference)?;
+                let rows = self
+                    .frame
+                    .complete::<tables::DivisionStatus>(NAME)
+                    .map_err(|why| {
+                        super::refusal::input_error(replay_data::rows::TableId::DivisionStatus, why)
+                    })?;
+                keyed::<tables::DivisionStatus>(&rows, u128::from(reference))?
+                    .ok_or_else(|| -> Failure {
+                        format!("UNIT {reference:#x} name: cached army name is not recorded").into()
+                    })
+            },
         )
-    }
-
-    fn unit_status_unrecorded(
-        &self,
-        reference: u64,
-    ) -> Result<Cow<'a, replay_data::rows::DivisionStatusRow>, Failure> {
-        const NAME: u64 = mask::<replay_data::rows::DivisionStatusRow>(&[
-            "name",
-            "naming",
-            "country_ordinal",
-        ]);
-        self.unit(reference)?;
-        let rows = self
-            .frame
-            .complete::<tables::DivisionStatus>(NAME)
-            .map_err(|why| {
-                super::refusal::input_error(replay_data::rows::TableId::DivisionStatus, why)
-            })?;
-        keyed::<tables::DivisionStatus>(&rows, u128::from(reference))?
-            .ok_or_else(|| -> Failure {
-                format!("UNIT {reference:#x} name: cached army name is not recorded").into()
-            })
     }
 
     pub fn raid_wing_name(&self, reference: u64) -> Result<Vec<u8>, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::RaidWingName(reference)),
-            || self.raid_wing_name_unrecorded(reference),
+            || -> Result<Vec<u8>, Failure> {
+                crate::air_wing_names::raid_name(&self.frame, reference).map_err(Into::into)
+            },
         )
-    }
-
-    fn raid_wing_name_unrecorded(&self, reference: u64) -> Result<Vec<u8>, Failure> {
-        crate::air_wing_names::raid_name(&self.frame, reference).map_err(Into::into)
     }
 
     pub fn industrial_organisation(
@@ -1972,21 +1939,16 @@ impl<'a> World<'a> {
     ) -> Result<Cow<'a, replay_data::rows::IndustrialOrganisationRow>, Failure> {
         super::inputs::query_typed_resolved(
             || super::inputs::Key::World(Query::IndustrialOrganisation(reference)),
-            || self.industrial_organisation_unrecorded(reference),
-        )
-    }
-
-    fn industrial_organisation_unrecorded(
-        &self,
-        reference: u64,
-    ) -> Result<Cow<'a, replay_data::rows::IndustrialOrganisationRow>, Failure> {
-        let rows = table::<tables::IndustrialOrganisations>(
-            self.frame,
-            tables::IndustrialOrganisations::ID.full_mask(),
-        )?;
-        keyed::<tables::IndustrialOrganisations>(&rows, u128::from(reference))?.ok_or_else(
-            || -> Failure {
-                super::refusal::missing_reference(tables::IndustrialOrganisations::ID, None)
+            || -> Result<Cow<'a, replay_data::rows::IndustrialOrganisationRow>, Failure> {
+                let rows = table::<tables::IndustrialOrganisations>(
+                    self.frame,
+                    tables::IndustrialOrganisations::ID.full_mask(),
+                )?;
+                keyed::<tables::IndustrialOrganisations>(&rows, u128::from(reference))?.ok_or_else(
+                    || -> Failure {
+                        super::refusal::missing_reference(tables::IndustrialOrganisations::ID, None)
+                    },
+                )
             },
         )
     }
@@ -2085,53 +2047,45 @@ impl<'a> World<'a> {
     pub fn state_row(&self, state: u32) -> Option<(u32, u32)> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::StateRow(state)),
-            || self.state_row_unrecorded(state),
+            || -> Option<(u32, u32)> {
+                {
+                    self.state_map()
+                        .get(&state)
+                        .map(|row| (row.owner, row.controller))
+                }
+            },
         )
-    }
-
-    fn state_row_unrecorded(&self, state: u32) -> Option<(u32, u32)> {
-        {
-            self.state_map()
-                .get(&state)
-                .map(|row| (row.owner, row.controller))
-        }
     }
 
     pub fn province_row(&self, province: u32) -> Option<(u32, u32)> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::ProvinceRow(province)),
-            || self.province_row_unrecorded(province),
+            || -> Option<(u32, u32)> {
+                {
+                    self.province_map()
+                        .get(&province)
+                        .map(|row| (row.owner, row.controller))
+                }
+            },
         )
-    }
-
-    fn province_row_unrecorded(&self, province: u32) -> Option<(u32, u32)> {
-        {
-            self.province_map()
-                .get(&province)
-                .map(|row| (row.owner, row.controller))
-        }
     }
 
     pub fn state_controller(&self, state: u32) -> Option<u32> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::StateController(state)),
-            || self.state_controller_unrecorded(state),
+            || -> Option<u32> {
+                self.slot(self.state_map().get(&state)?.controller)
+            },
         )
-    }
-
-    fn state_controller_unrecorded(&self, state: u32) -> Option<u32> {
-        self.slot(self.state_map().get(&state)?.controller)
     }
 
     pub fn province_controller(&self, province: u32) -> Option<u32> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::ProvinceController(province)),
-            || self.province_controller_unrecorded(province),
+            || -> Option<u32> {
+                self.slot(self.province_map().get(&province)?.controller)
+            },
         )
-    }
-
-    fn province_controller_unrecorded(&self, province: u32) -> Option<u32> {
-        self.slot(self.province_map().get(&province)?.controller)
     }
 
     pub fn token(&self, token: u32) -> Result<Option<&'a [u8]>, Failure> {
@@ -2155,21 +2109,19 @@ impl<'a> World<'a> {
     pub fn token_of(&self, name: &[u8]) -> Result<Option<u32>, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::TokenOf(name.to_vec())),
-            || self.token_of_unrecorded(name),
-        )
-    }
-
-    fn token_of_unrecorded(&self, name: &[u8]) -> Result<Option<u32>, Failure> {
-        super::inputs::table(self.frame, tables::LexicalTokens::ID);
-        let (view, rows) = get(&self.names, || {
-            let rows = lexical(self.frame)?.as_slice();
-            Ok((self.frame.identity(tables::LexicalTokens::ID), rows))
-        })?;
-        with_index(
-            &self.name_indexes(view).folded,
-            view,
-            || Folds::read(rows),
-            |index| index.get(rows, name),
+            || -> Result<Option<u32>, Failure> {
+                super::inputs::table(self.frame, tables::LexicalTokens::ID);
+                let (view, rows) = get(&self.names, || {
+                    let rows = lexical(self.frame)?.as_slice();
+                    Ok((self.frame.identity(tables::LexicalTokens::ID), rows))
+                })?;
+                with_index(
+                    &self.name_indexes(view).folded,
+                    view,
+                    || Folds::read(rows),
+                    |index| index.get(rows, name),
+                )
+            },
         )
     }
 
@@ -2263,49 +2215,45 @@ impl<'a> World<'a> {
     pub fn same_faction(&self, a: u32, b: u32) -> Result<bool, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::SameFaction(a, b)),
-            || self.same_faction_unrecorded(a, b),
+            || -> Result<bool, Failure> {
+                Ok(matches!((self.faction(a)?, self.faction(b)?), (Some(x), Some(y)) if x == y))
+            },
         )
-    }
-
-    fn same_faction_unrecorded(&self, a: u32, b: u32) -> Result<bool, Failure> {
-        Ok(matches!((self.faction(a)?, self.faction(b)?), (Some(x), Some(y)) if x == y))
     }
 
     pub fn at_war(&self, a: u32, b: u32) -> Result<bool, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::AtWar(a, b)),
-            || self.at_war_unrecorded(a, b),
+            || -> Result<bool, Failure> {
+                let (wars, unresolved) = get(&self.wars, || {
+                    let mut out = BTreeSet::new();
+                    let mut unresolved = None;
+                    for row in each::<tables::WarRelations>(table::<tables::WarRelations>(self.frame, SPAN)?) {
+                        let row = row?;
+                        if !ongoing(row.start_hour, row.end_hour, self.hour) {
+                            continue;
+                        }
+                        match (self.slot(row.first_country), self.slot(row.second_country)) {
+                            (Some(x), Some(y)) => {
+                                out.insert((x.min(y), x.max(y)));
+                            }
+                            (None, _) => {
+                                unresolved = Some(self.unlinked("war relations", row.first_country))
+                            }
+                            (_, None) => {
+                                unresolved = Some(self.unlinked("war relations", row.second_country));
+                            }
+                        }
+                    }
+                    Ok((out, unresolved))
+                })?;
+                Ok(linked(
+                    wars.contains(&(a.min(b), a.max(b))).then_some(()),
+                    unresolved,
+                )?
+                .is_some())
+            },
         )
-    }
-
-    fn at_war_unrecorded(&self, a: u32, b: u32) -> Result<bool, Failure> {
-        let (wars, unresolved) = get(&self.wars, || {
-            let mut out = BTreeSet::new();
-            let mut unresolved = None;
-            for row in each::<tables::WarRelations>(table::<tables::WarRelations>(self.frame, SPAN)?) {
-                let row = row?;
-                if !ongoing(row.start_hour, row.end_hour, self.hour) {
-                    continue;
-                }
-                match (self.slot(row.first_country), self.slot(row.second_country)) {
-                    (Some(x), Some(y)) => {
-                        out.insert((x.min(y), x.max(y)));
-                    }
-                    (None, _) => {
-                        unresolved = Some(self.unlinked("war relations", row.first_country))
-                    }
-                    (_, None) => {
-                        unresolved = Some(self.unlinked("war relations", row.second_country));
-                    }
-                }
-            }
-            Ok((out, unresolved))
-        })?;
-        Ok(linked(
-            wars.contains(&(a.min(b), a.max(b))).then_some(()),
-            unresolved,
-        )?
-        .is_some())
     }
 
     pub fn overlord(&self, subject: u32) -> Result<Option<u32>, Failure> {
@@ -2342,96 +2290,90 @@ impl<'a> World<'a> {
     pub fn original_reference(&self, slot: u32) -> Result<i32, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::OriginalReference(slot)),
-            || self.original_reference_unrecorded(slot),
+            || -> Result<i32, Failure> {
+                const ORIGINAL: u64 = mask::<CountryAppearanceRow>(&["original_tag_reference"]);
+                if slot == 0 {
+                    return self.recorded().original_tags().original_reference();
+                }
+                let country = required_row::<tables::Countries>(
+                    self.frame,
+                    COUNTRY,
+                    Some(Store::Country(slot)),
+                    |row| row.canonical_slot == slot,
+                    format!("country slot {slot} has no Countries row"),
+                )?;
+                let row = required_row::<tables::CountryAppearance>(
+                    self.frame,
+                    ORIGINAL,
+                    Some(Store::Country(slot)),
+                    |row| row.country == country.id,
+                    format!("country slot {slot} has no country appearance row"),
+                )?;
+                let raw = row
+                    .original_tag_reference
+                    .require("original tag reference of country appearance")
+                    .map_err(|why| {
+                        Failure::input(
+                            replay_data::rows::TableId::CountryAppearance,
+                            "original_tag_reference",
+                            Some(Store::Country(slot)),
+                            why,
+                        )
+                    })?
+                    .ok_or_else(|| {
+                        Failure::input(
+                            replay_data::rows::TableId::CountryAppearance,
+                            "original_tag_reference",
+                            Some(Store::Country(slot)),
+                            "original tag reference of country appearance capture refused",
+                        )
+                    })?;
+                Ok(if raw > 0 { raw } else { country.id as i32 })
+            },
         )
-    }
-
-    fn original_reference_unrecorded(&self, slot: u32) -> Result<i32, Failure> {
-        const ORIGINAL: u64 = mask::<CountryAppearanceRow>(&["original_tag_reference"]);
-        if slot == 0 {
-            return self.recorded().original_tags().original_reference();
-        }
-        let country = required_row::<tables::Countries>(
-            self.frame,
-            COUNTRY,
-            Some(Store::Country(slot)),
-            |row| row.canonical_slot == slot,
-            format!("country slot {slot} has no Countries row"),
-        )?;
-        let row = required_row::<tables::CountryAppearance>(
-            self.frame,
-            ORIGINAL,
-            Some(Store::Country(slot)),
-            |row| row.country == country.id,
-            format!("country slot {slot} has no country appearance row"),
-        )?;
-        let raw = row
-            .original_tag_reference
-            .require("original tag reference of country appearance")
-            .map_err(|why| {
-                Failure::input(
-                    replay_data::rows::TableId::CountryAppearance,
-                    "original_tag_reference",
-                    Some(Store::Country(slot)),
-                    why,
-                )
-            })?
-            .ok_or_else(|| {
-                Failure::input(
-                    replay_data::rows::TableId::CountryAppearance,
-                    "original_tag_reference",
-                    Some(Store::Country(slot)),
-                    "original tag reference of country appearance capture refused",
-                )
-            })?;
-        Ok(if raw > 0 { raw } else { country.id as i32 })
     }
 
     pub(crate) fn same_tag(&self, a: i32, b: i32) -> Result<bool, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::SameTag(a, b)),
-            || self.same_tag_unrecorded(a, b),
+            || -> Result<bool, Failure> {
+                if a == b {
+                    return Ok(true);
+                }
+                if a == 0 || b == 0 {
+                    return Ok(false);
+                }
+                Ok(self.recorded().raw_slot(a as u32)? == self.recorded().raw_slot(b as u32)?)
+            },
         )
-    }
-
-    fn same_tag_unrecorded(&self, a: i32, b: i32) -> Result<bool, Failure> {
-        if a == b {
-            return Ok(true);
-        }
-        if a == 0 || b == 0 {
-            return Ok(false);
-        }
-        Ok(self.recorded().raw_slot(a as u32)? == self.recorded().raw_slot(b as u32)?)
     }
 
     pub(super) fn has_focus(&self, slot: u32, name: &[u8]) -> Result<bool, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::HasFocus(slot, name.to_vec())),
-            || self.has_focus_unrecorded(slot, name),
-        )
-    }
-
-    fn has_focus_unrecorded(&self, slot: u32, name: &[u8]) -> Result<bool, Failure> {
-        let rows = table::<tables::CompletedFocuses>(self.frame, 0)?;
-        let Some(countries) = self.country_rows(&self.focus_rows, &rows, 32)? else {
-            return self.has_focus_indexed(slot, name);
-        };
-        let mut found = false;
-        for &raw in self.slot_links(slot) {
-            for token in rows.within(countries.of(raw)).texts(|row| &row.token, FOCUS_TOKEN) {
-                if token.map_err(walked::<tables::CompletedFocuses>)? == name {
-                    found = true;
-                    break;
+            || -> Result<bool, Failure> {
+                let rows = table::<tables::CompletedFocuses>(self.frame, 0)?;
+                let Some(countries) = self.country_rows(&self.focus_rows, &rows, 32)? else {
+                    return self.has_focus_indexed(slot, name);
+                };
+                let mut found = false;
+                for &raw in self.slot_links(slot) {
+                    for token in rows.within(countries.of(raw)).texts(|row| &row.token, FOCUS_TOKEN) {
+                        if token.map_err(walked::<tables::CompletedFocuses>)? == name {
+                            found = true;
+                            break;
+                        }
+                    }
+                    if found {
+                        break;
+                    }
                 }
-            }
-            if found {
-                break;
-            }
-        }
-        let unresolved = countries
-            .unlinked
-            .map(|(_, last)| self.unlinked("completed focuses", last));
-        Ok(linked(found.then_some(()), &unresolved)?.is_some())
+                let unresolved = countries
+                    .unlinked
+                    .map(|(_, last)| self.unlinked("completed focuses", last));
+                Ok(linked(found.then_some(()), &unresolved)?.is_some())
+            },
+        )
     }
 
     fn has_focus_indexed(&self, slot: u32, name: &[u8]) -> Result<bool, Failure> {
@@ -2456,7 +2398,102 @@ impl<'a> World<'a> {
     pub(super) fn has_tech(&self, slot: u32, name: &[u8]) -> Result<bool, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::HasTech(slot, name.to_vec())),
-            || self.has_tech_unrecorded(slot, name),
+            || -> Result<bool, Failure> {
+                const CLASSIFIER: u64 =
+                    mask::<replay_data::rows::ResearchTechnologyRow>(&["classifier"]);
+                let defs = self.tech_defs()?;
+                let rows = table::<tables::ResearchTechnologies>(self.frame, CLASSIFIER)?;
+                let Some(countries) = self.tech_country_rows(&rows)? else {
+                    return self.has_tech_indexed(slot, name);
+                };
+                let slice = rows.as_slice();
+                let lower = content_reader_parser::parser::c_string(name).to_ascii_lowercase();
+                if let Some(&db_id) = defs.first.get(&lower)
+                    && db_id >= 0
+                {
+                    let target_id = db_id as u32;
+                    for &raw in self.slot_links(slot) {
+                        let run = &slice[countries.of(raw)];
+                        if let Ok(at) = run.binary_search_by_key(&target_id, |r| r.database_index as u32)
+                            && run[at].classifier == engine_research::ctechnology::CLASSIFIER_COMPLETED
+                        {
+                            return Ok(true);
+                        }
+                    }
+                }
+                let unresolved = if countries.unlinked.is_none() {
+                    false
+                } else {
+                    *get(&self.tech_unresolved, || {
+                        let mut found = false;
+                        for &(raw, start, end) in &countries.runs {
+                            if self.slot(raw).is_none()
+                                && slice[start..end]
+                                    .iter()
+                                    .any(|r| r.classifier == engine_research::ctechnology::CLASSIFIER_COMPLETED)
+                            {
+                                found = true;
+                                break;
+                            }
+                        }
+                        Ok(found)
+                    })?
+                };
+                if unresolved {
+                    return Err(format!(
+                        "has_tech {}: a completed technology has no recorded definition or country",
+                        String::from_utf8_lossy(name)
+                    )
+                    .into());
+                }
+                let cached_unnamed = self
+                    .tech_unnamed
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&slot)
+                    .copied();
+                let unnamed = match cached_unnamed {
+                    Some(None) => false,
+                    Some(Some(non_negative)) => {
+                        super::refusal::reference::<()>(None, non_negative, || {
+                            super::refusal::missing_reference(tables::TechnologyDefinitions::ID, None)
+                        });
+                        true
+                    }
+                    None => {
+                        let mut unnamed_non_neg: Option<bool> = None;
+                        for &raw in self.slot_links(slot) {
+                            for row in &slice[countries.of(raw)] {
+                                if row.classifier == engine_research::ctechnology::CLASSIFIER_COMPLETED
+                                    && defs.def_state(row.database_index).is_none()
+                                {
+                                    let non_neg = row.database_index >= 0;
+                                    super::refusal::reference::<()>(None, non_neg, || {
+                                        super::refusal::missing_reference(
+                                            tables::TechnologyDefinitions::ID,
+                                            None,
+                                        )
+                                    });
+                                    unnamed_non_neg = Some(unnamed_non_neg.unwrap_or(false) || non_neg);
+                                }
+                            }
+                        }
+                        self.tech_unnamed
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .insert(slot, unnamed_non_neg);
+                        unnamed_non_neg.is_some()
+                    }
+                };
+                if unnamed {
+                    return Err(format!(
+                        "has_tech {}: a completed technology has no recorded definition or country",
+                        String::from_utf8_lossy(name)
+                    )
+                    .into());
+                }
+                Ok(false)
+            },
         )
     }
 
@@ -2545,103 +2582,6 @@ impl<'a> World<'a> {
             self.slot(raw);
         }
         Ok(found)
-    }
-
-    fn has_tech_unrecorded(&self, slot: u32, name: &[u8]) -> Result<bool, Failure> {
-        const CLASSIFIER: u64 =
-            mask::<replay_data::rows::ResearchTechnologyRow>(&["classifier"]);
-        let defs = self.tech_defs()?;
-        let rows = table::<tables::ResearchTechnologies>(self.frame, CLASSIFIER)?;
-        let Some(countries) = self.tech_country_rows(&rows)? else {
-            return self.has_tech_indexed(slot, name);
-        };
-        let slice = rows.as_slice();
-        let lower = content_reader_parser::parser::c_string(name).to_ascii_lowercase();
-        if let Some(&db_id) = defs.first.get(&lower)
-            && db_id >= 0
-        {
-            let target_id = db_id as u32;
-            for &raw in self.slot_links(slot) {
-                let run = &slice[countries.of(raw)];
-                if let Ok(at) = run.binary_search_by_key(&target_id, |r| r.database_index as u32)
-                    && run[at].classifier == engine_research::ctechnology::CLASSIFIER_COMPLETED
-                {
-                    return Ok(true);
-                }
-            }
-        }
-        let unresolved = if countries.unlinked.is_none() {
-            false
-        } else {
-            *get(&self.tech_unresolved, || {
-                let mut found = false;
-                for &(raw, start, end) in &countries.runs {
-                    if self.slot(raw).is_none()
-                        && slice[start..end]
-                            .iter()
-                            .any(|r| r.classifier == engine_research::ctechnology::CLASSIFIER_COMPLETED)
-                    {
-                        found = true;
-                        break;
-                    }
-                }
-                Ok(found)
-            })?
-        };
-        if unresolved {
-            return Err(format!(
-                "has_tech {}: a completed technology has no recorded definition or country",
-                String::from_utf8_lossy(name)
-            )
-            .into());
-        }
-        let cached_unnamed = self
-            .tech_unnamed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&slot)
-            .copied();
-        let unnamed = match cached_unnamed {
-            Some(None) => false,
-            Some(Some(non_negative)) => {
-                super::refusal::reference::<()>(None, non_negative, || {
-                    super::refusal::missing_reference(tables::TechnologyDefinitions::ID, None)
-                });
-                true
-            }
-            None => {
-                let mut unnamed_non_neg: Option<bool> = None;
-                for &raw in self.slot_links(slot) {
-                    for row in &slice[countries.of(raw)] {
-                        if row.classifier == engine_research::ctechnology::CLASSIFIER_COMPLETED
-                            && defs.def_state(row.database_index).is_none()
-                        {
-                            let non_neg = row.database_index >= 0;
-                            super::refusal::reference::<()>(None, non_neg, || {
-                                super::refusal::missing_reference(
-                                    tables::TechnologyDefinitions::ID,
-                                    None,
-                                )
-                            });
-                            unnamed_non_neg = Some(unnamed_non_neg.unwrap_or(false) || non_neg);
-                        }
-                    }
-                }
-                self.tech_unnamed
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(slot, unnamed_non_neg);
-                unnamed_non_neg.is_some()
-            }
-        };
-        if unnamed {
-            return Err(format!(
-                "has_tech {}: a completed technology has no recorded definition or country",
-                String::from_utf8_lossy(name)
-            )
-            .into());
-        }
-        Ok(false)
     }
 
     fn has_tech_indexed(&self, slot: u32, name: &[u8]) -> Result<bool, Failure> {
@@ -2748,47 +2688,45 @@ impl<'a> World<'a> {
     pub(super) fn completed_project(&self, slot: u32, name: &[u8]) -> Result<bool, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::CompletedProject(slot, name.to_vec())),
-            || self.completed_project_unrecorded(slot, name),
-        )
-    }
-
-    fn completed_project_unrecorded(&self, slot: u32, name: &[u8]) -> Result<bool, Failure> {
-        const COMPLETED: u64 =
-            mask::<replay_data::rows::ProjectRow>(&["completed", "definition_id"]);
-        let token = self.token_of(name)?;
-        if let Some(accepted) = self.accepted_projects(ProjectScope::Country(slot)) {
-            let Some(token) = token else {
-                return Err(format!("project {} has no recorded spelling at this hour, so whether it was completed is not recorded", String::from_utf8_lossy(name)).into());
-            };
-            if accepted.rows.values().any(|row| row.completed != 0 && row.definition_id == token && self.slot(row.owner) == Some(slot)) {
-                return Ok(true);
-            }
-            if accepted.slots.contains(&slot) {
-                return Ok(false);
-            }
-            return Err(format!("whether country slot {slot} completed this project is not recorded: not every owner of that country has a Projects read supplying this hour").into());
-        }
-        let Some(token) = token else {
-            return Ok(false);
-        };
-        let (projects, unresolved) = get(&self.projects, || {
-            let mut out = BTreeSet::new();
-            let mut unresolved = None;
-            for row in each::<tables::Projects>(table::<tables::Projects>(self.frame, COMPLETED)?) {
-                let row = row?;
-                if row.completed == 0 {
-                    continue;
-                }
-                match self.slot(row.owner) {
-                    Some(slot) => {
-                        out.insert((slot, row.definition_id));
+            || -> Result<bool, Failure> {
+                const COMPLETED: u64 =
+                    mask::<replay_data::rows::ProjectRow>(&["completed", "definition_id"]);
+                let token = self.token_of(name)?;
+                if let Some(accepted) = self.accepted_projects(ProjectScope::Country(slot)) {
+                    let Some(token) = token else {
+                        return Err(format!("project {} has no recorded spelling at this hour, so whether it was completed is not recorded", String::from_utf8_lossy(name)).into());
+                    };
+                    if accepted.rows.values().any(|row| row.completed != 0 && row.definition_id == token && self.slot(row.owner) == Some(slot)) {
+                        return Ok(true);
                     }
-                    None => unresolved = Some(self.unlinked("projects", row.owner)),
+                    if accepted.slots.contains(&slot) {
+                        return Ok(false);
+                    }
+                    return Err(format!("whether country slot {slot} completed this project is not recorded: not every owner of that country has a Projects read supplying this hour").into());
                 }
-            }
-            Ok((out, unresolved))
-        })?;
-        Ok(linked(projects.contains(&(slot, token)).then_some(()), unresolved)?.is_some())
+                let Some(token) = token else {
+                    return Ok(false);
+                };
+                let (projects, unresolved) = get(&self.projects, || {
+                    let mut out = BTreeSet::new();
+                    let mut unresolved = None;
+                    for row in each::<tables::Projects>(table::<tables::Projects>(self.frame, COMPLETED)?) {
+                        let row = row?;
+                        if row.completed == 0 {
+                            continue;
+                        }
+                        match self.slot(row.owner) {
+                            Some(slot) => {
+                                out.insert((slot, row.definition_id));
+                            }
+                            None => unresolved = Some(self.unlinked("projects", row.owner)),
+                        }
+                    }
+                    Ok((out, unresolved))
+                })?;
+                Ok(linked(projects.contains(&(slot, token)).then_some(()), unresolved)?.is_some())
+            },
+        )
     }
 
     pub fn research_status(&self, country: u32, database_index: i32) -> Result<bool, String> {
@@ -2888,51 +2826,45 @@ impl<'a> World<'a> {
     pub(super) fn government(&self, slot: u32) -> Result<Option<u32>, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::Government(slot)),
-            || self.government_unrecorded(slot),
+            || -> Result<Option<u32>, Failure> {
+                let parties = self.political_parties()?;
+                linked(parties.ruling.get(&slot).copied(), &parties.unresolved)
+            },
         )
-    }
-
-    fn government_unrecorded(&self, slot: u32) -> Result<Option<u32>, Failure> {
-        let parties = self.political_parties()?;
-        linked(parties.ruling.get(&slot).copied(), &parties.unresolved)
     }
 
     pub fn named_ideology(&self, token: &[u8]) -> Result<(u32, &'a [u8]), Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::NamedIdeology(token.to_vec())),
-            || self.named_ideology_unrecorded(token),
+            || -> Result<(u32, &'a [u8]), Failure> {
+                let parties = self.political_parties()?;
+                let id = parties
+                    .tokens
+                    .get(&token.to_ascii_lowercase())
+                    .copied()
+                    .ok_or_else(|| -> Failure {
+                        format!(
+                            "ideology {} has no recorded native ID/token",
+                            String::from_utf8_lossy(token)
+                        )
+                        .into()
+                    })?;
+                Ok((id, parties.ids[&id]))
+            },
         )
-    }
-
-    fn named_ideology_unrecorded(&self, token: &[u8]) -> Result<(u32, &'a [u8]), Failure> {
-        let parties = self.political_parties()?;
-        let id = parties
-            .tokens
-            .get(&token.to_ascii_lowercase())
-            .copied()
-            .ok_or_else(|| -> Failure {
-                format!(
-                    "ideology {} has no recorded native ID/token",
-                    String::from_utf8_lossy(token)
-                )
-                .into()
-            })?;
-        Ok((id, parties.ids[&id]))
     }
 
     pub(super) fn ideology_token(&self, id: u32) -> Result<Option<&'a [u8]>, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::IdeologyToken(id)),
-            || self.ideology_token_unrecorded(id),
+            || -> Result<Option<&'a [u8]>, Failure> {
+                Ok(super::refusal::reference(
+                    self.political_parties()?.ids.get(&id).copied(),
+                    id != 0,
+                    || super::refusal::missing_reference(tables::PoliticalParties::ID, None),
+                ))
+            },
         )
-    }
-
-    fn ideology_token_unrecorded(&self, id: u32) -> Result<Option<&'a [u8]>, Failure> {
-        Ok(super::refusal::reference(
-            self.political_parties()?.ids.get(&id).copied(),
-            id != 0,
-            || super::refusal::missing_reference(tables::PoliticalParties::ID, None),
-        ))
     }
 
     pub(super) fn ruling_party(&self, slot: u32) -> Result<Option<u32>, Failure> {
@@ -2979,57 +2911,53 @@ impl<'a> World<'a> {
     pub(super) fn scoped_ruling_ideology(&self, slot: u32) -> Result<(u32, &'a [u8]), Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::ScopedRulingIdeology(slot)),
-            || self.scoped_ruling_ideology_unrecorded(slot),
+            || -> Result<(u32, &'a [u8]), Failure> {
+                let id = self
+                    .raw_ruling_party(slot)?
+                    .flatten()
+                    .ok_or("Politics lacks ruling ideology")?;
+                let parties = self.political_parties()?;
+                if !parties.members.contains(&(slot, id)) {
+                    return Err("political parties lacks ruling ideology".into());
+                }
+                Ok((id, parties.ids[&id]))
+            },
         )
-    }
-
-    fn scoped_ruling_ideology_unrecorded(&self, slot: u32) -> Result<(u32, &'a [u8]), Failure> {
-        let id = self
-            .raw_ruling_party(slot)?
-            .flatten()
-            .ok_or("Politics lacks ruling ideology")?;
-        let parties = self.political_parties()?;
-        if !parties.members.contains(&(slot, id)) {
-            return Err("political parties lacks ruling ideology".into());
-        }
-        Ok((id, parties.ids[&id]))
     }
 
     pub(super) fn has_elections(&self, slot: u32) -> Result<bool, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::HasElections(slot)),
-            || self.has_elections_unrecorded(slot),
-        )
-    }
-
-    fn has_elections_unrecorded(&self, slot: u32) -> Result<bool, Failure> {
-        const ELECTIONS: u64 = mask::<replay_data::rows::PoliticsRow>(&["has_elections"]);
-        let (elections, unresolved) = get(&self.politics_elections, || {
-            let mut out = BTreeMap::new();
-            let mut unresolved = None;
-            for row in each::<tables::Politics>(table::<tables::Politics>(self.frame, ELECTIONS)?) {
-                let row = row?;
-                match self.slot(row.country) {
-                    Some(slot) => {
-                        out.insert(slot, row.has_elections);
+            || -> Result<bool, Failure> {
+                const ELECTIONS: u64 = mask::<replay_data::rows::PoliticsRow>(&["has_elections"]);
+                let (elections, unresolved) = get(&self.politics_elections, || {
+                    let mut out = BTreeMap::new();
+                    let mut unresolved = None;
+                    for row in each::<tables::Politics>(table::<tables::Politics>(self.frame, ELECTIONS)?) {
+                        let row = row?;
+                        match self.slot(row.country) {
+                            Some(slot) => {
+                                out.insert(slot, row.has_elections);
+                            }
+                            None => unresolved = Some(self.unlinked("politics", row.country)),
+                        }
                     }
-                    None => unresolved = Some(self.unlinked("politics", row.country)),
-                }
-            }
-            Ok((out, unresolved))
-        })?;
-        linked(elections.get(&slot).copied(), unresolved)?
-            .ok_or_else(|| -> Failure { format!("Politics lacks country slot {slot}").into() })?
-            .require("has elections of politics")
-            .map_err(|why| {
-                Failure::input(
-                    replay_data::rows::TableId::Politics,
-                    "has_elections",
-                    Some(Store::Country(slot)),
-                    why,
-                )
-            })
-            .copied()
+                    Ok((out, unresolved))
+                })?;
+                linked(elections.get(&slot).copied(), unresolved)?
+                    .ok_or_else(|| -> Failure { format!("Politics lacks country slot {slot}").into() })?
+                    .require("has elections of politics")
+                    .map_err(|why| {
+                        Failure::input(
+                            replay_data::rows::TableId::Politics,
+                            "has_elections",
+                            Some(Store::Country(slot)),
+                            why,
+                        )
+                    })
+                    .copied()
+            },
+        )
     }
 
     pub(super) fn flag(
@@ -3040,23 +2968,16 @@ impl<'a> World<'a> {
     ) -> Result<Option<(i16, i32, i16)>, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::Flag(kind, id, name.to_vec())),
-            || self.flag_unrecorded(kind, id, name),
+            || -> Result<Option<(i16, i32, i16)>, Failure> {
+                const VALUE: u64 = mask::<replay_data::rows::ScriptFlagRow>(&["value", "set_hour", "remaining_days"]);
+                let Some(token) = self.token_of(name)? else {
+                    return Ok(None);
+                };
+                let flags = table::<tables::ScriptFlags>(self.frame, VALUE)?;
+                let key = (u128::from(kind) << 64) | (u128::from(id) << 32) | u128::from(token);
+                Ok(keyed::<tables::ScriptFlags>(&flags, key)?.map(|row| (row.value, row.set_hour, row.remaining_days)))
+            },
         )
-    }
-
-    fn flag_unrecorded(
-        &self,
-        kind: u8,
-        id: u32,
-        name: &[u8],
-    ) -> Result<Option<(i16, i32, i16)>, Failure> {
-        const VALUE: u64 = mask::<replay_data::rows::ScriptFlagRow>(&["value", "set_hour", "remaining_days"]);
-        let Some(token) = self.token_of(name)? else {
-            return Ok(None);
-        };
-        let flags = table::<tables::ScriptFlags>(self.frame, VALUE)?;
-        let key = (u128::from(kind) << 64) | (u128::from(id) << 32) | u128::from(token);
-        Ok(keyed::<tables::ScriptFlags>(&flags, key)?.map(|row| (row.value, row.set_hour, row.remaining_days)))
     }
 
     pub(super) fn has_country_modifier(
@@ -3067,48 +2988,41 @@ impl<'a> World<'a> {
     ) -> Result<bool, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::HasCountryModifier(slot, name.to_vec(), target)),
-            || self.has_country_modifier_unrecorded(slot, name, target),
-        )
-    }
-
-    fn has_country_modifier_unrecorded(
-        &self,
-        slot: u32,
-        name: &[u8],
-        target: Option<Scope>,
-    ) -> Result<bool, Failure> {
-        const TARGET: u64 =
-            mask::<replay_data::rows::DynamicModifierRow>(&["scope_country", "scope_state"]);
-        const TOKEN: usize = column::<replay_data::rows::DynamicModifierRow>("token");
-        let (modifiers, unlinked) = get(&self.country_modifiers, || {
-            let mut modifiers: Modifiers<'a> = BTreeMap::new();
-            let mut unlinked = BTreeMap::new();
-            let rows = table::<tables::DynamicModifiers>(self.frame, TARGET)?;
-            for row in rows.with_text(|row| &row.token, TOKEN) {
-                let (row, token) = row.map_err(walked::<tables::DynamicModifiers>)?;
-                match self.slot(row.country) {
-                    Some(slot) => {
-                        modifiers
-                            .entry((slot, token))
-                            .or_default()
-                            .push((row.scope_country, row.scope_state));
+            || -> Result<bool, Failure> {
+                const TARGET: u64 =
+                    mask::<replay_data::rows::DynamicModifierRow>(&["scope_country", "scope_state"]);
+                const TOKEN: usize = column::<replay_data::rows::DynamicModifierRow>("token");
+                let (modifiers, unlinked) = get(&self.country_modifiers, || {
+                    let mut modifiers: Modifiers<'a> = BTreeMap::new();
+                    let mut unlinked = BTreeMap::new();
+                    let rows = table::<tables::DynamicModifiers>(self.frame, TARGET)?;
+                    for row in rows.with_text(|row| &row.token, TOKEN) {
+                        let (row, token) = row.map_err(walked::<tables::DynamicModifiers>)?;
+                        match self.slot(row.country) {
+                            Some(slot) => {
+                                modifiers
+                                    .entry((slot, token))
+                                    .or_default()
+                                    .push((row.scope_country, row.scope_state));
+                            }
+                            None => {
+                                unlinked.insert(token, row.country);
+                            }
+                        }
                     }
-                    None => {
-                        unlinked.insert(token, row.country);
+                    Ok((modifiers, unlinked))
+                })?;
+                let entries = modifiers.get(&(slot, name)).map_or(&[][..], Vec::as_slice);
+                let found = self.modifier_matches(entries, target, "dynamic modifiers");
+                if let Some(raw) = unlinked.get(name) {
+                    if target.is_some() && found == Ok(true) {
+                        return found;
                     }
+                    return Err(self.unlinked("dynamic modifiers", *raw));
                 }
-            }
-            Ok((modifiers, unlinked))
-        })?;
-        let entries = modifiers.get(&(slot, name)).map_or(&[][..], Vec::as_slice);
-        let found = self.modifier_matches(entries, target, "dynamic modifiers");
-        if let Some(raw) = unlinked.get(name) {
-            if target.is_some() && found == Ok(true) {
-                return found;
-            }
-            return Err(self.unlinked("dynamic modifiers", *raw));
-        }
-        found
+                found
+            },
+        )
     }
 
     pub(super) fn has_state_modifier(
@@ -3119,35 +3033,28 @@ impl<'a> World<'a> {
     ) -> Result<bool, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::HasStateModifier(state, name.to_vec(), target)),
-            || self.has_state_modifier_unrecorded(state, name, target),
-        )
-    }
-
-    fn has_state_modifier_unrecorded(
-        &self,
-        state: u32,
-        name: &[u8],
-        target: Option<Scope>,
-    ) -> Result<bool, Failure> {
-        const TARGET: u64 =
-            mask::<replay_data::rows::StateDynamicModifierRow>(&["scope_country", "scope_state"]);
-        const TOKEN: usize = column::<replay_data::rows::StateDynamicModifierRow>("token");
-        let modifiers = get(&self.state_modifiers, || {
-            let mut modifiers: Modifiers<'a> = BTreeMap::new();
-            let rows = table::<tables::StateDynamicModifiers>(self.frame, TARGET)?;
-            for row in rows.with_text(|row| &row.token, TOKEN) {
-                let (row, token) = row.map_err(walked::<tables::StateDynamicModifiers>)?;
-                modifiers
-                    .entry((row.state, token))
-                    .or_default()
-                    .push((row.scope_country, row.scope_state));
-            }
-            Ok(modifiers)
-        })?;
-        self.modifier_matches(
-            modifiers.get(&(state, name)).map_or(&[][..], Vec::as_slice),
-            target,
-            "state dynamic modifiers",
+            || -> Result<bool, Failure> {
+                const TARGET: u64 =
+                    mask::<replay_data::rows::StateDynamicModifierRow>(&["scope_country", "scope_state"]);
+                const TOKEN: usize = column::<replay_data::rows::StateDynamicModifierRow>("token");
+                let modifiers = get(&self.state_modifiers, || {
+                    let mut modifiers: Modifiers<'a> = BTreeMap::new();
+                    let rows = table::<tables::StateDynamicModifiers>(self.frame, TARGET)?;
+                    for row in rows.with_text(|row| &row.token, TOKEN) {
+                        let (row, token) = row.map_err(walked::<tables::StateDynamicModifiers>)?;
+                        modifiers
+                            .entry((row.state, token))
+                            .or_default()
+                            .push((row.scope_country, row.scope_state));
+                    }
+                    Ok(modifiers)
+                })?;
+                self.modifier_matches(
+                    modifiers.get(&(state, name)).map_or(&[][..], Vec::as_slice),
+                    target,
+                    "state dynamic modifiers",
+                )
+            },
         )
     }
 
@@ -3218,18 +3125,11 @@ impl<'a> World<'a> {
     ) -> Result<i64, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::StateResourceAmount(state, resource, controller)),
-            || self.state_resource_amount_unrecorded(state, resource, controller),
+            || -> Result<i64, Failure> {
+                self.resource_amounts()?
+                    .amount(state, resource, controller, self)
+            },
         )
-    }
-
-    fn state_resource_amount_unrecorded(
-        &self,
-        state: u32,
-        resource: u32,
-        controller: Option<u32>,
-    ) -> Result<i64, Failure> {
-        self.resource_amounts()?
-            .amount(state, resource, controller, self)
     }
 
     pub fn building_level(
@@ -3240,25 +3140,18 @@ impl<'a> World<'a> {
     ) -> Result<Option<i16>, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::BuildingLevel(province, location, building_type)),
-            || self.building_level_unrecorded(province, location, building_type),
+            || -> Result<Option<i16>, Failure> {
+                const LEVEL: u64 = mask::<replay_data::rows::BuildingRow>(&["level"]);
+                let key = (u128::from(location) << 32) | u128::from(building_type);
+                Ok(if province {
+                    let rows = table::<tables::ProvinceBuildings>(self.frame, LEVEL)?;
+                    keyed::<tables::ProvinceBuildings>(&rows, key)?.map(|row| row.level)
+                } else {
+                    let rows = table::<tables::StateBuildings>(self.frame, LEVEL)?;
+                    keyed::<tables::StateBuildings>(&rows, key)?.map(|row| row.level)
+                })
+            },
         )
-    }
-
-    fn building_level_unrecorded(
-        &self,
-        province: bool,
-        location: u32,
-        building_type: u32,
-    ) -> Result<Option<i16>, Failure> {
-        const LEVEL: u64 = mask::<replay_data::rows::BuildingRow>(&["level"]);
-        let key = (u128::from(location) << 32) | u128::from(building_type);
-        Ok(if province {
-            let rows = table::<tables::ProvinceBuildings>(self.frame, LEVEL)?;
-            keyed::<tables::ProvinceBuildings>(&rows, key)?.map(|row| row.level)
-        } else {
-            let rows = table::<tables::StateBuildings>(self.frame, LEVEL)?;
-            keyed::<tables::StateBuildings>(&rows, key)?.map(|row| row.level)
-        })
     }
 
     pub(super) fn state_building_levels(&self) -> Result<&HashMap<(u32, u32), i32>, Failure> {
@@ -3302,70 +3195,62 @@ impl<'a> World<'a> {
     pub(super) fn state_members(&self) -> Result<&BTreeMap<u32, Vec<u32>>, Failure> {
         super::inputs::query_typed_resolved(
             || super::inputs::Key::World(Query::StateMembers),
-            || self.state_members_unrecorded(),
+            || -> Result<&BTreeMap<u32, Vec<u32>>, Failure> {
+                get(&self.state_members, || {
+                    let mut out: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+                    for (&id, row) in self.province_map() {
+                        out.entry(row.state).or_default().push(id);
+                    }
+                    Ok(out)
+                })
+            },
         )
-    }
-
-    fn state_members_unrecorded(&self) -> Result<&BTreeMap<u32, Vec<u32>>, Failure> {
-        get(&self.state_members, || {
-            let mut out: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-            for (&id, row) in self.province_map() {
-                out.entry(row.state).or_default().push(id);
-            }
-            Ok(out)
-        })
     }
 
     pub fn state_order(&self, state: u32) -> Result<&'a [u32], Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::StateOrder(state)),
-            || self.state_order_unrecorded(state),
+            || -> Result<&'a [u32], Failure> {
+                self.state_content.map_err(Failure::from)?;
+                let content = self
+                    .state_provinces
+                    .get(&state)
+                    .ok_or_else(|| -> Failure { format!("state {state} is not in the content").into() })?;
+                let recorded = self
+                    .state_members()?
+                    .get(&state)
+                    .map_or(&[][..], Vec::as_slice);
+                if recorded.len() != content.len()
+                    || content.iter().any(|id| recorded.binary_search(id).is_err())
+                {
+                    return Err(format!(
+                        "state {state}'s provinces differ from the content, so their native order is unknown"
+                    ).into());
+                }
+                Ok(content)
+            },
         )
-    }
-
-    fn state_order_unrecorded(&self, state: u32) -> Result<&'a [u32], Failure> {
-        self.state_content.map_err(Failure::from)?;
-        let content = self
-            .state_provinces
-            .get(&state)
-            .ok_or_else(|| -> Failure { format!("state {state} is not in the content").into() })?;
-        let recorded = self
-            .state_members()?
-            .get(&state)
-            .map_or(&[][..], Vec::as_slice);
-        if recorded.len() != content.len()
-            || content.iter().any(|id| recorded.binary_search(id).is_err())
-        {
-            return Err(format!(
-                "state {state}'s provinces differ from the content, so their native order is unknown"
-            ).into());
-        }
-        Ok(content)
     }
 
     pub fn exists(&self, slot: u32) -> Result<bool, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::Exists(slot)),
-            || self.exists_unrecorded(slot),
+            || -> Result<bool, Failure> {
+                self.owned_state_count(slot).map(|count| count > 0)
+            },
         )
-    }
-
-    fn exists_unrecorded(&self, slot: u32) -> Result<bool, Failure> {
-        self.owned_state_count(slot).map(|count| count > 0)
     }
 
     pub(crate) fn owned_state_count(&self, slot: u32) -> Result<i32, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::OwnedStateCount(slot)),
-            || self.owned_state_count_unrecorded(slot),
+            || -> Result<i32, Failure> {
+                if slot == 0 {
+                    return self.recorded().owned_states(0);
+                }
+                Ok(self.country_counter_inputs(slot)?.owned_state_count)
+            },
         )
-    }
-
-    fn owned_state_count_unrecorded(&self, slot: u32) -> Result<i32, Failure> {
-        if slot == 0 {
-            return self.recorded().owned_states(0);
-        }
-        Ok(self.country_counter_inputs(slot)?.owned_state_count)
     }
 
     pub fn country_counter_inputs(
@@ -3374,29 +3259,24 @@ impl<'a> World<'a> {
     ) -> Result<Cow<'a, CountryCounterInputRow>, Failure> {
         super::inputs::query_typed_resolved(
             || super::inputs::Key::World(Query::CountryCounterInputs(slot)),
-            || self.country_counter_inputs_unrecorded(slot),
+            || -> Result<Cow<'a, CountryCounterInputRow>, Failure> {
+                let rows = table::<tables::CountryCounterInputs>(
+                    self.frame,
+                    tables::CountryCounterInputs::ID.full_mask(),
+                )?;
+                let raw = self.raw_country(slot).ok_or_else(|| -> Failure {
+                    format!("country slot {slot} has no Countries row").into()
+                })?;
+                keyed::<tables::CountryCounterInputs>(&rows, u128::from(raw))?.ok_or_else(|| {
+                    Failure::input(
+                        replay_data::rows::TableId::CountryCounterInputs,
+                        "",
+                        Some(Store::Country(slot)),
+                        format!("country {raw} has no country counter inputs row"),
+                    )
+                })
+            },
         )
-    }
-
-    fn country_counter_inputs_unrecorded(
-        &self,
-        slot: u32,
-    ) -> Result<Cow<'a, CountryCounterInputRow>, Failure> {
-        let rows = table::<tables::CountryCounterInputs>(
-            self.frame,
-            tables::CountryCounterInputs::ID.full_mask(),
-        )?;
-        let raw = self.raw_country(slot).ok_or_else(|| -> Failure {
-            format!("country slot {slot} has no Countries row").into()
-        })?;
-        keyed::<tables::CountryCounterInputs>(&rows, u128::from(raw))?.ok_or_else(|| {
-            Failure::input(
-                replay_data::rows::TableId::CountryCounterInputs,
-                "",
-                Some(Store::Country(slot)),
-                format!("country {raw} has no country counter inputs row"),
-            )
-        })
     }
 
     pub(super) fn ordered_country_states(
@@ -3439,37 +3319,31 @@ impl<'a> World<'a> {
     ) -> Result<Option<Cow<'a, [u32]>>, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::CountryStateRoster(slot, controlled)),
-            || self.country_state_roster_unrecorded(slot, controlled),
-        )
-    }
-
-    fn country_state_roster_unrecorded(
-        &self,
-        slot: u32,
-        controlled: bool,
-    ) -> Result<Option<Cow<'a, [u32]>>, Failure> {
-        let inputs = self.country_counter_inputs(slot)?;
-        let name = if controlled {
-            "controlled states of country counter inputs"
-        } else {
-            "owned states of country counter inputs"
-        };
-        match states_of(&inputs, controlled) {
-            Recorded::NotRecorded => Ok(None),
-            Recorded::Value(Some(_)) => {
-                Ok(Some(part(inputs, |inputs| state_list(inputs, controlled))))
-            }
-            Recorded::Value(None) => Err(Failure::input(
-                replay_data::rows::TableId::CountryCounterInputs,
-                if controlled {
-                    "controlled_states"
+            || -> Result<Option<Cow<'a, [u32]>>, Failure> {
+                let inputs = self.country_counter_inputs(slot)?;
+                let name = if controlled {
+                    "controlled states of country counter inputs"
                 } else {
-                    "owned_states"
-                },
-                Some(Store::Country(slot)),
-                format!("{name} capture unavailable"),
-            )),
-        }
+                    "owned states of country counter inputs"
+                };
+                match states_of(&inputs, controlled) {
+                    Recorded::NotRecorded => Ok(None),
+                    Recorded::Value(Some(_)) => {
+                        Ok(Some(part(inputs, |inputs| state_list(inputs, controlled))))
+                    }
+                    Recorded::Value(None) => Err(Failure::input(
+                        replay_data::rows::TableId::CountryCounterInputs,
+                        if controlled {
+                            "controlled_states"
+                        } else {
+                            "owned_states"
+                        },
+                        Some(Store::Country(slot)),
+                        format!("{name} capture unavailable"),
+                    )),
+                }
+            },
+        )
     }
 
     pub(super) fn invasion_orders(
@@ -3478,175 +3352,170 @@ impl<'a> World<'a> {
     ) -> Result<PartialCollection<'_, Invasion<'a>>, Failure> {
         super::inputs::query_typed_resolved(
             || super::inputs::Key::World(Query::InvasionOrders(slot)),
-            || self.invasion_orders_unrecorded(slot),
-        )
-    }
-
-    fn invasion_orders_unrecorded(
-        &self,
-        slot: u32,
-    ) -> Result<PartialCollection<'_, Invasion<'a>>, Failure> {
-        const COUNT: u64 =
-            mask::<replay_data::rows::ReservedCountryNamingRow>(&["land_theatre_count"]);
-        const THEATRE: u64 = mask::<replay_data::rows::LandTheatreRow>(&["owner", "ordinal"]);
-        const GROUP: u64 = mask::<replay_data::rows::OrdersGroupRow>(&[
-            "is_army_group",
-            "theatre",
-            "theatre_ordinal",
-        ]);
-        const ROOTS: usize = column::<replay_data::rows::OrdersGroupPlanRow>("primary_orders");
-        const ORDER: u64 = mask::<replay_data::rows::ArmyOrderRow>(&["order_type", "active"]);
-        const PATH: usize = column::<replay_data::rows::ArmyOrderRow>("path");
-        const SUCCESSORS: u64 = mask::<replay_data::rows::ArmyOrderPlanRow>(&["successors"]);
-        if slot == 0 {
-            let Some(reserved) =
-                only::<tables::ReservedCountryNaming>(table::<tables::ReservedCountryNaming>(self.frame, COUNT)?)?
-            else {
-                return Err("reserved country naming does not hold one reserved country".into());
-            };
-            let count = reserved
-                .land_theatre_count
-                .require("land theatre count of reserved country naming")
-                .map_err(|why| {
-                    Failure::input(
-                        replay_data::rows::TableId::ReservedCountryNaming,
-                        "land_theatre_count",
-                        None,
-                        why,
-                    )
-                })?
-                .ok_or_else(|| {
-                    Failure::input(
-                        replay_data::rows::TableId::ReservedCountryNaming,
-                        "land_theatre_count",
-                        None,
-                        "land theatre count of reserved country naming capture unavailable",
-                    )
-                })?;
-            if count == 0 {
-                if let Ok(rows) = self.frame.complete::<tables::LandTheatres>(THEATRE) {
-                    for row in each::<tables::LandTheatres>(rows) {
-                        if row?.owner == 0 {
-                            return Err(
-                                "reserved-country land theatres contradict their certificate".into()
-                            );
-                        }
-                    }
-                }
-                return Ok(PartialCollection {
-                    known: &[],
-                    unresolved: None,
-                });
-            }
-            let mut ids = BTreeSet::new();
-            let mut ordinals = BTreeSet::new();
-            for row in each::<tables::LandTheatres>(table::<tables::LandTheatres>(self.frame, THEATRE)?) {
-                let row = row?;
-                if row.owner != 0 {
-                    continue;
-                }
-                if row.ordinal >= count || !ids.insert(row.id) || !ordinals.insert(row.ordinal) {
-                    return Err("reserved-country land theatres contradict their certificate".into());
-                }
-            }
-            if ids.len() != count as usize {
-                return Err(
-                    "reserved-country land theatres do not match their certified count".into(),
-                );
-            }
-        }
-        let (countries, unresolved) = get(&self.invasions, || {
-            let mut unresolved = None;
-            let mut theatres = BTreeMap::new();
-            for row in each::<tables::LandTheatres>(table::<tables::LandTheatres>(self.frame, THEATRE)?) {
-                let row = row?;
-                if row.owner == 0 {
-                    theatres.insert(row.id, 0);
-                    continue;
-                }
-                match self.slot(row.owner) {
-                    Some(owner) => {
-                        theatres.insert(row.id, owner);
-                    }
-                    None => unresolved = Some(self.unlinked("land theatres", row.owner)),
-                }
-            }
-            let mut out: Invasions<'a> = BTreeMap::new();
-            for group in each::<tables::OrdersGroups>(table::<tables::OrdersGroups>(self.frame, GROUP)?) {
-                let group = group?;
-                if group.is_army_group != 0 || group.theatre_ordinal.is_none() {
-                    continue;
-                }
-                let Some(&owner) = theatres.get(&group.theatre) else {
-                    continue;
-                };
-                out.entry(owner).or_default().groups.push(group.handle);
-            }
-            Ok((out, unresolved))
-        })?;
-        let orders = if let Some(country) = countries.get(&slot) {
-            get(&country.orders, || {
-                let mut collected = Vec::new();
-                for &handle in &country.groups {
-                    let roots = table::<tables::OrdersGroupPlans>(self.frame, 0)?;
-                    let first = roots
-                        .u32s(u128::from(handle), |row| &row.primary_orders, ROOTS)
-                        .map_err(walked::<tables::OrdersGroupPlans>)?
-                        .ok_or_else(|| -> Failure {
-                            format!("orders group {handle:#x} has no orders group plans row").into()
+            || -> Result<PartialCollection<'_, Invasion<'a>>, Failure> {
+                const COUNT: u64 =
+                    mask::<replay_data::rows::ReservedCountryNamingRow>(&["land_theatre_count"]);
+                const THEATRE: u64 = mask::<replay_data::rows::LandTheatreRow>(&["owner", "ordinal"]);
+                const GROUP: u64 = mask::<replay_data::rows::OrdersGroupRow>(&[
+                    "is_army_group",
+                    "theatre",
+                    "theatre_ordinal",
+                ]);
+                const ROOTS: usize = column::<replay_data::rows::OrdersGroupPlanRow>("primary_orders");
+                const ORDER: u64 = mask::<replay_data::rows::ArmyOrderRow>(&["order_type", "active"]);
+                const PATH: usize = column::<replay_data::rows::ArmyOrderRow>("path");
+                const SUCCESSORS: u64 = mask::<replay_data::rows::ArmyOrderPlanRow>(&["successors"]);
+                if slot == 0 {
+                    let Some(reserved) =
+                        only::<tables::ReservedCountryNaming>(table::<tables::ReservedCountryNaming>(self.frame, COUNT)?)?
+                    else {
+                        return Err("reserved country naming does not hold one reserved country".into());
+                    };
+                    let count = reserved
+                        .land_theatre_count
+                        .require("land theatre count of reserved country naming")
+                        .map_err(|why| {
+                            Failure::input(
+                                replay_data::rows::TableId::ReservedCountryNaming,
+                                "land_theatre_count",
+                                None,
+                                why,
+                            )
+                        })?
+                        .ok_or_else(|| {
+                            Failure::input(
+                                replay_data::rows::TableId::ReservedCountryNaming,
+                                "land_theatre_count",
+                                None,
+                                "land theatre count of reserved country naming capture unavailable",
+                            )
                         })?;
-                    let mut pending: Vec<u32> = first.iter().rev().copied().collect();
-                    let mut seen = BTreeSet::new();
-                    while let Some(instance) = pending.pop() {
-                        if !seen.insert(instance) {
+                    if count == 0 {
+                        if let Ok(rows) = self.frame.complete::<tables::LandTheatres>(THEATRE) {
+                            for row in each::<tables::LandTheatres>(rows) {
+                                if row?.owner == 0 {
+                                    return Err(
+                                        "reserved-country land theatres contradict their certificate".into()
+                                    );
+                                }
+                            }
+                        }
+                        return Ok(PartialCollection {
+                            known: &[],
+                            unresolved: None,
+                        });
+                    }
+                    let mut ids = BTreeSet::new();
+                    let mut ordinals = BTreeSet::new();
+                    for row in each::<tables::LandTheatres>(table::<tables::LandTheatres>(self.frame, THEATRE)?) {
+                        let row = row?;
+                        if row.owner != 0 {
                             continue;
                         }
-                        let instances = table::<tables::ArmyOrders>(self.frame, ORDER)?;
-                        let key = (handle, instance);
-                        let at = (u128::from(handle) << 32) | u128::from(instance);
-                        let order = keyed::<tables::ArmyOrders>(&instances, at)?.ok_or_else(
-                            || -> Failure {
-                                format!(
-                                    "order {instance} of group {handle:#x} has no army orders row"
-                                )
-                                .into()
-                            },
-                        )?;
-                        if order.order_type == 3 {
-                            collected.push(Invasion {
-                                key,
-                                active: order.active,
-                                path: instances
-                                    .u32s(at, |row| &row.path, PATH)
-                                    .map_err(walked::<tables::ArmyOrders>)?
-                                    .ok_or_else(|| -> Failure {
-                                        format!("order {instance} of group {handle:#x} has no path")
-                                            .into()
-                                    })?,
-                            });
+                        if row.ordinal >= count || !ids.insert(row.id) || !ordinals.insert(row.ordinal) {
+                            return Err("reserved-country land theatres contradict their certificate".into());
                         }
-                        let plans = table::<tables::ArmyOrderPlans>(self.frame, SUCCESSORS)?;
-                        let plan = keyed::<tables::ArmyOrderPlans>(&plans, at)?.ok_or_else(
-                            || -> Failure {
-                                format!(
-                                    "order {instance} of group {handle:#x} has no army order plans row"
-                                )
-                                .into()
-                            },
-                        )?;
-                        pending.extend(plan.successors.iter().rev());
+                    }
+                    if ids.len() != count as usize {
+                        return Err(
+                            "reserved-country land theatres do not match their certified count".into(),
+                        );
                     }
                 }
-                Ok(collected)
-            })?
-            .as_slice()
-        } else {
-            &[]
-        };
-        Ok(PartialCollection {
-            known: orders,
-            unresolved: if slot == 0 { None } else { unresolved.as_ref() },
-        })
+                let (countries, unresolved) = get(&self.invasions, || {
+                    let mut unresolved = None;
+                    let mut theatres = BTreeMap::new();
+                    for row in each::<tables::LandTheatres>(table::<tables::LandTheatres>(self.frame, THEATRE)?) {
+                        let row = row?;
+                        if row.owner == 0 {
+                            theatres.insert(row.id, 0);
+                            continue;
+                        }
+                        match self.slot(row.owner) {
+                            Some(owner) => {
+                                theatres.insert(row.id, owner);
+                            }
+                            None => unresolved = Some(self.unlinked("land theatres", row.owner)),
+                        }
+                    }
+                    let mut out: Invasions<'a> = BTreeMap::new();
+                    for group in each::<tables::OrdersGroups>(table::<tables::OrdersGroups>(self.frame, GROUP)?) {
+                        let group = group?;
+                        if group.is_army_group != 0 || group.theatre_ordinal.is_none() {
+                            continue;
+                        }
+                        let Some(&owner) = theatres.get(&group.theatre) else {
+                            continue;
+                        };
+                        out.entry(owner).or_default().groups.push(group.handle);
+                    }
+                    Ok((out, unresolved))
+                })?;
+                let orders = if let Some(country) = countries.get(&slot) {
+                    get(&country.orders, || {
+                        let mut collected = Vec::new();
+                        for &handle in &country.groups {
+                            let roots = table::<tables::OrdersGroupPlans>(self.frame, 0)?;
+                            let first = roots
+                                .u32s(u128::from(handle), |row| &row.primary_orders, ROOTS)
+                                .map_err(walked::<tables::OrdersGroupPlans>)?
+                                .ok_or_else(|| -> Failure {
+                                    format!("orders group {handle:#x} has no orders group plans row").into()
+                                })?;
+                            let mut pending: Vec<u32> = first.iter().rev().copied().collect();
+                            let mut seen = BTreeSet::new();
+                            while let Some(instance) = pending.pop() {
+                                if !seen.insert(instance) {
+                                    continue;
+                                }
+                                let instances = table::<tables::ArmyOrders>(self.frame, ORDER)?;
+                                let key = (handle, instance);
+                                let at = (u128::from(handle) << 32) | u128::from(instance);
+                                let order = keyed::<tables::ArmyOrders>(&instances, at)?.ok_or_else(
+                                    || -> Failure {
+                                        format!(
+                                            "order {instance} of group {handle:#x} has no army orders row"
+                                        )
+                                        .into()
+                                    },
+                                )?;
+                                if order.order_type == 3 {
+                                    collected.push(Invasion {
+                                        key,
+                                        active: order.active,
+                                        path: instances
+                                            .u32s(at, |row| &row.path, PATH)
+                                            .map_err(walked::<tables::ArmyOrders>)?
+                                            .ok_or_else(|| -> Failure {
+                                                format!("order {instance} of group {handle:#x} has no path")
+                                                    .into()
+                                            })?,
+                                    });
+                                }
+                                let plans = table::<tables::ArmyOrderPlans>(self.frame, SUCCESSORS)?;
+                                let plan = keyed::<tables::ArmyOrderPlans>(&plans, at)?.ok_or_else(
+                                    || -> Failure {
+                                        format!(
+                                            "order {instance} of group {handle:#x} has no army order plans row"
+                                        )
+                                        .into()
+                                    },
+                                )?;
+                                pending.extend(plan.successors.iter().rev());
+                            }
+                        }
+                        Ok(collected)
+                    })?
+                    .as_slice()
+                } else {
+                    &[]
+                };
+                Ok(PartialCollection {
+                    known: orders,
+                    unresolved: if slot == 0 { None } else { unresolved.as_ref() },
+                })
+            },
+        )
     }
 
     pub(super) fn invasion_preparation(&self, key: (u64, u32)) -> Result<i64, Failure> {
@@ -3686,111 +3555,107 @@ impl<'a> World<'a> {
     pub(super) fn is_ally_with(&self, slot: u32, other: Option<u32>) -> Result<bool, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::IsAllyWith(slot, other)),
-            || self.is_ally_with_unrecorded(slot, other),
+            || -> Result<bool, Failure> {
+                let Some(other) = other else {
+                    return Ok(false);
+                };
+                if !self.exists(slot)? || !self.exists(other)? {
+                    return Ok(false);
+                }
+                Ok(slot == other
+                    || (!self.at_war(slot, other)?
+                        && (self.same_faction(slot, other)?
+                            || self.overlord(slot)? == Some(other)
+                            || self.overlord(other)? == Some(slot))))
+            },
         )
-    }
-
-    fn is_ally_with_unrecorded(&self, slot: u32, other: Option<u32>) -> Result<bool, Failure> {
-        let Some(other) = other else {
-            return Ok(false);
-        };
-        if !self.exists(slot)? || !self.exists(other)? {
-            return Ok(false);
-        }
-        Ok(slot == other
-            || (!self.at_war(slot, other)?
-                && (self.same_faction(slot, other)?
-                    || self.overlord(slot)? == Some(other)
-                    || self.overlord(other)? == Some(slot))))
     }
 
     pub(super) fn variable(&self, store: Store, key: &[u8]) -> Result<Option<i64>, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::Variable(store, key.to_vec())),
-            || self.variable_unrecorded(store, key),
+            || -> Result<Option<i64>, Failure> {
+                if let Store::IndustrialOrganisation(reference) = store {
+                    let details = self.organisation_details(reference)?;
+                    let mut found = details
+                        .variables
+                        .entries
+                        .iter()
+                        .filter(|entry| entry.name == key);
+                    let value = found.next().map(|entry| entry.value_raw);
+                    if found.next().is_some() {
+                        return Err(super::refusal::refused(format!(
+                            "industrial organisation {reference:#x} records variable {} more than once, and the game's store holds each key once",
+                            String::from_utf8_lossy(key)
+                        )));
+                    }
+                    return Ok(value);
+                }
+                if let Store::Project { owner, id } = store {
+                    let project = self.project(owner, id)?;
+                    let runtime = project.runtime.require("runtime of projects")?;
+                    let variables = runtime.variables.as_ref().ok_or_else(|| {
+                        format!("project {owner}:{id} variable store capture unavailable")
+                    })?;
+                    return Ok(variables
+                        .entries
+                        .iter()
+                        .rev()
+                        .find(|entry| entry.name == key)
+                        .map(|entry| entry.value_raw));
+                }
+                let variables = self.variable_store(store)?;
+                if !variables.entries.is_empty() {
+                    return Ok(variables
+                        .entries
+                        .iter()
+                        .rev()
+                        .find(|entry| entry.name == key)
+                        .map(|entry| entry.value_raw));
+                }
+                let row_key = |var_id| (u128::from(variables.scope_kind) << 64)
+                    | (u128::from(variables.scope_id) << 32)
+                    | u128::from(var_id);
+                let values_table = TableId::ScriptVariableValues;
+                if let Some(frame) = self.frame.decoded().map(|source| source.decoded_frame())
+                    && let Some(mut value) = frame.keyed_i64(values_table, None)
+                {
+                    if matches!(value, KeyedNumber::Value(_)) {
+                        let Some(var_id) = self.variable_id(key)? else { return Ok(None) };
+                        value = frame.keyed_i64(values_table, Some(row_key(var_id))).expect("the playback column supports keyed reads");
+                    }
+                    return match value {
+                        KeyedNumber::Value(value) => Ok(value),
+                        KeyedNumber::NotRecorded => Ok(None),
+                        KeyedNumber::Unavailable(reason) => Err(walked::<tables::ScriptVariableValues>(std::io::Error::other(reason))),
+                    };
+                }
+                if matches!(
+                    self.frame
+                        .status(replay_data::rows::TableId::ScriptVariableValues),
+                    OperandStatus::NotRecorded(_)
+                ) {
+                    return Ok(None);
+                }
+                const VALUE: u64 = mask::<replay_data::rows::ScriptVariableValueRow>(&["value_raw"]);
+                if let Some(read) = variable_values()
+                    && self.frame.decoded().is_some_and(|frame| frame.decoded_frame().tables[TableId::ScriptVariableValues.index()].held().is_not_selected())
+                    && read(None).is_some()
+                {
+                    let Some(var_id) = self.variable_id(key)? else {
+                        return Ok(None);
+                    };
+                    if let Some(value) = read(Some(row_key(var_id))) {
+                        return Ok(value);
+                    }
+                }
+                let values = table::<tables::ScriptVariableValues>(self.frame, VALUE)?;
+                let Some(var_id) = self.variable_id(key)? else {
+                    return Ok(None);
+                };
+                Ok(keyed::<tables::ScriptVariableValues>(&values, row_key(var_id))?.map(|row| row.value_raw))
+            },
         )
-    }
-
-    fn variable_unrecorded(&self, store: Store, key: &[u8]) -> Result<Option<i64>, Failure> {
-        if let Store::IndustrialOrganisation(reference) = store {
-            let details = self.organisation_details(reference)?;
-            let mut found = details
-                .variables
-                .entries
-                .iter()
-                .filter(|entry| entry.name == key);
-            let value = found.next().map(|entry| entry.value_raw);
-            if found.next().is_some() {
-                return Err(super::refusal::refused(format!(
-                    "industrial organisation {reference:#x} records variable {} more than once, and the game's store holds each key once",
-                    String::from_utf8_lossy(key)
-                )));
-            }
-            return Ok(value);
-        }
-        if let Store::Project { owner, id } = store {
-            let project = self.project(owner, id)?;
-            let runtime = project.runtime.require("runtime of projects")?;
-            let variables = runtime.variables.as_ref().ok_or_else(|| {
-                format!("project {owner}:{id} variable store capture unavailable")
-            })?;
-            return Ok(variables
-                .entries
-                .iter()
-                .rev()
-                .find(|entry| entry.name == key)
-                .map(|entry| entry.value_raw));
-        }
-        let variables = self.variable_store(store)?;
-        if !variables.entries.is_empty() {
-            return Ok(variables
-                .entries
-                .iter()
-                .rev()
-                .find(|entry| entry.name == key)
-                .map(|entry| entry.value_raw));
-        }
-        let row_key = |var_id| (u128::from(variables.scope_kind) << 64)
-            | (u128::from(variables.scope_id) << 32)
-            | u128::from(var_id);
-        let values_table = TableId::ScriptVariableValues;
-        if let Some(frame) = self.frame.decoded().map(|source| source.decoded_frame())
-            && let Some(mut value) = frame.keyed_i64(values_table, None)
-        {
-            if matches!(value, KeyedNumber::Value(_)) {
-                let Some(var_id) = self.variable_id(key)? else { return Ok(None) };
-                value = frame.keyed_i64(values_table, Some(row_key(var_id))).expect("the playback column supports keyed reads");
-            }
-            return match value {
-                KeyedNumber::Value(value) => Ok(value),
-                KeyedNumber::NotRecorded => Ok(None),
-                KeyedNumber::Unavailable(reason) => Err(walked::<tables::ScriptVariableValues>(std::io::Error::other(reason))),
-            };
-        }
-        if matches!(
-            self.frame
-                .status(replay_data::rows::TableId::ScriptVariableValues),
-            OperandStatus::NotRecorded(_)
-        ) {
-            return Ok(None);
-        }
-        const VALUE: u64 = mask::<replay_data::rows::ScriptVariableValueRow>(&["value_raw"]);
-        if let Some(read) = variable_values()
-            && self.frame.decoded().is_some_and(|frame| frame.decoded_frame().tables[TableId::ScriptVariableValues.index()].held().is_not_selected())
-            && read(None).is_some()
-        {
-            let Some(var_id) = self.variable_id(key)? else {
-                return Ok(None);
-            };
-            if let Some(value) = read(Some(row_key(var_id))) {
-                return Ok(value);
-            }
-        }
-        let values = table::<tables::ScriptVariableValues>(self.frame, VALUE)?;
-        let Some(var_id) = self.variable_id(key)? else {
-            return Ok(None);
-        };
-        Ok(keyed::<tables::ScriptVariableValues>(&values, row_key(var_id))?.map(|row| row.value_raw))
     }
 
     fn variable_id(&self, key: &[u8]) -> Result<Option<u32>, Failure> {
@@ -3811,54 +3676,52 @@ impl<'a> World<'a> {
     pub(super) fn variable_seed(&self, store: Store) -> Result<u32, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::VariableSeed(store)),
-            || self.variable_seed_unrecorded(store),
+            || -> Result<u32, Failure> {
+                if let Store::Project { owner, id } = store {
+                    let project = self.project(owner, id)?;
+                    let runtime = project.runtime.require("runtime of projects").map_err(|why| {
+                        Failure::input(
+                            replay_data::rows::TableId::Projects,
+                            "runtime",
+                            Some(store),
+                            why,
+                        )
+                    })?;
+                    return runtime
+                        .variables
+                        .as_ref()
+                        .map(|variables| variables.seed)
+                        .ok_or_else(|| {
+                            Failure::input(
+                                replay_data::rows::TableId::Projects,
+                                "runtime.variables",
+                                Some(store),
+                                format!("project {owner}:{id} variable store capture unavailable"),
+                            )
+                        });
+                }
+                let variables = self.variable_store(store)?;
+                variables
+                    .seed
+                    .require("seed of script variables")
+                    .map_err(|why| {
+                        Failure::input(
+                            replay_data::rows::TableId::ScriptVariables,
+                            "seed",
+                            Some(store),
+                            why,
+                        )
+                    })?
+                    .ok_or_else(|| -> Failure {
+                        Failure::input(
+                            replay_data::rows::TableId::ScriptVariables,
+                            "seed",
+                            Some(store),
+                            "seed of script variables capture unavailable",
+                        )
+                    })
+            },
         )
-    }
-
-    fn variable_seed_unrecorded(&self, store: Store) -> Result<u32, Failure> {
-        if let Store::Project { owner, id } = store {
-            let project = self.project(owner, id)?;
-            let runtime = project.runtime.require("runtime of projects").map_err(|why| {
-                Failure::input(
-                    replay_data::rows::TableId::Projects,
-                    "runtime",
-                    Some(store),
-                    why,
-                )
-            })?;
-            return runtime
-                .variables
-                .as_ref()
-                .map(|variables| variables.seed)
-                .ok_or_else(|| {
-                    Failure::input(
-                        replay_data::rows::TableId::Projects,
-                        "runtime.variables",
-                        Some(store),
-                        format!("project {owner}:{id} variable store capture unavailable"),
-                    )
-                });
-        }
-        let variables = self.variable_store(store)?;
-        variables
-            .seed
-            .require("seed of script variables")
-            .map_err(|why| {
-                Failure::input(
-                    replay_data::rows::TableId::ScriptVariables,
-                    "seed",
-                    Some(store),
-                    why,
-                )
-            })?
-            .ok_or_else(|| -> Failure {
-                Failure::input(
-                    replay_data::rows::TableId::ScriptVariables,
-                    "seed",
-                    Some(store),
-                    "seed of script variables capture unavailable",
-                )
-            })
     }
 
     fn variable_store(&self, store: Store) -> Result<Cow<'a, ScriptVariablesRow>, Failure> {
@@ -3899,12 +3762,10 @@ impl<'a> World<'a> {
     pub(super) fn character_exists(&self, id: u32) -> Result<bool, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::CharacterExists(id)),
-            || self.character_exists_unrecorded(id),
+            || -> Result<bool, Failure> {
+                Ok(self.character(id)?.is_some())
+            },
         )
-    }
-
-    fn character_exists_unrecorded(&self, id: u32) -> Result<bool, Failure> {
-        Ok(self.character(id)?.is_some())
     }
 
     pub(super) fn read_role_traits(&self) {
@@ -3932,76 +3793,66 @@ impl<'a> World<'a> {
     pub(super) fn character_tag(&self, character: u32, tagged: u32) -> Result<bool, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::CharacterTag(character, tagged)),
-            || self.character_tag_unrecorded(character, tagged),
+            || -> Result<bool, Failure> {
+                self.character_tables()
+                    .tag(character, tagged, |raw| self.canonical(raw))
+            },
         )
-    }
-
-    fn character_tag_unrecorded(&self, character: u32, tagged: u32) -> Result<bool, Failure> {
-        self.character_tables()
-            .tag(character, tagged, |raw| self.canonical(raw))
     }
 
     pub(super) fn character_skill(&self, character: u32) -> Result<i32, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::CharacterSkill(character)),
-            || self.character_skill_unrecorded(character),
+            || -> Result<i32, Failure> {
+                self.character_tables().skill(character)
+            },
         )
-    }
-
-    fn character_skill_unrecorded(&self, character: u32) -> Result<i32, Failure> {
-        self.character_tables().skill(character)
     }
 
     pub(super) fn character_retired(&self, character: u32) -> Result<bool, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::CharacterRetired(character)),
-            || self.character_retired_unrecorded(character),
+            || -> Result<bool, Failure> {
+                self.character_tables()
+                    .retired(character, |raw| self.canonical(raw))
+            },
         )
-    }
-
-    fn character_retired_unrecorded(&self, character: u32) -> Result<bool, Failure> {
-        self.character_tables()
-            .retired(character, |raw| self.canonical(raw))
     }
 
     pub(super) fn character_has_trait(&self, character: u32, name: &[u8]) -> Result<bool, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::CharacterHasTrait(character, name.to_vec())),
-            || self.character_has_trait_unrecorded(character, name),
+            || -> Result<bool, Failure> {
+                let names = self.trait_names()?;
+                self.character_tables()
+                    .has_trait(character, name, &names, |raw| self.canonical(raw))
+            },
         )
-    }
-
-    fn character_has_trait_unrecorded(&self, character: u32, name: &[u8]) -> Result<bool, Failure> {
-        let names = self.trait_names()?;
-        self.character_tables()
-            .has_trait(character, name, &names, |raw| self.canonical(raw))
     }
 
     pub(super) fn state_of_value(&self, raw: i64) -> Result<u32, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::StateOfValue(raw)),
-            || self.state_of_value_unrecorded(raw),
-        )
-    }
-
-    fn state_of_value_unrecorded(&self, raw: i64) -> Result<u32, Failure> {
-        let bits = raw as u64;
-        let id = if bits & 0xffff_ffff_f000_0000 == 0xffff_ffff_c000_0000 {
-            (bits & 0x0fff_ffff) as i64
-        } else {
-            fixed_round(raw)
-        };
-        match u32::try_from(id) {
-            Ok(id) if id > 0 && self.state_map().has_raw(&id) => Ok(id),
-            Ok(id) if id > 0 && self.state_provinces.contains_key(&id) => {
-                Err(format!("state {id} is in the content but not recorded").into())
-            }
-            Ok(id) if id > 0 => match self.table_gap("States") {
-                Some(why) => Err(why.context(|why| format!("state {id} is not recorded: {why}"))),
-                None => Ok(NULL_STATE),
+            || -> Result<u32, Failure> {
+                let bits = raw as u64;
+                let id = if bits & 0xffff_ffff_f000_0000 == 0xffff_ffff_c000_0000 {
+                    (bits & 0x0fff_ffff) as i64
+                } else {
+                    fixed_round(raw)
+                };
+                match u32::try_from(id) {
+                    Ok(id) if id > 0 && self.state_map().has_raw(&id) => Ok(id),
+                    Ok(id) if id > 0 && self.state_provinces.contains_key(&id) => {
+                        Err(format!("state {id} is in the content but not recorded").into())
+                    }
+                    Ok(id) if id > 0 => match self.table_gap("States") {
+                        Some(why) => Err(why.context(|why| format!("state {id} is not recorded: {why}"))),
+                        None => Ok(NULL_STATE),
+                    },
+                    _ => Ok(NULL_STATE),
+                }
             },
-            _ => Ok(NULL_STATE),
-        }
+        )
     }
 
     pub fn unit_leader(
@@ -4010,20 +3861,15 @@ impl<'a> World<'a> {
     ) -> Result<Option<Cow<'a, replay_data::rows::UnitLeaderRow>>, Failure> {
         super::inputs::query_typed_resolved(
             || super::inputs::Key::World(Query::UnitLeader(reference)),
-            || self.unit_leader_unrecorded(reference),
+            || -> Result<Option<Cow<'a, replay_data::rows::UnitLeaderRow>>, Failure> {
+                let rows = leaders(self.frame)?;
+                Ok(super::refusal::reference(
+                    keyed::<tables::UnitLeaders>(&rows, u128::from(reference))?,
+                    reference != 0,
+                    || super::refusal::missing_reference(tables::UnitLeaders::ID, None),
+                ))
+            },
         )
-    }
-
-    fn unit_leader_unrecorded(
-        &self,
-        reference: u64,
-    ) -> Result<Option<Cow<'a, replay_data::rows::UnitLeaderRow>>, Failure> {
-        let rows = leaders(self.frame)?;
-        Ok(super::refusal::reference(
-            keyed::<tables::UnitLeaders>(&rows, u128::from(reference))?,
-            reference != 0,
-            || super::refusal::missing_reference(tables::UnitLeaders::ID, None),
-        ))
     }
 
     pub(super) fn leader_visibility<'r>(&self, row: impl Into<Leader<'r>>) -> LeaderVisibility {
@@ -4171,69 +4017,67 @@ impl<'a> World<'a> {
     pub fn party_leaders(&self, slot: u32) -> Result<Vec<PartyLeaders>, Failure> {
         super::inputs::query_typed_resolved(
             || super::inputs::Key::World(Query::PartyLeaders(slot)),
-            || self.party_leaders_unrecorded(slot),
-        )
-    }
-
-    fn party_leaders_unrecorded(&self, slot: u32) -> Result<Vec<PartyLeaders>, Failure> {
-        let party_rows = table::<tables::PoliticalParties>(self.frame, RULING)?;
-        let Some(by_party) = self.country_rows(&self.party_rows, &party_rows, 32)? else {
-            return self.party_leaders_scanned(slot);
-        };
-        if let Some((_, raw)) = by_party.first_unlinked() {
-            return Err(self.unlinked("political parties", raw));
-        }
-        let raws = self.slot_links(slot);
-        let mut parties = BTreeMap::new();
-        for &raw in raws {
-            for row in each::<tables::PoliticalParties>(party_rows.within(by_party.of(raw))) {
-                let row = row?;
-                parties.insert(
-                    row.id,
-                    PartyLeaders {
-                        ruling: row.is_ruling != 0,
-                        leaders: Vec::new(),
-                    },
-                );
-            }
-        }
-        let leader_rows = table::<tables::PartyLeaders>(self.frame, PARTY_LEADER)?;
-        let Some(by_leader) = self.country_rows(&self.party_leader_rows, &leader_rows, 64)? else {
-            return self.party_leaders_scanned(slot);
-        };
-        let unlinked = by_leader.first_unlinked();
-        for &raw in raws {
-            let range = by_leader.of(raw);
-            let rows = each::<tables::PartyLeaders>(leader_rows.within(range.clone()));
-            for (at, row) in range.zip(rows) {
-                if let Some((first, raw)) = unlinked
-                    && first < at
-                {
+            || -> Result<Vec<PartyLeaders>, Failure> {
+                let party_rows = table::<tables::PoliticalParties>(self.frame, RULING)?;
+                let Some(by_party) = self.country_rows(&self.party_rows, &party_rows, 32)? else {
+                    return self.party_leaders_scanned(slot);
+                };
+                if let Some((_, raw)) = by_party.first_unlinked() {
+                    return Err(self.unlinked("political parties", raw));
+                }
+                let raws = self.slot_links(slot);
+                let mut parties = BTreeMap::new();
+                for &raw in raws {
+                    for row in each::<tables::PoliticalParties>(party_rows.within(by_party.of(raw))) {
+                        let row = row?;
+                        parties.insert(
+                            row.id,
+                            PartyLeaders {
+                                ruling: row.is_ruling != 0,
+                                leaders: Vec::new(),
+                            },
+                        );
+                    }
+                }
+                let leader_rows = table::<tables::PartyLeaders>(self.frame, PARTY_LEADER)?;
+                let Some(by_leader) = self.country_rows(&self.party_leader_rows, &leader_rows, 64)? else {
+                    return self.party_leaders_scanned(slot);
+                };
+                let unlinked = by_leader.first_unlinked();
+                for &raw in raws {
+                    let range = by_leader.of(raw);
+                    let rows = each::<tables::PartyLeaders>(leader_rows.within(range.clone()));
+                    for (at, row) in range.zip(rows) {
+                        if let Some((first, raw)) = unlinked
+                            && first < at
+                        {
+                            return Err(self.unlinked("party leaders", raw));
+                        }
+                        let row = row?;
+                        parties
+                            .get_mut(&row.party)
+                            .ok_or_else(|| -> Failure {
+                                format!(
+                                    "party leaders party {} has no political parties row",
+                                    row.party
+                                )
+                                .into()
+                            })?
+                            .leaders
+                            .push(PartyLeader {
+                                character: row.character,
+                                ordinal: row.ordinal,
+                                role: row.role,
+                                id: row.leader_id,
+                            });
+                    }
+                }
+                if let Some((_, raw)) = unlinked {
                     return Err(self.unlinked("party leaders", raw));
                 }
-                let row = row?;
-                parties
-                    .get_mut(&row.party)
-                    .ok_or_else(|| -> Failure {
-                        format!(
-                            "party leaders party {} has no political parties row",
-                            row.party
-                        )
-                        .into()
-                    })?
-                    .leaders
-                    .push(PartyLeader {
-                        character: row.character,
-                        ordinal: row.ordinal,
-                        role: row.role,
-                        id: row.leader_id,
-                    });
-            }
-        }
-        if let Some((_, raw)) = unlinked {
-            return Err(self.unlinked("party leaders", raw));
-        }
-        Ok(parties.into_values().collect())
+                Ok(parties.into_values().collect())
+            },
+        )
     }
 
     fn party_leaders_scanned(&self, slot: u32) -> Result<Vec<PartyLeaders>, Failure> {
@@ -4283,25 +4127,23 @@ impl<'a> World<'a> {
     pub fn country_characters(&self, slot: u32) -> Result<Vec<Option<u32>>, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::CountryCharacters(slot)),
-            || self.country_characters_unrecorded(slot),
+            || -> Result<Vec<Option<u32>>, Failure> {
+                let rows = table::<tables::CountryCharacters>(self.frame, COUNTRY_CHARACTER)?;
+                let Some(countries) = self.country_rows(&self.character_rows, &rows, 32)? else {
+                    return self.country_characters_scanned(slot);
+                };
+                if let Some((_, raw)) = countries.first_unlinked() {
+                    return Err(self.unlinked("country characters", raw));
+                }
+                let mut out = Vec::new();
+                for &raw in self.slot_links(slot) {
+                    for row in each::<tables::CountryCharacters>(rows.within(countries.of(raw))) {
+                        out.push(row?.character);
+                    }
+                }
+                Ok(out)
+            },
         )
-    }
-
-    fn country_characters_unrecorded(&self, slot: u32) -> Result<Vec<Option<u32>>, Failure> {
-        let rows = table::<tables::CountryCharacters>(self.frame, COUNTRY_CHARACTER)?;
-        let Some(countries) = self.country_rows(&self.character_rows, &rows, 32)? else {
-            return self.country_characters_scanned(slot);
-        };
-        if let Some((_, raw)) = countries.first_unlinked() {
-            return Err(self.unlinked("country characters", raw));
-        }
-        let mut out = Vec::new();
-        for &raw in self.slot_links(slot) {
-            for row in each::<tables::CountryCharacters>(rows.within(countries.of(raw))) {
-                out.push(row?.character);
-            }
-        }
-        Ok(out)
     }
 
     fn country_characters_scanned(&self, slot: u32) -> Result<Vec<Option<u32>>, Failure> {
@@ -4320,229 +4162,215 @@ impl<'a> World<'a> {
     pub(super) fn leader_has_trait(&self, slot: u32, name: &str) -> Result<bool, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::LeaderHasTrait(slot, name.to_owned())),
-            || self.leader_has_trait_unrecorded(slot, name),
-        )
-    }
-
-    fn leader_has_trait_unrecorded(&self, slot: u32, name: &str) -> Result<bool, Failure> {
-        let (_, traits) = self.character_traits.map_err(|why| {
-            Failure::from(why)
-                .context(|why| format!("the country-leader traits are unavailable: {why}"))
-        })?;
-        let Some(ordinal) = traits.first_ordinal(name).map_err(|gap| {
-            format!(
-                "which country-leader trait definition the lookup finds for {name} is unknown: {gap}"
-            )
-        })?
-        else {
-            return Ok(false);
-        };
-        let parties = self.party_leaders(slot)?;
-        let mut ruling = parties.iter().filter(|party| party.ruling);
-        let Some(party) = ruling.next() else {
-            return Ok(false);
-        };
-        if ruling.next().is_some() {
-            return Err(format!("country {slot} has multiple ruling parties").into());
-        }
-        let Some(leader) = party.leaders.first() else {
-            return Ok(false);
-        };
-        if leader.ordinal != 0 {
-            return Err(format!("country {slot}'s party leaders do not start at zero").into());
-        }
-        let (Some(character), Some(role)) = (leader.character, leader.role) else {
-            return Err(
-                format!("country {slot}'s first leader has no character role identity").into(),
-            );
-        };
-        if !table::<tables::CountryLeaderRoles>(self.frame, 0)?
-            .contains((u128::from(character) << 32) | u128::from(role as u32))
-        {
-            return Err(
-                format!("party leader {character}/{role} has no country leader roles row").into(),
-            );
-        }
-        const HELD: u64 =
-            mask::<replay_data::rows::CharacterRoleTraitRow>(&["tokens", "definitions"]);
-        let held = table::<tables::CharacterRoleTraits>(self.frame, HELD)?;
-        let held = keyed::<tables::CharacterRoleTraits>(
-            &held,
-            (u128::from(character) << 40)
-                | (u128::from(replay_data::rows::CharacterRoleTraitRow::COUNTRY_LEADER) << 32)
-                | u128::from(role as u32),
-        )?;
-        character_scope::holds_country_leader_trait(
-            held.as_deref().into_iter(),
-            traits,
-            name,
-            ordinal,
-            self.token_of(name.as_bytes())?,
+            || -> Result<bool, Failure> {
+                let (_, traits) = self.character_traits.map_err(|why| {
+                    Failure::from(why)
+                        .context(|why| format!("the country-leader traits are unavailable: {why}"))
+                })?;
+                let Some(ordinal) = traits.first_ordinal(name).map_err(|gap| {
+                    format!(
+                        "which country-leader trait definition the lookup finds for {name} is unknown: {gap}"
+                    )
+                })?
+                else {
+                    return Ok(false);
+                };
+                let parties = self.party_leaders(slot)?;
+                let mut ruling = parties.iter().filter(|party| party.ruling);
+                let Some(party) = ruling.next() else {
+                    return Ok(false);
+                };
+                if ruling.next().is_some() {
+                    return Err(format!("country {slot} has multiple ruling parties").into());
+                }
+                let Some(leader) = party.leaders.first() else {
+                    return Ok(false);
+                };
+                if leader.ordinal != 0 {
+                    return Err(format!("country {slot}'s party leaders do not start at zero").into());
+                }
+                let (Some(character), Some(role)) = (leader.character, leader.role) else {
+                    return Err(
+                        format!("country {slot}'s first leader has no character role identity").into(),
+                    );
+                };
+                if !table::<tables::CountryLeaderRoles>(self.frame, 0)?
+                    .contains((u128::from(character) << 32) | u128::from(role as u32))
+                {
+                    return Err(
+                        format!("party leader {character}/{role} has no country leader roles row").into(),
+                    );
+                }
+                const HELD: u64 =
+                    mask::<replay_data::rows::CharacterRoleTraitRow>(&["tokens", "definitions"]);
+                let held = table::<tables::CharacterRoleTraits>(self.frame, HELD)?;
+                let held = keyed::<tables::CharacterRoleTraits>(
+                    &held,
+                    (u128::from(character) << 40)
+                        | (u128::from(replay_data::rows::CharacterRoleTraitRow::COUNTRY_LEADER) << 32)
+                        | u128::from(role as u32),
+                )?;
+                character_scope::holds_country_leader_trait(
+                    held.as_deref().into_iter(),
+                    traits,
+                    name,
+                    ordinal,
+                    self.token_of(name.as_bytes())?,
+                )
+            },
         )
     }
 
     pub(super) fn civil_war_countries(&self, raw: u32) -> Result<Vec<u32>, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::CivilWarCountries(raw)),
-            || self.civil_war_countries_unrecorded(raw),
+            || -> Result<Vec<u32>, Failure> {
+                const TARGET: u64 = mask::<replay_data::rows::CountryCivilWarRow>(&["target"]);
+                let low = u128::from(raw) << 32;
+                table::<tables::CountryCivilWars>(self.frame, TARGET)?
+                    .range(low..=low | 0xffff_ffff)
+                    .map(|row| row.map(|row| row.target).map_err(walked::<tables::CountryCivilWars>))
+                    .collect()
+            },
         )
-    }
-
-    fn civil_war_countries_unrecorded(&self, raw: u32) -> Result<Vec<u32>, Failure> {
-        const TARGET: u64 = mask::<replay_data::rows::CountryCivilWarRow>(&["target"]);
-        let low = u128::from(raw) << 32;
-        table::<tables::CountryCivilWars>(self.frame, TARGET)?
-            .range(low..=low | 0xffff_ffff)
-            .map(|row| row.map(|row| row.target).map_err(walked::<tables::CountryCivilWars>))
-            .collect()
     }
 
     pub(super) fn advisor_token(&self, name: &[u8]) -> Result<bool, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::AdvisorToken(name.to_vec())),
-            || self.advisor_token_unrecorded(name),
+            || -> Result<bool, Failure> {
+                const TOKEN: usize = column::<replay_data::rows::AdvisorTokenRow>("token");
+                for token in table::<tables::AdvisorTokens>(self.frame, 0)?.texts(|row| &row.token, TOKEN) {
+                    if token.map_err(walked::<tables::AdvisorTokens>)? == name {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            },
         )
-    }
-
-    fn advisor_token_unrecorded(&self, name: &[u8]) -> Result<bool, Failure> {
-        const TOKEN: usize = column::<replay_data::rows::AdvisorTokenRow>("token");
-        for token in table::<tables::AdvisorTokens>(self.frame, 0)?.texts(|row| &row.token, TOKEN) {
-            if token.map_err(walked::<tables::AdvisorTokens>)? == name {
-                return Ok(true);
-            }
-        }
-        Ok(false)
     }
 
     pub(super) fn faction_advisors(&self, faction: u64) -> Result<Vec<Vec<u8>>, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::FactionAdvisors(faction)),
-            || self.faction_advisors_unrecorded(faction),
+            || -> Result<Vec<Vec<u8>>, Failure> {
+                const TOKEN: usize = column::<replay_data::rows::FactionAdvisorRow>("token");
+                let low = u128::from(faction) << 32;
+                table::<tables::FactionAdvisors>(self.frame, 0)?
+                    .span(low, low | 0xffff_ffff)
+                    .texts(|row| &row.token, TOKEN)
+                    .map(|token| {
+                        token
+                            .map(<[u8]>::to_vec)
+                            .map_err(walked::<tables::FactionAdvisors>)
+                    })
+                    .collect()
+            },
         )
-    }
-
-    fn faction_advisors_unrecorded(&self, faction: u64) -> Result<Vec<Vec<u8>>, Failure> {
-        const TOKEN: usize = column::<replay_data::rows::FactionAdvisorRow>("token");
-        let low = u128::from(faction) << 32;
-        table::<tables::FactionAdvisors>(self.frame, 0)?
-            .span(low, low | 0xffff_ffff)
-            .texts(|row| &row.token, TOKEN)
-            .map(|token| {
-                token
-                    .map(<[u8]>::to_vec)
-                    .map_err(walked::<tables::FactionAdvisors>)
-            })
-            .collect()
     }
 
     pub(super) fn has_civil_war(&self, slot: u32) -> Result<bool, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::HasCivilWar(slot)),
-            || self.has_civil_war_unrecorded(slot),
-        )
-    }
-
-    fn has_civil_war_unrecorded(&self, slot: u32) -> Result<bool, Failure> {
-        let raw = self.raw_country(slot).ok_or_else(|| -> Failure {
-            format!("country slot {slot} has no Countries row").into()
-        })?;
-        for other in self.civil_war_countries(raw)? {
-            let other = self
-                .slot(other)
-                .ok_or_else(|| -> Failure { self.unlinked("civil war", other) })?;
-            if self.exists(other)? {
-                return Ok(true);
-            }
-        }
-        for enemy in self.enemies(slot)? {
-            if !self.exists(enemy)? {
-                continue;
-            }
-            let enemy_raw = self.raw_country(enemy).ok_or_else(|| -> Failure {
-                format!("country slot {enemy} has no Countries row").into()
-            })?;
-            for listed in self.civil_war_countries(enemy_raw)? {
-                if self.slot(listed) == Some(slot) {
-                    return Ok(true);
+            || -> Result<bool, Failure> {
+                let raw = self.raw_country(slot).ok_or_else(|| -> Failure {
+                    format!("country slot {slot} has no Countries row").into()
+                })?;
+                for other in self.civil_war_countries(raw)? {
+                    let other = self
+                        .slot(other)
+                        .ok_or_else(|| -> Failure { self.unlinked("civil war", other) })?;
+                    if self.exists(other)? {
+                        return Ok(true);
+                    }
                 }
-            }
-        }
-        Ok(false)
+                for enemy in self.enemies(slot)? {
+                    if !self.exists(enemy)? {
+                        continue;
+                    }
+                    let enemy_raw = self.raw_country(enemy).ok_or_else(|| -> Failure {
+                        format!("country slot {enemy} has no Countries row").into()
+                    })?;
+                    for listed in self.civil_war_countries(enemy_raw)? {
+                        if self.slot(listed) == Some(slot) {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(false)
+            },
+        )
     }
 
     pub(super) fn enemies(&self, slot: u32) -> Result<Vec<u32>, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::Enemies(slot)),
-            || self.enemies_unrecorded(slot),
+            || -> Result<Vec<u32>, Failure> {
+                const ENEMIES: u64 =
+                    mask::<replay_data::rows::CountryWarRow>(&["enemies_read", "enemies"]);
+                let wars = table::<tables::CountryWars>(self.frame, ENEMIES)?;
+                for key in wars.keys() {
+                    if self.slot(key as u32) != Some(slot) {
+                        continue;
+                    }
+                    let row = keyed::<tables::CountryWars>(&wars, key)?
+                        .ok_or_else(|| walked::<tables::CountryWars>(std::io::Error::other("a listed key holds no row")))?;
+                    if row.enemies_read != 0 {
+                        return row
+                            .enemies
+                            .iter()
+                            .map(|&raw| {
+                                self.slot(raw)
+                                    .ok_or_else(|| -> Failure { self.unlinked("country wars", raw) })
+                            })
+                            .collect();
+                    }
+                }
+                let mut out = Vec::new();
+                for row in each::<tables::WarRelations>(table::<tables::WarRelations>(self.frame, SPAN)?) {
+                    let row = row?;
+                    if !ongoing(row.start_hour, row.end_hour, self.hour) {
+                        continue;
+                    }
+                    let (first, second) = (self.slot(row.first_country), self.slot(row.second_country));
+                    match (first, second) {
+                        (Some(a), Some(b)) if a == slot => out.push(b),
+                        (Some(a), Some(b)) if b == slot => out.push(a),
+                        (Some(_), Some(_)) => {}
+                        _ => return Err(self.unlinked("war relations", row.first_country)),
+                    }
+                }
+                Ok(out)
+            },
         )
-    }
-
-    fn enemies_unrecorded(&self, slot: u32) -> Result<Vec<u32>, Failure> {
-        const ENEMIES: u64 =
-            mask::<replay_data::rows::CountryWarRow>(&["enemies_read", "enemies"]);
-        let wars = table::<tables::CountryWars>(self.frame, ENEMIES)?;
-        for key in wars.keys() {
-            if self.slot(key as u32) != Some(slot) {
-                continue;
-            }
-            let row = keyed::<tables::CountryWars>(&wars, key)?
-                .ok_or_else(|| walked::<tables::CountryWars>(std::io::Error::other("a listed key holds no row")))?;
-            if row.enemies_read != 0 {
-                return row
-                    .enemies
-                    .iter()
-                    .map(|&raw| {
-                        self.slot(raw)
-                            .ok_or_else(|| -> Failure { self.unlinked("country wars", raw) })
-                    })
-                    .collect();
-            }
-        }
-        let mut out = Vec::new();
-        for row in each::<tables::WarRelations>(table::<tables::WarRelations>(self.frame, SPAN)?) {
-            let row = row?;
-            if !ongoing(row.start_hour, row.end_hour, self.hour) {
-                continue;
-            }
-            let (first, second) = (self.slot(row.first_country), self.slot(row.second_country));
-            match (first, second) {
-                (Some(a), Some(b)) if a == slot => out.push(b),
-                (Some(a), Some(b)) if b == slot => out.push(a),
-                (Some(_), Some(_)) => {}
-                _ => return Err(self.unlinked("war relations", row.first_country)),
-            }
-        }
-        Ok(out)
     }
 
     pub(super) fn has_idea(&self, slot: u32, name: &str) -> Result<bool, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::HasIdea(slot, name.to_owned())),
-            || self.has_idea_unrecorded(slot, name),
-        )
-    }
-
-    fn has_idea_unrecorded(&self, slot: u32, name: &str) -> Result<bool, Failure> {
-        const IDEA: usize = column::<replay_data::rows::HiredAdvisorRow>("idea");
-        let name = name.as_bytes();
-        if self.advisor_token(name)? {
-            let hired = table::<tables::HiredAdvisors>(self.frame, 0)?;
-            for (key, idea) in hired.keys().zip(hired.texts(|row| &row.idea, IDEA)) {
-                if self.slot((key >> 32) as u32) == Some(slot)
-                    && idea.map_err(walked::<tables::HiredAdvisors>)? == name
-                {
-                    return Ok(true);
+            || -> Result<bool, Failure> {
+                const IDEA: usize = column::<replay_data::rows::HiredAdvisorRow>("idea");
+                let name = name.as_bytes();
+                if self.advisor_token(name)? {
+                    let hired = table::<tables::HiredAdvisors>(self.frame, 0)?;
+                    for (key, idea) in hired.keys().zip(hired.texts(|row| &row.idea, IDEA)) {
+                        if self.slot((key >> 32) as u32) == Some(slot)
+                            && idea.map_err(walked::<tables::HiredAdvisors>)? == name
+                        {
+                            return Ok(true);
+                        }
+                    }
+                    return match self.faction(slot)? {
+                        None => Ok(false),
+                        Some(faction) => Ok(self
+                            .faction_advisors(faction)?
+                            .iter()
+                            .any(|idea| idea == name)),
+                    };
                 }
-            }
-            return match self.faction(slot)? {
-                None => Ok(false),
-                Some(faction) => Ok(self
-                    .faction_advisors(faction)?
-                    .iter()
-                    .any(|idea| idea == name)),
-            };
-        }
-        self.active_idea(slot, name)
+                self.active_idea(slot, name)
+            },
+        )
     }
 
     fn active_idea(&self, slot: u32, name: &[u8]) -> Result<bool, Failure> {
@@ -4585,65 +4413,61 @@ impl<'a> World<'a> {
     pub(super) fn controlled_state_count(&self, slot: u32) -> Result<i64, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::ControlledStateCount(slot)),
-            || self.controlled_state_count_unrecorded(slot),
+            || -> Result<i64, Failure> {
+                const CONTROLLED: u64 = mask::<CountryCounterInputRow>(&["controlled_state_count"]);
+                let raw = self.raw_country(slot).ok_or_else(|| -> Failure {
+                    format!("country slot {slot} has no Countries row").into()
+                })?;
+                let rows = table::<tables::CountryCounterInputs>(self.frame, CONTROLLED)?;
+                keyed::<tables::CountryCounterInputs>(&rows, u128::from(raw))?
+                    .map(|row| i64::from(row.controlled_state_count))
+                    .ok_or_else(|| -> Failure {
+                        format!("country {raw} has no country counter inputs row").into()
+                    })
+            },
         )
-    }
-
-    fn controlled_state_count_unrecorded(&self, slot: u32) -> Result<i64, Failure> {
-        const CONTROLLED: u64 = mask::<CountryCounterInputRow>(&["controlled_state_count"]);
-        let raw = self.raw_country(slot).ok_or_else(|| -> Failure {
-            format!("country slot {slot} has no Countries row").into()
-        })?;
-        let rows = table::<tables::CountryCounterInputs>(self.frame, CONTROLLED)?;
-        keyed::<tables::CountryCounterInputs>(&rows, u128::from(raw))?
-            .map(|row| i64::from(row.controlled_state_count))
-            .ok_or_else(|| -> Failure {
-                format!("country {raw} has no country counter inputs row").into()
-            })
     }
 
     pub(super) fn opinion(&self, owner: u32, target: Option<u32>) -> Result<i64, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::Opinion(owner, target)),
-            || self.opinion_unrecorded(owner, target),
-        )
-    }
-
-    fn opinion_unrecorded(&self, owner: u32, target: Option<u32>) -> Result<i64, Failure> {
-        let Some(target) = target.filter(|&slot| slot != 0) else {
-            return Err(refused(
-                "opinion: country zero reads reserved relation slot zero, which relation opinions does not record",
-            ));
-        };
-        for slot in [owner, target] {
-            self.raw_country(slot).ok_or_else(|| -> Failure {
-                format!("country slot {slot} has no Countries row").into()
-            })?;
-        }
-        const OPINION: u64 = mask::<replay_data::rows::RelationOpinionRow>(&["opinion"]);
-        let (opinions, unresolved) = get(&self.opinions, || {
-            table::<tables::CountryLinks>(self.frame, 0)?;
-            let mut out = BTreeMap::new();
-            let mut unresolved = None;
-            for row in each::<tables::RelationOpinions>(table::<tables::RelationOpinions>(self.frame, OPINION)?) {
-                let row = row?;
-                match (self.slot(row.owner_country), self.slot(row.target_country)) {
-                    (Some(owner), Some(target)) => {
-                        out.insert((owner, target), row.opinion);
-                    }
-                    (None, _) => {
-                        unresolved = Some(self.unlinked("relation opinions", row.owner_country))
-                    }
-                    (_, None) => {
-                        unresolved = Some(self.unlinked("relation opinions", row.target_country))
-                    }
+            || -> Result<i64, Failure> {
+                let Some(target) = target.filter(|&slot| slot != 0) else {
+                    return Err(refused(
+                        "opinion: country zero reads reserved relation slot zero, which relation opinions does not record",
+                    ));
+                };
+                for slot in [owner, target] {
+                    self.raw_country(slot).ok_or_else(|| -> Failure {
+                        format!("country slot {slot} has no Countries row").into()
+                    })?;
                 }
-            }
-            Ok((out, unresolved))
-        })?;
-        Ok(
-            i64::from(linked(opinions.get(&(owner, target)).copied(), unresolved)?.unwrap_or(0))
-                * ONE,
+                const OPINION: u64 = mask::<replay_data::rows::RelationOpinionRow>(&["opinion"]);
+                let (opinions, unresolved) = get(&self.opinions, || {
+                    table::<tables::CountryLinks>(self.frame, 0)?;
+                    let mut out = BTreeMap::new();
+                    let mut unresolved = None;
+                    for row in each::<tables::RelationOpinions>(table::<tables::RelationOpinions>(self.frame, OPINION)?) {
+                        let row = row?;
+                        match (self.slot(row.owner_country), self.slot(row.target_country)) {
+                            (Some(owner), Some(target)) => {
+                                out.insert((owner, target), row.opinion);
+                            }
+                            (None, _) => {
+                                unresolved = Some(self.unlinked("relation opinions", row.owner_country))
+                            }
+                            (_, None) => {
+                                unresolved = Some(self.unlinked("relation opinions", row.target_country))
+                            }
+                        }
+                    }
+                    Ok((out, unresolved))
+                })?;
+                Ok(
+                    i64::from(linked(opinions.get(&(owner, target)).copied(), unresolved)?.unwrap_or(0))
+                        * ONE,
+                )
+            },
         )
     }
 
@@ -4687,47 +4511,41 @@ impl<'a> World<'a> {
     ) -> Result<Option<i64>, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::BuiltinVariable(store, name.to_vec())),
-            || self.builtin_variable_unrecorded(store, name),
+            || -> Result<Option<i64>, Failure> {
+                match (store, name) {
+                    (Store::Country(slot), b"num_owned_states") => Ok(Some(
+                        i64::from(self.owned_state_count(slot)?).wrapping_mul(ONE),
+                    )),
+                    (Store::Country(slot), b"num_owned_controlled_states") => {
+                        Ok(Some(self.owned_controlled_state_count(slot)? * ONE))
+                    }
+                    (Store::Country(slot), b"num_of_controlled_factories") => {
+                        let raw = self.raw_country(slot).ok_or_else(|| -> Failure {
+                            format!("country slot {slot} has no Countries row").into()
+                        })?;
+                        const LEVELS: u64 = mask::<replay_data::rows::CountryFactoriesRow>(&[
+                            "civilian_levels",
+                            "naval_levels",
+                            "military_levels",
+                        ]);
+                        let rows = table::<tables::CountryFactories>(self.frame, LEVELS)?;
+                        let row = keyed::<tables::CountryFactories>(&rows, u128::from(raw))?
+                            .ok_or_else(|| -> Failure {
+                                format!(
+                                    "num_of_controlled_factories: country {raw} has no country factories row"
+                                )
+                                .into()
+                            })?;
+                        let count = row
+                            .civilian_levels
+                            .wrapping_add(row.naval_levels)
+                            .wrapping_add(row.military_levels);
+                        Ok(Some(i64::from(count) * ONE))
+                    }
+                    _ => Ok(None),
+                }
+            },
         )
-    }
-
-    fn builtin_variable_unrecorded(
-        &self,
-        store: Store,
-        name: &[u8],
-    ) -> Result<Option<i64>, Failure> {
-        match (store, name) {
-            (Store::Country(slot), b"num_owned_states") => Ok(Some(
-                i64::from(self.owned_state_count(slot)?).wrapping_mul(ONE),
-            )),
-            (Store::Country(slot), b"num_owned_controlled_states") => {
-                Ok(Some(self.owned_controlled_state_count(slot)? * ONE))
-            }
-            (Store::Country(slot), b"num_of_controlled_factories") => {
-                let raw = self.raw_country(slot).ok_or_else(|| -> Failure {
-                    format!("country slot {slot} has no Countries row").into()
-                })?;
-                const LEVELS: u64 = mask::<replay_data::rows::CountryFactoriesRow>(&[
-                    "civilian_levels",
-                    "naval_levels",
-                    "military_levels",
-                ]);
-                let rows = table::<tables::CountryFactories>(self.frame, LEVELS)?;
-                let row = keyed::<tables::CountryFactories>(&rows, u128::from(raw))?
-                    .ok_or_else(|| -> Failure {
-                        format!(
-                            "num_of_controlled_factories: country {raw} has no country factories row"
-                        )
-                        .into()
-                    })?;
-                let count = row
-                    .civilian_levels
-                    .wrapping_add(row.naval_levels)
-                    .wrapping_add(row.military_levels);
-                Ok(Some(i64::from(count) * ONE))
-            }
-            _ => Ok(None),
-        }
     }
 
     pub(crate) fn with_template_names(
@@ -4745,184 +4563,174 @@ impl<'a> World<'a> {
     pub fn has_template(&self, slot: u32, wanted: &[u8]) -> Result<bool, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::HasTemplate(slot, wanted.to_vec())),
-            || self.has_template_unrecorded(slot, wanted),
+            || -> Result<bool, Failure> {
+                const TEMPLATE: u64 =
+                    mask::<replay_data::rows::DivisionTemplateRow>(&["owner", "name", "name_key"]);
+                const ICON: u64 = mask::<replay_data::rows::DivisionTemplateIconRow>(&["country"]);
+                let rows = table::<tables::DivisionTemplates>(self.frame, TEMPLATE)?;
+                let mut unknown = None;
+                for row in each::<tables::DivisionTemplates>(rows) {
+                    let row = row?;
+                    let Some(owner) = self.slot(row.owner) else {
+                        unknown = Some(self.unlinked("division templates", row.owner));
+                        continue;
+                    };
+                    if owner != slot {
+                        continue;
+                    }
+                    if !row.name.is_empty() {
+                        if row.name == wanted {
+                            return Ok(true);
+                        }
+                        continue;
+                    }
+                    let name = (|| -> Result<String, Failure> {
+                        let name_key =
+                            row.name_key
+                                .require("name key of division templates")
+                                .map_err(|why| {
+                                    Failure::input(
+                                        replay_data::rows::TableId::DivisionTemplates,
+                                        "name_key",
+                                        Some(Store::Country(slot)),
+                                        why,
+                                    )
+                                })?;
+                        if name_key.is_empty() {
+                            return Ok(String::new());
+                        }
+                        let (names, layers, language) = self
+                            .template_names
+                            .ok_or("template display-name localisation is unavailable")?;
+                        let names = names
+                            .get_or_init(|| {
+                                use content_reader_localisation::localisation::{read, read_shared};
+                                read_shared(layers, language, read)
+                                    .map_err(|e| e.to_string())
+                            })
+                            .as_ref()
+                            .map_err(Clone::clone)?;
+                        let icons = table::<tables::DivisionTemplateIcons>(self.frame, ICON)?;
+                        let icon = keyed::<tables::DivisionTemplateIcons>(&icons, u128::from(row.template))?
+                            .ok_or_else(|| -> Failure {
+                                format!(
+                                    "template {} has no division template icons country",
+                                    row.template
+                                )
+                                .into()
+                            })?;
+                        let key =
+                            std::str::from_utf8(name_key).map_err(|_| "template name_key is not UTF-8")?;
+                        let country = match u32::try_from(icon.country).ok().filter(|raw| *raw > 0) {
+                            Some(raw) => Some(self.slot(raw).ok_or_else(|| -> Failure {
+                                self.unlinked("division template icons", raw)
+                            })?),
+                            None => None,
+                        };
+                        let tag = country
+                            .and_then(|country| self.tag(country))
+                            .and_then(|tag| std::str::from_utf8(tag).ok());
+                        let prefixed = tag.map(|tag| format!("{tag}_{key}"));
+                        let key = prefixed
+                            .as_deref()
+                            .filter(|key| names.defines(key))
+                            .unwrap_or(key);
+                        names
+                            .localise(key.as_bytes())
+                            .map_err(|e| Failure::from(e.to_string()))
+                    })();
+                    match name {
+                        Ok(name) if name.as_bytes() == wanted => return Ok(true),
+                        Ok(_) => {}
+                        Err(why) => unknown = Some(why),
+                    }
+                }
+                unknown.map_or(Ok(false), Err)
+            },
         )
-    }
-
-    fn has_template_unrecorded(&self, slot: u32, wanted: &[u8]) -> Result<bool, Failure> {
-        const TEMPLATE: u64 =
-            mask::<replay_data::rows::DivisionTemplateRow>(&["owner", "name", "name_key"]);
-        const ICON: u64 = mask::<replay_data::rows::DivisionTemplateIconRow>(&["country"]);
-        let rows = table::<tables::DivisionTemplates>(self.frame, TEMPLATE)?;
-        let mut unknown = None;
-        for row in each::<tables::DivisionTemplates>(rows) {
-            let row = row?;
-            let Some(owner) = self.slot(row.owner) else {
-                unknown = Some(self.unlinked("division templates", row.owner));
-                continue;
-            };
-            if owner != slot {
-                continue;
-            }
-            if !row.name.is_empty() {
-                if row.name == wanted {
-                    return Ok(true);
-                }
-                continue;
-            }
-            let name = (|| -> Result<String, Failure> {
-                let name_key =
-                    row.name_key
-                        .require("name key of division templates")
-                        .map_err(|why| {
-                            Failure::input(
-                                replay_data::rows::TableId::DivisionTemplates,
-                                "name_key",
-                                Some(Store::Country(slot)),
-                                why,
-                            )
-                        })?;
-                if name_key.is_empty() {
-                    return Ok(String::new());
-                }
-                let (names, layers, language) = self
-                    .template_names
-                    .ok_or("template display-name localisation is unavailable")?;
-                let names = names
-                    .get_or_init(|| {
-                        use content_reader_localisation::localisation::{read, read_shared};
-                        read_shared(layers, language, read)
-                            .map_err(|e| e.to_string())
-                    })
-                    .as_ref()
-                    .map_err(Clone::clone)?;
-                let icons = table::<tables::DivisionTemplateIcons>(self.frame, ICON)?;
-                let icon = keyed::<tables::DivisionTemplateIcons>(&icons, u128::from(row.template))?
-                    .ok_or_else(|| -> Failure {
-                        format!(
-                            "template {} has no division template icons country",
-                            row.template
-                        )
-                        .into()
-                    })?;
-                let key =
-                    std::str::from_utf8(name_key).map_err(|_| "template name_key is not UTF-8")?;
-                let country = match u32::try_from(icon.country).ok().filter(|raw| *raw > 0) {
-                    Some(raw) => Some(self.slot(raw).ok_or_else(|| -> Failure {
-                        self.unlinked("division template icons", raw)
-                    })?),
-                    None => None,
-                };
-                let tag = country
-                    .and_then(|country| self.tag(country))
-                    .and_then(|tag| std::str::from_utf8(tag).ok());
-                let prefixed = tag.map(|tag| format!("{tag}_{key}"));
-                let key = prefixed
-                    .as_deref()
-                    .filter(|key| names.defines(key))
-                    .unwrap_or(key);
-                names
-                    .localise(key.as_bytes())
-                    .map_err(|e| Failure::from(e.to_string()))
-            })();
-            match name {
-                Ok(name) if name.as_bytes() == wanted => return Ok(true),
-                Ok(_) => {}
-                Err(why) => unknown = Some(why),
-            }
-        }
-        unknown.map_or(Ok(false), Err)
     }
 
     pub fn character(&self, id: u32) -> Result<Option<Cow<'a, CharacterRow>>, Failure> {
         super::inputs::query_typed_resolved(
             || super::inputs::Key::World(Query::Character(id)),
-            || self.character_unrecorded(id),
-        )
-    }
-
-    fn character_unrecorded(&self, id: u32) -> Result<Option<Cow<'a, CharacterRow>>, Failure> {
-        let rows = characters(self.frame, tables::Characters::ID.full_mask())?;
-        Ok(super::refusal::reference(
-            keyed::<tables::Characters>(&rows, u128::from(id))?,
-            id != 0,
-            || {
-                super::refusal::missing_reference(
-                    tables::Characters::ID,
-                    Some(Store::Character(id)),
-                )
+            || -> Result<Option<Cow<'a, CharacterRow>>, Failure> {
+                let rows = characters(self.frame, tables::Characters::ID.full_mask())?;
+                Ok(super::refusal::reference(
+                    keyed::<tables::Characters>(&rows, u128::from(id))?,
+                    id != 0,
+                    || {
+                        super::refusal::missing_reference(
+                            tables::Characters::ID,
+                            Some(Store::Character(id)),
+                        )
+                    },
+                ))
             },
-        ))
+        )
     }
 
     pub fn appearance(&self, slot: u32) -> Result<Cow<'a, CountryAppearanceRow>, Failure> {
         super::inputs::query_typed_resolved(
             || super::inputs::Key::World(Query::Appearance(slot)),
-            || self.appearance_unrecorded(slot),
-        )
-    }
-
-    fn appearance_unrecorded(&self, slot: u32) -> Result<Cow<'a, CountryAppearanceRow>, Failure> {
-        let table = table::<tables::CountryAppearance>(
-            self.frame,
-            tables::CountryAppearance::ID.full_mask(),
-        )?;
-        let (rows, unresolved) = get(&self.appearance, || {
-            let mut out = BTreeMap::new();
-            let mut unresolved = None;
-            for key in table.keys() {
-                let country = key as u32;
-                match self.slot(country) {
-                    Some(slot) => {
-                        out.insert(slot, key);
+            || -> Result<Cow<'a, CountryAppearanceRow>, Failure> {
+                let table = table::<tables::CountryAppearance>(
+                    self.frame,
+                    tables::CountryAppearance::ID.full_mask(),
+                )?;
+                let (rows, unresolved) = get(&self.appearance, || {
+                    let mut out = BTreeMap::new();
+                    let mut unresolved = None;
+                    for key in table.keys() {
+                        let country = key as u32;
+                        match self.slot(country) {
+                            Some(slot) => {
+                                out.insert(slot, key);
+                            }
+                            None => unresolved = Some(self.unlinked("country appearance", country)),
+                        }
                     }
-                    None => unresolved = Some(self.unlinked("country appearance", country)),
-                }
-            }
-            Ok((out, unresolved))
-        })?;
-        let key = linked(rows.get(&slot).copied(), unresolved)?.ok_or_else(|| -> Failure {
-            format!("country slot {slot} has no country appearance row").into()
-        })?;
-        keyed::<tables::CountryAppearance>(&table, key)?.ok_or_else(|| -> Failure {
-            format!("country slot {slot} has no country appearance row").into()
-        })
+                    Ok((out, unresolved))
+                })?;
+                let key = linked(rows.get(&slot).copied(), unresolved)?.ok_or_else(|| -> Failure {
+                    format!("country slot {slot} has no country appearance row").into()
+                })?;
+                keyed::<tables::CountryAppearance>(&table, key)?.ok_or_else(|| -> Failure {
+                    format!("country slot {slot} has no country appearance row").into()
+                })
+            },
+        )
     }
 
     pub(super) fn is_core_of(&self, state: u32, country: Option<u32>) -> Result<Eval, Failure> {
         super::inputs::query_typed_resolved(
             || super::inputs::Key::World(Query::IsCoreOf(state, country)),
-            || self.is_core_of_unrecorded(state, country),
+            || -> Result<Eval, Failure> {
+                const CORES: usize = column::<replay_data::rows::StateCoreRow>("cores");
+                let cores = table::<tables::StateCores>(self.frame, 0)?
+                    .u32s(u128::from(state), |row| &row.cores, CORES)
+                    .map_err(walked::<tables::StateCores>)?
+                    .ok_or_else(|| -> Failure { format!("state {state} has no state cores row").into() })?;
+                Ok(self.lists(cores, country, "state cores"))
+            },
         )
-    }
-
-    fn is_core_of_unrecorded(&self, state: u32, country: Option<u32>) -> Result<Eval, Failure> {
-        const CORES: usize = column::<replay_data::rows::StateCoreRow>("cores");
-        let cores = table::<tables::StateCores>(self.frame, 0)?
-            .u32s(u128::from(state), |row| &row.cores, CORES)
-            .map_err(walked::<tables::StateCores>)?
-            .ok_or_else(|| -> Failure { format!("state {state} has no state cores row").into() })?;
-        Ok(self.lists(cores, country, "state cores"))
     }
 
     pub(super) fn is_claimed_by(&self, state: u32, country: Option<u32>) -> Result<Eval, Failure> {
         super::inputs::query_typed_resolved(
             || super::inputs::Key::World(Query::IsClaimedBy(state, country)),
-            || self.is_claimed_by_unrecorded(state, country),
+            || -> Result<Eval, Failure> {
+                const CLAIMS: u64 = mask::<replay_data::rows::StateCoreRow>(&["claims"]);
+                let rows = table::<tables::StateCores>(self.frame, CLAIMS)?;
+                let row = keyed::<tables::StateCores>(&rows, u128::from(state))?
+                    .ok_or_else(|| -> Failure { format!("state {state} has no state cores row").into() })?;
+                let Recorded::Value(claims) = &row.claims else {
+                    return Ok(Eval::unknown(
+                        "claims of state cores is not recorded".to_owned(),
+                    ));
+                };
+                Ok(self.lists(claims, country, "claims of state cores"))
+            },
         )
-    }
-
-    fn is_claimed_by_unrecorded(&self, state: u32, country: Option<u32>) -> Result<Eval, Failure> {
-        const CLAIMS: u64 = mask::<replay_data::rows::StateCoreRow>(&["claims"]);
-        let rows = table::<tables::StateCores>(self.frame, CLAIMS)?;
-        let row = keyed::<tables::StateCores>(&rows, u128::from(state))?
-            .ok_or_else(|| -> Failure { format!("state {state} has no state cores row").into() })?;
-        let Recorded::Value(claims) = &row.claims else {
-            return Ok(Eval::unknown(
-                "claims of state cores is not recorded".to_owned(),
-            ));
-        };
-        Ok(self.lists(claims, country, "claims of state cores"))
     }
 
     fn lists(&self, links: &[u32], country: Option<u32>, table: &str) -> Eval {
@@ -4942,40 +4750,36 @@ impl<'a> World<'a> {
     pub fn raw_country(&self, slot: u32) -> Option<u32> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::RawCountry(slot)),
-            || self.raw_country_unrecorded(slot),
+            || -> Option<u32> {
+                super::refusal::reference(self.country(slot).map(|(raw, _)| raw), slot != 0, || {
+                    self.table_gap("Countries").unwrap_or_else(|| {
+                        super::refusal::missing_reference(tables::Countries::ID, Some(Store::Country(slot)))
+                    })
+                })
+            },
         )
-    }
-
-    fn raw_country_unrecorded(&self, slot: u32) -> Option<u32> {
-        super::refusal::reference(self.country(slot).map(|(raw, _)| raw), slot != 0, || {
-            self.table_gap("Countries").unwrap_or_else(|| {
-                super::refusal::missing_reference(tables::Countries::ID, Some(Store::Country(slot)))
-            })
-        })
     }
 
     pub(super) fn nukes(&self, slot: u32) -> Result<i64, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::Nukes(slot)),
-            || self.nukes_unrecorded(slot),
-        )
-    }
-
-    fn nukes_unrecorded(&self, slot: u32) -> Result<i64, Failure> {
-        const AMOUNT: u64 = mask::<replay_data::rows::NukeRow>(&["amount_raw"]);
-        let nukes = table::<tables::Nukes>(self.frame, AMOUNT)?;
-        let key = nukes
-            .keys()
-            .find(|&key| key as u32 == 0 && self.slot((key >> 32) as u32) == Some(slot))
-            .ok_or_else(|| -> Failure { format!("country slot {slot} has no Nukes row").into() })?;
-        let row = keyed::<tables::Nukes>(&nukes, key)?
-            .ok_or_else(|| -> Failure { format!("country slot {slot} has no Nukes row").into() })?;
-        let raw = row.amount_raw;
-        Ok(
-            if (raw as u64).wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd {
-                raw.wrapping_mul(100_000) / 10_000_000_000_000
-            } else {
-                0xa7c5
+            || -> Result<i64, Failure> {
+                const AMOUNT: u64 = mask::<replay_data::rows::NukeRow>(&["amount_raw"]);
+                let nukes = table::<tables::Nukes>(self.frame, AMOUNT)?;
+                let key = nukes
+                    .keys()
+                    .find(|&key| key as u32 == 0 && self.slot((key >> 32) as u32) == Some(slot))
+                    .ok_or_else(|| -> Failure { format!("country slot {slot} has no Nukes row").into() })?;
+                let row = keyed::<tables::Nukes>(&nukes, key)?
+                    .ok_or_else(|| -> Failure { format!("country slot {slot} has no Nukes row").into() })?;
+                let raw = row.amount_raw;
+                Ok(
+                    if (raw as u64).wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd {
+                        raw.wrapping_mul(100_000) / 10_000_000_000_000
+                    } else {
+                        0xa7c5
+                    },
+                )
             },
         )
     }
@@ -4983,22 +4787,20 @@ impl<'a> World<'a> {
     pub(super) fn country_scientists(&self, slot: u32) -> Result<Vec<u32>, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::CountryScientists(slot)),
-            || self.country_scientists_unrecorded(slot),
+            || -> Result<Vec<u32>, Failure> {
+                let mut rostered = Vec::new();
+                for row in each::<tables::Scientists>(table::<tables::Scientists>(self.frame, SCIENTIST)?) {
+                    let row = row?;
+                    match self.slot(row.country) {
+                        Some(country) if country == slot => rostered.push((row.ordinal, row.character)),
+                        Some(_) => {}
+                        None => return Err(self.unlinked("scientists", row.country)),
+                    }
+                }
+                rostered.sort_unstable();
+                Ok(rostered.into_iter().map(|(_, character)| character).collect())
+            },
         )
-    }
-
-    fn country_scientists_unrecorded(&self, slot: u32) -> Result<Vec<u32>, Failure> {
-        let mut rostered = Vec::new();
-        for row in each::<tables::Scientists>(table::<tables::Scientists>(self.frame, SCIENTIST)?) {
-            let row = row?;
-            match self.slot(row.country) {
-                Some(country) if country == slot => rostered.push((row.ordinal, row.character)),
-                Some(_) => {}
-                None => return Err(self.unlinked("scientists", row.country)),
-            }
-        }
-        rostered.sort_unstable();
-        Ok(rostered.into_iter().map(|(_, character)| character).collect())
     }
 
     fn scientist(&self, character: u32) -> Result<Option<Cow<'a, replay_data::rows::ScientistRow>>, Failure> {
@@ -5023,21 +4825,19 @@ impl<'a> World<'a> {
     pub(super) fn scientist_active(&self, character: u32) -> Result<Option<u8>, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::ScientistActive(character)),
-            || self.scientist_active_unrecorded(character),
+            || -> Result<Option<u8>, Failure> {
+                let Some(row) = self.scientist(character)? else {
+                    return Ok(None);
+                };
+                super::refusal::optional(
+                    &row.active,
+                    tables::Scientists::ID,
+                    "active",
+                    Some(Store::Character(character)),
+                )
+                .map(|active| Some(*active))
+            },
         )
-    }
-
-    fn scientist_active_unrecorded(&self, character: u32) -> Result<Option<u8>, Failure> {
-        let Some(row) = self.scientist(character)? else {
-            return Ok(None);
-        };
-        super::refusal::optional(
-            &row.active,
-            tables::Scientists::ID,
-            "active",
-            Some(Store::Character(character)),
-        )
-        .map(|active| Some(*active))
     }
 
     pub(super) fn scientist_level(
@@ -5047,37 +4847,31 @@ impl<'a> World<'a> {
     ) -> Result<Option<i32>, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::ScientistLevel(character, specialization)),
-            || self.scientist_level_unrecorded(character, specialization),
+            || -> Result<Option<i32>, Failure> {
+                let Some(row) = self.scientist(character)? else {
+                    return Ok(None);
+                };
+                let skills = table::<tables::ScientistSkills>(self.frame, SCIENTIST_SKILL)?;
+                let first = u128::from(character) << 32;
+                let mut held = 0_i64;
+                let mut level = None;
+                for skill in skills.range(first..=first | u128::from(u32::MAX)) {
+                    let skill = skill.map_err(walked::<tables::ScientistSkills>)?;
+                    held += 1;
+                    if level.is_none() && skill.token == specialization {
+                        level = Some(skill.level);
+                    }
+                }
+                if held != i64::from(row.skill_count) {
+                    return Err(format!(
+                        "scientist {character} has {held} recorded specialization levels of its {}",
+                        row.skill_count
+                    )
+                    .into());
+                }
+                Ok(Some(level.unwrap_or(0)))
+            },
         )
-    }
-
-    fn scientist_level_unrecorded(
-        &self,
-        character: u32,
-        specialization: u32,
-    ) -> Result<Option<i32>, Failure> {
-        let Some(row) = self.scientist(character)? else {
-            return Ok(None);
-        };
-        let skills = table::<tables::ScientistSkills>(self.frame, SCIENTIST_SKILL)?;
-        let first = u128::from(character) << 32;
-        let mut held = 0_i64;
-        let mut level = None;
-        for skill in skills.range(first..=first | u128::from(u32::MAX)) {
-            let skill = skill.map_err(walked::<tables::ScientistSkills>)?;
-            held += 1;
-            if level.is_none() && skill.token == specialization {
-                level = Some(skill.level);
-            }
-        }
-        if held != i64::from(row.skill_count) {
-            return Err(format!(
-                "scientist {character} has {held} recorded specialization levels of its {}",
-                row.skill_count
-            )
-            .into());
-        }
-        Ok(Some(level.unwrap_or(0)))
     }
 }
 

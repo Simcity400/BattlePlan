@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use super::*;
 use engine_executable::modifier_keys as keys;
 use replay_data::rows::DivisionRow;
@@ -19,9 +20,7 @@ pub(super) fn fresh(
 ) -> Result<i64, String> {
     use replay_derive::{eta_derive::frame_terms::FrameTerms, eta_derive::frame_terms::Geography};
     use viewer_foundation::border_power;
-    let movement = frame
-        .complete::<tables::DivisionMovement>()
-        .map_err(|why| why.to_string())?;
+    let movement = whole_rows::<tables::DivisionMovement>(frame)?;
     let movement = movement
         .binary_search_by_key(&unit.id, |row| row.division)
         .ok()
@@ -66,9 +65,7 @@ pub(super) fn fresh(
         .movement
         .as_ref()
         .ok_or("attrition terrain content unavailable")?;
-    if let Some(row) = frame
-        .complete::<tables::DivisionPanelSources>()
-        .map_err(|why| why.to_string())?
+    if let Some(row) = whole_rows::<tables::DivisionPanelSources>(frame)?
         .iter()
         .find(|row| row.kind == 6 && row.owner == unit.id)
     {
@@ -100,25 +97,19 @@ pub(super) fn fresh(
             total = equipment(base, [(1, held_bonus(frame, unit.id, terrain as u32)?)]);
         }
     }
-    let provinces = frame
-        .complete::<tables::Provinces>()
-        .map_err(|why| why.to_string())?;
+    let provinces = whole_rows::<tables::Provinces>(frame)?;
     let province_row = provinces
         .binary_search_by_key(&province, |row| row.id)
         .ok()
         .map(|at| &provinces[at])
         .ok_or("attrition province unavailable")?;
     let state_id = province_row.state;
-    let links: BTreeMap<_, _> = frame
-        .complete::<tables::CountryLinks>()
-        .map_err(|why| why.to_string())?
+    let links: BTreeMap<_, _> = whole_rows::<tables::CountryLinks>(frame)?
         .iter()
         .map(|row| (row.id, row.canonical_slot))
         .collect();
     if state_id != 0 {
-        let states = frame
-            .complete::<tables::States>()
-            .map_err(|why| why.to_string())?;
+        let states = whole_rows::<tables::States>(frame)?;
         let controller = states
             .binary_search_by_key(&state_id, |row| row.id)
             .ok()
@@ -146,9 +137,7 @@ pub(super) fn fresh(
             total =
                 total.wrapping_add(state(frame, state_id, unit.logical_owner, keys::ATTRITION)?);
         }
-        let weather = frame
-            .complete::<tables::WeatherProvinces>()
-            .map_err(|why| why.to_string())?;
+        let weather = whole_rows::<tables::WeatherProvinces>(frame)?;
         if let Ok(at) = weather.binary_search_by_key(&province, |row| row.id) {
             let modifiers = weather[at]
                 .modifiers
@@ -196,9 +185,7 @@ pub(super) fn fresh(
         total = total.wrapping_add(content_terms.terms.training);
     }
     if state_id != 0 {
-        let flags = frame
-            .complete::<tables::StateFlags>()
-            .map_err(|why| why.to_string())?;
+        let flags = whole_rows::<tables::StateFlags>(frame)?;
         let flag = flags
             .binary_search_by_key(&state_id, |row| row.state)
             .ok()

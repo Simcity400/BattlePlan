@@ -729,12 +729,9 @@ impl Slide {
         }
         let offset = self.thumb.wrapping_add(moved).clamp(0, travel);
         let low_f = low as f32;
-        truncate_half_away((high as f32 - low_f) * (offset as f32 / travel as f32) + low_f)
+        let value = (high as f32 - low_f) * (offset as f32 / travel as f32) + low_f;
+        content_reader_parser::crt::truncate_f32(if value >= 0.0 { value + 0.5 } else { value - 0.5 })
     }
-}
-
-pub(crate) fn truncate_half_away(value: f32) -> i32 {
-    content_reader_parser::crt::truncate_f32(if value >= 0.0 { value + 0.5 } else { value - 0.5 })
 }
 
 impl Layout {
@@ -3180,10 +3177,10 @@ impl<'a> Walk<'a> {
             .bound(element)
             .is_some_and(|bound| bound.resolved_flags)
         {
-            native_text::lay_out_resolved_flags(font, sprite, chars, limits, &|text| {
+            native_text::layout(font, sprite, chars, limits, Some(&|text| {
                 self.read_flags.set(true);
                 self.resources.resolved_text_flag_key(text)
-            })
+            }))
         } else {
             native_text::lay_out(font, sprite, chars, limits)
         }

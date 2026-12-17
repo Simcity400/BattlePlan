@@ -517,10 +517,6 @@ impl LandMarkers {
     }
 
 
-    pub fn outcomes(&self) -> impl Iterator<Item = (u64, u32, &MarkerOutcome)> + '_ {
-        self.outcomes.iter().flatten().map(|made| (made.id, made.province, &made.outcome))
-    }
-
     pub fn limit(&self) -> Option<&'static str> {
         self.limit
     }
@@ -972,29 +968,6 @@ impl LandMarkers {
             _ => {}
         }
     }
-
-    pub fn differ(&self, other: &Self) -> (u64, Option<String>) {
-        let mut differing = 0;
-        let mut first = None;
-        let mut note = |what: String| {
-            differing += 1;
-            first.get_or_insert(what);
-        };
-        if self.refused() != other.refused() {
-            note(format!("refused: {:?} against {:?}", self.refused(), other.refused()));
-        }
-        if self.limit != other.limit {
-            note(format!("limit: {:?} against {:?}", self.limit, other.limit));
-        }
-        let pick = |layer: &Self| -> BTreeMap<u64, MarkerOutcome> { layer.outcomes().filter(|(_, province, _)| layer.admitted(*province)).map(|(id, _, outcome)| (id, outcome.clone())).collect() };
-        let (mine, theirs) = (pick(self), pick(other));
-        for id in mine.keys().chain(theirs.keys()).collect::<BTreeSet<_>>() {
-            if mine.get(id) != theirs.get(id) {
-                note(format!("combat {id}: {:?} against {:?}", mine.get(id), theirs.get(id)));
-            }
-        }
-        (differing, first)
-    }
 }
 
 impl Layer for LandMarkers {
@@ -1078,10 +1051,6 @@ impl Layer for LandMarkers {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
-        self.compose_with(mirrors, &Upstream::new(&[]))
-    }
-
     fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
         let marked = self.marked;
         self.all = true;
@@ -1092,7 +1061,7 @@ impl Layer for LandMarkers {
         Ok(())
     }
 
-    fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         if step.gap() || self.columns.is_none() || self.hidden || self.refused.is_some() {
             return;
         }
@@ -1111,10 +1080,6 @@ impl Layer for LandMarkers {
         if self.columns.is_some() && self.camera_dirty && self.refused.is_none() && !self.hidden {
             self.readmit();
         }
-    }
-
-    fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
-        self.settle_with(mirrors, &Upstream::new(&[]), settling)
     }
 
     fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
@@ -1146,9 +1111,5 @@ impl Layer for LandMarkers {
             + self.combats.bytes()
             + self.side_rows.iter().chain(&self.division_rows).map(Rows::bytes).sum::<usize>()
             + (self.out.capacity() + self.asked.capacity() + self.admitted.capacity()) * 8
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }

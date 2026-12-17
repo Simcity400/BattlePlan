@@ -553,13 +553,13 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
         for ((e, slot), leader) in l.labels.iter().zip(&slots.labels).zip(&slots.leaders) {
             out.group(Key::of((l.stacked.ns, "g", "who", e.key.as_str())), e.who, |out| {
                 if !e.value_only {
-                    who(e, *slot, l.stacked, cx, out);
+                    owned_label(e, *slot, l.stacked, cx, out, who_marks);
                 }
                 if let Some(leader) = leader {
                     lead(e, *leader, l.stacked.ns, cx, out);
                 }
             });
-            out.group(Key::of((l.stacked.ns, "g", "label", e.key.as_str())), e.stamp, |out| label(e, *slot, l.stacked, cx, out));
+            out.group(Key::of((l.stacked.ns, "g", "label", e.key.as_str())), e.stamp, |out| owned_label(e, *slot, l.stacked, cx, out, label_marks));
         }
     }
     if let Some(more) = l.label_more.as_ref().filter(|_| cx.styles.time_chart.show_end_labels) {
@@ -746,12 +746,12 @@ fn label_reach(cx: &Ctx<'_>) -> Reach {
     Reach::EXACT.at_least(cx.styles.time_chart.end_label_height)
 }
 
-fn who(e: &EndLabel, slot: Key, plot: Plot, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+fn owned_label(e: &EndLabel, slot: Key, plot: Plot, cx: &Ctx<'_>, out: &mut Out<ChartTarget>, marks: impl Fn(&EndLabel, &'static str, &Ctx<'_>, &mut Out<ChartTarget>)) {
     out.b.select_slot(slot);
     if plot.interactive() {
-        out.owned(ChartTarget::Label(e.key.clone()), label_reach(cx), |out| who_marks(e, plot.ns, cx, out));
+        out.owned(ChartTarget::Label(e.key.clone()), label_reach(cx), |out| marks(e, plot.ns, cx, out));
     } else {
-        who_marks(e, plot.ns, cx, out);
+        marks(e, plot.ns, cx, out);
     }
 }
 
@@ -813,15 +813,6 @@ fn lead(e: &EndLabel, slot: Key, ns: &'static str, cx: &Ctx<'_>, out: &mut Out<C
     out.b.line(k.child("out"), (start, out_of), cx.hairline(), ink);
     out.b.line(k.child("across"), (out_of, into), cx.hairline(), ink);
     out.b.line(k.child("in"), (into, end), cx.hairline(), ink);
-}
-
-fn label(e: &EndLabel, slot: Key, plot: Plot, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
-    out.b.select_slot(slot);
-    if plot.interactive() {
-        out.owned(ChartTarget::Label(e.key.clone()), label_reach(cx), |out| label_marks(e, plot.ns, cx, out));
-    } else {
-        label_marks(e, plot.ns, cx, out);
-    }
 }
 
 fn label_marks(e: &EndLabel, ns: &'static str, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {

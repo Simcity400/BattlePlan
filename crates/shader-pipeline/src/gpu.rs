@@ -825,6 +825,15 @@ type PackedKey = (
     wgpu::PrimitiveTopology,
 );
 
+fn packed_key(
+    selection: &super::library::Selection,
+    format: wgpu::TextureFormat,
+    samples: u32,
+    topology: wgpu::PrimitiveTopology,
+) -> PackedKey {
+    (selection.effect.id, selection.index, format, samples, topology)
+}
+
 struct DeviceCores(Mutex<Vec<DeviceEntry>>, Condvar);
 
 struct DeviceEntry {
@@ -1374,8 +1383,6 @@ pub struct Cache {
     sources: Vec<Arc<Source>>,
     packed: HashMap<PackedKey, Vec<(State, Cached, Diagnostics)>>,
     entries: HashMap<u64, Vec<(PipelineKey, Cached, Diagnostics)>>,
-    pub refused: BTreeMap<String, u64>,
-    pub created: usize,
 }
 
 impl Cache {
@@ -1402,13 +1409,7 @@ impl Cache {
         samples: u32,
         topology: wgpu::PrimitiveTopology,
     ) -> Result<Arc<Pipeline>, String> {
-        let key = (
-            selection.effect.id,
-            selection.index,
-            format,
-            samples,
-            topology,
-        );
+        let key = packed_key(selection, format, samples, topology);
         if let Some(found) = self.find_packed(selection, state, (format, samples, topology)) {
             return found;
         }
@@ -1428,13 +1429,7 @@ impl Cache {
         state: &State,
         (format, samples, topology): (wgpu::TextureFormat, u32, wgpu::PrimitiveTopology),
     ) -> Option<Cached> {
-        let key = (
-            selection.effect.id,
-            selection.index,
-            format,
-            samples,
-            topology,
-        );
+        let key = packed_key(selection, format, samples, topology);
         let reads = selection
             .effect
             .compiled_now(selection.index)
@@ -1445,9 +1440,6 @@ impl Cache {
             .iter()
             .find(|(cached, _, _)| same_packed(cached, state, reads.as_deref()))?;
         diagnostics.credit();
-        if let Err(reason) = result {
-            *self.refused.entry(reason.clone()).or_default() += 1;
-        }
         Some(result.clone())
     }
 
@@ -1475,13 +1467,7 @@ impl Cache {
         (format, samples, topology): (wgpu::TextureFormat, u32, wgpu::PrimitiveTopology),
         (result, diagnostics): (Cached, Diagnostics),
     ) {
-        let key = (
-            selection.effect.id,
-            selection.index,
-            format,
-            samples,
-            topology,
-        );
+        let key = packed_key(selection, format, samples, topology);
         let reads = selection
             .effect
             .compiled_now(selection.index)
@@ -1504,13 +1490,7 @@ impl Cache {
         samples: u32,
         topology: wgpu::PrimitiveTopology,
     ) -> bool {
-        let key = (
-            selection.effect.id,
-            selection.index,
-            format,
-            samples,
-            topology,
-        );
+        let key = packed_key(selection, format, samples, topology);
         let compiled = selection.effect.compiled_now(selection.index);
         let reads = compiled.as_ref().and_then(|result| result.as_deref().ok());
         if self.packed.get(&key).is_some_and(|entries| {
@@ -1612,7 +1592,6 @@ impl Cache {
                     "effect {:?}, technique {:?}: {reason}",
                     effect.source.effect, effect.source.techniques[selection.index].name
                 );
-                *self.refused.entry(reason.clone()).or_default() += 1;
                 return Err(reason);
             }
             Some(source)
@@ -1659,7 +1638,6 @@ impl Cache {
                     write_mask: state.write_mask,
                     pass: pass.clone(),
                 };
-                let created = &mut self.created;
                 let (made, diagnostics) = DEVICE_CORES.get_or_create(
                     device,
                     hash,
@@ -1680,7 +1658,6 @@ impl Cache {
                                 pass,
                                 source.clone(),
                             )?;
-                            *created += 1;
                             Ok(Arc::new(core))
                         })
                     },
@@ -1694,7 +1671,6 @@ impl Cache {
                             "effect {:?}, technique {:?}: its pipeline is being built on another thread",
                             effect.source.effect, effect.source.techniques[selection.index].name
                         );
-                        *self.refused.entry(reason.clone()).or_default() += 1;
                         return Err(reason);
                     }
                     Err(NotMade::Failed(reason)) => Err(reason),
@@ -1703,9 +1679,6 @@ impl Cache {
                 result
             }
         };
-        if let Err(reason) = &result {
-            *self.refused.entry(reason.clone()).or_default() += 1;
-        }
         result.map(|pipeline| {
             if pipeline.topology == topology {
                 pipeline
@@ -1855,58 +1828,6 @@ impl Pipeline {
         {
             pipeline.release_bind_groups();
         }
-    }
-
-    pub fn new(
-        device: &wgpu::Device,
-        compiled: &Compiled,
-        program: &Program,
-        technique: &Technique,
-        format: wgpu::TextureFormat,
-        samples: u32,
-    ) -> Result<Self, String> {
-        Self::with_state(
-            device,
-            compiled,
-            program,
-            technique,
-            format,
-            samples,
-            &State::authored(program, technique)?,
-        )
-    }
-
-    pub fn with_state(
-        device: &wgpu::Device,
-        compiled: &Compiled,
-        program: &Program,
-        technique: &Technique,
-        format: wgpu::TextureFormat,
-        samples: u32,
-        state: &State,
-    ) -> Result<Self, String> {
-        Self::for_pass(
-            device,
-            compiled,
-            program,
-            technique,
-            state,
-            &Pass::packed(compiled, state, format, samples),
-        )
-    }
-
-    pub fn for_pass(
-        device: &wgpu::Device,
-        compiled: &Compiled,
-        program: &Program,
-        technique: &Technique,
-        state: &State,
-        pass: &Pass,
-    ) -> Result<Self, String> {
-        Core::for_pass(
-            false, device, compiled, program, technique, state, pass, None,
-        )
-        .map(|core| Self::over(Arc::new(core), pass.primitive.topology))
     }
 }
 
@@ -2853,6 +2774,35 @@ pub fn instance() -> wgpu::Instance {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get_or_insert_with(default_instance)
         .clone()
+}
+
+pub fn texture_2d(
+    device: &wgpu::Device,
+    label: &str,
+    size: wgpu::Extent3d,
+    mips: u32,
+    format: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
+    view_formats: &[wgpu::TextureFormat],
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size,
+        mip_level_count: mips,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage,
+        view_formats,
+    })
+}
+
+pub fn extent(size: [u32; 2]) -> wgpu::Extent3d {
+    wgpu::Extent3d {
+        width: size[0],
+        height: size[1],
+        depth_or_array_layers: 1,
+    }
 }
 
 pub(crate) fn null_texture(device: &wgpu::Device, kind: super::TextureKind) -> wgpu::TextureView {

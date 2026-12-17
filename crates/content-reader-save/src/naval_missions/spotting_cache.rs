@@ -40,11 +40,7 @@ pub(crate) fn spotting_caches(
                         return Err(invalid("mission spotting cache save field is not positive"));
                     }
                 }
-                if result.insert(id, values).is_some() {
-                    return Err(invalid(
-                        "duplicate full task force in spotting cache save view",
-                    ));
-                }
+                insert_unique(&mut result, id, values, "duplicate full task force in spotting cache save view")?;
             }
         }
     }

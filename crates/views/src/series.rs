@@ -161,6 +161,7 @@ impl Parts {
 
 pub use crate::labels::{Holding, Labels, Tenancy};
 use crate::labels::{NO_HISTORY, NO_NAME, UNNAMED};
+use crate::history::data_paint;
 
 pub const WORLD: u64 = 0;
 
@@ -168,13 +169,6 @@ pub const VALUE: &str = "value";
 pub const SLOT: &str = "slot";
 pub const PART: &str = "part";
 pub const KEY: &str = "key";
-
-fn data_paint(paint: Option<Paint>) -> Option<Paint> {
-    match paint {
-        Some(Paint::Role(_)) | None => None,
-        Some(other) => Some(other),
-    }
-}
 
 fn value_column(descriptor: &Descriptor) -> Column {
     match descriptor.columns.first() {
@@ -430,9 +424,7 @@ fn part_specs(look: &MixLook, parts: &[u32], beside: &Beside<'_>) -> Vec<PartSpe
 }
 
 pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, crate::Blocked> {
-    if let Some(why) = &state.missing {
-        return Err(crate::not_recorded(why));
-    }
+    crate::recorded(state)?;
     let t = &state.table;
     let key_col = t.column(KEY).ok_or(NOT_SERIES_STATE).map_err(crate::not_recorded)?;
     let val_col = t.columns().iter().position(|c| ![dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, SLOT, PART, KEY].contains(&&*c.key)).ok_or(NOT_SERIES_STATE).map_err(crate::not_recorded)?;

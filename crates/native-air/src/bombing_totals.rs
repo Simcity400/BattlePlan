@@ -5,7 +5,7 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input
 use dataset::handover::{self, Kept};
 use dataset::rows::{Population, reason};
 use dataset::uncounted::Uncounted;
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, TAG};
 use replay_data::rows::{BombingTotalRow, BuildingBombingDamageCause, TableId};
 
 use crate::bombing::MISSED_HOURS;
@@ -580,10 +580,7 @@ impl Fold for BombingTotals {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[SCALARS, handover::SHOWN, RAW, BANK, BANK + 1, BANK + 2, UNCOUNTED, UNCOUNTED + 1])?;
-        let mut scalars = handover::of(records, SCALARS);
-        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
-            return Err("the bombing totals' loose fields are not one record".to_owned());
-        };
+        let bytes = handover::scalars(records, SCALARS, "the bombing totals' loose fields are not one record")?;
         (self.stale, self.refused, self.global_flags, self.events_read) =
             handover::read("bombing totals' fields", bytes, |r| Ok((r.bool()?, r.bool()?, (r.bool()?, r.bool()?, r.bool()?), r.bool()?)))?;
         self.seen_holders = u64::MAX;
@@ -612,27 +609,11 @@ impl Fold for BombingTotals {
         scalars && shown && raw && bank && uncounted
     }
 
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+    fn table(&self) -> &dyn dataset::ShownOut {
+        &self.shown
     }
 
-    fn settle_day(&mut self) {
-        self.shown.settle_day();
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.shown.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.shown.shown()
-    }
-
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        self.shown.view()
-    }
-
-    fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+    fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
+        &mut self.shown
     }
 }

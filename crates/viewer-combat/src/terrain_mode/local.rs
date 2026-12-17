@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use std::collections::{BTreeMap, BTreeSet};
 
 use content_reader_localisation::localisation::Localisation;
@@ -33,9 +34,7 @@ pub(super) fn accumulator(
     definitions: &Definitions<'_>,
     province: u32,
 ) -> Result<String, String> {
-    let rows = frame
-        .complete::<tables::WeatherProvinces>()
-        .map_err(|why| why.to_string())?;
+    let rows = whole_rows::<tables::WeatherProvinces>(frame)?;
     let at = rows
         .binary_search_by_key(&province, |row| row.id)
         .map_err(|_| format!("province {province} has no weather record"))?;

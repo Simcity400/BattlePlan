@@ -36,17 +36,10 @@ pub struct ScientistTraits {
     coverage: Coverage,
 }
 
-fn key(token: &Token) -> String {
-    match token {
-        Token::Rejected => "\0".to_owned(),
-        Token::Name(name) => String::from_utf8_lossy(name).into_owned(),
-    }
-}
-
 impl ScientistTraits {
     pub fn get(&self, token: &str) -> Result<Option<&ScientistTrait>, String> {
         let token = Token::c_str(token.as_bytes());
-        if let Some(gap) = self.coverage.before_first(&key(&token)) {
+        if let Some(gap) = self.coverage.before_first(&token.key()) {
             return Err(gap.to_string());
         }
         Ok(self.definitions.get(&token))
@@ -184,7 +177,7 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<(ScientistTraits, Vec<content
         );
         for found in file.traits {
             let token = Token::c_str(found.token.as_bytes());
-            result.coverage.add(&key(&token));
+            result.coverage.add(&token.key());
             earlier.insert(token.clone());
             result.definitions.entry(token).or_insert(found);
         }

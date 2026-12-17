@@ -10,6 +10,7 @@ use widget_models::table::{Col, TableBuilder, TableModel, kind};
 
 use crate::casualty_totals::{self, CASUALTY_TOTALS};
 use crate::scoreboard::{self, COMMAND_POWER, MANPOWER, MEASURES, NUKES, PLANES, POLITICAL_POWER, PRODUCED, SCOREBOARD, SHIPS, STABILITY, STATES, WAR_SUPPORT};
+use views::table::withheld;
 
 pub const FACTORIES: &str = "factories";
 pub const FACTORIES_BUILT: &str = "factoriesBuilt";
@@ -237,15 +238,6 @@ fn join(state: &State, beside: &Beside<'_>) -> Result<State, String> {
         out.push(RowKey::from(key), cells).map_err(|_| "The scoreboard could not be put together at this hour".to_owned())?;
     }
     Ok(State::new(out))
-}
-
-fn withheld(population: &Population) -> Option<String> {
-    match (&population.refused, population.unplaced) {
-        (Some(why), _) => Some(why.as_str().to_owned()),
-        (None, 0) => None,
-        (None, 1) => Some("The ranking is incomplete: 1 contender is not placed.".to_owned()),
-        (None, n) => Some(format!("The ranking is incomplete: {n} contenders are not placed.")),
-    }
 }
 
 pub fn board(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {

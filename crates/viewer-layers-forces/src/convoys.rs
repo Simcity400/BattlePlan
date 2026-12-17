@@ -926,32 +926,6 @@ impl Convoys {
         }
         self.since = self.stale.then(|| self.since.unwrap_or(self.frame));
     }
-
-    pub fn differ(&self, other: &Self) -> (u64, Option<String>) {
-        differ(&self.product, &other.product, self.refused(), other.refused())
-    }
-}
-
-pub fn differ(ours: &TradeRoutes, theirs: &TradeRoutes, refused: Option<&str>, their_refusal: Option<&str>) -> (u64, Option<String>) {
-    let mut differing = 0;
-    let mut first = None;
-    let mut note = |what: String| {
-        differing += 1;
-        first.get_or_insert(what);
-    };
-    if refused != their_refusal {
-        note(format!("refused: {refused:?} against {their_refusal:?}"));
-    }
-    if ours.convoys != theirs.convoys {
-        note(format!("convoys: {} lines against {}", ours.convoys.len(), theirs.convoys.len()));
-    }
-    if ours.report != theirs.report {
-        note(format!("report: {:?} against {:?}", ours.report, theirs.report));
-    }
-    if ours.field.draws.len() != theirs.field.draws.len() || ours.field.trade_route_hovers != theirs.field.trade_route_hovers || ours.field.trade_route_lines != theirs.field.trade_route_lines {
-        note(format!("lines: {} draws against {}", ours.field.draws.len(), theirs.field.draws.len()));
-    }
-    (differing, first)
 }
 
 impl Layer for Convoys {
@@ -1008,7 +982,8 @@ impl Layer for Convoys {
         Ok(())
     }
 
-    fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
+    fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
+        self.take_vision(upstream);
         if self.hidden {
             self.release();
             return Ok(());
@@ -1023,12 +998,7 @@ impl Layer for Convoys {
         Ok(())
     }
 
-    fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
-        self.take_vision(upstream);
-        self.compose(mirrors)
-    }
-
-    fn apply(&mut self, step: &Step, mirrors: &Mirrors) {
+    fn apply_with(&mut self, step: &Step, mirrors: &Mirrors, _upstream: &Upstream<'_>) {
         if step.gap() || self.columns.is_none() {
             return;
         }
@@ -1068,11 +1038,6 @@ impl Layer for Convoys {
         self.stale |= self.product.report.unavailable.is_some();
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
-        self.settle_dirty(mirrors, settling.strict());
-        Ok(())
-    }
-
     fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
         self.take_vision(upstream);
         self.settle_dirty(mirrors, settling.strict());
@@ -1102,10 +1067,6 @@ impl Layer for Convoys {
         let paths: usize = self.trade.values.iter().map(|route| route.path.capacity() * 4).sum();
         let behind: usize = self.behind.iter().map(|keys| keys.capacity() * 24).sum();
         self.origins.bytes() + self.clients.bytes() + self.trade.bytes() + paths + self.regional.bytes() + self.exchanges.bytes() + self.links.len() * 24 + (self.provinces.ports.len() + self.provinces.state_of.len()) * 24 + behind + self.worker_bytes
-    }
-
-    fn any(&self) -> &dyn std::any::Any {
-        self
     }
 }
 

@@ -461,20 +461,11 @@ impl SceneTextures {
         icon_textures: impl FnOnce() -> io::Result<Arc<IconTextures>>,
     ) -> io::Result<Arc<Self>> {
         check_textures(device)?;
-        let fow_noise = Arc::new(upload(
-            device,
-            queue,
-            "FOWNoise",
-            &sources.fow_noise,
-            ColorSpace::Linear,
-        )?);
-        let water_specular = Arc::new(upload(
-            device,
-            queue,
-            "SpecularMap",
-            &sources.water_specular,
-            ColorSpace::Linear,
-        )?);
+        let uploaded = |label: &str, texture: &content_reader_image::dds::Texture, space: ColorSpace| {
+            upload(device, queue, label, texture, space).map(Arc::new)
+        };
+        let fow_noise = uploaded("FOWNoise", &sources.fow_noise, ColorSpace::Linear)?;
+        let water_specular = uploaded("SpecularMap", &sources.water_specular, ColorSpace::Linear)?;
         let height_normal = Arc::new(viewer_gpu::textures::normal_map_texture(
             device,
             queue,
@@ -518,112 +509,22 @@ impl SceneTextures {
             .map(Arc::new);
         let icon_textures = icon_textures()?;
         Ok(Arc::new(Self {
-            atlas: Arc::new(upload(
-                device,
-                queue,
-                "atlas0",
-                &sources.atlas,
-                ColorSpace::Srgb,
-            )?),
-            atlas_normal: Arc::new(upload(
-                device,
-                queue,
-                "atlas_normal0",
-                &sources.atlas_normal,
-                ColorSpace::Linear,
-            )?),
-            colormap: Arc::new(upload(
-                device,
-                queue,
-                "TerrainColorTint",
-                &sources.colormap,
-                ColorSpace::Srgb,
-            )?),
-            city_lights: Arc::new(upload(
-                device,
-                queue,
-                "CityLightsAndSnowNoise",
-                &sources.city_lights,
-                ColorSpace::Srgb,
-            )?),
-            snow: Arc::new(upload(
-                device,
-                queue,
-                "SnowTexture",
-                &sources.snow,
-                ColorSpace::Linear,
-            )?),
-            mud_diffuse: Arc::new(upload(
-                device,
-                queue,
-                "MudDiffuseGloss",
-                &sources.mud_diffuse,
-                ColorSpace::Srgb,
-            )?),
-            mud_normal: Arc::new(upload(
-                device,
-                queue,
-                "MudNormalSpec",
-                &sources.mud_normal,
-                ColorSpace::Linear,
-            )?),
-            colormap_water: Arc::new(upload(
-                device,
-                queue,
-                "colormap_water",
-                &sources.colormap_water,
-                ColorSpace::Srgb,
-            )?),
-            underwater: Arc::new(upload(
-                device,
-                queue,
-                "underwater_terrain",
-                &sources.underwater,
-                ColorSpace::Srgb,
-            )?),
-            lean1: Arc::new(upload(
-                device,
-                queue,
-                "LeanTexture1",
-                &sources.lean1,
-                ColorSpace::Linear,
-            )?),
-            lean2: Arc::new(upload(
-                device,
-                queue,
-                "LeanTexture2",
-                &sources.lean2,
-                ColorSpace::Linear,
-            )?),
+            atlas: uploaded("atlas0", &sources.atlas, ColorSpace::Srgb)?,
+            atlas_normal: uploaded("atlas_normal0", &sources.atlas_normal, ColorSpace::Linear)?,
+            colormap: uploaded("TerrainColorTint", &sources.colormap, ColorSpace::Srgb)?,
+            city_lights: uploaded("CityLightsAndSnowNoise", &sources.city_lights, ColorSpace::Srgb)?,
+            snow: uploaded("SnowTexture", &sources.snow, ColorSpace::Linear)?,
+            mud_diffuse: uploaded("MudDiffuseGloss", &sources.mud_diffuse, ColorSpace::Srgb)?,
+            mud_normal: uploaded("MudNormalSpec", &sources.mud_normal, ColorSpace::Linear)?,
+            colormap_water: uploaded("colormap_water", &sources.colormap_water, ColorSpace::Srgb)?,
+            underwater: uploaded("underwater_terrain", &sources.underwater, ColorSpace::Srgb)?,
+            lean1: uploaded("LeanTexture1", &sources.lean1, ColorSpace::Linear)?,
+            lean2: uploaded("LeanTexture2", &sources.lean2, ColorSpace::Linear)?,
             water_specular,
-            naval_dominance: Arc::new(upload(
-                device,
-                queue,
-                "naval dominance colors",
-                &sources.naval_dominance,
-                ColorSpace::Srgb,
-            )?),
-            reflection: Arc::new(upload(
-                device,
-                queue,
-                "ReflectionCubeMap",
-                &sources.reflection,
-                ColorSpace::Srgb,
-            )?),
-            ice_diffuse: Arc::new(upload(
-                device,
-                queue,
-                "IceDiffuse",
-                &sources.ice_diffuse,
-                ColorSpace::Linear,
-            )?),
-            ice_noise: Arc::new(upload(
-                device,
-                queue,
-                "IceNoise",
-                &sources.ice_noise,
-                ColorSpace::Linear,
-            )?),
+            naval_dominance: uploaded("naval dominance colors", &sources.naval_dominance, ColorSpace::Srgb)?,
+            reflection: uploaded("ReflectionCubeMap", &sources.reflection, ColorSpace::Srgb)?,
+            ice_diffuse: uploaded("IceDiffuse", &sources.ice_diffuse, ColorSpace::Linear)?,
+            ice_noise: uploaded("IceNoise", &sources.ice_noise, ColorSpace::Linear)?,
             terrain_null: Arc::new(data_texture(
                 device,
                 queue,
@@ -1182,55 +1083,18 @@ impl Scene {
         let pre_shadow = prebuilt.as_mut().and_then(|p| p.shadow.take());
         let pre_frame = prebuilt.as_mut().and_then(|p| p.frame.take());
         let pre_sprite_pass = prebuilt.as_mut().and_then(|p| p.sprite_pass.take());
-        let fow = fow_size(assets.map);
-        let intel_map = data_texture(
-            device,
-            queue,
-            "IntelMap",
-            fow,
-            wgpu::TextureFormat::Rgba8Unorm,
-            &vec![0u8; (fow[0] * fow[1] * 4) as usize],
-        )?;
+        let zeroed = |label: &str, size: [u32; 2], format, texel: u32| {
+            data_texture(device, queue, label, size, format, &vec![0u8; (size[0] * size[1] * texel) as usize])
+        };
+        let intel_map = zeroed("IntelMap", fow_size(assets.map), wgpu::TextureFormat::Rgba8Unorm, 4)?;
         let point_light_maps = viewer_scene_base::pointlights::PointLightMaps::new(device, queue)?;
 
         let snow_mud_size = map_snow::grid_size(assets.map.width, assets.map.height);
-        let snow_mud = data_texture(
-            device,
-            queue,
-            "SnowMudData",
-            snow_mud_size,
-            wgpu::TextureFormat::Rgba8Unorm,
-            &vec![0u8; (snow_mud_size[0] * snow_mud_size[1] * 4) as usize],
-        )?;
-        let snow_unknown = data_texture(
-            device,
-            queue,
-            "unknown snow/mud cells",
-            snow_mud_size,
-            wgpu::TextureFormat::R8Unorm,
-            &vec![0u8; (snow_mud_size[0] * snow_mud_size[1]) as usize],
-        )?;
-        let gradient_size = [1, 1];
-        let gradient = |label| {
-            data_texture(
-                device,
-                queue,
-                label,
-                gradient_size,
-                wgpu::TextureFormat::Rgba8UnormSrgb,
-                &vec![0u8; (gradient_size[0] * gradient_size[1] * 4) as usize],
-            )
-        };
-        let gradient1 = gradient("GradientBorderChannel1")?;
-        let gradient2 = gradient("GradientBorderChannel2")?;
-        let secondary = data_texture(
-            device,
-            queue,
-            "ProvinceSecondaryColorMap",
-            [1, 1],
-            wgpu::TextureFormat::Rgba8UnormSrgb,
-            &[0, 0, 0, 0],
-        )?;
+        let snow_mud = zeroed("SnowMudData", snow_mud_size, wgpu::TextureFormat::Rgba8Unorm, 4)?;
+        let snow_unknown = zeroed("unknown snow/mud cells", snow_mud_size, wgpu::TextureFormat::R8Unorm, 1)?;
+        let gradient1 = zeroed("GradientBorderChannel1", [1, 1], wgpu::TextureFormat::Rgba8UnormSrgb, 4)?;
+        let gradient2 = zeroed("GradientBorderChannel2", [1, 1], wgpu::TextureFormat::Rgba8UnormSrgb, 4)?;
+        let secondary = zeroed("ProvinceSecondaryColorMap", [1, 1], wgpu::TextureFormat::Rgba8UnormSrgb, 4)?;
 
         let _shared = Arc::clone(&textures);
         let SceneTextures {
@@ -1283,22 +1147,9 @@ impl Scene {
                 });
                 let icon_ref = &icon_textures;
                 let h_names = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
-                    let name_pass = NamePass::new(
-                        device,
-                        samples,
-                        icon_ref,
-                        SCENE_FORMAT,
-                        &assets.name_shader,
-                        None,
-                    )?;
-                    let mut near_name_pass = NamePass::new(
-                        device,
-                        samples,
-                        icon_ref,
-                        SCENE_FORMAT,
-                        &assets.name_shader,
-                        None,
-                    )?;
+                    let names = || NamePass::new(device, samples, icon_ref, SCENE_FORMAT, &assets.name_shader, None);
+                    let name_pass = names()?;
+                    let mut near_name_pass = names()?;
                     near_name_pass.record_as("names near");
                     let label_pass = || {
                         NamePass::new(
@@ -1505,18 +1356,26 @@ impl Scene {
         assets: Arc<viewer_weather_effects::weather_effects::Assets>,
         field: map_display_data::WeatherField,
     ) -> io::Result<()> {
-        if self.weather_effects.is_none() {
-            self.weather_effects = Some(viewer_weather_effects::weather_effects::Pass::new(
+        self.weather(device, queue, assets)?.set(field);
+        Ok(())
+    }
+
+    fn weather(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        assets: Arc<viewer_weather_effects::weather_effects::Assets>,
+    ) -> io::Result<&mut viewer_weather_effects::weather_effects::Pass> {
+        let pass = match self.weather_effects.take() {
+            Some(pass) => pass,
+            None => viewer_weather_effects::weather_effects::Pass::new(
                 device,
                 self.graphics.samples,
                 queue,
                 assets,
-            )?);
-        }
-        if let Some(pass) = &mut self.weather_effects {
-            pass.set(field);
-        }
-        Ok(())
+            )?,
+        };
+        Ok(self.weather_effects.insert(pass))
     }
 
     pub fn set_prepared_weather_effects(
@@ -1527,19 +1386,7 @@ impl Scene {
         prepared: viewer_weather_effects::weather_effects::Prepared,
         continuity: Continuity,
     ) -> io::Result<viewer_weather_effects::weather_effects::Retired> {
-        let pass = match self.weather_effects.take() {
-            Some(pass) => pass,
-            None => viewer_weather_effects::weather_effects::Pass::new(
-                device,
-                self.graphics.samples,
-                queue,
-                assets,
-            )?,
-        };
-        Ok(self
-            .weather_effects
-            .insert(pass)
-            .set_prepared(prepared, continuity))
+        Ok(self.weather(device, queue, assets)?.set_prepared(prepared, continuity))
     }
 
     pub fn warm_trains(
@@ -1744,14 +1591,7 @@ impl Scene {
         queue: &wgpu::Queue,
         assets: Arc<viewer_weather_effects::weather_effects::Assets>,
     ) -> io::Result<()> {
-        if self.weather_effects.is_none() {
-            self.weather_effects = Some(viewer_weather_effects::weather_effects::Pass::new(
-                device,
-                self.graphics.samples,
-                queue,
-                assets,
-            )?);
-        }
+        self.weather(device, queue, assets)?;
         Ok(())
     }
 
@@ -2959,8 +2799,15 @@ impl Scene {
             orders,
         } = layers;
         let gpu = (device, queue);
-        type Job<'a> = Box<dyn FnOnce() -> io::Result<()> + Send + 'a>;
-        let mut jobs: Vec<Job<'_>> = Vec::with_capacity(6);
+        if border_plans.is_some() {
+            self.surface_view = None;
+        }
+        let mut refused = Ok(());
+        let mut keep = |result: io::Result<()>| {
+            if refused.is_ok() {
+                refused = result;
+            }
+        };
         if let Some((assets, prepared, passed)) = buildings {
             let parts = (
                 &mut self.map_buildings,
@@ -2968,9 +2815,7 @@ impl Scene {
                 &mut self.city_presentation,
                 &mut self.sprawl,
             );
-            jobs.push(Box::new(move || {
-                Self::install_map_buildings(parts, assets, prepared, passed)
-            }));
+            keep(Self::install_map_buildings(parts, assets, prepared, passed));
         }
         if let Some(regions) = political {
             let parts = (
@@ -2979,21 +2824,16 @@ impl Scene {
                 &mut self.gradient1,
                 &mut self.gradient2,
             );
-            jobs.push(Box::new(move || {
-                Self::install_political(parts, gpu, regions)
-            }));
+            keep(Self::install_political(parts, gpu, regions));
         }
         if let Some((classes, zone)) = border_plans {
-            self.surface_view = None;
             let parts = (
                 &mut self.borders,
                 &mut self.demilitarized,
                 &mut self.faction_highlight_regions,
                 &mut self.selection_outlined,
             );
-            jobs.push(Box::new(move || {
-                Self::install_border_plans(parts, device, classes, zone)
-            }));
+            keep(Self::install_border_plans(parts, device, classes, zone));
         }
         if let Some((snow, continuity)) = snow_mud {
             let parts = (
@@ -3002,9 +2842,7 @@ impl Scene {
                 &mut self.snow_unknown,
                 &mut self.post,
             );
-            jobs.push(Box::new(move || {
-                Self::install_snow_mud(parts, gpu, snow, continuity)
-            }));
+            keep(Self::install_snow_mud(parts, gpu, snow, continuity));
         }
         if let Some((texels, shown)) = fog {
             let parts = (
@@ -3013,22 +2851,19 @@ impl Scene {
                 &mut self.intel_scratch,
                 &mut self.fog,
             );
-            jobs.push(Box::new(move || {
-                Self::install_fog_of_war(parts, queue, texels, shown)
-            }));
+            keep(Self::install_fog_of_war(parts, queue, texels, shown));
         }
         if let Some((assets, mesh, prepared, bridges, field)) = rails {
             let (railways, bridge_pass, samples) =
                 (&mut self.railways, &mut self.bridges, self.graphics.samples);
-            jobs.push(Box::new(move || {
-                let geometry = viewer_rail::railways::PreparedRailGeometry::for_install(
-                    device, mesh, prepared,
-                )?;
-                drop(Self::install_railways(
-                    railways, gpu, samples, assets, geometry,
-                )?);
-                Self::install_bridges(bridge_pass, bridges, field)
-            }));
+            keep(
+                viewer_rail::railways::PreparedRailGeometry::for_install(device, mesh, prepared)
+                    .and_then(|geometry| Self::install_railways(railways, gpu, samples, assets, geometry))
+                    .and_then(|installed| {
+                        drop(installed);
+                        Self::install_bridges(bridge_pass, bridges, field)
+                    }),
+            );
         }
         if let Some(placements) = names {
             let (country, near, empty) = (
@@ -3036,13 +2871,10 @@ impl Scene {
                 &mut self.near_name_pass,
                 &self.empty_placements,
             );
-            jobs.push(Box::new(move || {
-                country.prepare_static(device, placements);
-                near.prepare_static(device, placements.near.as_deref().unwrap_or(empty));
-                country.prepared_by_install();
-                near.prepared_by_install();
-                Ok(())
-            }));
+            country.prepare_static(device, placements);
+            near.prepare_static(device, placements.near.as_deref().unwrap_or(empty));
+            country.prepared_by_install();
+            near.prepared_by_install();
         }
         if let Some((assets, base, air, highlighted)) = orders {
             let parts = OrderParts {
@@ -3057,11 +2889,8 @@ impl Scene {
                 samples: self.graphics.samples,
                 effect: &self.arrow_effect,
             };
-            jobs.push(Box::new(move || {
-                let air = air.highlighted(highlighted);
-                Self::install_orders(parts, gpu, assets, [Some(base), None, None, Some(&air)])
-                    .map(drop)
-            }));
+            let air = air.highlighted(highlighted);
+            keep(Self::install_orders(parts, gpu, assets, [Some(base), None, None, Some(&air)]).map(drop));
         }
         if let Some((assets, field, steady)) = unit_models {
             let parts = (
@@ -3070,16 +2899,7 @@ impl Scene {
                 &mut self.unit_history,
             );
             let target = (self.map_size, self.graphics.samples);
-            jobs.push(Box::new(move || {
-                Self::install_unit_models(parts, device, assets, (field, steady), target)
-            }));
-        }
-        let mut refused = Ok(());
-        for job in jobs {
-            let result = job();
-            if refused.is_ok() {
-                refused = result;
-            }
+            keep(Self::install_unit_models(parts, device, assets, (field, steady), target));
         }
         refused
     }
@@ -3706,7 +3526,6 @@ impl Scene {
             if pose_tick && free && drawn {
                 pass.pose_jobs(jobs, rectangle, &pose_offsets);
             }
-            pass.judge_poses(animation_time, frame_interval);
         }
         viewer_runtime::view_record::add("poses", "asked", jobs.len() as u64);
         viewer_runtime::view_record::add(
@@ -3714,7 +3533,7 @@ impl Scene {
             "worked",
             made.iter().map(viewer_models::poses::Made::made).sum(),
         );
-        self.poses.give(animation_time, &mut self.pose_jobs);
+        self.poses.give(&mut self.pose_jobs);
         self.detail_laps.lap("poses");
         let offsets = viewer_terrain::terrain::wrap_copies(camera, size);
         let fog = self.fog && self.visibility.fog_of_war;

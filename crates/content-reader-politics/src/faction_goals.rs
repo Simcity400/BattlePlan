@@ -43,16 +43,10 @@ impl Catalog {
                 "Faction goal {name:?} names distinct inline definitions"
             ));
         }
-        if let Some(why) = self.coverage.unknown(&identity(&token)) {
+        if let Some(why) = self.coverage.unknown(&token.key()) {
             return Err(why.to_string());
         }
         Ok(self.definitions.get(&token))
-    }
-}
-fn identity(token: &Token) -> String {
-    match token {
-        Token::Name(name) => String::from_utf8_lossy(name).into_owned(),
-        Token::Rejected => "\0".into(),
     }
 }
 fn apply(catalog: &mut Catalog, key: Option<&[u8]>, fields: &[Item], inline: bool) {
@@ -61,10 +55,10 @@ fn apply(catalog: &mut Catalog, key: Option<&[u8]>, fields: &[Item], inline: boo
         catalog.ambiguous.insert(token.clone());
         catalog.warnings.push(format!(
             "Faction goal {:?} names distinct inline definitions",
-            identity(&token)
+            token.key()
         ));
     }
-    catalog.coverage.add(&identity(&token));
+    catalog.coverage.add(&token.key());
     let definition = catalog.definitions.entry(token.clone()).or_default();
     for field in fields {
         if field.keyword_is("name") {
@@ -135,7 +129,7 @@ fn apply(catalog: &mut Catalog, key: Option<&[u8]>, fields: &[Item], inline: boo
             if definition.category.is_none() {
                 catalog.warnings.push(format!(
                     "Faction goal {:?}: category {:?} selects no native term",
-                    identity(&token),
+                    token.key(),
                     String::from_utf8_lossy(category)
                 ));
             }

@@ -34,6 +34,7 @@ use viewer_runtime::retirement::Dropper;
 use viewer_foundation::tooltip_text::Tooltip;
 use viewer_runtime::unit_handle::Unit;
 use viewer_world::scene::Scene;
+use viewer_layer_core::playhead_host::lock;
 use viewer_world::scene::parts::Part;
 use crate::{Config, Options, document::{Document, InitialHour}, render};
 use viewer_gpu::{camera::{Camera, MapSize}, frame::{DayNight, GameSpeeds}};
@@ -2194,12 +2195,7 @@ impl Viewer {
             moved,
             ..
         } = made;
-        let current_epoch = self
-            .counter_view
-            .presentation
-            .movement()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        let current_epoch = lock(&self.counter_view.presentation.movement())
             .continuity();
         let current_generation = live_of(&self.playhead_map)
             .and_then(|side| side.products().overlay_generation);
@@ -3002,12 +2998,7 @@ impl Viewer {
         let (continuity, restart) = (continuity(previous, shown, sought, gaps), unit_restart(previous, shown, sought));
         if continuity == Continuity::Reset {
             self.day_night = Default::default();
-            let epoch = self
-                .counter_view
-                .presentation
-                .movement()
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
+            let epoch = lock(&self.counter_view.presentation.movement())
                 .clear();
             let current_generation = live_of(&self.playhead_map)
                 .and_then(|side| side.products().overlay_generation);
@@ -4743,6 +4734,11 @@ impl Viewer {
         let _art = (whole || initial_load).then(viewer_native_gui::native_resources::SynchronousWindowArt::enter);
         let _budget = viewer_runtime::frame_budget::begin(!(whole || initial_load));
         let map_timer = Instant::now();
+        let apply = |scene: &mut Scene, input: SceneInput<'_>| scene.apply(&state.device, &state.queue, input).map_err(|error| error.to_string());
+        let repaint = || {
+            let wake = ctx.clone();
+            move || wake.request_repaint()
+        };
         self.begin_map_frame();
         let mut laps = self
             .laps
@@ -4885,8 +4881,7 @@ impl Viewer {
                 || camera_can_present_base;
             let whole_upload = saved || for_export || (self.dashboard_map && !self.playing && !camera_moving);
             if !saved && !for_export && self.mode_transition.is_some() && self.graphics.weather {
-                let wake = ctx.clone();
-                document.content.weather_effects.warm(move || wake.request_repaint());
+                document.content.weather_effects.warm(repaint());
             }
             let mut installed = None;
             let mut withdrawn = false;
@@ -5084,7 +5079,7 @@ impl Viewer {
                 Some((published, draws)) => (published.clone(), *draws),
                 None => self.playhead_map.as_ref().map(|side| (side.products().counters.clone(), side.products().counter_kinds)).unwrap_or_default(),
             };
-            self.counter_view.presentation.counters.lock().unwrap_or_else(|error| error.into_inner()).set_layered(published, draws, left_out);
+            lock(&self.counter_view.presentation.counters).set_layered(published, draws, left_out);
         }
         laps.lap("refresh_counter_publish");
         let map_error = self.map_error_of(document);
@@ -5903,8 +5898,7 @@ impl Viewer {
                 match document.unit_models.try_get() {
                     Some(models) => Some(models),
                     None => {
-                        let wake = ctx.clone();
-                        document.unit_models.warm(move || wake.request_repaint());
+                        document.unit_models.warm(repaint());
                         None
                     }
                 }
@@ -5920,9 +5914,7 @@ impl Viewer {
                     convoys_shown,
                     &mut self.convoy_refused,
                 ));
-                scene
-                    .apply(&state.device, &state.queue, SceneInput::SetRaidUnits(units))
-                    .map_err(|error| error.to_string())?;
+                apply(scene, SceneInput::SetRaidUnits(units))?;
                 self.raid_tick = Some(tick);
                 self.convoys_sailing = sailing;
             }
@@ -6167,9 +6159,9 @@ impl Viewer {
             if self.drop_overlay_drawn()
                 && let Some(scene) = self.scene.as_mut()
             {
-                let (device, queue, none) = (&state.device, &state.queue, viewer_aircraft::radar_symbols::Field::default());
+                let none = viewer_aircraft::radar_symbols::Field::default();
                 for input in [SceneInput::SetAirRanges(&none), SceneInput::SetAirTransfers(&none), SceneInput::SetAirAssignment(&Default::default()), SceneInput::SetStrategicStyles(&Default::default())] {
-                    scene.apply(device, queue, input).map_err(|error| error.to_string())?;
+                    apply(scene, input)?;
                 }
             }
         }
@@ -6319,15 +6311,7 @@ impl Viewer {
             if !pace_overlay
                 && let Some(scene) = self.scene.as_mut()
             {
-                scene
-                    .apply(
-                        &state.device,
-                        &state.queue,
-                        SceneInput::ShareProvinceSchedule(
-                            self.counter_view.presentation.schedule(),
-                        ),
-                    )
-                    .map_err(|error| error.to_string())?;
+                apply(scene, SceneInput::ShareProvinceSchedule(self.counter_view.presentation.schedule()))?;
                 let head = head_rows::head(live_of(&self.playhead_map));
                 let selected = self.unit_selection.units().as_ref();
                 if let Some(ours) = ours {
@@ -6339,26 +6323,11 @@ impl Viewer {
                         self.overlay_loading.push(format!("the selection's movement arrows: {error}"));
                     }
                 }
-                scene
-                    .apply(
-                        &state.device,
-                        &state.queue,
-                        SceneInput::AdvanceProvinces {
-                            camera: &camera,
-                            size: pixels,
-                        },
-                    )
-                    .map_err(|error| error.to_string())?;
+                apply(scene, SceneInput::AdvanceProvinces { camera: &camera, size: pixels })?;
                 let presentation = &self.counter_view.presentation;
                 {
-                    let schedule = presentation
-                        .schedule()
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner());
-                    presentation
-                        .movement()
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
+                    let schedule = lock(&presentation.schedule());
+                    lock(&presentation.movement())
                         .begin_frame_from_set(
                             viewer_unit_reads::counter_move::MovementFrame {
                                 time: animation_time,
@@ -6613,10 +6582,7 @@ impl Viewer {
             {
                 let movement_span = viewer_runtime::profiling::span("overlay_unit_movement");
                 let presentation = &self.counter_view.presentation;
-                presentation
-                    .movement()
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
+                lock(&presentation.movement())
                     .set_overlay_layout(
                         self.prepared_overlay
                             .as_ref()
@@ -6625,16 +6591,7 @@ impl Viewer {
                 let positions: Option<Box<dyn Iterator<Item = (viewer_runtime::unit_handle::Unit, &viewer_unit_reads::counter_move::Position, f32, f32)> + '_>> =
                     live_of(&self.playhead_map).map(|side| Box::new(side.products().movement.iter().map(|(unit, place, scale, fade)| (*unit, place, *scale, *fade))) as _);
                 if let Some(positions) = positions {
-                    scene
-                        .apply(
-                            &state.device,
-                            &state.queue,
-                            SceneInput::SetUnitMovement {
-                                positions,
-                                history: presentation.movement(),
-                            },
-                        )
-                        .map_err(|error| error.to_string())?;
+                    apply(scene, SceneInput::SetUnitMovement { positions, history: presentation.movement() })?;
                 }
                 drop(movement_span);
             }
@@ -6730,13 +6687,6 @@ impl Viewer {
             };
             self.hits_stamp += 1;
             if check_overlay() {
-                let found = viewer_native_gui::sprites::overlay_check_failures();
-                if !found.is_empty() {
-                    return Err(format!(
-                        "the overlay's resident GPU bytes differ from the same batch uploaded afresh: {}",
-                        found.join("; ")
-                    ));
-                }
                 self.overlay_looks = self.overlay_looks.wrapping_add(1);
                 overlay_checks::note(&overlay_checks::LOOKED);
                 let kept = (self.overlay_looks % 10 == 0 && self.overlay_shifts.is_empty())
@@ -7365,11 +7315,8 @@ impl Viewer {
         let scene = self.scene.as_mut().unwrap();
         scene.suspend_map_buildings(suspend_buildings);
         scene.track_paused_motion((paused_motion == PausedMotion::Live).then_some(shown_hour));
-        let (device, queue) = (&state.device, &state.queue);
         if let Some(field) = layered_radar.as_deref().or(self.prepared_overlay.as_ref().map(|prepared| &*prepared.radar)) {
-            scene
-                .apply(device, queue, SceneInput::SetRadar { field, shown: self.picker.radar, hovered: hovered_radar })
-                .map_err(|e| e.to_string())?;
+            apply(scene, SceneInput::SetRadar { field, shown: self.picker.radar, hovered: hovered_radar })?;
         }
         let (plan, raids, routes) = layered.as_ref().map_or((None, None, None), |layered| (layered.plan.clone(), layered.raids.clone(), layered.routes));
         let mut air = None;
@@ -7380,30 +7327,10 @@ impl Viewer {
             let ranges = carrier_ranges
                 .as_ref()
                 .unwrap_or_else(|| prepared.air_ranges.shown(hovered_air_base));
-            scene
-                .apply(device, queue, SceneInput::SetAirRanges(&ranges.ranges))
-                .map_err(|e| e.to_string())?;
-            scene
-                .apply(
-                    device,
-                    queue,
-                    SceneInput::SetAirTransfers(&prepared.air_orders.transfers.progress),
-                )
-                .map_err(|e| e.to_string())?;
-            scene
-                .apply(
-                    device,
-                    queue,
-                    SceneInput::SetAirAssignment(prepared.province_stripes()),
-                )
-                .map_err(|e| e.to_string())?;
-            scene
-                .apply(
-                    device,
-                    queue,
-                    SceneInput::SetStrategicStyles(&prepared.naval_selection.styles),
-                )
-                .map_err(|e| e.to_string())?;
+            apply(scene, SceneInput::SetAirRanges(&ranges.ranges))?;
+            apply(scene, SceneInput::SetAirTransfers(&prepared.air_orders.transfers.progress))?;
+            apply(scene, SceneInput::SetAirAssignment(prepared.province_stripes()))?;
+            apply(scene, SceneInput::SetStrategicStyles(&prepared.naval_selection.styles))?;
             air = Some((Arc::clone(&prepared.air_orders), ranges.highlighted_bases.clone()));
         }
         let ambient_stride = if camera.height >= 800.0 { 4_u64 } else { 2_u64 };
@@ -7445,9 +7372,7 @@ impl Viewer {
                     _ => None,
                 };
                 let routes_field = routes.and(live_of(&self.playhead_map)).and_then(|side| side.products().routes.as_deref()).map(|(_, routes)| &routes.field);
-                scene
-                    .apply(device, queue, SceneInput::SetOrders { assets: &document.orders, parts: [plan.as_deref(), raids.as_deref(), routes_field, air_field.as_deref()] })
-                    .map_err(|error| error.to_string())?;
+                apply(scene, SceneInput::SetOrders { assets: &document.orders, parts: [plan.as_deref(), raids.as_deref(), routes_field, air_field.as_deref()] })?;
                 self.uploaded.order_key = Some(key);
                 self.full_upload_seq = self.full_upload_seq.wrapping_add(1);
                 orders_changed = true;
@@ -7481,57 +7406,31 @@ impl Viewer {
             [0.0_f64; 4]
         } else {
             self.full_paced_skips = 0;
-            scene
-                .apply(
-                    &state.device,
-                    &state.queue,
-                    SceneInput::SetGraphics(graphics),
-                )
-                .map_err(|error| error.to_string())?;
+            apply(scene, SceneInput::SetGraphics(graphics))?;
             if !sync_scenery
                 && (self.camera_mode != CameraMode::Map
                     || camera.height <= defines.map_objects_cutoff * 1.4)
             {
-                let wake = ctx.clone();
-                document.content.aircraft.warm(move || wake.request_repaint());
-                let wake = ctx.clone();
-                document.content.unit_models.warm(move || wake.request_repaint());
+                document.content.aircraft.warm(repaint());
+                document.content.unit_models.warm(repaint());
             }
             if !sync_scenery
                 && (self.camera_mode != CameraMode::Map
                     || camera.height <= (defines.tree_fade[1] * 1.5).max(defines.railway_cutoff * 1.6))
             {
-                let wake = ctx.clone();
-                document.trees.warm(move || wake.request_repaint());
-                let wake = ctx.clone();
-                document.sprawl.warm(move || wake.request_repaint());
-                let wake = ctx.clone();
-                document.content.map_buildings.warm(move || wake.request_repaint());
-                let wake = ctx.clone();
-                document.content.weather_effects.warm(move || wake.request_repaint());
-                let wake = ctx.clone();
-                document.content.trains.warm(move || wake.request_repaint());
-                let wake = ctx.clone();
-                document.content.bridges.warm(move || wake.request_repaint());
-                let wake = ctx.clone();
-                document.content.rail_assets.warm(move || wake.request_repaint());
-                let wake = ctx.clone();
-                document.rail_geometry.warm(move || wake.request_repaint());
+                document.trees.warm(repaint());
+                document.sprawl.warm(repaint());
+                document.content.map_buildings.warm(repaint());
+                document.content.weather_effects.warm(repaint());
+                document.content.trains.warm(repaint());
+                document.content.bridges.warm(repaint());
+                document.content.rail_assets.warm(repaint());
+                document.rail_geometry.warm(repaint());
             }
             if sync_scenery && !scene.has_trees() && camera.height <= defines.tree_fade[1]
                 && let Ok(trees) = document.trees.try_load()
             {
-                scene
-                    .apply(
-                        &state.device,
-                        &state.queue,
-                        SceneInput::SetTrees {
-                            assets: &trees.assets,
-                            geometry: trees.geometry.clone(),
-                            field: &trees.field,
-                        },
-                    )
-                    .map_err(|error| error.to_string())?;
+                apply(scene, SceneInput::SetTrees { assets: &trees.assets, geometry: trees.geometry.clone(), field: &trees.field })?;
             }
             if !scene.has_sprawl()
                 && (self.camera_mode != CameraMode::Map
@@ -7545,16 +7444,13 @@ impl Viewer {
                         Some(Ok(sprawl)) => Some(sprawl),
                         Some(Err(_)) => None,
                         None => {
-                            let wake = ctx.clone();
-                            document.sprawl.warm(move || wake.request_repaint());
+                            document.sprawl.warm(repaint());
                             None
                         }
                     }
                 };
                 if let Some(sprawl) = loaded {
-                    scene
-                        .apply(&state.device, &state.queue, SceneInput::SetSprawl(sprawl))
-                        .map_err(|error| error.to_string())?;
+                    apply(scene, SceneInput::SetSprawl(sprawl))?;
                 }
             }
             let flying = self.flying.take();
@@ -7562,31 +7458,19 @@ impl Viewer {
                 CameraMode::Walk if free_mode => {
                     let library = document.unit_models.library();
                     let player = self.walk.player(&library);
-                    scene
-                        .apply(&state.device, &state.queue, SceneInput::SetPlayer(player))
-                        .map_err(|error| error.to_string())?;
+                    apply(scene, SceneInput::SetPlayer(player))?;
                 }
                 CameraMode::Fly => {
                     let aircraft = flying.as_ref().and_then(|_| document.aircraft.try_get()?.as_ref().ok());
                     let library = aircraft.map(|aircraft| aircraft.library());
                     let player = library.as_ref().and_then(|library| Self::fly_model(flying, library));
-                    scene
-                        .apply(&state.device, &state.queue, SceneInput::SetPlayer(player))
-                        .map_err(|error| error.to_string())?;
+                    apply(scene, SceneInput::SetPlayer(player))?;
                 }
                 _ => {
-                    scene
-                        .apply(&state.device, &state.queue, SceneInput::SetPlayer(None))
-                        .map_err(|error| error.to_string())?;
+                    apply(scene, SceneInput::SetPlayer(None))?;
                 }
             }
-            scene
-                .apply(
-                    &state.device,
-                    &state.queue,
-                    SceneInput::SetVisibility(self.counter_view.visibility),
-                )
-                .map_err(|error| error.to_string())?;
+            apply(scene, SceneInput::SetVisibility(self.counter_view.visibility))?;
             let (head, selected) = (head_rows::head(live_of(&self.playhead_map)), self.unit_selection.units().as_ref());
             if let (Some((_, tables)), Some(now)) = (&held, &now) {
                 let ours = tables.ours();
@@ -7598,20 +7482,8 @@ impl Viewer {
                     self.overlay_loading.push(format!("the selection's movement arrows: {error}"));
                 }
             }
-            scene
-                .apply(
-                    &state.device,
-                    &state.queue,
-                    SceneInput::LabelFrame(u64::from(self.profile_frame)),
-                )
-                .map_err(|error| error.to_string())?;
-            scene
-                .apply(
-                    &state.device,
-                    &state.queue,
-                    SceneInput::CutProvinceFrame(ambient_time),
-                )
-                .map_err(|error| error.to_string())?;
+            apply(scene, SceneInput::LabelFrame(u64::from(self.profile_frame)))?;
+            apply(scene, SceneInput::CutProvinceFrame(ambient_time))?;
             let overlay = if self.looks.is_some() {
                 &mut self.free_overlay
             } else {

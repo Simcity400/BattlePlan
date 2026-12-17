@@ -1,3 +1,4 @@
+use viewer_foundation::tables::whole_rows;
 use dashboard_effects::ScriptedEffects;
 use super::counter_content;
 use dashboard_text::scripted_text::{EventObject, EventScope, EventScopes, Link, ScriptedText};
@@ -77,15 +78,11 @@ fn recorded_scopes(frame: &DecodedFrame, state: u32, kind: Kind) -> Result<Event
     if kind == Kind::Invalid {
         return Err("occupation modifier has invalid type (1 definition)".into());
     }
-    let state_row = frame
-        .complete::<tables::States>()
-        .map_err(|why| why.to_string())?
+    let state_row = whole_rows::<tables::States>(frame)?
         .iter()
         .find(|row| row.id == state)
         .ok_or_else(|| format!("States lacks state {state}"))?;
-    let resistance = frame
-        .complete::<tables::StateResistance>()
-        .map_err(|why| why.to_string())?
+    let resistance = whole_rows::<tables::StateResistance>(frame)?
         .iter()
         .find(|row| row.state == state)
         .ok_or_else(|| format!("StateResistance lacks state {state}"))?;

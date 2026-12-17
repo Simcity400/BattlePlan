@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use super::*;
 use replay_data::{
     rows::CountryCounterInputRow, rows::FleetCounterInputRow, rows::TaskForceCounterInputRow,
@@ -9,10 +10,7 @@ use viewer_unit_reads::counter_order;
 use viewer_foundation::tooltip_text::ensure_newlines;
 
 fn force<'a>(context: &Context<'a>, id: u64) -> Result<Option<&'a TaskForceRow>, String> {
-    let rows = context
-        .frame
-        .complete::<tables::TaskForces>()
-        .map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::TaskForces>(context.frame)?;
     Ok(rows
         .binary_search_by_key(&id, |row| row.id)
         .ok()
@@ -20,20 +18,14 @@ fn force<'a>(context: &Context<'a>, id: u64) -> Result<Option<&'a TaskForceRow>,
 }
 
 fn inputs<'a>(context: &Context<'a>, id: u64) -> Result<&'a TaskForceCounterInputRow, String> {
-    let rows = context
-        .frame
-        .complete::<tables::TaskForceCounterInputs>()
-        .map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::TaskForceCounterInputs>(context.frame)?;
     rows.binary_search_by_key(&id, |row| row.task_force)
         .map(|index| &rows[index])
         .map_err(|_| format!("TaskForceCounterInputs task force {id} is absent"))
 }
 
 fn fleet<'a>(context: &Context<'a>, id: u64) -> Result<&'a FleetCounterInputRow, String> {
-    let rows = context
-        .frame
-        .complete::<tables::FleetCounterInputs>()
-        .map_err(|e| e.to_string())?;
+    let rows = whole_rows::<tables::FleetCounterInputs>(context.frame)?;
     rows.binary_search_by_key(&id, |row| row.fleet)
         .map(|index| &rows[index])
         .map_err(|_| format!("FleetCounterInputs fleet {id} is absent"))
@@ -199,19 +191,13 @@ fn pride(context: &Context<'_>, input: &Hover, out: &mut Tooltip) -> bool {
                 return Ok(None);
             };
             let slot = context.slot(force.roster_owner)?;
-            let roster = context
-                .frame
-                .complete::<tables::Countries>()
-                .map_err(|e| e.to_string())?;
+            let roster = whole_rows::<tables::Countries>(context.frame)?;
             let raw = roster
                 .iter()
                 .find(|country| country.canonical_slot == slot)
                 .map(|country| country.id)
                 .ok_or_else(|| format!("Countries canonical slot {slot} is absent"))?;
-            let countries = context
-                .frame
-                .complete::<tables::CountryCounterInputs>()
-                .map_err(|e| e.to_string())?;
+            let countries = whole_rows::<tables::CountryCounterInputs>(context.frame)?;
             let country = countries
                 .binary_search_by_key(&raw, |row| row.country)
                 .map(|index| &countries[index])
@@ -219,10 +205,7 @@ fn pride(context: &Context<'_>, input: &Hover, out: &mut Tooltip) -> bool {
             if country.pride_of_the_fleet == 0 {
                 return Ok(None);
             }
-            let ships = context
-                .frame
-                .complete::<tables::Ships>()
-                .map_err(|e| e.to_string())?;
+            let ships = whole_rows::<tables::Ships>(context.frame)?;
             let ship = ships
                 .binary_search_by_key(&country.pride_of_the_fleet, |row| row.id)
                 .ok()
@@ -294,18 +277,9 @@ pub(super) fn pride_name(
 }
 
 pub(super) fn carrier(context: &Context<'_>, members: &[u64], out: &mut Tooltip) {
-    let ships = context
-        .frame
-        .complete::<tables::Ships>()
-        .map_err(|e| e.to_string());
-    let models = context
-        .frame
-        .complete::<tables::ShipModels>()
-        .map_err(|e| e.to_string());
-    let registrations = context
-        .frame
-        .complete::<tables::AirBaseRegistrations>()
-        .map_err(|e| e.to_string());
+    let ships = whole_rows::<tables::Ships>(context.frame);
+    let models = whole_rows::<tables::ShipModels>(context.frame);
+    let registrations = whole_rows::<tables::AirBaseRegistrations>(context.frame);
     for &id in members {
         let bases = (|| {
             if force(context, id)?.is_none() {

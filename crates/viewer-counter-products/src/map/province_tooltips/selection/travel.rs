@@ -1,4 +1,5 @@
 
+use viewer_foundation::tables::whole_rows;
 use super::{Arg, Class, Context, Localisation, Tooltip, Unit, line, localise, refuse};
 use crate::map::division_eta::{CounterPreview, CounterQueries, CounterUnit};
 use replay_data::rows::tables;
@@ -12,27 +13,21 @@ pub(super) struct SelectionTravel {
 pub(super) fn source(frame: &DecodedFrame, unit: Unit) -> Result<Option<u32>, String> {
     let province = match unit {
         Unit::Division(handle) => {
-            let rows = frame
-                .complete::<tables::Divisions>()
-                .map_err(|e| e.to_string())?;
+            let rows = whole_rows::<tables::Divisions>(frame)?;
             let index = rows
                 .binary_search_by_key(&handle, |row| row.id)
                 .map_err(|_| format!("Divisions member {handle} is absent"))?;
             rows[index].province
         }
         Unit::TaskForce(handle) => {
-            let rows = frame
-                .complete::<tables::TaskForces>()
-                .map_err(|e| e.to_string())?;
+            let rows = whole_rows::<tables::TaskForces>(frame)?;
             let index = rows
                 .binary_search_by_key(&handle, |row| row.id)
                 .map_err(|_| format!("TaskForces member {handle} is absent"))?;
             rows[index].province
         }
         Unit::RailwayGun(handle) => {
-            let rows = frame
-                .complete::<tables::RailwayGunCounterInputs>()
-                .map_err(|e| e.to_string())?;
+            let rows = whole_rows::<tables::RailwayGunCounterInputs>(frame)?;
             let index = rows
                 .binary_search_by_key(&handle, |row| row.gun)
                 .map_err(|_| format!("RailwayGunCounterInputs member {handle} is absent"))?;

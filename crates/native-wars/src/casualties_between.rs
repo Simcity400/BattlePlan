@@ -17,6 +17,7 @@ use widget_models::heat::{Entry, Head, MatrixBuilder, MatrixModel, Part, Scale};
 
 use crate::casualty_pairs::{CASUALTY_PAIRS, DEALT, FROM, NOT_AT_WAR, TO};
 use crate::casualty_totals::LAST_HOUR;
+use views::history::data_paint;
 
 pub const NOT_READ: &str = "This country's casualties were not read at this hour";
 pub const UNHELD: &str = "This country was not held at this hour.";
@@ -50,13 +51,6 @@ const OPPONENT_READS: &[Read] = &[Read { dataset: &CASUALTY_PAIRS, params: &[] }
 
 fn scale() -> Scale {
     Scale::sequential(Format::Integer).unit(CASUALTIES)
-}
-
-fn data_paint(paint: Option<Paint>) -> Option<Paint> {
-    match paint {
-        Some(Paint::Role(_)) | None => None,
-        Some(other) => Some(other),
-    }
 }
 
 fn u64_cell(cell: &Cell) -> Option<u64> {
