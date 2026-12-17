@@ -7234,6 +7234,7 @@ fn adjacency_rule_pool_admits_64_icons_before_first_growth() {
     let window = gui.template("w").unwrap();
     assert_eq!(MapIconPool::AdjacencyRule.initial(), 64);
     for build in [
+        "Operation Postern v1.20.2.1.0f3f",
         "Operation Postern v1.20.2.0.25c1",
         "Operation Postern v1.20.1.0.0fd1",
         "Operation Postern v1.19.5.0.7c6c",
@@ -7288,6 +7289,8 @@ fn unknown_build_refuses_map_icon_pool_capacity_by_name() {
         Some(""),
         Some("   "),
         Some("Operation Postern v1.20.2.0.1ca0"),
+        Some("Operation Postern v1.20.2.1.25c1"),
+        Some("Operation Postern v1.20.2.0.0f3f"),
         Some("Operation Postern v1.20.2.0.0fd1"),
         Some("Operation Postern v1.20.1.0.25c1"),
         Some("Operation Postern v1.20.2.0.25c1.extra"),

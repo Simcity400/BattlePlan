@@ -1570,6 +1570,10 @@ impl Drain {
     }
 }
 
+fn verified_span(site: &native::Site, code: &[u8; 16]) -> bool {
+    collector_hooks::hook::tap_span(code).is_ok_and(|span| site.spans.contains(&span))
+}
+
 pub struct Hooks {
     taps: Vec<Tap>,
     live: *const Live,
@@ -1597,7 +1601,7 @@ impl Hooks {
             for (site, slot) in native::SITES.iter().zip(&mut located) {
                 *slot = engine_sites::hook(base, site.rva)
                     .and_then(|code| Ok((code.address, code.sentinel::<16>()?)))?;
-                if collector_hooks::hook::tap_span(&slot.1) != Ok(site.span) {
+                if !verified_span(site, &slot.1) {
                     return Err("command observer site instruction span differs".into());
                 }
             }
@@ -2004,6 +2008,23 @@ pub mod tests {
             );
         }
         result
+    }
+
+    #[test]
+    fn pause_site_accepts_the_span_of_each_verified_build_only() {
+        let code = |instructions: &[u8]| {
+            let mut code = [0x90; 16];
+            code[..instructions.len()].copy_from_slice(instructions);
+            code
+        };
+        let pause = &native::SITES[5];
+        let call = [0xff, 0x90, 0xa0, 0, 0, 0];
+        let r12 = code(&[[0x49, 0x8b, 0x04, 0x24, 0x49, 0x8b, 0xcc].as_slice(), &call].concat());
+        let r15 = code(&[[0x49, 0x8b, 0x07, 0x49, 0x8b, 0xcf].as_slice(), &call].concat());
+        assert!(verified_span(pause, &r12), "1.20.2.0 keeps the idler in r12");
+        assert!(verified_span(pause, &r15), "1.20.2.1 keeps the idler in r15");
+        assert!(!verified_span(&native::SITES[6], &r15));
+        assert!(!verified_span(pause, &code(&[0x49, 0x8b, 0x07, 0x90, 0x90])));
     }
 
     #[test]

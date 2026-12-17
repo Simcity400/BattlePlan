@@ -1268,11 +1268,13 @@ def emit(spec, version):
 
 
 BUILDS = {"c184": "1.19.5.0", "0bdb": "1.19.4.2", "f584": "1.19.4.1"}
-LAYOUT_BUILDS = {"724a": "1.20.1.0", "1ca0": "1.20.2.0"}
+LAYOUT_BUILDS = {"724a": "1.20.1.0", "1ca0": "1.20.2.0", "0f3f": "1.20.2.1"}
+POSTERN_INLINED_DAMAGE_STEP = {
+    0x1163d70: ("building_mutations::apply_damage_step", "inlined into building_damage_sites::APPLY_DAMAGE_RVA"),
+}
 EXPECTED_WITHHELD = {
-    "1ca0": {
-        0x1163d70: ("building_mutations::apply_damage_step", "inlined into building_damage_sites::APPLY_DAMAGE_RVA"),
-    },
+    "1ca0": POSTERN_INLINED_DAMAGE_STEP,
+    "0f3f": POSTERN_INLINED_DAMAGE_STEP,
     "f584": {
         0xc4a420: ("template_mutations::requisition_hq_from_army", "its code really changed in 1.19.4.2"),
         0x19c9a20: ("template_mutations::add_hq_manpower", "reached only through requisition_hq_from_army"),
@@ -1288,7 +1290,7 @@ POSTERN_SHORT_WINDOWS = {
         0x188d90: "production_modifiers::capture_buffer",
         0x1b74a0: "modifier_definition::ELIGIBILITY_FLAGS_GETTER_RVA",
 }
-EXPECTED_SHORT_WINDOWS = {"724a": POSTERN_SHORT_WINDOWS, "1ca0": POSTERN_SHORT_WINDOWS}
+EXPECTED_SHORT_WINDOWS = {"724a": POSTERN_SHORT_WINDOWS, "1ca0": POSTERN_SHORT_WINDOWS, "0f3f": POSTERN_SHORT_WINDOWS}
 PINNED = os.path.join(os.path.dirname(DATA), "..", "pinned")
 
 

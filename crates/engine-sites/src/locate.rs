@@ -627,7 +627,7 @@ impl Located {
         let mut located = Self {
             base: image.base,
             identity,
-            postern_1_20_2: identity == Some(engine_executable::build::BUILD_1_20_2.exe_sha256),
+            postern_1_20_2: engine_executable::build::POSTERN_1_20_2.iter().any(|build| identity == Some(build.exe_sha256)),
             functions,
             vtables,
             data,
