@@ -192,7 +192,7 @@ impl Worker {
         }
         if self.seeded_ticket != ticket || self.at != Some(from) {
             if self.at != Some(anchor) {
-                self.tables.advance_with(anchor, generation, None, &mut (), None, &[], false).ok()?;
+                self.tables.advance_with(anchor, generation, None, &mut (), None, &[], false, &mut || Ok(())).ok()?;
                 self.at = Some(anchor);
             }
             self.seeded_ticket = ticket;
@@ -217,7 +217,7 @@ impl Worker {
             }
             Prepared { from, to: next, step: Arc::new(Step::made(tables.seek(), from + 1, next, Vec::new(), Vec::new())), resets, reset_indices, moved, tables: table_set, snapshot }
         };
-        match self.tables.advance_with(next, generation, None, &mut (), Some(&table_set), moving, false).ok()? {
+        match self.tables.advance_with(next, generation, None, &mut (), Some(&table_set), moving, false, &mut || Ok(())).ok()? {
             Moved::Same => {
                 self.at = Some(next);
                 Some(whole(&self.tables, table_set, Some(MovedHours::default()), snapshot))

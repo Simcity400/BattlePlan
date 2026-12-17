@@ -515,20 +515,20 @@ impl HourTables {
     }
 
     pub fn advance(&mut self, hour: Hour, generation: &Generation, deadline: Option<Instant>, notes: &mut dyn Notes) -> Result<Moved, Unread> {
-        self.advance_with(hour, generation, deadline, notes, None, &[], false)
+        self.advance_with(hour, generation, deadline, notes, None, &[], false, &mut || Ok(()))
     }
 
-    #[expect(clippy::too_many_arguments, reason = "target hour, generation, deadline, view notes, optional table subset, moving columns and seek flag are one advance")]
-    pub fn advance_with(&mut self, hour: Hour, generation: &Generation, deadline: Option<Instant>, notes: &mut dyn Notes, only: Option<&BTreeSet<usize>>, moving: &[Moving], sought: bool) -> Result<Moved, Unread> {
+    #[expect(clippy::too_many_arguments, reason = "target hour, generation, deadline, view notes, optional table subset, moving columns, seek flag and the caller's go-ahead are one advance")]
+    pub fn advance_with(&mut self, hour: Hour, generation: &Generation, deadline: Option<Instant>, notes: &mut dyn Notes, only: Option<&BTreeSet<usize>>, moving: &[Moving], sought: bool, may_apply: &mut dyn FnMut() -> Result<(), Unread>) -> Result<Moved, Unread> {
         if only.is_none() && self.hour() == Some(hour) {
             return Ok(Moved::Same);
         }
-        self.answer(hour, generation, deadline, false, notes, only, moving, sought)
+        self.answer(hour, generation, deadline, false, notes, only, moving, sought, may_apply)
     }
 
     pub fn read(&mut self, hour: Hour, generation: &Generation, deadline: Option<Instant>) -> Result<&Arc<Mirrors>, Unread> {
         self.forget();
-        match self.answer(hour, generation, deadline, true, &mut (), None, &[], true)? {
+        match self.answer(hour, generation, deadline, true, &mut (), None, &[], true, &mut || Ok(()))? {
             Moved::Whole { behind } | Moved::Step { behind, .. } if !behind.is_empty() => Err(Unread::NotReady),
             _ => Ok(&self.mirrors),
         }
@@ -565,8 +565,8 @@ impl HourTables {
         self.shown = Some(at);
     }
 
-    #[expect(clippy::too_many_arguments, reason = "target hour, generation, deadline, whole flag, view notes, optional table subset, moving columns and seek flag are one answer")]
-    fn answer(&mut self, hour: Hour, generation: &Generation, deadline: Option<Instant>, whole_only: bool, notes: &mut dyn Notes, only: Option<&BTreeSet<usize>>, moving: &[Moving], sought: bool) -> Result<Moved, Unread> {
+    #[expect(clippy::too_many_arguments, reason = "target hour, generation, deadline, whole flag, view notes, optional table subset, moving columns, seek flag and the caller's go-ahead are one answer")]
+    fn answer(&mut self, hour: Hour, generation: &Generation, deadline: Option<Instant>, whole_only: bool, notes: &mut dyn Notes, only: Option<&BTreeSet<usize>>, moving: &[Moving], sought: bool, may_apply: &mut dyn FnMut() -> Result<(), Unread>) -> Result<Moved, Unread> {
         let Self { reader, line, kinds, follow, declared, names: names_mutex, mirrors, shown, standing_in, seek, marks, visited, read_work, .. } = self;
         let at = At { revision: reader.revision(), line: line.id, hour };
         let from_any: Vec<Option<At>> = declared
@@ -833,6 +833,11 @@ impl HourTables {
         if whole {
             derived_moved = None;
         }
+        let _ = names_guard.seal();
+        drop(names_guard);
+        may_apply()?;
+        let mut names_guard = names_mutex.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let names = &mut *names_guard;
         let _first_fill = (whole && *seek == 0).then(|| viewer_runtime::load_record::stage("side.first_fill"));
         let filling = Arc::make_mut(mirrors);
         if whole {
