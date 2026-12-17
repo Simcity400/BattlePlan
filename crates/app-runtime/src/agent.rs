@@ -106,7 +106,43 @@ impl SessionSnapshot {
     }
 }
 
+fn resolved_install_dirs(data: Option<&Path>) -> (PathBuf, PathBuf) {
+    let folders = user_folders(data);
+    let mut game = None;
+    let mut user = None;
+    if let Ok(settings) = settings_of(&folders) {
+        game = settings.folders.game;
+        user = settings.folders.user;
+    }
+    if data.is_none() && (game.is_none() || user.is_none()) {
+        let detected = crate::detect::detect_folders(folders.config().ok().as_deref());
+        if game.is_none() {
+            game = detected.game;
+        }
+        if user.is_none() {
+            user = detected.user;
+        }
+    }
+    (game.unwrap_or_default(), user.unwrap_or_default())
+}
+
 fn execute_here(request: &Request, ctx: &mut Ctx<'_>, snapshot: SessionSnapshot) -> Reply {
+    let command = request.command;
+    if ctx.local.is_none()
+        && matches!(
+            command.name,
+            "recording info" | "recording branches" | "data read" | "data export" | "dev widgets"
+        )
+    {
+        let (game, user) = resolved_install_dirs(request.data.as_deref());
+        return content_reader_layers::with_install_dirs(game, user, || {
+            dispatch_here(request, ctx, snapshot)
+        });
+    }
+    dispatch_here(request, ctx, snapshot)
+}
+
+fn dispatch_here(request: &Request, ctx: &mut Ctx<'_>, snapshot: SessionSnapshot) -> Reply {
     let command = request.command;
     let result = match command.name {
         "schema" => schema(request),
@@ -348,6 +384,7 @@ struct ReaderKey {
     joins: BTreeMap<u64, u64>,
     show_hidden: bool,
     cache_root: Option<PathBuf>,
+    install_dirs: (PathBuf, PathBuf),
 }
 
 struct PreparedData {
@@ -388,7 +425,14 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>, session: Option<&crate::publis
     };
     let branch = request.int("branch").map(|branch| u64::try_from(branch).unwrap_or(u64::MAX));
     let cache_root = cache_root_for(request);
-    let key = ReaderKey { path, branch, joins: joins(request)?, show_hidden: request.flag("showHidden"), cache_root: cache_root.clone() };
+    let key = ReaderKey {
+        path,
+        branch,
+        joins: joins(request)?,
+        show_hidden: request.flag("showHidden"),
+        cache_root: cache_root.clone(),
+        install_dirs: content_reader_layers::install_dirs(),
+    };
     let path = &key.path;
     let held = {
         let mut readers = READERS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -587,6 +631,11 @@ fn stream_cli_data_read(request: &Request, ctx: &Ctx<'_>) -> Option<u8> {
     if request.command.name != "data read" || request.session().is_some() {
         return None;
     }
+    let (game, user) = resolved_install_dirs(request.data.as_deref());
+    content_reader_layers::with_install_dirs(game, user, || stream_cli_data_read_scoped(request, ctx))
+}
+
+fn stream_cli_data_read_scoped(request: &Request, ctx: &Ctx<'_>) -> Option<u8> {
     let is_csv = request.str("format") == Some("csv");
     let mut warnings = Vec::new();
     let prepared = prepare_data(request, ctx, None, &mut warnings);

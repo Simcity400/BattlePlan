@@ -27,6 +27,7 @@ const MAGIC: &[u8; 4] = b"H4FP";
 pub const VERSION_FOR_FIXTURES: u16 = VERSION;
 const VERSION: u16 = 1;
 const ART_POLICY: u32 = 1;
+pub const INSTALL_BACKED_POLICY: u32 = 2;
 const CHUNK_BYTES: usize = 2 << 20;
 const HELD_BYTES: usize = 16 * CHUNK_BYTES;
 const LEVEL: i32 = 19;
@@ -530,9 +531,9 @@ impl Pack {
         let manifest = decompress_fact(&manifest, raw)?;
         let mut input = Input(&manifest);
         let art_policy = input.u32()?;
-        if art_policy != ART_POLICY {
+        if art_policy != ART_POLICY && art_policy != INSTALL_BACKED_POLICY {
             return Err(invalid(format!(
-                "fact pack art rule {art_policy} is not one this build reads (1)"
+                "fact pack art rule {art_policy} is not one this build reads (1 or 2)"
             )));
         }
         let exe_hash = input.digest()?;
@@ -830,6 +831,10 @@ impl Pack {
 
     pub fn is_art(&self, path: &[u8]) -> bool {
         is_art_under(self.art_policy, path)
+    }
+
+    pub fn is_install_backed(&self) -> bool {
+        self.art_policy == INSTALL_BACKED_POLICY
     }
 
     pub(super) fn is_art_lower(&self, lower: &[u8]) -> bool {
@@ -1236,6 +1241,80 @@ pub fn write_to(
     out: &mut dyn Write,
 ) -> io::Result<WriteStats> {
     write_holding(source, identity, executable, cache_dir, cancelled, gather_equipment_section, HELD_BYTES, out)
+}
+
+pub fn write_manifest_only(
+    source: &Source<'_>,
+    identity: &Identity,
+    executable: Result<Vec<u8>, String>,
+    equipment_reason: &str,
+) -> io::Result<(Vec<u8>, WriteStats)> {
+    let mut pack = Vec::new();
+    let stats = write_manifest_only_to(source, identity, executable, equipment_reason, &mut pack)?;
+    Ok((pack, stats))
+}
+
+pub fn write_manifest_only_to(
+    source: &Source<'_>,
+    identity: &Identity,
+    executable: Result<Vec<u8>, String>,
+    equipment_reason: &str,
+    out: &mut dyn Write,
+) -> io::Result<WriteStats> {
+    let mut planned = Vec::new();
+    for (index, layer) in source.layers.layers.iter().enumerate() {
+        if matches!(layer.role, LayerRole::UserDirectory | LayerRole::Visual) {
+            continue;
+        }
+        planned.push((index, layer));
+    }
+    let mut head = Vec::new();
+    put_u32(&mut head, INSTALL_BACKED_POLICY);
+    head.extend_from_slice(&identity.exe_hash);
+    head.extend_from_slice(&identity.vanilla_hash);
+    put_bytes(&mut head, identity.language.as_bytes())?;
+    put_u32(&mut head, count(planned.len())?);
+    let mut withheld_layers = 0usize;
+    for &(index, layer) in &planned {
+        head.push(layer.role.byte());
+        put_bytes(&mut head, layer.id.as_bytes())?;
+        head.push(u8::from(matches!(layer.source, LayerSource::Archive(_))));
+        head.extend_from_slice(&layer_identity_hash(layer, identity)?);
+        put_u32(&mut head, count(layer.replace_paths.len())?);
+        for path in &layer.replace_paths {
+            put_bytes(&mut head, path)?;
+        }
+        match layer.dlc_name()? {
+            Some(name) => {
+                head.push(1);
+                put_bytes(&mut head, name.as_bytes())?;
+            }
+            None => head.push(0),
+        }
+        match source.withheld.get(&index) {
+            Some(reason) => {
+                withheld_layers += 1;
+                head.push(1);
+                put_bytes(&mut head, reason.as_bytes())?;
+            }
+            None => {
+                head.push(0);
+                put_u32(&mut head, 0);
+            }
+        }
+    }
+    let equipment: Result<u32, String> = Err(equipment_reason.to_owned());
+    let pack = prefix(&head, &[], &[], &executable, &equipment, LEVEL)?;
+    out.write_all(&pack)?;
+    Ok(WriteStats {
+        files: 0,
+        raw_bytes: 0,
+        pack_bytes: pack.len() as u64,
+        cached_chunks: 0,
+        chunks: 0,
+        withheld_layers,
+        held_bytes: pack.len() as u64,
+    })
 }
 
 fn stopped() -> io::Error {
@@ -2847,6 +2926,299 @@ mod tests {
         assert!(weak.upgrade().is_none(), "Pack::open_shared must hold only a Weak reference");
         let third = Pack::open_shared(key, shared_bytes, 0, stats.pack_bytes).unwrap();
         assert_eq!(third.layers.len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn install_backed_manifest_embeds_zero_game_files_and_resolves_or_refuses_by_name() {
+        let root = std::env::temp_dir().join(format!(
+            "facts-install-backed-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let game = root.join("game");
+        let user = root.join("user");
+        let cache = root.join("cache");
+        let write_file = |path: PathBuf, text: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write_file(game.join("hoi4.exe"), "synthetic");
+        std::fs::create_dir_all(game.join("dlc")).unwrap();
+        write_file(game.join("common/ideas/base.txt"), "ideas = { base = {} }");
+        write_file(game.join("common/ideas/only_vanilla.txt"), "ideas = { vanilla = {} }");
+        write_file(user.join("settings.txt"), "language=l_english");
+        write_file(
+            user.join("dlc_load.json"),
+            r#"{"enabled_mods":["mod/overhaul.mod"],"disabled_dlcs":[]}"#,
+        );
+        write_file(
+            user.join("mod/overhaul.mod"),
+            r#"name="Overhaul" path="overhaul""#,
+        );
+        write_file(
+            user.join("overhaul/common/ideas/base.txt"),
+            "ideas = { modded = {} }",
+        );
+
+        let gathered = super::super::gather(&super::super::GatherOptions {
+            game_dir: game.clone(),
+            user_dir: user.clone(),
+            cache_dir: cache.clone(),
+            dlc_order: None,
+        })
+        .unwrap();
+        let exe_hash: [u8; 32] = Sha256::digest(b"synthetic").into();
+        let identity = gathered
+            .identity("build".into(), exe_hash, 9, "test".into(), [2; 32])
+            .unwrap();
+        let source = Source {
+            layers: &gathered.layers,
+            withheld: BTreeMap::new(),
+            loaded: Default::default(),
+        };
+        let (bytes, stats) = write_manifest_only(
+            &source,
+            &identity,
+            Err("none".to_owned()),
+            "awaiting",
+        )
+        .unwrap();
+        assert_eq!(stats.files, 0);
+        assert_eq!(stats.chunks, 0);
+        assert_eq!(stats.raw_bytes, 0);
+
+        let pack = Arc::new(Pack::open(Arc::new(bytes), 0, stats.pack_bytes).unwrap());
+        assert!(pack.is_install_backed());
+        assert!(pack.files.is_empty());
+        assert!(pack.chunks.is_empty());
+
+        let played = super::super::playback(
+            &identity,
+            Ok(Arc::clone(&pack)),
+            &super::super::ResolveOptions {
+                game_dir: game.clone(),
+                user_dir: user.clone(),
+                cache_dir: cache.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            played.layers.read("common/ideas/base.txt").unwrap(),
+            b"ideas = { modded = {} }"
+        );
+        assert_eq!(
+            played.layers.read("common/ideas/only_vanilla.txt").unwrap(),
+            b"ideas = { vanilla = {} }"
+        );
+        assert!(played.changed.is_empty(), "unchanged install reports no mismatch: {:?}", played.changed);
+        let original_context = played.layers.context_digest();
+        let listed = played.layers.listed_layer_paths(b"common/ideas").unwrap();
+        assert_eq!(listed.len(), 2);
+
+        let same_size_edit = "ideas = { edited = {} }";
+        assert_eq!(same_size_edit.len(), "ideas = { modded = {} }".len());
+        let mod_file = user.join("overhaul/common/ideas/base.txt");
+        let previous = std::fs::metadata(&mod_file).unwrap().modified().unwrap();
+        write_file(mod_file.clone(), same_size_edit);
+        let bumped = previous + std::time::Duration::from_secs(2);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&mod_file)
+            .unwrap()
+            .set_modified(bumped)
+            .unwrap();
+        let edited = super::super::playback(
+            &identity,
+            Ok(Arc::clone(&pack)),
+            &super::super::ResolveOptions {
+                game_dir: game.clone(),
+                user_dir: user.clone(),
+                cache_dir: cache.clone(),
+            },
+        )
+        .unwrap();
+        assert_ne!(
+            edited.layers.context_digest(),
+            original_context,
+            "same-size edit on install-backed mod must invalidate context_digest"
+        );
+        assert!(
+            edited.changed.iter().any(|c| c.kind == "Mod" && c.id == "overhaul.mod"),
+            "changed mod must be reported in changed: {:?}",
+            edited.changed
+        );
+        let mut warnings = Vec::new();
+        edited.append_changed_to(&mut warnings);
+        assert_eq!(
+            warnings.iter().filter(|w| w.contains("overhaul.mod")).count(),
+            1,
+            "mismatch warning must not be duplicated by append_changed_to: {warnings:?}"
+        );
+        let mut unproven_identity = identity.clone();
+        let mod_roster = replay_identity::Roster { dlc: Vec::new(), mods: vec!["overhaul.mod".into()] };
+        unproven_identity.verification = replay_identity::Verification::Partial {
+            reason: "order unproven".into(),
+            launcher: identity.roster(),
+            memory: identity.roster(),
+            loaded: replay_identity::Loaded { unproven: mod_roster, ..Default::default() },
+        };
+        let unproven_played = super::super::playback(
+            &unproven_identity,
+            Ok(Arc::clone(&pack)),
+            &super::super::ResolveOptions {
+                game_dir: game.clone(),
+                user_dir: user.clone(),
+                cache_dir: cache.clone(),
+            },
+        )
+        .unwrap();
+        let unproven_idx = unproven_played
+            .layers
+            .layers
+            .iter()
+            .position(|l| l.role == LayerRole::Mod)
+            .unwrap();
+        assert_eq!(
+            unproven_played
+                .layers
+                .read_unproven(unproven_idx, b"common/ideas/base.txt")
+                .unwrap(),
+            same_size_edit.as_bytes()
+        );
+        write_file(mod_file, "ideas = { modded = {} }");
+        let desc_file = user.join("mod/overhaul.mod");
+        let desc_prev = std::fs::metadata(&desc_file).unwrap().modified().unwrap();
+        write_file(
+            desc_file.clone(),
+            r#"name="Overhaul" path="overhaul" replace_path="common/ideas""#,
+        );
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&desc_file)
+            .unwrap()
+            .set_modified(desc_prev + std::time::Duration::from_secs(2))
+            .unwrap();
+        let desc_edited = super::super::playback(
+            &identity,
+            Ok(Arc::clone(&pack)),
+            &super::super::ResolveOptions {
+                game_dir: game.clone(),
+                user_dir: user.clone(),
+                cache_dir: cache.clone(),
+            },
+        )
+        .unwrap();
+        assert!(
+            desc_edited.changed.iter().any(|c| c.kind == "Mod" && c.id == "overhaul.mod"),
+            "descriptor-only replace_path edit must be reported in changed: {:?}",
+            desc_edited.changed
+        );
+        write_file(desc_file, r#"name="Overhaul" path="overhaul""#);
+        let scoped = super::super::with_install_dirs(game.clone(), user.clone(), || {
+            super::super::playback(
+                &identity,
+                Ok(Arc::clone(&pack)),
+                &super::super::ResolveOptions {
+                    game_dir: PathBuf::new(),
+                    user_dir: PathBuf::new(),
+                    cache_dir: cache.clone(),
+                },
+            )
+            .unwrap()
+        });
+        assert_eq!(
+            scoped.layers.read("common/ideas/base.txt").unwrap(),
+            b"ideas = { modded = {} }"
+        );
+
+        let missing_mod = super::super::playback(
+            &identity,
+            Ok(Arc::clone(&pack)),
+            &super::super::ResolveOptions {
+                game_dir: game.clone(),
+                user_dir: root.join("empty-user"),
+                cache_dir: cache.clone(),
+            },
+        )
+        .unwrap();
+        let err = missing_mod.layers.read("common/ideas/base.txt").unwrap_err().to_string();
+        assert!(
+            err.contains("overhaul.mod") && err.contains("not installed"),
+            "missing mod must refuse by name instead of falling through to vanilla: {err}"
+        );
+        let list_err = missing_mod
+            .layers
+            .listed_layer_paths(b"common/ideas")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            list_err.contains("overhaul.mod") && list_err.contains("not installed"),
+            "listing must refuse missing mod by name: {list_err}"
+        );
+
+        let missing_game = super::super::playback(
+            &identity,
+            Ok(Arc::clone(&pack)),
+            &super::super::ResolveOptions {
+                game_dir: root.join("missing-game"),
+                user_dir: user.clone(),
+                cache_dir: cache.clone(),
+            },
+        )
+        .unwrap();
+        let game_err = missing_game
+            .layers
+            .read("common/ideas/only_vanilla.txt")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            game_err.contains("not installed"),
+            "missing game folder must refuse cleanly: {game_err}"
+        );
+
+        let mod_index = gathered
+            .layers
+            .layers
+            .iter()
+            .position(|layer| layer.role == LayerRole::Mod)
+            .unwrap();
+        let mut withheld = BTreeMap::new();
+        withheld.insert(mod_index, "changed mid-session".to_owned());
+        let withheld_source = Source {
+            layers: &gathered.layers,
+            withheld,
+            loaded: Default::default(),
+        };
+        let (w_bytes, w_stats) = write_manifest_only(
+            &withheld_source,
+            &identity,
+            Err("none".to_owned()),
+            "awaiting",
+        )
+        .unwrap();
+        let w_pack = Arc::new(Pack::open(Arc::new(w_bytes), 0, w_stats.pack_bytes).unwrap());
+        let w_played = super::super::playback(
+            &identity,
+            Ok(w_pack),
+            &super::super::ResolveOptions {
+                game_dir: game,
+                user_dir: user,
+                cache_dir: cache,
+            },
+        )
+        .unwrap();
+        let w_err = w_played
+            .layers
+            .read("common/ideas/base.txt")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            w_err.contains("withheld") && w_err.contains("changed mid-session"),
+            "withheld layer must refuse even when present on disk: {w_err}"
+        );
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }
