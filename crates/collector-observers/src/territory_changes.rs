@@ -27,7 +27,7 @@ pub struct Domain {
     states: DirtySet,
     province_states: DirtySet,
     modifier_states: DirtySet,
-    calls: [AtomicU64; SITES],
+    calls: collector_primitives::asymmetric::CallCounters<SITES>,
     unnamed: AtomicU64,
     buildings: [AtomicU64; 2],
 }
@@ -49,7 +49,7 @@ impl Domain {
             states: DirtySet::new(),
             province_states: DirtySet::new(),
             modifier_states: DirtySet::new(),
-            calls: [const { AtomicU64::new(0) }; SITES],
+            calls: collector_primitives::asymmetric::CallCounters::new(),
             unnamed: AtomicU64::new(0),
             buildings: [const { AtomicU64::new(0) }; 2],
         }
@@ -80,7 +80,7 @@ impl Domain {
     }
 
     pub fn notify(&self, site: usize, target: Target) -> Marks<'_> {
-        self.calls[site].fetch_add(1, Ordering::Relaxed);
+        self.calls.bump(site);
         Marks(match target {
             Target::Province(id) => [Some(self.mark(&self.provinces, id)), None],
             Target::State {
@@ -628,7 +628,7 @@ mod tests {
                 },
                 "{name}"
             );
-            assert_eq!(domain.calls[site].load(Ordering::Relaxed), 1, "{name}");
+            assert_eq!(domain.calls.load(site), 1, "{name}");
         }
     }
 

@@ -555,6 +555,75 @@ impl NamedKey {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CategoryFilter {
+    header: Array,
+    count: u32,
+    keep: Vec<u64>,
+}
+
+impl CategoryFilter {
+    pub fn read(
+        memory: &impl Memory,
+        base: usize,
+        category_mask: u32,
+        extra_keys: &[u32],
+    ) -> Result<Self, &'static str> {
+        let before = table(memory, base)?;
+        let words = (before.count as usize).div_ceil(64);
+        let mut keep = engine_allocation::default_vec::<u64>(words)
+            .map_err(|_| "modifier category filter allocation failed")?;
+        let mut chunk = [0_u8; ROWS_PER_READ * STRIDE];
+        let mut first = 0;
+        while first < before.count {
+            let count = ((before.count - first) as usize).min(ROWS_PER_READ);
+            let address = before
+                .element(first, STRIDE)
+                .ok_or("modifier definition row address overflow")?;
+            let bytes = &mut chunk[..count * STRIDE];
+            if !read_slice(memory, address, bytes) {
+                return Err("modifier definition rows unreadable");
+            }
+            for (offset, row) in bytes.chunks_exact(STRIDE).enumerate() {
+                let position = first + offset as u32;
+                let keep_row = if !registered(position, row)? {
+                    true
+                } else {
+                    word(row, CATEGORY_MASK) & category_mask != 0
+                        || extra_keys.contains(&position)
+                };
+                if keep_row {
+                    keep[(position / 64) as usize] |= 1_u64 << (position % 64);
+                }
+            }
+            first += count as u32;
+        }
+        if table(memory, base)? != before {
+            return Err("modifier definition table changed during category filter read");
+        }
+        Ok(Self {
+            header: before,
+            count: before.count,
+            keep,
+        })
+    }
+
+    pub fn matches_table(&self, current: Array) -> bool {
+        self.header == current
+    }
+
+    pub fn keep(&self, key: u32) -> bool {
+        if key >= self.count {
+            return true;
+        }
+        (self.keep[(key / 64) as usize] >> (key % 64)) & 1 != 0
+    }
+
+    pub fn allocated_bytes(&self) -> usize {
+        self.keep.capacity() * size_of::<u64>()
+    }
+}
+
 pub fn effective_lazy(
     memory: &impl Memory,
     base: usize,

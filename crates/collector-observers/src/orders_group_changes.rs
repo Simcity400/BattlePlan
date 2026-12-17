@@ -20,9 +20,9 @@ static GROUPS: AtomicUsize = AtomicUsize::new(0);
 
 pub struct Watches {
     registry: WatchRegistry,
-    calls: [AtomicU64; SITES],
+    calls: collector_primitives::asymmetric::CallCounters<SITES>,
     destroyed: AtomicU64,
-    untouched_daily: AtomicU64,
+    untouched_daily: collector_primitives::asymmetric::CallCounters<1>,
 }
 
 impl Default for Watches {
@@ -35,14 +35,14 @@ impl Watches {
     pub const fn new() -> Self {
         Self {
             registry: WatchRegistry::new(),
-            calls: [const { AtomicU64::new(0) }; SITES],
+            calls: collector_primitives::asymmetric::CallCounters::new(),
             destroyed: AtomicU64::new(0),
-            untouched_daily: AtomicU64::new(0),
+            untouched_daily: collector_primitives::asymmetric::CallCounters::new(),
         }
     }
 
     pub fn notify(&self, group: usize, site: usize) -> Notification<'_> {
-        self.calls[site].fetch_add(1, Ordering::Relaxed);
+        self.calls.bump(site);
         self.registry.notify(group)
     }
 
@@ -50,8 +50,8 @@ impl Watches {
         if trains_to_maximum {
             return Guard::Notified(self.notify(group, DAILY_UPDATE));
         }
-        self.calls[DAILY_UPDATE].fetch_add(1, Ordering::Relaxed);
-        self.untouched_daily.fetch_add(1, Ordering::Relaxed);
+        self.calls.bump(DAILY_UPDATE);
+        self.untouched_daily.bump(0);
         Guard::Running(self.registry.running())
     }
 
@@ -304,7 +304,7 @@ mod tests {
             drop(watches.notify(0x2000, site));
             assert_eq!(held(0x1000), first, "{}", MUTATIONS[site].0.name);
             assert_ne!(held(0x2000), second, "{}", MUTATIONS[site].0.name);
-            assert_eq!(watches.calls[site].load(Ordering::Relaxed), 1);
+            assert_eq!(watches.calls.load(site), 1);
         }
         let second = held(0x2000);
         let untouched = watches.daily(0x2000, false);
@@ -315,8 +315,8 @@ mod tests {
         assert_eq!(held(0x2000), second);
         drop(watches.daily(0x2000, true));
         assert_ne!(held(0x2000), second);
-        assert_eq!(watches.calls[DAILY_UPDATE].load(Ordering::Relaxed), 2);
-        assert_eq!(watches.untouched_daily.load(Ordering::Relaxed), 1);
+        assert_eq!(watches.calls.load(DAILY_UPDATE), 2);
+        assert_eq!(watches.untouched_daily.load(0), 1);
         drop(watches.destroy(0x1000));
         assert_ne!(held(0x1000), first);
         assert_eq!(watches.destroyed.load(Ordering::Relaxed), 1);

@@ -1106,11 +1106,6 @@ pub fn clean_roster_digest(
             break;
         }
         let ptrs = &country_ptrs[..count];
-        for &at in ptrs {
-            memory.prefetch(at.wrapping_add(ccountry::DIVISION_TEMPLATES), 16);
-            memory.prefetch(at.wrapping_add(ccountry::DEPLOYMENT_MANAGER), 8);
-            memory.prefetch(at.wrapping_add(ccountry::OCCUPATION_STATUS), 8);
-        }
         if memory.copy_records(
             RecordSources::Pointers(ptrs),
             &COUNTRY_CLEAN_LAYOUT,
@@ -1139,7 +1134,6 @@ pub fn clean_roster_digest(
                 let batch = ((roster.count - first) as usize).min(BATCH);
                 pointers(memory, roster, first, &mut templates[..batch])?;
                 for (index, &at) in templates[..batch].iter().enumerate() {
-                    memory.prefetch(at, IDENTITY);
                     pending_ptrs[pending_len] = at;
                     pending_meta[pending_len] = (owner, first + index as u32);
                     pending_len += 1;

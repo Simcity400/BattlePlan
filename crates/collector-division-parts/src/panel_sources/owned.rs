@@ -38,6 +38,10 @@ impl Boundary {
     }
 }
 impl Store {
+    pub fn capture_boundary_with(&mut self, memory: &impl Memory, base: usize) {
+        self.refresh_key_filter(memory, base);
+        self.capture_boundary();
+    }
     pub fn capture_boundary(&mut self) {
         let boundary = &mut self.boundary;
         if boundary.active {

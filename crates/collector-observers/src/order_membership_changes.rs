@@ -17,7 +17,8 @@ static FORWARDED: AtomicBool = AtomicBool::new(false);
 static ORIGINAL: [AtomicUsize; MUTATIONS.len()] = [const { AtomicUsize::new(0) }; MUTATIONS.len()];
 #[cfg(feature = "order_membership_oracle")]
 static HOOK_READS: AtomicU64 = AtomicU64::new(0);
-static CALLS: [AtomicU64; MUTATIONS.len()] = [const { AtomicU64::new(0) }; MUTATIONS.len()];
+static CALLS: collector_primitives::asymmetric::CallCounters<{ MUTATIONS.len() }> =
+    collector_primitives::asymmetric::CallCounters::new();
 static GLOBAL_REVOCATIONS: AtomicU64 = AtomicU64::new(0);
 static UNKNOWN_OWNERS: AtomicU64 = AtomicU64::new(0);
 
@@ -184,7 +185,7 @@ fn receiver_group(
 }
 
 fn mark(index: usize, first: usize, _second: usize) -> Notification<'static> {
-    CALLS[index].fetch_add(1, Ordering::Relaxed);
+    CALLS.bump(index);
     let memory = unsafe { LiveMemory::new() };
     match receiver_group(MUTATIONS[index].1, first, |address| {
         #[cfg(feature = "order_membership_oracle")]
@@ -247,7 +248,7 @@ pub fn status() -> impl serde::Serialize {
         "active": active(),
         "global_revocations": GLOBAL_REVOCATIONS.load(Ordering::Relaxed),
         "unknown_owner_revocations": UNKNOWN_OWNERS.load(Ordering::Relaxed),
-        "calls": map(MUTATIONS.iter().zip(&CALLS).map(|((site, _), count)| (site.name, count.load(Ordering::Relaxed)))),
+        "calls": map(MUTATIONS.iter().enumerate().map(|(index, (site, _))| (site.name, CALLS.load(index)))),
     })
 }
 

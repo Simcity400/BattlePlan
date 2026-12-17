@@ -84,6 +84,19 @@ impl<'a, K, V> IntoIterator for &'a Table<K, V> {
     }
 }
 const VARIANT_WITHDRAWN: &str = "held variant terrain availability capability expired";
+const ARMY_CATEGORY_MASK: u32 = 2;
+const PANEL_CONTEXT_KEYS: [u32; 10] = [
+    engine_executable::modifier_keys::ATTRITION,
+    engine_executable::modifier_keys::UNIT_UPKEEP_ATTRITION_FACTOR,
+    engine_executable::modifier_keys::HEAT_ATTRITION_FACTOR,
+    engine_executable::modifier_keys::WINTER_ATTRITION_FACTOR,
+    engine_executable::modifier_keys::ARMY_SPEED_FACTOR,
+    engine_executable::modifier_keys::ARMY_ARMOR_SPEED_FACTOR,
+    engine_executable::modifier_keys::ARMY_ATTACK_SPEED_FACTOR,
+    engine_executable::modifier_keys::OUT_OF_SUPPLY_FACTOR,
+    engine_executable::modifier_keys::SPECIAL_FORCES_OUT_OF_SUPPLY_FACTOR,
+    engine_executable::modifier_keys::COMBAT_WIDTH_FACTOR,
+];
 pub struct SourceSnapshot {
     rows: Arc<RowSnapshot>,
     availability: Option<u64>,
@@ -477,6 +490,8 @@ impl Preparation {
             state,
             held,
             &store.boundary,
+            store.key_filter_for(base),
+            store.key_filter_epoch,
             can_settle,
             admitted.is_some(),
             seed,
@@ -558,6 +573,9 @@ pub struct Store {
     boundary: owned::Boundary,
     settling_owned: bool,
     settling_availability: Option<u64>,
+    key_filter_table: Option<(usize, engine_native_memory::cpdx_array::Array)>,
+    key_filter: Option<engine_native_parts::modifier_definition::CategoryFilter>,
+    key_filter_epoch: u64,
 }
 impl Default for Store {
     fn default() -> Self {
@@ -590,6 +608,9 @@ impl Default for Store {
             boundary: Default::default(),
             settling_owned: false,
             settling_availability: None,
+            key_filter_table: None,
+            key_filter: None,
+            key_filter_epoch: 0,
         }
     }
 }
@@ -633,6 +654,56 @@ impl Store {
         self.lifetime_epoch = None;
         self.retired.clear();
         self.published = None;
+        self.key_filter_table = None;
+        if self.key_filter.take().is_some() {
+            self.key_filter_epoch = self.key_filter_epoch.wrapping_add(1);
+        }
+    }
+    fn key_filter_for(
+        &self,
+        base: usize,
+    ) -> Option<&engine_native_parts::modifier_definition::CategoryFilter> {
+        self.key_filter_table
+            .filter(|&(cached_base, _)| cached_base == base)
+            .and(self.key_filter.as_ref())
+    }
+    pub(super) fn refresh_key_filter(&mut self, memory: &impl Memory, base: usize) {
+        let Ok(current) = engine_native_parts::modifier_definition::table(memory, base) else {
+            self.key_filter_table = None;
+            if self.key_filter.take().is_some() {
+                self.key_filter_epoch = self.key_filter_epoch.wrapping_add(1);
+                for held in self.roots.values_mut() {
+                    held.certificate = None;
+                }
+            }
+            return;
+        };
+        if self.key_filter_table == Some((base, current)) {
+            return;
+        }
+        let (next_table, next_filter) = if current.count == 0 {
+            (Some((base, current)), None)
+        } else {
+            match engine_allocation::advisory(|| {
+                engine_native_parts::modifier_definition::CategoryFilter::read(
+                    memory,
+                    base,
+                    ARMY_CATEGORY_MASK,
+                    &PANEL_CONTEXT_KEYS,
+                )
+            }) {
+                Ok(filter) => (Some((base, current)), Some(filter)),
+                Err(_) => (None, None),
+            }
+        };
+        self.key_filter_table = next_table;
+        if self.key_filter != next_filter {
+            self.key_filter = next_filter;
+            self.key_filter_epoch = self.key_filter_epoch.wrapping_add(1);
+            for held in self.roots.values_mut() {
+                held.certificate = None;
+            }
+        }
     }
     pub fn allocated_bytes(&self) -> usize {
         self.rows.allocated_bytes()
@@ -651,10 +722,19 @@ impl Store {
             + self.provinces.bytes
             + self.membership_scratch.capacity() * std::mem::size_of::<(u32, u64, usize)>()
             + self.dirty.capacity() * std::mem::size_of::<usize>()
+            + self
+                .key_filter
+                .as_ref()
+                .map_or(0, engine_native_parts::modifier_definition::CategoryFilter::allocated_bytes)
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one root preparation names its base, kind, owner, receiver, accumulator and reads"
+    )]
     fn root_prepared(
         &mut self,
         memory: &impl Memory,
+        base: usize,
         kind: u8,
         owner: u64,
         receiver: usize,
@@ -680,6 +760,7 @@ impl Store {
         };
         self.root_with_observation(
             memory,
+            base,
             kind,
             owner,
             receiver,
@@ -700,6 +781,7 @@ impl Store {
     ) -> Result<(), &'static str> {
         self.root_with_observation(
             memory,
+            0,
             kind,
             owner,
             receiver,
@@ -710,11 +792,12 @@ impl Store {
     }
     #[expect(
         clippy::too_many_arguments,
-        reason = "one root observation names its kind, owner, receiver, accumulator, certificate and reads"
+        reason = "one root observation names its base, kind, owner, receiver, accumulator, certificate and reads"
     )]
     fn root_with_observation(
         &mut self,
         memory: &impl Memory,
+        base: usize,
         kind: u8,
         owner: u64,
         receiver: usize,
@@ -739,32 +822,47 @@ impl Store {
         }
         let old_count = self.roots.get(&(kind, owner)).map_or(0, |held| held.count);
         let mut count = 0;
+        let filter = self
+            .key_filter_table
+            .filter(|&(cached_base, _)| cached_base == base)
+            .and(self.key_filter.as_ref());
+        let filter_epoch = self.key_filter_epoch;
+        let rows = &mut self.rows;
         let result = (|| {
             certificate.ok_or("division modifier source writer certificate unavailable")?;
-            if let Some(observed) =
-                reads.and_then(|reads| reads.root(kind, owner, receiver, accumulator, certificate))
-            {
+            if let Some(observed) = reads.and_then(|reads| {
+                reads.root(kind, owner, receiver, accumulator, certificate, filter_epoch)
+            }) {
                 for row in &observed.rows {
                     count = row
                         .ordinal
                         .checked_add(1)
                         .ok_or("division modifier source ordinal overflow")?;
-                    self.rows.insert(Arc::clone(row))?;
+                    rows.insert(Arc::clone(row))?;
                 }
                 return observed.result;
             }
-            modifier_breakdown::source_nodes(memory, accumulator, |ordinal, node| {
+            let record = |ordinal: u32, node| {
                 count = ordinal
                     .checked_add(1)
                     .ok_or("division modifier source ordinal overflow")?;
-                self.rows.insert(Arc::new(DivisionPanelSourceRow {
+                rows.insert(Arc::new(DivisionPanelSourceRow {
                     kind,
                     owner,
                     ordinal,
                     node: Some(node),
                     reason: Vec::new(),
                 }))
-            })
+            };
+            match filter {
+                Some(filter) => modifier_breakdown::source_nodes_filtered(
+                    memory,
+                    accumulator,
+                    |key| filter.keep(key),
+                    record,
+                ),
+                None => modifier_breakdown::source_nodes(memory, accumulator, record),
+            }
         })();
         if let Err(reason) = result {
             operands::refused();
@@ -884,9 +982,15 @@ impl Store {
         if self.world_epoch != world_epoch {
             let settling_owned = self.settling_owned;
             let settling_availability = self.settling_availability;
+            let key_filter_table = self.key_filter_table;
+            let key_filter = self.key_filter.take();
+            let key_filter_epoch = self.key_filter_epoch;
             self.forget();
             self.settling_owned = settling_owned;
             self.settling_availability = settling_availability;
+            self.key_filter_table = key_filter_table;
+            self.key_filter = key_filter;
+            self.key_filter_epoch = key_filter_epoch;
             self.world_epoch = world_epoch;
         }
         self.turn = self.turn.wrapping_add(1);
@@ -914,6 +1018,7 @@ impl Store {
         let countries = if self.settling_owned {
             None
         } else {
+            self.refresh_key_filter(memory, base);
             Some(ccountry::Reader::new(memory, base, state)?)
         };
         let mut roster = None;
@@ -943,6 +1048,7 @@ impl Store {
                 if !root_seen {
                     self.root_prepared(
                         memory,
+                        base,
                         0,
                         country.id as u64,
                         country.pointer,
@@ -1011,7 +1117,7 @@ impl Store {
                         return Err("division source commander identity mismatch");
                     }
                     if !leader_root_seen {
-                        self.root_prepared(memory, kind, handle, receiver, accumulator, reads)?;
+                        self.root_prepared(memory, base, kind, handle, receiver, accumulator, reads)?;
                         if let Some(entry) = self.leaders.get_mut(&receiver)
                             && entry.0 == self.turn
                             && entry.1 == handle
@@ -3150,5 +3256,100 @@ mod tests {
         assert_eq!(changed.changed.len(), 1);
         assert_eq!(changed.ranges.len(), 1);
         assert_eq!(changed.changed[0].node.as_ref().unwrap().values[0].raw, -7);
+    }
+
+    #[test]
+    fn store_filters_panel_source_trees_by_modifier_category_and_context_keys() {
+        use engine_native_parts::modifier_definition as def;
+        let _serial = serial(&MEMBERSHIP_TEST);
+        struct Sparse(std::collections::BTreeMap<usize, u8>);
+        impl Sparse {
+            fn put_u32(&mut self, at: usize, value: u32) {
+                for (i, byte) in value.to_le_bytes().into_iter().enumerate() {
+                    self.0.insert(at + i, byte);
+                }
+            }
+            fn put_u64(&mut self, at: usize, value: u64) {
+                for (i, byte) in value.to_le_bytes().into_iter().enumerate() {
+                    self.0.insert(at + i, byte);
+                }
+            }
+            fn zero(&mut self, at: usize, len: usize) {
+                for i in 0..len {
+                    self.0.entry(at + i).or_insert(0);
+                }
+            }
+        }
+        impl Memory for Sparse {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                for (i, byte) in output.iter_mut().enumerate() {
+                    let Some(&value) = self.0.get(&(address + i)) else {
+                        return false;
+                    };
+                    *byte = value;
+                }
+                true
+            }
+        }
+        let base = 0_usize;
+        let table_at = 0x10_000_usize;
+        let count = engine_executable::modifier_keys::ATTRITION + 2;
+        let mut world = Sparse(std::collections::BTreeMap::new());
+        world.zero(table_at, count as usize * def::STRIDE);
+        world.put_u64(base + def::TABLE_RVA.0, table_at as u64);
+        world.put_u32(base + def::TABLE_RVA.0 + 8, count);
+        world.put_u32(base + def::TABLE_RVA.0 + 12, count);
+        let register = |world: &mut Sparse, index: u32, mask: u32| {
+            let row = table_at + index as usize * def::STRIDE;
+            world.put_u32(row + def::INDEX, index);
+            world.put_u32(row + def::TOKEN, index + 1);
+            world.put_u32(row + def::CATEGORY_MASK, mask);
+        };
+        let dropped_key = 1_u32;
+        let army_key = 2_u32;
+        let context_key = engine_executable::modifier_keys::ATTRITION;
+        let missing_key = count + 5;
+        assert!(army_key < context_key);
+        register(&mut world, dropped_key, 0);
+        register(&mut world, army_key, ARMY_CATEGORY_MASK);
+        register(&mut world, context_key, 0);
+
+        let root = 0x100_usize;
+        let entries = 0x800_usize;
+        world.zero(root, 0x200);
+        world.put_u64(root, entries as u64);
+        world.put_u32(root + 8, 4);
+        world.put_u32(root + 12, 4);
+        world.put_u64(root + 0x48 + 24, 15);
+        for (i, (key, raw)) in [
+            (dropped_key, 10_i64),
+            (army_key, 20),
+            (context_key, 30),
+            (missing_key, 40),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            world.put_u64(entries + i * 16, u64::from(key));
+            world.put_u64(entries + i * 16 + 8, raw as u64);
+        }
+
+        let mut store = Store::default();
+        store.refresh_key_filter(&world, base);
+        assert!(store.key_filter_for(base).is_some());
+        assert!(store.allocated_bytes() > 0);
+        store
+            .root_with_observation(&world, base, 0, 7, 0x900, root, Some((1, 1)), None)
+            .unwrap();
+        let rows = store.rows.finish().unwrap();
+        let kept: Vec<_> = rows.changed[0]
+            .node
+            .as_ref()
+            .unwrap()
+            .values
+            .iter()
+            .map(|v| (v.key, v.raw))
+            .collect();
+        assert_eq!(kept, vec![(army_key, 20), (context_key, 30), (missing_key, 40)]);
     }
 }

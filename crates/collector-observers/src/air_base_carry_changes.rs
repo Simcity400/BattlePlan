@@ -81,7 +81,7 @@ pub fn record_work(work: &Work) {
 
 pub struct Watches {
     registry: WatchRegistry,
-    calls: [AtomicU64; SITES],
+    calls: collector_primitives::asymmetric::CallCounters<SITES>,
     unnamed: AtomicU64,
     capacities: AtomicU64,
     hooks: AtomicBool,
@@ -105,7 +105,7 @@ impl Watches {
     pub const fn new() -> Self {
         Self {
             registry: WatchRegistry::new(),
-            calls: [const { AtomicU64::new(0) }; SITES],
+            calls: collector_primitives::asymmetric::CallCounters::new(),
             unnamed: AtomicU64::new(0),
             capacities: AtomicU64::new(0),
             hooks: AtomicBool::new(false),
@@ -136,7 +136,7 @@ impl Watches {
 
     #[inline]
     pub fn notify_site(&self, site: usize, first: usize) -> Notification<'_> {
-        self.calls[site].fetch_add(1, Ordering::Relaxed);
+        self.calls.bump(site);
         match MUTATIONS[site].1.handle() {
             Some(offset) => self.notify(handle(offset, first)),
             None => self.registry.notify(MEMBERSHIP as usize),

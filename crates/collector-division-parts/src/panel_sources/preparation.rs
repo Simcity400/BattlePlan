@@ -44,6 +44,7 @@ pub(super) struct RootRead {
     receiver: usize,
     accumulator: usize,
     certificate: Option<(u64, u64)>,
+    filter_epoch: u64,
     pub rows: RootRows,
     pub result: Result<(), &'static str>,
     ready: bool,
@@ -54,6 +55,7 @@ impl Default for RootRead {
             receiver: 0,
             accumulator: 0,
             certificate: None,
+            filter_epoch: 0,
             rows: RootRows::default(),
             result: Ok(()),
             ready: false,
@@ -255,6 +257,8 @@ impl NativeReads {
         state: usize,
         store: &Store,
         boundary: &owned::Boundary,
+        key_filter: Option<&engine_native_parts::modifier_definition::CategoryFilter>,
+        key_filter_epoch: u64,
         can_settle_owned: bool,
         is_admitted: bool,
         seed: &DivisionSeed,
@@ -275,6 +279,8 @@ impl NativeReads {
                 self.capture_root(
                     memory,
                     store,
+                    key_filter,
+                    key_filter_epoch,
                     0,
                     country.id as u64,
                     country.pointer,
@@ -288,6 +294,8 @@ impl NativeReads {
                 self.capture_root(
                     memory,
                     store,
+                    key_filter,
+                    key_filter_epoch,
                     if hq { 2 } else { 1 },
                     handle,
                     receiver,
@@ -346,10 +354,13 @@ impl NativeReads {
             }
         }
     }
+    #[expect(clippy::too_many_arguments, reason = "internal root staging")]
     fn capture_root(
         &mut self,
         memory: &impl Memory,
         store: &Store,
+        key_filter: Option<&engine_native_parts::modifier_definition::CategoryFilter>,
+        key_filter_epoch: u64,
         kind: u8,
         owner: u64,
         receiver: usize,
@@ -420,8 +431,9 @@ impl NativeReads {
         read.receiver = receiver;
         read.accumulator = accumulator;
         read.certificate = certificate;
+        read.filter_epoch = key_filter_epoch;
         read.ready = true;
-        read.result = modifier_breakdown::source_nodes(memory, accumulator, |ordinal, node| {
+        let record = |ordinal: u32, node| {
             if engine_allocation::advisory(|| engine_allocation::reserve(&mut read.rows, 1))
                 .is_err()
             {
@@ -439,7 +451,16 @@ impl NativeReads {
                 reason: Vec::new(),
             }));
             Ok(())
-        });
+        };
+        read.result = match key_filter {
+            Some(filter) => modifier_breakdown::source_nodes_filtered(
+                memory,
+                accumulator,
+                |key| filter.keep(key),
+                record,
+            ),
+            None => modifier_breakdown::source_nodes(memory, accumulator, record),
+        };
         self.complete &= read.ready;
         index_slot.read = Some(index);
         self.roots_used += 1;
@@ -451,11 +472,13 @@ impl NativeReads {
         receiver: usize,
         accumulator: usize,
         certificate: Option<(u64, u64)>,
+        filter_epoch: u64,
     ) -> Option<&RootRead> {
         let read = self
             .roots
             .get(self.root_indices.get(&(kind, owner))?.read?)?;
         (read.ready
+            && read.filter_epoch == filter_epoch
             && certificate.is_some()
             && read.certificate == certificate
             && read.receiver == receiver
@@ -959,7 +982,7 @@ mod tests {
                 ..Store::default()
             };
             staged
-                .root_prepared(&Denied, 0, owner, receiver, root, Some(&reads))
+                .root_prepared(&Denied, 0, 0, owner, receiver, root, Some(&reads))
                 .unwrap();
             let actual = staged.rows.finish().unwrap();
             assert_eq!(
@@ -979,7 +1002,7 @@ mod tests {
                 Err("later observation refused")
             };
             staged
-                .root_with_observation(&Denied, 0, owner, receiver, root, certificate, Some(&reads))
+                .root_with_observation(&Denied, 0, 0, owner, receiver, root, certificate, Some(&reads))
                 .unwrap();
             assert!(
                 Arc::ptr_eq(&actual, &staged.rows.finish().unwrap()),
@@ -988,6 +1011,7 @@ mod tests {
             staged
                 .root_with_observation(
                     &Denied,
+                    0,
                     0,
                     owner,
                     receiver + 1,

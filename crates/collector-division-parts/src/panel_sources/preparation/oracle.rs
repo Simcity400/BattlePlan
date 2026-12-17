@@ -359,6 +359,8 @@ fn compact_source_observations_match_the_original_field_faults_and_admission() {
                     0,
                     &store,
                     &store.boundary,
+                    store.key_filter_for(0),
+                    store.key_filter_epoch,
                     store.can_settle_owned(),
                     store.admitted().is_some(),
                     seed,
