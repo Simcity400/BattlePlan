@@ -2499,9 +2499,11 @@ fn the_header_country_is_picked_from_the_recordings_countries_with_its_name() {
     use app_shell::header::*;
     let run = Run::new("header");
     let recording = run.recording("campaign");
-    let first = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(30), json!("settle"), frames(30)]]), &[]);
+    let first = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(30), json!("settle"), json!({ "snapshot": run.path("settled.json") }), frames(30)]]), &[]);
     assert!(find(&first, &format!("{HEADER}: {CHOOSE_COUNTRY}")).is_some(), "with no recorded player, the header invites a country choice");
-    assert_eq!(first["countriesAsked"], 1, "the countries of one hour are asked for once, whatever the answer");
+    let settled = run.snapshot("settled.json")["countriesAsked"].as_u64().unwrap_or(0);
+    assert!(settled >= 1, "the header asks for the recording's countries");
+    assert_eq!(first["countriesAsked"], settled, "once the recording has finished updating, the countries of one hour are not asked for again, whatever the answer; a reader replaced while its answer was on the way is asked once more before that");
     let Some(country) = first["countries"]["list"].as_array().and_then(|list| list.first()).cloned() else {
         assert!(notices(&first).iter().any(|n| n.starts_with("Couldn’t reopen the recording")), "a recording whose countries can't be read says so by name: {:?}", notices(&first));
         return;
