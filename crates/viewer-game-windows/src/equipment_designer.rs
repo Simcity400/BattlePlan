@@ -2631,14 +2631,10 @@ pub(super) fn loc_or<'a>(localisation: &'a Localisation, key: &'a str) -> String
 }
 
 fn loc_for_tag(localisation: &Localisation, tag: &str, key: &str) -> String {
-    if !tag.is_empty() {
-        let prefixed = format!("{}_{key}", tag.to_ascii_uppercase());
-        if localisation.defines(&prefixed)
-            && let Some(text) = localisation.get(&prefixed)
-            && !text.is_empty()
-        {
-            return text.to_owned();
-        }
+    if !tag.is_empty()
+        && let Some(text) = edit::variant(localisation, &format!("{}_{key}", tag.to_ascii_uppercase()))
+    {
+        return text;
     }
     loc_or(localisation, key)
 }

@@ -467,6 +467,22 @@ fn exile_badge_hover_uses_mod_values_and_counts_named_refusals() {
         Some("Mod description.")
     );
 
+    let dropped = exile_localisation().withholding(
+        "",
+        "the text is not recorded: Utility replaced localisation/english/traits_l_english.yml, and what it dropped is not recorded",
+    );
+    let out = exile_assigned(files.clone(), &dropped, &windows);
+    let tooltip = &out.values["traits"].entries[0]["exile_flag"];
+    assert_eq!(
+        tooltip.tooltip_description, None,
+        "a trait description a mod might have dropped stays withheld, never the generic one"
+    );
+    assert!(
+        out.refused().iter().any(|(reason, _)| reason.contains("Utility")),
+        "{:?}",
+        out.refused()
+    );
+
     let missing: Localisation = loc
         .iter()
         .filter(|(key, _)| *key != "HEADER")

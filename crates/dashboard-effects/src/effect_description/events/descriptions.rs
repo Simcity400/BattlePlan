@@ -690,8 +690,7 @@ impl Renderer<'_, '_, '_> {
             if self
                 .context
                 .localisation
-                .get(std::str::from_utf8(&tagged).map_err(|_| "MIO name key is not UTF-8")?)
-                .is_some()
+                .defines(std::str::from_utf8(&tagged).map_err(|_| "MIO name key is not UTF-8")?)
             {
                 return Ok(tagged);
             }

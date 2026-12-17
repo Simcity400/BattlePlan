@@ -1219,6 +1219,29 @@ pub fn holders_of(countries: &crate::State, first: i32) -> crate::State {
     crate::State::new(table)
 }
 
+pub fn missing_names(known: &[(&str, &str)], why: &str) -> crate::Names {
+    struct Missing(std::collections::BTreeMap<String, String>, String);
+    impl crate::NameSource for Missing {
+        fn lookup(&self, key: &str) -> Result<Option<String>, String> {
+            Ok(self.0.get(key).cloned())
+        }
+        fn withheld(&self, key: &str) -> Option<String> {
+            (!self.0.contains_key(key)).then(|| self.1.clone())
+        }
+        fn present(&self, _key: &str) -> Option<bool> {
+            Some(true)
+        }
+        fn holds(&self, key: &str) -> bool {
+            self.0.contains_key(key)
+        }
+        fn digest(&self, hash: &mut blake3::Hasher) {
+            hash.update(format!("{:?}{}", self.0, self.1).as_bytes());
+        }
+    }
+    let known = known.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect();
+    crate::Names::with_source(std::sync::Arc::new(Missing(known, why.to_owned())))
+}
+
 pub fn withholding_names(known: &[(&str, &str)], withheld: &[(&str, &str)]) -> crate::Names {
     struct Withholding(std::collections::BTreeMap<String, String>, std::collections::BTreeMap<String, String>);
     impl crate::NameSource for Withholding {

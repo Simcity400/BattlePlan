@@ -19,6 +19,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use dashboard_text::table_access::country_slot;
+use viewer_foundation::tooltip_text::country_description;
 use viewer_foundation::tooltip_text::country_localised;
 use viewer_foundation::tooltip_text::displayable;
 use viewer_foundation::tooltip_text::ensure_newlines;
@@ -996,8 +997,9 @@ fn assigned(
                 }
             }
             let description_key = format!("{trait_token}_desc");
-            let mut description =
-                country_localized(icons, loc, commander.country_tag, &description_key)?;
+            let description = country_description(loc, commander.country_tag, &description_key)?;
+            let mut description = displayable(icons, description)
+                .map_err(|reason| format!("localisation {description_key} holds {reason}"))?;
             if let Some(days) = timed_days(timed, item) {
                 description.push('\n');
                 description.push_str(&builtin(

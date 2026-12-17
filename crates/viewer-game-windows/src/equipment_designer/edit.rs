@@ -641,7 +641,7 @@ fn text(localisation: &Localisation, key: &str, args: &[(&str, Argument<'_>)]) -
     }
 }
 
-fn variant(localisation: &Localisation, key: &str) -> Option<String> {
+pub(super) fn variant(localisation: &Localisation, key: &str) -> Option<String> {
     localisation.defines(key).then(|| text(localisation, key, &[])).flatten()
 }
 
