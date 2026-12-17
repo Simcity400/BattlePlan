@@ -1,5 +1,5 @@
 use replay_recording::records::{CaptureStop, Cursor, Records, RecoveryNote};
-use replay_data::{BranchId, Hour, codec::Decoder, format::FormatVersion, identity::{Identity, IdentityCodec, SessionStart}, rows::TableId, scope::CaptureMode};
+use replay_data::{BranchId, Hour, codec::{Decoder, invalid}, format::FormatVersion, identity::{Identity, IdentityCodec, SessionStart}, rows::TableId, scope::CaptureMode};
 use replay_frame::branches::{BranchReason, BranchStart, Gap};
 use replay_journal::columnar_journal::{Record, Sections, Source, Witness};
 use replay_recording::{capture::{Capture, Stop}, schema::schema, control::ControlRecord};
@@ -118,10 +118,6 @@ use replay::campaign::file::{Position, ResumeState, RunEntry, SESSION_FACTS, SES
 pub mod encode_report;
 #[cfg(feature = "test-support")]
 pub mod fixtures;
-
-fn invalid(what: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, what.into())
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Committed {
