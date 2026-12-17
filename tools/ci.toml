@@ -282,7 +282,6 @@ kind = "crates"
 toolchain = "rust"
 platform = "windows"
 base = true
-dependents = false
 shared = ["tools/check-clippy.py"]
 command = ["{python}", "tools/check-clippy.py", "--against", "{base}", "--", "cargo", "clippy", "--all-targets", "--keep-going", "--no-deps", "{packages}"]
 ci-only = true
@@ -331,8 +330,8 @@ toolchain = "rust"
 platform = "windows"
 command = ["cargo", "nextest", "run", "--profile", "hosted", "--no-fail-fast", "--no-tests=pass", "{packages}"]
 report = "target/nextest/hosted/junit.xml"
-shards = 6
-partition = { package = "app-shell", seconds = 1319, limit = 3 }
+shards = 1
+partition = { package = "app-shell", count = 4 }
 warm = ["cargo", "test", "--tests", "--no-run", "--no-fail-fast", "{packages}"]
 widen = [".config/nextest.toml"]
 
@@ -345,7 +344,8 @@ toolchain = "rust"
 platform = "linux"
 command = ["xvfb-run", "--auto-servernum", "--server-args=-screen 0 1920x1080x24 -nolisten tcp -dpi 96 -noreset", "cargo", "nextest", "run", "--profile", "hosted", "--no-fail-fast", "--no-tests=pass", "{packages}"]
 report = "target/nextest/hosted/junit.xml"
-shards = 6
+shards = 1
+partition = { package = "app-shell", count = 1 }
 warm = ["cargo", "test", "--tests", "--no-run", "--no-fail-fast", "{packages}"]
 widen = [".config/nextest.toml", "tools/linux-setup.sh"]
 
@@ -357,7 +357,6 @@ kind = "crates"
 toolchain = "rust"
 platform = "linux"
 base = true
-dependents = false
 shared = ["tools/check-clippy.py"]
 command = ["{python}", "tools/check-clippy.py", "--against", "{base}", "--", "cargo", "clippy", "--all-targets", "--keep-going", "--no-deps", "{packages}"]
 ci-only = true

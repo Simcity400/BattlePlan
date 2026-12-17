@@ -5,13 +5,11 @@ usage: python tools/ci.py check [--base REF]
        python tools/ci.py job --tier TIER --group GROUP --jobs NAMES --base REF [--exact-base] [--everything] [--shard AT/COUNT]
        python tools/ci.py times --target DIR
        python tools/ci.py warm --cache NAME --target DIR
-       python tools/ci.py weights --timings HTML --junit XML [--out FILE]
 
 GitHub's hosted CI (.github/workflows/ci.yml) is the only test runner and the only gate. Its
 `changes` job gives each job its gate from the files alone and writes the matrix of legs; each leg
 runs `job` for its group, or for its share of a sharded job. `times` prepares a target folder
-restored from a cache, and `warm` fills one for the cache. `weights` writes the measured crate
-costs the legs are balanced by, from a cold run's timings and test report. `check` is a quick run
+restored from a cache, and `warm` fills one for the cache. `check` is a quick run
 here before a push for jobs a change touches that compile and test nothing. Exit 0 on success,
 1 on a failure, 2 when a job that should have run could not.
 """
@@ -51,8 +49,6 @@ BUILT_FROM = "ci-built-from"
 SETTLED = 946684800
 UNIFIED = frozenset({"cfg(all(windows))", 'cfg(all(target_os = "linux"))'})
 UNIFY = "test-unify"
-WEIGHTS = ROOT / "tools" / "ci-weights.json"
-LEG_SLACK = 180
 GROUP_CACHE = "group-"
 DRAFT_SKIPS = {"rust-test", "rust-linux"}
 WINDOWS_SHADER_COMPILER = ("dxcompiler.dll", "dxil.dll")
@@ -219,8 +215,7 @@ def stage_shader_compiler(folders, log, root=ROOT, env=None):
 @dataclass(frozen=True)
 class Partition:
     package: str
-    seconds: int
-    limit: int
+    count: int
 
 
 @dataclass(frozen=True)
@@ -240,7 +235,6 @@ class Job:
     report: str
     shards: int
     warm: tuple
-    dependents: bool
     manifest: str
     package: str
     definition: str
@@ -277,9 +271,9 @@ def load_pipeline(text):
         partition = table.get("partition")
         if partition is not None:
             if (not isinstance(partition, dict) or not isinstance(partition.get("package"), str) or not partition["package"]
-                    or any(type(partition.get(key)) is not int or partition[key] < 1 for key in ("seconds", "limit"))):
-                raise SystemExit(f"tools/ci.toml: job {table['name']}: partition needs a package, positive seconds and limit")
-            partition = Partition(partition["package"], partition["seconds"], partition["limit"])
+                    or type(partition.get("count")) is not int or partition["count"] < 1):
+                raise SystemExit(f"tools/ci.toml: job {table['name']}: partition needs a package and a positive count")
+            partition = Partition(partition["package"], partition["count"])
         plat_name = table.get("platform", "")
         plat_table = platforms.get(plat_name)
         skipped_plat = platforms.get(plat_table["skip_portable_of"]) if plat_table and plat_table.get("skip_portable_of") else None
@@ -291,7 +285,7 @@ def load_pipeline(text):
             group=table.get("group", ""), whole=tuple(table.get("whole", ())), base=table.get("base", False),
             widen=tuple(table.get("widen", ())),
             report=table.get("report", ""),
-            shards=table.get("shards", 0), warm=tuple(table.get("warm", ())), dependents=table.get("dependents", True),
+            shards=table.get("shards", 0), warm=tuple(table.get("warm", ())),
             manifest=table.get("manifest", ""), package=table.get("package", ""),
             platform=plat_name, partition=partition,
             definition=json.dumps([table, data["toolchain"].get(table["toolchain"]), groups.get(table.get("group")),
@@ -302,11 +296,11 @@ def load_pipeline(text):
         problems += [] if job.command else ["command"]
         problems += [f"group {job.group!r}"] if job.group not in groups else []
         problems += ["name, used twice"] if job.name in {known.name for known in jobs} else []
-        problems += [f"shards {job.shards!r}, a positive count for a crates or command job"] if "shards" in table and (
-            job.kind == "files" or type(job.shards) is not int or job.shards < 1) else []
+        problems += [f"shards {job.shards!r}, a positive count for a command job or 1 for a crates job"] if "shards" in table and (
+            job.kind == "files" or type(job.shards) is not int or job.shards < 1 or job.kind == "crates" and job.shards != 1) else []
         if job.kind == "command" and bool(job.shards) != ("{shard}" in job.command):
             problems.append("command, use {shard} with a shard count")
-        if job.partition and (job.kind != "crates" or "nextest" not in job.command or not job.shards or "{packages}" not in job.command):
+        if job.partition and (job.kind != "crates" or not tested(job) or not job.shards or "{packages}" not in job.command):
             problems.append("partition, use a sharded nextest crates job")
         problems += ["warm, a command for a crates job with shards or a command job"] if job.warm and (
             job.kind == "files" or job.kind == "crates" and not job.shards) else []
@@ -459,6 +453,7 @@ class Crate:
     libraries: frozenset = frozenset()
     edges: frozenset = frozenset()
     os_target_deps: bool = False
+    tests: bool = True
 
 
 def crates_from_manifests(root):
@@ -466,7 +461,9 @@ def crates_from_manifests(root):
     dependency of any kind or target, and those its library itself builds on (normal and build
     dependencies, not dev ones), read from the manifests themselves so that planning needs no Rust
     toolchain; None when the root manifest cannot be read. Its edges keep, each as (target, member,
-    library), the `[target.<target>]` table they came from ("" for none), for platform_graph. The dev-dependencies that
+    library), the `[target.<target>]` table they came from ("" for none), for platform_graph. A
+    crate has tests when its library does not say `test = false`, or it has a `[[test]]` target or
+    a `tests` folder. The dev-dependencies that
     `tools/check-feature-unification.py` generates under its `cfg(all(..))` tables are not edges, bar `test-unify`
     which they alone reach: the rest only set features on crates the member's tests already build
     through its own dependencies."""
@@ -512,8 +509,10 @@ def crates_from_manifests(root):
                     edges.add((platform, names.get(key(found)), kind != "dev-dependencies"))
         name = names[folder]
         edges = frozenset(edge for edge in edges if edge[1] not in (None, name))
+        library = "lib" in data or (path / "src" / "lib.rs").is_file()
+        tests = library and data.get("lib", {}).get("test") is not False or "test" in data or (path / "tests").is_dir()
         crates[name] = Crate(name, path.relative_to(root).as_posix(), frozenset(dep for _, dep, _ in edges),
-                             frozenset(dep for _, dep, library in edges if library), edges, os_target_deps)
+                             frozenset(dep for _, dep, library in edges if library), edges, os_target_deps, tests)
     return crates
 
 
@@ -646,72 +645,19 @@ def dependents_closure(crates, names):
     return seen
 
 
-def load_weights(crates, text):
-    """Each crate's measured cost, (build, test): the core-seconds its library build takes, and
-    its test builds and test runs, from the committed table `ci.py weights` writes, in whole
-    seconds so that a sum is exact in any order and every runner splits alike. A crate the table
-    lacks takes the median of those it has. A table that is not one, or an entry without both
-    costs as non-negative numbers, is refused, so a broken table fails the pull request that
-    commits it rather than main."""
-    try:
-        table = json.loads(text).get("crates", {}) if text else {}
-        costs = {name: (round(cost["build"]), round(cost["test"])) for name, cost in table.items()}
-    except (ValueError, TypeError, KeyError, AttributeError) as error:
-        raise SystemExit(f"tools/ci-weights.json is not a table of crate costs: {error!r}")
-    wrong = sorted(name for name, (build, test) in costs.items() if build < 0 or test < 0)
-    if wrong:
-        raise SystemExit(f"tools/ci-weights.json: negative costs for {', '.join(wrong)}")
-    known = {name: cost for name, cost in costs.items() if name in crates}
-    builds, tests = sorted(cost[0] for cost in known.values()), sorted(cost[1] for cost in known.values())
-    median = (builds[len(builds) // 2], tests[len(tests) // 2]) if known else (1, 1)
-    return {name: known.get(name, median) for name in crates}
+def tested(job):
+    """Whether a crates job runs tests, with nextest, rather than lints."""
+    return "nextest" in job.command
 
 
-def shard_crates(names, weights, needs, count):
-    """Charge each runner for its tests and once for each dirty library they need.
-    Below the busiest runner's load, prefer reusing library builds."""
-    own = {name: weights[name][1] + sum(weights[dep][0] for dep in needs[name]) for name in names}
-    loads, built, shards = [0] * count, [set() for _ in range(count)], [[] for _ in range(count)]
-    for name in sorted(names, key=lambda name: (-own[name], name)):
-        added = [weights[name][1] + sum(weights[dep][0] for dep in needs[name] - built[at]) for at in range(count)]
-        busiest = max(loads)
-        at = min(range(count), key=lambda at: (max(busiest, loads[at] + added[at]), added[at], loads[at], at))
-        loads[at] += added[at]
-        built[at] |= needs[name]
-        shards[at].append(name)
-    return [sorted(shard) for shard in shards if shard], max(loads)
-
-
-def split_options(crates, names, weights, dirty, most, partition=None):
-    """The possible runner counts and their busiest loads. Nextest can split
-    a long test run, paying its build cost on each runner. Keep other packages out of
-    that build so their binaries only link once."""
-    if not names:
-        return []
-    needs = {name: test_reach(crates, {name}) & dirty for name in names}
-
-    def plans(packages, budget):
-        if not packages:
-            yield 0, []
-        for count in range(1, min(budget, len(packages)) + 1):
-            groups, load = shard_crates(packages, weights, needs, count)
-            yield load, [(group, "") for group in groups]
-
-    if partition and partition.package in names:
-        package = partition.package
-        build, test = weights[package]
-        weights = {**weights, package: (build, max(test, partition.seconds))}
-        _, full = shard_crates([package], weights, needs, 1)
-        remaining = [name for name in names if name != package]
-        candidates = list(plans(names, most))
-        for load, split in plans(remaining, most - 2):
-            for count in range(2, min(partition.limit, most - len(split)) + 1):
-                runtime = (partition.seconds + count - 1) // count
-                pieces = [([package], f"count:{i}/{count}") for i in range(1, count + 1)]
-                candidates.append((max(load, full - partition.seconds + runtime), pieces + split))
-    else:
-        candidates = list(plans(names, most))
-    return candidates
+def test_shapes(job, crates, universe):
+    """The package selections a test job ever builds: its partition's package alone, and every
+    other crate of `universe` that has tests, together. Cargo resolves features for the packages
+    one command selects, so a build finds a restored cache fresh only when it selects exactly what
+    the cache was warmed with: a test job builds these selections and no other."""
+    testable = {name for name in universe if crates[name].tests}
+    alone = {job.partition.package} & testable if job.partition else set()
+    return [sorted(shape) for shape in (alone, testable - alone) if shape]
 
 
 @dataclass
@@ -720,8 +666,7 @@ class Context:
     workspace crates (None when the manifests could not be read), the pipeline, each job's
     definition at the base (None when the base has no readable pipeline, so every job runs),
     whether the run takes every job across everything it covers, whatever changed (main's nightly,
-    or a push to main with no green main commit to compare with), whether a crates job takes
-    every crate above a changed one rather than its direct dependents (a push to main), and the
+    or a push to main with no green main commit to compare with), and the
     workspace crates each job naming a `manifest` or a `package` builds, by job (None when they
     could not be read). `frame` is the base pipeline's settings outside its jobs (None when
     unreadable)."""
@@ -732,7 +677,6 @@ class Context:
     definitions: dict | None = None
     frame: str | None = None
     everything: bool = False
-    transitive: bool = False
     reach: dict = field(default_factory=dict)
     tracked: set | None = None
     untracked: set | None = None
@@ -748,8 +692,6 @@ class Decision:
     arguments: list = field(default_factory=list)
     whole: bool = False
     crates: list = field(default_factory=list)
-    beyond: list = field(default_factory=list)
-    dirty: frozenset = frozenset()
     shard: str = "1/1"
 
 
@@ -797,13 +739,10 @@ def decide_inputs(job, ctx):
 
 
 def decide_crates(job, ctx):
-    """The changed crates and, unless the job says `dependents = false` (Clippy: a dependent's
-    lints cannot change when its own source did not, and the tests compile it), their direct
-    dependents, or on a transitive run every crate whose library builds on a changed one and
-    every crate whose tests use one of those; the workspace when the change is wide, or on a run
-    of everything; and the crates it takes that a pull request's scope leaves out. The crates a
-    restored cache must rebuild are dirty: every crate when a toolchain file changed, or the
-    changed crates and those above them. A platform job reads the workspace as its platform builds it."""
+    """A lint job takes the changed crates: a dependent's lints cannot change when its own source
+    did not, and the tests compile it. A test job takes each of its `test_shapes` holding a crate
+    whose tests build on a changed one, whole. Either takes everything it covers when the change is
+    wide, or on a run of everything. A platform job reads the workspace as its platform builds it."""
     wide = widened(ctx, job)
     if ctx.crates is None:
         rust = wide or ctx.everything or any(path.startswith("crates/") for path in ctx.changed)
@@ -811,25 +750,20 @@ def decide_crates(job, ctx):
     crates = job_graph(ctx.crates, ctx.pipeline, job)
     owner = crate_owner(crates)
     changed = {owner(path) for path in ctx.changed} - {None}
-    dependents = {crate.name for crate in crates.values() if crate.deps & changed} if job.dependents else set()
-    toolchain = matcher(ctx.pipeline.toolchains[job.toolchain])
-    built = dependents_closure(crates, changed)
-    dirty = frozenset(crates) if any(toolchain(path) for path in ctx.changed) else frozenset(built)
-    reach = built | {crate.name for crate in crates.values() if crate.deps & built} if ctx.transitive and job.dependents else changed | dependents
     universe = (platform_crates(ctx.crates, ctx.pipeline.platforms[job.platform], ctx.pipeline.platforms, ctx.os_specific)
                 if job.platform else set(crates))
-    selected = (universe if wide else reach) & universe
-    if not selected and not ctx.everything:
-        return Decision(job, "skipped", "no crate changed since the base")
-    if ctx.everything:
-        selected = universe
-    beyond = [] if wide else sorted(selected - changed - dependents)
     wide = wide or ctx.everything
-    notes = (["workspace-wide"] if wide else []) + ([f"{len(beyond)} beyond a pull request's scope"] if beyond else [])
-    detail = f"{len(selected)} crates" + (f" ({'; '.join(notes)})" if notes else "")
+    if tested(job):
+        selected = {name for shape in test_shapes(job, crates, universe)
+                    if wide or any(test_reach(crates, {member}) & changed for member in shape) for name in shape}
+    else:
+        selected = universe if wide else changed & universe
+    if not selected:
+        return Decision(job, "skipped", "no crate changed since the base")
     names = sorted(selected)
-    arguments = ["--workspace"] if wide and not job.platform else [arg for name in names for arg in ("-p", name)]
-    return Decision(job, "run", detail, arguments, crates=names, beyond=beyond, dirty=dirty)
+    detail = f"{len(names)} crates" + (" (workspace-wide)" if wide else "")
+    arguments = ["--workspace"] if wide and not job.platform and not tested(job) else [arg for name in names for arg in ("-p", name)]
+    return Decision(job, "run", detail, arguments, crates=names)
 
 
 def expand(command, values, batch=None):
@@ -898,7 +832,7 @@ def changed_since(base):
     return set(z(git("diff", "--name-only", "--no-renames", "-z", base))) | set(z(git("ls-files", "-o", "--exclude-standard", "-z")))
 
 
-def failure_report(report, beyond=()):
+def failure_report(report):
     """The pass and failure counts and the start of each failed test's output from nextest's JUnit report."""
     try:
         root = ElementTree.fromstring(report)
@@ -930,13 +864,9 @@ def failure_report(report, beyond=()):
     if timings:
         slowest = sorted(timings, reverse=True)[:5]
         lines.append("Slowest tests: " + ", ".join(f"{test} ({seconds:.1f}s)" for seconds, test in slowest))
-    outside = [test for test, _ in failures if test.split(" ", 1)[0].split("::", 1)[0] in beyond]
-    if outside:
-        lines.append(f"{len(outside)} of the failures are in crates beyond a pull request's scope (the changed crates and their"
-                     " direct dependents): only this run tests them")
     for test, output in failures:
         shown = output.splitlines()
-        lines += [f"--- FAIL {test}" + (" (beyond a pull request's scope)" if test in outside else ""), *shown[:SHOWN_LINES]]
+        lines += [f"--- FAIL {test}", *shown[:SHOWN_LINES]]
         lines += [f"    ({len(shown) - SHOWN_LINES} more lines)"] if len(shown) > SHOWN_LINES else []
     return lines
 
@@ -1026,7 +956,7 @@ class Runner:
             else:
                 code = self.execute(expand(command, values), log)
             if report and report.is_file() and code in (0, NEXTEST_TESTS_FAILED):
-                lines = failure_report(report.read_text(encoding="utf-8", errors="replace"), set(decision.beyond))
+                lines = failure_report(report.read_text(encoding="utf-8", errors="replace"))
                 if lines is not None:
                     log.with_suffix(".failures.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
         seconds = time.monotonic() - started
@@ -1138,8 +1068,7 @@ def ratchet_base(base):
 def plan(tier, base_ref, exact=False, everything=False):
     """The decisions for a tier against the merge base with `base_ref`, or against `base_ref`
     itself when `exact` (main compares with its last green commit, which a force-push may have
-    dropped), from the files alone; a tier after the first takes every crate above a changed one,
-    and `everything` takes every job across everything it covers."""
+    dropped), from the files alone; `everything` takes every job across everything it covers."""
     pipeline = load_pipeline(PIPELINE.read_text(encoding="utf-8"))
     if tier not in pipeline.tiers:
         sys.exit(f"tools/ci.toml has no tier {tier!r}")
@@ -1174,8 +1103,7 @@ def plan(tier, base_ref, exact=False, everything=False):
     changed = diff_no_renames | untracked
     ctx = Context(tree, changed, crates, pipeline,
                   None if at_base is None else {job.name: job.definition for job in at_base.jobs},
-                  None if at_base is None else at_base.frame, everything=everything,
-                  transitive=tier != pipeline.tiers[0], reach=reach,
+                  None if at_base is None else at_base.frame, everything=everything, reach=reach,
                   tracked=tracked, untracked=untracked, diff_no_renames=diff_no_renames,
                   os_specific=os_specific)
     decisions = [decide(job, ctx, tier) for job in pipeline.jobs]
@@ -1225,20 +1153,15 @@ def unplanned_outcomes(planned, decisions):
     return failures
 
 
-def committed_weights():
-    """The committed table of measured crate costs, as HEAD has it on every runner."""
-    return git("show", "HEAD:tools/ci-weights.json", check=False)
-
-
 def split_digest(split):
     return hashlib.sha256(json.dumps(split).encode()).hexdigest()[:12]
 
 
-def plan_shards(pipeline, decisions, crates, table):
-    """Use the fewest runners within LEG_SLACK of each job's best time. Both platforms
-    must finish, so a faster test job can use the slower one's time without adding a wait."""
-    shards, options = {}, []
-    weights = load_weights(crates or {}, table)
+def plan_shards(decisions):
+    """Each sharded job's runners. A command job has the count it names. A crates job has its
+    partition's package on `count` runners, each running its share of that package's tests when
+    there are several, and one runner for every other crate."""
+    shards = {}
     for decision in decisions:
         job = decision.job
         if decision.state != "run" or not job.shards:
@@ -1246,18 +1169,13 @@ def plan_shards(pipeline, decisions, crates, table):
         if job.kind == "command":
             shards[job.name] = dict.fromkeys(f"{at}/{job.shards}" for at in range(1, job.shards + 1))
         elif decision.crates:
-            graph = job_graph(crates, pipeline, job)
-            choices = split_options(graph, decision.crates, weights, decision.dirty, job.shards, job.partition)
-            options.append((job, choices, min(load for load, _ in choices)))
-    test_time = max((best for job, _, best in options if "nextest" in job.command), default=0)
-    for job, choices, best in options:
-        limit = best + LEG_SLACK
-        if "nextest" in job.command:
-            limit = max(limit, test_time)
-        viable = ((load, split) for load, split in choices if load <= limit)
-        _, split = min(viable, key=lambda item: (len(item[1]), item[0]))
-        digest = split_digest(split)
-        shards[job.name] = {f"{at}/{len(split)}/{digest}": part for at, part in enumerate(split, 1)}
+            alone = job.partition.package if job.partition and job.partition.package in decision.crates else None
+            rest = [name for name in decision.crates if name != alone]
+            count = job.partition.count if alone else 0
+            split = [([alone], f"count:{at}/{count}" if count > 1 else "") for at in range(1, count + 1)]
+            split += [(rest, "")] if rest else []
+            digest = split_digest(split)
+            shards[job.name] = {f"{at}/{len(split)}/{digest}": part for at, part in enumerate(split, 1)}
     return shards
 
 
@@ -1272,14 +1190,14 @@ def caches(pipeline):
     return sorted({leg_cache(job) for job in pipeline.jobs if job.warm})
 
 
-def matrix_legs(pipeline, decisions, crates, table):
+def matrix_legs(pipeline, decisions):
     """One leg per shard. A group's ordinary checks can share its Clippy runner."""
     def needs(group, key="setup"):
         return {f"needs_{need.replace('-', '_')}": True for need in pipeline.groups[group].get(key, [])}
     jobs_by_name = {job.name: job for job in pipeline.jobs}
-    has_nextest = lambda names: any("nextest" in jobs_by_name[n].command for n in names if n in jobs_by_name)
+    has_nextest = lambda names: any(tested(jobs_by_name[n]) for n in names if n in jobs_by_name)
     groups, legs, lint = {}, [], {}
-    shards = plan_shards(pipeline, decisions, crates, table)
+    shards = plan_shards(decisions)
     for decision in decisions:
         if decision.state != "run":
             continue
@@ -1321,9 +1239,7 @@ def changes(args):
     ctx, _, decisions, base = plan(args.tier, args.base, exact=args.exact_base, everything=args.everything)
     for decision in decisions:
         print(f"  {decision.state:8} {decision.job.name:22} {decision.job.group:8} {decision.detail}")
-    table = committed_weights()
-    load_weights({}, table)
-    matrix = matrix_legs(ctx.pipeline, decisions, ctx.crates, table)
+    matrix = matrix_legs(ctx.pipeline, decisions)
     held = [leg for leg in matrix if set(leg["jobs"].split()) & DRAFT_SKIPS] if args.draft else []
     if held:
         matrix = [leg for leg in matrix if leg not in held]
@@ -1344,8 +1260,8 @@ def changes(args):
     return 0
 
 
-def take_shard(pipeline, decisions, shard, crates, table, planned=None):
-    shards = plan_shards(pipeline, decisions, crates, table)
+def take_shard(decisions, shard, planned=None):
+    shards = plan_shards(decisions)
     if planned is not None:
         decisions = [d for d in decisions if d.job.name in planned]
     sharded = [d for d in decisions if d.state == "run" and d.job.shards]
@@ -1382,7 +1298,7 @@ def job_group(args):
         sys.exit(f"planned jobs outside group {args.group}: {', '.join(wrong)}")
     outcomes = unplanned_outcomes(planned, decisions)
     if args.shard:
-        decisions, refused = take_shard(ctx.pipeline, decisions, args.shard, ctx.crates, committed_weights(), planned)
+        decisions, refused = take_shard(decisions, args.shard, planned)
         if refused:
             return report(outcomes + refused, f"group {args.group} shard {args.shard}")
     else:
@@ -1502,41 +1418,9 @@ def rust_unchanged(source, pipeline, jobs):
     return not any(rust(path) for path in z(git("diff", "--name-only", "--no-renames", "-z", source, "HEAD")))
 
 
-def warm_packages(meta, names):
-    """Cover the test dependencies with as few throwaway test programs as possible.
-    Only a selected root builds its dev-dependencies. Cargo's graph includes the
-    third-party packages and feature pins absent from the planner's workspace graph."""
-    members = set(meta["workspace_members"])
-    roots = {p["name"]: p["id"] for p in meta["packages"] if p["id"] in members and p["name"] in names
-             and any(target["test"] for target in p["targets"])}
-    nodes = {node["id"]: node["deps"] for node in meta["resolve"]["nodes"]}
-
-    def dependencies(root):
-        reached, pending = set(), [root]
-        while pending:
-            package = pending.pop()
-            for dep in nodes[package]:
-                if dep["pkg"] in reached:
-                    continue
-                if package != root and all(kind["kind"] == "dev" for kind in dep["dep_kinds"]):
-                    continue
-                reached.add(dep["pkg"])
-                pending.append(dep["pkg"])
-        return reached
-
-    needs = {name: dependencies(root) for name, root in roots.items()}
-    uncovered = set().union(*needs.values())
-    picked = []
-    while uncovered:
-        name = min(needs, key=lambda name: (-len(needs[name] & uncovered), name))
-        uncovered -= needs[name]
-        picked.append(name)
-    return sorted(picked) or sorted(names)
-
-
 def warm(name, target, github_output=None):
     """Fills a target folder for the cache `name`: runs the `warm` command of each job that
-    restores it, one after another, to build reusable dependencies, and, when
+    restores it, one after another, a test job's once for each of its `test_shapes`, and, when
     all succeed, prunes the units none of them used and names HEAD as the commit the folder was
     built from. A failed build saves nothing: its folder mixes units rebuilt at HEAD with the
     commit it named before. A folder that neither a Rust input nor a definition of those jobs
@@ -1557,22 +1441,23 @@ def warm(name, target, github_output=None):
         for job in jobs:
             names = sorted(platform_crates(crates, pipeline.platforms[job.platform], pipeline.platforms, os_specific)
                            if job.platform else crates)
-            if "nextest" in job.command and "{packages}" in job.warm:
-                host = subprocess.check_output(["rustc", "--print", "host-tuple"], text=True).strip()
-                meta = subprocess.check_output(["cargo", "metadata", "--locked", "--format-version", "1",
-                                                "--filter-platform", host], cwd=ROOT)
-                names = warm_packages(json.loads(meta), set(names))
-                print(f"warming {job.name} dependencies through {', '.join(names)}", flush=True)
-            command = expand(job.warm, {"packages": [arg for name in names for arg in ("-p", name)]}) if "{packages}" in job.warm else job.warm
-            if tuple(command[:2]) == ("cargo", "metadata"):
-                code = subprocess.run(scheduled_command(command), cwd=ROOT, stdout=subprocess.DEVNULL,
-                                      stdin=subprocess.DEVNULL).returncode
-            else:
-                with tempfile.TemporaryFile() as messages:
-                    code = subprocess.run([*scheduled_command(command), "--message-format=json-render-diagnostics"], cwd=ROOT, stdout=messages,
+            shapes = [names] if "{packages}" in job.warm else [None]
+            if tested(job) and "{packages}" in job.warm:
+                shapes = test_shapes(job, job_graph(crates, pipeline, job), names)
+                print(f"warming {job.name}: {', '.join(f'{shape[0]} alone' if len(shape) == 1 else f'{len(shape)} crates together' for shape in shapes)}", flush=True)
+            for shape in shapes:
+                command = job.warm if shape is None else expand(job.warm, {"packages": [arg for name in shape for arg in ("-p", name)]})
+                if tuple(command[:2]) == ("cargo", "metadata"):
+                    code = subprocess.run(scheduled_command(command), cwd=ROOT, stdout=subprocess.DEVNULL,
                                           stdin=subprocess.DEVNULL).returncode
-                    messages.seek(0)
-                    live |= live_units(messages.read().decode("utf-8", errors="replace"))
+                else:
+                    with tempfile.TemporaryFile() as messages:
+                        code = subprocess.run([*scheduled_command(command), "--message-format=json-render-diagnostics"], cwd=ROOT, stdout=messages,
+                                              stdin=subprocess.DEVNULL).returncode
+                        messages.seek(0)
+                        live |= live_units(messages.read().decode("utf-8", errors="replace"))
+                if code:
+                    break
             if code:
                 break
         if code == 0 and SHADER_COMPILER_JOB.get(sys.platform) == name:
@@ -1597,46 +1482,6 @@ def warm(name, target, github_output=None):
     if github_output:
         with open(github_output, "a", encoding="utf-8") as out:
             out.write(f"save={'true' if save else 'false'}\n")
-    return 0
-
-
-LIBRARY_UNITS = ("", " build-script", " build-script (run)")
-
-
-def measured_costs(timings, report, crates):
-    """name -> [build, test] core-seconds of each workspace crate in a cold `cargo test --no-run
-    --timings` report (its library and build script units are the build; its test, bin and
-    example units the test) and a nextest JUnit report of running those tests (each test's time
-    adds to its crate's test)."""
-    found = re.search(r"\bconst UNIT_DATA = ", timings)
-    if found is None:
-        raise SystemExit("the timings report has no UNIT_DATA")
-    units, _ = json.JSONDecoder().raw_decode(timings, found.end())
-    costs = {}
-    for unit in units:
-        if unit["name"] in crates:
-            costs.setdefault(unit["name"], [0.0, 0.0])[0 if unit["target"] in LIBRARY_UNITS else 1] += float(unit["duration"])
-    for suite in ElementTree.fromstring(report).iter("testsuite"):
-        name = (suite.get("name") or "").split("::", 1)[0]
-        if name in costs:
-            costs[name][1] += sum(float(case.get("time") or 0) for case in suite.iter("testcase"))
-    return costs
-
-
-def write_weights(timings, report, out):
-    """Writes the measured crate costs of a cold run into the committed table, keeping the
-    entries of crates the run did not build and dropping crates the workspace no longer has."""
-    crates = crates_from_manifests(ROOT)
-    measured = measured_costs(Path(timings).read_text(encoding="utf-8"), Path(report).read_text(encoding="utf-8"), crates)
-    try:
-        sections = json.loads(Path(out).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        sections = {}
-    table = {name: cost for name, cost in sections.get("crates", {}).items() if name in crates}
-    table.update({name: {"build": round(build, 1), "test": round(test, 1)} for name, (build, test) in measured.items()})
-    rows = ",\n".join(f"    {json.dumps(name)}: {json.dumps(table[name], sort_keys=True)}" for name in sorted(table))
-    Path(out).write_text(f'{{\n  "crates": {{\n{rows}\n  }}\n}}\n', encoding="utf-8")
-    print(f"{len(measured)} crates measured, {len(table)} in {out}; {len(crates) - len(table)} take the median")
     return 0
 
 
@@ -1669,10 +1514,6 @@ def main(argv=None):
     warming.add_argument("--cache", required=True, help="a sharded job's name, or group-NAME for a group's unsharded jobs")
     warming.add_argument("--target", required=True)
     warming.add_argument("--github-output", metavar="FILE")
-    weighing = commands.add_parser("weights", help="write the measured crate costs the legs are balanced by")
-    weighing.add_argument("--timings", required=True, help="cargo-timing.html of a cold `cargo test --no-run --timings`")
-    weighing.add_argument("--junit", required=True, help="nextest's JUnit report of running those tests")
-    weighing.add_argument("--out", default=str(WEIGHTS))
     args = parser.parse_args(argv)
     if args.command == "check":
         return check(args)
@@ -1682,8 +1523,6 @@ def main(argv=None):
         return job_group(args)
     if args.command == "times":
         return set_times(args.target)
-    if args.command == "weights":
-        return write_weights(args.timings, args.junit, args.out)
     return warm(args.cache, args.target, args.github_output)
 
 
