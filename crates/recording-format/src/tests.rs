@@ -1646,3 +1646,285 @@ fn compaction_with_unaligned_key_block_does_not_orphan_settled_key_blocks() {
     }
     let _ = Settled::of(&file).expect("settled");
 }
+
+#[test]
+fn format_3_key_major_bytes_codecs_roundtrip_merge_and_chunk_filter() {
+    use crate::writer::cycle::{Layout, layout_settled};
+
+    let mut writer = FileWriter::create(Vec::new())
+        .expect("create")
+        .with_codec(Codec::Zstd)
+        .with_rules(rules(CloseRule { r: 1000, floor: 1000, ceiling: 1000 }));
+    let cols = [
+        (ColumnKind::Bytes, Class::Hourly),
+        (ColumnKind::Bytes, Class::Hourly),
+        (ColumnKind::Bytes, Class::Hourly),
+        (ColumnKind::Bytes, Class::Hourly),
+    ];
+    let tidx = writer
+        .begin_run(RUN, start(0))
+        .expect("begin")
+        .declare(TableSpec::state(STATE, Refresh::Hourly, false, &cols));
+
+    let reason = crate::ids::StringId(1);
+    let mut expected: Vec<Vec<Vec<OwnedCell>>> = vec![Vec::new(); 4];
+    let mut cur: Vec<Vec<OwnedCell>> = vec![vec![OwnedCell::Absent; 1040]; 4];
+
+    for hour in 0..40i32 {
+        let count_keys = if hour < 10 { 1024 } else { 1030 };
+        let table = writer.run(RUN).expect("open").state(tidx).expect("state");
+        for k in 0..count_keys {
+            let ord = table.born(key_of(k));
+            if k < 8 || k >= 1024 {
+                let mut txor_val = vec![0u8; 80];
+                txor_val[0] = (k & 0xFF) as u8;
+                txor_val[1] = (hour & 0xFF) as u8;
+                txor_val[75] = ((hour + k as i32) & 0xFF) as u8;
+                let c0 = if hour == 15 && k == 1 {
+                    OwnedCell::Missing(reason)
+                } else if hour == 16 && k == 1 {
+                    OwnedCell::Absent
+                } else {
+                    OwnedCell::Bytes(txor_val)
+                };
+                table.set(ord, 0, c0.as_cell());
+                cur[0][k] = c0;
+
+                let palette = [
+                    b"alpha_modifier_payload_repeated_often".as_slice(),
+                    b"alpha_modifier_payload_variant_beta".as_slice(),
+                    b"gamma_modifier_payload_shared".as_slice(),
+                ];
+                let c1 = OwnedCell::Bytes(palette[(hour as usize + k) % palette.len()].to_vec());
+                table.set(ord, 1, c1.as_cell());
+                cur[1][k] = c1;
+
+                let mut sparse_val = vec![0x42u8; 200 + (hour as usize) * 4];
+                sparse_val[0..4].copy_from_slice(&(k as u32).to_le_bytes());
+                sparse_val[14] = (hour & 0xFF) as u8;
+                for j in 0..(hour as usize) {
+                    sparse_val[200 + j * 4] = ((j + k) & 0xFF) as u8;
+                }
+                let c2 = OwnedCell::Bytes(sparse_val);
+                table.set(ord, 2, c2.as_cell());
+                cur[2][k] = c2;
+
+                let h = (hour as u64).wrapping_mul(0x9e3779b97f4a7c15) ^ ((k as u64).wrapping_mul(0xbf58476d1ce4e5b9));
+                let mut v3 = h.to_le_bytes().to_vec();
+                if hour % 2 == 1 {
+                    v3.extend_from_slice(&(h.rotate_left(13) as u32).to_le_bytes());
+                }
+                let c3 = OwnedCell::Bytes(v3);
+                table.set(ord, 3, c3.as_cell());
+                cur[3][k] = c3;
+            }
+        }
+        writer.end_hour(RUN, hour).expect("end hour");
+        for col in 0..4 {
+            expected[col].push(cur[col][..count_keys].to_vec());
+        }
+        if hour == 12 || hour == 25 {
+            writer.commit().expect("commit");
+        }
+    }
+    writer.finish_run(RUN).expect("finish");
+
+    let input = open(writer.sink().clone());
+    let image = layout_settled(
+        &input,
+        0,
+        &Layout { codec: Codec::Zstd, budget: 8 << 20, threads: 2, chains: &[], pace: &|| true, spent: None },
+    )
+    .expect("layout_settled");
+    writer.install(image).expect("install");
+    let _ = writer.settle(&[], 0).expect("settle");
+
+    let file = open(writer.into_sink());
+    let dir = file.run_dir(RUN).expect("dir");
+    let table = table_at(&dir, STATE);
+
+    let expected_sub = [2u8, 1u8, 3u8, 0u8];
+    for col in 0..4 {
+        let col_idx = column_of(&dir, table, Field::Value(col as u16));
+        let entry0 = file.epoch_entry(&dir, table, col_idx, 0).expect("entry0").expect("present");
+        let raw0 = file.section(&entry0.parts[0].extent).expect("raw epoch");
+        let snap_range = crate::epoch::head_snapshot_range(&raw0).expect("snap range");
+        assert_eq!(raw0[snap_range.end], 3, "col {col} must use RUN_KEY_MAJOR_BYTES");
+        assert_eq!(raw0[snap_range.end + 1], expected_sub[col], "col {col} must exercise expected bytes sub-codec");
+        for hour in [0, 5, 10, 15, 16, 20, 39] {
+            let entry = file.epoch_entry(&dir, table, col_idx, hour).expect("entry").expect("present");
+            let full = file.epoch(&entry, crate::epoch::ALL_CHUNKS).expect("full epoch");
+            let mat = full.column_at(hour);
+            for k in [0usize, 1, 7, 1024, 1029] {
+                if k < expected[col][hour as usize].len() {
+                    assert_eq!(mat.get(k as u32, &full).owned(), expected[col][hour as usize][k], "full col {col} h={hour} k={k}");
+                }
+            }
+            if hour >= 10 {
+                let chunk1 = file.epoch(&entry, 1..2).expect("chunk 1");
+                let mat1 = chunk1.column_at(hour);
+                assert_eq!(mat1.get(1024, &chunk1).owned(), expected[col][hour as usize][1024], "chunk1 col {col} h={hour}");
+                assert_eq!(mat1.get(1029, &chunk1).owned(), expected[col][hour as usize][1029], "chunk1 col {col} h={hour}");
+            }
+        }
+    }
+}
+
+#[test]
+fn format_3_table_bundle_roundtrips_deduplicates_and_survives_recompaction() {
+    use crate::writer::cycle::{Layout, layout_settled};
+
+    let mut writer = FileWriter::create(Vec::new())
+        .expect("create")
+        .with_codec(Codec::Zstd)
+        .with_rules(rules(CloseRule { r: 1000, floor: 1000, ceiling: 1000 }));
+    let cols = [
+        (ColumnKind::Number, Class::Hourly),
+        (ColumnKind::Number, Class::Hourly),
+        (ColumnKind::Number, Class::Hourly),
+        (ColumnKind::Number, Class::Hourly),
+    ];
+    let tidx = writer
+        .begin_run(RUN, start(0))
+        .expect("begin")
+        .declare(TableSpec::state(STATE, Refresh::Hourly, false, &cols));
+    let reason = crate::ids::StringId(2);
+
+    for hour in 0..30i32 {
+        let table = writer.run(RUN).expect("open").state(tidx).expect("state");
+        for k in 0..32usize {
+            let ord = table.born(key_of(k));
+            table.set(ord, 0, Cell::number(i64::from(hour) * 100 + k as i64));
+            table.set(ord, 1, Cell::number(i64::from(hour) * 100 + k as i64));
+            if hour == 10 && k == 3 {
+                table.set(ord, 2, Cell::Missing(reason));
+            } else if hour % 2 == 0 {
+                table.set(ord, 2, Cell::number((k as i64) * 17 - i64::from(hour) * 5));
+            }
+            if hour == 0 {
+                table.set(ord, 3, Cell::number(999));
+            }
+        }
+        writer.end_hour(RUN, hour).expect("end hour");
+    }
+    writer.finish_run(RUN).expect("finish");
+
+    let input = open(writer.sink().clone());
+    let image = layout_settled(
+        &input,
+        0,
+        &Layout { codec: Codec::Zstd, budget: 8 << 20, threads: 2, chains: &[], pace: &|| true, spent: None },
+    )
+    .expect("layout_settled");
+    writer.install(image).expect("install");
+    let _ = writer.settle(&[], 0).expect("settle");
+
+    let first_bytes = writer.sink().clone();
+    let file = open(first_bytes.clone());
+    let dir = file.run_dir(RUN).expect("dir");
+    let table = table_at(&dir, STATE);
+
+    let mut bundle_offsets = std::collections::HashSet::new();
+    let mut bundle_slots = std::collections::HashSet::new();
+    for v in 0..4u16 {
+        let col = column_of(&dir, table, Field::Value(v));
+        let entry = file.epoch_entry(&dir, table, col, 15).expect("entry").expect("present");
+        assert_eq!(entry.parts.len(), 1);
+        let part = entry.parts[0];
+        assert!(part.slot.is_some(), "numeric column {v} should be bundled");
+        bundle_offsets.insert(part.extent.offset);
+        bundle_slots.insert(part.slot.unwrap());
+    }
+    assert_eq!(bundle_offsets.len(), 1, "all aligned numeric columns should share one bundle extent");
+    assert_eq!(bundle_slots.len(), 4, "each bundled column must get a distinct slot");
+
+    for hour in [0, 10, 15, 29] {
+        let c0 = crate::scan::column_at(&file, &dir, table, column_of(&dir, table, Field::Value(0)), hour).expect("c0").expect("present");
+        let c1 = crate::scan::column_at(&file, &dir, table, column_of(&dir, table, Field::Value(1)), hour).expect("c1").expect("present");
+        let c2 = crate::scan::column_at(&file, &dir, table, column_of(&dir, table, Field::Value(2)), hour).expect("c2").expect("present");
+        let c3 = crate::scan::column_at(&file, &dir, table, column_of(&dir, table, Field::Value(3)), hour).expect("c3").expect("present");
+        assert_eq!(c0, c1);
+        assert_eq!(c0[3], OwnedCell::Number(i64::from(hour) * 100 + 3));
+        assert_eq!(c3[0], OwnedCell::Number(999));
+        if hour == 10 {
+            assert_eq!(c2[3], OwnedCell::Missing(reason));
+        }
+    }
+
+    let image2 = layout_settled(
+        &file,
+        0,
+        &Layout { codec: Codec::Zstd, budget: 8 << 20, threads: 1, chains: &[], pace: &|| true, spent: None },
+    )
+    .expect("recompact");
+    writer.install(image2).expect("reinstall");
+    let _ = writer.settle(&[], 0).expect("resettle");
+    let second_bytes = writer.into_sink();
+    assert!(
+        second_bytes.len() <= first_bytes.len() + 4096,
+        "recompacting a bundled run must deduplicate shared bundle extents ({} vs {})",
+        second_bytes.len(),
+        first_bytes.len()
+    );
+    let file2 = open(second_bytes);
+    let dir2 = file2.run_dir(RUN).expect("dir2");
+    let c0_end = crate::scan::column_at(&file2, &dir2, table, column_of(&dir2, table, Field::Value(0)), 29).expect("c0").expect("present");
+    assert_eq!(c0_end[5], OwnedCell::Number(29 * 100 + 5));
+}
+
+#[test]
+fn format_3_multi_year_rare_epoch_and_split_keys_and_logs_roundtrip() {
+    let mut writer = FileWriter::create(Vec::new())
+        .expect("create")
+        .with_codec(Codec::Zstd)
+        .with_rules(CloseRules::LIVE);
+    let state_cols = [(ColumnKind::Number, Class::Rare)];
+    let tidx = writer
+        .begin_run(RUN, start(0))
+        .expect("begin")
+        .declare(TableSpec::state(STATE, Refresh::Static, false, &state_cols));
+    let log_table = TableId::Recorded(99);
+    let log_cols = [ColumnKind::Number, ColumnKind::Number];
+    let lidx = writer
+        .run(RUN)
+        .expect("open")
+        .declare(TableSpec::log(log_table, &log_cols));
+
+    let wide_keys = [0u128, 1, u128::from(u32::MAX), (1u128 << 64) | 7, u128::MAX, u128::MAX - 5];
+    let check_hours = [0, 100, crate::ids::HOURS_A_YEAR + 50, crate::ids::HOURS_A_YEAR * 2 + 10];
+    let last_hour = *check_hours.last().unwrap();
+    for hour in 0..=last_hour {
+        if check_hours.contains(&hour) {
+            let table = writer.run(RUN).expect("open").state(tidx).expect("state");
+            for (i, &k) in wide_keys.iter().enumerate() {
+                let ord = table.born(k);
+                if hour == 0 || (hour > 0 && i == 0) {
+                    table.set(ord, 0, Cell::number(i64::from(hour) + i as i64));
+                }
+            }
+            let log = writer.run(RUN).expect("open").log(lidx).expect("log");
+            for (i, &k) in wide_keys.iter().enumerate() {
+                log.born(k, &[Cell::number(i64::from(hour) * 10 + i as i64), Cell::number(-(i as i64) * 1000)]);
+            }
+        }
+        writer.end_hour(RUN, hour).expect("end");
+    }
+    writer.finish_run(RUN).expect("finish");
+
+    let file = open(writer.into_sink());
+    let dir = file.run_dir(RUN).expect("dir");
+    let st = table_at(&dir, STATE);
+    let col = column_of(&dir, st, Field::Value(0));
+    assert_eq!(epochs_of(&file, &dir, st, col).len(), 1, "rare low-churn column should stay in one multi-year epoch");
+    for hour in check_hours {
+        let got = crate::scan::column_at(&file, &dir, st, col, hour).expect("col").expect("present");
+        assert_eq!(got[0], OwnedCell::Number(i64::from(hour)));
+        assert_eq!(got[5], OwnedCell::Number(5));
+    }
+    let km = file.keys(&dir.tables[st]).expect("keys");
+    assert_eq!(km.keys(), &wide_keys);
+    let lg = table_at(&dir, log_table);
+    let rows = crate::scan::log_at(&file, &dir, lg, last_hour).expect("log");
+    assert_eq!(rows.len(), wide_keys.len() * check_hours.len());
+    assert_eq!(rows[4].key, u128::MAX);
+}

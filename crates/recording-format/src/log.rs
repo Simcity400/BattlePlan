@@ -2,10 +2,58 @@ use crate::bits::{Bytes, Out};
 use crate::cell::{Cell, ColumnKind, OwnedCell, State, Value, reason_of, reason_slot};
 use crate::envelope::{SectionKind, open_section, section};
 use crate::ids::{Hour, Key};
-use crate::keys::{unzig128, zig128};
+use crate::keys::{read_keys_split, write_keys_split};
 use crate::refused::Refused;
 
 const VALUE: u8 = State::Value as u8;
+const LOG_NUM_PACKED: u8 = 0;
+const LOG_NUM_VARINT: u8 = 1;
+const LOG_NUM_DELTA: u8 = 2;
+
+fn write_log_numbers(out: &mut Out, numbers: &[i64], allow_delta: bool) {
+    let packed_len = Out::pack_signed_size(numbers);
+    let varint_len = Out::zigzag_varint_size(numbers);
+    let varint_total = varint_len + Out::varint_len(varint_len as u64);
+    if allow_delta && numbers.len() >= 4 {
+        let mut deltas = Vec::with_capacity(numbers.len());
+        let mut prev = 0i64;
+        for &v in numbers {
+            deltas.push(v.wrapping_sub(prev));
+            prev = v;
+        }
+        let delta_len = Out::zigzag_varint_size(&deltas);
+        let delta_total = delta_len + Out::varint_len(delta_len as u64);
+        if delta_total < varint_total && delta_total < packed_len {
+            out.u8(LOG_NUM_DELTA);
+            out.pack_zigzag_varint(&deltas);
+            return;
+        }
+    }
+    if varint_total < packed_len {
+        out.u8(LOG_NUM_VARINT);
+        out.pack_zigzag_varint(numbers);
+    } else {
+        out.u8(LOG_NUM_PACKED);
+        out.pack_signed(numbers);
+    }
+}
+
+fn read_log_numbers(bytes: &mut Bytes<'_>, count: usize, out: &mut Vec<i64>, what: &'static str) -> Result<(), Refused> {
+    match bytes.u8()? {
+        LOG_NUM_PACKED => bytes.unpack_signed(count, out),
+        LOG_NUM_VARINT => bytes.unpack_zigzag_varint(count, out),
+        LOG_NUM_DELTA => {
+            bytes.unpack_zigzag_varint(count, out)?;
+            let mut prev = 0i64;
+            for v in out.iter_mut() {
+                prev = prev.wrapping_add(*v);
+                *v = prev;
+            }
+            Ok(())
+        }
+        _ => Err(Refused::damaged(what, "names an unknown number encoding")),
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Plane {
@@ -71,12 +119,8 @@ impl LogRows {
         let first_row = bytes.varint()?;
         let count = bytes.count()?;
         let born = read_hours(&mut bytes, count, "a log block")?;
-        let mut keys = Vec::with_capacity(count);
-        let mut previous = 0u128;
-        for _ in 0..count {
-            previous = previous.wrapping_add(unzig128(bytes.varint128()?) as u128);
-            keys.push(previous);
-        }
+        let mut keys = Vec::with_capacity(count.min(bytes.remaining()));
+        read_keys_split(&mut bytes, count, &mut keys, "a log block")?;
         let fields = bytes.count()?;
         let mut rows = LogRows { first_row, born, keys, kinds: Vec::new(), fields: Vec::new(), heap: Vec::new(), spans: Vec::new() };
         for _ in 0..fields {
@@ -87,7 +131,7 @@ impl LogRows {
                 bytes.plane(count, &mut states)?;
                 plane.states = Some(states);
             }
-            bytes.unpack_signed(count, &mut plane.numbers)?;
+            read_log_numbers(&mut bytes, count, &mut plane.numbers, "a log block")?;
             if kind == ColumnKind::Bytes {
                 for at in 0..count {
                     if plane.state(at) == VALUE {
@@ -159,7 +203,7 @@ impl Amendments {
             None
         };
         let mut numbers = Vec::with_capacity(count);
-        bytes.unpack_signed(count, &mut numbers)?;
+        read_log_numbers(&mut bytes, count, &mut numbers, "a log's amendments")?;
         let mut amendments = Amendments { hours, rows, fields, states, numbers, kinds: kinds.to_vec(), heap: Vec::new(), spans: Vec::new() };
         for at in 0..count {
             let state = amendments.states.as_ref().map_or(VALUE, |states| states[at]);
@@ -225,7 +269,7 @@ fn plane_of<'a>(cells: impl Iterator<Item = &'a OwnedCell> + Clone, kind: Column
             OwnedCell::Unrecorded | OwnedCell::Absent => 0,
         })
         .collect();
-    out.pack_signed(&numbers);
+    write_log_numbers(out, &numbers, kind == ColumnKind::Number);
     if inline_bytes && kind == ColumnKind::Bytes {
         for cell in cells {
             if let OwnedCell::Bytes(value) = cell {
@@ -281,11 +325,7 @@ impl LogBlockWriter {
         out.varint(self.first_row);
         out.varint(self.born.len() as u64);
         write_hours(&mut out, &self.born);
-        let mut previous = 0u128;
-        for &key in &self.keys {
-            out.varint128(zig128(key.wrapping_sub(previous) as i128));
-            previous = key;
-        }
+        write_keys_split(&self.keys, &mut out);
         out.varint(self.kinds.len() as u64);
         for (kind, cells) in self.kinds.iter().zip(&self.cells) {
             out.u8(kind.tag());

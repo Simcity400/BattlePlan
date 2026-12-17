@@ -26,8 +26,14 @@ const ALL_ABSENT: u8 = 2;
 const VARINT_NUMS: u8 = 4;
 
 const RUN_HOUR_MAJOR: u8 = 0;
-const RUN_KEY_MAJOR_D1: u8 = 1;
-const RUN_KEY_MAJOR_D2: u8 = 2;
+pub(crate) const RUN_KEY_MAJOR_D1: u8 = 1;
+pub(crate) const RUN_KEY_MAJOR_D2: u8 = 2;
+const RUN_KEY_MAJOR_BYTES: u8 = 3;
+
+const BYTES_KM_FBM: u8 = 0;
+const BYTES_KM_VDICT: u8 = 1;
+const BYTES_KM_TXOR: u8 = 2;
+const BYTES_KM_SPARSE: u8 = 3;
 
 const NUM_PACKED: u8 = 0;
 const NUM_VARINT_D1: u8 = 1;
@@ -35,6 +41,9 @@ const NUM_VARINT_D2: u8 = 2;
 
 const EDITS_INLINE: u8 = 0;
 const EDITS_DICT: u8 = 1;
+
+const MAX_TXOR_LEN: usize = 256;
+const MAX_VDICT_BYTES: usize = 128 << 20;
 
 fn write_snapshot_nums(out: &mut Out, dense: &[i64]) -> u8 {
     let packed_len = Out::pack_signed_size(dense);
@@ -588,6 +597,17 @@ struct PartHead {
     count: usize,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum BytesEditMode {
+    #[default]
+    Inline,
+    Dict,
+    KmFbm,
+    KmVdict,
+    KmTxor,
+    KmSparse,
+}
+
 #[derive(Debug, Default)]
 struct Run {
     groups: Vec<(Hour, usize)>,
@@ -606,7 +626,9 @@ struct Run {
     dict_fronts: Vec<u64>,
     dict_backs: Vec<u64>,
     dict_at: usize,
-    use_dict: bool,
+    bytes_mode: BytesEditMode,
+    km_spans: Vec<(u32, u32)>,
+    km_at: usize,
 }
 
 impl Run {
@@ -621,6 +643,7 @@ impl Run {
             + self.dict_ids.capacity() * 4
             + self.dict_fronts.capacity() * 8
             + self.dict_backs.capacity() * 8
+            + self.km_spans.capacity() * std::mem::size_of::<(u32, u32)>()
     }
 
     fn parse(&mut self, raw: &[u8], kind: ColumnKind, head: PartHead, filter: Option<&ChunkRange>) -> Result<(), Refused> {
@@ -638,12 +661,14 @@ impl Run {
         self.dict_ids.clear();
         self.dict_fronts.clear();
         self.dict_backs.clear();
+        self.km_spans.clear();
         self.group = 0;
         self.at = 0;
         self.numbers_read = 0;
         self.edits_at = 0;
         self.dict_at = 0;
-        self.use_dict = false;
+        self.km_at = 0;
+        self.bytes_mode = BytesEditMode::Inline;
         match mode {
             RUN_HOUR_MAJOR => {
                 let days = bytes.count()?;
@@ -765,7 +790,7 @@ impl Run {
                             bytes.unpack_varint(value_edits, &mut self.dict_fronts)?;
                             self.dict_backs.reserve(value_edits.min(bytes.remaining()));
                             bytes.unpack_varint(value_edits, &mut self.dict_backs)?;
-                            self.use_dict = true;
+                            self.bytes_mode = BytesEditMode::Dict;
                         }
                         _ => return Err(bad("names an unknown byte edit encoding")),
                     }
@@ -967,6 +992,322 @@ impl Run {
                         }
                         self.groups.push((h, i - start));
                     }
+                }
+                Ok(())
+            }
+            RUN_KEY_MAJOR_BYTES => {
+                if kind != ColumnKind::Bytes {
+                    return Err(bad("uses key-major bytes layout on a non-bytes column"));
+                }
+                let sub = bytes.u8()?;
+                let bytes_mode = match sub {
+                    BYTES_KM_FBM => BytesEditMode::KmFbm,
+                    BYTES_KM_VDICT => BytesEditMode::KmVdict,
+                    BYTES_KM_TXOR => BytesEditMode::KmTxor,
+                    BYTES_KM_SPARSE => BytesEditMode::KmSparse,
+                    _ => return Err(bad("names an unknown key-major bytes codec")),
+                };
+                self.bytes_mode = bytes_mode;
+                if bytes_mode == BytesEditMode::KmVdict {
+                    let dict_len = bytes.count()?;
+                    self.dict_spans.reserve(dict_len.min(bytes.remaining()));
+                    let mut prev_span: (u32, u32) = (0, 0);
+                    for _ in 0..dict_len {
+                        let lcp = bytes.count()?;
+                        let suffix = bytes.blob()?;
+                        if lcp > prev_span.1 as usize {
+                            return Err(bad("front-codes past previous dictionary entry"));
+                        }
+                        let entry_len = lcp.checked_add(suffix.len()).ok_or_else(|| bad("dictionary entry exceeds 4 GiB"))?;
+                        if self.dict_blob.len().checked_add(entry_len).is_none_or(|n| n > MAX_VDICT_BYTES) {
+                            return Err(bad("dictionary exceeds size limit"));
+                        }
+                        let start = u32::try_from(self.dict_blob.len()).map_err(|_| bad("dictionary exceeds 4 GiB"))?;
+                        if lcp > 0 {
+                            let ps = prev_span.0 as usize;
+                            self.dict_blob.extend_from_within(ps..ps + lcp);
+                        }
+                        self.dict_blob.extend_from_slice(suffix);
+                        let len = u32::try_from(entry_len).map_err(|_| bad("dictionary entry exceeds 4 GiB"))?;
+                        prev_span = (start, len);
+                        self.dict_spans.push(prev_span);
+                    }
+                }
+                let num_chunks = bytes.count()?;
+                let mut meta = Vec::with_capacity(num_chunks.min(bytes.remaining()));
+                let mut total = 0usize;
+                for _ in 0..num_chunks {
+                    let c_count = bytes.count()?;
+                    let c_len = bytes.count()?;
+                    total = total.checked_add(c_count).ok_or_else(|| bad("overflows change count"))?;
+                    meta.push((c_count, c_len));
+                }
+                if total != count {
+                    return Err(bad("holds another number of changes than its entry"));
+                }
+                let mut kept: Vec<(Hour, Ordinal, u8, i64, u32, u32)> = Vec::new();
+                let mut any_marked = false;
+                for (chunk_idx, &(c_count, c_len)) in meta.iter().enumerate() {
+                    let slice = bytes.raw(c_len)?;
+                    if c_count == 0 {
+                        if !slice.is_empty() {
+                            return Err(bad("has bytes in an empty chunk"));
+                        }
+                        continue;
+                    }
+                    if let Some(range) = filter
+                        && !(range.start as usize..range.end as usize).contains(&chunk_idx)
+                    {
+                        continue;
+                    }
+                    let mut cb = Bytes::new(slice);
+                    let active_keys = cb.count()?;
+                    let base_ord = chunk_idx
+                        .checked_mul(CHUNK)
+                        .and_then(|v| Ordinal::try_from(v).ok())
+                        .ok_or_else(|| bad("names a chunk out of range"))?;
+                    let mut key_counts = Vec::with_capacity(active_keys.min(c_count).min(cb.remaining()));
+                    let mut ord = base_ord;
+                    let mut key_total = 0usize;
+                    for j in 0..active_keys {
+                        let delta = cb.varint_u32()?;
+                        if j > 0 && delta == 0 {
+                            return Err(bad("names duplicate keys in a chunk"));
+                        }
+                        ord = if j == 0 {
+                            base_ord.checked_add(delta).ok_or_else(|| bad("names a key out of range"))?
+                        } else {
+                            ord.checked_add(delta).ok_or_else(|| bad("names a key out of range"))?
+                        };
+                        if (ord - base_ord) as usize >= CHUNK {
+                            return Err(bad("names a key outside its chunk"));
+                        }
+                        let kcnt = cb.count()?;
+                        if kcnt == 0 {
+                            return Err(bad("names an active key with no changes"));
+                        }
+                        key_total = key_total.checked_add(kcnt).ok_or_else(|| bad("overflows chunk count"))?;
+                        key_counts.push((ord, kcnt));
+                    }
+                    if key_total != c_count {
+                        return Err(bad("holds another number of chunk changes than its header"));
+                    }
+                    let c_marked = cb.u8()? != 0;
+                    any_marked |= c_marked;
+                    let c_plane = if c_marked { cb.raw(plane_bytes(c_count))? } else { &[] };
+                    let mut states_out = Vec::with_capacity(c_count);
+                    let mut reasons_out = Vec::new();
+                    let mut value_events = 0usize;
+                    for ci in 0..c_count {
+                        let st = if c_marked { (c_plane[ci / 4] >> ((ci % 4) * 2)) & 3 } else { VALUE };
+                        states_out.push(st);
+                        if st == VALUE {
+                            value_events += 1;
+                        } else if st == State::Missing as u8 {
+                            reasons_out.push(cb.zigzag()?);
+                        }
+                    }
+                    let mut hours_out = Vec::with_capacity(c_count);
+                    for &(_, kcnt) in &key_counts {
+                        let mut prev_h = i64::from(head.after);
+                        let mut prev_hd = 1i64;
+                        for _ in 0..kcnt {
+                            let hdd = cb.zigzag()?;
+                            let hd = prev_hd.checked_add(hdd).ok_or_else(|| bad("names an hour out of range"))?;
+                            let h_i64 = prev_h.checked_add(hd).ok_or_else(|| bad("names an hour out of range"))?;
+                            let h = Hour::try_from(h_i64).map_err(|_| bad("names an hour out of range"))?;
+                            if h <= head.after || h > head.through || h_i64 <= prev_h {
+                                return Err(bad("holds a change outside its part or out of hour order"));
+                            }
+                            prev_h = h_i64;
+                            prev_hd = hd;
+                            hours_out.push(h);
+                        }
+                    }
+
+                    let mut val_meta: Vec<(u32, u32)> = Vec::with_capacity(value_events);
+                    match bytes_mode {
+                        BytesEditMode::KmFbm => {
+                            for _ in 0..value_events {
+                                let edit_start = cb.at();
+                                let _ = cb.count()?;
+                                let _ = cb.count()?;
+                                let _ = cb.blob()?;
+                                let edit_slice = &slice[edit_start..cb.at()];
+                                let dst_start = u32::try_from(self.edits.len()).map_err(|_| bad("byte edits exceed 4 GiB"))?;
+                                let dst_len = u32::try_from(edit_slice.len()).map_err(|_| bad("byte edit exceeds 4 GiB"))?;
+                                self.edits.extend_from_slice(edit_slice);
+                                val_meta.push((dst_start, dst_len));
+                            }
+                        }
+                        BytesEditMode::KmVdict => {
+                            let dict_len = self.dict_spans.len();
+                            let mut pos = 0usize;
+                            for &(_, kcnt) in &key_counts {
+                                let mut prev_id = 0i64;
+                                for _ in 0..kcnt {
+                                    if states_out[pos] == VALUE {
+                                        let did = prev_id.checked_add(cb.zigzag()?).ok_or_else(|| bad("dictionary id overflow"))?;
+                                        let idx = usize::try_from(did).ok().filter(|&i| i < dict_len).ok_or_else(|| bad("names a dictionary entry out of range"))?;
+                                        prev_id = did;
+                                        val_meta.push((idx as u32, 0));
+                                    }
+                                    pos += 1;
+                                }
+                            }
+                        }
+                        BytesEditMode::KmTxor => {
+                            let tags = cb.raw(value_events)?;
+                            let mut xor_lens = Vec::new();
+                            let mut len_counts = [0usize; MAX_TXOR_LEN + 1];
+                            for &t in tags {
+                                match t {
+                                    0 => {
+                                        let ln = cb.count()?;
+                                        if ln == 0 || ln > MAX_TXOR_LEN {
+                                            return Err(bad("names an invalid txor length"));
+                                        }
+                                        xor_lens.push(ln);
+                                        len_counts[ln] += 1;
+                                    }
+                                    1 => {}
+                                    _ => return Err(bad("names an unknown txor tag")),
+                                }
+                            }
+                            let mut plane_slices: Vec<&[u8]> = vec![&[]; MAX_TXOR_LEN + 1];
+                            for (ln, &cnt) in len_counts.iter().enumerate() {
+                                if cnt > 0 {
+                                    let bytes_need = ln.checked_mul(cnt).ok_or_else(|| bad("txor plane overflow"))?;
+                                    plane_slices[ln] = cb.raw(bytes_need)?;
+                                }
+                            }
+                            let mut len_cursor = [0usize; MAX_TXOR_LEN + 1];
+                            let mut xi = 0usize;
+                            for &t in tags {
+                                let dst_start = u32::try_from(self.edits.len()).map_err(|_| bad("byte edits exceed 4 GiB"))?;
+                                if t == 0 {
+                                    let ln = xor_lens[xi];
+                                    xi += 1;
+                                    let item_idx = len_cursor[ln];
+                                    len_cursor[ln] = item_idx + 1;
+                                    let cnt = len_counts[ln];
+                                    let planes = plane_slices[ln];
+                                    self.edits.push(0);
+                                    for b in 0..ln {
+                                        self.edits.push(planes[b * cnt + item_idx]);
+                                    }
+                                    let dst_len = u32::try_from(1 + ln).map_err(|_| bad("byte edit exceeds 4 GiB"))?;
+                                    val_meta.push((dst_start, dst_len));
+                                } else {
+                                    let lit = cb.blob()?;
+                                    self.edits.push(1);
+                                    self.edits.extend_from_slice(lit);
+                                    let dst_len = u32::try_from(1 + lit.len()).map_err(|_| bad("byte edit exceeds 4 GiB"))?;
+                                    val_meta.push((dst_start, dst_len));
+                                }
+                            }
+                        }
+                        BytesEditMode::KmSparse => {
+                            for _ in 0..value_events {
+                                let patch_start = cb.at();
+                                let tag = cb.u8()?;
+                                match tag {
+                                    0 => {
+                                        let runs = cb.count()?;
+                                        for _ in 0..runs {
+                                            let _ = cb.count()?;
+                                            let _ = cb.blob()?;
+                                        }
+                                    }
+                                    1 => {
+                                        let _ = cb.count()?;
+                                        let _ = cb.count()?;
+                                        let _ = cb.blob()?;
+                                    }
+                                    2 => {
+                                        let ops = cb.count()?;
+                                        for _ in 0..ops {
+                                            let code = cb.varint()?;
+                                            let len = usize::try_from(code >> 1).map_err(|_| bad("sparse copy length overflow"))?;
+                                            if (code & 1) == 0 {
+                                                let _ = cb.raw(len)?;
+                                            } else {
+                                                let _ = cb.zigzag()?;
+                                            }
+                                        }
+                                    }
+                                    _ => return Err(bad("names an unknown sparse patch tag")),
+                                }
+                                let patch_slice = &slice[patch_start..cb.at()];
+                                let dst_start = u32::try_from(self.edits.len()).map_err(|_| bad("byte edits exceed 4 GiB"))?;
+                                let dst_len = u32::try_from(patch_slice.len()).map_err(|_| bad("byte edit exceeds 4 GiB"))?;
+                                self.edits.extend_from_slice(patch_slice);
+                                val_meta.push((dst_start, dst_len));
+                            }
+                        }
+                        BytesEditMode::Inline | BytesEditMode::Dict => unreachable!(),
+                    }
+                    cb.finish("a key-major bytes chunk")?;
+
+                    kept.reserve(c_count);
+                    let mut pos = 0usize;
+                    let mut ri = 0usize;
+                    let mut vi = 0usize;
+                    for &(kord, kcnt) in &key_counts {
+                        for _ in 0..kcnt {
+                            let st = states_out[pos];
+                            let (num, m0, m1) = if st == VALUE {
+                                let (a, b) = val_meta[vi];
+                                vi += 1;
+                                (0i64, a, b)
+                            } else if st == State::Missing as u8 {
+                                let r = reasons_out[ri];
+                                ri += 1;
+                                (r, 0, 0)
+                            } else {
+                                (0i64, 0, 0)
+                            };
+                            kept.push((hours_out[pos], kord, st, num, m0, m1));
+                            pos += 1;
+                        }
+                    }
+                }
+                bytes.finish("an epoch's change run")?;
+                if kept.is_empty() {
+                    self.planed = false;
+                    return Ok(());
+                }
+                kept.sort_unstable_by_key(|&(h, ord, ..)| (h, ord));
+                let n = kept.len();
+                self.ordinals.reserve(n);
+                self.planed = any_marked;
+                if any_marked {
+                    self.states.reserve(n);
+                }
+                self.numbers.reserve(n);
+                let mut i = 0usize;
+                while i < n {
+                    let h = kept[i].0;
+                    let start = i;
+                    while i < n && kept[i].0 == h {
+                        let (_, ord, st, num, m0, m1) = kept[i];
+                        self.ordinals.push(ord);
+                        if any_marked {
+                            self.states.push(st);
+                        }
+                        if carries(st) {
+                            self.numbers.push(num);
+                        }
+                        if st == VALUE {
+                            if bytes_mode == BytesEditMode::KmVdict {
+                                self.dict_ids.push(m0);
+                            } else {
+                                self.km_spans.push((m0, m1));
+                            }
+                        }
+                        i += 1;
+                    }
+                    self.groups.push((h, i - start));
                 }
                 Ok(())
             }
@@ -1193,16 +1534,232 @@ fn check_part_end(part: usize, run: &Run) -> Result<(), Refused> {
         return Ok(());
     }
     let what = if part == 0 { "an epoch" } else { "an epoch's part" };
-    if run.use_dict {
-        if run.dict_at == run.dict_ids.len() {
-            return Ok(());
+    match run.bytes_mode {
+        BytesEditMode::Inline => {
+            if run.edits_at == run.edits.len() {
+                return Ok(());
+            }
+            Err(Refused::damaged(what, format!("has {} bytes after its end", run.edits.len().saturating_sub(run.edits_at))))
         }
-        return Err(Refused::damaged(what, "has unread byte edits after its end"));
+        BytesEditMode::Dict | BytesEditMode::KmVdict => {
+            if run.dict_at == run.dict_ids.len() {
+                return Ok(());
+            }
+            Err(Refused::damaged(what, "has unread byte edits after its end"))
+        }
+        BytesEditMode::KmFbm | BytesEditMode::KmTxor | BytesEditMode::KmSparse => {
+            if run.km_at == run.km_spans.len() {
+                return Ok(());
+            }
+            Err(Refused::damaged(what, "has unread byte edits after its end"))
+        }
     }
-    if run.edits_at == run.edits.len() {
-        return Ok(());
+}
+
+fn apply_sparse_patch(prev: &[u8], raw_patch: &[u8], out: &mut Vec<u8>) -> Result<(), Refused> {
+    let bad = |detail: &'static str| Refused::damaged("a sparse byte patch", detail);
+    let mut patch = Bytes::new(raw_patch);
+    let tag = patch.u8()?;
+    out.clear();
+    match tag {
+        0 => {
+            out.extend_from_slice(prev);
+            let runs = patch.count()?;
+            let mut pos = 0usize;
+            for _ in 0..runs {
+                let skip = patch.count()?;
+                pos = pos.checked_add(skip).ok_or_else(|| bad("skips past end of value"))?;
+                let data = patch.blob()?;
+                let end = pos.checked_add(data.len()).ok_or_else(|| bad("writes past end of value"))?;
+                if end > out.len() {
+                    return Err(bad("writes past end of value"));
+                }
+                out[pos..end].copy_from_slice(data);
+                pos = end;
+            }
+        }
+        1 => {
+            let keep_front = patch.count()?;
+            let keep_back = patch.count()?;
+            let middle = patch.blob()?;
+            if keep_front.checked_add(keep_back).is_none_or(|sum| sum > prev.len()) {
+                return Err(bad("keeps more of a value than it held"));
+            }
+            out.extend_from_slice(&prev[..keep_front]);
+            out.extend_from_slice(middle);
+            out.extend_from_slice(&prev[prev.len() - keep_back..]);
+        }
+        2 => {
+            let ops = patch.count()?;
+            let mut prev_pos = 0i64;
+            for _ in 0..ops {
+                let code = patch.varint()?;
+                let len = usize::try_from(code >> 1).map_err(|_| bad("op length overflow"))?;
+                if (code & 1) == 0 {
+                    out.extend_from_slice(patch.raw(len)?);
+                } else {
+                    let delta = patch.zigzag()?;
+                    let src_i64 = prev_pos.checked_add(delta).ok_or_else(|| bad("copy offset overflow"))?;
+                    let src = usize::try_from(src_i64).map_err(|_| bad("copy offset negative"))?;
+                    let end = src.checked_add(len).ok_or_else(|| bad("copy range overflow"))?;
+                    if end > prev.len() {
+                        return Err(bad("copies past end of prior value"));
+                    }
+                    out.extend_from_slice(&prev[src..end]);
+                    prev_pos = i64::try_from(end).map_err(|_| bad("copy end overflow"))?;
+                }
+            }
+        }
+        _ => return Err(bad("names an unknown patch tag")),
     }
-    Err(Refused::damaged(what, format!("has {} bytes after its end", run.edits.len().saturating_sub(run.edits_at))))
+    patch.finish("a sparse byte patch")
+}
+
+fn apply_txor_patch(prev: &[u8], raw_patch: &[u8], out: &mut Vec<u8>) -> Result<(), Refused> {
+    let bad = |detail: &'static str| Refused::damaged("a txor byte patch", detail);
+    let (&tag, rest) = raw_patch.split_first().ok_or_else(|| bad("is empty"))?;
+    out.clear();
+    match tag {
+        0 => {
+            if rest.len() != prev.len() {
+                return Err(bad("xor length differs from prior value"));
+            }
+            out.reserve(rest.len());
+            for (&a, &b) in prev.iter().zip(rest) {
+                out.push(a ^ b);
+            }
+            Ok(())
+        }
+        1 => {
+            out.extend_from_slice(rest);
+            Ok(())
+        }
+        _ => Err(bad("names an unknown txor tag")),
+    }
+}
+
+fn apply_bytes_value(
+    mode: BytesEditMode,
+    run: &mut Run,
+    prev: &[u8],
+    out: &mut Vec<u8>,
+) -> Result<(), Refused> {
+    let bad = |detail: &'static str| Refused::damaged("an epoch's change run", detail);
+    match mode {
+        BytesEditMode::Inline => {
+            let mut edits = Bytes::new(&run.edits[run.edits_at..]);
+            let keep_front = edits.count()?;
+            let keep_back = edits.count()?;
+            let middle = edits.blob()?;
+            let consumed = edits.at();
+            if keep_front.checked_add(keep_back).is_none_or(|sum| sum > prev.len()) {
+                return Err(bad("keeps more of a value than it held"));
+            }
+            out.clear();
+            out.extend_from_slice(&prev[..keep_front]);
+            out.extend_from_slice(middle);
+            out.extend_from_slice(&prev[prev.len() - keep_back..]);
+            run.edits_at += consumed;
+            Ok(())
+        }
+        BytesEditMode::Dict => {
+            let di = run.dict_at;
+            if di >= run.dict_ids.len() {
+                return Err(bad("lacks a byte edit"));
+            }
+            run.dict_at += 1;
+            let keep_front = usize::try_from(run.dict_fronts[di]).map_err(|_| bad("keeps more of a value than it held"))?;
+            let keep_back = usize::try_from(run.dict_backs[di]).map_err(|_| bad("keeps more of a value than it held"))?;
+            let (ds, dl) = run.dict_spans[run.dict_ids[di] as usize];
+            let middle = &run.dict_blob[ds as usize..(ds + dl) as usize];
+            if keep_front.checked_add(keep_back).is_none_or(|sum| sum > prev.len()) {
+                return Err(bad("keeps more of a value than it held"));
+            }
+            out.clear();
+            out.extend_from_slice(&prev[..keep_front]);
+            out.extend_from_slice(middle);
+            out.extend_from_slice(&prev[prev.len() - keep_back..]);
+            Ok(())
+        }
+        BytesEditMode::KmFbm => {
+            let ki = run.km_at;
+            if ki >= run.km_spans.len() {
+                return Err(bad("lacks a byte edit"));
+            }
+            run.km_at += 1;
+            let (es, el) = run.km_spans[ki];
+            let mut sub = Bytes::new(&run.edits[es as usize..(es + el) as usize]);
+            let keep_front = sub.count()?;
+            let keep_back = sub.count()?;
+            let middle = sub.blob()?;
+            sub.finish("a key-major byte edit")?;
+            if keep_front.checked_add(keep_back).is_none_or(|sum| sum > prev.len()) {
+                return Err(bad("keeps more of a value than it held"));
+            }
+            out.clear();
+            out.extend_from_slice(&prev[..keep_front]);
+            out.extend_from_slice(middle);
+            out.extend_from_slice(&prev[prev.len() - keep_back..]);
+            Ok(())
+        }
+        BytesEditMode::KmVdict => {
+            let di = run.dict_at;
+            if di >= run.dict_ids.len() {
+                return Err(bad("lacks a byte edit"));
+            }
+            run.dict_at += 1;
+            let (ds, dl) = run.dict_spans[run.dict_ids[di] as usize];
+            out.clear();
+            out.extend_from_slice(&run.dict_blob[ds as usize..(ds + dl) as usize]);
+            Ok(())
+        }
+        BytesEditMode::KmTxor => {
+            let ki = run.km_at;
+            if ki >= run.km_spans.len() {
+                return Err(bad("lacks a byte edit"));
+            }
+            run.km_at += 1;
+            let (es, el) = run.km_spans[ki];
+            apply_txor_patch(prev, &run.edits[es as usize..(es + el) as usize], out)
+        }
+        BytesEditMode::KmSparse => {
+            let ki = run.km_at;
+            if ki >= run.km_spans.len() {
+                return Err(bad("lacks a byte edit"));
+            }
+            run.km_at += 1;
+            let (es, el) = run.km_spans[ki];
+            apply_sparse_patch(prev, &run.edits[es as usize..(es + el) as usize], out)
+        }
+    }
+}
+
+fn skip_bytes_value(mode: BytesEditMode, run: &mut Run) -> Result<(), Refused> {
+    let bad = |detail: &'static str| Refused::damaged("an epoch's change run", detail);
+    match mode {
+        BytesEditMode::Inline => {
+            let mut edits = Bytes::new(&run.edits[run.edits_at..]);
+            let _ = edits.count()?;
+            let _ = edits.count()?;
+            let _ = edits.blob()?;
+            run.edits_at += edits.at();
+            Ok(())
+        }
+        BytesEditMode::Dict | BytesEditMode::KmVdict => {
+            if run.dict_at >= run.dict_ids.len() {
+                return Err(bad("lacks a byte edit"));
+            }
+            run.dict_at += 1;
+            Ok(())
+        }
+        BytesEditMode::KmFbm | BytesEditMode::KmTxor | BytesEditMode::KmSparse => {
+            if run.km_at >= run.km_spans.len() {
+                return Err(bad("lacks a byte edit"));
+            }
+            run.km_at += 1;
+            Ok(())
+        }
+    }
 }
 
 fn decode_group<S: EpochSink + ?Sized>(
@@ -1215,7 +1772,6 @@ fn decode_group<S: EpochSink + ?Sized>(
     ord_range: Option<(usize, usize)>,
     sink: &mut S,
 ) -> Result<(), Refused> {
-    let bad = |detail: &'static str| Refused::damaged("an epoch's change run", detail);
     let (_, mut held) = run.groups[run.group];
     let start = run.at;
     let mut end = run.group + 1;
@@ -1240,7 +1796,8 @@ fn decode_group<S: EpochSink + ?Sized>(
                 states.clear();
                 kept_deltas.clear();
                 let mut offset = 0usize;
-                for &(hour, count) in &run.groups[run.group..end] {
+                for gi in run.group..end {
+                let (hour, count) = run.groups[gi];
                     let mut kept = 0usize;
                     for i in 0..count {
                         let idx = start + offset + i;
@@ -1320,10 +1877,10 @@ fn decode_group<S: EpochSink + ?Sized>(
         }
         ColumnKind::Bytes => {
             let Scratch { bytes_buf, .. } = scratch;
-            let use_dict = run.use_dict;
-            let mut edits = Bytes::new(if use_dict { &[] } else { &run.edits[run.edits_at..] });
+            let mode = run.bytes_mode;
             let mut offset = 0usize;
-            for &(hour, count) in &run.groups[run.group..end] {
+            for gi in run.group..end {
+                let (hour, count) = run.groups[gi];
                 for i in 0..count {
                     let at = start + offset + i;
                     let key = run.ordinals[at] as usize;
@@ -1339,51 +1896,16 @@ fn decode_group<S: EpochSink + ?Sized>(
                         && (key < lo || key >= hi)
                     {
                         if state == VALUE {
-                            if use_dict {
-                                if run.dict_at >= run.dict_ids.len() {
-                                    return Err(bad("lacks a byte edit"));
-                                }
-                                run.dict_at += 1;
-                            } else {
-                                let _ = edits.count()?;
-                                let _ = edits.count()?;
-                                let _ = edits.blob()?;
-                            }
+                            skip_bytes_value(mode, run)?;
                         }
                         continue;
                     }
-                    let mut next_edit = || -> Result<(usize, usize, &[u8]), Refused> {
-                        if use_dict {
-                            let di = run.dict_at;
-                            if di >= run.dict_ids.len() {
-                                return Err(bad("lacks a byte edit"));
-                            }
-                            run.dict_at += 1;
-                            let keep_front = usize::try_from(run.dict_fronts[di]).map_err(|_| bad("keeps more of a value than it held"))?;
-                            let keep_back = usize::try_from(run.dict_backs[di]).map_err(|_| bad("keeps more of a value than it held"))?;
-                            let (ds, dl) = run.dict_spans[run.dict_ids[di] as usize];
-                            let middle = &run.dict_blob[ds as usize..(ds + dl) as usize];
-                            Ok((keep_front, keep_back, middle))
-                        } else {
-                            let keep_front = edits.count()?;
-                            let keep_back = edits.count()?;
-                            let middle = edits.blob()?;
-                            Ok((keep_front, keep_back, middle))
-                        }
-                    };
                     if sink_prior {
                         let ordinal = key as Ordinal;
                         let cell = match State::from_bits(state) {
                             State::Value => {
-                                let (keep_front, keep_back, middle) = next_edit()?;
                                 let prev = sink.prior_bytes(ordinal).unwrap_or(&[]);
-                                if keep_front.checked_add(keep_back).is_none_or(|sum| sum > prev.len()) {
-                                    return Err(bad("keeps more of a value than it held"));
-                                }
-                                bytes_buf.clear();
-                                bytes_buf.extend_from_slice(&prev[..keep_front]);
-                                bytes_buf.extend_from_slice(middle);
-                                bytes_buf.extend_from_slice(&prev[prev.len() - keep_back..]);
+                                apply_bytes_value(mode, run, prev, bytes_buf)?;
                                 Cell::Value(Value::Bytes(bytes_buf))
                             }
                             State::Missing => Cell::Missing(reason_of(raw)),
@@ -1405,17 +1927,11 @@ fn decode_group<S: EpochSink + ?Sized>(
                     let number = if state != VALUE {
                         raw
                     } else {
-                        let (keep_front, keep_back, middle) = next_edit()?;
-                        if keep_front.checked_add(keep_back).is_none_or(|sum| sum > old_len as usize) {
-                            return Err(bad("keeps more of a value than it held"));
-                        }
+                        let prev = &prior.heap[old_start as usize..(old_start + old_len) as usize];
+                        apply_bytes_value(mode, run, prev, bytes_buf)?;
                         let begin = prior.heap.len();
-                        let start = old_start as usize;
-                        let end = start + old_len as usize;
-                        prior.heap.extend_from_within(start..start + keep_front);
-                        prior.heap.extend_from_slice(middle);
-                        prior.heap.extend_from_within(end - keep_back..end);
-                        prior.spans.push((begin as u32, (prior.heap.len() - begin) as u32));
+                        prior.heap.extend_from_slice(bytes_buf);
+                        prior.spans.push((begin as u32, bytes_buf.len() as u32));
                         (prior.spans.len() - 1) as i64
                     };
                     if prior.states[key] == VALUE {
@@ -1429,9 +1945,6 @@ fn decode_group<S: EpochSink + ?Sized>(
                     }
                 }
                 offset += count;
-            }
-            if !use_dict {
-                run.edits_at += edits.at();
             }
         }
     }
@@ -1672,6 +2185,132 @@ pub struct ChangeRun {
     marked: bool,
     numbers: Vec<i64>,
     edits: Out,
+}
+
+fn apply_fbm_slice(prev: &[u8], edit_slice: &[u8], out: &mut Vec<u8>) -> bool {
+    let mut er = Bytes::new(edit_slice);
+    let (Ok(front), Ok(back), Ok(mid)) = (er.count(), er.count(), er.blob()) else {
+        return false;
+    };
+    if er.remaining() != 0 || front.checked_add(back).is_none_or(|sum| sum > prev.len()) {
+        return false;
+    }
+    out.clear();
+    out.extend_from_slice(&prev[..front]);
+    out.extend_from_slice(mid);
+    out.extend_from_slice(&prev[prev.len() - back..]);
+    true
+}
+
+fn encode_sparse_patch(prev: &[u8], next: &[u8], fbm_slice: &[u8], out: &mut Out) {
+    if prev.len() == next.len() && !next.is_empty() {
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        let mut i = 0usize;
+        while i < next.len() {
+            if prev[i] == next[i] {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < next.len() && prev[i] != next[i] {
+                i += 1;
+            }
+            if let Some(last) = runs.last_mut()
+                && start <= last.1 + 2
+            {
+                last.1 = i;
+            } else {
+                runs.push((start, i));
+            }
+        }
+        let mut est = 1 + Out::varint_len(runs.len() as u64);
+        let mut pos = 0usize;
+        for &(s, e) in &runs {
+            let len = e - s;
+            est += Out::varint_len((s - pos) as u64) + Out::varint_len(len as u64) + len;
+            pos = e;
+        }
+        if est < 1 + fbm_slice.len() {
+            out.u8(0);
+            out.varint(runs.len() as u64);
+            let mut pos = 0usize;
+            for (s, e) in runs {
+                out.varint((s - pos) as u64);
+                out.blob(&next[s..e]);
+                pos = e;
+            }
+            return;
+        }
+    } else if prev.len() >= 24 && next.len() >= 24 && fbm_slice.len() >= 32 {
+        let front = prev.iter().zip(next).take_while(|(a, b)| a == b).count();
+        let mut ops: Vec<(bool, usize, usize)> = Vec::new();
+        let mut p_cur = front;
+        let mut n_cur = front;
+        if front > 0 {
+            ops.push((true, 0, front));
+        }
+        let mut matched_bytes = front;
+        while n_cur < next.len() && p_cur < prev.len() {
+            let mut best: Option<(usize, usize, usize)> = None;
+            let search_n = (next.len() - n_cur).min(32);
+            let search_p = (prev.len() - p_cur).min(32);
+            if search_n >= 16 && search_p >= 16 {
+                'find: for dn in 0..=search_n.saturating_sub(16).min(16) {
+                    let needle = &next[n_cur + dn..n_cur + dn + 16];
+                    for dp in 0..=search_p.saturating_sub(16).min(16) {
+                        if &prev[p_cur + dp..p_cur + dp + 16] == needle {
+                            let mut ml = 16;
+                            while n_cur + dn + ml < next.len()
+                                && p_cur + dp + ml < prev.len()
+                                && next[n_cur + dn + ml] == prev[p_cur + dp + ml]
+                            {
+                                ml += 1;
+                            }
+                            best = Some((dn, dp, ml));
+                            break 'find;
+                        }
+                    }
+                }
+            }
+            match best {
+                Some((dn, dp, ml)) => {
+                    if dn > 0 {
+                        ops.push((false, n_cur, dn));
+                    }
+                    ops.push((true, p_cur + dp, ml));
+                    matched_bytes += ml;
+                    n_cur += dn + ml;
+                    p_cur += dp + ml;
+                }
+                None => break,
+            }
+        }
+        if n_cur < next.len() {
+            ops.push((false, n_cur, next.len() - n_cur));
+        }
+        if matched_bytes > front + 16 {
+            let mut cand = Out::new();
+            cand.u8(2);
+            cand.varint(ops.len() as u64);
+            let mut prev_pos = 0i64;
+            for (is_copy, pos, len) in ops {
+                if is_copy {
+                    cand.varint(((len as u64) << 1) | 1);
+                    cand.zigzag(pos as i64 - prev_pos);
+                    prev_pos = (pos + len) as i64;
+                } else {
+                    cand.varint((len as u64) << 1);
+                    cand.raw(&next[pos..pos + len]);
+                }
+            }
+            if cand.bytes.len() < 1 + fbm_slice.len() {
+                out.raw(&cand.bytes);
+                return;
+            }
+        }
+    }
+    out.u8(1);
+    out.raw(fbm_slice);
 }
 
 impl ChangeRun {
@@ -1939,8 +2578,401 @@ impl ChangeRun {
         true
     }
 
+    pub(crate) fn extract_numeric_events(&self) -> Vec<(Ordinal, Hour, u8, i64)> {
+        let mut events = Vec::with_capacity(self.keys.len());
+        let mut idx = 0usize;
+        let mut ni = 0usize;
+        for &(hour, held) in &self.groups {
+            for _ in 0..held {
+                let ord = self.keys[idx];
+                let st = self.states[idx];
+                let val = if carries(st) {
+                    let v = self.numbers[ni];
+                    ni += 1;
+                    v
+                } else {
+                    0
+                };
+                events.push((ord, hour, st, val));
+                idx += 1;
+            }
+        }
+        events
+    }
+
+    fn encode_key_major_bytes(&self, snapshot: Option<(&[u8], usize)>, out: &mut Out) -> bool {
+        let count = self.keys.len();
+        if count < 16 {
+            return false;
+        }
+        let max_key = self.keys.iter().copied().max().unwrap_or(0) as usize;
+        let num_chunks = max_key / CHUNK + 1;
+
+        let mut fbm_spans: Vec<(u32, u32)> = Vec::new();
+        {
+            let mut er = Bytes::new(&self.edits.bytes);
+            for &st in &self.states {
+                if st == VALUE {
+                    let start = er.at();
+                    let (Ok(_), Ok(_), Ok(_)) = (er.count(), er.count(), er.blob()) else {
+                        return false;
+                    };
+                    let len = er.at() - start;
+                    let (Ok(s32), Ok(l32)) = (u32::try_from(start), u32::try_from(len)) else {
+                        return false;
+                    };
+                    fbm_spans.push((s32, l32));
+                }
+            }
+            if er.remaining() != 0 {
+                return false;
+            }
+        }
+
+        let mut flat: Vec<(Ordinal, Hour, u8, i64, u32, u32)> = Vec::with_capacity(count);
+        let mut idx = 0usize;
+        let mut ni = 0usize;
+        let mut fi = 0usize;
+        for &(hour, held) in &self.groups {
+            for _ in 0..held {
+                let ord = self.keys[idx];
+                let st = self.states[idx];
+                let val = if carries(st) {
+                    let v = self.numbers[ni];
+                    ni += 1;
+                    v
+                } else {
+                    0
+                };
+                let (fs, fl) = if st == VALUE {
+                    let sp = fbm_spans[fi];
+                    fi += 1;
+                    sp
+                } else {
+                    (0, 0)
+                };
+                flat.push((ord, hour, st, val, fs, fl));
+                idx += 1;
+            }
+        }
+        flat.sort_by_key(|&(ord, hour, ..)| (ord, hour));
+
+        let mut key_spans: Vec<(Ordinal, usize, usize)> = Vec::new();
+        let mut pos = 0usize;
+        while pos < flat.len() {
+            let k = flat[pos].0;
+            let start = pos;
+            while pos < flat.len() && flat[pos].0 == k {
+                pos += 1;
+            }
+            key_spans.push((k, start, pos - start));
+        }
+        let active_keys = key_spans.len();
+        if count < active_keys.saturating_mul(2) || num_chunks > active_keys.saturating_mul(2).max(16) {
+            return false;
+        }
+
+        let mut snap_prior: Option<Prior> = None;
+        if let Some((snap_raw, snap_keys)) = snapshot {
+            let mut prior = Prior { kind: ColumnKind::Bytes, ..Prior::new() };
+            let mut sb = Bytes::new(snap_raw);
+            if prior.decode_snapshot_chunks(&mut sb, snap_keys, None).is_ok() && sb.remaining() == 0 {
+                snap_prior = Some(prior);
+            }
+        }
+
+        let mut sub_codec = BYTES_KM_FBM;
+        let mut vdict_sorted: Vec<Vec<u8>> = Vec::new();
+        let mut vdict_index: HashMap<Vec<u8>, u32> = HashMap::new();
+
+        if let Some(ref prior) = snap_prior {
+            let mut n_val = 0usize;
+            let mut same_len_small = 0usize;
+            let mut same_len_bytes = 0usize;
+            let mut same_len_diff_bytes = 0usize;
+            let mut fbm_bytes = 0usize;
+            let mut sparse_est_bytes = 0usize;
+            let mut vdict_alive = true;
+            let mut vdict_set: HashMap<Vec<u8>, ()> = HashMap::new();
+            let mut vdict_raw_bytes = 0usize;
+            let mut cur_buf = Vec::new();
+            let mut next_buf = Vec::new();
+            let mut patch_tmp = Out::new();
+            let mut replay_ok = true;
+
+            'analyze: for &(kord, start, len) in &key_spans {
+                cur_buf.clear();
+                let k = kord as usize;
+                if k < prior.states.len() && prior.states[k] == VALUE {
+                    let (ps, pl) = prior.spans.get(prior.numbers[k] as usize).copied().unwrap_or((0, 0));
+                    cur_buf.extend_from_slice(&prior.heap[ps as usize..(ps + pl) as usize]);
+                }
+                for &(_, _, st, _, fs, fl) in &flat[start..start + len] {
+                    if st != VALUE {
+                        cur_buf.clear();
+                        continue;
+                    }
+                    let edit_slice = &self.edits.bytes[fs as usize..(fs + fl) as usize];
+                    if !apply_fbm_slice(&cur_buf, edit_slice, &mut next_buf) {
+                        replay_ok = false;
+                        break 'analyze;
+                    }
+                    n_val += 1;
+                    fbm_bytes += fl as usize;
+                    if cur_buf.len() == next_buf.len() && (1..=MAX_TXOR_LEN).contains(&next_buf.len()) {
+                        same_len_small += 1;
+                        same_len_bytes += next_buf.len();
+                        same_len_diff_bytes += cur_buf.iter().zip(&next_buf).filter(|(a, b)| a != b).count();
+                    }
+                    patch_tmp.bytes.clear();
+                    encode_sparse_patch(&cur_buf, &next_buf, edit_slice, &mut patch_tmp);
+                    sparse_est_bytes += patch_tmp.bytes.len();
+                    if vdict_alive {
+                        if !vdict_set.contains_key(&next_buf) {
+                            vdict_raw_bytes += next_buf.len() + 2;
+                            vdict_set.insert(next_buf.clone(), ());
+                        }
+                        if (n_val >= 256 && vdict_set.len().saturating_mul(2) > n_val) || vdict_raw_bytes > (32 << 20) {
+                            vdict_alive = false;
+                            vdict_set.clear();
+                            vdict_set.shrink_to_fit();
+                        }
+                    }
+                    std::mem::swap(&mut cur_buf, &mut next_buf);
+                }
+            }
+
+            if replay_ok && n_val >= 16 {
+                let txor_wins = same_len_small.saturating_mul(10) >= n_val.saturating_mul(8)
+                    && same_len_bytes > 0
+                    && same_len_diff_bytes.saturating_mul(100) <= same_len_bytes.saturating_mul(35);
+                let vdict_wins = vdict_alive
+                    && !vdict_set.is_empty()
+                    && vdict_set.len().saturating_mul(2) < n_val
+                    && vdict_raw_bytes.saturating_add(n_val.saturating_mul(2)) < fbm_bytes.saturating_mul(90) / 100;
+                let sparse_wins = sparse_est_bytes < fbm_bytes.saturating_mul(88) / 100;
+
+                if txor_wins {
+                    sub_codec = BYTES_KM_TXOR;
+                } else if vdict_wins {
+                    sub_codec = BYTES_KM_VDICT;
+                    vdict_sorted = vdict_set.into_keys().collect();
+                    vdict_sorted.sort_unstable();
+                    vdict_index.reserve(vdict_sorted.len());
+                    for (i, v) in vdict_sorted.iter().enumerate() {
+                        vdict_index.insert(v.clone(), i as u32);
+                    }
+                } else if sparse_wins {
+                    sub_codec = BYTES_KM_SPARSE;
+                }
+            }
+        }
+
+        out.u8(RUN_KEY_MAJOR_BYTES);
+        out.u8(sub_codec);
+        if sub_codec == BYTES_KM_VDICT {
+            out.varint(vdict_sorted.len() as u64);
+            let mut prev: &[u8] = &[];
+            for v in &vdict_sorted {
+                let lcp = prev.iter().zip(v.iter()).take_while(|(a, b)| a == b).count();
+                out.varint(lcp as u64);
+                out.blob(&v[lcp..]);
+                prev = v;
+            }
+        }
+        out.varint(num_chunks as u64);
+
+        let mut chunk_bufs: Vec<(usize, Out)> = Vec::with_capacity(num_chunks);
+        let mut span_pos = 0usize;
+        let mut chunk_states = Vec::new();
+        let mut cur_buf = Vec::new();
+        let mut next_buf = Vec::new();
+
+        for chunk_idx in 0..num_chunks {
+            let base_ord = (chunk_idx * CHUNK) as Ordinal;
+            let end_ord = base_ord.saturating_add(CHUNK as Ordinal);
+            let span_start = span_pos;
+            let mut c_count = 0usize;
+            while span_pos < key_spans.len() && key_spans[span_pos].0 < end_ord {
+                c_count += key_spans[span_pos].2;
+                span_pos += 1;
+            }
+            let mut cb = Out::new();
+            if c_count == 0 {
+                chunk_bufs.push((0, cb));
+                continue;
+            }
+            let chunk_keys = &key_spans[span_start..span_pos];
+            cb.varint(chunk_keys.len() as u64);
+            let mut prev_ord = base_ord;
+            for (j, &(kord, _, kcnt)) in chunk_keys.iter().enumerate() {
+                let delta = if j == 0 { kord - base_ord } else { kord - prev_ord };
+                cb.varint(u64::from(delta));
+                cb.varint(kcnt as u64);
+                prev_ord = kord;
+            }
+            chunk_states.clear();
+            chunk_states.reserve(c_count);
+            let mut c_marked = false;
+            for &(_, start, len) in chunk_keys {
+                for &(_, _, st, ..) in &flat[start..start + len] {
+                    c_marked |= st != VALUE;
+                    chunk_states.push(st);
+                }
+            }
+            cb.u8(u8::from(c_marked));
+            if c_marked {
+                cb.plane(&chunk_states);
+                for &(_, start, len) in chunk_keys {
+                    for &(_, _, st, val, ..) in &flat[start..start + len] {
+                        if st == State::Missing as u8 {
+                            cb.zigzag(val);
+                        }
+                    }
+                }
+            }
+            for &(_, start, len) in chunk_keys {
+                let mut prev_h = i64::from(self.first);
+                let mut prev_hd = 1i64;
+                for &(_, h, ..) in &flat[start..start + len] {
+                    let h_i64 = i64::from(h);
+                    let hd = h_i64 - prev_h;
+                    cb.zigzag(hd - prev_hd);
+                    prev_h = h_i64;
+                    prev_hd = hd;
+                }
+            }
+
+            match sub_codec {
+                BYTES_KM_FBM => {
+                    for &(_, start, len) in chunk_keys {
+                        for &(_, _, st, _, fs, fl) in &flat[start..start + len] {
+                            if st == VALUE {
+                                cb.raw(&self.edits.bytes[fs as usize..(fs + fl) as usize]);
+                            }
+                        }
+                    }
+                }
+                BYTES_KM_VDICT => {
+                    let prior = snap_prior.as_ref().expect("snapshot decoded");
+                    for &(kord, start, len) in chunk_keys {
+                        cur_buf.clear();
+                        let k = kord as usize;
+                        if k < prior.states.len() && prior.states[k] == VALUE {
+                            let (ps, pl) = prior.spans.get(prior.numbers[k] as usize).copied().unwrap_or((0, 0));
+                            cur_buf.extend_from_slice(&prior.heap[ps as usize..(ps + pl) as usize]);
+                        }
+                        let mut prev_id = 0i64;
+                        for &(_, _, st, _, fs, fl) in &flat[start..start + len] {
+                            if st != VALUE {
+                                cur_buf.clear();
+                                continue;
+                            }
+                            let edit_slice = &self.edits.bytes[fs as usize..(fs + fl) as usize];
+                            apply_fbm_slice(&cur_buf, edit_slice, &mut next_buf);
+                            let did = i64::from(*vdict_index.get(&next_buf).expect("value in dictionary"));
+                            cb.zigzag(did - prev_id);
+                            prev_id = did;
+                            std::mem::swap(&mut cur_buf, &mut next_buf);
+                        }
+                    }
+                }
+                BYTES_KM_TXOR => {
+                    let prior = snap_prior.as_ref().expect("snapshot decoded");
+                    let mut tags = Vec::new();
+                    let mut xor_lens = Vec::new();
+                    let mut buckets: Vec<Vec<Vec<u8>>> = vec![Vec::new(); MAX_TXOR_LEN + 1];
+                    let mut lits: Vec<Vec<u8>> = Vec::new();
+                    for &(kord, start, len) in chunk_keys {
+                        cur_buf.clear();
+                        let k = kord as usize;
+                        if k < prior.states.len() && prior.states[k] == VALUE {
+                            let (ps, pl) = prior.spans.get(prior.numbers[k] as usize).copied().unwrap_or((0, 0));
+                            cur_buf.extend_from_slice(&prior.heap[ps as usize..(ps + pl) as usize]);
+                        }
+                        for &(_, _, st, _, fs, fl) in &flat[start..start + len] {
+                            if st != VALUE {
+                                cur_buf.clear();
+                                continue;
+                            }
+                            let edit_slice = &self.edits.bytes[fs as usize..(fs + fl) as usize];
+                            apply_fbm_slice(&cur_buf, edit_slice, &mut next_buf);
+                            if cur_buf.len() == next_buf.len() && (1..=MAX_TXOR_LEN).contains(&next_buf.len()) {
+                                let ln = next_buf.len();
+                                tags.push(0u8);
+                                xor_lens.push(ln);
+                                let xor: Vec<u8> = cur_buf.iter().zip(&next_buf).map(|(&a, &b)| a ^ b).collect();
+                                buckets[ln].push(xor);
+                            } else {
+                                tags.push(1u8);
+                                lits.push(next_buf.clone());
+                            }
+                            std::mem::swap(&mut cur_buf, &mut next_buf);
+                        }
+                    }
+                    cb.raw(&tags);
+                    for ln in xor_lens {
+                        cb.varint(ln as u64);
+                    }
+                    for (ln, items) in buckets.iter().enumerate() {
+                        if items.is_empty() {
+                            continue;
+                        }
+                        for b in 0..ln {
+                            for item in items {
+                                cb.u8(item[b]);
+                            }
+                        }
+                    }
+                    for lit in lits {
+                        cb.blob(&lit);
+                    }
+                }
+                BYTES_KM_SPARSE => {
+                    let prior = snap_prior.as_ref().expect("snapshot decoded");
+                    for &(kord, start, len) in chunk_keys {
+                        cur_buf.clear();
+                        let k = kord as usize;
+                        if k < prior.states.len() && prior.states[k] == VALUE {
+                            let (ps, pl) = prior.spans.get(prior.numbers[k] as usize).copied().unwrap_or((0, 0));
+                            cur_buf.extend_from_slice(&prior.heap[ps as usize..(ps + pl) as usize]);
+                        }
+                        for &(_, _, st, _, fs, fl) in &flat[start..start + len] {
+                            if st != VALUE {
+                                cur_buf.clear();
+                                continue;
+                            }
+                            let edit_slice = &self.edits.bytes[fs as usize..(fs + fl) as usize];
+                            apply_fbm_slice(&cur_buf, edit_slice, &mut next_buf);
+                            encode_sparse_patch(&cur_buf, &next_buf, edit_slice, &mut cb);
+                            std::mem::swap(&mut cur_buf, &mut next_buf);
+                        }
+                    }
+                }
+                _ => unreachable!(),
+            }
+            chunk_bufs.push((c_count, cb));
+        }
+
+        for &(c_count, ref cb) in &chunk_bufs {
+            out.varint(c_count as u64);
+            out.varint(cb.len() as u64);
+        }
+        for (_, cb) in chunk_bufs {
+            out.raw(&cb.bytes);
+        }
+        true
+    }
+
     pub fn encode(&self, kind: ColumnKind, last: Hour, out: &mut Out) {
+        self.encode_with_snapshot(kind, last, None, out);
+    }
+
+    pub(crate) fn encode_with_snapshot(&self, kind: ColumnKind, last: Hour, snapshot: Option<(&[u8], usize)>, out: &mut Out) {
         if kind == ColumnKind::Number && self.encode_key_major(out) {
+            return;
+        }
+        if kind == ColumnKind::Bytes && self.encode_key_major_bytes(snapshot, out) {
             return;
         }
         out.u8(RUN_HOUR_MAJOR);
@@ -2535,7 +3567,7 @@ impl SnapshotBuilder {
 
 pub fn encode_epoch(kind: ColumnKind, first: Hour, last: Hour, keys: usize, snapshot: &[u8], run: &ChangeRun) -> Vec<u8> {
     let mut run_out = Out::new();
-    run.encode(kind, last, &mut run_out);
+    run.encode_with_snapshot(kind, last, Some((snapshot, keys)), &mut run_out);
     let mut out = Out::new();
     out.bytes.reserve_exact(1 + 48 + snapshot.len() + run_out.bytes.len());
     out.u8(SectionKind::Epoch.tag());
@@ -2551,7 +3583,7 @@ pub fn encode_epoch(kind: ColumnKind, first: Hour, last: Hour, keys: usize, snap
 }
 
 pub fn encode_epoch_owned(kind: ColumnKind, first: Hour, last: Hour, keys: usize, mut snapshot: Vec<u8>, run: &ChangeRun) -> Vec<u8> {
-    let (header, run_bytes) = encode_epoch_parts(kind, first, last, keys, snapshot.len(), run);
+    let (header, run_bytes) = encode_epoch_parts(kind, first, last, keys, &snapshot, run);
     let hdr_len = header.len();
     let snap_len = snapshot.len();
     snapshot.reserve_exact(hdr_len + run_bytes.len());
@@ -2562,9 +3594,9 @@ pub fn encode_epoch_owned(kind: ColumnKind, first: Hour, last: Hour, keys: usize
     snapshot
 }
 
-pub(crate) fn encode_epoch_parts(kind: ColumnKind, first: Hour, last: Hour, keys: usize, snapshot_len: usize, run: &ChangeRun) -> (Vec<u8>, Vec<u8>) {
+pub(crate) fn encode_epoch_parts(kind: ColumnKind, first: Hour, last: Hour, keys: usize, snapshot: &[u8], run: &ChangeRun) -> (Vec<u8>, Vec<u8>) {
     let mut run_out = Out::new();
-    run.encode(kind, last, &mut run_out);
+    run.encode_with_snapshot(kind, last, Some((snapshot, keys)), &mut run_out);
     let mut header = Out::new();
     header.u8(SectionKind::Epoch.tag());
     header.u8(kind.tag());
@@ -2572,7 +3604,7 @@ pub(crate) fn encode_epoch_parts(kind: ColumnKind, first: Hour, last: Hour, keys
     header.varint((last - first) as u64);
     header.varint(keys as u64);
     header.varint(run.len() as u64);
-    header.varint(snapshot_len as u64);
+    header.varint(snapshot.len() as u64);
     (header.bytes, run_out.bytes)
 }
 
@@ -2610,42 +3642,100 @@ pub(crate) struct StoredRun {
 
 pub(crate) fn stored_run(raw: &[u8]) -> Result<StoredRun, Refused> {
     let head = raw.first() == Some(&SectionKind::Epoch.tag());
-    let (kind, after, through, start, count) = if head {
+    let (kind, after, through, start, count, snap_info) = if head {
         let mut bytes = open_section(SectionKind::Epoch, raw)?;
         let kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| Refused::damaged("an epoch", "names an unknown column kind"))?;
         let first = bytes.hour()?;
         let through = Hour::try_from(i64::from(first) + i64::from(bytes.varint_u32()?)).map_err(|_| Refused::damaged("an epoch", "ends out of range"))?;
-        bytes.count()?;
+        let keys_n = bytes.count()?;
         let count = bytes.count()?;
-        let snapshot = bytes.count()?;
-        bytes.raw(snapshot)?;
-        (kind, first, through, bytes.at(), count)
+        let snap_len = bytes.count()?;
+        let snap_start = bytes.at();
+        bytes.raw(snap_len)?;
+        (kind, first, through, bytes.at(), count, Some((snap_start..bytes.at(), keys_n)))
     } else {
         let mut bytes = open_section(SectionKind::EpochPart, raw)?;
         let kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| Refused::damaged("an epoch's part", "names an unknown column kind"))?;
         let after = bytes.hour()?;
         let through = Hour::try_from(i64::from(after) + i64::from(bytes.varint_u32()?)).map_err(|_| Refused::damaged("an epoch's part", "ends out of range"))?;
         let count = bytes.count()?;
-        (kind, after, through, bytes.at(), count)
+        (kind, after, through, bytes.at(), count, None)
     };
     let mut parsed = Run::default();
     parsed.parse(raw, kind, PartHead { start, after, through, count }, None)?;
     let groups = parsed.groups.iter().map(|&(hour, held)| (hour, held as u32)).collect();
-    let keys = parsed.ordinals;
-    let states = if parsed.planed { parsed.states } else { vec![VALUE; count] };
+    let keys = parsed.ordinals.clone();
+    let states = if parsed.planed { parsed.states.clone() } else { vec![VALUE; count] };
     let marked = parsed.planed;
-    let numbers = parsed.numbers;
-    let edits = if parsed.use_dict {
-        let mut expanded = Out::new();
-        for i in 0..parsed.dict_ids.len() {
-            let (ds, dl) = parsed.dict_spans[parsed.dict_ids[i] as usize];
-            expanded.varint(parsed.dict_fronts[i]);
-            expanded.varint(parsed.dict_backs[i]);
-            expanded.blob(&parsed.dict_blob[ds as usize..(ds + dl) as usize]);
+    let numbers = parsed.numbers.clone();
+    let edits = match parsed.bytes_mode {
+        BytesEditMode::Inline => Out { bytes: std::mem::take(&mut parsed.edits) },
+        BytesEditMode::Dict => {
+            let mut expanded = Out::new();
+            for i in 0..parsed.dict_ids.len() {
+                let (ds, dl) = parsed.dict_spans[parsed.dict_ids[i] as usize];
+                expanded.varint(parsed.dict_fronts[i]);
+                expanded.varint(parsed.dict_backs[i]);
+                expanded.blob(&parsed.dict_blob[ds as usize..(ds + dl) as usize]);
+            }
+            expanded
         }
-        expanded
-    } else {
-        Out { bytes: parsed.edits }
+        BytesEditMode::KmFbm => {
+            let mut expanded = Out::new();
+            for &(es, el) in &parsed.km_spans {
+                expanded.raw(&parsed.edits[es as usize..(es + el) as usize]);
+            }
+            expanded
+        }
+        BytesEditMode::KmVdict | BytesEditMode::KmTxor | BytesEditMode::KmSparse => {
+            let (snap_range, snap_keys) = snap_info.ok_or_else(|| Refused::damaged("an epoch's part", "uses a head-only bytes codec"))?;
+            let mut prior = Prior { kind: ColumnKind::Bytes, ..Prior::new() };
+            let mut sb = Bytes::new(&raw[snap_range]);
+            prior.decode_snapshot_chunks(&mut sb, snap_keys, None)?;
+            sb.finish("an epoch's snapshot")?;
+            let mut expanded = Out::new();
+            let mut next_buf = Vec::new();
+            let mode = parsed.bytes_mode;
+            for i in 0..count {
+                let k = keys[i] as usize;
+                let st = states[i];
+                if k >= prior.numbers.len() {
+                    prior.numbers.resize(k + 1, 0);
+                    prior.states.resize(k + 1, ABSENT);
+                }
+                let (old_start, old_len) = if prior.states[k] == VALUE {
+                    prior.spans.get(prior.numbers[k] as usize).copied().unwrap_or((0, 0))
+                } else {
+                    (0, 0)
+                };
+                if st == VALUE {
+                    let prev = &prior.heap[old_start as usize..(old_start + old_len) as usize];
+                    apply_bytes_value(mode, &mut parsed, prev, &mut next_buf)?;
+                    let front = next_buf.iter().zip(prev).take_while(|(a, b)| a == b).count();
+                    let back = next_buf[front..].iter().rev().zip(prev[front..].iter().rev()).take_while(|(a, b)| a == b).count();
+                    expanded.varint(front as u64);
+                    expanded.varint(back as u64);
+                    expanded.blob(&next_buf[front..next_buf.len() - back]);
+                    if prior.states[k] == VALUE {
+                        prior.dead = prior.dead.saturating_add(old_len as usize);
+                    }
+                    let begin = prior.heap.len();
+                    prior.heap.extend_from_slice(&next_buf);
+                    prior.spans.push((begin as u32, next_buf.len() as u32));
+                    prior.numbers[k] = (prior.spans.len() - 1) as i64;
+                    prior.states[k] = VALUE;
+                    if prior.dead >= 64 * 1024 && prior.dead.saturating_mul(2) > prior.heap.len() {
+                        prior.compact();
+                    }
+                } else {
+                    if prior.states[k] == VALUE {
+                        prior.dead = prior.dead.saturating_add(old_len as usize);
+                    }
+                    prior.states[k] = st;
+                }
+            }
+            expanded
+        }
     };
     Ok(StoredRun { kind, after, through, run: ChangeRun { first: after, groups, keys, states, marked, numbers, edits } })
 }

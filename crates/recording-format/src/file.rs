@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::cell::{Cell, ColumnKind};
@@ -17,6 +18,45 @@ use crate::refused::Refused;
 
 pub type FactLoader = Arc<dyn Fn() -> std::io::Result<Vec<u8>> + Send + Sync>;
 
+const BUNDLE_CACHE_ENTRIES: usize = 8;
+const BUNDLE_CACHE_BYTES: usize = 8 << 20;
+
+#[derive(Default)]
+struct BundleCache {
+    entries: VecDeque<(u64, Arc<Vec<u8>>)>,
+    bytes: usize,
+}
+
+impl BundleCache {
+    fn get(&mut self, offset: u64) -> Option<Arc<Vec<u8>>> {
+        let pos = self.entries.iter().position(|(off, _)| *off == offset)?;
+        let item = self.entries.remove(pos)?;
+        let hit = Arc::clone(&item.1);
+        self.entries.push_back(item);
+        Some(hit)
+    }
+
+    fn insert(&mut self, offset: u64, raw: Arc<Vec<u8>>) {
+        let size = raw.len();
+        if size > BUNDLE_CACHE_BYTES {
+            return;
+        }
+        if let Some(pos) = self.entries.iter().position(|(off, _)| *off == offset)
+            && let Some((_, old)) = self.entries.remove(pos)
+        {
+            self.bytes = self.bytes.saturating_sub(old.len());
+        }
+        while self.entries.len() >= BUNDLE_CACHE_ENTRIES || self.bytes.saturating_add(size) > BUNDLE_CACHE_BYTES {
+            let Some((_, evicted)) = self.entries.pop_front() else {
+                break;
+            };
+            self.bytes = self.bytes.saturating_sub(evicted.len());
+        }
+        self.bytes = self.bytes.saturating_add(size);
+        self.entries.push_back((offset, raw));
+    }
+}
+
 pub struct RecordingFile {
     read: Arc<dyn ReadAt + Send + Sync>,
     format: u32,
@@ -25,6 +65,7 @@ pub struct RecordingFile {
     root: Root,
     runs: Vec<RunRef>,
     superseded: AtomicBool,
+    bundles: Mutex<BundleCache>,
 }
 
 impl RecordingFile {
@@ -46,6 +87,7 @@ impl RecordingFile {
             root,
             runs: Vec::new(),
             superseded: AtomicBool::new(false),
+            bundles: Mutex::new(BundleCache::default()),
         };
         let mut runs = match file.root.finished {
             Some(extent) => decode_run_list(&file.section(&extent)?)?,
@@ -73,6 +115,7 @@ impl RecordingFile {
             },
             runs: Vec::new(),
             superseded: AtomicBool::new(false),
+            bundles: Mutex::new(BundleCache::default()),
         }
     }
 
@@ -221,11 +264,18 @@ impl RecordingFile {
             return Ok(Some(entry.clone()));
         }
         let year = year_of(dir.start.first, hour);
-        for year in [Some(year), year.checked_sub(1)].into_iter().flatten() {
-            if let Some(Some(extent)) = held.years.get(year as usize)
-                && let Some(entry) = self.year_page(extent)?.holding(hour)
-            {
-                return Ok(Some(entry.clone()));
+        let top = (year as usize).min(held.years.len().saturating_sub(1));
+        if !held.years.is_empty() {
+            for y in (0..=top).rev() {
+                if let Some(extent) = held.years[y] {
+                    let page = self.year_page(&extent)?;
+                    if let Some(entry) = page.holding(hour) {
+                        return Ok(Some(entry.clone()));
+                    }
+                    if page.epochs.last().is_some_and(|e| e.last < hour) {
+                        break;
+                    }
+                }
             }
         }
         Ok(None)
@@ -263,13 +313,34 @@ impl RecordingFile {
         Ok(())
     }
 
-    fn read_part_into(&self, entry: &EpochEntry, index: usize, raw: &mut Vec<u8>) -> Result<(), Refused> {
-        let part = entry.parts.get(index).ok_or_else(|| differs(entry))?;
-        self.held(part.extent.read_into(&*self.read, self.revision.length, raw))?;
+    fn read_bundle(&self, extent: &Extent) -> Result<Arc<Vec<u8>>, Refused> {
+        if let Some(hit) = self.bundles.lock().unwrap_or_else(PoisonError::into_inner).get(extent.offset) {
+            return Ok(hit);
+        }
+        let mut raw = Vec::new();
+        self.held(extent.read_into(&*self.read, self.revision.length, &mut raw))?;
+        let arc = Arc::new(raw);
+        self.bundles.lock().unwrap_or_else(PoisonError::into_inner).insert(extent.offset, Arc::clone(&arc));
+        Ok(arc)
+    }
+
+    pub(crate) fn read_part_extent_into(&self, extent: &Extent, slot: Option<u16>, raw: &mut Vec<u8>) -> Result<(), Refused> {
+        match slot {
+            None => self.held(extent.read_into(&*self.read, self.revision.length, raw))?,
+            Some(slot) => {
+                let bundle = self.read_bundle(extent)?;
+                crate::bundle::extract_epoch(&bundle, slot, raw)?;
+            }
+        }
         if raw.capacity() > raw.len().max(4096).saturating_mul(4) {
             raw.shrink_to_fit();
         }
         Ok(())
+    }
+
+    fn read_part_into(&self, entry: &EpochEntry, index: usize, raw: &mut Vec<u8>) -> Result<(), Refused> {
+        let part = entry.parts.get(index).ok_or_else(|| differs(entry))?;
+        self.read_part_extent_into(&part.extent, part.slot, raw)
     }
 
     fn check_parts(entry: &EpochEntry) -> Result<Hour, Refused> {
