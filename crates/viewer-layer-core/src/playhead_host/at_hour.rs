@@ -833,6 +833,7 @@ impl HourTables {
         if whole {
             derived_moved = None;
         }
+        let _ = names_guard.seal();
         drop(names_guard);
         may_apply()?;
         let mut names_guard = names_mutex.write().unwrap_or_else(std::sync::PoisonError::into_inner);
