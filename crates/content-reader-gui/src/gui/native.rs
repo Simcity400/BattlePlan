@@ -2118,6 +2118,7 @@ fn read_layers_kept_with(layers: &ResolvedLayers, viewport: [i32; 2]) -> io::Res
     let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
     hasher.update_str("gui_windows_kept/v2");
     hasher.update_fixed(&layers.context_digest());
+    hasher.update_bytes(&content_reader_script::availability());
     hasher.update_u32(viewport[0] as u32);
     hasher.update_u32(viewport[1] as u32);
     let key = hasher.finish();

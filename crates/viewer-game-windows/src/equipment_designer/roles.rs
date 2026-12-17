@@ -4,7 +4,7 @@ use crate::{ComposedPlan, ComposedSubWindow, DEFAULT_VIEWPORT, GameWindowError, 
 use content_reader_gui::gui::native::{self, Element, Fields};
 use content_reader_key_names::equipment::{Assignment, Database, Equipment};
 use content_reader_localisation::localisation::Localisation;
-use content_reader_script::equipment_stats::category_mask;
+use super::category_mask;
 use std::collections::BTreeMap;
 use viewer_native_gui::native_gui::{Layout, Resources, lifecycle::Instance};
 

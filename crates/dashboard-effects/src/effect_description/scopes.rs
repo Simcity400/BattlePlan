@@ -241,16 +241,14 @@ impl Renderer<'_, '_, '_> {
             .map_err(|why| why.to_string())
     }
 
-    pub(super) fn is_context(&self, item: &Item) -> bool {
+    pub(super) fn is_context(&self, item: &Item) -> Result<bool, String> {
         let name = key(item);
-        !content_reader_script::effect_keys::REGISTERED_EFFECTS
-            .iter()
-            .any(|(_, native)| native.eq_ignore_ascii_case(&name))
+        Ok(content_reader_script::effect_keys::registered(name.as_bytes())?.is_none()
             && item.value.items().is_some()
             && !matches!(
                 scope::parse(&name, item.key_quoted, self.context.text.recorded()),
                 Parsed::Unknown(_)
-            )
+            ))
     }
 
     pub(super) fn context_header(
@@ -449,7 +447,7 @@ impl Renderer<'_, '_, '_> {
                 0
             }
         };
-        if body.first().is_some_and(|(child, _)| !self.indents(child)) {
+        if body.first().is_some_and(|(child, _)| self.indents(child) == Ok(false)) {
             header.clear();
         }
         let mut text = String::new();
@@ -475,7 +473,13 @@ impl Renderer<'_, '_, '_> {
         scopes: Scopes,
         indent: usize,
     ) -> Option<String> {
-        let class = self.effect_class(item)?;
+        let class = match self.effect_class(item) {
+            Ok(class) => class?,
+            Err(why) => {
+                self.refuse(&key(item), why);
+                return Some(String::new());
+            }
+        };
         let result = if let Some(kind) = iterator_kind(class.vtable) {
             self.iterator(item, scopes, indent, kind)
         } else if class.vtable == effect_identity::COLLECTION_MEMBERS {
@@ -499,8 +503,10 @@ impl Renderer<'_, '_, '_> {
     }
 
     pub(super) fn iterator_multiple(&self, item: &Item) -> bool {
-        self.effect_class(item).is_some_and(|class| {
-            iterator_kind(class.vtable).is_some() || class.vtable == effect_identity::CHARACTER_ROSTER
+        self.effect_class(item).is_ok_and(|class| {
+            class.is_some_and(|class| {
+                iterator_kind(class.vtable).is_some() || class.vtable == effect_identity::CHARACTER_ROSTER
+            })
         })
     }
 

@@ -424,7 +424,7 @@ impl Holder for Content {
             let opened = self.opened_in(&mounted)?;
             let layers = &opened.content.layers;
             let result = executable_tables::scope(opened.tables, || {
-                crate::definitions::registries().map_err(std::io::Error::other)?;
+                content_reader_script::registries().map_err(std::io::Error::other)?;
                 content_reader_politics::ideas::read_tags(layers).map(Arc::new)
             })
             .map_err(|error| format!("The recording's politics content is unreadable: {error}"));
@@ -444,7 +444,7 @@ impl Holder for Content {
             let layers = &opened.content.layers;
             let _loading = layers.loading();
             let result = executable_tables::scope(opened.tables, || {
-                crate::definitions::registries().map_err(std::io::Error::other)?;
+                content_reader_script::registries().map_err(std::io::Error::other)?;
                 let defines = content_reader_defines::defines::for_layers(layers)?;
                 let officers = crate::definitions::officers(&defines)?;
                 let ideas = content_reader_politics::ideas::read_static(layers, &officers)?;
@@ -464,7 +464,7 @@ impl Holder for Content {
             let layers = &opened.content.layers;
             let _loading = layers.loading();
             let result = executable_tables::scope(opened.tables, || {
-                crate::definitions::registries().map_err(std::io::Error::other)?;
+                content_reader_script::registries().map_err(std::io::Error::other)?;
                 let defines = content_reader_defines::defines::for_layers(layers)?;
                 let officers = crate::definitions::officers(&defines)?;
                 let (ideas, advisors, _) = content_reader_politics::ideas::read(layers, &officers)?;
@@ -487,7 +487,7 @@ impl Holder for Content {
             let opened = self.opened()?;
             let layers = &opened.content.layers;
             let result = executable_tables::scope(opened.tables, || {
-                crate::definitions::registries().map_err(std::io::Error::other)?;
+                content_reader_script::registries().map_err(std::io::Error::other)?;
                 let defines = content_reader_defines::defines::for_layers(layers)?;
                 let officers = crate::definitions::officers(&defines)?;
                 content_reader_politics::ideas::catalogue(layers, &officers)
@@ -505,7 +505,7 @@ impl Holder for Content {
             let opened = self.opened()?;
             let layers = &opened.content.layers;
             let result = executable_tables::scope(opened.tables, || {
-                crate::definitions::registries().map_err(std::io::Error::other)?;
+                content_reader_script::registries().map_err(std::io::Error::other)?;
                 let defines = content_reader_defines::defines::for_layers(layers)?;
                 let officers = crate::definitions::officers(&defines)?;
                 content_reader_politics::ideas::characters(layers, &officers)
@@ -522,7 +522,7 @@ impl Holder for Content {
             let opened = self.opened()?;
             let layers = &opened.content.layers;
             let result = executable_tables::scope(opened.tables, || {
-                crate::definitions::registries().map_err(std::io::Error::other)?;
+                content_reader_script::registries().map_err(std::io::Error::other)?;
                 content_reader_politics::names::read(layers).map(Arc::new)
             })
             .map_err(|error| format!("The recording's politics content is unreadable: {error}"));

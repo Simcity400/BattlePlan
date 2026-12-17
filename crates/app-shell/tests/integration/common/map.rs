@@ -1,14 +1,16 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 use std::sync::Arc;
 
 use dashboard_base::test_fixtures::{NamedCountry, named_frame};
+use serde_json::{Value, json};
 use replay_capture_spool::spool::Record;
 use replay_data::cadence::is_refresh;
 use replay_data::identity::Verification;
 use replay_data::rows::{
     AirSortieModifierMetadataRow, ArmyIconInputRow, CampaignRow, ClockRow, CountryCounterInputRow, CountryVisibilityRow, DivisionMovementRow, DivisionPanelStatsRow, DivisionRow, DivisionStatusRow, DivisionTemplateIconRow, DivisionTemplateRow,
     FleetCounterInputRow, FleetRow, LandCombatDetailsRow, LandCombatRow, LandCombatSideRow, LandUnitOrderRow, LexicalTokenRow, LocalPlayerRow, MapEventFamily, MapEventFamilyHealth, MapEventsRow, PacketHour,
-    ProvinceRow, ProvinceUnitOrderRow, Recorded, ReservedCountryIntelSample, ReservedCountryNamingRow, ReservedReverseVisibilityInputs, ReverseZeroVisibilityInputs, ShipCounterInputs, ShipModelRow, ShipRow, SimulationFeatureRow, StateFlagRow,
+    ProvinceRow, ProvinceUnitOrderRow, RaidCountryRow, RaidPlayerAllowedTypeRow, Recorded, ReservedCountryIntelSample, ReservedCountryNamingRow, ReservedReverseVisibilityInputs, ReverseZeroVisibilityInputs, ShipCounterInputs, ShipModelRow, ShipRow, SimulationFeatureRow, StateFlagRow,
     StateRow, TableId, TableRows, TaskForceCounterInputRow, TaskForceMapMotionRow, TaskForceRow, TemplateSubunit, UnitIntelRow, WarRelationRow, WeatherRegionRow, ZeroSubjectInputs,
 };
 use replay_frame::frame::{DecodedFrame, TableView};
@@ -28,6 +30,7 @@ const ZZA_SLOT: u32 = 7;
 const SLOTS: usize = 9;
 const SEA: u32 = 4;
 const WALKERS: u32 = 10;
+const RAID_TYPE: u32 = 31;
 const ZZA_TEMPLATE: u64 = 7;
 const ZZB_TEMPLATE: u64 = 8;
 const ATTACKER: u64 = 1;
@@ -46,17 +49,35 @@ const COUNTRIES: [NamedCountry; 2] = [
     NamedCountry { slot: 8, id: ZZB, tag: "ZZB", name_tag: "", colour: [0.75, 0.35, 0.25], group: "calm", military: 3 },
 ];
 
+const FRAME: &str = "1280x720";
+const LOADS_WITHIN_SECONDS: u32 = 120;
+const LOG_LINES: usize = 60;
+pub const PANIC: &str = "panicked at";
+
+#[derive(Default)]
+pub struct Variant<'a> {
+    pub files: &'a [(&'a str, &'a str)],
+    pub withheld: &'a [(synthetic_game::Part, &'a str)],
+    pub unrecorded: Option<&'a str>,
+    pub raid_cache: Option<&'a str>,
+}
+
 pub fn world(recording: &Path) -> synthetic_game::Built {
-    let game = synthetic_game::Installation::new("map-sweep")
+    world_with(recording, &Variant::default())
+}
+
+pub fn world_with(recording: &Path, variant: &Variant<'_>) -> synthetic_game::Built {
+    let installation = synthetic_game::Installation::new("map-sweep")
         .executable(EXECUTABLE)
         .file("localisation/languages.yml", LANGUAGES)
         .localisation("l_english", "zz_countries", &[("ZZA", "Zedland"), ("ZZB", "Bexmark")])
         .localisation("l_english", "zz_map_icons", &[("COMBAT_ICON_PROGRESS", "$VAL|%0$")])
         .with_map(&synthetic_game::Map::quarters())
         .file("common/units/zz_walkers.txt", SUB_UNITS)
-        .file("interface/zz_walkers.gfx", UNIT_ICONS)
-        .build();
-    let tables = dashboard_core::test_fixtures::game::executable().words(synthetic_game::SETTINGS.iter().map(|(key, _)| *key)).executable(EXECUTABLE).build();
+        .file("interface/zz_walkers.gfx", UNIT_ICONS);
+    let game = variant.files.iter().fold(installation, |installation, &(path, contents)| installation.file(path, contents)).build();
+    let executable = dashboard_core::test_fixtures::game::executable().words(synthetic_game::SETTINGS.iter().map(|(key, _)| *key)).executable(EXECUTABLE);
+    let tables = variant.withheld.iter().fold(executable, |executable, &(part, reason)| executable.withhold(part, reason)).build();
     engine_executable::executable_tables::enter(Some(tables));
     let gathered = content_reader_layers::gather(&content_reader_layers::GatherOptions {
         game_dir: game.game_dir.clone(),
@@ -69,22 +90,188 @@ pub fn world(recording: &Path) -> synthetic_game::Built {
     let mut identity = gathered.identity("synthetic".into(), executable.sha256, executable.size, "test".into(), [1; 32]).expect("the synthetic map installation has an identity");
     identity.verification = Verification::Verified { launcher: identity.roster(), memory: identity.roster() };
     let source = content_reader_layers::content::facts::Source { layers: &gathered.layers, withheld: Default::default(), loaded: Default::default() };
+    let recorded = variant.unrecorded.map_or_else(|| Ok(engine_executable::executable_tables::recorded::encode(tables)), |reason| Err(reason.to_owned()));
     let (pack, _) = content_reader_layers::content::facts::write(
         &source,
         &identity,
-        Ok(engine_executable::executable_tables::recorded::encode(tables)),
+        recorded,
         &game.cache_dir,
         &|| false,
         content_reader_key_names::equipment_facts::gather,
     )
     .expect("the game facts of the synthetic map installation are packed");
-    let mut records = dashboard_core::test_fixtures::records(1, (0..HOURS).map(frame).collect());
+    let mut records = dashboard_core::test_fixtures::records(1, (0..HOURS).map(|hour| raided(frame(hour), variant.raid_cache)).collect());
     let Record::SessionStart(session) = &mut records[0] else {
         unreachable!("a capture's records start with its session")
     };
     session.identity = identity;
     replay_live::fixtures::record_with_facts(recording, recorder_derive::writers(), CAMPAIGN.as_bytes(), &[records], pack).expect("the synthetic map recording is written with its game facts");
     game
+}
+
+pub struct Session {
+    pub folder: PathBuf,
+    name: &'static str,
+}
+
+impl Session {
+    pub fn new(name: &'static str) -> Self {
+        let folder = std::env::temp_dir().join(format!("battleplan-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        Self { folder, name }
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(super::battleplan());
+        command.env("BATTLEPLAN_CLI_SHIM", "1");
+        command.env("BATTLEPLAN_BUNDLED_FONTS", "1");
+        command.env("BATTLEPLAN_TEST_SHADER_CACHE", std::env::temp_dir().join("battleplan-test-shaders"));
+        command.env("BATTLEPLAN_AGENT_DIR", self.folder.join("agent"));
+        command
+    }
+
+    pub fn cli(&self, args: &[&str]) -> (Output, Value) {
+        let mut all = args.to_vec();
+        if args[0] == "app" {
+            all.extend(["--session", self.name]);
+        }
+        let output = self.command().args(&all).output().expect("the program starts");
+        let reply = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{all:?} did not reply with one JSON envelope: {e}\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)));
+        (output, reply)
+    }
+
+    pub fn ok(&self, args: &[&str]) -> Value {
+        let (output, reply) = self.cli(args);
+        assert!(output.status.success() && reply["ok"] == true, "{args:?} did not succeed: {reply:#}\nThe session's log ends:\n{}", self.log_tail());
+        let defs = app_agent::registry::defs();
+        app_agent::validate::check(&reply, &json!({ "$ref": "#/$defs/Envelope" }), &defs).unwrap_or_else(|why| panic!("{args:?}: the reply breaks the envelope schema: {why}"));
+        let command = app_agent::registry::find(reply["command"].as_str().unwrap()).unwrap();
+        app_agent::validate::check(&reply["result"], &(command.result)(), &defs).unwrap_or_else(|why| panic!("{args:?}: the result breaks the schema of {}: {why}\n{reply}", command.name));
+        reply["result"].clone()
+    }
+
+    pub fn open(&self, game: &synthetic_game::Built, recording: &Path) {
+        let profile = self.folder.join("profile");
+        let folders = platform::Folders::under(&profile, &profile);
+        let config = folders.config().expect("a profile config folder");
+        std::fs::create_dir_all(&config).unwrap();
+        let mut settings = app_state::settings::Settings::default();
+        settings.folders.game = Some(game.game_dir.clone());
+        std::fs::write(config.join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();
+        let shared = replay_settings::shared_folders::SharedFolders { user: Some(game.user_dir.clone()), ..Default::default() };
+        std::fs::write(folders.data().unwrap().join(replay_settings::shared_folders::FILE), serde_json::to_vec(&shared).unwrap()).unwrap();
+        self.ok(&["session", "start", self.name, "--size", FRAME, "--scale", "1", "--idle", "30", "--from-profile", "--data", profile.to_str().unwrap()]);
+        self.ok(&["app", "open", recording.to_str().unwrap(), "--hour", "0", "--timeout", "180"]);
+        self.ok(&["app", "show", "map", "--timeout", "60"]);
+    }
+
+    pub fn loaded(&self, hour: i32, refusals: &[(&str, &str)]) -> Value {
+        for waited in 0..=LOADS_WITHIN_SECONDS {
+            let reply = self.ok(&["app", "map", "--report"]);
+            let report = &reply["report"];
+            let refused_layers: Vec<(&str, &str)> = report["layers"].as_array().into_iter().flatten().filter_map(|layer| Some((layer["name"].as_str()?, layer["refused"].as_str()?))).collect();
+            let expected = |name: &str, why: &str| refusals.iter().any(|&(layer, part)| layer == name && why.contains(part));
+            let unexpected: Vec<String> = refused_layers.iter().filter(|&&(name, why)| !expected(name, why)).map(|(name, why)| format!("{name}: {why}")).collect();
+            assert!(
+                unexpected.is_empty(),
+                "The synthetic map refuses layers at hour {hour} that it should draw, so its installation lacks what they read or a withheld part reaches further than the layer that needs it:\n{}\nWarnings: {:#}",
+                unexpected.join("\n"),
+                report["warnings"]
+            );
+            let shown = report["shown"]["hour"]["hour"].as_i64() == Some(i64::from(hour)) && report["shown"]["stale"] == false;
+            if report["loaded"] == true && shown && report["layersHour"].as_i64() == Some(i64::from(hour)) {
+                let missing: Vec<String> = refusals.iter().filter(|&&(layer, part)| !refused_layers.iter().any(|&(name, why)| name == layer && why.contains(part))).map(|(layer, part)| format!("{layer}, refused for {part}")).collect();
+                assert!(missing.is_empty(), "The synthetic map loaded at hour {hour} without refusing what the withheld part should refuse:\n{}\nLayers: {:#}", missing.join("\n"), report["layers"]);
+                return report.clone();
+            }
+            let refused = report["refused"].as_str().or_else(|| report["layersRefused"].as_str());
+            let state = self.ok(&["app", "state", "--fields", "map"]);
+            if let Some(failed) = state["map"]["failed"].as_str() {
+                panic!("The synthetic map failed at hour {hour}: {failed}\nMap state: {:#}\nThe session's log ends:\n{}", state["map"], self.log_tail());
+            }
+            if refused.is_some() || waited == LOADS_WITHIN_SECONDS {
+                panic!(
+                    "The synthetic map did not load at hour {hour} within {} drawn seconds.\nMap state: {:#}\nRefused: {}\nWaiting on: {:#}\nIts layers' side waits on: {:#}\nWarnings: {:#}\nWhole report: {report:#}\nThe session's log ends:\n{}",
+                    LOADS_WITHIN_SECONDS,
+                    state["map"],
+                    refused.unwrap_or("nothing"),
+                    report["waiting"],
+                    report["side"],
+                    report["warnings"],
+                    self.log_tail(),
+                );
+            }
+            self.ok(&["app", "wait", "--seconds", "1"]);
+        }
+        unreachable!("the last wait either returns the loaded map or fails")
+    }
+
+    pub fn refused(&self) -> String {
+        for _ in 0..=LOADS_WITHIN_SECONDS {
+            let state = self.ok(&["app", "state", "--fields", "map"]);
+            if let Some(failed) = state["map"]["failed"].as_str() {
+                return failed.to_owned();
+            }
+            let (_, reply) = self.cli(&["app", "map", "--report"]);
+            let report = &reply["result"]["report"];
+            assert!(report["loaded"] != true, "The map loaded, though it should refuse to open.\nWarnings: {:#}\nLayers: {:#}", report["warnings"], report["layers"]);
+            self.ok(&["app", "wait", "--seconds", "1"]);
+        }
+        panic!("The map neither loaded nor refused within {LOADS_WITHIN_SECONDS} drawn seconds.\nThe session's log ends:\n{}", self.log_tail())
+    }
+
+    pub fn log(&self) -> Result<(PathBuf, String), String> {
+        let (_, listed) = self.cli(&["session", "list"]);
+        let session = listed["result"]["sessions"].as_array().into_iter().flatten().find(|session| session["id"] == self.name);
+        let mut logs: Vec<PathBuf> = session.and_then(|session| session["log"].as_str()).map(PathBuf::from).into_iter().collect();
+        let folder = session.and_then(|session| session["folder"].as_str()).map_or_else(|| self.folder.join("agent").join("sessions").join(self.name), PathBuf::from);
+        let runs = std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|entry| entry.path().join(app_agent::sessions::LOG));
+        logs.extend(std::iter::once(folder.join(app_agent::sessions::LOG)).chain(runs).filter(|log| log.is_file()));
+        let newest = logs.into_iter().filter_map(|log| Some((std::fs::metadata(&log).and_then(|meta| meta.modified()).ok()?, log))).max();
+        let Some((_, path)) = newest else {
+            return Err(format!("the session has no log: {listed}"));
+        };
+        std::fs::read_to_string(&path).map(|text| (path.clone(), text)).map_err(|error| format!("the log {} could not be read: {error}", path.display()))
+    }
+
+    pub fn log_tail(&self) -> String {
+        match self.log() {
+            Ok((path, text)) => {
+                let lines: Vec<&str> = text.lines().collect();
+                format!("{}\n{}", path.display(), lines[lines.len().saturating_sub(LOG_LINES)..].join("\n"))
+            }
+            Err(why) => format!("({why})"),
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = self.command().args(["session", "stop", "--all", "--keep"]).output();
+            eprintln!("The folder of the map session {}, with its session log, is kept at {}", self.name, self.folder.display());
+        } else {
+            let _ = self.command().args(["session", "stop", "--all"]).output();
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+}
+
+fn raided(mut frame: DecodedFrame, raid_type: Option<&str>) -> DecodedFrame {
+    let Some(raid_type) = raid_type else {
+        return frame;
+    };
+    let country = i32::try_from(ZZA).expect("a country id");
+    for rows in [
+        TableRows::LexicalTokens(vec![LexicalTokenRow { token: WALKERS, literal: b"zz_walkers".to_vec() }, LexicalTokenRow { token: RAID_TYPE, literal: raid_type.as_bytes().to_vec() }]),
+        TableRows::RaidCountries(vec![RaidCountryRow { canonical_slot: ZZA_SLOT, country, eligible_types: vec![RAID_TYPE], used_types: Vec::new() }]),
+        TableRows::RaidPlayerAllowedTypes(vec![RaidPlayerAllowedTypeRow { country: ZZA, allowed: vec![RAID_TYPE] }]),
+    ] {
+        let at = rows.table().index();
+        frame.tables[at] = TableView::Complete(rows).into();
+    }
+    frame
 }
 
 fn frame(hour: i32) -> DecodedFrame {

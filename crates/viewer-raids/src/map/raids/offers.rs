@@ -218,6 +218,10 @@ impl<'s, 'f> Sweep<'s, 'f> {
             paths,
             status: None,
         };
+        if let Some(why) = &assets.catalog.withheld {
+            out.withheld.push(format!("raid offers are withheld: {why}"));
+            return out;
+        }
         match &assets.batch {
             Ok(batch) => out.batch = *batch,
             Err(reason) => {

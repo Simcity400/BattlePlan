@@ -153,6 +153,7 @@ impl Registry {
         hasher.update_str(salt);
         hasher.update_fixed(&layers.context_digest());
         hasher.update_fixed(&layers.art_stack_key());
+        hasher.update_bytes(&content_reader_script::availability());
         let key = hasher.finish();
         if let Some(registry) = layers.cached_entry("gui", cache_name, KEPT_REGISTRY_VERSION, key, |bytes, at| {
             Self::from_kept_bytes(&bytes[at..])

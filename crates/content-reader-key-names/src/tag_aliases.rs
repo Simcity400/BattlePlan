@@ -90,7 +90,7 @@ fn read_file(
     input: &[u8],
     earlier: &BTreeMap<Vec<u8>, (String, TagAlias)>,
     key_names: &KeyNames,
-) -> (Vec<(String, TagAlias)>, Option<String>) {
+) -> (Vec<(String, TagAlias)>, Option<String>, Vec<String>) {
     let names = name_pass(input, &|name| earlier.contains_key(name));
     let mut seen = BTreeSet::new();
     let mut shaper = content_reader_script::trigger_grammar::Shaper::new(Some(key_names));
@@ -108,6 +108,12 @@ fn read_file(
             Node::Trigger(node) => shaper.shape(node, field).map(Node::Trigger),
         },
     );
+    let refused: Vec<String> = bodies
+        .misreads
+        .iter()
+        .filter(|note| note.kind == content_reader_parser::DiagnosticKind::Refused)
+        .map(ToString::to_string)
+        .collect();
     let unsettled = bodies.unsettled.map(|unsettled| unsettled.to_string());
     let complete = match unsettled {
         Some(_) => bodies.items.len().saturating_sub(1),
@@ -148,7 +154,7 @@ fn read_file(
         };
         aliases.push((name, alias));
     }
-    (aliases, stop)
+    (aliases, stop, refused)
 }
 
 fn duplicate(
@@ -241,7 +247,7 @@ pub fn names(layers: &ResolvedLayers) -> io::Result<BTreeSet<Vec<u8>>> {
 }
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<TagAliases> {
-    layers.recorded_product("tag aliases", 1, &[], read_aliases).map(|aliases| aliases.as_ref().clone())
+    layers.recorded_product("tag aliases", 1, &content_reader_script::availability(), read_aliases).map(|aliases| aliases.as_ref().clone())
 }
 
 fn read_aliases(layers: &ResolvedLayers) -> io::Result<TagAliases> {
@@ -261,7 +267,7 @@ fn read_aliases(layers: &ResolvedLayers) -> io::Result<TagAliases> {
 pub fn parse(files: &[(&str, &[u8])], names: &KeyNames) -> TagAliases {
     let mut aliases = TagAliases::default();
     for (path, bytes) in files {
-        let (read, stop) = read_file(bytes, &aliases.entries, names);
+        let (read, stop, refused) = read_file(bytes, &aliases.entries, names);
         for (name, alias) in read {
             aliases
                 .entries
@@ -271,6 +277,7 @@ pub fn parse(files: &[(&str, &[u8])], names: &KeyNames) -> TagAliases {
         if let Some(cause) = stop {
             aliases.unknown.push(format!("{path}: {cause}"));
         }
+        aliases.unknown.extend(refused.into_iter().map(|note| format!("{path} {note}")));
     }
     aliases
 }

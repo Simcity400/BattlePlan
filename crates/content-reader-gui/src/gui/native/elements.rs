@@ -9,7 +9,7 @@ use super::{
     Grid, GridFormat, Icon, Kind, List, ListBox, ListFormat, Orientation,
     Position, PositionType, Refusal, Scrollbar, Size, TextBlock, TextBox, TextFormat, TextSprite,
     VerticalAlignment, Window, WindowExtent,
-    reader::{Axis, Reader, Refused, fnv64, keyword_of, read_string, record},
+    reader::{Axis, Reader, Refused, fnv64, read_string, record},
     spill::{self, Layout},
 };
 
@@ -273,7 +273,7 @@ impl Reader<'_> {
         let mut blocks = Vec::new();
         while self.next_key() {
             let key = self.key.clone();
-            match keyword_of(&key) {
+            match self.keyword(&key) {
                 Some("guitypes") => {
                     let block = self.gui_types();
                     blocks.push(block);
@@ -298,7 +298,7 @@ impl Reader<'_> {
         let mut templates = Vec::new();
         while self.next_key() {
             let key = self.key.clone();
-            match keyword_of(&key).and_then(template_kind) {
+            match self.keyword(&key).and_then(template_kind) {
                 Some(build) => {
                     let element = self.element(build, &spelling(&key.text), None);
                     templates.push(element);
@@ -392,7 +392,7 @@ impl Reader<'_> {
     }
 
     fn dispatch(&mut self, element: &mut Building, key: &Token) -> Option<Nested> {
-        let Some(word) = keyword_of(key) else {
+        let Some(word) = self.keyword(key) else {
             self.unexpected();
             return None;
         };
@@ -554,7 +554,7 @@ impl Reader<'_> {
             let key = self.key.clone();
             let text = self.value.text.clone();
             let anchor = &mut common.tooltip_anchor;
-            match keyword_of(&key) {
+            match self.keyword(&key) {
                 Some("x") => anchor.x = content_reader_parser::crt::scan_i32(&text).stored().unwrap_or(anchor.x),
                 Some("y") => anchor.y = content_reader_parser::crt::scan_i32(&text).stored().unwrap_or(anchor.y),
                 Some("relative") => anchor.relative = read_bool(&text).unwrap_or(anchor.relative),
@@ -1485,7 +1485,7 @@ impl Reader<'_> {
         while self.next_key() {
             let key = self.key.clone();
             let text = self.value.text.clone();
-            match keyword_of(&key) {
+            match self.keyword(&key) {
                 Some("font") => block.font = read_string(&text),
                 Some("text") => block.text = read_string(&text),
                 Some("size") => {

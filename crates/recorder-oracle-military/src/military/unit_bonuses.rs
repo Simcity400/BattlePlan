@@ -177,9 +177,15 @@ fn compare_entry(
     }
 }
 
-fn named_stats(stats: &[UnitBonusStat], label: &str, report: &mut Report) -> Vec<(Vec<u8>, i64)> {
-    let metadata = content_reader_script::equipment_stats::stat_metadata();
-    stats
+fn named_stats(stats: &[UnitBonusStat], label: &str, report: &mut Report) -> Option<Vec<(Vec<u8>, i64)>> {
+    let metadata = match content_reader_script::equipment_stats::stat_metadata() {
+        Ok(metadata) => metadata,
+        Err(why) => {
+            report.limitation(&why, label);
+            return None;
+        }
+    };
+    let named = stats
         .iter()
         .filter(|stat| stat.value_raw != 0)
         .filter_map(|stat| {
@@ -189,7 +195,8 @@ fn named_stats(stats: &[UnitBonusStat], label: &str, report: &mut Report) -> Vec
             }
             name.map(|(name, _, _)| (name.as_bytes().to_vec(), stat.value_raw))
         })
-        .collect()
+        .collect();
+    Some(named)
 }
 
 fn saved_stats(stats: &[(Vec<u8>, content_reader_save::Decimal)]) -> Vec<(Vec<u8>, i64)> {
@@ -216,11 +223,12 @@ fn compare_target(
         saved.combat_width.as_ref().map(|width| width.raw),
     );
     let stats = format!("{label}.stats");
-    let mut actual = named_stats(&target.stats, &stats, report);
-    let mut expected = saved_stats(&saved.stats);
-    actual.sort();
-    expected.sort();
-    eq(report, &stats, actual, expected);
+    if let Some(mut actual) = named_stats(&target.stats, &stats, report) {
+        let mut expected = saved_stats(&saved.stats);
+        actual.sort();
+        expected.sort();
+        eq(report, &stats, actual, expected);
+    }
     eq(
         report,
         &format!("{label}.battalion_mult"),
@@ -262,6 +270,7 @@ fn compare_grant(
         saved.display_as_percentage,
     );
     let stats = format!("{label}.stats");
-    let actual = named_stats(&grant.stats, &stats, report);
-    eq(report, &stats, actual, saved_stats(&saved.stats));
+    if let Some(actual) = named_stats(&grant.stats, &stats, report) {
+        eq(report, &stats, actual, saved_stats(&saved.stats));
+    }
 }

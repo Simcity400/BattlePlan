@@ -125,18 +125,8 @@ fn scoped<T>(from: &dyn Holder, work: impl FnOnce() -> T) -> T {
     executable_tables::scope(from.tables(), work)
 }
 
-pub const NO_REGISTRIES: &str = "The recording's trigger and effect registries are unavailable, so its scripts are not read";
-
-pub fn registries() -> Result<(), String> {
-    match executable_tables::current().map(|tables| tables.registries.as_ref()) {
-        Some(Ok(_)) => Ok(()),
-        Some(Err(withheld)) => Err(format!("{NO_REGISTRIES}: {withheld}")),
-        None => Err(format!("{NO_REGISTRIES}: no recording's tables are in scope")),
-    }
-}
-
 fn scripted<T>(from: &dyn Holder, work: impl FnOnce() -> T) -> Result<T, String> {
-    scoped(from, || registries().map(|()| work()))
+    scoped(from, || content_reader_script::registries().map(|_| work()))
 }
 
 fn auxiliary<T>(names: &str, table: impl FnOnce(&'static executable_tables::auxiliary::AuxiliaryTables) -> &'static engine_executable::availability::Verified<T>) -> Result<&'static T, String> {

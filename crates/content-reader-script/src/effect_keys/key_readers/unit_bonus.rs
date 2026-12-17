@@ -64,6 +64,7 @@ pub(super) fn shape(names: Option<&KeyNames>, node: Node, field: &Field<'_>) -> 
                 StatKey::Pool => return Shape::Object(Node::EquipmentPool),
                 StatKey::Battalion => return Shape::Object(Node::SupportMultiplier),
                 StatKey::Unknown => {}
+                StatKey::Withheld(why) => return Shape::Unsettled(why),
             }
 
             let Some(key) = key else {

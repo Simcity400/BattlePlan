@@ -72,7 +72,7 @@ impl Renderer<'_, '_, '_> {
         let building = self.building_label(building, false)?;
         let number = level.to_string();
         let (key, number_argument, expand): (&[u8], _, _) =
-            match self.effect_class(item).map(|class| class.vtable) {
+            match self.effect_class(item)?.map(|class| class.vtable) {
                 Some(effect_identity::CONSTRUCTION_ORDER) => {
                     let province = plain_integer(children(item), "province").unwrap_or(0) != 0;
                     let instant = parser::read_bool_field(children(item), "instant_build", true);

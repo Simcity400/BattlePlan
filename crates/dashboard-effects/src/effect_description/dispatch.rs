@@ -4,44 +4,38 @@ impl Renderer<'_, '_, '_> {
     pub(super) fn effect_class(
         &self,
         item: &Item,
-    ) -> Option<content_reader_script::effect_keys::NativeClass> {
-        if let Some(class) = item
-            .keyword()
-            .and_then(|key| content_reader_script::effect_keys::native_class(&key.folded()))
+    ) -> Result<Option<content_reader_script::effect_keys::NativeClass>, String> {
+        if let Some(key) = item.keyword()
+            && let Some(class) = content_reader_script::effect_keys::native_class(&key.folded())?
         {
-            return Some(class);
+            return Ok(Some(class));
         }
-        if self.is_context(item) {
-            return Some(content_reader_script::effect_keys::NativeClass {
-                name: engine_executable::executable_tables::required(
-                    engine_executable::executable_tables::get()
-                        .registries
-                        .as_ref(),
-                )
-                .effect_class_name(effect_identity::CONTEXT)
-                .expect("context effect class is present in verified metadata"),
-                vtable: effect_identity::CONTEXT,
-            });
+        let identified = |vtable: u64| -> Result<content_reader_script::effect_keys::NativeClass, String> {
+            let name = content_reader_script::registries()?
+                .effect_class_name(vtable)
+                .ok_or_else(|| format!("the recorded effect registry has no class {vtable:#x}"))?;
+            Ok(content_reader_script::effect_keys::NativeClass { name, vtable })
+        };
+        if self.is_context(item)? {
+            return identified(effect_identity::CONTEXT).map(Some);
         }
         let name = content_reader_parser::parser::c_string(item.key.as_deref().unwrap_or_default());
-        self.context
+        if self
+            .context
             .content
             .key_names
-            .filter(|names| names.scripted_effects.contains(&name.to_ascii_lowercase()))
-            .map(|_| content_reader_script::effect_keys::NativeClass {
-                name: engine_executable::executable_tables::required(
-                    engine_executable::executable_tables::get()
-                        .registries
-                        .as_ref(),
-                )
-                .effect_class_name(effect_identity::SCRIPTED)
-                .expect("scripted effect class is present in verified metadata"),
-                vtable: effect_identity::SCRIPTED,
-            })
+            .is_some_and(|names| names.scripted_effects.contains(&name.to_ascii_lowercase()))
+        {
+            return identified(effect_identity::SCRIPTED).map(Some);
+        }
+        Ok(None)
     }
 
     pub(super) fn leaf(&mut self, item: &Item, scopes: Scopes) -> Option<Result<String, String>> {
-        let class = self.effect_class(item);
+        let class = match self.effect_class(item) {
+            Ok(class) => class,
+            Err(why) => return Some(Err(why)),
+        };
         if class.is_none_or(|class| class.vtable == effect_identity::SCRIPTED)
             && let Err(why) = self.withheld("scripted effects", item.key.as_deref().unwrap_or_default())
         {

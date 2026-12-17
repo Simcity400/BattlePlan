@@ -353,10 +353,14 @@ pub(super) fn convoy_weapon_bound_from_database(
     if let Some(lost) = &database.lost {
         return (Err(lost.clone()), misreads);
     }
-    let stats: Vec<usize> = CONVOY_WEAPON_STATS
+    let stats: Vec<usize> = match CONVOY_WEAPON_STATS
         .iter()
-        .filter_map(|name| content_reader_script::equipment_stats::stat_index(name.as_bytes()))
-        .collect();
+        .map(|name| content_reader_script::equipment_stats::stat_index(name.as_bytes()))
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(found) => found.into_iter().flatten().collect(),
+        Err(why) => return (Err(why), misreads),
+    };
     let group_touches_weapons = |group: &StatGroup| {
         group
             .add
@@ -1543,10 +1547,14 @@ fn convoy_weapon_bound_for_frame(
         .iter()
         .map(|row| (row.token, row.literal.as_slice()))
         .collect();
-    let stats: Vec<usize> = CONVOY_WEAPON_STATS
+    let stats: Vec<usize> = match CONVOY_WEAPON_STATS
         .iter()
-        .filter_map(|name| stat_index(name.as_bytes()))
-        .collect();
+        .map(|name| stat_index(name.as_bytes()))
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(found) => found.into_iter().flatten().collect(),
+        Err(why) => return Ok(Err(why)),
+    };
     let mut upgrades_by_variant: Option<BTreeMap<u64, Vec<&replay_data::rows::VariantUpgradeRow>>> =
         None;
     let mut modules_by_variant: Option<BTreeMap<u64, Vec<&replay_data::rows::VariantModuleRow>>> =
@@ -1688,7 +1696,11 @@ fn convoy_weapon_bound_for_frame(
                     definition.id, entry.index
                 )));
             };
-            let Some(index) = stat_index(&c_string(name).to_ascii_lowercase()) else {
+            let found = match stat_index(&c_string(name).to_ascii_lowercase()) {
+                Ok(found) => found,
+                Err(why) => return Ok(Err(why)),
+            };
+            let Some(index) = found else {
                 return Ok(Err(format!(
                     "convoy variant {} design-team bonus {} is not an equipment stat",
                     definition.id,

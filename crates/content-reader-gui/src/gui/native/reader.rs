@@ -33,8 +33,11 @@ pub(crate) fn read_string(text: &[u8]) -> Vec<u8> {
     content_reader_parser::parser::read_string(text).to_vec()
 }
 
-pub(crate) fn keyword_of(token: &Token) -> Option<&'static str> {
-    token.lookup().and_then(super::keywords::static_keyword)
+fn keyword_of(token: &Token) -> Result<Option<&'static str>, String> {
+    match token.lookup() {
+        Some(word) => super::keywords::static_keyword(word),
+        None => Ok(None),
+    }
 }
 
 pub(crate) fn display(token: &Token) -> String {
@@ -142,6 +145,22 @@ impl<'s> Reader<'s> {
 
     pub(crate) fn unexpected(&mut self) {
         self.skip_reported();
+    }
+
+    pub(crate) fn keyword(&mut self, token: &Token) -> Option<&'static str> {
+        match keyword_of(token) {
+            Ok(word) => word,
+            Err(why) => {
+                record(
+                    &mut self.file,
+                    FILE,
+                    &display(token),
+                    format!("whether this key is one the game's reader takes is unknown, so it is not read: {why}"),
+                    Cause::Unread,
+                );
+                None
+            }
+        }
     }
 
     pub(super) fn point_tokens(&mut self) -> [Option<Token>; 2] {
@@ -506,7 +525,7 @@ fn persistent_object(
 ) -> Vec<PersistentKey> {
     let mut keys = Vec::new();
     while reader.next_key() {
-        let keyword = keyword_of(&reader.key);
+        let keyword = reader.keyword(&reader.key.clone());
         let mut key = PersistentKey {
             keyword,
             value: content_reader_parser::parser::c_string(&reader.value.text).to_vec(),

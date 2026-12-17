@@ -43,7 +43,14 @@ fn cached_text(
         if selector == 0x3e {
             continue;
         }
-        let Some((_, label, _)) = metadata.get(selector) else {
+        let found = match &metadata {
+            Ok(metadata) => metadata.get(selector),
+            Err(why) => {
+                refused.push(format!("deployed division stat selector {selector}: {why}"));
+                continue;
+            }
+        };
+        let Some((_, label, _)) = found else {
             refused.push(format!(
                 "deployed division stat selector {selector} has no executable metadata"
             ));
@@ -121,7 +128,7 @@ pub(super) fn text(
         .and_then(|stats| stats.as_ref())
         .map(|stats| stats.fuel_rate);
     if let Some(fuel) = fuel {
-        let label = content_reader_script::equipment_stats::stat_metadata()
+        let label = content_reader_script::equipment_stats::stat_metadata()?
             .get(0x10)
             .ok_or("fuel stat metadata unavailable")?
             .1;
@@ -199,7 +206,7 @@ fn stat_line(
     selector: usize,
     value: i64,
 ) -> Result<String, String> {
-    let label = content_reader_script::equipment_stats::stat_metadata()
+    let label = content_reader_script::equipment_stats::stat_metadata()?
         .get(selector)
         .ok_or("stat metadata unavailable")?
         .1;

@@ -86,25 +86,27 @@ mod registries;
 mod unit_bonus;
 use grammar::Helper;
 
-fn reader(token: u32) -> Option<KeyReader> {
+fn reader(token: u32) -> Result<Option<KeyReader>, String> {
     let token = if super::conditional_marker(token) {
-        super::fixed(super::FixedToken::ConditionalEffect).ok()?
+        super::fixed(super::FixedToken::ConditionalEffect)?
     } else {
         token
     };
-    let (value, key) = super::class(token)?;
+    let Some((value, key)) = super::class(token)? else {
+        return Ok(None);
+    };
     if !matches!(
         value,
         READ_SCRIPT | STRATEGIC_LOCATION_VALUE | TARGETED_RESISTANCE_VALUE
     ) {
-        return None;
+        return Ok(None);
     }
     let address = if value == STRATEGIC_LOCATION_VALUE {
         value
     } else {
         key
     };
-    grammar::reader(address, super::class_vtable(token)?)
+    Ok(super::class_vtable(token)?.and_then(|vtable| grammar::reader(address, vtable)))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -146,7 +148,7 @@ fn description_projection(
     items: &[content_reader_parser::parser::Item],
     field: DescriptionField,
 ) -> Result<Vec<content_reader_parser::parser::Item>, String> {
-    let reader = reader(token)
+    let reader = reader(token)?
         .ok_or_else(|| format!("effect own-key projection is not ported for token {token:X}"))?;
     Ok(items
         .iter()
@@ -193,9 +195,9 @@ fn field_role(effect: &[u8], key: &[u8]) -> Result<FieldRole, String> {
             String::from_utf8_lossy(key)
         )
     };
-    let token = super::registered(effect).ok_or_else(unknown)?;
+    let token = super::registered(effect)?.ok_or_else(unknown)?;
     let field = key.to_ascii_lowercase();
-    if let Some(reader) = reader(token) {
+    if let Some(reader) = reader(token)? {
         return Ok(match reader {
             KeyReader::Keys(keys, _) => match keys(Some(&field)) {
                 Some(ValueReader::ScopeSelectorChain) => FieldRole::ScopeChain,
@@ -205,7 +207,7 @@ fn field_role(effect: &[u8], key: &[u8]) -> Result<FieldRole, String> {
             _ => FieldRole::Other,
         });
     }
-    let (value, fields) = super::class(token).ok_or_else(unknown)?;
+    let (value, fields) = super::class(token)?.ok_or_else(unknown)?;
     match (value, fields) {
         (super::READ_VALUE, _) | (READ_SCRIPT, READ_EFFECT) => Ok(FieldRole::Other),
         _ => match super::value_readers::is_own_field(value, fields, effect, &field) {
@@ -224,19 +226,18 @@ pub fn reads_scope_chain(effect: &[u8], key: &[u8]) -> Result<bool, String> {
     Ok(field_role(effect, key)? == FieldRole::ScopeChain)
 }
 
-pub(crate) fn requires_block(token: u32) -> bool {
-    super::class(token).is_none_or(|(value, _)| value == READ_SCRIPT)
+pub(crate) fn requires_block(token: u32) -> Result<bool, String> {
+    Ok(super::class(token)?.is_none_or(|(value, _)| value == READ_SCRIPT))
 }
 
 pub(super) fn value_shape(address: u64, field: &Field<'_>) -> Option<Shape<()>> {
     if address != STRATEGIC_LOCATION_VALUE {
         return None;
     }
-    field
-        .keyword()
-        .as_deref()
-        .and_then(super::registered)
-        .map(Shape::EffectKeys)
+    match super::registered(field.keyword().as_deref()?) {
+        Ok(token) => token.map(Shape::EffectKeys),
+        Err(why) => Some(Shape::Unsettled(why)),
+    }
 }
 
 pub(super) fn shape(address: u64, field: &Field<'_>) -> Shape<()> {
@@ -252,12 +253,17 @@ pub(super) fn shape(address: u64, field: &Field<'_>) -> Shape<()> {
     let token = match marker.map(super::fixed) {
         Some(Ok(token)) => Some(token),
         Some(Err(why)) => return Shape::Unsettled(why.to_owned()),
-        None => super::registered(&keyword),
+        None => match super::registered(&keyword) {
+            Ok(token) => token,
+            Err(why) => return Shape::Unsettled(why),
+        },
     };
-    if let Some(token) = token
-        && reader(token).is_some()
-    {
-        return Shape::EffectKeys(token);
+    if let Some(token) = token {
+        match reader(token) {
+            Ok(Some(_)) => return Shape::EffectKeys(token),
+            Ok(None) => {}
+            Err(why) => return Shape::Unsettled(why),
+        }
     }
     Shape::Reported {
         kind: content_reader_parser::DiagnosticKind::Unsupported,
@@ -367,7 +373,14 @@ impl<'n> Shaper<'n> {
                 _ => Shape::Skip,
             },
             Node::Helper(helper) => self.keys(grammar::helper(helper), field),
-            Node::Keys => self.keys(reader(self.token).expect("ported effect key reader"), field),
+            Node::Keys => match reader(self.token) {
+                Ok(Some(reader)) => self.keys(reader, field),
+                Ok(None) => Shape::Unsettled(format!(
+                    "effect token {} has no ported key reader in the recorded effect registry",
+                    self.token
+                )),
+                Err(why) => Shape::Unsettled(why),
+            },
         }
     }
 

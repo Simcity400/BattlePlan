@@ -213,6 +213,7 @@ pub struct Catalog {
     pub unsupported: Vec<(String, String)>,
     pub misreads: Vec<crate::Diagnostic>,
     pub uncertain: Vec<UncertainType>,
+    pub withheld: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -232,6 +233,9 @@ impl Catalog {
         &self,
         equipment: &crate::equipment::Database,
     ) -> Result<BTreeMap<Vec<u8>, i32>, String> {
+        if let Some(why) = &self.withheld {
+            return Err(why.clone());
+        }
         if let Some(name) = self.refused.first() {
             return Err(format!("raid type {name} is declared twice"));
         }
@@ -537,9 +541,12 @@ fn unit_model(items: &[Item], what: &str) -> io::Result<RaidUnitModel> {
         for field in fields(&block.value) {
             match keyword(field).as_deref() {
                 Some(b"equipment") => {
-                    let mask = value_keyword(field)
-                        .and_then(content_reader_script::equipment_stats::category_mask)
-                        .unwrap_or(0);
+                    let mask = match value_keyword(field) {
+                        Some(name) => content_reader_script::equipment_stats::category_mask(name)
+                            .map_err(|why| invalid(format!("{what}: unit_model equipment: {why}")))?
+                            .unwrap_or(0),
+                        None => 0,
+                    };
                     out.equipment = if mask & 0x1F_0037_FC00 == mask {
                         mask
                     } else {
@@ -874,10 +881,19 @@ pub fn parse(
 }
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Catalog> {
-    let cached = layers.retained_product("raids-catalog-v1", 1, &[], |layers| {
-        layers.cached_content("raids", "catalog", 1, |layers| {
-            read_uncached(layers)
-        })
+    if let Err(why) = content_reader_script::registries() {
+        return Ok(Catalog { withheld: Some(format!("the raid categories and raid types are not read: {why}")), ..Catalog::default() });
+    }
+    let availability = content_reader_script::availability();
+    let cached = layers.retained_product("raids-catalog-v1", 1, &availability, |layers| {
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("raids");
+        hasher.update_str("catalog");
+        hasher.update_u32(3);
+        hasher.update_fixed(&layers.context_digest());
+        hasher.update_u8(u8::from(content_reader_layers::content::is_strict()));
+        hasher.update_bytes(&availability);
+        layers.cached_serde("raids", "catalog", 3, hasher.finish(), read_uncached)
     })?;
     Ok(cached.as_ref().clone())
 }

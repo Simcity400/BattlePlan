@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use sha2::{Digest, Sha256};
 
 use content_reader_layers::ResolvedLayers;
-use crate::gui::native::reader::{Reader, keyword_of, read_string};
+use crate::gui::native::reader::{Reader, read_string};
 use content_reader_script::native::{self, Kind as TokenKind};
 use content_reader_parser::parser::read_bool;
 
@@ -341,6 +341,9 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
 
 fn read_file(bytes: impl Into<content_reader_layers::content::Bytes>) -> std::io::Result<File> {
     let bytes = bytes.into();
+    content_reader_script::keywords().map_err(|why| {
+        std::io::Error::other(format!("the shader file grammar is read through the game's keyword table: {why}"))
+    })?;
     content_reader_layers::content::Generation::derive(&bytes, "shader file grammar", 1, &[], || {
         content_reader_parser::parse_counts::parse("shader file grammar", &bytes);
         Ok(parse_file(&bytes))
@@ -351,7 +354,7 @@ fn parse_file(bytes: &[u8]) -> File {
     let mut reader = Reader::new(native::lex_effect(bytes, native::Mode::KeepMark), 0);
     let mut file = File::default();
     while reader.next_key() {
-        let word = keyword_of(&reader.key.clone()).unwrap_or_default();
+        let word = reader.keyword(&reader.key.clone()).unwrap_or_default();
         match word {
             "includes" => file.includes.extend(reader.string_list()),
             "samplers" | "vertexstruct" | "constantbuffer" | "maincode" | "code" => {
@@ -360,7 +363,7 @@ fn parse_file(bytes: &[u8]) -> File {
             "vertexshader" | "pixelshader" => {
                 let index = if word == "vertexshader" { 1 } else { 2 };
                 while reader.next_key() {
-                    let inner = keyword_of(&reader.key.clone()).unwrap_or_default();
+                    let inner = reader.keyword(&reader.key.clone()).unwrap_or_default();
                     if matches!(
                         inner,
                         "samplers" | "vertexstruct" | "constantbuffer" | "maincode" | "code"
@@ -502,7 +505,7 @@ impl Reader<'_> {
                 while self.next_key() {
                     let mut row = SamplerRow::new(self.key.c_str().to_vec());
                     while self.next_key() {
-                        let key = keyword_of(&self.key.clone()).unwrap_or_default();
+                        let key = self.keyword(&self.key.clone()).unwrap_or_default();
                         let text = self.value.text.clone();
                         match key {
                             "index" => {
@@ -671,7 +674,7 @@ impl Reader<'_> {
             defines: Vec::new(),
         };
         while self.next_key() {
-            let key = keyword_of(&self.key.clone()).unwrap_or_default();
+            let key = self.keyword(&self.key.clone()).unwrap_or_default();
             let text = self.value.text.clone();
             match key {
                 "vertexshader" => technique.vertex_shader = read_string(&text),
@@ -689,7 +692,7 @@ impl Reader<'_> {
     fn blend_state(&mut self) -> BlendState {
         let mut state = BlendState::default();
         while self.next_key() {
-            let key = keyword_of(&self.key.clone()).unwrap_or_default();
+            let key = self.keyword(&self.key.clone()).unwrap_or_default();
             let text = self.value.text.clone();
             let factor = |own: &mut u32| {
                 if let Some(value) = blend_factor(&text) {
@@ -733,7 +736,7 @@ impl Reader<'_> {
     fn depth_stencil_state(&mut self) -> DepthStencilState {
         let mut state = DepthStencilState::default();
         while self.next_key() {
-            let key = keyword_of(&self.key.clone()).unwrap_or_default();
+            let key = self.keyword(&self.key.clone()).unwrap_or_default();
             let text = self.value.text.clone();
             let pick = |value: Option<u32>, own: &mut u32| {
                 if let Some(value) = value {
@@ -779,7 +782,7 @@ impl Reader<'_> {
     fn rasterizer_state(&mut self) -> RasterizerState {
         let mut state = RasterizerState::default();
         while self.next_key() {
-            let key = keyword_of(&self.key.clone()).unwrap_or_default();
+            let key = self.keyword(&self.key.clone()).unwrap_or_default();
             let text = self.value.text.clone();
             match key {
                 "fillmode" => {

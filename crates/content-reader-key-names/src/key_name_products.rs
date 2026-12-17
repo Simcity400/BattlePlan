@@ -50,6 +50,7 @@ impl KeyNameProducts {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("key_name_products/v1");
         hasher.update_fixed(&layers.recorded_cache_digest());
+        hasher.update_bytes(&content_reader_script::availability());
         let key = hasher.finish();
         let wire = layers.cached_serde(
             "key-names",
@@ -125,7 +126,7 @@ impl KeyNameProducts {
         let (buildings_res, effect_res) = std::thread::scope(|scope| {
             let buildings_task = has_buildings.then(|| {
                 spawn(scope, || {
-                    layers.product("building types", 1, &[], |layers| {
+                    layers.product("building types", 1, &content_reader_script::availability(), |layers| {
                         buildings::read_with(layers, names_ref)
                     })
                 })
@@ -168,6 +169,7 @@ impl KeyNameProducts {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("trigger_key_names/v2");
         hasher.update_fixed(&layers.recorded_cache_digest());
+        hasher.update_bytes(&content_reader_script::availability());
         let key = hasher.finish();
         layers.cached_serde_lazy("key-names", "trigger_names", 2, key, |layers| {
             use content_reader_layers::parallel::{join, spawn};

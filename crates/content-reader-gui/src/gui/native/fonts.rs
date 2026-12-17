@@ -4,7 +4,7 @@ use content_reader_parser::parser::read_bool;
 
 use super::{
     Cause, Refusal,
-    reader::{FILE, Reader, keyword_of, read_string, record},
+    reader::{FILE, Reader, read_string, record},
     spill::{self, Layout},
 };
 
@@ -431,7 +431,7 @@ impl Reader<'_> {
         let mut image = FontImage::default();
         while self.next_key() {
             let text = self.value.text.clone();
-            let word = keyword_of(&self.key.clone()).unwrap_or_default();
+            let word = self.keyword(&self.key.clone()).unwrap_or_default();
             match word {
                 "name" => font.name = read_string(&text),
                 "color" => font.color = content_reader_parser::crt::scan_x32(&text).stored().unwrap_or(font.color),
@@ -524,7 +524,7 @@ impl Reader<'_> {
     pub(super) fn font_override(&mut self) -> FontOverride {
         let mut replace = FontOverride::default();
         while self.next_key() {
-            let word = keyword_of(&self.key.clone()).unwrap_or_default();
+            let word = self.keyword(&self.key.clone()).unwrap_or_default();
             match word {
                 "name" => replace.name = read_string(&self.value.text),
                 "fontfiles" => replace.files.extend(self.string_list()),

@@ -100,7 +100,13 @@ impl Flights {
         let origin = |force: &TaskForceRow| motions.settled_origin(force, movement, world.as_ref(), &|province, slot| content.counters.anchor(province, slot), &land);
         let evaluate = |items: &[content_reader_parser::parser::Item], scopes| hour.trigger_world().evaluate(items, scopes);
         let values = LimitValues::default();
-        let aircraft = content.aircraft.try_load()?;
+        let aircraft = match content.aircraft.try_load() {
+            Ok(aircraft) => aircraft,
+            Err(_) if frame.complete::<replay_data::rows::tables::AirWings>().is_ok_and(<[_]>::is_empty) => {
+                return Ok(Flown { plan: AircraftPlan::default(), decided: Decided::new(), models: ModelsMade::default() });
+            }
+            Err(why) => return Err(why),
+        };
         let (plan, decided, made) = models.session(&content.unit_models, frame, Limits::new(&values, &evaluate), |model| {
             AircraftPlan::make(frame, aircraft, &content.counters.region_of, &content.province_geometry, &heights, ours, model, &origin, &|province| content.products.impact_place(province), kept)
         });
@@ -167,7 +173,11 @@ impl Build for Flights {
         if flown.is_none() && !gpu.content.aircraft.is_ready() {
             return Ok(None);
         }
-        let aircraft = gpu.content.aircraft.try_load()?;
+        let aircraft = match gpu.content.aircraft.try_load() {
+            Ok(aircraft) => aircraft,
+            Err(_) if flown.is_none_or(|flown| flown.counts()[..2] == [0, 0]) => return Ok(None),
+            Err(why) => return Err(why),
+        };
         let plan = flown.map_or_else(AircraftPlan::default, |flown| flown.plan.clone());
         let replaced = gpu.scene.set_aircraft(Arc::clone(aircraft), plan, continuity)?;
         gpu.scene.warm_added_aircraft(gpu.device)?;

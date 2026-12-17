@@ -178,7 +178,7 @@ impl Renderer<'_, '_, '_> {
             text.push_str("\u{11}!: \n");
             let mut first = true;
             for value in &bonus.values {
-                let Some(index) = content_reader_script::equipment_stats::stat_index(value.name.as_bytes())
+                let Some(index) = content_reader_script::equipment_stats::stat_index(value.name.as_bytes())?
                 else {
                     continue;
                 };
@@ -199,7 +199,9 @@ impl Renderer<'_, '_, '_> {
         value: i64,
         scopes: Scopes,
     ) -> Result<String, String> {
-        let (_, name, positive) = content_reader_script::equipment_stats::stat_metadata()[index];
+        let (_, name, positive) = *content_reader_script::equipment_stats::stat_metadata()?
+            .get(index)
+            .ok_or_else(|| format!("equipment stat {index} is outside the recorded stat table"))?;
         let mut text = self.char_native_text(name.as_bytes(), &[], scopes, false)?;
         let candidate = format!("{name}_MOD_DIFF");
         let key: &[u8] = if self.context.localisation.get(&candidate).is_some() {

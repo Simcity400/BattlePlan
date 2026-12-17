@@ -275,7 +275,7 @@ impl<'a> ScriptedText<'a> {
             for (&value, &(_, key, default, fulfilled)) in range
                 .rules
                 .iter()
-                .zip(content_reader_politics::power_balance::rules())
+                .zip(content_reader_politics::power_balance::rules()?)
             {
                 if value == default {
                     continue;

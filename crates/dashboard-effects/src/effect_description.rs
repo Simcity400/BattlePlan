@@ -1384,10 +1384,11 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
                 let effect_key = key(item);
                 let why = match &result {
                     Some(Err(why)) => why.clone(),
-                    _ => self
-                        .effect_class(item)
-                        .map(|_| format!("effect key {effect_key} description is unsupported"))
-                        .unwrap_or_else(|| format!("unknown effect key {effect_key}")),
+                    _ => match self.effect_class(item) {
+                        Ok(Some(_)) => format!("effect key {effect_key} description is unsupported"),
+                        Ok(None) => format!("unknown effect key {effect_key}"),
+                        Err(why) => why,
+                    },
                 };
                 self.refuse(&effect_key, format!("key {effect_key}: {why}"));
                 result.map(|_| String::new())
@@ -1396,20 +1397,28 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
     }
 
     fn builder(&mut self, item: &Item, scopes: Scopes, indent: usize) -> String {
+        let (class, indents) = match self.effect_class(item).and_then(|class| Ok((class, self.indents(item)?))) {
+            Ok(classified) => classified,
+            Err(why) => {
+                let effect_key = key(item);
+                self.refuse(&effect_key, format!("key {effect_key}: {why}"));
+                return String::new();
+            }
+        };
         if let Some(text) = self.scope_builder(item, scopes, indent) {
             return text;
         }
         if let Some(text) = self.list_builder(item, scopes, indent) {
             return text;
         }
-        match self.effect_class(item).map(|class| class.vtable) {
+        match class.map(|class| class.vtable) {
             Some(effect_identity::CONTEXT) => return self.context_effect(item, scopes, indent),
             Some(0x142A31E48) => return self.tooltip_group(item, scopes, indent),
             Some(0x142A31D78) => return self.hidden_group(item, scopes, indent),
             _ => {}
         }
         match self.concise_leaf(item, scopes) {
-            Some(Ok(text)) if self.indents(item) => return indent_nonempty_lines(&text, 3 * indent),
+            Some(Ok(text)) if indents => return indent_nonempty_lines(&text, 3 * indent),
             Some(Ok(text)) => return text,
             Some(Err(why)) => {
                 let effect_key = key(item);
@@ -1423,12 +1432,17 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         };
         let mut text = if own.len() as i32 <= 1 {
             String::new()
-        } else if self.indents(item) {
+        } else if indents {
             format!("{}{own}", "   ".repeat(indent))
         } else {
             own
         };
-        if !self.empty_build_override(item) {
+        if !class.is_some_and(|class| {
+            matches!(
+                class.vtable,
+                effect_identity::EMPTY_OVERRIDE | effect_identity::EMPTY_COUNTED_LOOP | effect_identity::EMPTY_CONDITIONAL_LOOP | 0x1427E4808 | 0x1427FC050 | 0x1427FBF80
+            )
+        }) {
             let body = self.effect_children(item);
             append_description(&mut text, &self.group(&body, scopes, indent));
         }
@@ -1445,21 +1459,12 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         }
     }
 
-    fn empty_build_override(&self, item: &Item) -> bool {
-        self.effect_class(item).is_some_and(|class| {
-            matches!(
-                class.vtable,
-                effect_identity::EMPTY_OVERRIDE | effect_identity::EMPTY_COUNTED_LOOP | effect_identity::EMPTY_CONDITIONAL_LOOP | 0x1427E4808 | 0x1427FC050 | 0x1427FBF80
-            )
-        })
-    }
-
-    fn indents(&self, item: &Item) -> bool {
-        !(self.is_context(item)
+    pub(super) fn indents(&self, item: &Item) -> Result<bool, String> {
+        Ok(!(self.is_context(item)?
             || item.keyword_is("country_event")
                 && field(children(item), "desc")
                     .and_then(|item| item.value.read_string())
-                    .is_some_and(|desc| !desc.is_empty()))
+                    .is_some_and(|desc| !desc.is_empty())))
     }
 
     fn group_item(

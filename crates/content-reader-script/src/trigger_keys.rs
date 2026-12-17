@@ -13,11 +13,12 @@ pub static TRIGGER_CLASSES: RuntimeTable<&'static [(u32, u32, Reader)]> = Runtim
         |table| &table.trigger_classes[..],
     )
 });
-pub fn trigger_class(token: u32) -> Option<(u32, Reader)> {
-    TRIGGER_CLASSES
+pub fn trigger_class(token: u32) -> Result<Option<(u32, Reader)>, String> {
+    let classes = *crate::registry_view(&TRIGGER_CLASSES)?;
+    Ok(classes
         .binary_search_by_key(&token, |(id, _, _)| *id)
         .ok()
-        .map(|index| (TRIGGER_CLASSES[index].1, TRIGGER_CLASSES[index].2))
+        .map(|index| (classes[index].1, classes[index].2)))
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OwnKey {
@@ -42,22 +43,17 @@ pub enum KeyReader {
 
 const ITERATOR: KeyReader =
     KeyReader::ThenLoadKey(&[OwnKey::BoundLocalization("tooltip"), OwnKey::Value("count")]);
-pub fn key_reader(token: u32) -> KeyReader {
-    let Some((_, reader)) = trigger_class(token) else {
-        return KeyReader::ThenLoadKey(&[]);
+pub fn key_reader(token: u32) -> Result<KeyReader, String> {
+    let Some((_, reader)) = trigger_class(token)? else {
+        return Ok(KeyReader::ThenLoadKey(&[]));
     };
-    let registry = &engine_executable::executable_tables::required(
-        engine_executable::executable_tables::get()
-            .registries
-            .as_ref(),
-    )
-    .trigger_key_readers;
+    let registry = &crate::registries()?.trigger_key_readers;
     let key = registry
         .binary_search_by_key(&token, |&(id, _)| id)
         .ok()
         .map(|index| registry[index].1)
-        .expect("registered trigger key reader");
-    match (reader, key) {
+        .ok_or_else(|| format!("trigger {token} has no key reader in the recorded trigger registry"))?;
+    Ok(match (reader, key) {
         (Reader::Body, 0x1404C1870)
         | (Reader::Body, 0x1404559d0)
         | (Reader::Body, 0x14047AFA0)
@@ -438,11 +434,16 @@ pub fn key_reader(token: u32) -> KeyReader {
         ]),
         (Reader::Own(address), _) => KeyReader::Refused(address),
         _ => KeyReader::ThenLoadKey(&[]),
-    }
+    })
 }
-pub fn registered_trigger(text: &[u8]) -> Option<u32> {
-    let table = *REGISTERED_TRIGGERS;
-    lookup_name_table(table, &TRIGGER_NAME_INDEX, &LOCAL_TRIGGER_NAME_INDEX, text)
+pub fn registered_trigger(text: &[u8]) -> Result<Option<u32>, String> {
+    let table = *crate::registry_view(&REGISTERED_TRIGGERS)?;
+    Ok(lookup_name_table(table, &TRIGGER_NAME_INDEX, &LOCAL_TRIGGER_NAME_INDEX, text))
+}
+
+pub fn registered_trigger_name(token: u32) -> Result<Option<&'static str>, String> {
+    let table = *crate::registry_view(&REGISTERED_TRIGGERS)?;
+    Ok(table.iter().find(|(id, _)| *id == token).map(|&(_, name)| name))
 }
 
 pub(crate) struct NameTableIndex {
@@ -587,11 +588,12 @@ pub static EQUIPMENT_CATEGORIES: RuntimeTable<&'static [(u32, u64, &'static str)
             .map(|categories| &categories[..])
             .map_err(Clone::clone)
     });
-pub fn equipment_category_mask(token: u32) -> Option<u64> {
-    EQUIPMENT_CATEGORIES
+pub fn equipment_category_mask(token: u32) -> Result<Option<u64>, String> {
+    let categories = *EQUIPMENT_CATEGORIES.get().map_err(ToString::to_string)?;
+    Ok(categories
         .binary_search_by_key(&token, |(id, _, _)| *id)
         .ok()
-        .map(|index| EQUIPMENT_CATEGORIES[index].1)
+        .map(|index| categories[index].1))
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CountKind {
@@ -644,7 +646,8 @@ impl CountTriggerNames {
                     String::from_utf8_lossy(text)
                 )
             })?;
-            is_equipment_count_category(*categories, *REGISTERED_TRIGGERS, &folded)
+            let triggers = *crate::registry_view(&REGISTERED_TRIGGERS)?;
+            is_equipment_count_category(*categories, triggers, &folded)
                 .then_some(CountKind::Equipment)
         })
     }
@@ -726,7 +729,7 @@ pub fn dispatch<C, T>(
     dispatch_with_error(key, scope, count, scripted)
 }
 
-pub fn dispatch_with_error<C, T, E>(
+pub fn dispatch_with_error<C, T, E: From<String>>(
     key: Key<'_>,
     scope: impl FnOnce(&[u8], bool) -> ScopeStep<E>,
     count: impl FnOnce(&[u8]) -> Result<Option<C>, E>,
@@ -736,7 +739,9 @@ pub fn dispatch_with_error<C, T, E>(
         dispatch,
         unless_scope,
     };
-    if key.keyword.and_then(registered_trigger).is_some() {
+    if let Some(keyword) = key.keyword
+        && registered_trigger(keyword)?.is_some()
+    {
         return Ok(dispatched(Dispatch::Coded, None));
     }
     let mut unless_scope = None;

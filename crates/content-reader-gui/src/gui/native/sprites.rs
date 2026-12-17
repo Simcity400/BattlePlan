@@ -8,7 +8,7 @@ use super::{
     Cause, Refusal, TextBlock,
     fonts::{FontEvent, TextColors},
     keywords::{self, Class, DynamicTokens},
-    reader::{Axis, FILE, Reader, display, keyword_of, read_string, record},
+    reader::{Axis, FILE, Reader, display, read_string, record},
     spill::{self, CxxString, Layout, Vector, VectorSite},
 };
 use content_reader_layers::ResolvedLayers;
@@ -440,7 +440,7 @@ pub fn read_sprites_with(bytes: &[u8], dynamic: &DynamicTokens) -> Sprites {
     reader.dynamic = dynamic.clone();
     let mut read = Sprites::default();
     while reader.next_key() {
-        match keyword_of(&reader.key.clone()) {
+        match reader.keyword(&reader.key.clone()) {
             Some("spritetypes" | "objecttypes" | "bitmapfonts") => reader.gfx_block(&mut read),
             _ => reader.unexpected(),
         }
@@ -630,7 +630,7 @@ impl Reader<'_> {
     fn gfx_block(&mut self, read: &mut Sprites) {
         while self.next_key() {
             let key = self.key.clone();
-            let kind = match keyword_of(&key) {
+            let kind = match self.keyword(&key) {
                 Some("spritetype" | "quadtexturesprite") => SpriteKind::Plain(Plain::default()),
                 Some("frameanimatedspritetype") => SpriteKind::FrameAnimated {
                     plain: Plain::default(),
@@ -688,7 +688,7 @@ impl Reader<'_> {
                     half_width: 0.5,
                 }),
                 Some("arrowtype" | "animatedmaptext" | "pdxmesh" | "pdxparticle") => {
-                    let word = keyword_of(&key).unwrap_or_default();
+                    let word = self.keyword(&key).unwrap_or_default();
                     read.objects.push(self.object(word));
                     continue;
                 }
@@ -754,7 +754,7 @@ impl Reader<'_> {
         };
         while self.next_key() {
             let key = self.key.clone();
-            let Some(word) = keyword_of(&key) else {
+            let Some(word) = self.keyword(&key) else {
                 self.unexpected();
                 continue;
             };
@@ -1163,7 +1163,7 @@ impl Reader<'_> {
         while self.next_key() {
             let key = self.key.clone();
             let text = self.value.text.clone();
-            match keyword_of(&key) {
+            match self.keyword(&key) {
                 Some("animationmaskfile") => data.mask_file = read_string(&text),
                 Some("animationtexturefile") => data.texture_file = read_string(&text),
                 Some("animationrotation") => {
@@ -1334,7 +1334,7 @@ impl Reader<'_> {
             refusals: Vec::new(),
         };
         while self.next_key() {
-            let key = keyword_of(&self.key.clone()).unwrap_or_default();
+            let key = self.keyword(&self.key.clone()).unwrap_or_default();
             if let ObjectKind::Arrow(arrow) = &mut object.kind
                 && self.arrow_key(arrow, key)
             {
@@ -1398,7 +1398,7 @@ impl Reader<'_> {
                         &["pdxmesh", "weight"]
                     };
                     while self.next_key() {
-                        let inner = keyword_of(&self.key.clone()).unwrap_or_default();
+                        let inner = self.keyword(&self.key.clone()).unwrap_or_default();
                         if !names.contains(&inner) {
                             self.unexpected();
                         }
@@ -1465,7 +1465,7 @@ impl Reader<'_> {
             let key = self.key.clone();
             match keywords::class(&key, &self.dynamic) {
                 Class::Static("name" | "shader" | "index" | "shader_file") | Class::String => {}
-                Class::Static(_) | Class::Dynamic | Class::Number => self.unexpected(),
+                Class::Static(_) | Class::Dynamic | Class::Number | Class::Unknown => self.unexpected(),
             }
         }
     }

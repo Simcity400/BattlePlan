@@ -865,13 +865,11 @@ impl Renderer<'_, '_, '_> {
         let mut pending = vec![body.to_vec()];
         while let Some(body) = pending.pop() {
             for (item, branches) in self.attached(&body, false) {
-                let Some(class) = self.effect_class(item) else {
+                let Some(class) = self.effect_class(item)? else {
                     continue;
                 };
-                if item
-                    .keyword()
-                    .and_then(|key| content_reader_script::effect_keys::registered(&key.folded()))
-                    == Some(dependent)
+                if let Some(key) = item.keyword()
+                    && content_reader_script::effect_keys::registered(&key.folded())? == Some(dependent)
                 {
                     return Ok(true);
                 }

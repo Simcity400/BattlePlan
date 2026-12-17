@@ -8,6 +8,7 @@ pub enum StatKey {
     Pool,
     Battalion,
     Unknown,
+    Withheld(String),
 }
 
 pub fn stat_key(key: Option<&[u8]>, terrains: &BTreeSet<Vec<u8>>) -> StatKey {
@@ -17,7 +18,11 @@ pub fn stat_key(key: Option<&[u8]>, terrains: &BTreeSet<Vec<u8>>) -> StatKey {
     if key == b"transport" {
         return StatKey::Transport;
     }
-    if crate::equipment_stats::unit_bonus_stat_index(key).is_some()
+    let stat = match crate::equipment_stats::unit_bonus_stat_index(key) {
+        Ok(stat) => stat,
+        Err(why) => return StatKey::Withheld(why),
+    };
+    if stat.is_some()
         || matches!(
             key,
             b"combat_width"

@@ -303,7 +303,9 @@ pub fn category(name: &str) -> u64 {
     if !executable_tables::is_initialized() {
         enter();
     }
-    crate::equipment_stats::category_mask(name).expect("a synthetic equipment category")
+    crate::equipment_stats::category_mask(name)
+        .expect("the synthetic equipment categories are recorded")
+        .expect("a synthetic equipment category")
 }
 
 

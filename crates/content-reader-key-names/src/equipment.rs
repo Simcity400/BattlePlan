@@ -1,5 +1,17 @@
 use crate::key_name_products::KeyNamesExt as _;
-use content_reader_script::equipment_stats::{category_mask, BUILD_COST_IC_STAT, STAT_COUNT, stat_index, stat_metadata, FORBIDDEN_RELIABILITY_SCALED_STATS};
+use content_reader_script::equipment_stats::{BUILD_COST_IC_STAT, STAT_COUNT, FORBIDDEN_RELIABILITY_SCALED_STATS};
+
+fn category_mask(name: impl AsRef<[u8]>) -> Option<u64> {
+    content_reader_script::equipment_stats::category_mask(name).ok().flatten()
+}
+
+fn stat_index(keyword: &[u8]) -> Option<usize> {
+    content_reader_script::equipment_stats::stat_index(keyword).ok().flatten()
+}
+
+fn stat_metadata() -> &'static [(&'static str, &'static str, bool)] {
+    content_reader_script::equipment_stats::stat_metadata().unwrap_or_default()
+}
 
 mod design;
 mod families;
@@ -718,6 +730,9 @@ impl Database {
     }
 
     pub(crate) fn load_with_names(layers: &ResolvedLayers, names: &KeyNames) -> io::Result<Self> {
+        if let Err(why) = content_reader_script::equipment_stats::verified() {
+            return Ok(Self { lost: Some(format!("its start, because it is not read: {why}")), ..Self::default() });
+        }
         let mut database = Self::default();
         let paths = files(layers)?;
         let loaded: Vec<io::Result<(String, content_reader_layers::content::Bytes, native::Read, Reading)>> =

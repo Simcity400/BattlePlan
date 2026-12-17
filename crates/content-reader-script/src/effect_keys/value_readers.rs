@@ -138,6 +138,7 @@ enum ScalarRead {
     One,
     Block,
     Deferred,
+    Withheld(String),
 }
 
 fn value_form(reader: u64) -> Option<Form> {
@@ -259,6 +260,7 @@ pub(super) fn shape(value: u64, key: u64, field: &Field<'_>) -> Option<Shape<()>
     match scalar {
         ScalarRead::One => Some(Shape::One),
         ScalarRead::Deferred => None,
+        ScalarRead::Withheld(why) => Some(Shape::Unsettled(why)),
         ScalarRead::Block => Some(Shape::Reported {
             kind: content_reader_parser::DiagnosticKind::Misread,
             report: format!(
@@ -275,17 +277,12 @@ fn string_scalar(field: &Field<'_>) -> ScalarRead {
         ScalarRead::Deferred
     } else if field.value.kind == Kind::Quoted {
         ScalarRead::One
-    } else if field.value.kind == Kind::Bare
-        && !field.value.is_number()
-        && engine_executable::executable_tables::required(
-            engine_executable::executable_tables::get()
-                .keywords
-                .as_ref(),
-        )
-        .static_keyword(field.value.c_str())
-        .is_none()
-    {
-        ScalarRead::Deferred
+    } else if field.value.kind == Kind::Bare && !field.value.is_number() {
+        match crate::keywords() {
+            Ok(keywords) if keywords.static_keyword(field.value.c_str()).is_none() => ScalarRead::Deferred,
+            Ok(_) => ScalarRead::Block,
+            Err(why) => ScalarRead::Withheld(why),
+        }
     } else {
         ScalarRead::Block
     }
@@ -1286,7 +1283,7 @@ pub(crate) fn read_script_scope(token: u32, enclosing: Option<u32>) -> Option<u3
     } else {
         token
     };
-    let (_, key_reader) = super::class(token)?;
+    let (_, key_reader) = super::class(token).ok().flatten()?;
     match scope_policy(key_reader) {
         ScopePolicy::Set(scope) => Some(scope),
         ScopePolicy::Preserve => enclosing,
@@ -1330,8 +1327,10 @@ pub(crate) fn body_scope(
     key: &Token,
     enclosing: Option<u32>,
 ) -> Option<u32> {
-    if key.lookup().and_then(super::registered).is_some() {
-        return enclosing;
+    match key.lookup().map(super::registered) {
+        Some(Ok(Some(_))) => return enclosing,
+        Some(Err(_)) => return None,
+        Some(Ok(None)) | None => {}
     }
     let Some(names) = names else { return enclosing };
     match names.scope(key.c_str(), key.kind == Kind::Quoted) {

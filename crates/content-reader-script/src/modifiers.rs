@@ -3,26 +3,21 @@ use crate::{key_names::KeyNames, native::{self, Field, Shape}};
 use content_reader_parser::parser::{Item, Unheld, Value, c_string};
 use std::collections::BTreeSet;
 
-fn builtin_registered(key: &[u8]) -> bool {
-    engine_executable::executable_tables::required(
-        engine_executable::executable_tables::get()
-            .keywords
-            .as_ref(),
-    )
-    .modifier_names
-    .iter()
-    .any(|name| name.as_bytes().eq_ignore_ascii_case(key))
+fn builtin_registered(key: &[u8]) -> Option<bool> {
+    let keywords = crate::keywords().ok()?;
+    Some(keywords.modifier_names.iter().any(|name| name.as_bytes().eq_ignore_ascii_case(key)))
 }
 
 pub fn registered(key: &[u8], names: Option<&KeyNames>) -> Option<bool> {
     let key = c_string(key);
-    if builtin_registered(key) {
+    let builtin = builtin_registered(key);
+    if builtin == Some(true) {
         return Some(true);
     }
     let effects = &names?.effects;
     if effects.modifiers.contains(&key.to_ascii_lowercase()) {
         Some(true)
-    } else if effects.modifiers_gap.is_some() {
+    } else if effects.modifiers_gap.is_some() || builtin.is_none() {
         None
     } else {
         Some(false)

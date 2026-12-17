@@ -430,7 +430,15 @@ impl<'e, 'a> Evaluator<'e, 'a> {
     }
 
     fn coded(&self, token: u32, name: &str, item: &Item, scopes: Scopes) -> Eval {
-        if let Some((mask, _)) = trigger_class(token) {
+        let class = match trigger_class(token) {
+            Ok(class) => class,
+            Err(why) => {
+                return Eval::unknown(
+                    Failure::from(why).context(|why| format!("trigger {}: {why}", key_text(item))),
+                );
+            }
+        };
+        if let Some((mask, _)) = class {
             match self.carries(scopes.this, mask) {
                 Ok(kinds) => {
                     if !TriggerScopes(mask).accepts(|kind| kinds.contains(&kind)) {
@@ -591,7 +599,7 @@ impl<'e, 'a> Evaluator<'e, 'a> {
         let scoped = match scopes.this {
             Scope::Country(slot) => self.country_trigger(name, item, slot, scopes),
             Scope::CountryLeader { country, .. } => {
-                if trigger_class(token).is_some_and(|(mask, _)| {
+                if class.is_some_and(|(mask, _)| {
                     mask & ScopeKind::Character.bit() != 0 && mask & ScopeKind::Country.bit() == 0
                 }) {
                     self.character_trigger(name, item, scopes)
@@ -782,10 +790,13 @@ impl<'e, 'a> Evaluator<'e, 'a> {
             return Err(why);
         }
         Ok(match dispatch {
-            Dispatch::Coded => item.keyword().and_then(|keyword| {
-                let name = String::from_utf8_lossy(&keyword.folded()).into_owned();
-                Some(Child::Coded(registered_trigger(keyword.text())?, name))
-            }),
+            Dispatch::Coded => match item.keyword() {
+                Some(keyword) => {
+                    let name = String::from_utf8_lossy(&keyword.folded()).into_owned();
+                    registered_trigger(keyword.text())?.map(|token| Child::Coded(token, name))
+                }
+                None => None,
+            },
             Dispatch::Scope(parsed) => Some(Child::Scope(parsed)),
             Dispatch::Count(count) => Some(Child::Count(count)),
             Dispatch::Scripted(template) => Some(Child::Scripted(template)),
@@ -836,7 +847,9 @@ impl<'e, 'a> Evaluator<'e, 'a> {
         {
             Some(Count::Ideology(text.to_ascii_lowercase()))
         } else {
-            equipment_category_mask(id).map(Count::Equipment)
+            equipment_category_mask(id)
+                .map_err(|why| Failure::from(why).context(|why| format!("trigger {name}: {why}")))?
+                .map(Count::Equipment)
         })
     }
 

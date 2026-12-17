@@ -35,7 +35,7 @@ impl Renderer<'_, '_, '_> {
             .content
             .key_names
             .map(|names| content_reader_script::effect_keys::adds_child(item, names).unwrap_or(true))
-            .unwrap_or_else(|| self.effect_class(item).is_some())
+            .unwrap_or_else(|| self.effect_class(item).map_or(true, |class| class.is_some()))
     }
 
     pub(super) fn attached<'a>(
@@ -161,14 +161,18 @@ impl Renderer<'_, '_, '_> {
         if self.iterator_multiple(item) {
             return true;
         }
-        match self.effect_class(item).map(|class| class.vtable) {
-            Some(effect_identity::LOOP_SCOPES) => field(children(item), "tooltip")
+        match self.effect_class(item).map(|class| class.map(|class| class.vtable)) {
+            Ok(Some(effect_identity::LOOP_SCOPES)) => field(children(item), "tooltip")
                 .and_then(|item| item.value.scalar())
                 .is_some_and(|key| !key.is_empty()),
-            Some(effect_identity::CONDITIONAL) => self
+            Ok(Some(effect_identity::CONDITIONAL)) => self
                 .if_chain(item, branches, scopes, 0, true)
                 .is_some_and(|text| !text.is_empty()),
-            _ => {
+            Err(why) => {
+                self.refuse(&key(item), why);
+                false
+            }
+            Ok(_) => {
                 let body = self.effect_children(item);
                 self.multiple(&body, scopes)
             }
@@ -198,7 +202,13 @@ impl<'c> Renderer<'_, 'c, '_> {
         scopes: Scopes,
         indent: usize,
     ) -> Option<String> {
-        let class = self.effect_class(item)?;
+        let class = match self.effect_class(item) {
+            Ok(class) => class?,
+            Err(why) => {
+                self.refuse(&key(item), why);
+                return Some(String::new());
+            }
+        };
         let result = match class.vtable {
             effect_identity::SCRIPTED => self.scripted_effect(item, scopes, indent),
             effect_identity::CHANCE_BRANCH => self.random_effect(item, scopes, indent),
@@ -258,8 +268,9 @@ impl<'c> Renderer<'_, 'c, '_> {
                 frames.pop();
                 continue;
             };
-            if self.effect_class(child)
-                .is_some_and(|class| class.vtable == effect_identity::SCRIPTED)
+            if self
+                .effect_class(child)
+                .is_ok_and(|class| class.is_some_and(|class| class.vtable == effect_identity::SCRIPTED))
             {
                 match self.template_frame(child, scopes.this) {
                     Ok(Some(frame)) => frames.push(frame),

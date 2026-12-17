@@ -5,10 +5,10 @@ use content_reader_script::{key_names::KeyNames, modifiers, native::{self, Shape
 use content_reader_parser::parser::{self, Item};
 use std::{collections::BTreeMap, io};
 
-pub fn rules() -> &'static [(&'static str, &'static str, bool, bool)] {
-    use engine_executable::executable_tables::{auxiliary_part, required};
-    let rules = required(auxiliary_part(|tables| &tables.rules));
-    rules
+pub fn rules() -> Result<&'static [(&'static str, &'static str, bool, bool)], String> {
+    engine_executable::executable_tables::auxiliary_part(|tables| &tables.rules)
+        .map(Vec::as_slice)
+        .map_err(ToString::to_string)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,9 +159,11 @@ fn read_file(
     Ok(read)
 }
 
-fn range(items: &[Item], notes: &mut Vec<String>, registry: modifiers::Registry<'_>) -> Range {
+type Rules = &'static [(&'static str, &'static str, bool, bool)];
+
+fn range(items: &[Item], notes: &mut Vec<String>, registry: modifiers::Registry<'_>, rules: Rules) -> Range {
     let mut range = Range {
-        rules: rules().iter().map(|r| r.2).collect(),
+        rules: rules.iter().map(|r| r.2).collect(),
         ..Default::default()
     };
     for item in items {
@@ -190,13 +192,13 @@ fn range(items: &[Item], notes: &mut Vec<String>, registry: modifiers::Registry<
                 .extend_from_slice(item.value.items().unwrap_or_default()),
             Some(b"rule") => {
                 for rule in item.value.items().unwrap_or_default() {
-                    if let Some(at) = rules().iter().position(|r| rule.keyword_is(r.0)) {
+                    if let Some(at) = rules.iter().position(|r| rule.keyword_is(r.0)) {
                         let value = rule.value.scalar().and_then(parser::read_bool);
                         if value.is_none() {
                             notes.push(format!(
                                 "range {}: rule {} failed boolean conversion; stored false",
                                 String::from_utf8_lossy(&range.id),
-                                rules()[at].0
+                                rules[at].0
                             ));
                         }
                         range.rules[at] = value.unwrap_or(false);
@@ -237,6 +239,9 @@ pub fn read(
     layers: &ResolvedLayers,
     registry: &(dyn Fn(&[u8]) -> Option<bool> + Sync),
 ) -> io::Result<Database> {
+    let rules = rules().map_err(|why| {
+        io::Error::new(io::ErrorKind::InvalidData, format!("power balances are not read: {why}"))
+    })?;
     let mut database = Database::default();
     let names = layers.key_names()?;
     let paths = layers.directory_files("common/bop", ".txt")?;
@@ -295,6 +300,7 @@ pub fn read(
                     item.value.items().unwrap_or_default(),
                     &mut database.notes,
                     registry,
+                    rules,
                 ));
             }
             for side in items.iter().filter(|i| i.keyword_is("side")) {
@@ -309,6 +315,7 @@ pub fn read(
                         item.value.items().unwrap_or_default(),
                         &mut database.notes,
                         registry,
+                        rules,
                     ));
                 }
             }

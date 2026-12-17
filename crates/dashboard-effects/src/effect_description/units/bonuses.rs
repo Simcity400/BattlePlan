@@ -11,12 +11,11 @@ fn newline(text: &mut String) {
     }
 }
 
-fn stats(items: &[Item]) -> Vec<(usize, i64)> {
-    let mut values: Vec<_> = (0..stat_metadata().len()).map(|index| (index, 0)).collect();
+fn stats(items: &[Item]) -> Result<Vec<(usize, i64)>, String> {
+    let mut values: Vec<_> = (0..stat_metadata()?.len()).map(|index| (index, 0)).collect();
     for item in items {
-        if let Some(index) = item
-            .keyword()
-            .and_then(|key| unit_bonus_stat_index(&key.folded()))
+        if let Some(key) = item.keyword()
+            && let Some(index) = unit_bonus_stat_index(&key.folded())?
             && let Some(value) = content_reader_script::modifiers::read_fixed5(item)
         {
             values[index].1 = value;
@@ -25,7 +24,7 @@ fn stats(items: &[Item]) -> Vec<(usize, i64)> {
     if values.len() == MAX_STAT_COUNT {
         values[MAX_STRENGTH_FACTOR_NATIVE..].rotate_right(1);
     }
-    values
+    Ok(values)
 }
 
 fn adjuster(key: &str, items: &[Item]) -> Adjuster {
@@ -121,7 +120,7 @@ impl Renderer<'_, '_, '_> {
     }
 
     fn units_bonus_stat(&self, index: usize, value: i64, scopes: Scopes) -> Result<String, String> {
-        let (_, label, _) = stat_metadata()[index];
+        let (_, label, _) = stat_metadata()?[index];
         let mut text = self.localised(label.as_bytes(), &[], scopes, false)?;
         let candidate = format!("{label}_MOD_VALUE");
         let key = if self.context.localisation.get(&candidate).is_some() {
@@ -193,7 +192,7 @@ impl Renderer<'_, '_, '_> {
                 text.push('\n');
             }
         }
-        for (index, value) in stats(items)
+        for (index, value) in stats(items)?
             .into_iter()
             .filter(|(_, value)| *value != 0)
         {
@@ -282,9 +281,8 @@ impl Renderer<'_, '_, '_> {
                     {
                         *target = value;
                     }
-                } else if let Some(index) = item
-                    .keyword()
-                    .and_then(|key| content_reader_script::equipment_stats::stat_index(&key.folded()))
+                } else if let Some(key) = item.keyword()
+                    && let Some(index) = content_reader_script::equipment_stats::stat_index(&key.folded())?
                     && let Some(value) = content_reader_script::modifiers::read_fixed5(item)
                     && value != 0
                 {
@@ -303,8 +301,9 @@ impl Renderer<'_, '_, '_> {
                 newline(&mut text);
                 previous = Some(category);
             }
+            let metadata = stat_metadata()?;
             for (index, value) in values {
-                let (_, label, positive) = stat_metadata()[index];
+                let (_, label, positive) = metadata[index];
                 let key: &[u8] = match (positive, percentage && !add) {
                     (true, true) => b"SUBUNIT_CATEGORY_ADD_STAT",
                     (true, false) => b"SUBUNIT_CATEGORY_MULT_STAT",
