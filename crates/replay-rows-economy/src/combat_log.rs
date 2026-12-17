@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CombatLogGroupRow {
     pub country: u32,
     pub group: u64,
@@ -11,7 +11,7 @@ typed_codec!(CombatLogGroupRow, 96, |row| (row.country as u128) << 64 | row.grou
  { 0 => (ordinal): U32 }, |_row| Ok(()));
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CombatLogMonthRow {
     pub country: u32,
     pub group: u32,
@@ -25,7 +25,7 @@ typed_codec!(CombatLogMonthRow, 104, |row| (row.country as u128) << 72 | (row.gr
  { 0 => (reason): I32, 1 => (date): I32, 2 => (allow_zero): Bool }, |_row| Ok(()));
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CombatLogManpowerRow {
     pub country: u32,
     pub group: u32,
@@ -40,7 +40,7 @@ typed_codec!(CombatLogManpowerRow, 96, |row| (row.country as u128) << 64 | (row.
  { 0 => (reason): I32, 1 => (date): I32, 2 => (losses_0): I32, 3 => (losses_1): I32, 4 => (losses_2): I32 }, |_row| Ok(()));
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CombatLogTemplateRow {
     pub country: u32,
     pub group: u32,
@@ -54,7 +54,7 @@ typed_codec!(CombatLogTemplateRow, 96, |row| (row.country as u128) << 64 | (row.
  { 0 => (template): U64, 1 => (date): I32, 2 => (wins): I32, 3 => (total): I32 }, |_row| Ok(()));
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CombatLogReferenceRow {
     pub country: u32,
     pub group: u32,
@@ -66,7 +66,7 @@ typed_codec!(CombatLogReferenceRow, 96, |row| (row.country as u128) << 64 | (row
  { 0 => (battle): I32, 1 => (attacker): Bool }, |_row| Ok(()));
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CombatLogBattleRow {
     pub id: u32,
     pub reference_count: i32,
@@ -78,7 +78,7 @@ typed_codec!(CombatLogBattleRow, 32, |row| row.id as u128, |key| Self { id: key 
  { 0 => (reference_count): I32, 1 => (date): I32, 2 => (province): U32, 3 => (flags): Opaque }, |_row| Ok(()));
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CombatLogEnemyEquipmentRow {
     pub country: u32,
     pub group: u32,
@@ -91,7 +91,7 @@ typed_codec!(CombatLogEnemyEquipmentRow, 128, |row| (row.country as u128) << 96 
  { 0 => (variant): U64, 1 => (amount_raw): I64 }, |_row| Ok(()));
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CombatLogBattleSideRow {
     pub battle: u32,
     pub side: u8,
@@ -104,7 +104,7 @@ typed_codec!(CombatLogBattleSideRow, 40, |row| (row.battle as u128) << 8 | row.s
  { 0 => (manpower): I32, 1 => (air_factor_raw): I64, 2 => (leader): U64, 3 => (pool_flags): U8 }, |_row| Ok(()));
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CombatLogBattleEquipmentRow {
     pub battle: u32,
     pub side: u8,
@@ -117,7 +117,7 @@ typed_codec!(CombatLogBattleEquipmentRow, 80, |row| (row.battle as u128) << 48 |
  { 0 => (variant): U64, 1 => (amount_raw): I64 }, |_row| Ok(()));
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CombatLogBattleModifierRow {
     pub battle: u32,
     pub side: u8,
@@ -129,7 +129,7 @@ typed_codec!(CombatLogBattleModifierRow, 72, |row| (row.battle as u128) << 40 | 
  { 0 => (modifier): I32, 1 => (hours): I32 }, |_row| Ok(()));
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CombatLogBattleCountryRow {
     pub battle: u32,
     pub side: u8,
@@ -140,7 +140,7 @@ typed_codec!(CombatLogBattleCountryRow, 72, |row| (row.battle as u128) << 40 | (
  { 0 => (country): U32 }, |_row| Ok(()));
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CombatLogObserverRow {
     pub combat: u64,
     pub attacker: bool,
@@ -304,4 +304,35 @@ pub enum CombatLogObserverKind {
     ActivityTemplate = 25,
     ActivityDamage = 26,
     ActivityEquipment = 27,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn combat_log_observer_numeric_lanes_reconstruct_native_words_exactly() {
+        use CombatLogObserverKind as K;
+        for word in [0, 1, u64::MAX, i64::MIN as u64, i64::MAX as u64] {
+            for (kind, values) in [
+                (K::State, [word, word, 3, 0, 0]),
+                (K::Counters, [word; 5]),
+                (K::Side, [0, word, word, 0, 0]),
+                (K::Pool, [1, 1, 0, 0, 0]),
+                (K::Equipment, [word, word, word, 0, 0]),
+                (K::Modifier, [word, word, word, 0, 0]),
+                (K::Country, [word, word, 0, 0, 0]),
+                (K::Leader, [word, word, 0, 0, 0]),
+                (K::Damage, [word, word, word, word, 0]),
+                (K::Activity, [word, word, word, 0, 0]),
+                (K::ActivityTemplate, [word, word, 0, 0, 0]),
+                (K::ActivityDamage, [word, word, word, 0, 0]),
+                (K::ActivityEquipment, [0, word, word, 0, 0]),
+                (K::ActivityEquipment, [u64::MAX, word, word, 0, 0]),
+            ] {
+                let row = CombatLogObserverRow::from_fact(u64::MAX, true, kind as u8, word, values)
+                    .unwrap();
+                assert_eq!(row.fact(), (kind as u8, word, values));
+            }
+        }
+    }
 }

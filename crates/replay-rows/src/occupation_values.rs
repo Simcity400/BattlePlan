@@ -2,7 +2,7 @@ use super::*;
 use crate::value::value_struct;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct OccupationAddedTarget {
     pub value: i64,
     pub controller: i32,
@@ -12,7 +12,7 @@ pub struct OccupationAddedTarget {
 value_struct!(OccupationAddedTarget { value: i64, controller: i32, occupied: i32, localisation: Vec<u8> });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct OccupationEffect {
     pub key: u32,
     pub value: i64,
@@ -29,7 +29,7 @@ value_struct!(OccupationEffectExtra {
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct OccupationHover {
     pub exile_host: i32,
     pub legitimacy: i64,
@@ -46,7 +46,7 @@ value_struct!(OccupationHover { exile_host: i32, legitimacy: i64, flow_from: u32
 opaque_value!(Recorded<Option<OccupationHover>>);
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct OccupationModifierSource {
     pub section: u8,
     pub source: u8,

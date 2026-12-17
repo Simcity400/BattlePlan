@@ -384,3 +384,409 @@ fn event(
         script,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use replay_rows::rows::RowCodec;
+
+    fn roundtrip(row: &EventFeedHistoryRow) {
+        let mut encoded = Vec::new();
+        Value::encode(row, &mut encoded).unwrap();
+        assert_eq!(Value::encoded_bytes(row).unwrap(), encoded.len());
+        let mut input = Decoder::new(&encoded);
+        assert_eq!(EventFeedHistoryRow::decode(&mut input).unwrap(), *row);
+        input.finish().unwrap();
+        let mut snapshot = Vec::new();
+        row.encode_fields(&mut snapshot).unwrap();
+        assert_eq!(row.snapshot_bytes().unwrap(), 1 + snapshot.len());
+        let mut input = Decoder::new(&snapshot);
+        assert_eq!(
+            EventFeedHistoryRow::decode_fields(0, &mut input).unwrap(),
+            *row
+        );
+        input.finish().unwrap();
+        assert_eq!(
+            row.delta(None)
+                .unwrap()
+                .unwrap()
+                .apply::<EventFeedHistoryRow>(None)
+                .unwrap(),
+            *row
+        );
+        let rows = vec![row.clone()];
+        let mut prepared = Vec::new();
+        replay_rows::checkpoint::rows::encode_rows(&rows, &mut prepared).unwrap();
+        assert_eq!(
+            replay_rows::checkpoint::rows::decode_rows::<EventFeedHistoryRow>(&mut Decoder::new(&prepared))
+                .unwrap(),
+            rows
+        );
+    }
+
+    #[test]
+    fn event_feed_occurrences_gaps_extreme_relative_hours_refusals_and_empty_batches() {
+        let mut row = super::super::tests::row();
+        row.read_hour = i32::MAX;
+        row.generation = u64::MAX;
+        row.events[0].generation = row.generation;
+        row.events[0].sequence = 0;
+        row.events[0].hour = i32::MIN;
+        let mut second = row.events[0];
+        second.sequence = u64::MAX;
+        second.hour = i32::MAX;
+        second.cause = Recorded::NotRecorded;
+        row.events.push(second);
+        roundtrip(&row);
+        row.coverage = EventFeedCoverage::Partial;
+        row.failure = Some(b"synthetic interval refusal".to_vec());
+        row.counts = None;
+        row.outstanding = u64::MAX;
+        row.script_refusals = DECISION_FAMILY_REFUSALS;
+        roundtrip(&row);
+        row.events.clear();
+        roundtrip(&row);
+        row.coverage = EventFeedCoverage::Unavailable;
+        roundtrip(&row);
+    }
+
+    #[test]
+    fn event_feed_occurrences_scripts_operations_and_out_of_order_event_hours() {
+        use EventFeedScriptChange::*;
+        use decisions::{DecisionChange, Operation};
+        let changes = [
+            PendingBaseline,
+            PendingStored { due_hour: i32::MIN },
+            PendingReady,
+            PendingRemoved,
+            FiredBaseline,
+            FiredMember,
+            FiredRemoved,
+            FiredReady,
+            DelayedBaseline,
+            DelayedStored {
+                remaining: i32::MAX,
+            },
+            DelayedReady,
+            DelayedEmpty,
+            DelayedAdvance {
+                count: u32::MAX,
+                finished: false,
+            },
+            DelayedAdvance {
+                count: 0,
+                finished: true,
+            },
+            DelayedRemoved {
+                iteration: false,
+                visited: false,
+            },
+            DelayedRemoved {
+                iteration: true,
+                visited: false,
+            },
+            DelayedRemoved {
+                iteration: true,
+                visited: true,
+            },
+            DelayedRefused,
+        ];
+        let mut row = super::super::tests::row();
+        row.events.clear();
+        row.counts = None;
+        row.coverage = EventFeedCoverage::Partial;
+        row.script_tokens = b"same-token-same-token".to_vec();
+        row.script_scopes = vec![EventFeedScope {
+            bindings: [0, 0, 0],
+            ..Default::default()
+        }];
+        for change in changes {
+            let identity = matches!(
+                change,
+                PendingStored { .. } | DelayedStored { .. } | FiredMember | FiredRemoved
+            );
+            let instance = matches!(
+                change,
+                PendingStored { .. }
+                    | DelayedStored { .. }
+                    | PendingRemoved
+                    | DelayedRemoved { .. }
+            );
+            let scope = matches!(change, PendingStored { .. } | DelayedStored { .. });
+            row.events.push(EventFeedEvent {
+                sequence: 99 + 3 * row.events.len() as u64,
+                generation: row.generation,
+                hour: if row.events.len().is_multiple_of(2) {
+                    12
+                } else {
+                    -100
+                },
+                source: EventFeedSource::ScriptState,
+                actor: Default::default(),
+                target: Default::default(),
+                cause: Recorded::Value(Default::default()),
+                script: Some(EventFeedScript {
+                    token_start: 2,
+                    token_len: if identity || change == DelayedRefused {
+                        5
+                    } else {
+                        0
+                    },
+                    scope_start: 0,
+                    scope_len: u32::from(scope),
+                    native_event: identity.then_some(EventFeedEventIdentity {
+                        kind: u32::MAX,
+                        id: 0,
+                    }),
+                    instance: instance.then_some(u32::MAX),
+                    change: Some(change),
+                    ..Default::default()
+                }),
+            });
+        }
+        for operation in [
+            Operation::Baseline,
+            Operation::Ready,
+            Operation::Invalidate,
+            Operation::Store,
+            Operation::Erase,
+            Operation::Update,
+            Operation::PassBegin,
+            Operation::PassCut,
+            Operation::PassEnd,
+            Operation::RandomSet,
+            Operation::RandomIncrement,
+            Operation::Rebuild,
+            Operation::Candidate,
+            Operation::Ignore,
+            Operation::Refused,
+        ] {
+            let refused = operation == Operation::Refused;
+            let member = matches!(
+                operation,
+                Operation::Store | Operation::Erase | Operation::Update | Operation::PassCut
+            );
+            let mut event = row.events[0];
+            event.sequence = row.events.last().unwrap().sequence + 13;
+            event.script = Some(EventFeedScript {
+                token_start: 7,
+                token_len: 8,
+                instance: member.then_some(123),
+                country_target: Some(u32::MAX),
+                numeric_target: Some(i32::MIN),
+                lifecycle: Some(i32::MAX),
+                days: Some(i32::MIN),
+                change: Some(Decision(DecisionChange {
+                    operation,
+                    container: if refused { 0 } else { 3 },
+                    flags: if refused { 0 } else { u8::MAX },
+                    ordinal: if refused { 0 } else { u32::MAX },
+                    political_power: (operation == Operation::Rebuild).then_some(i64::MIN),
+                })),
+                ..Default::default()
+            });
+            row.events.push(event);
+        }
+        let mut plain = super::super::tests::row().events[0];
+        plain.sequence = row.events.last().unwrap().sequence + 100;
+        row.events.push(plain);
+        roundtrip(&row);
+        let mut later = row.clone();
+        later.read_hour += 1;
+        assert_eq!(
+            later
+                .delta(Some(&row))
+                .unwrap()
+                .unwrap()
+                .apply(Some(row.clone()))
+                .unwrap(),
+            later
+        );
+        later.events[0].hour -= 1;
+        assert_eq!(
+            later
+                .delta(Some(&row))
+                .unwrap()
+                .unwrap()
+                .apply(Some(row))
+                .unwrap(),
+            later
+        );
+    }
+
+    #[test]
+    fn event_feed_occurrences_truncation_overflow_unused_operands_and_duplicate_sequences_refuse() {
+        let row = super::super::tests::row();
+        let batch = Batch(&row);
+        let mut encoded = Vec::new();
+        replay_rows::value::EncodeValue::encode_value(&batch, &mut encoded).unwrap();
+        for end in 0..encoded.len() {
+            assert!(decode(&row, &mut Decoder::new(&encoded[..end])).is_err());
+        }
+        let mut malformed = encoded.clone();
+        malformed[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decode(&row, &mut Decoder::new(&malformed)).is_err());
+        let held = |words: &Words| {
+            (0..FIELDS).fold(0, |held, at| held | u64::from(words[at].is_some()) << at)
+        };
+        let mut entry = words(&row.events[0], row.read_hour);
+        entry[36] = Some(1);
+        assert!(event(&row, 1, &entry, held(&entry)).is_err());
+        let mut entry = words(&row.events[0], row.read_hour);
+        entry[0] = Some(u64::MAX);
+        assert!(event(&row, 1, &entry, held(&entry)).is_err());
+        let mut repeated = row.clone();
+        repeated.events.push(repeated.events[0]);
+        assert!(repeated.validate().is_err());
+    }
+
+    fn roster(row: &mut EventFeedHistoryRow, owner: u32, targets: impl Iterator<Item = u32>) {
+        use decisions::{DecisionChange, Operation};
+        for target in targets {
+            let sequence = row.events.last().map_or(40, |event| event.sequence + 1);
+            row.events.push(EventFeedEvent {
+                sequence,
+                generation: row.generation,
+                hour: row.read_hour,
+                source: EventFeedSource::ScriptState,
+                actor: EventFeedCountry {
+                    reference: owner,
+                    id: owner,
+                    instance: 0,
+                },
+                target: EventFeedCountry {
+                    reference: target,
+                    id: target,
+                    instance: 0,
+                },
+                cause: Recorded::Value(Default::default()),
+                script: Some(EventFeedScript {
+                    token_len: row.script_tokens.len() as u32,
+                    country_target: Some(owner),
+                    change: Some(EventFeedScriptChange::Decision(DecisionChange {
+                        operation: Operation::Candidate,
+                        container: 0,
+                        flags: 0,
+                        ordinal: target,
+                        political_power: None,
+                    })),
+                    ..Default::default()
+                }),
+            });
+        }
+    }
+
+    fn batch(row: &EventFeedHistoryRow) -> Vec<u8> {
+        let mut encoded = Vec::new();
+        replay_rows::value::EncodeValue::encode_value(&Batch(row), &mut encoded).unwrap();
+        assert_eq!(
+            replay_rows::value::EncodeValue::encoded_bytes(&Batch(row)).unwrap(),
+            encoded.len()
+        );
+        encoded
+    }
+
+    #[test]
+    fn event_feed_occurrences_store_changed_words_and_repeat_a_run_byte_for_byte() {
+        let mut row = super::super::tests::row();
+        row.events.clear();
+        row.counts = None;
+        row.coverage = EventFeedCoverage::Partial;
+        row.script_tokens = b"synthetic.targeted".to_vec();
+        roster(&mut row, 3, 1..=40);
+        roster(&mut row, 4, (1..=40).filter(|target| *target != 4));
+        roundtrip(&row);
+        let alone = {
+            let mut first = row.clone();
+            first.events.truncate(40);
+            batch(&first)
+        };
+        let repeated = &alone[alone.len() - 38 * 8..];
+        assert!(
+            repeated
+                .chunks(8)
+                .all(|item| item == [1, 0, 1, 2, 1, 2, 1, 2])
+        );
+        let mut later = row.clone();
+        later.read_hour += 24;
+        later.events.clear();
+        later.events.push(EventFeedEvent {
+            sequence: 9_000,
+            hour: later.read_hour,
+            ..row.events[45]
+        });
+        roster(&mut later, 3, 1..=40);
+        roundtrip(&later);
+        assert!(batch(&later).ends_with(repeated));
+    }
+
+    fn stream(
+        row: &EventFeedHistoryRow,
+        mut code: impl FnMut(usize, u64, u64) -> (u128, u64),
+    ) -> Vec<u8> {
+        let mut output = Vec::new();
+        output
+            .put(&(row.events.len() as u32).to_le_bytes())
+            .unwrap();
+        let (mut sequence, mut previous, mut previous_mask) = (0, [None; FIELDS], 0);
+        for (index, event) in row.events.iter().enumerate() {
+            output.varint((event.sequence - sequence).into()).unwrap();
+            sequence = event.sequence;
+            let words = words(event, row.read_hour);
+            let (value, stored) = code(index, changed(&words, &previous), previous_mask);
+            output.varint(value).unwrap();
+            for column in (0..FIELDS).filter(|column| stored & (1 << column) != 0) {
+                output.change(words[column], previous[column]).unwrap();
+            }
+            (previous, previous_mask) = (words, stored);
+        }
+        output
+    }
+
+    #[test]
+    fn event_feed_occurrences_refuse_noncanonical_masks_and_unchanged_words() {
+        let mut row = super::super::tests::row();
+        row.events.clear();
+        row.counts = None;
+        row.coverage = EventFeedCoverage::Partial;
+        row.script_tokens = b"synthetic.targeted".to_vec();
+        roster(&mut row, 3, 1..=3);
+        let canonical = |_, mask, previous| {
+            (
+                if mask == previous {
+                    0
+                } else {
+                    u128::from(mask) << 1 | 1
+                },
+                mask,
+            )
+        };
+        let encoded = stream(&row, canonical);
+        assert_eq!(encoded, batch(&row));
+        assert_eq!(
+            decode(&row, &mut Decoder::new(&encoded)).unwrap(),
+            row.events
+        );
+        let explicit = stream(&row, |_, mask, _| (u128::from(mask) << 1 | 1, mask));
+        assert!(decode(&row, &mut Decoder::new(&explicit)).is_err());
+        let unchanged = stream(&row, |index, mask, previous| {
+            if index == 2 {
+                let stored = mask | 1 << 3;
+                (u128::from(stored) << 1 | 1, stored)
+            } else {
+                canonical(index, mask, previous)
+            }
+        });
+        assert!(decode(&row, &mut Decoder::new(&unchanged)).is_err());
+        for code in [(1_u128 << FIELDS) << 1 | 1, 2] {
+            let malformed = stream(&row, |index, mask, previous| {
+                if index == 1 {
+                    (code, mask)
+                } else {
+                    canonical(index, mask, previous)
+                }
+            });
+            assert!(decode(&row, &mut Decoder::new(&malformed)).is_err());
+        }
+    }
+}

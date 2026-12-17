@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct GameScoreAirSite {
     pub base: u64,
     pub access: u8,
@@ -16,7 +16,7 @@ value_struct!(GameScoreAirSite { base: u64, access: u8, error: Vec<u8> });
 impl OpaqueValue for GameScoreAirSite {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct GameScoreFleetCount {
     pub fleet: u64,
     pub task_forces: Option<i32>,
@@ -26,7 +26,7 @@ value_struct!(GameScoreFleetCount { fleet: u64, task_forces: Option<i32>, error:
 impl OpaqueValue for GameScoreFleetCount {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CountryGameScoreInputRow {
     pub country: u32,
     pub army_count: Option<i32>,
@@ -84,7 +84,7 @@ row_codec!(CountryGameScoreInputRow, 32, |row| row.country as u128, |key| { coun
 |row| row.check());
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct AirWingGameScoreStatsRow {
     pub id: u64,
     pub planes: Option<i32>,
@@ -108,7 +108,7 @@ row_codec!(AirWingGameScoreStatsRow, 64, |row| row.id as u128, |key| { id: key a
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct GameScoreMultiplierRow {
     pub id: u32,
     pub total_raw: Option<i64>,

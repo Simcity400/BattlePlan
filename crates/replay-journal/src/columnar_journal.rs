@@ -909,6 +909,111 @@ fn decode(kind: u8, payload: &[u8]) -> io::Result<Record<'_>> {
     Ok(record)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("hoi4-journal-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn capture() -> Capture {
+        Capture {
+            campaign_id: b"campaign".to_vec(),
+            content: Vec::new(),
+            capture_mode: 0,
+            sessions: Vec::new(),
+            run_sessions: Vec::new(),
+            stop: None,
+            format: 0,
+            journaled: 0,
+            controls: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_hour_reads_back_with_its_witness() {
+        let folder = Folder::new("witness");
+        let mut writer = JournalWriter::create(&folder.0, 0, b"identity", &capture()).unwrap();
+        let _ = writer.next_segment().unwrap();
+        writer.run(7, 0, -3).unwrap();
+        let witnesses = [
+            Some(Witness {
+                qpc: u64::MAX,
+                load_signal: Some(i64::MIN),
+            }),
+            Some(Witness {
+                qpc: 0,
+                load_signal: None,
+            }),
+            None,
+        ];
+        for witness in witnesses {
+            writer.hour(witness, b"manifest", &[b"one", b"", b"two"]).unwrap();
+        }
+        writer.finish(None).unwrap();
+        let mut journal = Journal::open_read_only(&folder.0, 0);
+        journal.start(1).unwrap();
+        assert!(matches!(journal.record().unwrap(), Some(Record::Run { .. })));
+        let size = journal.unread_bytes().unwrap();
+        journal.advance();
+        assert!(journal.unread_bytes().unwrap() < size);
+        assert!(journal.unread_bytes().unwrap() > 0);
+        while journal.record().unwrap().is_some() {
+            journal.advance();
+        }
+        assert_eq!(journal.unread_bytes().unwrap(), 0);
+        let mut read = Vec::new();
+        for (_, _, path) in segments(&folder.0).unwrap() {
+            for record in Segment::read(&path).unwrap().records(0) {
+                if let Record::Hour {
+                    witness,
+                    manifest,
+                    sections,
+                } = record.unwrap().0
+                {
+                    assert_eq!((manifest, sections.bytes()), (&b"manifest"[..], Some(&b"onetwo"[..])));
+                    read.push(witness);
+                }
+            }
+        }
+        assert_eq!(read, witnesses);
+    }
+
+    #[test]
+    fn a_segment_of_another_version_is_refused_by_name() {
+        let folder = Folder::new("version");
+        let older = folder.0.join("columnar.0.0.h4j");
+        std::fs::write(&older, b"H4JRNL02\x05\0\0\0\0").unwrap();
+        let refused = |error: io::Error| {
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            error.to_string()
+        };
+        let whole = refused(Segment::read(&older).err().unwrap());
+        assert!(whole.contains("version 02") && whole.contains("version 01 only"), "{whole}");
+        let growing = refused(Tail::open(&older).unwrap().records(|_| Ok(true)).unwrap_err());
+        assert_eq!(growing, whole);
+        let other = folder.0.join("columnar.0.1.h4j");
+        std::fs::write(&other, b"H4JRNLxx").unwrap();
+        assert!(!refused(Segment::read(&other).err().unwrap()).contains("version"));
+        std::fs::write(&other, b"H4J").unwrap();
+        assert!(Segment::read(&other).is_err());
+    }
+}
+
 #[cfg(not(windows))]
 fn producer_holds_newest(_journal: &Journal) -> io::Result<bool> {
     Ok(false)

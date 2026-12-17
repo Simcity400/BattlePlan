@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct AirLossEventRow {
     pub id: u64,
     pub game_hour: i32,
@@ -33,7 +33,7 @@ typed_codec!(AirLossEventRow, 64,
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct AirDailyRosterRow {
     pub country: u32,
     pub eligible: bool,
@@ -45,7 +45,7 @@ typed_codec!(AirDailyRosterRow, 32,
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub enum BuildingBombingDamageCause {
     #[default]
     Unknown = 0,
@@ -128,7 +128,7 @@ impl NativeValue for BuildingBombingDamageCause {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct BuildingBombingDamageRow {
     pub id: u64,
     pub game_hour: i32,

@@ -8,8 +8,6 @@ license.workspace = true
 
 [lib]
 doctest = false
-test = false
-bench = false
 
 [features]
 test-support = ["replay-rows/test-support"]
@@ -20,6 +18,9 @@ game-base.workspace = true
 replay-rows.workspace = true
 replay-spool.workspace = true
 engine-allocation.workspace = true
+
+[dev-dependencies]
+replay-rows-air = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true
