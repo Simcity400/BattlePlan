@@ -2097,8 +2097,18 @@ mod tests {
         assert_eq!(header_only.get("DROPPED"), Some(super::WITHHELD_TEXT), "a copy holding only the English header can still have dropped English texts");
         let readme = after_packing("readme", &[("localisation/README.txt", b"notes")]);
         assert_eq!(readme.get("NEVER"), None, "a file that holds no texts withholds nothing");
-        let german = after_packing("german", &[("localisation/german/base_l_german.yml", "\u{feff}l_german:\n".as_bytes())]);
+        let mut vanilla = folder_of("vanilla", &root.join("german_vanilla"), &[("localisation/english/base_l_english.yml", "\u{feff}l_english:\n DROPPED:0 \"Dropped\"\n".as_bytes())]);
+        vanilla.role = LayerRole::Vanilla;
+        let mut utility = folder_of("utility", &root.join("german_utility"), &[("localisation/german/base_l_german.yml", "\u{feff}l_german:\n".as_bytes())]);
+        utility.role = LayerRole::Mod;
+        let utility_only = Roster { dlc: Vec::new(), mods: vec!["utility".into()] };
+        let installed = ResolvedLayers::from_test_layers(vec![vanilla, utility])
+            .unwrap()
+            .as_loaded(&Loaded { unproven: utility_only.clone(), shadowed: utility_only, ..Loaded::default() })
+            .unwrap();
+        let german = super::read(&installed, "english").unwrap();
         assert_eq!(german.get("NEVER"), None, "a file in another language withholds no English text");
+        assert_eq!(german.get("DROPPED"), Some("Dropped"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

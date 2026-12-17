@@ -192,7 +192,7 @@ impl Renderer<'_, '_, '_> {
                     Err(why) => refused.push(why),
                 }
             }
-            if !shown.is_empty() {
+            if shown.iter().any(Option::is_some) {
                 let mut names = String::new();
                 for (ordinal, name) in shown.iter().enumerate() {
                     let Some(name) = name else { continue };
