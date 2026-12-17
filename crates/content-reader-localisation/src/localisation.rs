@@ -201,9 +201,17 @@ impl Localisation {
             return Some(self.withheld[at].1.as_str());
         }
         match self.withheld.first() {
-            Some((missed, why)) if missed.is_empty() && self.entries.get(key).is_none() => Some(why.as_str()),
+            Some((missed, why)) if missed.is_empty() && self.entries.get(key).is_none() && !self.falls_back(key) => Some(why.as_str()),
             _ => None,
         }
+    }
+
+    fn falls_back(&self, key: &str) -> bool {
+        let bytes = key.as_bytes();
+        bytes.len() > 4
+            && bytes[3] == b'_'
+            && bytes[..3].iter().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+            && self.entries.get(&key[4..]).is_some()
     }
 
     pub fn len(&self) -> usize {
@@ -2060,6 +2068,21 @@ mod tests {
         let (back, _) = super::Localisation::from_kept(&std::sync::Arc::new(kept), 0).unwrap();
         assert_eq!(back.get("DROPPED"), Some(super::WITHHELD_TEXT), "a kept table keeps withholding its misses");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_country_specific_variant_a_mod_might_have_dropped_falls_back_to_its_generic_text() {
+        let dropped = "the text is not recorded: Utility replaced localisation/english/units_l_english.yml, and what it dropped is not recorded";
+        let mut entries = std::collections::BTreeMap::new();
+        entries.insert("infantry".to_owned(), "Infantry".to_owned());
+        let localisation = super::Localisation { entries: super::Entries::Read(entries), ..super::Localisation::default() }.withholding("", dropped);
+        assert_eq!(localisation.get("GER_infantry"), None, "a missing country-specific variant reads as absent, so the caller falls back to the generic name");
+        assert_eq!(localisation.withheld("GER_infantry"), None);
+        assert_eq!(localisation.get("infantry"), Some("Infantry"));
+        assert_eq!(localisation.get("GER_cavalry"), Some(super::WITHHELD_TEXT), "a variant whose generic text is missing too stays withheld");
+        assert_eq!(localisation.get("infantry_desc"), Some(super::WITHHELD_TEXT), "a plain text the mod might have dropped stays withheld");
+        let kept = localisation.withholding("GER_infantry", "the text GER_infantry is withheld: Utility defines it");
+        assert_eq!(kept.get("GER_infantry"), Some(super::WITHHELD_TEXT), "a variant the unproven mod defines is still never passed over");
     }
 
     #[test]
