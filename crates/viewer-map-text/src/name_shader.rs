@@ -81,10 +81,14 @@ impl Names {
         };
         let refuse = |reason: String| refuse(pass_name, reason);
         let name = arrow_technique.unwrap_or("mapname");
+        let absent = || match name {
+            "" => format!("the arrowText block of {} names no technique, so no program of {} is chosen", viewer_gpu::ribbon_content::MAPARROWS, effect.source.effect),
+            _ => format!("{} declares no technique {name}; retained program unavailable", effect.source.effect),
+        };
         let selection = effect
             .select(name)
             .map_err(|error| refuse(error))?
-            .ok_or_else(|| refuse(format!("{name} absent; retained program unavailable")))?;
+            .ok_or_else(|| refuse(absent()))?;
         let compiled = effect
             .compiled(selection.index)
             .map_err(|error| refuse(error))?;

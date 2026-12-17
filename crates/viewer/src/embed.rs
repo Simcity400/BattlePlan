@@ -261,6 +261,54 @@ pub struct Shown {
     pub stale: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    pub shown: Option<Shown>,
+    pub loaded: bool,
+    pub waiting: Vec<String>,
+    pub side: Vec<String>,
+    pub mode: String,
+    pub mode_shown: Option<String>,
+    pub mode_line: String,
+    pub layers_hour: Option<i32>,
+    pub layers: Vec<Layer>,
+    pub province: Option<Province>,
+    pub counters: Counters,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Layer {
+    pub name: String,
+    pub ready: bool,
+    pub hour: Option<i32>,
+    pub refused: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Province {
+    pub id: u32,
+    pub owner: Option<u32>,
+    pub controller: Option<u32>,
+    pub painted: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Counters {
+    pub hour: Option<i32>,
+    pub land: usize,
+    pub naval: usize,
+    pub land_combats: usize,
+    pub naval_combats: usize,
+    pub question_marked: usize,
+    pub unplaced: usize,
+    pub units: Vec<String>,
+}
+
+pub fn plain(text: &str) -> String {
+    content_reader_localisation::localisation::plain_text(text).unwrap_or_else(|_| text.to_owned())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Place {
     pub x: f32,
@@ -565,6 +613,18 @@ impl Map {
         let held = self.held();
         held.viewer.place_camera(viewer_gpu::camera::Placement { center: [x, z], height, pose: viewer_gpu::camera::Pose::Map });
         held.ctx.request_repaint();
+    }
+
+    pub fn report(&self) -> Option<Report> {
+        self.0.as_ref()?.viewer.map_report()
+    }
+
+    pub fn mode_shown(&self) -> Option<String> {
+        self.0.as_ref()?.viewer.mode_shown()
+    }
+
+    pub fn report_ready(&self) -> bool {
+        self.0.as_ref().is_some_and(|held| held.viewer.report_ready())
     }
 
     pub fn visual_mod_notes(&self) -> Option<Vec<String>> {

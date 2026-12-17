@@ -18,6 +18,7 @@ mod export_job;
 mod export_map;
 mod export_sinks;
 mod identity;
+mod map_sweep;
 mod mod_stack;
 #[cfg(windows)]
 mod recording_lifecycle;

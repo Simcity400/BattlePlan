@@ -68,15 +68,21 @@ impl MapIcons {
             let h_spriteset_cached = content_reader_layers::parallel::spawn(scope, move || {
                 try_load_cached_spriteset(layers)
             });
-            let h_combat_pre = content_reader_layers::parallel::spawn(scope, move || {
+            let combat_pre = std::sync::Mutex::new(Some(content_reader_layers::parallel::spawn(scope, move || {
                 let _stage = viewer_runtime::load_record::stage("icons.combat_pre");
                 combat::PreloadedCombat::load(products, layers, regions, graphics)
-            });
-            let arrow_font = viewer_gpu::ribbon_content::arrow_text_font(layers)?;
-            let windows = content_reader_layers::parallel::join(h_windows)?;
+            })));
+            let combat_pre = &combat_pre;
+            let arrow_font = viewer_gpu::ribbon_content::arrow_text_font(layers);
+            let windows = content_reader_layers::parallel::join(h_windows);
+            let registry = content_reader_layers::parallel::join(h_registry);
+            let cached = content_reader_layers::parallel::join(h_spriteset_cached);
+            let loaded = (|| -> io::Result<LoadedCoreIcons> {
+            let arrow_font = arrow_font?;
+            let windows = windows?;
             let layouts = viewer_counter_kit::Layouts::read(&windows);
-            let registry = content_reader_layers::parallel::join(h_registry)?;
-            let sprites = match content_reader_layers::parallel::join(h_spriteset_cached) {
+            let registry = registry?;
+            let sprites = match cached {
                 Some(sprites) => sprites,
                 None => {
                     let _stage = viewer_runtime::load_record::stage("icons.spriteset_build");
@@ -156,16 +162,16 @@ impl MapIcons {
                                     (language, map_size, &combat_windows),
                                     &mut combat_images,
                                     lazy_ref,
-                                    || content_reader_layers::parallel::join(h_combat_pre),
+                                    || content_reader_layers::parallel::join(combat_pre.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take().expect("the preloaded combat assets are joined once")),
                                 );
                                 match result {
-                                    Ok(combat) => Some((combat, combat_images)),
-                                    Err(_) if flags_cancelled => None,
-                                    Err(error) => return Err(error),
+                                    Ok(combat) => Ok(Some((combat, combat_images))),
+                                    Err(_) if flags_cancelled => Ok(None),
+                                    Err(error) => Err(error),
                                 }
                             };
-                            let fonts_bundle = content_reader_layers::parallel::join(h_fonts)?;
-                            Ok((fonts_bundle, combat))
+                            let fonts_bundle = content_reader_layers::parallel::join(h_fonts);
+                            Ok((fonts_bundle?, combat?))
                         })
                     },
                 )?
@@ -222,6 +228,11 @@ impl MapIcons {
                 registry: Arc::clone(&interface.registry),
                 lazy,
             })
+            })();
+            if let Some(unjoined) = combat_pre.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+                let _ = content_reader_layers::parallel::join(unjoined);
+            }
+            loaded
         })
     }
 

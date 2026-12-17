@@ -118,6 +118,7 @@ dashboard-core = { workspace = true, features = ["test-support"] }
 recorder-derive.workspace = true
 replay-live = { workspace = true, features = ["test-support"] }
 replay-capture-spool.workspace = true
+synthetic-game.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 recorder-replay.workspace = true

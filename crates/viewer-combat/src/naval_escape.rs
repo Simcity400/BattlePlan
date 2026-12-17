@@ -23,17 +23,18 @@ pub(super) struct Screening {
 
 impl Screening {
     pub(super) fn load(layers: &ResolvedLayers) -> Self {
-        let requests: Vec<_> = SCREENING_NAMES
+        let names = ESCAPE_KEYS
             .iter()
-            .flat_map(|&modifier| {
-                ESCAPE_KEYS.iter().map(move |&key| Request {
-                    modifier,
-                    key: engine_executable::modifier_keys::fixed_name(key)
-                        .unwrap_or_else(|error| panic!("{error}")),
-                })
-            })
-            .collect();
-        let values = match static_modifiers::read(layers, &requests) {
+            .map(|&key| engine_executable::modifier_keys::fixed_name(key))
+            .collect::<std::io::Result<Vec<_>>>();
+        let read = names.and_then(|names| {
+            let requests: Vec<_> = SCREENING_NAMES
+                .iter()
+                .flat_map(|&modifier| names.iter().map(move |&key| Request { modifier, key }))
+                .collect();
+            static_modifiers::read(layers, &requests)
+        });
+        let values = match read {
             Ok(read) => read
                 .values
                 .into_iter()

@@ -187,6 +187,7 @@ pub enum MapEvent {
     Close,
     Retry,
     Camera(Camera),
+    Mode(String),
     #[serde(skip)]
     Shows(Option<Showing>),
     Created { token: Token },
@@ -424,6 +425,15 @@ impl Machine for Map {
                 let (camera, showing) = (camera.clone(), Some(showing.clone()));
                 self.feedback = ViewerFeedback::default();
                 self.state = MapView::Closed { camera, showing };
+                Outcome::none()
+            }
+            (_, MapEvent::Mode(mode)) => {
+                let options = self.kept.options.get_or_insert_with(ViewerOptions::default);
+                if options.map_mode.as_ref() == Some(&mode) {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                options.map_mode = Some(mode);
+                self.feedback.options = None;
                 Outcome::none()
             }
             (state, MapEvent::Camera(next)) => {

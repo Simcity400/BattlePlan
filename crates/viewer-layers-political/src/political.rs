@@ -547,6 +547,10 @@ impl Political {
         &self.state_of
     }
 
+    pub fn recorded(&self, province: u32) -> Option<[u32; 2]> {
+        self.raws.get(province as usize).copied()
+    }
+
     pub fn colours(&self) -> impl Iterator<Item = (u32, [u8; 3])> + '_ {
         self.colours.iter().enumerate().filter_map(|(key, colour)| colour.map(|colour| (key as u32, colour)))
     }

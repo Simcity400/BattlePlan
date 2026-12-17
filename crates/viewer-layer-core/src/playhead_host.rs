@@ -2066,6 +2066,57 @@ impl<P: PlaybackProducts> MapSide<P> {
         )
     }
 
+    pub fn waits(&self) -> Vec<String> {
+        let table = |index: usize| format!("{:?}", TableId::ALL[index]);
+        let mut waits = Vec::new();
+        if let Some(failure) = &self.failure {
+            waits.push(format!("the playhead stopped: {failure}"));
+        }
+        if self.composing {
+            let finished = if self.compose_ready() { ", which has finished and waits to be taken" } else { ", which is still working" };
+            waits.push(format!("the layers are away with the compose worker{finished}"));
+        } else if self.superseded {
+            waits.push("a superseded composition waits for the reader to stand at the head again".to_owned());
+        }
+        waits.push(format!("{}, the last {} in a row; layers applied at {:?}, drawn at {:?}", self.feed.waiting(), self.feed.late_run(), self.applied, self.drawn));
+        let behind: Vec<String> = self.feed.tables().behind().into_iter().map(table).collect();
+        if !behind.is_empty() {
+            waits.push(format!("the reader has not read these tables at its hour: {}", behind.join(", ")));
+        }
+        for (at, name) in self.names.iter().enumerate() {
+            let tables = match &self.reads[at] {
+                Err(why) => {
+                    waits.push(format!("{name} is refused: {why}"));
+                    continue;
+                }
+                Ok(_) if self.ready[at] => continue,
+                Ok(tables) => tables,
+            };
+            let unmirrored: Vec<String> = tables
+                .iter()
+                .filter(|&&index| self.mirrors.as_deref().is_some_and(|mirrors| mirrors.get(TableId::ALL[index]).is_none()))
+                .map(|&index| table(index))
+                .collect();
+            let held = self.mirrors.as_deref().is_none_or(|mirrors| self.declared_each[at].as_ref().is_some_and(|(declared, _)| reads_held(mirrors, declared)));
+            let upstream: Vec<&str> = self.upstream[at].iter().filter(|&&upper| !self.ready[upper]).map(|&upper| self.names[upper]).collect();
+            let why = if self.parked[at] {
+                "is parked: a table it reads is behind the reader's hour".to_owned()
+            } else if !unmirrored.is_empty() {
+                format!("has no mirror of {}", unmirrored.join(", "))
+            } else if !held {
+                "reads columns its mirrors don't hold yet".to_owned()
+            } else if !upstream.is_empty() {
+                format!("waits on {}", upstream.join(", "))
+            } else if self.recompose[at] {
+                "waits to be composed".to_owned()
+            } else {
+                "is not composed".to_owned()
+            };
+            waits.push(format!("{name} {why}"));
+        }
+        waits
+    }
+
     fn overlay_whole(&mut self, head: Hour, preasked_tables: bool) -> io::Result<bool> {
         if self.overlay.as_deref().is_none_or(|overlay| !overlay.asked()) {
             return Ok(true);

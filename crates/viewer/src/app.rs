@@ -71,6 +71,7 @@ pub(crate) mod laid_proof;
 pub(crate) mod map_hits;
 mod hover_report;
 pub(crate) mod map_keys;
+mod map_report;
 mod observe;
 mod switch_trace;
 pub(crate) mod hover_rows;
@@ -2760,6 +2761,8 @@ impl Viewer {
         if self.camera != Some(placement) || !self.camera_manual {
             self.camera = Some(placement);
             self.camera_manual = true;
+            self.zoom.reset();
+            self.zoom_moving = false;
         }
     }
 
@@ -3051,8 +3054,12 @@ impl Viewer {
     }
 
     fn collect_warnings(&self, document: &Document) -> Vec<String> {
+        self.warnings_with(document, self.hour_lines())
+    }
+
+    fn warnings_with(&self, document: &Document, lines: Option<[Vec<String>; 2]>) -> Vec<String> {
         let refused = self.vision_refusal_line();
-        let Some([limitations, reports]) = self.hour_lines() else {
+        let Some([limitations, reports]) = lines else {
             return refused.into_iter().collect();
         };
         let mut warnings: Vec<_> = refused.into_iter().chain(tooltip_warning_lines(&self.tooltip_refused)).collect();

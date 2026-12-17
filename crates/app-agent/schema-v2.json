@@ -4217,12 +4217,20 @@
             "description": "province:ID",
             "type": "string"
           },
+          "mode": {
+            "description": "a map mode the map lists, by token: default, terrain, diplomacy, scripted:NAME",
+            "type": "string"
+          },
           "move": {
             "description": "X,Z,HEIGHT camera",
             "type": "string"
           },
           "noSettle": {
             "description": "reply at once, without waiting for the change to be pictured",
+            "type": "boolean"
+          },
+          "report": {
+            "description": "add what the map shows: the hour on screen, its mode, layers, counters, the province under the camera and its warnings",
             "type": "boolean"
           },
           "session": {
@@ -4301,13 +4309,29 @@
           "class": "usage",
           "code": "map.frameUnsupported",
           "meaning": "only province:ID can be framed; fronts, territory and units come with the export Follow camera"
+        },
+        {
+          "class": "usage",
+          "code": "map.modeUnknown",
+          "meaning": "the map lists no such mode; details.modes lists the ones it has"
+        },
+        {
+          "class": "usage",
+          "code": "map.modeUnavailable",
+          "meaning": "the map can't show that mode for this recording; the message says why"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the map's layers didn't show the chosen mode in time"
         }
       ],
       "example": [
         "app",
         "map",
-        "--frame",
-        "province:3035"
+        "--mode",
+        "terrain",
+        "--report"
       ],
       "name": "app map",
       "positional": [],
@@ -4342,11 +4366,305 @@
           "framed": {
             "type": "string"
           },
+          "mode": {
+            "type": "string"
+          },
           "open": {
             "type": "boolean"
           },
           "pictured": {
             "type": "boolean"
+          },
+          "report": {
+            "anyOf": [
+              {
+                "properties": {
+                  "counters": {
+                    "properties": {
+                      "hour": {
+                        "anyOf": [
+                          {
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "land": {
+                        "type": "integer"
+                      },
+                      "landCombats": {
+                        "type": "integer"
+                      },
+                      "naval": {
+                        "type": "integer"
+                      },
+                      "navalCombats": {
+                        "type": "integer"
+                      },
+                      "questionMarked": {
+                        "type": "integer"
+                      },
+                      "units": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "unplaced": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "hour",
+                      "land",
+                      "naval",
+                      "landCombats",
+                      "navalCombats",
+                      "questionMarked",
+                      "unplaced",
+                      "units"
+                    ],
+                    "type": "object"
+                  },
+                  "layers": {
+                    "items": {
+                      "properties": {
+                        "hour": {
+                          "anyOf": [
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "ready": {
+                          "type": "boolean"
+                        },
+                        "refused": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "ready",
+                        "hour",
+                        "refused"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "layersHour": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "layersRefused": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "loaded": {
+                    "type": "boolean"
+                  },
+                  "mode": {
+                    "type": "string"
+                  },
+                  "modeLine": {
+                    "type": "string"
+                  },
+                  "modeShown": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "modes": {
+                    "items": {
+                      "properties": {
+                        "label": {
+                          "type": "string"
+                        },
+                        "token": {
+                          "type": "string"
+                        },
+                        "unavailable": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "token",
+                        "label",
+                        "unavailable"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "province": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "controller": {
+                            "anyOf": [
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "id": {
+                            "type": "integer"
+                          },
+                          "owner": {
+                            "anyOf": [
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "painted": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "owner",
+                          "controller",
+                          "painted"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "refused": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "shown": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "branch": {
+                            "type": "integer"
+                          },
+                          "hour": {
+                            "$ref": "#/$defs/Time"
+                          },
+                          "stale": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "branch",
+                          "hour",
+                          "stale"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "side": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "waiting": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "warnings": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "shown",
+                  "loaded",
+                  "waiting",
+                  "side",
+                  "mode",
+                  "modeShown",
+                  "modeLine",
+                  "modes",
+                  "layersHour",
+                  "layers",
+                  "province",
+                  "counters",
+                  "refused",
+                  "layersRefused",
+                  "warnings"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "settled": {
             "type": "boolean"
@@ -4387,7 +4705,7 @@
         ],
         "type": "object"
       },
-      "summary": "Moves the map camera or frames a province. With no action, reads the camera.",
+      "summary": "Moves the map camera, frames a province or picks the map mode. With no action, reads the camera; --report adds what the map shows.",
       "unstable": false
     },
     {
