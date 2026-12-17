@@ -308,7 +308,7 @@ mod tests {
 
     #[test]
     fn expanded_unit_leader_names_require_the_matching_executable() {
-        for build in [crate::build::BUILD_1_20_1, crate::build::BUILD_1_20_2] {
+        for build in [crate::build::BUILD_1_20_1, crate::build::BUILD_1_20_2, crate::build::BUILD_1_20_2_1] {
             let mut identity = ExecutableIdentity {
                 size: build.exe_size,
                 sha256: build.exe_sha256,

@@ -18,7 +18,7 @@ The live fixed-layout check uses built-in modifier rows, the sentinel before dyn
 
 ## Prove each fixed keyword number by its own row
 
-Code may read a keyword number with one fixed meaning only through a `FixedToken` row. A row holds the number, a label, and the SHA-256 of the number's little-endian bytes followed by its spelling on the reference build, so the word itself stays out of source. Every row is verified on each supported build when it is added; on 1.19.4.2, 1.19.5, 1.20.1 and 1.20.2 all rows spell the same words.
+Code may read a keyword number with one fixed meaning only through a `FixedToken` row. A row holds the number, a label, and the SHA-256 of the number's little-endian bytes followed by its spelling on the reference build, so the word itself stays out of source. Every row is verified on each supported build when it is added; on 1.19.4.2, 1.19.5, 1.20.1, 1.20.2 and 1.20.2.1 all rows spell the same words.
 
 A keyword table proves a row when that row's number spells the hashed word. The proof needs no whole-table digest, so a build the release does not recognise keeps every number whose spelling still matches and withholds only the rest. A recording proves its rows from its own recorded keyword table or lexical tokens, never from the installed game.
 

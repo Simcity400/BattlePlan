@@ -3242,8 +3242,8 @@ mod tests {
     #[test]
     fn unrecognised_build_withholds_the_cursor_registry_by_name() {
         let image = build_synthetic_image(FixtureOptions::default());
-        use crate::build::{BUILD_1_20_1, BUILD_1_20_2, PINNED_BUILD};
-        for build in [PINNED_BUILD, BUILD_1_20_1, BUILD_1_20_2] {
+        use crate::build::{BUILD_1_20_1, BUILD_1_20_2, BUILD_1_20_2_1, PINNED_BUILD};
+        for build in [PINNED_BUILD, BUILD_1_20_1, BUILD_1_20_2, BUILD_1_20_2_1] {
             let identity = ExecutableIdentity {
                 size: build.exe_size,
                 sha256: build.exe_sha256,

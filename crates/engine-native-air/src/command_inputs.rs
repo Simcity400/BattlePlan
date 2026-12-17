@@ -5,49 +5,49 @@ use engine_native_politics::chuman;
 
 pub struct Site {
     pub rva: Rva,
-    pub span: usize,
+    pub spans: &'static [usize],
 }
 
 pub const SITES: [Site; 10] = [
     Site {
         rva: Rva(0x022c_64a4),
-        span: 5,
+        spans: &[5],
     },
     Site {
         rva: Rva(0x022c_6d07),
-        span: 6,
+        spans: &[6],
     },
     Site {
         rva: Rva(0x022c_4847),
-        span: 6,
+        spans: &[6],
     },
     Site {
         rva: Rva(0x00e4_8dd9),
-        span: 7,
+        spans: &[7],
     },
     Site {
         rva: Rva(0x00e4_79c2),
-        span: 10,
+        spans: &[10],
     },
     Site {
         rva: Rva(0x00e4_ae94),
-        span: 7,
+        spans: &[7, 6],
     },
     Site {
         rva: Rva(0x00e4_b6a6),
-        span: 5,
+        spans: &[5],
     },
     Site {
         rva: Rva(0x00e4_cac5),
-        span: 7,
+        spans: &[7],
     },
     Site {
         rva: Rva(0x00e4_e17d),
-        span: 6,
+        spans: &[6],
     },
     Site {
         rva: Rva(0x00e4_e643),
-        span: 7,
+        spans: &[7],
     },
 ];
 
