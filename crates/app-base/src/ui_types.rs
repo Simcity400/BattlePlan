@@ -10,6 +10,8 @@ use content_reader_layers::content::visual::InstalledMod;
 use native_air::aircraft_catalogue::{CatalogueIndex, OriginFilter};
 use video_export::schedule::ScheduleSummary;
 
+pub use chrome_controls::status::Tone;
+
 pub fn app_name() -> &'static str {
     "BattlePlan"
 }
@@ -338,8 +340,22 @@ pub struct RecordedWith {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FailureDetail {
+    pub tone: Tone,
     pub title: String,
+    pub reason: Option<String>,
     pub detail: String,
+}
+
+impl FailureDetail {
+    pub fn of(shown: &chrome_controls::status::Status<'_>) -> Option<Self> {
+        shown.details.map(|detail| Self { tone: shown.tone, title: shown.title.to_owned(), reason: shown.reason.map(str::to_owned), detail: detail.to_owned() })
+    }
+
+    pub fn technical(tone: Tone, title: impl Into<String>, technical: impl Into<String>) -> Self {
+        let detail = technical.into();
+        let reason = chrome_controls::status::short_reason(&detail).filter(|reason| *reason != detail.trim()).map(str::to_owned);
+        Self { tone, title: title.into(), reason, detail }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

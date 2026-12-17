@@ -1552,7 +1552,7 @@ pub(crate) fn retried(action: &crate::components::picker::PickerAction, acts: &m
     use crate::components::picker::PickerAction;
     match action {
         PickerAction::Retry => acts.push(Act::RetryCountries),
-        PickerAction::Details(detail) => acts.push(Act::ShowDetail(crate::chrome::FailureDetail { title: crate::components::picker::COUNTRIES_UNAVAILABLE.to_owned(), detail: detail.clone() })),
+        PickerAction::Details(detail) => acts.push(Act::ShowDetail((**detail).clone())),
         PickerAction::Unset | PickerAction::Choose(_) => return false,
     }
     true
