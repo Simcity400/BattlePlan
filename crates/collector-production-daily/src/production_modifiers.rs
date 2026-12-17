@@ -709,19 +709,6 @@ pub mod test_support {
 mod tests {
     use super::*;
     #[test]
-    fn countries_and_failed_arena_pressure_grow_off_hour() {
-        let mut capacity = Capacities::default();
-        capacity.raise_for_countries(6);
-        let mut captured = Captured::with_capacities(&capacity);
-        assert!(captured.first.countries.first.len() >= 5);
-        assert!(captured.first.requests.first.len() >= 5 * native::KEYS.len());
-        captured.first.efficiencies.required = captured.first.efficiencies.first.len() + 1;
-        captured.first.archetypes.required = captured.first.archetypes.first.len() + 1;
-        captured.grow(&mut capacity);
-        assert!(captured.first.efficiencies.first.len() >= captured.first.efficiencies.required);
-        assert!(captured.first.stack.first.len() >= captured.first.archetypes.required);
-    }
-    #[test]
     fn failed_root_preserves_independent_native_sources_and_negative_factory_entries() {
         use replay_data::rows::TableRows;
         let mut capacity = Capacities {

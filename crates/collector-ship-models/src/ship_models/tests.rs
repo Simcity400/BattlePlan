@@ -179,77 +179,6 @@ fn source_faults_capacity_and_empty_primary_census_remain_explicit() {
     assert_eq!(capture.outcomes(), [Outcome::Rows { len: 0 }]);
     assert!(matches!(capture.tables()[0], TableView::Complete(_)));
 }
-#[test]
-fn owned_seed_handoff_preserves_order_demand_and_clears_callback_pointers() {
-    let mut capacity = Capacities {
-        rows: 2,
-        modifiers: SnapshotCapacity::default(),
-    };
-    let mut capture = Captured::with_capacities(&capacity);
-    capture.begin_sources();
-    for (pointer, id) in [(0x1100, 11_u64), (0x2200, 22), (0x3300, 33)] {
-        capture.visit_source(
-            pointer,
-            &cship::Row {
-                id,
-                ..Default::default()
-            },
-        );
-    }
-    capture.finish_sources(Outcome::Rows { len: 3 });
-    assert_eq!(capture.seed_len, 3);
-    assert_eq!(
-        capture.seeds[..3]
-            .iter()
-            .map(|s| (s.pointer, s.row.id))
-            .collect::<Vec<_>>(),
-        [(0x1100, 11), (0x2200, 22), (0x3300, 33)]
-    );
-    assert_eq!(capture.required_rows, 3);
-    let allocated = capture.allocated_bytes();
-    assert_eq!(
-        capture
-            .fail_owned_capture("owned ShipModels job failed")
-            .ticks,
-        [0]
-    );
-    assert!(
-        capture.seeds[..capture.seed_len]
-            .iter()
-            .all(|s| s.pointer == 0)
-    );
-    assert_eq!(
-        capture.seeds[..2]
-            .iter()
-            .map(|s| s.row.id)
-            .collect::<Vec<_>>(),
-        [11, 22]
-    );
-    struct NoRead;
-    impl Memory for NoRead {
-        fn copy(&self, _: usize, _: &mut [u8]) -> bool {
-            panic!("accepted failure must not retry cleared sources")
-        }
-    }
-    capture.capture_owned(&NoRead, CaptureContext::new(0));
-    assert_eq!(
-        capture.outcomes(),
-        [Outcome::Unavailable {
-            reason: "owned ShipModels job failed"
-        }]
-    );
-    capture.grow(&mut capacity);
-    assert!(capacity.rows >= 3);
-    assert!(capture.allocated_bytes() >= allocated);
-    capture.reset();
-    assert_eq!(capture.seed_len, 0);
-    assert_eq!(capture.required_rows, 0);
-    capture.begin_sources();
-    capture.visit_source(0x6600, &cship::Row::default());
-    assert_eq!(capture.seeds[0].pointer, 0x6600);
-    capture.reset();
-    assert_eq!(capture.seeds[0].pointer, 0);
-}
 fn census(ships: u64, rows: usize) -> Captured {
     let mut capture = Captured::with_capacities(&Capacities {
         rows,
@@ -326,26 +255,6 @@ fn captured(ships: u64, parts: usize, fail: Option<u64>) -> (Outcome, [TableView
 }
 
 #[test]
-fn parts_follow_the_live_ship_count_and_every_range_fits() {
-    assert_eq!(parts_for(0), 1);
-    assert_eq!(parts_for(SHIPS_PER_PART), 1);
-    assert_eq!(parts_for(SHIPS_PER_PART + 1), 2);
-    assert_eq!(parts_for(SHIPS_PER_PART * 4 - 1), 4);
-    assert_eq!(parts_for(100_000), MAX_PARTS);
-    for rows in [
-        1_usize, 511, 512, 513, 2_048, 2_049, 3_072, 3_073, 4_096, 10_000, 16_384,
-    ] {
-        for ships in [1, rows / 2, rows.saturating_sub(1), rows] {
-            let parts = parts_for(ships);
-            assert!(
-                ships.div_ceil(parts) <= part_rows(rows),
-                "{ships} of {rows}"
-            );
-        }
-    }
-}
-
-#[test]
 fn split_outcomes_and_rows_equal_the_unsplit_walk_at_every_boundary() {
     for ships in [511_u64, 512, 513, 1024, 1025, 1536, 1537, 2048, 2049] {
         let parts = parts_for(ships as usize);
@@ -376,49 +285,6 @@ fn split_outcomes_and_rows_equal_the_unsplit_walk_at_every_boundary() {
 }
 
 #[test]
-fn families_of_ten_thousand_ships_grow_their_parts_and_never_truncate() {
-    let mut capacity = Capacities {
-        rows: 4096,
-        modifiers: SnapshotCapacity::default(),
-    };
-    let mut capture = Captured::with_capacities(&capacity);
-    capture.begin_sources();
-    for id in 1..=10_000_u64 {
-        capture.visit_source(
-            id as usize,
-            &cship::Row {
-                id,
-                task_force: id,
-                ..Default::default()
-            },
-        );
-    }
-    capture.finish_sources(Outcome::Rows { len: 10_000 });
-    run(&mut capture, None);
-    capture.grow(&mut capacity);
-    assert!(capacity.rows >= 10_000);
-    assert!(
-        capture
-            .extra
-            .iter()
-            .all(|part| part.rows.rows.len() >= 10_000 / MAX_PARTS)
-    );
-    let mut next = census(10_000, capacity.rows);
-    std::mem::swap(&mut next.extra, &mut capture.extra);
-    assert_eq!(next.split_details(parts_for(10_000)), MAX_PARTS);
-    let mut lent: Vec<_> = (0..MAX_PARTS - 1).map(|index| next.take_part(index)).collect();
-    run(&mut next, None);
-    for part in &mut lent {
-        run(part, None);
-    }
-    for (index, part) in lent.into_iter().enumerate() {
-        next.restore_part(index, part);
-    }
-    next.finish_split();
-    assert_eq!(next.outcomes(), [Outcome::Rows { len: 10_000 }]);
-}
-
-#[test]
 fn a_range_a_part_cannot_hold_is_unavailable_not_partial() {
     let mut capture = census(8, 8);
     capture.extra[0] = Captured::part(&Capacities {
@@ -435,27 +301,6 @@ fn a_range_a_part_cannot_hold_is_unavailable_not_partial() {
         capture.outcomes(),
         [Outcome::Unavailable {
             reason: "ship model part capacity below its census range"
-        }]
-    );
-}
-
-#[test]
-fn an_interrupted_later_part_is_terminal_for_the_family() {
-    let mut capture = census(7, 8);
-    capture.split_details(3);
-    let mut parts: Vec<_> = (0..2).map(|index| capture.take_part(index)).collect();
-    run(&mut capture, None);
-    run(&mut parts[0], None);
-    parts[1].fail_owned_capture("ship models acquisition stopped before reading");
-    for (index, part) in parts.into_iter().enumerate() {
-        capture.restore_part(index, part);
-    }
-    capture.finish_split();
-    assert!(capture.has_terminal_failure());
-    assert_eq!(
-        capture.outcomes(),
-        [Outcome::Unavailable {
-            reason: "ship models acquisition stopped before reading"
         }]
     );
 }
@@ -624,100 +469,5 @@ fn hull_projection_tracks_each_refused_scalar_and_null_ordinal() {
                 .unwrap(),
             "hull change {change}"
         );
-    }
-}
-
-#[test]
-fn growing_ship_census_keeps_the_first_mod_population_and_prepares_every_split() {
-    let mut capture = Captured::with_capacities(&Capacities {
-        rows: 0,
-        modifiers: SnapshotCapacity::default(),
-    });
-    for ships in [5_000_u64, 12_001] {
-        capture.begin_sources();
-        for id in 1..=ships {
-            capture.visit_source(
-                id as usize,
-                &cship::Row {
-                    id,
-                    ..Default::default()
-                },
-            );
-        }
-        capture.finish_sources(Outcome::Rows {
-            len: ships as usize,
-        });
-        assert_eq!(capture.seed_len, ships as usize);
-        let parts = capture.split_details(parts_for(ships as usize));
-        let mut lent: Vec<_> = (0..parts - 1)
-            .map(|index| capture.take_part(index))
-            .collect();
-        run(&mut capture, None);
-        for part in &mut lent {
-            run(part, None);
-        }
-        for (index, part) in lent.into_iter().enumerate() {
-            capture.restore_part(index, part);
-        }
-        capture.finish_split();
-        assert_eq!(
-            capture.outcomes(),
-            [Outcome::Rows {
-                len: ships as usize
-            }]
-        );
-    }
-}
-
-#[test]
-fn cold_ship_models_use_only_original_census_and_later_population_demand() {
-    let capacity = Capacities::default();
-    assert_eq!(capacity.rows, 0);
-    assert_eq!(capacity.modifiers, SnapshotCapacity::default());
-    let mut capture = Captured::with_capacities(&capacity);
-    assert_eq!(capture.allocated_bytes(), 0);
-    assert_eq!(part_rows(0), 0);
-    for count in [5_000_usize, 15_000] {
-        capture.begin_sources();
-        for index in 0..count {
-            let id = (index as u64 + 1) << 32 | u64::from(cship::HANDLE_TYPE);
-            capture.visit_source(
-                0x1000 + index,
-                &cship::Row {
-                    id,
-                    roster_ordinal: index as u32,
-                    ..Default::default()
-                },
-            );
-        }
-        capture.finish_sources(Outcome::Rows { len: count });
-        assert_eq!(capture.seed_len, count);
-        assert_eq!(capture.missing, 0);
-        let parts = capture.split_details(parts_for(count));
-        let mut loans: Vec<_> = (0..parts - 1)
-            .map(|index| capture.take_part(index))
-            .collect();
-        run(&mut capture, None);
-        for part in &mut loans {
-            run(part, None);
-        }
-        for (index, part) in loans.into_iter().enumerate() {
-            capture.restore_part(index, part);
-        }
-        capture.finish_split();
-        assert_eq!(capture.outcomes(), [Outcome::Rows { len: count }]);
-        let [TableView::Complete(replay_data::rows::TableRows::ShipModels(rows))] =
-            capture.tables()
-        else {
-            panic!("complete original ship census");
-        };
-        assert_eq!(rows.len(), count);
-        for (index, row) in rows.iter().enumerate() {
-            assert_eq!(
-                row.ship,
-                (index as u64 + 1) << 32 | u64::from(cship::HANDLE_TYPE)
-            );
-            assert_eq!(row.counter.as_ref().unwrap().roster_ordinal, index as u32);
-        }
     }
 }

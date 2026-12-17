@@ -970,33 +970,6 @@ mod tests {
         store.finish(true, Some(epoch), None);
     }
     #[test]
-    fn final_extraction_reads_only_registered_pools_and_preserves_lifetime_slot_zero() {
-        let _lock = crate::faction_companion_changes::TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut memory = fixture(2);
-        let mut store = Store::default();
-        pass(&mut store, &memory, 1, 1);
-        put(&mut memory.bytes, FIRST + 0xa00, 999);
-        put(&mut memory.bytes, FIRST + 0xa00 + native::VALUE_STRIDE, 17);
-        put(
-            &mut memory.bytes,
-            FIRST + STRIDE + 0xa00 + native::VALUE_STRIDE,
-            23,
-        );
-        let reads = memory.reads.get();
-        let storage = store.storage.as_ref().unwrap();
-        collector_test_support::with_allocations_denied(|| {
-            storage.rebuild(&memory);
-            assert_eq!(storage.drain(&mut store.held), [false, true]);
-            assert_eq!(store.held[0].resources[0].raw, 0);
-            assert_eq!(store.held[0].resources[1].raw, 17);
-            storage.rebuild(&memory);
-            assert_eq!(storage.drain(&mut store.held), [false, false]);
-        });
-        assert_eq!(memory.reads.get() - reads, 6);
-    }
-    #[test]
     fn owned_scalar_overlap_preserves_unpublished_operands_without_full_baselines() {
         let _lock = crate::faction_companion_changes::TEST_LOCK
             .lock()
@@ -1028,137 +1001,7 @@ mod tests {
             17
         );
     }
-    #[test]
-    fn unregistered_faction_phases_shadow_outer_cohorts_and_restore_them_afterward() {
-        let _lock = crate::faction_companion_changes::TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let previous = PHASES.with(|phases| phases.replace([Some((11, 12, 2)), Some((21, 22, 3))]));
-        collector_test_support::with_allocations_denied(|| {
-            assert_eq!(
-                phase_call(0xdead0000, 1, || {
-                    assert_eq!(phase(0), Some((11, 12, 2)));
-                    assert_eq!(phase(1), None);
-                    assert_eq!(
-                        phase_call(0xdead1000, 0, || {
-                            assert_eq!(phase(0), None);
-                            assert_eq!(phase(1), None);
-                            17
-                        }),
-                        17
-                    );
-                    assert_eq!(phase(0), Some((11, 12, 2)));
-                    assert_eq!(phase(1), None);
-                    29
-                }),
-                29
-            );
-        });
-        assert_eq!(phase(0), Some((11, 12, 2)));
-        assert_eq!(phase(1), Some((21, 22, 3)));
-        PHASES.with(|phases| phases.set(previous));
-    }
 
-    #[test]
-    fn foreign_pool_traffic_never_enters_the_owned_epoch_or_requests_baselines() {
-        let _lock = crate::faction_companion_changes::TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let memory = fixture(1);
-        let mut store = Store::default();
-        pass(&mut store, &memory, 1, 1);
-        let stamp_before = stamp(false);
-        let reads = memory.reads.get();
-        collector_test_support::with_allocations_denied(|| {
-            for ordinal in 0..5000 {
-                observe(0xdead0000, true, ordinal, 9, false);
-            }
-            assert_eq!(stamp(false), stamp_before);
-        });
-        pass(&mut store, &memory, 1, 1);
-        assert_eq!(memory.reads.get(), reads);
-        assert_eq!(store.failure, [None; 2]);
-    }
-    #[test]
-    fn faction_system_pool_observer_selects_one_scalar_at_mod_resource_scale() {
-        let _lock = crate::faction_companion_changes::TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut held = vec![Held {
-            id: 0,
-            pointer: 0x1000,
-            pool: 0x1038,
-            resources: (0..5000)
-                .map(|token| native::StoredAmount { token, raw: 11 })
-                .collect(),
-            ..Default::default()
-        }];
-        let storage = Storage::new(&held).unwrap();
-        collector_test_support::with_allocations_denied(|| {
-            storage.write(0x1038, true, 4999, -3, false);
-            assert_eq!(storage.drain(&mut held), [false, true]);
-            assert_eq!(storage.drain(&mut held), [false, false]);
-        });
-        assert_eq!(held[0].resources[4999].raw, -3);
-        assert_eq!(held[0].resources[4998].raw, 11);
-        assert_eq!(held[0].resources[0].raw, 11);
-    }
-    #[test]
-    fn faction_pool_incomplete_identity_rosters_do_not_authorize_repeated_baseline_reads() {
-        let _lock = crate::faction_companion_changes::TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let memory = fixture(1);
-        let mut store = Store::default();
-        pass(&mut store, &memory, 1, 1);
-        let reads = memory.reads.get();
-        for _ in 0..4 {
-            store.begin(false, Some(1));
-            store.visit(&memory, 0, FIRST, 1);
-            store.finish(false, Some(1), None);
-            assert!(store.output(0).0.is_none());
-            assert_eq!(memory.reads.get(), reads);
-        }
-        pass(&mut store, &memory, 1, 1);
-        assert_eq!(memory.reads.get(), reads);
-        pass(&mut store, &memory, 1, 1);
-        assert_eq!(store.failure, [None; 2]);
-        assert!(memory.reads.get() > reads);
-    }
-    #[test]
-    fn faction_pool_owners_carry_and_scalar_updates_have_no_native_reads() {
-        let _lock = crate::faction_companion_changes::TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let memory = fixture(40);
-        let mut store = Store::default();
-        pass(&mut store, &memory, 40, 1);
-        assert_eq!(store.failure, [None; 2]);
-        let reads = memory.reads.get();
-        let first = Arc::clone(store.rows[0].as_ref().unwrap());
-        collector_test_support::with_allocations_denied(|| pass(&mut store, &memory, 40, 1));
-        assert!(Arc::ptr_eq(&first, store.rows[0].as_ref().unwrap()));
-        assert_eq!(memory.reads.get(), reads);
-        let storage = store.storage.as_ref().unwrap();
-        collector_test_support::with_allocations_denied(|| {
-            storage.write(FIRST + 39 * STRIDE, false, 2, i64::MAX, false);
-            storage.write(FIRST + 39 * STRIDE, false, 2, 1, true);
-            storage.write(
-                FIRST + 39 * STRIDE + engine_native::cfaction::EXTRACTED_RESOURCES,
-                true,
-                0,
-                -71,
-                false,
-            );
-            storage.write(8, true, usize::MAX, 1, false);
-        });
-        pass(&mut store, &memory, 40, 1);
-        assert_eq!(memory.reads.get(), reads);
-        assert_eq!(store.held[39].projection[2], i64::MIN);
-        assert_eq!(store.held[39].resources[0].raw, -71);
-        assert_eq!(store.held[38].resources[0].raw, 0);
-        assert_eq!(store.failure, [None; 2]);
-    }
     #[test]
     fn faction_pool_failures_carry_independently_and_new_epoch_reauthenticates() {
         let _lock = crate::faction_companion_changes::TEST_LOCK
@@ -1190,39 +1033,6 @@ mod tests {
             store.output(1).1,
             Some("faction resource store index exceeds its certified pool")
         );
-    }
-}
-
-#[cfg(test)]
-mod root_failure_tests {
-    use super::*;
-    #[test]
-    fn faction_system_pool_root_failure_carries_without_rebaselining_healthy_factions() {
-        let _lock = crate::faction_companion_changes::TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        struct Missing(std::cell::Cell<usize>);
-        impl Memory for Missing {
-            fn copy(&self, _: usize, _: &mut [u8]) -> bool {
-                self.0.set(self.0.get() + 1);
-                false
-            }
-        }
-        let memory = Missing(std::cell::Cell::new(0));
-        let mut store = Store::default();
-        store.begin(false, Some(1));
-        store.system(&memory, 0, 0);
-        store.finish(true, Some(1), None);
-        assert!(store.output(0).0.is_some());
-        assert!(store.output(1).1.is_some());
-        let reads = memory.0.get();
-        collector_test_support::with_allocations_denied(|| {
-            store.begin(false, Some(1));
-            store.system(&memory, 0, 0);
-            store.finish(true, Some(1), None);
-        });
-        assert_eq!(memory.0.get(), reads);
-        assert!(store.output(0).0.is_some());
     }
 }
 

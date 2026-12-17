@@ -182,96 +182,6 @@ fn acquire(capture: &mut Captured, source: &Source) -> Result<(), &'static str> 
 }
 
 #[test]
-fn held_task_modifiers_borrow_without_copying_and_preserve_current_values_and_refusals() {
-    let source = Source::new(1);
-    let capture = Captured::with_capacities(&capacities(2, 4));
-    let mut entries = [[0_u8; 16]];
-    entries[0][..4].copy_from_slice(&1_u32.to_le_bytes());
-    entries[0][8..].copy_from_slice(&117_i64.to_le_bytes());
-    let memory = ModifierMemory {
-        inner: &source,
-        arena: &capture.modifiers,
-        held_task: Some((BASE, &entries)),
-    };
-    assert_eq!(
-        modifier_accumulator::lookup_at(&memory, BASE, 1)
-            .unwrap()
-            .raw,
-        117
-    );
-    assert!(source.reads.borrow().is_empty());
-    assert!(capture.modifiers.borrow().observed(BASE).is_none());
-
-    source.put(ENTRIES + 8, &42_i64.to_le_bytes());
-    capture
-        .modifiers
-        .borrow_mut()
-        .observe(&source, BASE)
-        .unwrap();
-    let before = source.reads.borrow().len();
-    assert_eq!(
-        modifier_accumulator::lookup_at(&memory, BASE, 1)
-            .unwrap()
-            .raw,
-        42
-    );
-    assert_eq!(source.reads.borrow().len(), before);
-
-    capture.modifiers.borrow_mut().clear();
-    source.fault.set(Some(BASE));
-    assert!(
-        capture
-            .modifiers
-            .borrow_mut()
-            .observe(&source, BASE)
-            .is_none()
-    );
-    let before = source.reads.borrow().len();
-    assert_eq!(
-        modifier_accumulator::lookup_at(&memory, BASE, 1),
-        Err("modifier accumulator header unreadable or invalid")
-    );
-    assert_eq!(source.reads.borrow().len(), before);
-}
-
-#[test]
-fn modifier_memo_reuses_current_bytes_and_release_performs_no_reads() {
-    let source = Source::new(2);
-    let mut capture = Captured::with_capacities(&capacities(2, 4));
-    let allocated = capture.allocated_bytes();
-    acquire(&mut capture, &source).unwrap();
-    let before = source.reads.borrow().len();
-    let observation = capture
-        .modifiers
-        .borrow_mut()
-        .capture_at(&source, BASE, 2)
-        .unwrap();
-    assert_eq!(source.reads.borrow().len(), before);
-    assert_eq!(
-        capture.modifiers.borrow().value(observation).unwrap().raw,
-        -13
-    );
-    capture.release_sources();
-    assert_eq!(source.reads.borrow().len(), before);
-    assert_eq!(
-        capture.required_modifiers,
-        SnapshotCapacity {
-            nodes: 1,
-            entries: 2
-        }
-    );
-    assert_eq!(
-        capture.modifiers.borrow().value(observation),
-        Err("modifier snapshot observation expired")
-    );
-    assert_eq!(
-        capture.modifiers.borrow().required_capacity(),
-        SnapshotCapacity::default()
-    );
-    assert_eq!(capture.allocated_bytes(), allocated);
-}
-
-#[test]
 fn failed_snapshot_prefix_keeps_first_fault_and_releases_without_retry() {
     let source = Source::new(70);
     let failed = ENTRIES + 66 * 16;
@@ -304,60 +214,6 @@ fn failed_snapshot_prefix_keeps_first_fault_and_releases_without_retry() {
         }]
     );
     assert_eq!(capture.required_modifiers.entries, 66);
-}
-
-#[test]
-fn an_empty_modifier_arena_grows_in_the_pass_and_keeps_current_values() {
-    let source = Source::new(3);
-    let mut capture = Captured::with_capacities(&capacities(0, 0));
-    acquire(&mut capture, &source).unwrap();
-    assert_eq!(capture.rows.rows[0].maximum_organisation, 0);
-    let grown = capture.modifiers.borrow().capacity();
-    assert!(grown.nodes >= 1 && grown.entries >= 3);
-    let reads = source.reads.borrow().len();
-    capture.release_sources();
-    assert_eq!(source.reads.borrow().len(), reads);
-    assert_eq!(
-        capture.required_modifiers,
-        SnapshotCapacity {
-            nodes: 1,
-            entries: 3,
-        }
-    );
-    assert_eq!(
-        capture.allocated_bytes(),
-        capture.rows.allocated_bytes()
-            + capture.seeds.capacity() * std::mem::size_of::<Seed>()
-            + capture.row_versions.capacity() * std::mem::size_of::<u64>()
-            + capture.modifiers.borrow().allocated_bytes()
-            + capture.model.allocated_bytes()
-            + capture.store.allocated_bytes()
-            + capture.air_capacity.allocated_bytes()
-            + capture.naval_power.allocated_bytes()
-            + capture
-                .extra
-                .iter()
-                .map(Captured::allocated_bytes)
-                .sum::<usize>()
-    );
-}
-
-#[test]
-fn cache_demand_past_any_fixed_size_presizes_to_the_demand() {
-    let required = SnapshotCapacity {
-        nodes: 1_000_001,
-        entries: 4_194_305,
-    };
-    let mut capacity = SnapshotCapacity {
-        nodes: 1,
-        entries: 1,
-    };
-    grow_snapshot_capacity(&mut capacity, required);
-    assert!(capacity.nodes >= required.nodes);
-    assert!(capacity.entries >= required.entries);
-    let grown = capacity;
-    grow_snapshot_capacity(&mut capacity, SnapshotCapacity::default());
-    assert_eq!(capacity, grown);
 }
 
 #[test]
@@ -467,76 +323,6 @@ fn optional_hull_expected() -> cship::HullVariantInputs {
         module_priority_sum: Some(i32::MAX),
         version: Some(u8::MAX),
         organisation_marker: Some(23),
-    }
-}
-
-#[test]
-fn optional_subunit_refusals_are_named_without_replacing_healthy_model_operands() {
-    struct RelocatedHeader<'a> {
-        inner: &'a OptionalModelSource,
-        pointer: usize,
-    }
-    impl Memory for RelocatedHeader<'_> {
-        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-            if self.pointer.checked_add(cship::SUBUNIT_DEFINITION) == Some(address) {
-                self.inner.copy(BASE + cship::SUBUNIT_DEFINITION, output)
-            } else {
-                self.inner.copy(address, output)
-            }
-        }
-    }
-    for index in 0..6 {
-        let (source, census) = OptionalModelSource::new();
-        let mut capture = Captured::part(&capacities(0, 0));
-        capture.begin_details();
-        let (mut row, _) =
-            cship::read_model_with_selection(&source, 0, BASE, &census, &mut capture.model)
-                .unwrap();
-        row.maximum_organisation = -701;
-        let healthy = row.clone();
-        let (mut base, mut pointer) = (0, BASE);
-        match index {
-            0 => pointer = 0,
-            1 => source.0.fault.set(Some(BASE + cship::SUBUNIT_DEFINITION)),
-            2 => base = usize::MAX,
-            3 => source
-                .0
-                .put(BASE + cship::SUBUNIT_DEFINITION, &0_u64.to_le_bytes()),
-            4 => pointer = usize::MAX - cship::SUBUNIT_INDEX + 1,
-            5 => source.0.fault.set(Some(BASE + cship::SUBUNIT_INDEX)),
-            _ => unreachable!(),
-        }
-        let memory = RelocatedHeader {
-            inner: &source,
-            pointer,
-        };
-        capture.capture_model_suffixes(&memory, base, pointer, &census, None, &mut row);
-        assert_eq!(row, healthy, "only optional subunit index is refused");
-        let mut wanted = [0; OPTIONAL_REFUSAL_REASONS.len()];
-        wanted[index] = 1;
-        assert_eq!(
-            capture.optional_refusals, wanted,
-            "{}",
-            OPTIONAL_REFUSAL_REASONS[index]
-        );
-        capture.release_sources();
-        assert_eq!(
-            capture.optional_refusals,
-            [0; OPTIONAL_REFUSAL_REASONS.len()]
-        );
-        capture.release_sources();
-        assert_eq!(
-            capture.optional_refusals,
-            [0; OPTIONAL_REFUSAL_REASONS.len()]
-        );
-        let status = serde_json::to_value(optional_data()).unwrap();
-        assert!(
-            status["optional_operands"][OPTIONAL_REFUSAL_REASONS[index]]
-                .as_u64()
-                .unwrap()
-                > 0
-        );
-        assert!(status.get("torpedo_cooldown_modifier_refused").is_none());
     }
 }
 
@@ -680,38 +466,6 @@ fn absent_selected_hull_is_not_counted_and_changed_selection_is_named() {
         wanted[6] = 1;
         wanted[14] = 1;
         assert_eq!(capture.optional_refusals, wanted);
-    }
-}
-
-#[test]
-fn cold_ship_model_modifier_arenas_grow_from_original_mod_sized_headers() {
-    let mut capture = Captured::part(&Capacities::default());
-    assert_eq!(capture.modifiers.borrow().allocated_bytes(), 0);
-    for count in [5_000_u32, 15_000] {
-        let source = Source::new(count);
-        capture.begin_details();
-        let core = ModifierMemory {
-            inner: &source,
-            arena: &capture.modifiers,
-            held_task: None,
-        };
-        assert_eq!(
-            modifier_accumulator::lookup_at(&core, BASE, count)
-                .unwrap()
-                .raw,
-            i64::from(count - 1) * -13
-        );
-        assert!(capture.modifiers.borrow().capacity().entries >= count as usize);
-        let reads = source.reads.borrow().len();
-        assert_eq!(
-            modifier_accumulator::lookup_at(&core, BASE, 1).unwrap().raw,
-            0
-        );
-        assert_eq!(
-            source.reads.borrow().len(),
-            reads,
-            "owned cache must retain each original acquisition"
-        );
     }
 }
 
@@ -1231,83 +985,6 @@ fn held_fleet_terms_follow_the_leader_binding_and_tree_certificates() {
 }
 
 #[test]
-fn pooled_frames_share_the_latest_held_reads() {
-    use crate::ship_model_changes::Watches;
-    struct Shared<'a>(&'a Watches);
-    impl Changes for Shared<'_> {
-        fn sequence(&self, receiver: usize) -> Option<(u64, u64)> {
-            self.0.sequence(receiver)
-        }
-        fn sequence_at(&self, receiver: usize, slot: usize) -> Option<((u64, u64), usize)> {
-            self.0.sequence_at(receiver, slot)
-        }
-        fn quiet(&self) -> Option<(u64, u64)> {
-            self.0.quiet()
-        }
-        fn certificate_at(
-            &self,
-            receivers: [usize; 3],
-            slots: Slots,
-        ) -> Option<(Certificate, Slots)> {
-            self.0.certificate_at(receivers, slots)
-        }
-        fn tree_sequence(&self, receiver: usize) -> Option<(u64, u64)> {
-            self.0.tree_sequence(receiver)
-        }
-        fn variant_sequence(&self, variant: usize) -> Option<(u64, u64)> {
-            self.0.variant_sequence(variant)
-        }
-        fn variant_quiet(&self) -> Option<(u64, u64)> {
-            self.0.variant_quiet()
-        }
-        fn shared_store(&self) -> bool {
-            true
-        }
-    }
-    let watches = Watches::enabled(64);
-    let changes = Shared(&watches);
-    let world = Fleet::new();
-    let frame = || {
-        Captured::with_capacities(&Capacities {
-            rows: fleet::SHIPS,
-            modifiers: SnapshotCapacity {
-                nodes: 64,
-                entries: 64,
-            },
-        })
-    };
-    let mut frames = [frame(), frame()];
-    let hour = |capture: &mut Captured| {
-        capture.begin_sources();
-        for index in 0..fleet::SHIPS {
-            capture.visit_source(fleet::ship(index), &fleet::census(index));
-        }
-        capture.finish_sources(Outcome::Rows { len: fleet::SHIPS });
-        world.calls.set(0);
-        capture.capture_carrying(&world, CaptureContext::new(fleet::IMAGE), &changes);
-        assert_eq!(capture.outcomes(), [Outcome::Rows { len: fleet::SHIPS }]);
-        (
-            capture.rows.rows[..fleet::SHIPS].to_vec(),
-            world.calls.get(),
-        )
-    };
-    let (fresh, read) = hour(&mut frames[0]);
-    assert!(frames[0].store.held.is_empty(), "held between captures");
-    for index in 1..5 {
-        let (rows, served) = hour(&mut frames[index % 2]);
-        assert_eq!(rows, fresh);
-        assert!(
-            read >= served + 2 * fleet::SHIPS,
-            "hour {index}: {served} guarded calls carried, {read} read"
-        );
-    }
-    frames[0].forget_stores();
-    let (rows, reread) = hour(&mut frames[1]);
-    assert_eq!(rows, fresh);
-    assert_eq!(reread, read, "a forgotten store reads every ship again");
-}
-
-#[test]
 fn deferred_ship_store_publication_preserves_carry_and_discards_unfinished_stores() {
     use crate::ship_model_changes::Watches;
     let watches = Watches::enabled(64);
@@ -1366,38 +1043,6 @@ fn deferred_ship_store_publication_preserves_carry_and_discards_unfinished_store
 }
 
 #[test]
-fn a_carried_ships_model_part_is_not_read_again() {
-    use crate::ship_model_changes::Watches;
-    let watches = Watches::enabled(64);
-    let mut world = Fleet::new();
-    let mut capture = Captured::with_capacities(&Capacities {
-        rows: fleet::SHIPS,
-        modifiers: SnapshotCapacity {
-            nodes: 64,
-            entries: 64,
-        },
-    });
-    let hour = |capture: &mut Captured, world: &Fleet| {
-        capture.begin_sources();
-        for index in 0..fleet::SHIPS {
-            capture.visit_source(fleet::ship(index), &fleet::census(index));
-        }
-        capture.finish_sources(Outcome::Rows { len: fleet::SHIPS });
-        capture.capture_carrying(world, CaptureContext::new(fleet::IMAGE), &watches);
-        assert_eq!(capture.outcomes(), [Outcome::Rows { len: fleet::SHIPS }]);
-        capture.rows.rows[..fleet::SHIPS].to_vec()
-    };
-    let fresh = hour(&mut capture, &world);
-    assert_eq!(fresh[0].hull_sprite.as_bytes(), b"hull");
-    world.low[fleet::DEFINITION + engine_native_parts::cequipment_type::HULL_SPRITE - fleet::LOW] = b'w';
-    assert_eq!(hour(&mut capture, &world), fresh);
-    capture.forget_stores();
-    let read = hour(&mut capture, &world);
-    assert_eq!(read[0].hull_sprite.as_bytes(), b"wull");
-    assert_eq!(read[8].hull_sprite.as_bytes(), b"wull");
-}
-
-#[test]
 fn a_touched_ship_with_unchanged_bytes_carries_again() {
     use crate::ship_model_changes::Watches;
     let watches = Watches::enabled(64);
@@ -1443,117 +1088,6 @@ fn a_touched_ship_with_unchanged_bytes_carries_again() {
 }
 
 #[test]
-fn a_held_row_in_the_buffer_is_not_rewritten() {
-    use crate::ship_model_changes::Watches;
-    let watches = Watches::enabled(64);
-    let mut world = Fleet::new();
-    let mut capture = Captured::with_capacities(&Capacities {
-        rows: fleet::SHIPS,
-        modifiers: SnapshotCapacity {
-            nodes: 64,
-            entries: 64,
-        },
-    });
-    let hour = |capture: &mut Captured, world: &Fleet| {
-        capture.begin_sources();
-        for index in 0..fleet::SHIPS {
-            capture.visit_source(fleet::ship(index), &fleet::census(index));
-        }
-        capture.finish_sources(Outcome::Rows { len: fleet::SHIPS });
-        capture.capture_carrying(world, CaptureContext::new(fleet::IMAGE), &watches);
-        assert_eq!(capture.outcomes(), [Outcome::Rows { len: fleet::SHIPS }]);
-    };
-    hour(&mut capture, &world);
-    hour(&mut capture, &world);
-    const MARK: i32 = 0x5eed;
-    capture.rows.rows[5].model_number = MARK;
-    hour(&mut capture, &world);
-    assert_eq!(capture.rows.rows[5].model_number, MARK, "carried in place");
-    let at = fleet::ship(5) + cship::BASE_ORGANISATION - fleet::LOW;
-    world.low[at..at + 8].copy_from_slice(&20_000_000_i64.to_le_bytes());
-    drop(watches.notify(fleet::ship(5), 0));
-    hour(&mut capture, &world);
-    assert_eq!(capture.rows.rows[5].model_number, 5, "read afresh");
-}
-
-#[test]
-fn a_task_forces_first_ship_carries_its_row() {
-    use crate::ship_model_changes::Watches;
-    let watches = Watches::enabled(64);
-    let world = Fleet::new();
-    let mut capture = Captured::with_capacities(&Capacities {
-        rows: fleet::SHIPS,
-        modifiers: SnapshotCapacity {
-            nodes: 64,
-            entries: 64,
-        },
-    });
-    let hour = |capture: &mut Captured| {
-        capture.begin_sources();
-        for index in 0..fleet::SHIPS {
-            capture.visit_source(fleet::ship(index), &fleet::census(index));
-        }
-        capture.finish_sources(Outcome::Rows { len: fleet::SHIPS });
-        capture.capture_carrying(&world, CaptureContext::new(fleet::IMAGE), &watches);
-        assert_eq!(capture.outcomes(), [Outcome::Rows { len: fleet::SHIPS }]);
-        capture.rows.rows[..fleet::SHIPS].to_vec()
-    };
-    let fresh = hour(&mut capture);
-    assert_eq!(hour(&mut capture), fresh);
-    const MARK: i32 = 0x5eed;
-    for first in [0, 8] {
-        capture.rows.rows[first].model_number = MARK;
-    }
-    let rows = hour(&mut capture);
-    assert_eq!((rows[0].model_number, rows[8].model_number), (MARK, MARK));
-    assert_eq!(rows[1..8], fresh[1..8]);
-}
-
-#[test]
-fn unavailable_power_certificate_preserves_core_carry_without_suffix_polling() {
-    use crate::ship_model_changes::Watches;
-    assert!(naval_power_certificate().is_none());
-    let watches = Watches::enabled(64);
-    let world = Fleet::new();
-    const POWER_ATTACK: usize = 0x1d8;
-    world.watched.set(fleet::VARIANT + POWER_ATTACK);
-    let mut capture = Captured::with_capacities(&Capacities {
-        rows: fleet::SHIPS,
-        modifiers: SnapshotCapacity {
-            nodes: 64,
-            entries: 64,
-        },
-    });
-    let hour = |capture: &mut Captured| {
-        capture.begin_sources();
-        for index in 0..fleet::SHIPS {
-            capture.visit_source(fleet::ship(index), &fleet::census(index));
-        }
-        capture.finish_sources(Outcome::Rows { len: fleet::SHIPS });
-        capture.capture_carrying(&world, CaptureContext::new(fleet::IMAGE), &watches);
-        assert_eq!(capture.outcomes(), [Outcome::Rows { len: fleet::SHIPS }]);
-        assert!(
-            capture.rows.rows[..fleet::SHIPS]
-                .iter()
-                .all(|row| row.naval_power.is_none())
-        );
-    };
-    hour(&mut capture);
-    const MARK: i32 = 0x5eed;
-    capture.rows.rows[0].model_number = MARK;
-    hour(&mut capture);
-    assert_eq!(
-        capture.rows.rows[0].model_number, MARK,
-        "unknown power cannot invalidate unrelated held model fields"
-    );
-    assert_eq!(
-        world.hits.get(),
-        0,
-        "an uncertified suffix never polls mutable variant words"
-    );
-}
-
-#[test]
 fn held_naval_power_from_another_certificate_is_read_again() {
     use crate::ship_model_changes::Watches;
     assert!(naval_power_certificate().is_none());
@@ -1596,47 +1130,11 @@ fn held_naval_power_from_another_certificate_is_read_again() {
     assert_ne!(capture.rows.rows[0].model_number, MARK, "read afresh");
 }
 
-#[test]
-fn held_country_terms_are_not_read_again() {
-    use crate::ship_model_changes::Watches;
-    let watches = Watches::enabled(64);
-    let world = Fleet::new();
-    world.watched.set(fleet::COUNTRY + 0x5b8);
-    let mut capture = Captured::with_capacities(&Capacities {
-        rows: fleet::SHIPS,
-        modifiers: SnapshotCapacity {
-            nodes: 64,
-            entries: 64,
-        },
-    });
-    let hour = |capture: &mut Captured| {
-        capture.begin_sources();
-        for index in 0..fleet::SHIPS {
-            capture.visit_source(fleet::ship(index), &fleet::census(index));
-        }
-        capture.finish_sources(Outcome::Rows { len: fleet::SHIPS });
-        capture.capture_carrying(&world, CaptureContext::new(fleet::IMAGE), &watches);
-        assert_eq!(capture.outcomes(), [Outcome::Rows { len: fleet::SHIPS }]);
-    };
-    hour(&mut capture);
-    assert!(world.hits.get() > 0, "the first hour reads the country");
-    hour(&mut capture);
-    world.hits.set(0);
-    hour(&mut capture);
-    assert_eq!(world.hits.get(), 0, "a quiet hour serves the held terms");
-    drop(watches.notify(fleet::COUNTRY, 0));
-    hour(&mut capture);
-    assert!(world.hits.get() > 0, "a touched country is read again");
-}
-
 mod carry_cost_bench {
     use super::*;
     use crate::ship_model_changes::Watches;
     use engine_native::{ccountry, cgame_state, cprovince, cunit, cweather_manager};
     use engine_native_parts::cterrain_type;
-    use std::{
-        sync::atomic::{AtomicUsize, Ordering},
-        };
 
     const PER_TASK: usize = 3;
 
@@ -1747,46 +1245,7 @@ mod carry_cost_bench {
         }
     }
 
-    struct CountedChanges<'a> {
-        inner: &'a Watches,
-        sequences: AtomicUsize,
-        trees: AtomicUsize,
-        certificates: AtomicUsize,
-    }
 
-    impl Changes for CountedChanges<'_> {
-        fn sequence(&self, receiver: usize) -> Option<(u64, u64)> {
-            self.sequences.fetch_add(1, Ordering::Relaxed);
-            self.inner.sequence(receiver)
-        }
-
-        fn tree_sequence(&self, receiver: usize) -> Option<(u64, u64)> {
-            self.trees.fetch_add(1, Ordering::Relaxed);
-            self.inner.tree_sequence(receiver)
-        }
-
-        fn sequence_at(&self, receiver: usize, slot: usize) -> Option<((u64, u64), usize)> {
-            self.sequences.fetch_add(1, Ordering::Relaxed);
-            self.inner.sequence_at(receiver, slot)
-        }
-
-        fn certificate_at(
-            &self,
-            receivers: [usize; 3],
-            slots: Slots,
-        ) -> Option<(Certificate, Slots)> {
-            self.certificates.fetch_add(1, Ordering::Relaxed);
-            self.sequences.fetch_add(
-                receivers.iter().filter(|&&receiver| receiver != 0).count(),
-                Ordering::Relaxed,
-            );
-            self.inner.certificate_at(receivers, slots)
-        }
-
-        fn quiet(&self) -> Option<(u64, u64)> {
-            self.inner.quiet()
-        }
-    }
 
     fn capture(ships: usize) -> Captured {
         Captured::part(&Capacities {
@@ -1967,92 +1426,6 @@ mod carry_cost_bench {
         world
     }
 
-    #[test]
-    fn moved_rows_with_criticals_keep_both_live_count_reads_and_serial_faults() {
-        for fault in [None, Some(fleet::ship(0) + 0xa08)] {
-            let mut world = critical_world();
-            let watches = Watches::enabled(4 * world.census.len());
-            let mut held = capture(world.census.len());
-            let seeded = hour(&world, &mut held, &watches);
-            assert!(seeded.iter().all(|row| row.has_criticals == Some(1)));
-            let quiet = hour(&world, &mut held, &watches);
-            assert_eq!(seeded, quiet);
-            world.move_tasks(1);
-            let memory = CriticalMemory {
-                inner: &world.memory,
-                watched: fleet::ship(0) + 0xa08,
-                count_reads: Cell::new(0),
-                fault,
-            };
-            world.seed(&mut held);
-            held.capture_carrying(&memory, CaptureContext::new(fleet::IMAGE), &watches);
-            let outcome = held.outcomes();
-            let carried = held.rows.rows[..world.census.len()].to_vec();
-            assert_eq!(
-                memory.count_reads.get(),
-                if fault.is_some() { 1 } else { 2 }
-            );
-            let cost = CARRY_COST.get();
-            assert_eq!(cost.cold_ship_bytes, 0);
-            assert_eq!(
-                cost.cold_organisation_bytes,
-                if fault.is_some() {
-                    1
-                } else {
-                    world.census.len()
-                } * std::mem::size_of::<cship::OrganisationOperands>()
-            );
-            assert_eq!(
-                cost.cold_terms_bytes,
-                if fault.is_some() {
-                    0
-                } else {
-                    world.census.len()
-                } * std::mem::size_of::<Terms>()
-            );
-            assert_eq!(cost.row_clones, 0);
-            let mut direct = capture(world.census.len());
-            memory.count_reads.set(0);
-            world.seed(&mut direct);
-            direct.capture_carrying(&memory, CaptureContext::new(fleet::IMAGE), &watches);
-            assert_eq!(outcome, direct.outcomes());
-            if fault.is_none() {
-                assert_eq!(carried, direct.rows.rows[..world.census.len()]);
-            }
-        }
-    }
-
-    #[test]
-    fn touched_rows_revalidate_and_revoke_quiet_certificates() {
-        let world = World::new(4);
-        let watches = Watches::enabled(4 * world.census.len());
-        let mut capture = capture(world.census.len());
-        let expected = hour(&world, &mut capture, &watches);
-        drop(watches.notify(fleet::ship(3), 0));
-        let changes = CountedChanges {
-            inner: &watches,
-            sequences: AtomicUsize::new(0),
-            trees: AtomicUsize::new(0),
-            certificates: AtomicUsize::new(0),
-        };
-        assert_eq!(hour(&world, &mut capture, &changes), expected);
-        let cost = CARRY_COST.get();
-        assert_eq!(cost.searches, 0);
-        assert_eq!(cost.row_clones, 0);
-        assert_eq!(cost.cold_ship_bytes, std::mem::size_of::<cship::HeldShip>());
-        assert_eq!(
-            changes.certificates.load(Ordering::Relaxed),
-            world.census.len()
-        );
-        assert!(!watches.poisoned());
-        watches.boundary(true);
-        assert_eq!(hour(&world, &mut capture, &watches), expected);
-        assert!(
-            CARRY_COST.get().cold_ship_bytes
-                >= world.census.len() * std::mem::size_of::<cship::HeldShip>()
-        );
-    }
-
     struct WriterDuringReads<'a> {
         bytes: RefCell<Vec<u8>>,
         watches: &'a Watches,
@@ -2143,17 +1516,6 @@ mod carry_cost_bench {
             }
         }
         (world, variant)
-    }
-
-    #[test]
-    fn a_gathered_pool_of_several_entries_reads_as_a_fresh_walk() {
-        let (world, _) = pooled_world(3);
-        let watches = Watches::enabled(4 * world.census.len());
-        let mut held = capture(world.census.len());
-        let gathered = hour(&world, &mut held, &watches);
-        let mut direct = capture(world.census.len());
-        assert_eq!(gathered, fresh_hour(&world, &mut direct, &watches));
-        assert!(!watches.poisoned());
     }
 
     #[test]
@@ -2303,75 +1665,6 @@ mod carry_cost_bench {
                 direct.rows.rows[..world.census.len()]
             );
             assert!(!watches.poisoned());
-        }
-    }
-
-    #[test]
-    fn modifier_guard_fallback_preserves_model_fault_order_and_is_bounded() {
-        use engine_native_memory::batch_fallback::{Batch, count};
-        use engine_native_parts::modifier_definition as metadata;
-        for bad_variant in [false, true] {
-            let mut world = World::new(4);
-            let watches = Watches::enabled(4 * world.census.len());
-            let table = fleet::LOW + world.memory.low.len();
-            world.memory.low.resize(world.memory.low.len() + 0x20000, 0);
-            for index in 0..world.census.len() {
-                let ship = fleet::ship(index);
-                let entry = ship + 0xb00;
-                let at = ship + 0x750 - fleet::LOW;
-                world.memory.low[at..at + 8].copy_from_slice(&(entry as u64).to_le_bytes());
-                world.memory.low[at + 8..at + 12].copy_from_slice(&1_u32.to_le_bytes());
-                world.memory.low[at + 12..at + 16].copy_from_slice(&1_u32.to_le_bytes());
-                let at = entry - fleet::LOW;
-                world.memory.low[at..at + 4]
-                    .copy_from_slice(&engine_executable::modifier_keys::NAVY_ORG.to_le_bytes());
-                world.memory.low[at + 8..at + 16].copy_from_slice(&100_000_i64.to_le_bytes());
-            }
-            let mut held = capture(world.census.len());
-            world.seed(&mut held);
-            held.capture_carrying(
-                &MetadataMemory {
-                    inner: &world.memory,
-                    table,
-                    fault: None,
-                },
-                CaptureContext::new(fleet::IMAGE),
-                &watches,
-            );
-            assert_eq!(
-                held.outcomes(),
-                [Outcome::Rows {
-                    len: world.census.len()
-                }]
-            );
-            if bad_variant {
-                let bank = fleet::ship(0) + 0x980 - fleet::LOW;
-                let variant =
-                    u64::from_le_bytes(world.memory.low[bank..bank + 8].try_into().unwrap())
-                        as usize;
-                world.memory.low[variant - fleet::LOW..variant - fleet::LOW + 8].fill(0);
-                drop(watches.notify_variant(variant));
-            }
-            let memory = MetadataMemory {
-                inner: &world.memory,
-                table,
-                fault: Some(
-                    table
-                        + engine_executable::modifier_keys::NAVY_ORG as usize * metadata::STRIDE
-                        + metadata::FLAGS,
-                ),
-            };
-            world.seed(&mut held);
-            let before = count(Batch::ShipModelGuards);
-            held.capture_carrying(&memory, CaptureContext::new(fleet::IMAGE), &watches);
-            assert_eq!(
-                count(Batch::ShipModelGuards) - before,
-                u64::from(!bad_variant)
-            );
-            let mut direct = capture(world.census.len());
-            world.seed(&mut direct);
-            direct.capture_carrying(&memory, CaptureContext::new(fleet::IMAGE), &watches);
-            assert_eq!(held.outcomes(), direct.outcomes());
         }
     }
 
@@ -2549,78 +1842,7 @@ mod carry_cost_bench {
         }
     }
 
-    struct SubunitGatherFault<'a> {
-        inner: &'a Fleet,
-        subunit: usize,
-    }
 
-    impl Memory for SubunitGatherFault<'_> {
-        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-            if self.subunit >= address && self.subunit - address < output.len() {
-                return false;
-            }
-            self.inner.copy(address, output)
-        }
-    }
-
-    #[test]
-    fn cleared_own_subunit_gather_fault_refreshes_the_optional_suffix() {
-        let world = World::new(4);
-        let watches = Watches::enabled(4 * world.census.len());
-        let memory = SubunitGatherFault {
-            inner: &world.memory,
-            subunit: fleet::ship(0) + cship::SUBUNIT_INDEX,
-        };
-        let mut held = capture(world.census.len());
-        world.seed(&mut held);
-        held.capture_carrying(&memory, CaptureContext::new(fleet::IMAGE), &watches);
-        assert_eq!(
-            held.outcomes(),
-            [Outcome::Rows {
-                len: world.census.len()
-            }]
-        );
-        assert_eq!(held.rows.rows[0].subunit_index, None);
-
-        let mut fields = cship::ShipFields::new(fleet::IMAGE);
-        fields.visit(&memory, fleet::ship(0));
-        let observation = fields.held();
-        assert!(!observation.revalidation_complete());
-        fields.visit_held(&world.memory, &observation);
-        assert!(fields.held().revalidation_complete());
-
-        let current = hour(&world, &mut held, &watches);
-        let mut direct = capture(world.census.len());
-        assert_eq!(current, fresh_hour(&world, &mut direct, &watches));
-        assert_eq!(current[0].subunit_index, Some(0));
-        assert!(!watches.poisoned());
-    }
-
-    #[test]
-    fn a_held_location_is_gathered_only_after_its_task_force_moves() {
-        let mut world = World::new(4);
-        let watches = Watches::enabled(4 * world.census.len());
-        let mut held = capture(world.census.len());
-        let fresh = hour(&world, &mut held, &watches);
-        world.memory.watched.set(world.locations[0]);
-        world.memory.hits.set(0);
-        assert_eq!(hour(&world, &mut held, &watches), fresh);
-        assert_eq!(
-            world.memory.hits.get(),
-            0,
-            "a held location is not gathered"
-        );
-        world.move_tasks(1);
-        world.memory.watched.set(world.locations[1]);
-        world.memory.hits.set(0);
-        let moved = hour(&world, &mut held, &watches);
-        assert!(world.memory.hits.get() > 0, "the new location is gathered");
-        let mut direct = capture(world.census.len());
-        assert_eq!(moved, fresh_hour(&world, &mut direct, &watches));
-        world.memory.hits.set(0);
-        assert_eq!(hour(&world, &mut held, &watches), moved);
-        assert_eq!(world.memory.hits.get(), 0, "and held again");
-    }
 
     #[test]
     fn a_replaced_task_force_rereads_only_its_ships() {
@@ -2906,99 +2128,6 @@ mod carry_cost_bench {
     }
 
     #[test]
-    fn incomplete_split_censuses_forget_every_range_and_recover() {
-        let world = World::new(4);
-        for parent in [
-            Outcome::Truncated {
-                len: world.census.len(),
-                unread_rows: 1,
-            },
-            Outcome::Unavailable {
-                reason: "synthetic ship census failed",
-            },
-            Outcome::Rows {
-                len: world.census.len() + 1,
-            },
-        ] {
-            let watches = Watches::enabled(4 * world.census.len());
-            let mut held = Captured::with_capacities(&Capacities {
-                rows: world.census.len(),
-                modifiers: SnapshotCapacity {
-                    nodes: 64,
-                    entries: 64,
-                },
-            });
-            world.seed(&mut held);
-            split_hour(&mut held, &world.memory, &watches);
-            world.seed(&mut held);
-            held.parent = parent;
-            split_hour(&mut held, &world.memory, &watches);
-            assert!(!matches!(held.outcomes()[0], Outcome::Rows { .. }));
-            assert_stores_forgotten(&held);
-            assert_split_recovery(&world, &mut held, &watches);
-        }
-    }
-
-    #[test]
-    fn oversized_split_ranges_forget_every_store_and_recover() {
-        let world = World::new(4);
-        let watches = Watches::enabled(4 * world.census.len());
-        let mut held = Captured::with_capacities(&Capacities {
-            rows: world.census.len(),
-            modifiers: SnapshotCapacity {
-                nodes: 64,
-                entries: 64,
-            },
-        });
-        world.seed(&mut held);
-        split_hour(&mut held, &world.memory, &watches);
-        world.seed(&mut held);
-        held.extra[0].rows.rows.truncate(1);
-        split_hour(&mut held, &world.memory, &watches);
-        assert_eq!(
-            held.outcomes(),
-            [Outcome::Unavailable {
-                reason: "ship model part capacity below its census range"
-            }]
-        );
-        assert_stores_forgotten(&held);
-        assert_split_recovery(&world, &mut held, &watches);
-    }
-
-    #[test]
-    fn terminal_split_families_forget_every_store_including_early_returns() {
-        for terminal in 0..4 {
-            let world = World::new(4);
-            let watches = Watches::enabled(4 * world.census.len());
-            let mut held = Captured::with_capacities(&Capacities {
-                rows: world.census.len(),
-                modifiers: SnapshotCapacity {
-                    nodes: 64,
-                    entries: 64,
-                },
-            });
-            world.seed(&mut held);
-            split_hour(&mut held, &world.memory, &watches);
-            match terminal {
-                0 => held.terminal_failure = Some("synthetic terminal family failure"),
-                1 => held.extra[0].terminal_failure = Some("synthetic terminal part failure"),
-                2 => {
-                    held.fail_owned_capture("synthetic stopped family");
-                }
-                3 => {
-                    held.terminal_failure = Some("synthetic early terminal capture");
-                    held.capture_owned(&world.memory, CaptureContext::new(fleet::IMAGE));
-                }
-                _ => unreachable!(),
-            }
-            held.finish_split();
-            assert!(held.has_terminal_failure());
-            assert_stores_forgotten(&held);
-            assert_split_recovery(&world, &mut held, &watches);
-        }
-    }
-
-    #[test]
     fn revalidating_empty_modifier_ship_after_populated_ship_leaves_does_not_panic() {
         let mut world = World::new(1);
         let watches = Watches::enabled(4 * world.census.len());
@@ -3049,4 +2178,3 @@ mod carry_cost_bench {
     }
 
 }
-

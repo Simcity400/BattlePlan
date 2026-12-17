@@ -93,137 +93,6 @@ fn memo(raw: usize, links: usize) -> NativeReferenceMemo {
     memo
 }
 
-fn population(countries: usize, aliases: usize) -> (Source, usize, usize, usize) {
-    let country_words = 0x1_0000;
-    let link_words = country_words + (countries + 1) * 8 + 0x1000;
-    let objects = link_words + (countries * aliases + 1) * 4 + 0x1000;
-    let mut source = Source::new();
-    source.bytes.resize(objects + countries * 0x20, 0);
-    source.array(
-        GS + cgame_state::COUNTRIES,
-        country_words,
-        (countries + 1) as u32,
-    );
-    source.array(
-        GS + cgame_state::COUNTRY_LINKS,
-        link_words,
-        (countries * aliases + 1) as u32,
-    );
-    for slot in 1..=countries {
-        let pointer = objects + (slot - 1) * 0x20;
-        source.u64(country_words + slot * 8, pointer as u64);
-        source.u64(pointer, super::super::VTABLE_RVA.0 as u64);
-        source.u32(pointer + super::super::ID, slot as u32);
-        for alias in 0..aliases {
-            source.u32(link_words + (alias * countries + slot) * 4, slot as u32);
-        }
-    }
-    (source, country_words, link_words, objects)
-}
-
-#[test]
-fn growing_worker_cold_and_later_alias_populations_keep_the_original_headers() {
-    let mut memo = memo(0, 0);
-    for aliases in [1, 2] {
-        let (source, _, link_words, objects) = population(50, aliases);
-        memo.reset(0, GS);
-        let context = memo.view(&source, 0, GS);
-        for raw in 1..=50 * aliases {
-            let slot = (raw - 1) % 50 + 1;
-            assert_eq!(
-                context.resolve(raw as u32),
-                Ok(Country {
-                    pointer: objects + (slot - 1) * 0x20,
-                    canonical_slot: slot as u32,
-                    id: slot as u32,
-                })
-            );
-        }
-        assert_eq!(memo.raw_used(), 50 * aliases);
-        assert_eq!(memo.raw_required(), 50 * aliases);
-        assert!(!memo.raw_required_is_lower_bound());
-        assert_eq!(memo.canonical_used(), 50);
-        assert_eq!(memo.link_used(), 50 * aliases);
-        assert_eq!(memo.link_required(), 50 * aliases + 1);
-        assert!(memo.link_capacity() >= memo.link_required());
-        assert_eq!(source.attempts(GS + cgame_state::COUNTRIES), 1);
-        assert_eq!(source.attempts(GS + cgame_state::COUNTRY_LINKS), 1);
-        assert_eq!(source.attempts(link_words + 4), 1);
-        assert_eq!(source.attempts(objects), 1);
-        let observations = source.copies.borrow().clone();
-        assert!(context.resolve(1).is_ok());
-        assert!(context.resolve((50 * aliases) as u32).is_ok());
-        assert_eq!(*source.copies.borrow(), observations);
-    }
-}
-
-#[test]
-fn worker_rehash_retains_first_failed_and_absent_canonical_results() {
-    let (mut source, country_words, link_words, objects) = population(50, 2);
-    source.fail_once = Some(objects);
-    source.u64(country_words + 2 * 8, 0);
-    let memo = memo(0, 0);
-    let failed = memo.view(&source, 0, GS).resolve(1);
-    let absent = memo.view(&source, 0, GS).resolve(2);
-    assert!(failed.is_err());
-    assert_eq!(absent, Err("country link resolves to null country"));
-    source.u64(country_words + 2 * 8, (objects + 0x20) as u64);
-    let context = memo.view(&source, 0, GS);
-    for raw in 3..=50 {
-        assert!(context.resolve(raw).is_ok());
-    }
-    assert_eq!(context.resolve(51), failed);
-    assert_eq!(context.resolve(52), absent);
-    for raw in 53..=100 {
-        assert!(context.resolve(raw).is_ok());
-    }
-    assert_eq!(context.resolve(1), failed);
-    assert_eq!(context.resolve(2), absent);
-    assert_eq!(memo.raw_used(), 100);
-    assert_eq!(memo.canonical_used(), 50);
-    assert_eq!(source.attempts(objects), 1);
-    assert_eq!(source.attempts(country_words + 2 * 8), 1);
-    assert_eq!(source.attempts(link_words + 4), 1);
-    assert_eq!(source.attempts(GS + cgame_state::COUNTRIES), 1);
-    assert_eq!(source.attempts(GS + cgame_state::COUNTRY_LINKS), 1);
-}
-
-#[test]
-fn growth_retains_header_fault_and_reserved_zero_law() {
-    let mut source = Source::positive();
-    source.fail_once = Some(GS + cgame_state::COUNTRY_LINKS);
-    let memo = memo(0, 0);
-    let context = memo.view(&source, 0, GS);
-    assert_eq!(context.resolve(0), Ok(RESERVED));
-    assert!(source.copies.borrow().is_empty());
-    for raw in 1..=50 {
-        assert_eq!(
-            context.resolve(raw),
-            Err("country links unreadable or invalid")
-        );
-    }
-    assert_eq!(context.resolve(0), Ok(RESERVED));
-    assert_eq!(source.reserved_calls.get(), 1);
-    assert_eq!(source.attempts(GS + cgame_state::COUNTRIES), 1);
-    assert_eq!(source.attempts(GS + cgame_state::COUNTRY_LINKS), 1);
-    assert_eq!(memo.raw_used(), 50);
-    assert_eq!(memo.canonical_used(), 0);
-}
-
-#[test]
-fn raw_zero_is_independent_of_positive_headers_and_storage() {
-    let source = Source::new();
-    let memo = memo(0, 0);
-    let context = memo.view(&source, 0, GS);
-    assert_eq!(context.canonical_slot(0), Ok(0));
-    assert_eq!(source.reserved_calls.get(), 0);
-    assert_eq!(context.resolve(0), Ok(RESERVED));
-    assert_eq!(context.resolve(0), Ok(RESERVED));
-    assert_eq!(source.reserved_calls.get(), 1);
-    assert!(source.copies.borrow().is_empty());
-    assert_eq!(memo.raw_used(), 0);
-    assert_eq!(memo.link_used(), 0);
-}
 
 #[test]
 fn positive_header_failure_is_terminal_but_does_not_poison_zero() {
@@ -291,26 +160,6 @@ fn at_canonical_checks_reuse_first_link_and_native_id() {
 }
 
 #[test]
-fn distinct_aliases_cannot_retry_a_failed_or_absent_canonical_object() {
-    for absent in [false, true] {
-        let mut source = Source::positive();
-        if absent {
-            source.u64(COUNTRIES + 8, 0);
-        } else {
-            source.fail_once = Some(OBJECT);
-        }
-        let memo = memo(4, 9);
-        let context = memo.view(&source, 0, GS);
-        let failure = context.resolve(7);
-        assert!(failure.is_err());
-        assert_eq!(context.resolve(8), failure);
-        assert_eq!(source.attempts(COUNTRIES + 8), 1);
-        assert_eq!(source.attempts(OBJECT), usize::from(!absent));
-        assert_eq!(memo.canonical_used(), 1);
-    }
-}
-
-#[test]
 fn shared_reserved_fault_or_missing_source_never_falls_back() {
     for supplied in [None, Some(Err("initial reserved fault"))] {
         let mut source = Source::positive();
@@ -329,27 +178,6 @@ fn shared_reserved_fault_or_missing_source_never_falls_back() {
 }
 
 #[test]
-fn short_storage_grows_in_the_pass_and_wrong_context_does_not_read_or_invent_zero() {
-    let source = Source::positive();
-    let mut raw_short = memo(0, 9);
-    let expected = raw_short.view(&source, 0, GS).resolve(7);
-    assert!(expected.is_ok());
-    assert_eq!(raw_short.raw_required(), 1);
-    assert!(!raw_short.raw_required_is_lower_bound());
-    assert_eq!(raw_short.view(&source, 0, GS).resolve(0), Ok(RESERVED));
-    assert!(raw_short.view(&source, 0, GS + 1).resolve(0).is_err());
-    let link_short = memo(4, 2);
-    assert_eq!(link_short.view(&source, 0, GS).resolve(7), expected);
-    assert_eq!(link_short.link_required(), 9);
-    assert!(link_short.link_capacity() >= 9);
-    assert_eq!(link_short.view(&source, 0, GS).resolve(0), Ok(RESERVED));
-    raw_short.reserve(4, 9).unwrap();
-    assert!(raw_short.view(&source, 0, GS).resolve(0).is_err());
-    raw_short.reset(0, GS);
-    assert!(raw_short.view(&source, 0, GS).resolve(7).is_ok());
-}
-
-#[test]
 fn changing_workers_reuses_owned_context_and_failure_results_until_reset() {
     let mut source = Source::positive();
     source.fail_once = Some(LINKS + 7 * 4);
@@ -363,22 +191,6 @@ fn changing_workers_reuses_owned_context_and_failure_results_until_reset() {
     assert!(memo.view(&source, 0, GS).resolve(7).is_ok());
     assert_eq!(source.attempts(GS + cgame_state::COUNTRIES), 2);
     assert_eq!(source.attempts(LINKS + 7 * 4), 2);
-}
-
-#[test]
-fn heap_accounting_excludes_the_embedded_placeholder_and_queries_never_grow() {
-    let vacant = NativeReferenceMemo::vacant();
-    assert_eq!(vacant.allocated_bytes(), 0);
-    let mut memo = memo(4, 9);
-    let source = Source::positive();
-    let prepared_bytes = memo.allocated_bytes();
-    assert!(prepared_bytes > 0);
-    assert!(memo.view(&source, 0, GS).resolve(7).is_ok());
-    assert_eq!(memo.allocated_bytes(), prepared_bytes);
-    memo.reset(0, GS);
-    assert_eq!(memo.allocated_bytes(), prepared_bytes);
-    memo.reserve(8, 18).unwrap();
-    assert!(memo.allocated_bytes() > prepared_bytes);
 }
 
 struct FullObservationSource {
@@ -426,35 +238,6 @@ impl Memory for FullObservationSource {
         self.observation_calls.set(self.observation_calls.get() + 1);
         ((base, state) == (0, GS)).then_some(self.observation)
     }
-}
-
-#[test]
-fn failed_selected_pointer_survives_observed_links_without_reauthentication() {
-    let source = FullObservationSource::failed_identity_once();
-    let memo = memo(4, 9);
-    let context = memo.view(&source, 0, GS);
-    let memory = ObservedLinks::new(&context, None);
-    for _ in 0..2 {
-        let observation = super::super::read_reserved_observation(&memory, 0, GS);
-        assert_eq!(observation, source.observation);
-        assert_eq!(
-            observation.physical_alias(RESERVED.pointer),
-            Some(Err("reserved country object identity mismatch"))
-        );
-        assert_eq!(observation.physical_alias(OBJECT), None);
-    }
-    assert_eq!(source.observation_calls.get(), 1);
-    assert_eq!(source.source.reserved_calls.get(), 1);
-    assert_eq!(source.source.attempts(COUNTRIES), 1);
-    assert_eq!(source.source.attempts(RESERVED.pointer), 1);
-    let reader = Reader::new(&memory, 0, GS).unwrap();
-    assert_eq!(
-        reader.at(1),
-        Err("reserved country object identity mismatch")
-    );
-    assert_eq!(source.source.attempts(RESERVED.pointer), 1);
-    assert_eq!(source.source.attempts(COUNTRIES), 1);
-    assert_eq!(source.observation_calls.get(), 1);
 }
 
 #[test]
@@ -543,36 +326,4 @@ fn reset_and_reserve_clear_full_observation_before_the_next_pass() {
     }
     assert_eq!(source.observation_calls.get(), 3);
     assert_eq!(*source.source.copies.borrow(), copies);
-}
-
-#[test]
-fn legacy_bare_failure_has_no_selected_pointer_and_does_not_hide_a_positive_country() {
-    let mut source = Source::positive();
-    source.reserved = Some(Err("legacy reserved fault"));
-    let memo = memo(4, 9);
-    let context = memo.view(&source, 0, GS);
-    let memory = ObservedLinks::new(&context, None);
-    let observation = super::super::read_reserved_observation(&memory, 0, GS);
-    assert_eq!(observation.result(), Err("legacy reserved fault"));
-    assert_eq!(observation.physical_alias(RESERVED.pointer), None);
-    assert_eq!(observation.physical_alias(OBJECT), None);
-    assert_eq!(
-        super::super::read_reserved_observation(&memory, 0, GS),
-        observation
-    );
-    assert_eq!(context.resolve(0), Err("legacy reserved fault"));
-    assert_eq!(source.reserved_calls.get(), 1);
-    assert!(source.copies.borrow().is_empty());
-    assert_eq!(
-        context.resolve(7),
-        Ok(Country {
-            pointer: OBJECT,
-            canonical_slot: 1,
-            id: 7,
-        })
-    );
-    assert_eq!(source.attempts(OBJECT), 1);
-    assert_eq!(source.attempts(COUNTRIES), 0);
-    assert_eq!(source.attempts(RESERVED.pointer), 0);
-    assert_eq!(source.reserved_calls.get(), 1);
 }

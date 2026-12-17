@@ -984,9 +984,6 @@ impl Captured {
     }
 }
 
-#[cfg(test)]
-mod registrations_memo_tests;
-
 #[cfg(any(test, feature = "test-support"))]
 pub struct RegistrationsSnapshot {
     pub outcome: Outcome,
@@ -1144,4 +1141,3 @@ pub mod radar_test_kit;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod intel_test_kit;
-

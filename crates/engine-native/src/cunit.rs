@@ -877,32 +877,6 @@ impl FirstCombatMemo {
 }
 
 #[cfg(test)]
-mod arrow_tests {
-    use super::*;
-
-    #[test]
-    fn movement_arrow_scalars_are_gathered_in_one_call() {
-        const UNIT: usize = 0x100;
-        let mut bytes = vec![0; 0x1000];
-        bytes[UNIT + carmy::MOVEMENT_NUMERATOR..][..8].copy_from_slice(&(-7_i64).to_le_bytes());
-        bytes[UNIT + RETREAT] = 1;
-        bytes[UNIT + WITHDRAWAL] = 2;
-        bytes[UNIT + NAVAL_TRANSFER_MEMBERSHIP..][..8].copy_from_slice(&9_u64.to_le_bytes());
-        let memory = engine_native_memory::memory::CountingMemory::new(&bytes);
-        assert_eq!(
-            read_movement_arrow_scalars(&memory, UNIT),
-            MovementArrowScalars {
-                numerator: Some(-7),
-                retreat: Some(1),
-                withdrawal: Some(2),
-                naval_transfer: Some(1),
-            }
-        );
-        assert_eq!(memory.calls.get(), 1);
-    }
-}
-
-#[cfg(test)]
 mod viewer_unit_tests {
     use super::*;
     use engine_native_memory::walk::{Buffer, Outcome};

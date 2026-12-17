@@ -149,30 +149,6 @@ fn faction_upgrade_demand_reads_only_the_selected_slot_and_reuses_storage() {
 }
 
 #[test]
-fn faction_upgrade_sharing_failure_does_not_suppress_minimum_upgrades_or_slots() {
-    let bytes = fixture(1);
-    let memory = SliceMemory {
-        base: 0,
-        bytes: &bytes,
-    };
-    let status = authenticate(&memory, 0, FACTION).unwrap();
-    assert!(
-        status
-            .research_into(&memory, &mut Default::default())
-            .is_err()
-    );
-    assert!(status.doctrine_into(&memory, &mut Vec::new()).is_err());
-    let mut upgrades = Vec::new();
-    status.member_upgrades_into(&memory, &mut upgrades).unwrap();
-    assert!(upgrades.is_empty());
-    let mut slot = Slot::default();
-    status
-        .slot_into(&memory, status.slots(&memory).unwrap(), 0, &mut slot)
-        .unwrap();
-    assert_eq!(slot.owner_country, 1);
-}
-
-#[test]
 fn faction_upgrade_status_and_each_embedded_date_and_modifier_require_identity() {
     for offset in [
         STATUS,

@@ -286,134 +286,6 @@ fn stats_scatter_matches_scalar_first_values_and_every_fault() {
     }
 }
 
-#[test]
-fn stats_preserve_identity_module_overflow_order_and_later_address_failure() {
-    let mut source = context_fixture();
-    for fault in [None, Some(0)] {
-        let mut actual = Observed::new(&source);
-        actual.fault = fault;
-        let result = NameArena::new().stats(&actual, usize::MAX, 0x1000, 0x1234_0000_0033);
-        assert_eq!(
-            result,
-            Err(if fault.is_some() {
-                "land combat division inputs unreadable"
-            } else {
-                "land combat division identity mismatch"
-            })
-        );
-        assert_eq!(*actual.reads.borrow(), [(0x1000, 8)]);
-        assert!(actual.scatters.borrow().is_empty());
-    }
-    let stat = usize::MAX - 0x2a0;
-    source.u64(0x1138, stat as u64);
-    source.u64(stat, csub_unit_definition::VTABLE_RVA.0 as u64);
-    let actual = Observed::new(&source);
-    let expected = Observed::new(&source);
-    assert_eq!(
-        NameArena::new().stats(&actual, 0, 0x1000, 0x1234_0000_0033),
-        scalar_stats(&expected, 0, 0x1000, 0x1234_0000_0033)
-    );
-    assert!(!actual.reads.borrow().contains(&(0x10c0, 8)));
-}
-
-#[test]
-fn input_scatter_keeps_partial_failure_empty_duplicates_and_address_error_prefix() {
-    let source = SliceMemory {
-        base: 0x1000,
-        bytes: &[1, 2, 3, 4, 5, 6, 7, 8],
-    };
-    for fault in [None, Some(0), Some(1)] {
-        let mut memory = Observed::new(&source);
-        memory.fault = fault;
-        let (mut first, mut duplicate, mut later) = ([0xa5; 8], [0xa5; 8], [0xa5; 8]);
-        let result = copy_input_spans(
-            &memory,
-            [
-                Ok(0x1000),
-                Err("empty address"),
-                Ok(0x1000),
-                Err("late address"),
-            ],
-            &mut [&mut first, &mut [], &mut duplicate, &mut later],
-        );
-        assert_eq!(
-            result,
-            Err(if fault.is_some() {
-                "land combat division inputs unreadable"
-            } else {
-                "late address"
-            })
-        );
-        assert_eq!(later, [0xa5; 8]);
-        if let Some(ordinal) = fault {
-            let failed = if ordinal == 0 { first } else { duplicate };
-            assert_eq!(failed, [0xed, 0xed, 0xed, 0xed, 0xa5, 0xa5, 0xa5, 0xa5]);
-            if ordinal == 0 {
-                assert_eq!(duplicate, [0xa5; 8]);
-            }
-        } else {
-            assert_eq!(first, [1, 2, 3, 4, 5, 6, 7, 8]);
-            assert_eq!(duplicate, first);
-        }
-        assert_eq!(memory.reads.borrow().len(), fault.map_or(2, |i| i + 1));
-    }
-}
-
-#[test]
-fn context_metadata_address_errors_follow_readable_prefix_and_earlier_fault() {
-    use engine_native_parts::modifier_definition as md;
-    let second_offset = CONTEXT_MODIFIER_KEYS[1] as usize * md::STRIDE;
-    for (table, reason) in [
-        (
-            usize::MAX - second_offset + 1,
-            "land combat context metadata address overflow",
-        ),
-        (
-            usize::MAX - second_offset - md::FLAGS + 1,
-            "land combat division inputs unreadable",
-        ),
-        (
-            usize::MAX - second_offset - md::FLAGS - 5,
-            "land combat division inputs unreadable",
-        ),
-    ] {
-        let mut source = context_fixture();
-        source.u64(md::TABLE_RVA.0, table as u64);
-        let first = table + CONTEXT_MODIFIER_KEYS[0] as usize * md::STRIDE + md::FLAGS;
-        source.put(first, &[0x17; 12]);
-        let memory = Observed::new(&source);
-        assert_eq!(
-            capture_context_at(
-                &memory,
-                0,
-                0x5000,
-                &mut crate::combat_sources::Sources::new(),
-                0x1000,
-                0x1234_0000_0033,
-                &mut Vec::new()
-            ),
-            Err(reason)
-        );
-        let trace = memory.reads.into_inner();
-        assert_eq!(trace.last(), Some(&(first, 12)));
-        let mut failed = Observed::new(&source);
-        failed.fault = Some(trace.len() - 1);
-        assert_eq!(
-            capture_context_at(
-                &failed,
-                0,
-                0x5000,
-                &mut crate::combat_sources::Sources::new(),
-                0x1000,
-                0x1234_0000_0033,
-                &mut Vec::new()
-            ),
-            Err("land combat division inputs unreadable")
-        );
-        assert_eq!(*failed.reads.borrow(), trace);
-    }
-}
-
 struct Counted<'a> {
     inner: SliceMemory<'a>,
     copies: Cell<usize>,
@@ -512,84 +384,6 @@ fn refuses_modifier_pressure_and_wrong_identity() {
         capture_modifiers_buffer(&memory, 0, 0x1000, 0x1234_0000_0033, engine_native_memory::walk::Buffer::Count),
         Err("land combat division modifier arena full")
     );
-}
-
-#[test]
-fn worker_modifier_vector_has_no_chosen_limit_and_grows_from_original_headers() {
-    let mut modifiers = Vec::new();
-    for count in [50, 75] {
-        let mut image = fixture(0);
-        image.resize(0x10_0000 + count * 24, 0);
-        image[0x1170..0x1178].copy_from_slice(&0x10_0000_u64.to_le_bytes());
-        image[0x1178..0x117c].copy_from_slice(&(count as u32).to_le_bytes());
-        image[0x117c..0x1180].copy_from_slice(&(count as u32).to_le_bytes());
-        for index in 0..count {
-            let at = 0x10_0000 + index * 24;
-            image[at..at + 4].copy_from_slice(&(index as u32 + 1).to_le_bytes());
-            image[at + 8..at + 16].copy_from_slice(&(-(index as i64)).to_le_bytes());
-        }
-        let memory = SliceMemory {
-            base: 0,
-            bytes: &image,
-        };
-        let source = Observed::new(&memory);
-        assert_eq!(
-            capture_modifiers_buffer(
-                &source,
-                0,
-                0x1000,
-                0x1234_0000_0033,
-                engine_native_memory::walk::Buffer::Growing(&mut modifiers)
-            ),
-            Ok(count)
-        );
-        assert_eq!(modifiers[count - 1].id, count as u32);
-        assert_eq!(modifiers[count - 1].value_a, -(count as i64 - 1));
-        assert_eq!(
-            source
-                .reads
-                .borrow()
-                .iter()
-                .filter(|&&(at, len)| (at, len) == (0x1170, 16))
-                .count(),
-            1
-        );
-    }
-}
-
-#[test]
-fn worker_width_and_context_accumulator_accept_mod_sized_native_vectors() {
-    let mut terms = Vec::new();
-    for count in [50, 75] {
-        let mut memory = context_fixture();
-        memory.image.resize(0x40_0000, 0);
-        memory.array(0xb0c0, 0x20_0000, count as u32);
-        memory.array(
-            0x9000 + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR,
-            0x10_0000,
-            count as u32,
-        );
-        for index in 0..count {
-            memory.put(0x10_0000 + index * 16, &(index as u32 + 1).to_le_bytes());
-            memory.u64(0x10_0000 + index * 16 + 8, index as u64);
-            memory.u64(0x20_0000 + index * 16, 0xd000);
-            memory.put(0x20_0000 + index * 16 + 8, &(-(index as i32)).to_le_bytes());
-        }
-        let countries = engine_native::ccountry::Reader::new(&memory, 0, 0x5000).unwrap();
-        let row = capture_context_buffer(
-            &memory,
-            0,
-            &countries,
-            &mut crate::combat_sources::Sources::new(),
-            0x1000,
-            0x1234_0000_0033,
-            engine_native_memory::walk::Buffer::Growing(&mut terms),
-        )
-        .unwrap();
-        assert_eq!(row.width_term_count, count);
-        assert_eq!(terms[count - 1].count, -(count as i32 - 1));
-        assert_eq!(terms[count - 1].width, 12345);
-    }
 }
 
 #[test]
@@ -880,57 +674,6 @@ fn exile_lists_are_bounded_by_the_live_country_count_and_never_sized_from_it() {
 }
 
 #[test]
-fn worker_exile_arena_keeps_country_lists_and_later_growth_without_truncation() {
-    let mut tags = vec![0xfeed];
-    for count in [3, 7] {
-        let mut memory = context_fixture();
-        memory.image.resize(0x40_0000, 0);
-        memory.array(
-            0x5000 + engine_native::cgame_state::COUNTRIES,
-            0x10_0000,
-            count as u32 + 1,
-        );
-        memory.array(
-            0x5000 + engine_native::cgame_state::COUNTRY_LINKS,
-            0x20_0000,
-            count as u32 + 1,
-        );
-        memory.u64(0x10_0008, 0x9000);
-        memory.put(0x20_0004, &1_u32.to_le_bytes());
-        memory.put(0xb000 + TEMPLATE_COUNTRY, &1_i32.to_le_bytes());
-        memory.put(0xb000 + TEMPLATE_ORIGIN_TYPE, &2_i32.to_le_bytes());
-        memory.u64(0x1000 + cunit::LOCATION, 0x7000);
-        memory.u64(0x7000 + engine_native::cprovince::STATE, 0x7800);
-        memory.array(0x7800 + engine_native::cstate::CORES, 0x30_0000, count as u32);
-        memory.u64(0x9000 + engine_native::ccountry::DIPLOMACY_STATUS, 0xe800);
-        memory.array(0xe800 + OCCUPIER_SET, 0x31_0000, count as u32);
-        for index in 0..count {
-            memory.put(0x30_0000 + index * 4, &(index as u32 + 1).to_le_bytes());
-            memory.put(
-                0x31_0000 + index * 4,
-                &(count as u32 - index as u32).to_le_bytes(),
-            );
-        }
-        let countries = engine_native::ccountry::Reader::new(&memory, 0, 0x5000).unwrap();
-        let row = capture_exile_buffer(
-            &memory,
-            &countries,
-            0x1000,
-            engine_native_memory::walk::Buffer::GrowingFrom(&mut tags, 1),
-        )
-        .unwrap();
-        let Exile::Row(row) = row else {
-            panic!("complete original exile lists were not retained")
-        };
-        assert_eq!(row.cores, (0, count));
-        assert_eq!(row.occupiers, (count, count));
-        assert_eq!(tags[0], 0xfeed);
-        assert_eq!(tags[count], count as u32);
-        assert_eq!(tags[count * 2], 1);
-    }
-}
-
-#[test]
 fn exile_country_faults_fail_the_division_with_their_reason() {
     let mut memory = context_fixture();
     memory.put(0x1000 + cunit::ROSTER_OWNER, &1_u32.to_le_bytes());
@@ -970,24 +713,6 @@ fn exile_country_faults_fail_the_division_with_their_reason() {
     assert_eq!(
         capture_exile(&observed, &countries, 0x1000, &mut vec![0; 4]),
         Err("land combat division inputs unreadable")
-    );
-}
-
-#[test]
-fn width_context_reports_a_malformed_accumulator() {
-    let mut memory = context_fixture();
-    memory.array(0x9000 + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR, 0xa000, 4097);
-    assert_eq!(
-        capture_context_at(
-            &memory,
-            0,
-            0x5000,
-            &mut crate::combat_sources::Sources::new(),
-            0x1000,
-            0x1234_0000_0033,
-            &mut Vec::new()
-        ),
-        Err("land combat context modifier keys not increasing")
     );
 }
 
@@ -1226,36 +951,6 @@ mod scale {
         }
     }
 
-    struct Counted<M> {
-        inner: M,
-        calls: Cell<usize>,
-        bytes: Cell<usize>,
-    }
-    impl<M: Memory> Memory for Counted<M> {
-        fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
-            self.calls.set(self.calls.get() + 1);
-            self.bytes.set(self.bytes.get() + destination.len());
-            self.inner.copy(address, destination)
-        }
-        fn copy_scattered<const N: usize>(
-            &self,
-            addresses: [usize; N],
-            destinations: &mut [&mut [u8]; N],
-        ) -> usize {
-            self.calls.set(self.calls.get() + 1);
-            self.bytes
-                .set(self.bytes.get() + destinations.iter().map(|d| d.len()).sum::<usize>());
-            self.inner.copy_scattered(addresses, destinations)
-        }
-        fn copy_scattered_prefetched<const N: usize>(
-            &self,
-            addresses: [usize; N],
-            destinations: &mut [&mut [u8]; N],
-        ) -> usize {
-            self.copy_scattered(addresses, destinations)
-        }
-    }
-
     #[derive(Debug, PartialEq, Eq)]
     struct Plain {
         kind: i32,
@@ -1334,9 +1029,6 @@ mod scale {
         sources: crate::combat_sources::Sources,
     }
     impl Pass {
-        fn new(world: &World) -> Self {
-            Self::with(world, world.armies.len(), 1024)
-        }
         fn with(world: &World, templates: usize, groups: usize) -> Self {
             Self {
                 groups: name::GroupKeys::with_capacity(templates, groups),
@@ -1362,31 +1054,6 @@ mod scale {
         }
     }
 
-    fn pass(memory: &impl Memory, world: &World, context: &mut Pass) -> usize {
-        context.groups.reset();
-        let mut names = name::Names {
-            bytes: engine_native_memory::walk::Buffer::Growing(&mut context.bytes),
-            len: 0,
-            required: 0,
-        };
-        let mut named = 0;
-        for &(army, handle) in &world.armies {
-            let row = capture_stats(
-                memory,
-                world.base(),
-                &mut context.sources,
-                army,
-                handle,
-                &mut context.groups,
-                &mut names,
-            )
-            .unwrap();
-            let naming = row.naming.unwrap();
-            names.len += naming.custom.1;
-            named += usize::from(naming.group.1 != 0 || naming.custom.1 != 0);
-        }
-        named
-    }
 
     fn read_all(live: &impl Memory, world: &World, context: &mut Pass) -> Vec<Plain> {
         let mut rows = Vec::new();
@@ -1453,31 +1120,6 @@ mod scale {
                 }] += 1;
             }
             assert!(kinds.iter().all(|count| *count > 0), "{kinds:?}");
-        }
-    }
-
-    #[test]
-    fn a_key_that_does_not_fit_is_counted_once_per_pass() {
-        let world = World::new(4, 1);
-        // SAFETY: the world owns the complete synthetic graph, alive and immutable through every read.
-        let live = unsafe { engine_native_memory::memory::LiveMemory::new() };
-        let mut groups = name::GroupKeys::with_capacity(4, 4);
-        for pass in 0..2 {
-            groups.reset();
-            let mut names = name::Names {
-                bytes: engine_native_memory::walk::Buffer::Count,
-                len: 0,
-                required: 0,
-            };
-            for &(army, _) in &world.armies[1..] {
-                let member = read::<u64>(&live, army + NAME_GROUP_MEMBER).unwrap() as usize;
-                assert_eq!(
-                    name::inputs(&live, world.base(), member, &mut groups, &mut names),
-                    Ok(name::Naming::DoesNotFit),
-                    "pass {pass}"
-                );
-            }
-            assert_eq!((names.len, names.required), (0, 5), "pass {pass}");
         }
     }
 

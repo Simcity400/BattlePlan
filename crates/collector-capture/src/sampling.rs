@@ -25,8 +25,6 @@ use collector_primitives::table_capture::grow_capacity;
 use collector_states::{acquisition_states, acquisition_wars};
 #[cfg(test)]
 use engine_native::cunit;
-#[cfg(test)]
-use engine_native_memory::memory::ReadCounts;
 use engine_native_memory::{
     Memory,
     capture_text::Owned,
@@ -115,10 +113,6 @@ impl SharedSlot {
         self.0.load(order)
     }
 
-    #[cfg(test)]
-    pub(crate) fn store(&self, shared: *mut Shared, order: Ordering) {
-        self.0.store(shared, order);
-    }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn retained_for_test() -> Self {
@@ -7372,16 +7366,6 @@ unsafe fn collect_acquisition<T, R>(
     (variant, completed.report.map(report))
 }
 
-#[cfg(test)]
-unsafe fn finish_acquisition(
-    shared: &Shared,
-    batch: &mut acquisition::Batch<'_>,
-    pending: PendingAcquisition,
-) -> acquisition::Completion<acquisition::Job, acquisition::Report> {
-    let mut completed = None;
-    unsafe { finish_acquisition_into(shared, batch, pending, &mut completed) };
-    completed.expect("every join yields a completion")
-}
 
 /// # Safety
 /// `batch` owns `pending`'s uncollected ticket, whether [`submit_acquisition`] made it or the batch

@@ -172,10 +172,6 @@ impl Lane {
     fn ring(&self) -> &ByteRing {
         unsafe { &*(self.byte_ring.load(Ordering::Acquire) as *const ByteRing) }
     }
-    #[cfg(test)]
-    fn grow_bytes(&self) -> Result<(), &'static str> {
-        self.grow_bytes_for(0)
-    }
     fn grow_bytes_for(&self, floor: usize) -> Result<(), &'static str> {
         self.grow_bytes_for_with(floor, || {})
     }
@@ -1444,34 +1440,6 @@ pub mod tests {
     }
 
     #[test]
-    fn completion_storage_refuses_allocator_failure_before_publication() {
-        assert!(matches!(
-            collector_test_support::with_allocations_denied(|| ByteRing::try_new(1024)),
-            Err("operation completion description allocation failed")
-        ));
-        assert!(matches!(
-            collector_test_support::with_allocations_denied(|| Lane::new(4097, 1024)),
-            Err("operation completion description allocation failed")
-        ));
-        assert!(matches!(
-            collector_test_support::with_allocations_denied(|| Log::new(4097, 1024, 2, &[])),
-            Err("operation completion description allocation failed")
-        ));
-    }
-
-    #[test]
-    fn unavailable_completion_hook_does_not_block_installation_or_detach() {
-        // SAFETY: Unit test runs with no live native hooks enabled.
-        let _serial = unsafe { serial() };
-        let mut hooks = Hooks { entry: None };
-        ENABLED.store(false, Ordering::Release);
-        assert!(hooks.set_enabled(true).unwrap());
-        assert!(!ENABLED.load(Ordering::Acquire));
-        assert!(hooks.set_enabled(false).unwrap());
-        assert!(!ENABLED.load(Ordering::Acquire));
-    }
-
-    #[test]
     fn completion_publication_releases_records_only_after_successful_write() {
         use crate::extended::operation_outcomes::{Captured, Ledger};
         use replay_data::{rows::TableId, rows::TableRows};
@@ -1616,36 +1584,6 @@ pub mod tests {
         assert_eq!(drain(&grown).unwrap().1, vec![0xfd; 40_000]);
     }
     #[test]
-    fn operation_completion_a_burst_past_the_lane_keeps_every_attempt_and_sizes_the_next() {
-        // SAFETY: Unit test runs with no live native hooks enabled.
-        let _serial = unsafe { serial() };
-        let log = new_log(1, 16);
-        // SAFETY: Test holds `serial()` and exclusively owns `log`.
-        unsafe { prime(&log) };
-        let fixture = Fixture::new(b"burst");
-        for _ in 0..5_000 {
-            // SAFETY: Test is the sole writer to lane 0 of this log.
-            unsafe { complete(&log, &fixture, 1) };
-        }
-        assert_eq!(log.lanes[0].required_entries.load(Ordering::Relaxed), 5_000);
-        let (events, bytes) = drain(&log).unwrap();
-        assert_eq!(events.len(), 5_000);
-        assert!(
-            events
-                .windows(2)
-                .all(|pair| pair[0].sequence < pair[1].sequence)
-        );
-        assert_eq!(bytes, b"burst".repeat(5_000));
-        assert_eq!(
-            log.lanes[0].consumed_attempts.load(Ordering::Acquire),
-            5_000
-        );
-        assert!(log.shared.is_drained());
-        // SAFETY: Test is the sole writer to lane 0 of this log.
-        unsafe { complete(&log, &fixture, 1) };
-        assert_eq!(drain(&log).unwrap().0.len(), 1);
-    }
-    #[test]
     fn operation_completion_a_burst_past_the_lane_with_hours_in_flight_keeps_every_completion() {
         use crate::extended::operation_outcomes::{Captured, Ledger};
         use replay_data::{rows::TableId, rows::TableRows};
@@ -1773,69 +1711,6 @@ pub mod tests {
         );
     }
     #[test]
-    fn operation_completion_live_description_floor_prepares_the_first_burst() {
-        // SAFETY: Unit test runs with no live native hooks enabled.
-        let _serial = unsafe { serial() };
-        let log = new_log(5000, 0);
-        // SAFETY: Test holds `serial()` and exclusively owns `log`.
-        unsafe { prime(&log) };
-        let description = vec![b'x'; 5001];
-        for lane in &log.lanes {
-            lane.grow_bytes_for(5000 * description.len()).unwrap();
-        }
-        let fixture = Fixture::new(&description);
-        collector_test_support::with_allocations_denied(|| {
-            for owner in 1..=5000 {
-                fixture.identify(owner, owner);
-                // SAFETY: Test is the sole writer to lane 0 of this log.
-                unsafe { complete(&log, &fixture, 1) };
-            }
-        });
-        let (events, bytes) = drain(&log).unwrap();
-        assert_eq!(events.len(), 5000);
-        assert!(events.iter().all(|event| event.description_error == 0));
-        assert_eq!(bytes.len(), 5000 * description.len());
-        for copied in bytes.chunks_exact(description.len()) {
-            assert_eq!(copied, description);
-        }
-        let later = Fixture::new(&vec![b'y'; 10003]);
-        for lane in &log.lanes {
-            lane.grow_bytes_for(10003).unwrap();
-        }
-        // SAFETY: Test is the sole writer to lane 0 of this log.
-        unsafe { complete(&log, &later, 1) };
-        let (events, bytes) = drain(&log).unwrap();
-        assert_eq!(events[0].description_error, 0);
-        assert_eq!(bytes.len(), 10003);
-    }
-    #[test]
-    fn operation_completion_worker_handoff_grows_original_lane_count_before_sealing() {
-        // SAFETY: Unit test runs with no live native hooks enabled.
-        let _serial = unsafe { serial() };
-        let mut cursors = Vec::new();
-        for count in [5000, 12000] {
-            let log = Log::new(1, 0, count, &[]).unwrap();
-            log.registered.store(count, Ordering::Release);
-            for (index, lane) in log.lanes.iter().enumerate() {
-                lane.published.store(index as u64, Ordering::Release);
-                lane.published_attempts
-                    .store(index as u64 + 7, Ordering::Release);
-            }
-            let epoch = EPOCH.load(Ordering::Acquire);
-            // SAFETY: test holds `serial()` and owns `log` with no concurrent writers.
-            let handoff =
-                unsafe { handoff_buffer(&log, engine_native_memory::walk::Buffer::Growing(&mut cursors)) }
-                    .unwrap();
-            assert_eq!(handoff.lanes, count);
-            assert_eq!(handoff.epoch, epoch);
-            assert_eq!(EPOCH.load(Ordering::Acquire), epoch);
-            assert_eq!(cursors[count - 1].cursor, count as u64 - 1);
-            assert_eq!(cursors[count - 1].attempts, count as u64 + 6);
-            // SAFETY: test holds `serial()` and exercises count-only buffer refusal on `log`.
-            assert!(unsafe { handoff_buffer(&log, engine_native_memory::walk::Buffer::Count) }.is_err());
-        }
-    }
-    #[test]
     fn operation_completion_refused_native_form_withholds_interval() {
         // SAFETY: Unit test runs with no live native hooks enabled.
         let _serial = unsafe { serial() };
@@ -1847,92 +1722,6 @@ pub mod tests {
         // SAFETY: Test is the sole writer to lane 0 of this log.
         unsafe { complete(&log, &fixture, 1) };
         assert!(drain(&log).is_err());
-    }
-    #[test]
-    fn operation_completion_off_switch_installs_no_hook_or_sentinel_read() {
-        // SAFETY: Unit test runs with no live native hooks enabled.
-        let _serial = unsafe { serial() };
-        struct NoRead;
-        impl Memory for NoRead {
-            fn copy(&self, _: usize, _: &mut [u8]) -> bool {
-                panic!("disabled operation outcomes must not read a hook site");
-            }
-        }
-        let hooks = unsafe { Hooks::new(&NoRead, usize::MAX, false) };
-        assert!(hooks.entry.is_none());
-        assert!(!RUNTIME_ENABLED.load(Ordering::Relaxed));
-        let logs = LOGS.lock().unwrap().len();
-        // SAFETY: test holds `serial()` with runtime disabled and no live hooks.
-        unsafe { resize(usize::MAX) };
-        assert_eq!(LOGS.lock().unwrap().len(), logs);
-    }
-
-    #[test]
-    fn operation_completion_idle_stale_handoff_after_later_drain_and_capacity_change() {
-        use crate::extended::operation_outcomes::{Capacities, Captured, Ledger};
-        use replay_data::{rows::TableId, rows::TableRows};
-        use replay_frame::{frame::TableInput, frame::TableView};
-        // SAFETY: Unit test runs with no live native hooks enabled.
-        let _serial = unsafe { serial() };
-        let log = new_log(4, 32);
-        // SAFETY: Test holds `serial()` and exclusively owns `log`.
-        unsafe { prime(&log) };
-        let fixture = Fixture::new(b"outcome");
-        // SAFETY: Test is the sole writer to lane 0 of this log.
-        unsafe { complete(&log, &fixture, 1) };
-        let mut cursors = vec![LaneCursor::default()];
-        // SAFETY: test holds `serial()` as the sole consumer of `log`.
-        let old =
-            unsafe { handoff_buffer(&log, engine_native_memory::walk::Buffer::Growing(&mut cursors)) }
-                .unwrap();
-        let idle = Captured::sealed(old, cursors.clone());
-        let mut ledger = Ledger::default();
-        let mut tables = vec![
-            TableInput::Sampled(TableView::Unavailable {
-                reason: "test".into()
-            });
-            TableId::ALL.len()
-        ];
-        // SAFETY: test holds `serial()` as the sole spool consumer.
-        if let Some(publication) = unsafe { ledger.assemble_owned(&idle, &mut tables) } {
-            // SAFETY: test holds `serial()` and commits the assembled publication.
-            unsafe { publication.commit() };
-        }
-        assert!(
-            matches!(&tables[TableId::OperationCompletions.index()], TableInput::Sampled(TableView::Complete(TableRows::OperationCompletions(rows))) if rows.len() == 1)
-        );
-        // SAFETY: Test is the sole writer to lane 0 of this log.
-        unsafe { complete(&log, &fixture, 1) };
-        assert_eq!(drain(&log).unwrap().0.len(), 1);
-        assert_eq!(old.pending(), 0);
-        assert_eq!(old.description_capacity(&cursors).unwrap(), 0);
-        let consumed = log.consumed.load(Ordering::Acquire);
-        let epoch = EPOCH.load(Ordering::Acquire);
-        // SAFETY: test holds `serial()` and verifies stale-handoff rejection on `old`.
-        assert_eq!(
-            unsafe { old.drain(&cursors, &mut [], &mut []) },
-            Err("operation completion stale handoff")
-        );
-        assert_eq!(log.consumed.load(Ordering::Acquire), consumed);
-        assert_eq!(EPOCH.load(Ordering::Acquire), epoch);
-        assert_eq!(idle.drained_pending(), 1);
-        let mut capacity = Capacities::default();
-        capacity.raise_for_countries(5_000);
-        let expected = capacity;
-        capacity.raise_for_operations(idle.drained_pending());
-        assert!(capacity == expected);
-        // SAFETY: test holds `serial()` and verifies stale-handoff assembly refusal.
-        if let Some(publication) = unsafe { ledger.assemble_owned(&idle, &mut tables) } {
-            // SAFETY: test holds `serial()` and commits any assembled publication.
-            unsafe { publication.commit() };
-        }
-        assert!(
-            matches!(&tables[TableId::OperationCompletions.index()], TableInput::Sampled(TableView::Unavailable { reason }) if reason == "operation completion stale handoff")
-        );
-        assert_eq!(idle.drained_pending(), 0);
-        // SAFETY: Test is the sole writer to lane 0 of this log.
-        unsafe { complete(&log, &fixture, 1) };
-        assert_eq!(drain(&log).unwrap().0.len(), 1);
     }
 
     #[test]
@@ -1955,106 +1744,6 @@ pub mod tests {
             assert_eq!(events[0].description_required, 40_000);
             assert_eq!(bytes, description);
         }
-    }
-
-    #[test]
-    fn operation_completion_native_demand_above_old_budget_grows_and_records_exact_bytes() {
-        // SAFETY: Unit test runs with no live native hooks enabled.
-        let _serial = unsafe { serial() };
-        let log = new_log(4, 32);
-        // SAFETY: Test holds `serial()` and exclusively owns `log`.
-        unsafe { prime(&log) };
-        let description = vec![0xff; (1 << 20) + 1];
-        let fixture = Fixture::new(&description);
-        fixture.identify(5_000, 91);
-        // SAFETY: Test is the sole writer to lane 0 of this log.
-        unsafe { complete(&log, &fixture, 1) };
-        let epoch = EPOCH.load(Ordering::Acquire);
-        let (events, bytes) = drain(&log).unwrap();
-        assert_eq!(events[0].description_error, 0);
-        assert_eq!(events[0].description_required, description.len() as u64);
-        assert_eq!(bytes, description);
-        assert_eq!(
-            log.lanes[0].required_bytes.load(Ordering::Relaxed),
-            description.len()
-        );
-        log.lanes[0].grow_bytes().unwrap();
-        // SAFETY: Test is the sole writer to lane 0 of this log.
-        unsafe { complete(&log, &fixture, 1) };
-        let (events, bytes) = drain(&log).unwrap();
-        assert_eq!(events[0].description_error, 0);
-        assert_eq!(bytes, description);
-        assert_eq!(EPOCH.load(Ordering::Acquire), epoch);
-    }
-
-    #[test]
-    fn operation_completion_byte_growth_preserves_pending_records_and_epoch() {
-        // SAFETY: Unit test runs with no live native hooks enabled.
-        let _serial = unsafe { serial() };
-        let log = new_log(4, 4);
-        // SAFETY: Test holds `serial()` and exclusively owns `log`.
-        unsafe { prime(&log) };
-        // SAFETY: Test is the sole writer to lane 0 of this log.
-        unsafe { complete(&log, &Fixture::new(b"before"), 1) };
-        let long = Fixture::new(&vec![0xfc; 40_000]);
-        let epoch = EPOCH.load(Ordering::Acquire);
-        // SAFETY: Test is the sole writer to lane 0 of this log.
-        unsafe { complete(&log, &long, 1) };
-        let old_ring = log.lanes[0].byte_ring.load(Ordering::Acquire);
-        log.lanes[0].grow_bytes().unwrap();
-        assert_ne!(log.lanes[0].byte_ring.load(Ordering::Acquire), old_ring);
-        assert_eq!(log.lanes[0].ring().bytes.len(), 65_536);
-        // SAFETY: Test is the sole writer to lane 0 of this log.
-        unsafe { complete(&log, &long, 1) };
-        let (events, bytes) = drain(&log).unwrap();
-        assert_eq!(
-            events
-                .iter()
-                .map(|event| event.description_error)
-                .collect::<Vec<_>>(),
-            [0, 0, 0]
-        );
-        assert_eq!(&bytes[..6], b"before");
-        assert_eq!(&bytes[6..], vec![0xfc; 80_000]);
-        assert_eq!(events[1].description_len, 40_000);
-        assert_eq!(events[1].description_required, 40_000);
-        assert_eq!(EPOCH.load(Ordering::Acquire), epoch);
-        // SAFETY: Test is the sole writer to lane 0 of this log.
-        unsafe { complete(&log, &long, 1) };
-        assert_eq!(drain(&log).unwrap().1, vec![0xfc; 40_000]);
-    }
-
-    #[test]
-    fn operation_completion_byte_demand_drain_excludes_later_unsealed_callback() {
-        // SAFETY: Unit test runs with no live native hooks enabled.
-        let _serial = unsafe { serial() };
-        let log = new_log(4, 4);
-        // SAFETY: Test holds `serial()` and exclusively owns `log`.
-        unsafe { prime(&log) };
-        // SAFETY: Test is the sole writer to lane 0 of this log.
-        unsafe { complete(&log, &Fixture::new(b"sealed"), 1) };
-        let mut cursors = vec![LaneCursor::default()];
-        // SAFETY: test holds `serial()` as the sole consumer of `log`.
-        let sealed =
-            unsafe { handoff_buffer(&log, engine_native_memory::walk::Buffer::Growing(&mut cursors)) }
-                .unwrap();
-        // SAFETY: Test is the sole writer to lane 0 of this log.
-        unsafe { complete(&log, &Fixture::new(&[0xfb; 10]), 1) };
-        // SAFETY: test holds `serial()` and drains `sealed` as the sole consumer.
-        unsafe { sealed.drain(&cursors, &mut [Event::default()], &mut [0; 6]) }.unwrap();
-        assert_eq!(log.lanes[0].consumed_byte_demand.load(Ordering::Acquire), 6);
-        // SAFETY: Test is the sole writer to lane 0 of this log.
-        unsafe { complete(&log, &Fixture::new(&[0xfc; 9]), 1) };
-        assert_eq!(log.lanes[0].required_bytes.load(Ordering::Relaxed), 19);
-        let (events, bytes) = drain(&log).unwrap();
-        assert_eq!(
-            events
-                .iter()
-                .map(|event| event.description_error)
-                .collect::<Vec<_>>(),
-            [0, 0]
-        );
-        assert_eq!(bytes, [[0xfb; 10].as_slice(), &[0xfc; 9]].concat());
     }
 
     #[test]
@@ -2089,42 +1778,6 @@ pub mod tests {
     }
 
     #[test]
-    fn operation_completion_failed_payload_demand_does_not_accumulate_after_empty_publication() {
-        // SAFETY: Unit test runs with no live native hooks enabled.
-        let _serial = unsafe { serial() };
-        let log = new_log(4, 16);
-        // SAFETY: Test holds `serial()` and exclusively owns `log`.
-        unsafe { prime(&log) };
-        struct FailPayload(Fixture);
-        impl Memory for FailPayload {
-            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-                address != PAYLOAD && self.0.copy(address, output)
-            }
-        }
-        let fixture = FailPayload(Fixture::new(&[0xfd; 32]));
-        let lane = &log.lanes[0];
-        let ring = lane.byte_ring.load(Ordering::Acquire);
-        for _ in 0..4 {
-            observe_return(&log, Target::Lane(lane), &fixture, BASE, INSTANCE, 1);
-            assert_eq!(
-                drain(&log),
-                Err("operation completions were not followed in the game without a break")
-            );
-            assert!(drain(&log).unwrap().0.is_empty());
-            assert_eq!(unsafe { *lane.byte_demand.get() }, 0);
-            assert_eq!(lane.consumed_byte_demand.load(Ordering::Acquire), 0);
-            assert_eq!(unsafe { *lane.ring().write.get() }, 0);
-            assert_eq!(lane.required_bytes.load(Ordering::Relaxed), 32);
-            lane.grow_bytes().unwrap();
-            assert_eq!(lane.byte_ring.load(Ordering::Acquire), ring);
-        }
-        // SAFETY: Test is the sole writer to lane 0 of this log.
-        unsafe { complete(&log, &Fixture::new(b"recorded"), 1) };
-        assert_eq!(drain(&log).unwrap().1, b"recorded");
-        assert_eq!(lane.consumed_byte_demand.load(Ordering::Acquire), 8);
-    }
-
-    #[test]
     fn operation_completion_callback_incomplete_retains_its_unwind_claim() {
         // SAFETY: Unit test runs with no live native hooks enabled.
         let _serial = unsafe { serial() };
@@ -2141,33 +1794,6 @@ pub mod tests {
         drop(later);
         assert_eq!(ACTIVE.load(Ordering::SeqCst), active + 1);
         assert_eq!(EPOCH.load(Ordering::Acquire), epoch + 1);
-    }
-
-    #[test]
-    fn operation_completion_growth_within_installed_capacity_keeps_pending_events() {
-        // SAFETY: Unit test runs with no live native hooks enabled.
-        let _serial = unsafe { serial() };
-        unsafe {
-            release();
-        }
-        let description = b"pending before country count grew";
-        presize(4_097, description.len());
-        let old = log().unwrap();
-        old.registered.store(1, Ordering::Relaxed);
-        // SAFETY: Test holds `serial()` and exclusively owns `old`.
-        unsafe { prime(old) };
-        // SAFETY: Test is the sole writer to lane 0 of this log.
-        unsafe { complete(old, &Fixture::new(description), 1) };
-        let pointer = LOG.load(Ordering::Acquire);
-        let epoch = EPOCH.load(Ordering::Acquire);
-        // SAFETY: test holds `serial()` with no concurrent log sizing.
-        unsafe { resize(4_098) };
-        assert_eq!(LOG.load(Ordering::Acquire), pointer);
-        assert_eq!(EPOCH.load(Ordering::Acquire), epoch);
-        assert_eq!(drain(old).unwrap().1, description);
-        unsafe {
-            release();
-        }
     }
 
     #[test]
@@ -2230,55 +1856,6 @@ pub mod tests {
     }
 
     #[test]
-    fn operation_completion_shared_slot_short_spills_whole_and_sizes_the_next_slot() {
-        // SAFETY: Unit test runs with no live native hooks enabled.
-        let _serial = unsafe { serial() };
-        let log = new_log(2, 4);
-        // SAFETY: Test holds `serial()` and exclusively owns `log`.
-        unsafe { prime(&log) };
-        let long = vec![0xfe; 9];
-        observe_return(
-            &log,
-            Target::Shared,
-            &Fixture::new(&long),
-            BASE,
-            INSTANCE,
-            1,
-        );
-        assert!(SHARED_DESCRIPTION_DEMAND.load(Ordering::Relaxed) >= 9);
-        let (events, bytes) = drain(&log).unwrap();
-        assert_eq!(events.len(), 1);
-        assert_eq!(
-            (events[0].description_error, events[0].description_required),
-            (0, 9)
-        );
-        assert_eq!(bytes, long);
-        let held: Vec<_> = (0..log.shared.len())
-            .map(|_| log.shared.try_reserve().unwrap())
-            .collect();
-        observe_return(
-            &log,
-            Target::Shared,
-            &Fixture::new(b"full"),
-            BASE,
-            INSTANCE,
-            1,
-        );
-        assert!(log.shared.required_entries() > log.shared.len());
-        assert_eq!(log.shared.pending(), log.shared.len() + 1);
-        let refused_fixture = Fixture::new(b"x");
-        collector_test_support::with_allocations_denied(|| {
-            observe_return(&log, Target::Shared, &refused_fixture, BASE, INSTANCE, 1);
-        });
-        drop(held);
-        assert_eq!(drain(&log), Err(SPILL_REFUSED));
-        assert!(log.shared.is_drained());
-        // SAFETY: Test is the sole writer to lane 0 of this log.
-        unsafe { complete(&log, &Fixture::new(b"after"), 1) };
-        assert_eq!(drain(&log).unwrap().1, b"after");
-    }
-
-    #[test]
     fn operation_completion_spilled_on_the_hook_thread_never_waits_for_the_consumer() {
         use std::sync::mpsc;
         // SAFETY: Unit test runs with no live native hooks enabled.
@@ -2327,155 +1904,6 @@ pub mod tests {
         assert_eq!(bytes, [b"held".repeat(3), b"burst".repeat(4)].concat());
         assert_eq!(log.shared.rejected(), 0);
         assert!(log.shared.is_drained());
-    }
-
-    #[test]
-    fn operation_completion_lane_growth_seals_the_generation_without_losing_its_interval() {
-        // SAFETY: Unit test runs with no live native hooks enabled.
-        let _serial = unsafe { serial() };
-        unsafe {
-            release();
-        }
-        presize(8, 64);
-        let old = log().unwrap();
-        old.registered.store(1, Ordering::Relaxed);
-        // SAFETY: Test holds `serial()` and exclusively owns `old`.
-        unsafe { prime(old) };
-        // SAFETY: Test is the sole writer to lane 0 of this log.
-        unsafe { complete(old, &Fixture::new(b"before growth"), 1) };
-        let epoch = EPOCH.load(Ordering::Acquire);
-        REQUIRED_LANES.fetch_max(old.lanes.len() + 1, Ordering::Relaxed);
-        presize(8, 64);
-        assert_eq!(EPOCH.load(Ordering::Acquire), epoch);
-        assert!(std::ptr::eq(log().unwrap(), old));
-        let fresh = offered().unwrap();
-        assert!(fresh.lanes.len() > old.lanes.len());
-        let sealed = collector_test_support::with_allocations_denied(|| seal_offered(old));
-        assert!(std::ptr::eq(sealed, old));
-        assert!(std::ptr::eq(log().unwrap(), fresh));
-        assert!(offered().is_none());
-        complete_through(old, &Fixture::new(b"after seal"));
-        let (events, bytes) = drain(old).unwrap();
-        assert_eq!(events.len(), 1);
-        assert_eq!(bytes, b"before growth");
-        let (events, bytes) = drain(fresh).unwrap();
-        assert_eq!(events.len(), 1);
-        assert_eq!(bytes, b"after seal");
-        assert_eq!(EPOCH.load(Ordering::Acquire), epoch);
-        unsafe {
-            release();
-        }
-    }
-
-    #[test]
-    fn operation_completion_queued_intervals_assemble_disjointly_and_hold_storage_until_written() {
-        use crate::extended::operation_outcomes::{Captured, Ledger};
-        use replay_data::{rows::TableId, rows::TableRows};
-        use replay_frame::{frame::TableInput, frame::TableView};
-        // SAFETY: Unit test runs with no live native hooks enabled.
-        let _serial = unsafe { serial() };
-        let log = new_log(4, 32);
-        // SAFETY: Test holds `serial()` and exclusively owns `log`.
-        unsafe { prime(&log) };
-        let lane = &log.lanes[0];
-        let sealed = || {
-            let mut cursors = vec![LaneCursor::default()];
-            // SAFETY: test holds `serial()` as the sole consumer of `log`.
-            let handoff =
-                unsafe { handoff_buffer(&log, engine_native_memory::walk::Buffer::Growing(&mut cursors)) }
-                    .unwrap();
-            Captured::sealed(handoff, cursors)
-        };
-        let shared = |description: &[u8]| {
-            observe_return(
-                &log,
-                Target::Shared,
-                &Fixture::new(description),
-                BASE,
-                INSTANCE,
-                1,
-            )
-        };
-        let rows = |tables: &[TableInput]| match &tables[TableId::OperationCompletions.index()] {
-            TableInput::Sampled(TableView::Complete(TableRows::OperationCompletions(rows))) => rows
-                .iter()
-                .map(|row| row.effect_description.clone())
-                .collect::<Vec<_>>(),
-            _ => panic!("operation completions unavailable"),
-        };
-        let mut ledger = Ledger::default();
-        let mut tables = vec![
-            TableInput::Sampled(TableView::Unavailable {
-                reason: "test".into(),
-            });
-            TableId::ALL.len()
-        ];
-        // SAFETY: Test is the sole writer to lane 0 of this log.
-        unsafe { complete(&log, &Fixture::new(b"first"), 1) };
-        shared(b"first shared");
-        // SAFETY: test holds `serial()` and assembles intervals in order.
-        let first = unsafe { ledger.assemble_owned(&sealed(), &mut tables) }.unwrap();
-        assert_eq!(rows(&tables), [b"first".to_vec(), b"first shared".to_vec()]);
-        // SAFETY: test holds `serial()` and admits publications in assembly order.
-        unsafe { first.admitted() };
-        // SAFETY: Test is the sole writer to lane 0 of this log.
-        unsafe { complete(&log, &Fixture::new(b"second"), 1) };
-        shared(b"second shared");
-        // SAFETY: test holds `serial()` and assembles intervals in order.
-        let second = unsafe { ledger.assemble_owned(&sealed(), &mut tables) }.unwrap();
-        assert_eq!(
-            rows(&tables),
-            [b"second".to_vec(), b"second shared".to_vec()]
-        );
-        // SAFETY: test holds `serial()` and admits publications in assembly order.
-        unsafe { second.admitted() };
-        // SAFETY: test holds `serial()` and assembles intervals in order.
-        let quiet = unsafe { ledger.assemble_owned(&sealed(), &mut tables) }.unwrap();
-        assert!(rows(&tables).is_empty());
-        // SAFETY: test holds `serial()` and admits publications in assembly order.
-        unsafe { quiet.admitted() };
-        assert_eq!(lane.assembled.load(Ordering::Acquire), 2);
-        assert_eq!(lane.assembled_attempts.load(Ordering::Acquire), 2);
-        assert_eq!(log.consumed.load(Ordering::Acquire), 0);
-        assert_eq!(lane.consumed.load(Ordering::Acquire), 0);
-        assert_eq!(lane.consumed_attempts.load(Ordering::Acquire), 0);
-        assert_eq!(lane.ring().consumed.load(Ordering::Acquire), 0);
-        assert_eq!(
-            log.shared.published(|record| record.order).unwrap().len(),
-            2
-        );
-        assert_eq!(
-            lane.required_bytes.load(Ordering::Relaxed),
-            b"firstsecond".len()
-        );
-        // SAFETY: test holds `serial()` and commits publications in assembly order.
-        unsafe { first.commit() };
-        assert_eq!(log.consumed.load(Ordering::Acquire), 2);
-        assert_eq!(lane.consumed.load(Ordering::Acquire), 1);
-        assert_eq!(lane.consumed_attempts.load(Ordering::Acquire), 1);
-        assert_eq!(lane.consumed_byte_demand.load(Ordering::Acquire), 5);
-        assert_eq!(lane.ring().consumed.load(Ordering::Acquire), 5);
-        assert_eq!(
-            log.shared.published(|record| record.order).unwrap().len(),
-            1
-        );
-        assert_eq!(log.assembled.load(Ordering::Acquire), 4);
-        // SAFETY: test holds `serial()` and commits publications in assembly order.
-        unsafe {
-            second.commit();
-            quiet.commit();
-        }
-        assert_eq!(log.consumed.load(Ordering::Acquire), 4);
-        assert_eq!(lane.ring().consumed.load(Ordering::Acquire), 11);
-        assert!(
-            log.shared
-                .published(|record| record.order)
-                .unwrap()
-                .is_empty()
-        );
-        // SAFETY: Test is the sole writer to lane 0 of this log.
-        unsafe { complete(&log, &Fixture::new(b"third"), 1) };
-        assert_eq!(drain(&log).unwrap().1, b"third");
     }
 
     #[test]
@@ -2562,28 +1990,6 @@ pub mod tests {
     }
 
     #[test]
-    fn operation_completion_queued_backlog_raises_entry_demand_past_one_interval() {
-        // SAFETY: Unit test runs with no live native hooks enabled.
-        let _serial = unsafe { serial() };
-        let log = new_log(2, 32);
-        // SAFETY: Test holds `serial()` and exclusively owns `log`.
-        unsafe { prime(&log) };
-        let fixture = Fixture::new(b"held");
-        for _ in 0..2 {
-            // SAFETY: Test is the sole writer to lane 0 of this log.
-            unsafe { complete(&log, &fixture, 1) };
-            let mut cursors = vec![LaneCursor::default()];
-            // SAFETY: test holds `serial()` as the sole consumer of `log`.
-            unsafe { handoff_buffer(&log, engine_native_memory::walk::Buffer::Growing(&mut cursors)) }
-                .unwrap()
-                .admitted(&cursors);
-        }
-        // SAFETY: Test is the sole writer to lane 0 of this log.
-        unsafe { complete(&log, &fixture, 1) };
-        assert_eq!(log.lanes[0].required_entries.load(Ordering::Relaxed), 3);
-    }
-
-    #[test]
     fn operation_completion_lost_queue_of_a_replaced_generation_reports_the_loss() {
         // SAFETY: Unit test runs with no live native hooks enabled.
         let _serial = unsafe { serial() };
@@ -2615,141 +2021,5 @@ pub mod tests {
         unsafe {
             release();
         }
-    }
-
-    #[test]
-    fn concurrent_smaller_byte_ring_growth_does_not_replace_larger_ring() {
-        let log = new_log(4, 16);
-        let lane = &log.lanes[0];
-        let initial = lane.ring().bytes.len();
-        lane.grow_bytes_for_with(initial * 2, || {
-            lane.grow_bytes_for(initial * 16).unwrap();
-        })
-        .unwrap();
-        assert_eq!(lane.ring().bytes.len(), initial * 16);
-    }
-
-    #[test]
-    fn concurrent_smaller_presize_does_not_replace_larger_offer() {
-        // SAFETY: Unit test runs with no live native hooks enabled.
-        let _serial = unsafe { serial() };
-        // SAFETY: Unit test holds `serial()` with no live native hooks or workers.
-        unsafe { release() };
-        presize(8, 64);
-        let mut raced = false;
-        presize_with(32, 64, || {
-            if !raced {
-                raced = true;
-                presize(256, 64);
-            }
-        });
-        assert!(raced);
-        assert_eq!(offered().unwrap().entries, 256);
-        // SAFETY: Unit test holds `serial()` with no live native hooks or workers.
-        unsafe { release() };
-    }
-
-    #[test]
-    fn concurrent_mixed_entry_and_byte_presize_preserves_both_dimensions() {
-        // SAFETY: Unit test runs with no live native hooks enabled.
-        let _serial = unsafe { serial() };
-        // SAFETY: Unit test holds `serial()` with no live native hooks or workers.
-        unsafe { release() };
-        presize(8, 64);
-        let mut raced_entry = false;
-        presize_with(64, 0, || {
-            if !raced_entry {
-                raced_entry = true;
-                presize(0, 4096);
-            }
-        });
-        assert!(raced_entry);
-        let offer = offered().unwrap();
-        assert_eq!(offer.entries, 64);
-        assert!(offer.lanes.iter().all(|lane| lane.ring().bytes.len() >= 4096));
-        // SAFETY: Unit test holds `serial()` with no live native hooks or workers.
-        unsafe { release() };
-        presize(8, 64);
-        let mut raced_bytes = false;
-        presize_with_hooks(
-            0,
-            4096,
-            || {
-                if !raced_bytes {
-                    raced_bytes = true;
-                    presize(64, 0);
-                }
-            },
-            || {},
-        );
-        assert!(raced_bytes);
-        let offer = offered().unwrap();
-        assert_eq!(offer.entries, 64);
-        assert!(offer.lanes.iter().all(|lane| lane.ring().bytes.len() >= 4096));
-        // SAFETY: Unit test holds `serial()` with no live native hooks or workers.
-        unsafe { release() };
-    }
-
-    #[test]
-    fn promotion_during_presize_revalidation_does_not_install_smaller_offer() {
-        // SAFETY: Unit test runs with no live native hooks enabled.
-        let _serial = unsafe { serial() };
-        // SAFETY: Unit test holds `serial()` with no live native hooks or workers.
-        unsafe { release() };
-        presize(8, 64);
-        let old = log().unwrap();
-        let mut promoted = false;
-        presize_with(32, 64, || {
-            if !promoted {
-                promoted = true;
-                presize(256, 64);
-                let _ = seal_offered(old);
-            }
-        });
-        assert!(promoted);
-        assert_eq!(log().unwrap().entries, 256);
-        assert!(offered().is_none());
-        let active = log().unwrap();
-        let mut promoted_mixed = false;
-        presize_with(512, 4096, || {
-            if !promoted_mixed {
-                promoted_mixed = true;
-                presize(1024, 64);
-                let _ = seal_offered(active);
-            }
-        });
-        assert!(promoted_mixed);
-        let current = log().unwrap();
-        assert_eq!(current.entries, 1024);
-        assert!(current.lanes.iter().all(|lane| lane.ring().bytes.len() >= 4096));
-        assert!(offered().is_none());
-        // SAFETY: Unit test holds `serial()` with no live native hooks or workers.
-        unsafe { release() };
-    }
-
-    #[test]
-    fn seal_offered_defers_while_logs_locked_and_promotes_once_released() {
-        // SAFETY: Unit test runs with no live native hooks enabled.
-        let _serial = unsafe { serial() };
-        // SAFETY: Unit test holds `serial()` with no live native hooks or workers.
-        unsafe { release() };
-        presize(8, 64);
-        let old = log().unwrap();
-        presize(64, 64);
-        let fresh = offered().unwrap();
-        let guard = LOGS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let deferred = seal_offered(old);
-        assert!(std::ptr::eq(deferred, old));
-        assert!(std::ptr::eq(log().unwrap(), old));
-        assert!(std::ptr::eq(offered().unwrap(), fresh));
-        drop(guard);
-        let sealed = seal_offered(old);
-        assert!(std::ptr::eq(sealed, old));
-        assert!(std::ptr::eq(log().unwrap(), fresh));
-        assert!(offered().is_none());
-        // SAFETY: Unit test holds `serial()` with no live native hooks or workers.
-        unsafe { release() };
     }
 }

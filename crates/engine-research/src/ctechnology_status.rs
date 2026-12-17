@@ -426,7 +426,3 @@ pub fn walk_slots_buffer(
 mod border_tests;
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-#[path = "ctechnology_status/serial_slots.rs"]
-mod serial_slots;

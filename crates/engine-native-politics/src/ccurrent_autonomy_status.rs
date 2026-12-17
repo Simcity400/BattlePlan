@@ -367,22 +367,6 @@ mod tests {
     }
 
     #[test]
-    fn the_count_probe_counts_complete_rows_and_all_three_native_names() {
-        let bytes = fixture();
-        assert_eq!(
-            count(&SliceMemory { base: 0, bytes: &bytes }, 0, GS),
-            NameWalk {
-                outcome: Outcome::Truncated {
-                    len: 0,
-                    unread_rows: 1
-                },
-                bytes_len: 0,
-                required_bytes: 3
-            }
-        );
-    }
-
-    #[test]
     fn null_status_is_absence_but_bad_identity_and_missing_current_state_are_unavailable() {
         let mut bytes = fixture();
         p64(

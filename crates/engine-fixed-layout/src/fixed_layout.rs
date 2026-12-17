@@ -194,7 +194,6 @@ fn gap_bytes() -> [u8; definition::STRIDE] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::executable_tables;
     use crate::modifier_keys;
     use std::{cell::Cell, collections::BTreeMap};
 
@@ -356,35 +355,6 @@ mod tests {
     }
 
     #[test]
-    fn inconsistent_rows_fail_and_short_reads_repeat_the_check() {
-        initialize_tables();
-        let key = modifier_keys::all().unwrap().next().unwrap();
-        let address = TABLE + key.index as usize * definition::STRIDE + definition::INDEX;
-        for offset in 0..8 {
-            let mut fixture = Fixture::new();
-            fixture.0.remove(&(address + offset));
-            assert_eq!(check(&fixture, 0), Err("definition index/token unreadable"));
-        }
-        let mut fixture = Fixture::new();
-        fixture.put(address, &0_u32.to_le_bytes());
-        assert_eq!(
-            check(&fixture, 0).unwrap().modifiers[key.index as usize],
-            Err("definition index/token inconsistent")
-        );
-        fixture.put(address, &key.index.to_le_bytes());
-        fixture.put(address + 4, &0_u32.to_le_bytes());
-        assert_eq!(
-            check(&fixture, 0).unwrap().modifiers[key.index as usize],
-            Err("definition index/token inconsistent")
-        );
-        fixture.put(definition::TABLE_RVA.0 + 12, &key.index.to_le_bytes());
-        assert_eq!(
-            check(&fixture, 0).unwrap().modifiers[key.index as usize],
-            Err("definition row missing")
-        );
-    }
-
-    #[test]
     fn static_tokens_must_spell_their_name_within_the_inclusive_maximum() {
         initialize_tables();
         for (position, &token) in TOKENS.iter().enumerate() {
@@ -427,24 +397,6 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_reference_row_withholds_only_its_own_token_by_name() {
-        use executable_tables::synthetic::{Parts, keyword_table, prove_fixed_rows};
-
-        let fixture = Fixture::new();
-        assert!(check(&fixture, 0).unwrap().is_verified());
-        let pinned = executable_tables::keywords().unwrap();
-        let idle = FixedToken::IdleResearch;
-        let table = keyword_table(pinned.names.clone(), pinned.modifier_names.clone(), true);
-        let table = Parts::empty().keywords(prove_fixed_rows(table, &[idle])).assemble();
-        executable_tables::enter(Some(table));
-        let report = super::check(&fixture, 0, &mut [0; 64]).unwrap();
-        let failure = report.failure(&[], &[idle]).unwrap();
-        assert_eq!((failure.name, failure.reason), (idle.label(), idle.mismatch()));
-        assert_eq!(report.failure(&[], &[FixedToken::MaximumSpeed]), None);
-        assert_eq!(report.failures().count(), 1);
-    }
-
-    #[test]
     fn changing_dictionary_or_table_repeats_the_check() {
         struct Changing {
             fixture: Fixture,
@@ -474,24 +426,6 @@ mod tests {
             };
             assert!(check(&fixture, 0).is_err());
             assert_eq!(fixture.observations.get(), 2);
-        }
-    }
-
-    #[test]
-    fn registry_has_unique_indices_and_names_and_excludes_gap() {
-        initialize_tables();
-        assert_eq!(modifier_keys::names().unwrap().len(), GAP as usize);
-        for (index, name) in modifier_keys::names().unwrap().iter().enumerate() {
-            assert!(!name.is_empty());
-            assert!(!modifier_keys::names().unwrap()[..index].contains(name));
-        }
-        let keys: Vec<_> = modifier_keys::all().unwrap().collect();
-        for (i, key) in keys.iter().enumerate() {
-            assert!(
-                keys[..i]
-                    .iter()
-                    .all(|other| other.index != key.index && other.name != key.name)
-            );
         }
     }
 

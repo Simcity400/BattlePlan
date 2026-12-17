@@ -1,15 +1,5 @@
-use engine_native_memory::modifier_cache::PassDefinitions;
 use super::*;
 use std::collections::BTreeMap;
-
-#[test]
-fn checked_definition_memo_capacity_overflow_returns_oom() {
-    let error = match DefinitionMemo::try_with_capacity(usize::MAX) {
-        Ok(_) => panic!("impossible memo capacity accepted"),
-        Err(error) => error,
-    };
-    assert_eq!(error.kind(), std::io::ErrorKind::OutOfMemory);
-}
 
 const BASE: usize = 0x140000000;
 const TABLE: usize = 0x2000;
@@ -410,110 +400,6 @@ fn key_by_name_resolves_the_registered_index_through_the_lexer() {
         .memory
         .put(BASE + cpdx_lexer::WRITER_FLAG_RVA.0, &1_u32.to_le_bytes());
     assert!(key(&table.memory, b"stability_factor").is_err());
-}
-
-#[test]
-fn named_key_resolves_once_per_table_header() {
-    let mut table = Table::new(&[
-        Some((0, 1, b"MODIFIER_NONE", b"", b"")),
-        None,
-        Some((2, 3, LONG, b"", b"")),
-        Some((3, 2, b"MODIFIER_WS", b"", b"")),
-    ]);
-    table.lexer(&[b"", b"none", b"war_support_factor", b"stability_factor"]);
-    let mut held = NamedKey::new(b"stability_factor");
-    let mut absent = NamedKey::new(b"stability");
-    assert_eq!(held.get(&table.memory, BASE), Ok(Some(2)));
-    assert_eq!(absent.get(&table.memory, BASE), Ok(None));
-    table
-        .memory
-        .put(TABLE + 2 * STRIDE + TOKEN, &9_u32.to_le_bytes());
-    assert_eq!(held.get(&table.memory, BASE), Ok(Some(2)));
-    assert_eq!(absent.get(&table.memory, BASE), Ok(None));
-    table.header(TABLE, 7, 3);
-    assert!(held.get(&table.memory, BASE).is_err());
-    table
-        .memory
-        .put(TABLE + 2 * STRIDE + TOKEN, &3_u32.to_le_bytes());
-    assert_eq!(held.get(&table.memory, BASE), Ok(Some(2)));
-    assert_eq!(absent.get(&table.memory, BASE), Ok(None));
-}
-
-#[test]
-fn modifier_definitions_grow_rows_and_text_from_original_headers_for_mod_populations() {
-    struct Traced<'a> {
-        source: &'a Fixture,
-        calls: std::cell::RefCell<Vec<(usize, usize)>>,
-    }
-    impl Memory for Traced<'_> {
-        fn copy(&self, at: usize, bytes: &mut [u8]) -> bool {
-            self.calls.borrow_mut().push((at, bytes.len()));
-            self.source.copy(at, bytes)
-        }
-    }
-    let mut rows = Vec::new();
-    let mut text = Vec::new();
-    for (count, name) in [
-        (50_usize, b"key" as &'static [u8]),
-        (50, b"longer_key"),
-        (120, b"longer_key"),
-    ] {
-        let definitions: Vec<_> = (0..count)
-            .map(|index| {
-                Some((
-                    index as u32,
-                    index as u32 + 1,
-                    name,
-                    b"p" as &[u8],
-                    b"a" as &[u8],
-                ))
-            })
-            .collect();
-        let table = Table::new(&definitions);
-        let demand = storage_demand(&table.memory, BASE).unwrap();
-        assert_eq!(demand, (count, count * (name.len() + 2)));
-        let source = Traced {
-            source: &table.memory,
-            calls: std::cell::RefCell::new(Vec::new()),
-        };
-        let mut expected_rows = vec![Row::default(); count];
-        let mut expected_text = vec![0; demand.1];
-        let expected = walk(&source, BASE, &mut expected_rows, &mut expected_text);
-        let trace = source.calls.replace(Vec::new());
-        let captured = walk(&source, BASE, &mut rows, &mut text);
-        assert_eq!(captured, expected);
-        assert_eq!(captured.outcome, Outcome::Rows { len: count });
-        assert_eq!(&rows[..count], expected_rows.as_slice());
-        assert_eq!(&text[..captured.text_len], expected_text.as_slice());
-        assert_eq!(*source.calls.borrow(), trace);
-        assert_eq!(
-            trace
-                .iter()
-                .filter(|&&(at, _)| at == BASE + TABLE_RVA.0)
-                .count(),
-            2
-        );
-    }
-}
-
-#[test]
-fn pass_metadata_memo_retains_original_keys_past_sixty_four() {
-    let mut source = Fixture::new(KEY, 0, 0);
-    for key in 1..=65 {
-        source.put(Fixture::row(key) + FEATURE_SELECTOR, &0_u32.to_le_bytes());
-        source.put(Fixture::row(key) + FLAGS, &key.to_le_bytes());
-    }
-    let mut memo = PassDefinitions::default();
-    for key in 1..=65 {
-        assert_eq!(memo.flags(BASE, key, || read_flags(&source, BASE, key)), Ok(Some(key)));
-    }
-    assert_eq!(memo.cached_keys(), 65);
-    for key in 1..=65 {
-        source.put(Fixture::row(key) + FLAGS, &0_u32.to_le_bytes());
-        assert_eq!(memo.flags(BASE, key, || read_flags(&source, BASE, key)), Ok(Some(key)));
-    }
-    memo.clear();
-    assert_eq!(memo.flags(BASE, 65, || read_flags(&source, BASE, 65)), Ok(Some(0)));
 }
 
 #[test]

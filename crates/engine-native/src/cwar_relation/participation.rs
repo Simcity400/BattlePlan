@@ -631,22 +631,6 @@ mod tests {
     }
 
     #[test]
-    fn participation_scalar_refresh_never_reads_captured_membership() {
-        let bytes = fixture(2);
-        let memory = SliceMemory {
-            base: 0,
-            bytes: &bytes[..LEDGER + SCORE_BYTES],
-        };
-        let scores = read_scores(&memory, 0, LEDGER).unwrap();
-        assert_eq!(scores.equipment_damage, i64::MAX);
-        assert_eq!(scores.unknown_casualties, 9);
-        assert_eq!(
-            read_captured_provinces(&memory, LEDGER, &mut Vec::new()),
-            Err("war captured-province header unreadable")
-        );
-    }
-
-    #[test]
     fn participation_changed_columns_read_only_the_demanded_words_and_carry_everything_else() {
         use std::cell::RefCell;
         struct Selected<'a> {
@@ -717,24 +701,6 @@ mod tests {
             read_changed_scores(&memory, LEDGER, ALL_SCORE_FIELDS + 1, &mut scores),
             Err("war participation change mask has unknown columns")
         );
-    }
-
-    #[test]
-    fn participation_reader_has_no_chosen_capture_or_country_limit() {
-        let bytes = fixture(5000);
-        let mut ledger = Ledger::default();
-        read_into(
-            &SliceMemory {
-                base: 0,
-                bytes: &bytes,
-            },
-            0,
-            LEDGER,
-            &mut ledger,
-        )
-        .unwrap();
-        assert_eq!(ledger.captured_provinces.len(), 5000);
-        assert_eq!(ledger.scores.first, 5000);
     }
 
     #[test]

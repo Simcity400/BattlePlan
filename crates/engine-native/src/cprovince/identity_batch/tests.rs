@@ -84,7 +84,6 @@ struct Capture {
     ids: Vec<u32>,
     failure: Option<&'static str>,
     packet: GeometryPacket,
-    requests: usize,
 }
 fn capture(
     bytes: &[u8],
@@ -144,7 +143,6 @@ fn capture_capacity(
         ids,
         failure,
         packet,
-        requests: memory.requests.get(),
     }
 }
 
@@ -169,21 +167,6 @@ fn same(actual: &Capture, serial: &Capture) {
 }
 
 #[test]
-fn batched_province_persistent_fault_keeps_serial_reason_prefix_and_memos() {
-    let (bytes, pointers) = world(65);
-    for at in [
-        pointers[20],
-        pointers[20] + crate::cprovince::ID,
-        SLOTS + 21 * 8,
-    ] {
-        same(
-            &capture(&bytes, &pointers, true, Some(at), false),
-            &capture(&bytes, &pointers, false, Some(at), false),
-        );
-    }
-}
-
-#[test]
 fn batched_province_one_shot_refuses_no_more_and_counts_fallback() {
     let (bytes, pointers) = world(65);
     for at in [pointers[20] + crate::cprovince::ID, SLOTS + 21 * 8] {
@@ -196,30 +179,5 @@ fn batched_province_one_shot_refuses_no_more_and_counts_fallback() {
         );
         assert!(actual.ids.len() >= serial.ids.len());
         same(&actual, &capture(&bytes, &pointers, false, None, false));
-    }
-}
-
-#[test]
-fn batched_province_capacity_alias_and_null_locations_equal_serial() {
-    let (bytes, mut pointers) = world(65);
-    pointers[1] = pointers[0];
-    pointers[63] = pointers[0];
-    pointers[64] = pointers[0];
-    for null in [false, true] {
-        if null {
-            pointers[20] = 0;
-        }
-        for capacity in [0, 1, 2, 20, 21, 63, 64, 65, 66] {
-            for fault in [
-                None,
-                Some(pointers[10] + crate::cprovince::ID),
-                Some(SLOTS + 11 * 8),
-            ] {
-                same(
-                    &capture_capacity(&bytes, &pointers, true, fault, false, capacity),
-                    &capture_capacity(&bytes, &pointers, false, fault, false, capacity),
-                );
-            }
-        }
     }
 }

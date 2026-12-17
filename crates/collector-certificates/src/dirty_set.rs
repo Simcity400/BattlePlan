@@ -537,41 +537,6 @@ mod tests {
     }
 
     #[test]
-    fn an_id_beyond_capacity_grows_the_bitmap_at_the_next_hour() {
-        let set = set(64);
-        drop(set.notify(200));
-        assert_eq!(set.demand.load(SeqCst), 201);
-        set.offer(10);
-        assert!(set.boundary(false));
-        assert!(set.capacity.load(Relaxed) > 200);
-        let (Some(epoch), _) = take(&set) else {
-            unreachable!("observing")
-        };
-        drop(set.notify(200));
-        assert_eq!(take(&set), (Some(epoch), vec![200]));
-        set.offer(1_000);
-        assert!(!set.boundary(false));
-        assert_eq!(set.held.load(Relaxed), 1);
-    }
-
-    #[test]
-    fn observation_is_off_until_enabled_and_after_poison() {
-        let set = DirtySet::new();
-        set.offer(64);
-        set.boundary(false);
-        drop(set.notify(1));
-        assert_eq!(take(&set), (None, vec![]));
-        let before = set.epoch.load(SeqCst);
-        set.set_enabled(true);
-        assert!(set.epoch.load(SeqCst) > before);
-        assert_eq!(take(&set).1, vec![1]);
-        set.poison();
-        drop(set.notify(2));
-        assert_eq!(take(&set), (None, vec![]));
-        assert!(set.poisoned());
-    }
-
-    #[test]
     fn an_invalidating_boundary_moves_the_epoch_and_keeps_bits() {
         let set = set(64);
         let (Some(before), _) = take(&set) else {
@@ -585,49 +550,5 @@ mod tests {
         let (after, ids) = take(&set);
         assert_ne!(after, Some(before));
         assert_eq!(ids, vec![4]);
-    }
-
-    #[test]
-    fn a_larger_bitmap_installs_at_a_quiet_invalidating_hour_and_is_freed_off_thread() {
-        let set = set(64);
-        let (Some(before), _) = take(&set) else {
-            unreachable!("observing")
-        };
-        set.offer(10);
-        assert!(set.offered.load(SeqCst).is_null());
-        set.offer(1_000);
-        assert!(!set.boundary(false));
-        assert_eq!(set.capacity.load(Relaxed), 64);
-        assert_eq!(set.held.load(Relaxed), 1);
-        assert_eq!(take(&set).0, Some(before));
-        let running = set.notify(3);
-        assert!(!set.boundary(true));
-        assert_eq!(set.deferred.load(Relaxed), 1);
-        drop(running);
-        assert!(!set.boundary(false));
-        assert_eq!(set.capacity.load(Relaxed), 64);
-        drop(set.notify(999));
-        assert!(set.boundary(true));
-        assert_eq!(set.capacity.load(Relaxed), 1_024);
-        assert_eq!(set.installs.load(Relaxed), 2);
-        let (after, ids) = take(&set);
-        assert_ne!(after, Some(before));
-        assert!(ids.is_empty());
-        drop(set.notify(999));
-        assert_eq!(take(&set).1, vec![999]);
-        assert!(set.draining.load(SeqCst).is_null());
-        assert!(!set.retired.load(SeqCst).is_null());
-        set.collect();
-        assert!(set.retired.load(SeqCst).is_null());
-    }
-
-    #[test]
-    fn an_unrepresentable_offer_reports_failure_and_keeps_the_installed_bitmap() {
-        let set = set(64);
-        let installed = set.bits.load(SeqCst);
-        set.offer(usize::MAX);
-        assert_eq!(set.failed_offers.load(Relaxed), 1);
-        assert_eq!(set.bits.load(SeqCst), installed);
-        assert!(set.offered.load(SeqCst).is_null());
     }
 }

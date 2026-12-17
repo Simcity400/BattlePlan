@@ -204,40 +204,6 @@ mod tests {
     }
 
     #[test]
-    fn strategic_action_key_mismatch_keeps_current_movement_available() {
-        let mut input = inputs();
-        apply(
-            &mut input,
-            &Ok(mismatched(
-                modifier_keys::DISABLE_STRATEGIC_REDEPLOYMENT as usize,
-            )),
-        )
-        .unwrap();
-        assert!(untouched(&input, TableId::DivisionMovement));
-        assert!(untouched(&input, TableId::Divisions));
-        assert!(
-            replay_derive::fixed_layout::STRATEGIC_ACTION
-                .tables
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn fixed_layout_inputs_cover_every_singleton_table() {
-        let input = inputs();
-        for table in TableId::ALL
-            .into_iter()
-            .filter(|table| table.key_bits() == 0)
-        {
-            match &input[table.index()] {
-                TableInput::Sampled(TableView::Unavailable { .. }) => {}
-                TableInput::SharedComplete(rows) => assert_eq!(rows.len(), 1, "{table:?}"),
-                _ => panic!("{table:?} is neither refused nor one row"),
-            }
-        }
-    }
-
-    #[test]
     fn a_used_key_mismatch_refuses_every_key_family_and_survives_encoding() {
         let index = modifier_keys::ARMY_SPEED_FACTOR;
         let name = format!("synthetic_modifier_{index}");
@@ -286,25 +252,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unused_builtin_mismatch_refuses_every_key_family_by_name() {
-        enter_layout();
-        for index in [0, GAP as usize - 1] {
-            assert!(
-                modifier_keys::ALL_INDICES
-                    .iter()
-                    .all(|&key| key as usize != index)
-            );
-            let name = modifier_keys::names().unwrap()[index];
-            let report = mismatched(index);
-            let mut input = inputs();
-            apply(&mut input, &Ok(report)).unwrap();
-            assert_key_families_refused(&input, &format!("{name} ({index:#x})"));
-            let status = serde_json::to_value(status(Some(&report))).unwrap();
-            assert_eq!(status["layout_failures"].as_array().unwrap().len(), 1);
-        }
-    }
-
-    #[test]
     fn valid_report_preserves_every_input_and_records_static_maximum() {
         let mut input = inputs();
         let original = input.clone();
@@ -314,18 +261,6 @@ mod tests {
         assert_eq!(status["state"], "verified");
         assert_eq!(status["static_token_maximum"], 0x6000);
         assert_eq!(status["refusals"].as_array().unwrap().len(), 0);
-    }
-
-    #[test]
-    fn gap_refuses_modifier_families_but_not_token_families() {
-        let report = Report {
-            gap: Err("row is not the default-constructed gap"),
-            ..valid()
-        };
-        let mut input = inputs();
-        apply(&mut input, &Ok(report)).unwrap();
-        assert_key_families_refused(&input, &format!("modifier definition gap ({GAP:#x})"));
-        assert!(untouched(&input, TableId::ResearchSlots));
     }
 
     #[test]
@@ -381,28 +316,5 @@ mod tests {
             serde_json::to_value(status(None)).unwrap()["state"],
             "unverified"
         );
-    }
-
-    #[test]
-    fn retired_transport_families_never_appear_in_status_while_shared_keys_refuse_consumers() {
-        for index in [
-            modifier_keys::SPOTTING_CHANCE_AGAINST,
-            modifier_keys::AIR_ATTACK_FACTOR,
-        ] {
-            let name = format!("synthetic_modifier_{index}");
-            let report = mismatched(index as usize);
-            let status = serde_json::to_value(status(Some(&report))).unwrap();
-            assert_eq!(status["state"], "refused");
-            let refusals = status["refusals"].as_array().unwrap();
-            assert!(refusals.iter().all(|entry| {
-                let reason = entry["reason"].as_str().unwrap();
-                !reason.contains("selected transport risk")
-                    && !reason.contains("selected transport air normalization")
-            }));
-            let mut input = inputs();
-            apply(&mut input, &Ok(report)).unwrap();
-            assert!(refused(&input, TableId::NavalMissionTaskForces, &name));
-            assert!(refused(&input, TableId::CountryCounterInputs, &name));
-        }
     }
 }

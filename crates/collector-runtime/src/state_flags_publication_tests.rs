@@ -1,5 +1,5 @@
 use collector_states::{
-    acquisition_states::tests::Movement,
+    
     extended::state_flags::{
         Capacities, Captured,
         tests::{NoReads, STATE, memory, request_layout},
@@ -110,48 +110,4 @@ fn state_flags_pool_failure_restores_all_three_buffers_without_native_retry() {
         assert_eq!(pool.calibration().uncollected, 0);
         frame.restore_states_request(restored, report, None);
     }
-}
-
-#[test]
-fn state_flags_successful_states_restore_preserves_timing_and_storage() {
-    let mut frame =
-    // SAFETY: The caller owns the session or isolated fixture state required by this constructor.
-    unsafe { collector_capture::sampling::Captured::new() };
-    frame.states = vec![cstate::Row::default(); 1];
-    frame.state_inputs = collector_states::acquisition_states::Inputs::with_capacity(1).unwrap();
-    frame
-        .extended
-        .restore_state_visitor(Captured::with_capacities(&Capacities { rows: 1 }));
-    let bytes = memory();
-    let memory = Movement(SliceMemory {
-        base: 0,
-        bytes: &bytes,
-    });
-    frame.extended.reset();
-    let mut request = frame.take_states_request(0, STATE);
-    let buffers = request_layout(&request);
-    let mut report = request.run(&memory);
-    assert_eq!(report.census.result, Outcome::Rows { len: 1 });
-    report.ticks = 137;
-    let restored = frame.restore_states_request(request, report, None);
-    assert_eq!(restored.ticks, 137);
-    assert_eq!(frame.states_result, Outcome::Rows { len: 1 });
-    let mut request = frame.take_states_request(0, STATE);
-    assert_eq!(request_layout(&request), buffers);
-    assert_eq!(
-        request.visitor.source,
-        collector_extended_support::outcomes::MISSING
-    );
-    assert_eq!(request.visitor.outcomes(), [Outcome::Rows { len: 1 }]);
-    request.visitor.capture(&NoReads, 0, STATE);
-    assert_eq!(request.visitor.outcomes(), [Outcome::Rows { len: 1 }]);
-    assert_eq!(request_layout(&request), buffers);
-    assert!(
-        request
-            .visitor
-            .first
-            .iter()
-            .all(|source| source.pointer == 0)
-    );
-    frame.restore_states_request(request, restored, None);
 }

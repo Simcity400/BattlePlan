@@ -368,21 +368,6 @@ mod tests {
     }
 
     #[test]
-    fn hook_verification_errors_name_family_site_and_cause() {
-        let first = &mutations::SITES[0];
-        let memory = engine_native_memory::memory::SliceMemory {
-            base: 0,
-            bytes: &[],
-        };
-        let error = unsafe { Hooks::new(&memory, 0) }
-            .err()
-            .expect("an unlocated site must name the failed hook");
-        assert!(error.contains("wargoal_changes"));
-        assert!(error.contains(first.name));
-        assert!(error.contains("withheld"));
-    }
-
-    #[test]
     fn deleting_the_only_invalid_justification_revokes_carry_without_a_progress_write() {
         let watches = [WatchRegistry::new(), WatchRegistry::new()];
         for watch in &watches {

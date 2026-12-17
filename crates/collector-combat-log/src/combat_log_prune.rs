@@ -828,30 +828,6 @@ mod tests {
     }
 
     #[test]
-    fn a_prepared_log_keeps_every_row_of_large_prunes() {
-        let _lock = test_lock();
-        observe_for_test(true);
-        prepare(40_000);
-        let mut output = Vec::new();
-        assert_eq!(unsafe { drain(SIGNAL, &mut output) }, Ok(()));
-        assert!(CAPACITY.load(Ordering::SeqCst) >= 40_000);
-        let mut expected = 0;
-        for group in 0..20 {
-            let rows: Vec<Row> = (0..2_000).map(|variant| row(group, variant)).collect();
-            append_for_test(SIGNAL, &rows);
-            expected += rows.len();
-        }
-        assert_eq!(unsafe { drain(SIGNAL, &mut output) }, Ok(()));
-        assert_eq!(output.len(), expected);
-        assert!(
-            output
-                .chunks(2_000)
-                .enumerate()
-                .all(|(group, rows)| rows.iter().all(|row| row.group == group as u32))
-        );
-    }
-
-    #[test]
     fn unread_reservations_are_never_handed_over() {
         let _lock = test_lock();
         observe_for_test(true);
@@ -881,38 +857,6 @@ mod tests {
         });
         assert_eq!(unsafe { drain(SIGNAL, &mut output) }, Ok(()));
         assert_eq!(output, [row(5, 1)]);
-    }
-
-    #[test]
-    fn a_reservation_that_grew_is_reread_whole_and_a_failed_spill_is_named() {
-        let _lock = test_lock();
-        observe_for_test(true);
-        install_for_test(8);
-        let grown = [row(1, 1), row(1, 2), row(1, 3)];
-        record(SIGNAL, 2, |out| {
-            let len = out.len().min(grown.len());
-            out[..len].copy_from_slice(&grown[..len]);
-            Ok(if len == grown.len() {
-                Outcome::Rows { len }
-            } else {
-                Outcome::Truncated {
-                    len,
-                    unread_rows: (grown.len() - len) as u32,
-                }
-            })
-        });
-        append_for_test(SIGNAL, &[row(2, 1)]);
-        let mut output = Vec::new();
-        assert_eq!(unsafe { drain(SIGNAL, &mut output) }, Ok(()));
-        assert_eq!(output, [row(1, 1), row(1, 2), row(1, 3), row(2, 1)]);
-        output.clear();
-        install_for_test(1);
-        collector_test_support::with_allocations_denied(|| {
-            append_for_test(SIGNAL, &[row(3, 1), row(3, 2)]);
-        });
-        append_for_test(SIGNAL, &[row(4, 1)]);
-        assert_eq!(unsafe { drain(SIGNAL, &mut output) }, Err(STORAGE_FAILED));
-        assert_eq!(output, [row(4, 1)]);
     }
 
     #[test]

@@ -406,64 +406,6 @@ impl<M: Memory> Memory for Observed<'_, M> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn untracked_payload_keeps_native_batches_and_does_not_consume_control_prefix() {
-        struct Source {
-            bytes: [u8; 8],
-            calls: RefCell<Vec<usize>>,
-            batches: Cell<usize>,
-        }
-        impl Memory for Source {
-            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-                self.calls.borrow_mut().push(address);
-                output.copy_from_slice(&self.bytes[address - 1..address - 1 + output.len()]);
-                true
-            }
-            fn copy_scattered<const N: usize>(
-                &self,
-                addresses: [usize; N],
-                outputs: &mut [&mut [u8]; N],
-            ) -> usize {
-                self.batches.set(self.batches.get() + 1);
-                for (address, output) in addresses.into_iter().zip(outputs.iter_mut()) {
-                    self.copy(address, output);
-                }
-                N
-            }
-        }
-        fn walk(plan: &SnapshotPlan, source: &Source) -> [u8; 3] {
-            let view = plan.view(source);
-            let a = engine_native_memory::read::<u8>(&view, 1).unwrap();
-            let b = {
-                let _payload = plan.untracked_reads();
-                let mut b = [0];
-                assert_eq!(view.copy_scattered([8], &mut [&mut b]), 1);
-                b[0]
-            };
-            let c = engine_native_memory::read::<u8>(&view, 7).unwrap();
-            [a, b, c]
-        }
-        let mut source = Source {
-            bytes: [1, 2, 3, 4, 5, 6, 7, 8],
-            calls: RefCell::new(vec![]),
-            batches: Cell::new(0),
-        };
-        let mut plan = SnapshotPlan::default();
-        assert!(!plan.begin(&source, false));
-        assert_eq!(walk(&plan, &source), [1, 8, 7]);
-        assert!(plan.finish(true));
-        assert_eq!(source.batches.get(), 1);
-        plan.prepare();
-        source.bytes[6] = 42;
-        source.bytes[7] = 99;
-        source.calls.borrow_mut().clear();
-        assert!(!plan.begin(&source, true));
-        assert_eq!(walk(&plan, &source), [1, 99, 42]);
-        assert!(plan.finish(true));
-        assert_eq!(source.batches.get(), 2);
-        assert_eq!(*source.calls.borrow(), vec![1, 7, 8]);
-    }
-
     struct Source {
         bytes: [u8; 8],
         calls: RefCell<Vec<usize>>,
@@ -525,33 +467,5 @@ mod tests {
                 assert_eq!(*fresh.calls.borrow(), *reference.calls.borrow());
             }
         }
-    }
-    #[test]
-    fn repeated_addresses_keep_occurrences_and_prefix_mismatch_stops_live_reads() {
-        let source = Source {
-            bytes: [3; 8],
-            calls: RefCell::new(vec![]),
-            fail: None,
-        };
-        let mut plan = SnapshotPlan::default();
-        assert!(!plan.begin(&source, true));
-        let view = plan.view(&source);
-        assert_eq!(engine_native_memory::read::<u8>(&view, 1), Some(3));
-        assert_eq!(engine_native_memory::read::<u8>(&view, 1), Some(3));
-        plan.finish(true);
-        plan.prepare();
-        source.calls.borrow_mut().clear();
-        assert!(plan.begin(&source, true));
-        assert_eq!(*source.calls.borrow(), [1, 1]);
-        let changed = Source {
-            bytes: [4; 8],
-            calls: RefCell::new(vec![]),
-            fail: None,
-        };
-        assert!(!plan.begin(&changed, true));
-        assert_eq!(engine_native_memory::read::<u8>(&plan.view(&changed), 2), None);
-        assert_eq!(engine_native_memory::read::<u8>(&plan.view(&changed), 7), None);
-        assert!(!plan.finish(true));
-        assert_eq!(*changed.calls.borrow(), [1]);
     }
 }

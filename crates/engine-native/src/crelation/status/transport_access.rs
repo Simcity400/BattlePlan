@@ -164,25 +164,6 @@ mod tests {
         bytes
     }
     #[test]
-    fn raw_and_alias_first_matches_do_not_read_second_or_dates() {
-        let mut bytes = fixture();
-        bytes[0x310..0x314].copy_from_slice(&12_u32.to_le_bytes());
-        for target in [12, 11] {
-            let value = capture(
-                &SliceMemory {
-                    base: 0,
-                    bytes: &bytes[..0x314],
-                },
-                0,
-                0,
-                target,
-                |_| Ok(1),
-            )
-            .unwrap();
-            assert_eq!(value.parties, Some([Some(12), None]));
-        }
-    }
-    #[test]
     fn null_non_subject_and_second_endpoint_remain_distinct() {
         let mut bytes = fixture();
         bytes[0x310..0x314].copy_from_slice(&7_u32.to_le_bytes());

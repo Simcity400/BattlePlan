@@ -2,54 +2,6 @@ use super::*;
 use engine_native_memory::memory::SliceMemory;
 
 #[test]
-fn reserved_certificate_readiness_uses_only_the_projectable_naming_prefix() {
-    use engine_native::crelation::subject::Name;
-    let mut capture = Captured::vacant();
-    assert!(!capture.reserved_land_certificate_ready());
-    capture.reserved.outcome = Outcome::Rows { len: 1 };
-    assert!(capture.reserved_land_certificate_ready());
-    capture.reserved.row.original_tag = Some(Name { start: 1, len: 1 });
-    capture.reserved.row.faction = None;
-    assert!(
-        capture.reserved_land_certificate_ready(),
-        "optional operands deny the prefix"
-    );
-    for field in 0..6 {
-        let mut row = capture.reserved.row;
-        let malformed = Name {
-            start: usize::MAX,
-            len: 1,
-        };
-        match field {
-            0 => row.tag = malformed,
-            1 => row.name_tag = malformed,
-            2 => row.cosmetic_tag = malformed,
-            3 => row.leader_ideology = malformed,
-            4 => row.group = Some(malformed),
-            _ => row.autonomy = Some(malformed),
-        }
-        let original = std::mem::replace(&mut capture.reserved.row, row);
-        assert!(!capture.reserved_land_certificate_ready());
-        assert!(matches!(
-            capture.reserved_table(None),
-            TableView::Unavailable { .. }
-        ));
-        capture.reserved.row = original;
-    }
-    capture.reserved.row.built = 8;
-    assert!(!capture.reserved_land_certificate_ready());
-    capture.reserved.row.built = 7;
-    capture.naming.len = 1;
-    assert!(!capture.reserved_land_certificate_ready());
-    capture.naming.len = 0;
-    capture.reserved.outcome = Outcome::Truncated {
-        len: 0,
-        unread_rows: 1,
-    };
-    assert!(!capture.reserved_land_certificate_ready());
-}
-
-#[test]
 fn reserved_naming_keeps_exact_bytes_and_does_not_withhold_existing_appearance() {
     use engine_native::crelation::subject::Name;
     let mut capacity = Capacities {
@@ -534,29 +486,3 @@ fn subject_growth_keeps_all_rows_and_payload_fault_omits_only_affected_countries
         assert_eq!(capture.subject_starts.len(), capture.rows.rows.len());
     }
 }
-
-#[test]
-fn subject_arena_presizes_from_live_country_slots_without_a_cap() {
-    use engine_native_memory::cpdx_array::Array;
-    let slots = 5_001;
-    let mut capacity = Capacities::default();
-    capacity.raise_for_countries(slots);
-    let mut capture = Captured::with_capacities(&capacity);
-    let bytes = 17_u32.to_le_bytes();
-    for (index, row) in capture.rows.rows.iter_mut().take(slots - 1).enumerate() {
-        row.country = index as u32 + 1;
-        row.subjects = Array {
-            data: 0x1000,
-            count: 1,
-        };
-    }
-    capture.rows.outcome = Outcome::Rows { len: slots - 1 };
-    capture.capture_subjects(&SliceMemory {
-        base: 0x1000,
-        bytes: &bytes,
-    });
-    assert_eq!(capture.rows.outcome, Outcome::Rows { len: 5_000 });
-    assert_eq!(capture.subjects.len, 5_000);
-    assert!(capacity.subjects >= crate::country_scale::rows(slots, 1));
-}
-

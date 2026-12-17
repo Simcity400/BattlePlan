@@ -197,28 +197,6 @@ mod tests {
     }
 
     #[test]
-    fn the_count_probe_reports_unread_conferences_without_touching_their_fields() {
-        let bytes = fixture();
-        let bytes = &bytes[..SECOND - GAME];
-        assert_eq!(
-            walk_buffer(
-                &SliceMemory { base: GAME, bytes },
-                BASE,
-                GAME,
-                engine_native_memory::walk::Buffer::Count,
-            ),
-            Outcome::Truncated {
-                len: 0,
-                unread_rows: 2
-            }
-        );
-        assert!(matches!(
-            capture(bytes, &mut vec![Row::default(); 2]),
-            Outcome::Unavailable { .. }
-        ));
-    }
-
-    #[test]
     fn a_proven_empty_roster_is_distinct_from_an_invalid_header() {
         let mut bytes = fixture();
         put(

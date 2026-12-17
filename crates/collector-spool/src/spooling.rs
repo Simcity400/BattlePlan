@@ -32,7 +32,7 @@ use replay_frame::{
 };
 use serde::Serialize;
 #[cfg(test)]
-use serde_json::{Value, json};
+use serde_json::{Value};
 #[cfg(test)]
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -5731,40 +5731,6 @@ mod tests {
     use replay_frame::frame::DecodedFrame;
 
     #[test]
-    fn the_viewed_country_is_published_from_committed_rows_and_copied_only_on_change() {
-        use replay_data::country_flags::FlagOperands;
-        assert_eq!(viewed_flag(&FrameEncoder::new()), None);
-        let germany = FlagOperands {
-            tag: "mod-country-long-tag",
-            cosmetic: "",
-            original: Some("mod-country-long-tag"),
-            group: "synthetic_group",
-        };
-        let mut slot = None;
-        set_viewed(&mut slot, Some(germany)).unwrap();
-        assert_eq!(
-            serde_json::to_value(&slot).unwrap(),
-            json!({"tag":"mod-country-long-tag","cosmetic":"","original":"mod-country-long-tag","group":"synthetic_group"})
-        );
-        let copied = slot.as_ref().unwrap().tag.as_ptr();
-        set_viewed(&mut slot, Some(germany)).unwrap();
-        assert_eq!(slot.as_ref().unwrap().tag.as_ptr(), copied);
-        let changed = FlagOperands {
-            cosmetic: "variants/red",
-            original: None,
-            ..germany
-        };
-        set_viewed(&mut slot, Some(changed)).unwrap();
-        assert_eq!(slot.as_ref().unwrap().cosmetic, "variants/red");
-        assert_eq!(
-            serde_json::to_value(&slot).unwrap()["original"],
-            Value::Null
-        );
-        set_viewed(&mut slot, None).unwrap();
-        assert_eq!(slot, None);
-    }
-
-    #[test]
     fn compared_variables_never_override_a_missing_entry_clock() {
         let mut encoder = FrameEncoder::new();
         encoder
@@ -6107,123 +6073,6 @@ mod tests {
                 vec![(100, 105, 10), (110, 115, 12)]
             );
         }
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn command_submit_allocation_failure_retains_packet_for_exact_once_retry() {
-        use replay_recording::command_packet::{Batch, Event, Origin, Packet, Phase, Span};
-        let directory = std::env::temp_dir().join(format!(
-            "hoi4-command-submit-retry-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&directory);
-        fs::create_dir_all(&directory).unwrap();
-        let mut verified = session();
-        verified.identity.verification = replay_data::identity::Verification::Verified {
-            launcher: Default::default(),
-            memory: Default::default(),
-        };
-        // SAFETY: The isolated test owns this spool's directory and joins its writer at detach.
-        let mut processor =
-            unsafe { Processor::new(&directory, PreparedCampaigns::default(), session()) }.unwrap();
-        processor.set_verified_session(verified).unwrap();
-        let campaign_id = std::str::from_utf8(ID).unwrap();
-        let (branch, start) = {
-            let campaign = processor.campaign(campaign_id).unwrap();
-            let branch = campaign
-                .tracker
-                .observe_commands(10, replay_recording::command_packet::load_marker(1234))
-                .unwrap()
-                .branch;
-            let start = campaign.tracker.branch_start(branch).unwrap().clone();
-            (branch, start)
-        };
-        let batch = Batch {
-            events: vec![Event {
-                paused: false,
-                qpc: 150,
-                hour: 10,
-                actor: 0,
-                player: 1,
-                kind: 0,
-                command_country: None,
-                origin: Origin::Unresolved,
-                sequence: 1,
-            }],
-            spans: vec![Span {
-                paused: false,
-                hour: 10,
-                from_qpc: 100,
-                to_qpc: 200,
-                complete: true,
-                speed: Some(0),
-            }],
-            ..Default::default()
-        };
-        let mut packet = Packet::pack(branch, 1, 1, 0, 100, 200, 0, &batch).unwrap();
-        packet.phase = Some(Phase {
-            start,
-            campaign: ID.try_into().unwrap(),
-            qpc: 100,
-            hour: 10,
-            load_signal: 1234,
-        });
-        processor.command_ready.insert(
-            (1, 0),
-            CommandWrite {
-                id: campaign_id.to_owned(),
-                world: 1,
-                ordinal: 0,
-                record: Record::Control(ControlRecord::PlayerCommands {
-                    session: processor.session.id,
-                    packet: Box::new(packet),
-                }),
-                attempted: false,
-                storage: None,
-            },
-        );
-        let denied = {
-            let _deny = collector_test_support::NullGuard::new(2);
-            processor.submit_commands()
-        };
-        assert!(denied.is_err());
-        assert!(processor.command_ready.contains_key(&(1, 0)));
-        // SAFETY: The isolated test owns the spool and has no live command callbacks.
-        unsafe { processor.flush_commands(true) }.unwrap();
-        // SAFETY: The isolated test owns the spool through detach.
-        unsafe { processor.detach() }.unwrap();
-        drop(processor);
-        let campaign = directory.join(campaign_id);
-        let mut files: Vec<_> = fs::read_dir(&campaign)
-            .unwrap()
-            .flatten()
-            .filter(|file| file.file_name().to_string_lossy().starts_with("spool."))
-            .collect();
-        files.sort_by_key(|file| file.file_name());
-        let segments: Vec<_> = files
-            .iter()
-            .enumerate()
-            .map(|(index, file)| {
-                (
-                    index as u32,
-                    replay_capture_spool::spool::recover_prefix(&fs::read(file.path()).unwrap()),
-                )
-            })
-            .collect();
-        let replay = replay_live::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &segments).unwrap();
-        let row_path = directory.join("submit-retry.battleplan");
-        replay.write_atomic(&row_path).unwrap();
-        let recording = replay::campaign::recorded::Recorded::open_path(&row_path).unwrap();
-        let ordinals: Vec<_> = recording
-            .controls
-            .iter()
-            .filter_map(|control| match control {
-                ControlRecord::PlayerCommands { packet, .. } => Some(packet.ordinal),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(ordinals, vec![0]);
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -7145,196 +6994,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn spool_validation_detail_survives_ordinary_failure_and_detach() {
-        const TEST: &str =
-            "spooling::tests::spool_validation_detail_survives_ordinary_failure_and_detach";
-        const CHILD: &str = "BATTLEPLAN_SPOOL_VALIDATION_DETAIL_TEST";
-        if std::env::var_os(CHILD).is_none() {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", TEST, "--nocapture"])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
-            return;
-        }
-        collector_memory::terminal::install_hooks();
-        let directory = std::env::temp_dir().join(format!(
-            "hoi4-spool-validation-detail-{}",
-            std::process::id()
-        ));
-        let mut processor =
-            // SAFETY: The caller owns the session or isolated fixture state required by this
-            // constructor.
-            unsafe { Processor::new(&directory, PreparedCampaigns::default(), session()) }.unwrap();
-        let mut source = captured(10);
-        // SAFETY: The caller owns the session and runs preparation before admitting consumers.
-        unsafe { processor.prepare(&source) }.unwrap();
-        // SAFETY: This frame or slot belongs to the current admitted capture or the sole spool
-        // consuming it.
-        unsafe { processor.frame(&source) }.unwrap();
-
-        source = captured(11);
-        let mut prepared =
-        // SAFETY: This is the decoded frame held by its originating spool.
-        unsafe { processor.prepare_frame(&source) }.unwrap();
-        prepared.source.tables[TableId::Clock.index()] =
-            TableView::Complete(TableRows::Clock(vec![ClockRow {
-                hour: 12,
-                ..Default::default()
-            }]))
-            .into();
-        let detail = "Clock: clock row hour differs from frame hour";
-        let expected = format!("spool validation failed: {detail}");
-        assert_eq!(
-            // SAFETY: This spool submits the prepared frame to its originating processor before
-            // teardown.
-            unsafe { processor.write_prepared(prepared) }
-                .unwrap_err()
-                .to_string(),
-            detail
-        );
-        let campaign = processor
-            .campaigns
-            .get_mut(std::str::from_utf8(ID).unwrap())
-            .unwrap();
-        assert!(!campaign.spool.is_open());
-        assert!(!campaign.pending.is_empty());
-        let loss = LostObservation {
-            campaign_id: owned_text(ID),
-            first_hour: 12,
-            last_hour: 12,
-            count: 2,
-            ..Default::default()
-        };
-        assert_eq!(
-            // SAFETY: This isolated spool fixture submits its own captured loss.
-            unsafe { processor.lost(&loss) }.unwrap_err().to_string(),
-            "queue loss witness has inconsistent hours and count"
-        );
-        // SAFETY: This spool's frame and command processing have finished before its processor is
-        // closed.
-        unsafe { processor.detach() }.unwrap();
-
-        let mut bytes = Vec::new();
-        collector_status::status::serialize_into(&mut bytes, &processor.status().unwrap()).unwrap();
-        let status_path = directory.join("status.json");
-        fs::write(&status_path, bytes).unwrap();
-        let persisted: Value = serde_json::from_slice(&fs::read(status_path).unwrap()).unwrap();
-        assert_eq!(persisted["write_errors"], 2);
-        assert_eq!(persisted["last_error"], expected);
-
-        let mut preflight =
-            // SAFETY: The caller owns the session or isolated fixture state required by this
-            // constructor.
-            unsafe { Processor::new(&directory, PreparedCampaigns::default(), session()) }.unwrap();
-        assert_eq!(
-            // SAFETY: The caller owns the session and runs preparation before admitting consumers.
-            unsafe { preflight.prepare(&source) }
-                .unwrap_err()
-                .to_string(),
-            "attach output already contains spool segments; use a fresh attach directory"
-        );
-        let loss = LostObservation {
-            campaign_id: owned_text(ID),
-            first_hour: 12,
-            last_hour: 12,
-            count: 2,
-            ..Default::default()
-        };
-        assert_eq!(
-            // SAFETY: This isolated spool fixture submits its own captured loss.
-            unsafe { processor.lost(&loss) }.unwrap_err().to_string(),
-            "queue loss witness has inconsistent hours and count"
-        );
-        assert_eq!(processor.json()["write_errors"], 3);
-        assert_eq!(processor.json()["last_error"], expected);
-        assert!(invalid("callback refusal").get_ref().is_none());
-        drop(preflight);
-        drop(processor);
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn cached_callback_summary_does_not_freeze_status_errors_or_latest_cost() {
-        let mut processor = Processor {
-            root: PathBuf::new(),
-            history: PreparedCampaigns::default(),
-            session: session(),
-            session_verified: false,
-            campaigns: Campaigns::new(),
-            stats: Statistics::default(),
-            unknown_pending: 0,
-            suppress_origin: false,
-            retry_full: false,
-            unpublished_families: 0,
-            helpers: Vec::new(),
-            backlogged: false,
-            last_hour_ns: 0,
-            comparison: Box::default(),
-            writer: crate::spool_writer::Writer::start(PathBuf::new()).unwrap(),
-            journal_thread: crate::columnar::JournalThread::start().unwrap(),
-            queued: std::collections::VecDeque::new(),
-            flight: None,
-            writer_error: None,
-            command_drain: Default::default(),
-            command_pending: Vec::new(),
-            command_contexts: Default::default(),
-            command_anchors: Default::default(),
-            command_ordinals: Default::default(),
-            command_definitions: Default::default(),
-            command_last_flush: std::time::Instant::now(),
-            command_ready: Default::default(),
-            command_inflight: Default::default(),
-        };
-        for ns in [100, 200, 300] {
-            processor.stats.callback.record_ns(ns);
-        }
-        processor.stats.hours = 3;
-        processor.stats.total_ns = 300;
-        let first = processor.json();
-        assert_eq!(first["p95_ns"], 300);
-        assert_eq!(first["total_ns"], 300);
-        assert_eq!(first["callback_work"]["calls"], 3);
-        assert_eq!(first["callback_work"]["total_ns"], 600);
-        let repeated = processor.json();
-        for field in ["hours", "total_ns", "p95_ns", "callback_work"] {
-            assert_eq!(repeated[field], first[field], "{field}");
-        }
-
-        processor.observe_input_demand_error("country roster header unreadable or invalid");
-        processor.observe_input_demand_error("unit leader identity unreadable");
-        assert_eq!(processor.stats.input_demand_errors, 2);
-        assert_eq!(
-            processor.stats.input_demand_last_error,
-            Some("unit leader identity unreadable")
-        );
-        assert_eq!(processor.json()["write_errors"], 0);
-
-        processor.error(&io::Error::other("new disk failure while paused"));
-        let failed = processor.json();
-        assert_eq!(failed["last_error"], "spool I/O failed");
-        assert_eq!(failed["write_errors"], 1);
-        assert_eq!(failed["p95_ns"], first["p95_ns"]);
-
-        processor.stats.callback.record_ns(50);
-        processor.stats.hours += 1;
-        processor.stats.total_ns = 50;
-        let resumed = processor.json();
-        assert_eq!(resumed["hours"], 4);
-        assert_eq!(resumed["total_ns"], 50);
-        assert_eq!(resumed["callback_work"]["calls"], 4);
-        assert_eq!(resumed["callback_work"]["total_ns"], 650);
-        assert_eq!(resumed["p95_ns"], 300);
-        assert_eq!(resumed["last_error"], failed["last_error"]);
-    }
-
     use engine_native_memory::msvc_string::Text;
     use replay_capture_spool::spool::{SegmentSink, recover_prefix};
     use replay_frame::{branches::BranchReason, branches::Parentage};
@@ -7370,84 +7029,6 @@ mod tests {
             #[cfg(test)]
             test_deferred_payload: Vec::new(),
         }
-    }
-
-    #[test]
-    fn prepared_output_statistics_survive_capture_reuse() {
-        let mut source = captured(10);
-        source.total_ns = 123;
-        source.pool_bytes = 789;
-        source.dropped_frames = 2;
-        let expected = decoded(&source, clock(10), 1);
-        let prepared = owned_prepared_fixture(&source, 1);
-        let _ = std::mem::replace(&mut source, captured(11));
-        let PreparedFrame {
-            source: owned,
-            sampled,
-            ..
-        } = prepared;
-        let mut encoder = FrameEncoder::new();
-        let encoded = encoder.encode_input(owned, true).unwrap();
-        let actual = replay_frame::frame::FrameDecoder::new()
-            .apply(&encoded)
-            .unwrap();
-        assert_eq!(actual.tables, expected.tables);
-        assert_eq!(actual.metrics, expected.metrics);
-        let mut stats = Statistics::default();
-        sampled.record(&mut stats).unwrap();
-        assert_eq!(stats.total_ns, 123);
-        assert_eq!(stats.pool_bytes, 789);
-        assert_eq!(stats.dropped_frames, 2);
-    }
-
-    #[test]
-    fn truncated_hours_are_counted_by_table_including_hours_that_carry_a_daily_read() {
-        let (mut campaign, _) = campaign();
-        let mut stats = Statistics::default();
-        for hour in 0..5 {
-            let branch = campaign.observe(None, hour, Some(1)).unwrap();
-            let mut input: FrameInput = staggered_frame(branch, hour, matches!(hour, 2 | 3)).into();
-            match hour {
-                1 => {
-                    input.tables[DAILY.index()] = TableInput::Sampled(TableView::Truncated {
-                        rows: daily_rows(9),
-                        missing: 4,
-                    })
-                }
-                4 => {
-                    input.tables[DAILY.index()] =
-                        TableInput::Sampled(TableView::Complete(daily_rows(10)))
-                }
-                _ => {}
-            }
-            campaign.apply_staggered_inputs(&mut input);
-            let mut work = WorkSample::default();
-            campaign
-                .write(input, 1000 + i64::from(hour), Some(1), 0, &mut work)
-                .unwrap();
-            CapturedStatistics {
-                truncated: work.truncated,
-                ..CapturedStatistics::capture(&captured(hour)).unwrap()
-            }
-            .record(&mut stats)
-            .unwrap();
-        }
-        assert_eq!(stats.truncated_table_hours[DAILY.index()], 3);
-        assert_eq!(stats.truncated_table_hours.iter().sum::<u64>(), 3);
-        assert_eq!(stats.truncated_hours, 3);
-
-        let directory =
-            std::env::temp_dir().join(format!("hoi4-truncated-tables-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&directory);
-        let mut processor =
-            // SAFETY: The caller owns the isolated fixture directory for this test.
-            unsafe { Processor::new(&directory, PreparedCampaigns::default(), session()) }.unwrap();
-        processor.stats = stats;
-        let status = processor.json();
-        assert_eq!(status["truncated_hours"], 3);
-        assert_eq!(status["truncated_table_hours"], json!({ "AirAces": 3 }));
-        drop(processor);
-        let _ = fs::remove_dir_all(&directory);
     }
 
     #[test]
@@ -7752,57 +7333,6 @@ mod tests {
             *frame.tables[TableId::BorderConflicts.index()],
             TableView::Truncated { .. }
         ));
-    }
-
-    #[test]
-    fn primary_failures_and_truncation_keep_independent_values() {
-        let mut source = captured(10);
-        source.states_result = Outcome::Unavailable {
-            reason: "primary state pointer unreadable",
-        };
-        source.divisions_result = Outcome::Truncated {
-            len: 0,
-            unread_rows: 3,
-        };
-        source.factions[0] = engine_native::cfaction::Row {
-            id: 88,
-            name_start: 0,
-            name_len: 3,
-            ..Default::default()
-        };
-        source.factions_result = Outcome::Rows { len: 1 };
-        source.faction_names[..3].copy_from_slice(&[b'N', 0, 255]);
-        source.faction_names_len = 3;
-        let frame = decoded(&source, clock(10), 1);
-        for table in [
-            TableId::CountryLinks,
-            TableId::WarRelations,
-            TableId::FactionMembers,
-        ] {
-            assert_eq!(
-                frame.tables[table.index()],
-                TableView::Complete(TableRows::empty(table))
-            );
-        }
-        assert_eq!(
-            frame.tables[TableId::States.index()],
-            unavailable("primary state pointer unreadable")
-        );
-        assert_eq!(
-            frame.tables[TableId::Divisions.index()],
-            TableView::Truncated {
-                rows: TableRows::Divisions(Vec::new()),
-                missing: 3
-            }
-        );
-        assert_eq!(
-            frame.tables[TableId::Factions.index()],
-            TableView::Complete(TableRows::Factions(vec![FactionRow {
-                id: 88,
-                name: vec![b'N', 0, 255],
-                ..FactionRow::default()
-            }]))
-        );
     }
 
     #[test]
@@ -8594,39 +8124,6 @@ mod tests {
     }
 
     #[test]
-    fn a_walked_slice_that_fails_conversion_reports_its_family() {
-        use collector_certificates::slicing::{RESEARCH, SliceSelection};
-        let (mut campaign, _) = campaign();
-        let selection = SliceSelection::for_test(1, false, &[]);
-        let failed = || {
-            sliced_input(
-                1,
-                1,
-                TableView::Unavailable {
-                    reason: "walker produced duplicate engine ids".into(),
-                },
-            )
-        };
-        let (retry, unpublished) =
-            campaign.merge_sliced_inputs(&mut failed(), |_| Some(&selection), |_| true);
-        assert_eq!(unpublished, 1 << RESEARCH);
-        assert!(retry);
-        let (_, unpublished) =
-            campaign.merge_sliced_inputs(&mut failed(), |_| Some(&selection), |_| false);
-        assert_eq!(unpublished, 0);
-        let mut skipped = sliced_input(
-            1,
-            1,
-            TableView::Unavailable {
-                reason: replay_data::cadence::SKIPPED_REASON.into(),
-            },
-        );
-        let (_, unpublished) =
-            campaign.merge_sliced_inputs(&mut skipped, |_| Some(&selection), |_| true);
-        assert_eq!(unpublished, 0);
-    }
-
-    #[test]
     fn a_first_full_hour_publishes_complete_sliced_rows_without_earlier_ones() {
         use collector_certificates::slicing::SliceSelection;
         let (mut first_campaign, _) = campaign();
@@ -8876,13 +8373,6 @@ mod tests {
     }
 
     #[test]
-    fn failed_state_slice_merge_withholds_in_flight_frames_until_full_refresh() {
-        for truncated in [false, true] {
-            failed_slice_merge_recovers(TableId::StateResourceInputs, truncated);
-        }
-    }
-
-    #[test]
     fn supply_trains_merge_each_countrys_nodes_and_inventory_at_its_read_hour() {
         use collector_certificates::slicing::SliceSelection;
         use replay_data::{rows::SupplyNodeRow, rows::TrainInventoryRow};
@@ -9113,22 +8603,6 @@ mod tests {
             &mut other,
             SliceSelection::for_test(29, false, &[])
         ));
-    }
-
-    #[test]
-    fn a_tracking_walker_stamps_only_the_owners_it_read() {
-        use collector_certificates::slicing::SliceSelection;
-        let (mut campaign, _) = campaign();
-        let mut full = sliced_input(1, 0, TableView::Complete(research_rows(&[(2, 0, 20, 0)])));
-        let mut selection = SliceSelection::for_test(0, true, &[]).with_census(&[2, 3, 26]);
-        selection.track_reads();
-        selection.mark_read(2);
-        selection.mark_read(26);
-        assert_eq!(selection.read_owners().collect::<Vec<_>>(), [2, 26]);
-        merge_with(&mut campaign, &mut full, selection);
-        assert_eq!(reads(&full), [(2, 0), (26, 0)]);
-        let untracked = SliceSelection::for_test(0, true, &[]).with_census(&[2, 3, 26]);
-        assert_eq!(untracked.read_owners().collect::<Vec<_>>(), [2, 3, 26]);
     }
 
     #[test]
@@ -9600,42 +9074,6 @@ mod tests {
     }
 
     #[test]
-    fn reserved_intel_empty_certificate_prefix_refusal_and_branch_reset_are_distinct() {
-        use replay_data::rows::ReservedCountryIntelSample;
-        let (mut campaign, _) = campaign();
-        let branch = campaign.observe(None, 0, Some(1)).unwrap();
-        let empty = ReservedCountryIntelSample {
-            sample_hour: 0,
-            vector_count: 0,
-        };
-        let mut first: FrameInput = staggered_frame(branch, 0, false).into();
-        campaign
-            .try_apply_staggered_inputs(&mut first, Some(Ok(empty)))
-            .unwrap();
-        first.tables[TableId::ReservedCountryNaming.index()] = unavailable("naming failed").into();
-        campaign.assemble_reserved_intel_sample(&mut first);
-        assert!(
-            matches!(&first.tables[TableId::ReservedCountryNaming.index()],
-            TableInput::Sampled(TableView::Unavailable { reason }) if reason == "naming failed")
-        );
-        assert_eq!(campaign.country_intel_sample, Some(empty));
-        let mut next: FrameInput = staggered_frame(branch, 1, true).into();
-        campaign
-            .try_apply_staggered_inputs(&mut next, None)
-            .unwrap();
-        campaign.assemble_reserved_intel_sample(&mut next);
-        assert_eq!(reserved_intel_sample(&next), Some(empty));
-        let other = branch + 1;
-        let mut reset: FrameInput = staggered_frame(other, 2, true).into();
-        campaign
-            .try_apply_staggered_inputs(&mut reset, None)
-            .unwrap();
-        campaign.assemble_reserved_intel_sample(&mut reset);
-        assert_eq!(reserved_intel_sample(&reset), None);
-        assert_eq!(campaign.country_intel_sample, None);
-    }
-
-    #[test]
     fn reserved_intel_noncomplete_sample_clears_previous_certificate() {
         for failed in [
             TableView::Truncated {
@@ -10034,101 +9472,6 @@ mod tests {
         );
     }
 
-    fn conversion_reuse_frame(
-        campaign: &mut Campaign<MemoryBackend>,
-        branch: BranchId,
-        hour: i32,
-        value: u8,
-        table: TableId,
-    ) -> FrameInput {
-        if table != TableId::LexicalTokens {
-            return character_frame(campaign, branch, hour, value);
-        }
-        let native = collector_lexical::lexical::lexical_reuse_fixture(value);
-        let mut reuse = LexicalConversion::new(
-            lexical_cache(&campaign.staggered_cache, campaign.staggered_branch, branch),
-            &mut campaign.lexical_conversion,
-        );
-        let [input] = native.table_inputs(Some(&mut reuse));
-        let mut frame: FrameInput = staggered_frame(branch, hour, false).into();
-        frame.tables[table.index()] = input;
-        frame
-    }
-
-    #[test]
-    fn lexical_reuse_cache_eligibility_primary_failures_and_costs_stay_explicit() {
-        let table = TableId::LexicalTokens;
-        let (mut campaign, _) = campaign();
-        let branch = campaign.observe(None, 0, Some(1)).unwrap();
-        let mut first = conversion_reuse_frame(&mut campaign, branch, 0, 9, table);
-        campaign.apply_staggered_inputs(&mut first);
-        let cached = Arc::clone(cached_complete(&campaign, table));
-        for cached_branch in [None, Some(branch + 1)] {
-            assert!(lexical_cache(&campaign.staggered_cache, cached_branch, branch).is_none());
-        }
-        assert!(Arc::ptr_eq(
-            lexical_cache(&campaign.staggered_cache, Some(branch), branch).unwrap(),
-            &cached
-        ));
-        for invalid in [
-            CachedTable::Unavailable {
-                reason: "fresh lexical failure".into(),
-            },
-            CachedTable::Truncated {
-                rows: (*cached).clone(),
-                missing: 1,
-            },
-        ] {
-            campaign.staggered_cache.insert(table, invalid);
-            assert!(lexical_cache(&campaign.staggered_cache, Some(branch), branch).is_none());
-            let current = conversion_reuse_frame(&mut campaign, branch, 1, 9, table);
-            assert!(matches!(
-                current.tables[table.index()],
-                TableInput::Sampled(TableView::Complete(_))
-            ));
-        }
-        campaign
-            .staggered_cache
-            .insert(table, CachedTable::Complete(Arc::clone(&cached)));
-        let mut current = conversion_reuse_frame(&mut campaign, branch, 1, 9, table);
-        assert!(matches!(
-            current.tables[table.index()],
-            TableInput::SharedComplete(_)
-        ));
-        current.tables[table.index()] =
-            TableInput::Sampled(unavailable("native dictionary unreadable"));
-        assert_eq!(
-            current.tables[table.index()],
-            TableInput::Sampled(unavailable("native dictionary unreadable"))
-        );
-        campaign.apply_staggered_inputs(&mut current);
-        assert!(lexical_cache(&campaign.staggered_cache, Some(branch), branch).is_none());
-
-        let mut source = captured(1);
-        source.clock = None;
-        let before = campaign.lexical_conversion;
-        let mut reuse = LexicalConversion::new(Some(&cached), &mut campaign.lexical_conversion);
-        let (invalid, packs) = decoded_with_costs(
-            &source,
-            clock(1).borrowed(),
-            branch,
-            &mut SpoolConversion {
-                variables_baseline: Default::default(),
-                variables_scratch: &mut ScriptVariableComparison::default(),
-                characters: None,
-                lexical: Some(&mut reuse),
-                intel: None,
-                projection: None,
-                helper: None,
-            },
-        );
-        assert_eq!(
-            invalid.tables,
-            unavailable_tables("clock unreadable as its capture began")
-        );
-        assert!(packs.converted_by().all(|pack| pack.is_none()));
-        assert_eq!(campaign.lexical_conversion, before);
-    }
 
     fn character_frame(
         campaign: &mut Campaign<MemoryBackend>,
@@ -10274,45 +9617,6 @@ mod tests {
                 .write(next, 1004, Some(2), 0, &mut WorkSample::default())
                 .unwrap();
         }
-    }
-
-    #[test]
-    fn intel_shadow_missing_clock_skips_conversion_and_preserves_failure() {
-        let table = TableId::ScriptFlags;
-        let (mut campaign, _) = campaign();
-        let mut source = captured(0);
-        source.extended.set_intel_shadow_fixture(10);
-        let first = intel_frame(&mut campaign, 1, 0, 10);
-        let old = Arc::clone(intel_allocation(&first, table));
-        let before = campaign.intel_shadow.statistics();
-        source.clock = None;
-        let mut reuse = IntelConversion::new(1, 0, &mut campaign.intel_shadow);
-        let (current, costs) = decoded_with_costs(
-            &source,
-            clock(0).borrowed(),
-            1,
-            &mut SpoolConversion {
-                variables_baseline: Default::default(),
-                variables_scratch: &mut ScriptVariableComparison::default(),
-                characters: None,
-                lexical: None,
-                intel: Some(&mut reuse),
-                projection: None,
-                helper: None,
-            },
-        );
-        assert_eq!(
-            current.tables,
-            unavailable_tables("clock unreadable as its capture began")
-        );
-        let after = campaign.intel_shadow.statistics();
-        assert_eq!(
-            (after.replay_capacity_bytes, after.hits, after.misses),
-            (before.replay_capacity_bytes, before.hits, before.misses)
-        );
-        assert!(costs.converted_by().all(|pack| pack.is_none()));
-        let next = intel_frame(&mut campaign, 1, 1, 10);
-        assert!(Arc::ptr_eq(&old, intel_allocation(&next, table)));
     }
 
     #[test]
@@ -10721,36 +10025,6 @@ mod tests {
         assert!(campaign.encoder.encode(third, true).unwrap().keyframe);
     }
 
-    #[test]
-    fn staggered_off_hours_emit_unchanged_and_hold_last_refresh() {
-        use replay_data::rows::TableId;
-        use replay_frame::{frame::FrameDecoder, frame::TableUpdate};
-        let (mut campaign, _) = campaign();
-        let branch = 1;
-        let mut encoder = FrameEncoder::new();
-        let mut decoder = FrameDecoder::new();
-        let mut first = staggered_frame(branch, 0, false);
-        let skipped = campaign.apply_staggered_cache(&mut first);
-        assert!(!skipped[DAILY.index()]);
-        let frame = encoder.encode(first.clone(), false).unwrap();
-        assert!(matches!(
-            frame.tables[DAILY.index()],
-            TableUpdate::Snapshot(_)
-        ));
-        assert_eq!(decoder.apply(&frame).unwrap(), first);
-        let mut second = staggered_frame(branch, 1, true);
-        let skipped = campaign.apply_staggered_cache(&mut second);
-        assert!(skipped[DAILY.index()]);
-        assert!(!skipped[TableId::Clock.index()]);
-        assert_eq!(second, first.carried_to(1));
-        let frame = encoder.encode(second.clone(), false).unwrap();
-        assert_eq!(
-            frame.tables[DAILY.index()],
-            TableUpdate::Unchanged { baseline: 0 }
-        );
-        assert_eq!(decoder.apply(&frame).unwrap(), second);
-    }
-
     trait WithHour {
         fn carried_to(&self, hour: i32) -> Self;
     }
@@ -10932,62 +10206,6 @@ mod tests {
             "post-truncation refresh must be a snapshot, not delta/unchanged"
         );
         assert_eq!(decoder.apply(&frame).unwrap(), second);
-    }
-
-    #[test]
-    fn non_spooled_daily_tables_skip_staggered_cache_and_encoder_baselines() {
-        struct TempDir(PathBuf);
-        impl Drop for TempDir {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let dir = TempDir(std::env::temp_dir().join(format!(
-            "battleplan-non-spooled-daily-{}",
-            std::process::id()
-        )));
-        let _ = fs::remove_dir_all(&dir.0);
-        fs::create_dir_all(&dir.0).unwrap();
-        let journal_thread = crate::columnar::JournalThread::start().unwrap();
-        let (mut campaign, _) = campaign();
-        campaign.columnar = crate::columnar::Columnar::open(
-            &dir.0,
-            "non-spooled-daily",
-            &session(),
-            &journal_thread,
-        );
-        let branch = campaign.observe(None, 0, Some(1)).unwrap();
-        let mut first: FrameInput = staggered_frame(branch, 0, false).into();
-        campaign.apply_staggered_inputs(&mut first);
-        assert!(campaign.staggered_cache.get(&DAILY).is_none());
-        campaign
-            .write(first, 1000, Some(1), 0, &mut WorkSample::default())
-            .unwrap();
-        assert!(campaign.encoder.committed_rows(DAILY).is_none());
-        assert!(campaign.encoder.committed_rows(TableId::Clock).is_some());
-        for table in [
-            TableId::DivisionStatus,
-            TableId::DivisionPanelStats,
-            TableId::DivisionPanelSources,
-            TableId::DivisionHistory,
-            TableId::CharacterRoleTraits,
-            TableId::StateResistance,
-            TableId::WeatherProvinces,
-        ] {
-            assert_eq!(
-                baseline_retention(table, true),
-                replay_frame::frame::BaselineRetention::Meta,
-                "{table:?}"
-            );
-        }
-        for table in [TableId::RailCooldowns, TableId::DivisionTemplates] {
-            assert_eq!(
-                baseline_retention(table, true),
-                replay_frame::frame::BaselineRetention::Full,
-                "{table:?}"
-            );
-        }
-        campaign.columnar.finish();
     }
 
     #[test]

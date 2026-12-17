@@ -134,10 +134,6 @@ impl NamingPart {
         self.failed = true;
     }
 
-    #[cfg(test)]
-    pub(super) fn forget_staging(&mut self) {
-        self.keeps = Vec::new();
-    }
 
     #[cfg(test)]
     pub(super) fn named(&self) -> Option<usize> {

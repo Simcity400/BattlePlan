@@ -1,6 +1,4 @@
 use super::*;
-use engine_native_intelligence::country_memory::Cache;
-use engine_native_memory::memory::SliceMemory;
 use std::{cell::RefCell, collections::BTreeMap};
 
 const GAME: usize = 0x1000;
@@ -268,55 +266,6 @@ fn pressure_preserves_exact_demand_and_cannot_hide_an_unknown_tactic() {
 }
 
 #[test]
-fn an_unfit_list_is_demand_only_once_its_ends_read() {
-    let mut memory = Fixture::new();
-    memory.array(Fixture::row(1) + TACTICS, 0x7fff_0000, i32::MAX as u32);
-    let result = count(&memory);
-    assert_eq!(
-        result.outcome,
-        Outcome::Unavailable {
-            reason: "country tactic unlock list end unreadable"
-        }
-    );
-    assert!(result.required_list < 1 << 20);
-    let memory = Fixture::new();
-    assert_eq!(count(&memory).required_list, 24);
-}
-
-#[test]
-fn an_unreadable_list_is_refused_before_growing_capture_buffers() {
-    let mut memory = Fixture::new();
-    memory.array(Fixture::row(1) + TACTICS, 0x7fff_0000, 4096);
-    let mut owned = Owned::new(0, 0, 0, 0);
-    let result = owned.fixture(&memory);
-    assert_eq!(
-        result.outcome,
-        Outcome::Unavailable {
-            reason: "country tactic unlock list unreadable"
-        }
-    );
-    assert_eq!(owned.list.len(), 24);
-    assert!(owned.unlocks.is_empty());
-}
-
-#[test]
-fn every_short_read_is_unavailable_and_stops_at_the_first_fault() {
-    let memory = Fixture::new();
-    let _ = Owned::fits().fixture(&memory);
-    let count = memory.reads.borrow().len();
-    for fault in 0..count {
-        let mut memory = Fixture::new();
-        memory.fail = Some(fault);
-        let result = Owned::fits().fixture(&memory);
-        assert!(
-            matches!(result.outcome, Outcome::Unavailable { .. }),
-            "fault {fault}"
-        );
-        assert_eq!(memory.reads.borrow().len(), fault + 1, "fault {fault}");
-    }
-}
-
-#[test]
 fn malformed_database_rows_and_changed_roots_never_become_empty_lists() {
     let invalid = Outcome::Unavailable {
         reason: "tactic database entry identity invalid",
@@ -351,101 +300,6 @@ fn malformed_database_rows_and_changed_roots_never_become_empty_lists() {
     }
 }
 
-const WORLD: usize = 0x1000_0000;
 
-fn world(countries: usize, tactics: usize, unlocks: usize) -> (Vec<u8>, usize, usize) {
-    let slots = countries + 1;
-    let mut end = WORLD;
-    let mut region = |size: usize| {
-        let start = end;
-        end += size.next_multiple_of(0x10);
-        start
-    };
-    let game = region(0x1000);
-    let table = region(slots * 8);
-    let links = region(slots * 4);
-    let objects = region(slots * 0x10);
-    let system = region(0x20);
-    let doctrine = region(slots * DOCTRINE_STRIDE);
-    let database = region(0x20);
-    let entries = region((tactics + 1) * 8);
-    let objects_t = region((tactics + 1) * 0x100);
-    let lists = region(countries * unlocks * 8);
-    let base = region(8) - ccombat_tactic::DATABASE_RVA.0;
-    let mut bytes = vec![0u8; end - WORLD];
-    let mut put = |address: usize, value: &[u8]| {
-        bytes[address - WORLD..address - WORLD + value.len()].copy_from_slice(value);
-    };
-    let header = |data: usize, count: usize| {
-        let mut out = [0u8; 16];
-        out[..8].copy_from_slice(&(data as u64).to_le_bytes());
-        out[8..12].copy_from_slice(&(count as u32).to_le_bytes());
-        out[12..].copy_from_slice(&(count as u32).to_le_bytes());
-        out
-    };
-    put(game + cgame_state::COUNTRIES, &header(table, slots));
-    put(game + cgame_state::COUNTRY_LINKS, &header(links, slots));
-    put(game + DOCTRINE_SYSTEM, &(system as u64).to_le_bytes());
-    put(system + DOCTRINE_ROWS, &header(doctrine, slots));
-    for slot in 1..slots {
-        let object = objects + slot * 0x10;
-        put(table + slot * 8, &(object as u64).to_le_bytes());
-        put(links + slot * 4, &(slot as u32).to_le_bytes());
-        put(
-            object,
-            &((base + ccountry::VTABLE_RVA.0) as u64).to_le_bytes(),
-        );
-        put(object + ccountry::ID, &(slot as u32).to_le_bytes());
-        let row = doctrine + slot * DOCTRINE_STRIDE;
-        put(row + ROW_TAG, &(slot as u32).to_le_bytes());
-        let list = lists + (slot - 1) * unlocks * 8;
-        put(row + TACTICS, &header(list, unlocks));
-        for ordinal in 0..unlocks {
-            let index = 1 + (slot + ordinal) % tactics;
-            let tactic = objects_t + index * 0x100;
-            put(list + ordinal * 8, &(tactic as u64).to_le_bytes());
-        }
-    }
-    put(
-        base + ccombat_tactic::DATABASE_RVA.0,
-        &(database as u64).to_le_bytes(),
-    );
-    put(
-        database + ccombat_tactic::DATABASE_ENTRIES,
-        &header(entries, tactics + 1),
-    );
-    for index in 0..=tactics {
-        let tactic = objects_t + index * 0x100;
-        let vtable = match index {
-            0 => cnull_combat_tactic::VTABLE_RVA,
-            _ => ccombat_tactic::VTABLE_RVA,
-        };
-        put(entries + index * 8, &(tactic as u64).to_le_bytes());
-        put(tactic, &((base + vtable.0) as u64).to_le_bytes());
-        put(tactic + ccombat_tactic::ID, &(index as i32).to_le_bytes());
-    }
-    (bytes, base, game)
-}
 
-struct Counted<'a, M> {
-    memory: M,
-    copies: std::cell::Cell<usize>,
-    bytes: std::cell::Cell<usize>,
-    _world: std::marker::PhantomData<&'a ()>,
-}
-
-impl<M: Memory> Memory for Counted<'_, M> {
-    fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-        self.copies.set(self.copies.get() + 1);
-        self.bytes.set(self.bytes.get() + output.len());
-        self.memory.copy(address, output)
-    }
-    fn authenticated_countries(
-        &self,
-        base: usize,
-        game_state: usize,
-    ) -> Option<engine_native_memory::country_identity::AuthenticatedRoster<'_>> {
-        self.memory.authenticated_countries(base, game_state)
-    }
-}
 

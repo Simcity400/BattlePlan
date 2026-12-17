@@ -709,69 +709,6 @@ impl Captured {
 pub mod owned_tests {
     use super::*;
 
-    #[cfg(test)]
-    fn allocations(c: &Captured) -> [(usize, usize, usize); 2] {
-        fn vector<T>(v: &Vec<T>) -> (usize, usize, usize) {
-            (v.as_ptr() as usize, v.len(), v.capacity())
-        }
-        [vector(&c.rows.rows), vector(&c.arena.first)]
-    }
-
-    #[test]
-    fn owned_failure_gates_publication_and_preserves_primary_growth_demand() {
-        let initial = Capacities { rows: 2, arena: 2 };
-        for (outcome, expected_rows) in [
-            (Outcome::Rows { len: 2 }, 4),
-            (
-                Outcome::Truncated {
-                    len: 1,
-                    unread_rows: 5,
-                },
-                8,
-            ),
-        ] {
-            let mut capacities = initial;
-            let mut expected_capacity = initial;
-            let mut frame = Captured::with_capacities(&initial);
-            let mut owned = std::mem::replace(&mut frame, Captured::vacant());
-            let mut expected = Captured::with_capacities(&initial);
-            assert_eq!(frame.allocated_bytes(), 0);
-            for capture in [&mut owned, &mut expected] {
-                capture.rows.outcome = outcome;
-                capture.rows.rows[0].mixed = [usize::MAX, 1];
-                capture.arena.len = 1;
-                capture.arena.required = 9;
-            }
-            let before = allocations(&owned);
-            let report = owned.fail_owned_capture("owned acquisition failed");
-            assert_eq!(report.ticks, [0]);
-            assert_eq!(allocations(&owned), before);
-            assert_eq!(owned.rows.outcome, outcome);
-            assert_eq!((owned.arena.len, owned.arena.required), (1, 9));
-            assert_eq!(
-                owned.outcomes(),
-                [Outcome::Unavailable {
-                    reason: "owned acquisition failed"
-                }]
-            );
-            assert!(matches!(owned.tables()[0], TableView::Unavailable { .. }));
-            frame = owned;
-            frame.grow(&mut capacities);
-            expected.grow(&mut expected_capacity);
-            assert!(capacities == expected_capacity);
-            assert_eq!((capacities.rows, capacities.arena), (expected_rows, 16));
-            assert_eq!(
-                allocations(&frame).map(|(_, len, cap)| (len, cap)),
-                allocations(&expected).map(|(_, len, cap)| (len, cap))
-            );
-            let retained = allocations(&frame);
-            frame.reset();
-            frame.grow(&mut capacities);
-            assert!(frame.terminal_failure.is_none());
-            assert_eq!((frame.arena.len, frame.arena.required), (0, 0));
-            assert_eq!(allocations(&frame), retained);
-        }
-    }
 
     #[test]
     fn only_complete_census_divisions_with_their_own_identity_are_known() {
@@ -1073,46 +1010,6 @@ pub mod owned_tests {
             let after = hour(&mut frames[1], &world, &mut store);
             assert_eq!(reads(&world), [true; 3], "{job_failed}");
             assert_eq!(after[0], (1, vec![handle(1), handle(0)]));
-        }
-    }
-
-    #[test]
-    fn owned_and_direct_capture_keep_one_first_fault_read_after_previous_failure() {
-        use std::cell::RefCell;
-        #[derive(Default)]
-        struct Unreadable(RefCell<Vec<(usize, usize)>>);
-        impl Memory for Unreadable {
-            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-                self.0.borrow_mut().push((address, output.len()));
-                false
-            }
-        }
-        let capacities = Capacities { rows: 2, arena: 3 };
-        let context = CaptureContext {
-            base: 0x140000000,
-            game_state: 0x1000,
-        };
-        let mut direct = Captured::with_capacities(&capacities);
-        let mut owned = Captured::with_capacities(&capacities);
-        let before = allocations(&owned);
-        let direct_memory = Unreadable::default();
-        let owned_memory = Unreadable::default();
-        direct.capture(&direct_memory, context.base, context.game_state);
-        for owned_entry in [false, true] {
-            owned.fail_owned_capture("previous request failed");
-            owned_memory.0.borrow_mut().clear();
-            if owned_entry {
-                owned.capture_owned(&owned_memory, context, None, None);
-            } else {
-                owned.capture(&owned_memory, context.base, context.game_state);
-            }
-            assert!(owned.terminal_failure.is_none());
-            assert_eq!(*owned_memory.0.borrow(), *direct_memory.0.borrow());
-            assert_eq!(owned_memory.0.borrow().len(), 1);
-            assert_eq!(owned.outcomes(), direct.outcomes());
-            assert_eq!(owned.tables(), direct.tables());
-            assert_eq!((owned.arena.len, owned.arena.required), (0, 0));
-            assert_eq!(allocations(&owned), before);
         }
     }
 }

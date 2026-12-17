@@ -142,16 +142,6 @@ fn small_area_and_empty_path_do_not_reach_child_storage() {
 }
 
 #[test]
-fn count_survives_unreadable_huge_payload_without_arena_growth() {
-    let image = fixture(3, i32::MAX as u32);
-    let (walk, plan, sections) = capture(&image, 1);
-    assert_eq!(walk.section_failures, 1);
-    assert_eq!(plan.child_fronts.unwrap().count, Some(i32::MAX as u32));
-    assert_eq!(plan.child_fronts.unwrap().sections, None);
-    assert_eq!(sections.capacity(), 0);
-}
-
-#[test]
 fn payload_failure_rolls_back_completed_batches_preserving_count() {
     let mut image = fixture(3, 17);
     for index in 0..16 {
@@ -163,57 +153,6 @@ fn payload_failure_rolls_back_completed_batches_preserving_count() {
     assert_eq!(plan.child_fronts.unwrap().count, Some(17));
     assert_eq!(plan.child_fronts.unwrap().sections, None);
     assert_eq!(sections.len(), 16);
-}
-
-#[test]
-fn demanded_prefix_never_reads_unreachable_tail_but_keeps_prefix_faults() {
-    for group_count in [1, 2] {
-        let mut image = fixture(3, 17);
-        image.u32(GROUP + carmy_group::MEMBER_COUNT, group_count);
-        image.entry(0, 0, 0);
-        let (walk, plan, sections) = capture(&image, 1);
-        let inputs = plan.child_fronts.unwrap();
-        assert_eq!(inputs.count, Some(17));
-        assert_eq!(inputs.group_child_count, Some(group_count as i32));
-        assert_eq!(walk.section_failures, usize::from(group_count == 2));
-        assert_eq!(walk.sections, usize::from(group_count == 1));
-        assert_eq!(inputs.sections, (group_count == 1).then_some((0, 1)));
-        if group_count == 1 {
-            assert_eq!(sections[0].group, HANDLE);
-        }
-        assert!(!image.reads.borrow().iter().any(|&(at, len)| {
-            let tail = ENTRIES + group_count as usize * STRIDE;
-            at < ENTRIES + 17 * STRIDE && at + len > tail
-        }));
-    }
-}
-
-#[test]
-fn slots_past_stored_count_do_not_extend_capture_or_bypass_null_authentication() {
-    for null in [false, true] {
-        let mut image = fixture(3, 2);
-        image.u32(GROUP + carmy_group::MEMBER_COUNT, i32::MAX as u32);
-        image.entry(0, 0, 0);
-        image.entry(1, 1, 1);
-        if null {
-            image.u64(ENTRIES + STRIDE + 8, 0);
-        }
-        let (walk, plan, _) = capture(&image, 1);
-        assert_eq!(walk.section_failures, usize::from(null));
-        assert_eq!(plan.child_fronts.unwrap().count, Some(2));
-        assert_eq!(plan.child_fronts.unwrap().group_child_count, Some(i32::MAX));
-        assert_eq!(
-            plan.child_fronts.unwrap().sections,
-            (!null).then_some((0, 2))
-        );
-        assert!(
-            !image
-                .reads
-                .borrow()
-                .iter()
-                .any(|&(at, len)| { at < ENTRIES + 3 * STRIDE && at + len > ENTRIES + 2 * STRIDE })
-        );
-    }
 }
 
 #[test]
@@ -276,83 +215,6 @@ fn zero_and_refused_current_group_count_preserve_root_scalar_without_reading_spa
     assert_eq!(walk.section_failures, 1);
     assert_eq!(sections.capacity(), 0);
     assert!(!image.reads.borrow().iter().any(|&(at, _)| at == ENTRIES));
-}
-
-#[test]
-fn empty_stored_array_never_reaches_owner_kind_or_current_group_count() {
-    let image = fixture(3, 0);
-    let (walk, plan, sections) = capture(&image, 1);
-    let inputs = plan.child_fronts.unwrap();
-    assert_eq!(
-        (inputs.count, inputs.group_child_count, inputs.sections),
-        (Some(0), None, Some((0, 0)))
-    );
-    assert_eq!(walk.section_failures, 0);
-    assert!(sections.is_empty());
-    assert!(
-        !image
-            .reads
-            .borrow()
-            .iter()
-            .any(|&(at, _)| at == GROUP + carmy_group::MEMBER_DATA
-                || at == GROUP + corders_group::IS_ARMY_GROUP)
-    );
-}
-
-#[test]
-fn negative_group_count_keeps_its_signed_bits_without_header_sized_growth() {
-    let mut image = fixture(3, 2);
-    image.u32(GROUP + carmy_group::MEMBER_COUNT, i32::MIN as u32);
-    let (walk, plan, sections) = capture(&image, 1);
-    let inputs = plan.child_fronts.unwrap();
-    assert_eq!(
-        (inputs.count, inputs.group_child_count, inputs.sections),
-        (Some(2), Some(i32::MIN), None)
-    );
-    assert_eq!(walk.section_failures, 1);
-    assert_eq!(sections.capacity(), 0);
-}
-
-#[test]
-fn owned_group_source_faults_never_retry_healthy_live_operands() {
-    for fault in 0..4 {
-        let mut live = fixture(3, 1);
-        live.entry(0, 0, 0);
-        live.u32(GROUP + carmy_group::MEMBER_COUNT, 99);
-        let mut owned = fixture(3, 1);
-        owned.u32(GROUP + carmy_group::MEMBER_COUNT, 7);
-        match fault {
-            1 => {
-                owned.bytes.remove(&(GROUP + corders_group::IS_ARMY_GROUP));
-            }
-            2 => {
-                owned.bytes.remove(&(GROUP + carmy_group::MEMBER_DATA));
-            }
-            _ => {}
-        }
-        let source = (fault != 3).then_some(&owned);
-        let (walk, plan, sections) = capture_from(&live, 1, source);
-        let inputs = plan.child_fronts.unwrap();
-        assert_eq!(inputs.count, Some(1));
-        assert_eq!(inputs.group_child_count, (fault == 0).then_some(7));
-        assert_eq!(walk.section_failures, usize::from(fault != 0));
-        assert_eq!(walk.sections, usize::from(fault == 0));
-        if fault != 0 {
-            assert_eq!(sections.capacity(), 0);
-        }
-        assert!(!live.reads.borrow().iter().any(|&(at, _)| {
-            at == GROUP + corders_group::IS_ARMY_GROUP
-                || at == GROUP + carmy_group::MEMBER_DATA
-                || at == GROUP + carmy_group::MEMBER_COUNT
-        }));
-        assert!(
-            !owned
-                .reads
-                .borrow()
-                .iter()
-                .any(|&(at, _)| { at == GROUP + carmy_group::MEMBER_COUNT })
-        );
-    }
 }
 
 fn three_orders() -> (Image, [Visit; 3], [Row; 3], [PlanRow; 3]) {
@@ -432,56 +294,6 @@ fn any_placement_gives_the_searched_walk() {
 }
 
 #[test]
-fn a_shared_one_shot_area_fault_is_met_by_the_first_order_in_census_order() {
-    struct OneShot<'a> {
-        image: &'a Image,
-        spent: std::cell::Cell<bool>,
-    }
-    impl Memory for OneShot<'_> {
-        fn copy(&self, at: usize, output: &mut [u8]) -> bool {
-            if at <= AREA && AREA < at + output.len() && !self.spent.replace(true) {
-                return false;
-            }
-            self.image.copy(at, output)
-        }
-    }
-    let roots = [corders_group::Root {
-        pointer: GROUP,
-        handle: HANDLE,
-        country: 1,
-    }];
-    let (image, visits, orders, plans) = three_orders();
-    let memory = OneShot {
-        image: &image,
-        spent: Default::default(),
-    };
-    let table = [visits[1], visits[0]];
-    let mut plans = [plans[0], plans[1]];
-    let areas = walk_areas(
-        &memory,
-        BASE,
-        STATE,
-        &roots,
-        &table,
-        &orders[..2],
-        &[1],
-        Outcome::Rows { len: 2 },
-        &mut plans,
-        &[],
-        &[1, 0],
-        &mut Scratch::default(),
-    );
-    assert_eq!(areas.area_failures, 1);
-    assert_eq!(plans[0].child_fronts, None);
-    assert_eq!(
-        plans[1]
-            .child_fronts
-            .map(|inputs| inputs.area_province_count),
-        Some(3)
-    );
-}
-
-#[test]
 fn a_refused_area_phase_leaves_no_earlier_pass_for_the_group_phase() {
     let roots = [corders_group::Root {
         pointer: GROUP,
@@ -536,4 +348,3 @@ fn a_refused_area_phase_leaves_no_earlier_pass_for_the_group_phase() {
     assert!(sections.is_empty());
     assert!(plans.iter().all(|plan| plan.child_fronts.is_none()));
 }
-

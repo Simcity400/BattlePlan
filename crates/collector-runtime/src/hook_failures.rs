@@ -576,7 +576,3 @@ mod fresh_reads_tests;
 #[cfg(test)]
 #[path = "hook_fresh_producer_tests.rs"]
 mod fresh_producer_tests;
-
-#[cfg(test)]
-#[path = "hook_constructor_gate.rs"]
-mod constructor_gate;

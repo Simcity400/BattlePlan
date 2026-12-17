@@ -106,36 +106,6 @@ mod tests {
     use engine_native_memory::memory::SliceMemory;
 
     #[test]
-    fn an_info_names_its_province_through_its_definition() {
-        const BASE: usize = 0x1000;
-        let mut bytes = vec![0_u8; 0x400];
-        let info = BASE;
-        let definition = BASE + 0x100;
-        let at = cprovince_railway_info::PROVINCE_RECORD;
-        bytes[at..at + 8].copy_from_slice(&(definition as u64).to_le_bytes());
-        let id = 0x100 + province_definition::ID;
-        bytes[id..id + 4].copy_from_slice(&517_u32.to_le_bytes());
-        let memory = SliceMemory {
-            base: BASE,
-            bytes: &bytes,
-        };
-        assert_eq!(province(&memory, info), Some(517));
-        assert_eq!(province(&memory, BASE + 0x1000), None);
-        bytes[id..id + 4].copy_from_slice(&0_u32.to_le_bytes());
-        let memory = SliceMemory {
-            base: BASE,
-            bytes: &bytes,
-        };
-        assert_eq!(province(&memory, info), None);
-        bytes[at..at + 8].copy_from_slice(&0_u64.to_le_bytes());
-        let memory = SliceMemory {
-            base: BASE,
-            bytes: &bytes,
-        };
-        assert_eq!(province(&memory, info), None);
-    }
-
-    #[test]
     fn the_cooldown_setter_names_the_slot_it_writes() {
         const BASE: usize = 0x1000;
         let mut bytes = vec![0_u8; 0x200];

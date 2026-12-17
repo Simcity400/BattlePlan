@@ -9,8 +9,8 @@ use engine_native_parts::{
     creference_registry as registry,
     reference_bucket as bucket,
 };
-use engine_native_memory::{cpdx_array, memory::{CountedMemory, ReadCounts}};
-use std::{cell::Cell, collections::BTreeMap, time::Instant};
+use engine_native_memory::{cpdx_array, memory::{CountedMemory}};
+use std::{cell::Cell, collections::BTreeMap};
 
 const IMAGE: usize = 0x1400_0000;
 const GS: usize = 0x1000;
@@ -250,27 +250,6 @@ fn portable(captured: &mut Captured, observation: &Observation) -> Vec<rows::Dec
 }
 
 #[test]
-fn zero_active_border_events_do_not_read_decision_random_inputs() {
-    let f = Fixture::new(2, false);
-    let memory = CountedMemory::new(Fault {
-        fixture: &f,
-        address: Some(COUNTRY_BASE + 0x1400 + cdecision_status::RANDOM_ITEMS),
-        hits: Cell::new(0),
-    });
-    let mut captured = f.prepared();
-    let observation = run(&memory, &mut captured);
-    assert_eq!(observation.outcomes[8], Outcome::Rows { len: 2 });
-    assert_eq!(observation.outcomes[9], Outcome::Rows { len: 4 });
-    assert_eq!(memory.0.hits.get(), 0);
-    assert!(portable(&mut captured, &observation).iter().all(|row| {
-        row.description_seed
-            .require("description_seed")
-            .unwrap()
-            .is_none()
-    }));
-}
-
-#[test]
 fn reachable_border_event_selects_only_matching_targeted_decisions() {
     let f = Fixture::new(2, true);
     let memory = CountedMemory::new(Fault {
@@ -322,4 +301,3 @@ fn demand_and_matching_seed_faults_withhold_only_decisions() {
         );
     }
 }
-

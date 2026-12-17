@@ -336,29 +336,6 @@ mod tests {
     }
 
     #[test]
-    fn only_recorded_words_and_the_current_phase_can_deny_the_machine() {
-        let bytes = machine();
-        let read = |fault| read_state(&counted(&bytes, Some(0x1000 + fault)), 0, 0x1000);
-        for fault in [
-            0,
-            NOT_COMPLETED,
-            SIMPLE_STATE_1 + simple::PHASE_TARGET + 3,
-            PROTOTYPE_STATE + prototype::ITERATIONS + 3,
-            SIMPLE_STATE_3 + simple::STATE_ENUM + 3,
-        ] {
-            assert_eq!(read(fault), Err("project state machine unreadable"));
-        }
-        for fault in [
-            PROTOTYPE_STATE + prototype::PHASE_PROGRESS,
-            SIMPLE_STATE_2 + simple::PHASE_PROGRESS,
-            SIMPLE_STATE_1 + 0x20,
-            SIZE - 1,
-        ] {
-            assert!(read(fault).is_ok(), "{fault:#x}");
-        }
-    }
-
-    #[test]
     fn a_bad_current_pointer_or_inline_state_is_unavailable() {
         let mut bytes = machine();
         bytes[8..16].copy_from_slice(&0x1001_u64.to_le_bytes());

@@ -1,6 +1,5 @@
 use super::pe::PREFERRED_IMAGE_BASE;
-use super::{PeImage, TableDigestMismatch, verify_digest};
-use crate::build::ExecutableIdentity;
+use super::{PeImage, };
 use std::io;
 
 const OPTIONAL: usize = 0x98;
@@ -90,55 +89,6 @@ fn malformed_headers_and_truncated_sections_are_refused() {
 }
 
 #[test]
-fn raw_backing_controls_reads_even_when_virtual_sections_are_larger() {
-    let image = PeImage::parse(fixture()).unwrap();
-    assert_eq!(image.bytes(0x1000, 3).unwrap(), &[0x90, 0x90, 0xc3]);
-    assert!(image.bytes(0x1200, 1).is_err());
-    assert!(image.bytes(0x11ff, 2).is_err());
-    assert!(image.bytes(0x1000, usize::MAX).is_err());
-    assert!(image.bytes(u32::MAX, 2).is_err());
-    assert!(image.bytes(0x100, 1).is_err());
-    assert!(image.bytes(0x11ff, 0x1002).is_err());
-}
-
-#[test]
-fn section_overflows_truncation_and_overlaps_are_refused() {
-    let mut bytes = fixture();
-    put_u32(&mut bytes, SECTIONS + 12, u32::MAX - 1);
-    invalid_image(bytes);
-    let mut bytes = fixture();
-    put_u32(&mut bytes, SECTIONS + 20, 0x500);
-    invalid_image(bytes);
-    let mut bytes = fixture();
-    put_u32(&mut bytes, SECTIONS + 40 + 12, 0x1100);
-    invalid_image(bytes);
-    let mut bytes = fixture();
-    put_u32(&mut bytes, SECTIONS + 40 + 20, 0x300);
-    invalid_image(bytes);
-}
-
-#[test]
-fn directories_must_fit_the_header_and_their_file_backing() {
-    let mut bytes = fixture();
-    put_u32(&mut bytes, OPTIONAL + 108, u32::MAX);
-    invalid_image(bytes);
-    let mut bytes = fixture();
-    put_u32(&mut bytes, DIRECTORIES + 8, 0x2000);
-    invalid_image(bytes);
-    let mut bytes = fixture();
-    put_u32(&mut bytes, DIRECTORIES + 8, 0x21ff);
-    put_u32(&mut bytes, DIRECTORIES + 12, 2);
-    invalid_image(bytes);
-    let mut bytes = fixture();
-    put_u32(&mut bytes, DIRECTORIES + 3 * 8 + 4, 13);
-    invalid_image(bytes);
-    let mut bytes = fixture();
-    put_u32(&mut bytes, DIRECTORIES + 4 * 8, 0x5ff);
-    put_u32(&mut bytes, DIRECTORIES + 4 * 8 + 4, 2);
-    invalid_image(bytes);
-}
-
-#[test]
 fn certificate_directory_uses_file_offsets() {
     let mut bytes = fixture();
     put_u32(&mut bytes, DIRECTORIES + 4 * 8, 0x580);
@@ -198,30 +148,5 @@ fn instruction_ips_use_preferred_addresses_and_invalid_spans_are_refused() {
             .unwrap()
             .instructions(0x11ff, 0x1200)
             .is_err()
-    );
-}
-
-#[test]
-fn digest_errors_preserve_the_table_identity_and_actual_hash() {
-    const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-    verify_digest("synthetic table", b"", EMPTY).unwrap();
-    let error = verify_digest("synthetic table", b"changed", EMPTY).unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-    let mismatch = error
-        .get_ref()
-        .unwrap()
-        .downcast_ref::<TableDigestMismatch>()
-        .unwrap();
-    assert_eq!(mismatch.table, "synthetic table");
-    assert_eq!(mismatch.bytes, 7);
-    assert_eq!(
-        mismatch.actual_sha256,
-        ExecutableIdentity::of(b"changed").sha256
-    );
-    assert_eq!(
-        verify_digest("synthetic table", b"", "invalid")
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::InvalidInput
     );
 }

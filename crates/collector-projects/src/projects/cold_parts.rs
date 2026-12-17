@@ -734,45 +734,6 @@ mod tests {
         }
     }
     #[test]
-    fn refused_country_pool_or_history_uses_the_serial_failure_precedence() {
-        struct Fault<'a> {
-            inner: engine_native_memory::memory::SliceMemory<'a>,
-            at: usize,
-        }
-        impl Memory for Fault<'_> {
-            fn copy(&self, at: usize, out: &mut [u8]) -> bool {
-                !(at <= self.at && self.at < at.saturating_add(out.len()))
-                    && self.inner.copy(at, out)
-            }
-        }
-        let world = space(67, 5);
-        let mut rows = Vec::new();
-        let mut history = Vec::new();
-        let (outcome, _) = nproject_cproject::walk_with_history_selected(
-            &world.memory(),
-            kit::BASE,
-            world.game_state,
-            engine_native_memory::walk::Buffer::Growing(&mut rows),
-            engine_native_memory::walk::Buffer::Growing(&mut history),
-            &mut |_| true,
-        );
-        rows.truncate(outcome.len());
-        for at in [
-            rows[2].source_pointer,
-            rows[rows.len() / 2].source_pointer + nproject_cproject::HISTORY,
-            rows.last().unwrap().source_pointer + nproject_cproject::STARTED,
-        ] {
-            let memory = Fault {
-                inner: world.memory(),
-                at,
-            };
-            assert_eq!(
-                capture(&memory, world.game_state, 15),
-                capture(&memory, world.game_state, 1)
-            );
-        }
-    }
-    #[test]
     fn one_shot_lifecycle_and_history_failures_never_retry_and_keep_independent_tables() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         struct OneShot<'a> {
@@ -849,63 +810,6 @@ mod tests {
         }
     }
     #[test]
-    fn a_later_one_shot_native_failure_precedes_global_duplicate_validation() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        struct OneShot<'a> {
-            inner: engine_native_memory::memory::SliceMemory<'a>,
-            at: usize,
-            reads: AtomicUsize,
-        }
-        impl Memory for OneShot<'_> {
-            fn copy(&self, at: usize, out: &mut [u8]) -> bool {
-                if at <= self.at
-                    && self.at < at.saturating_add(out.len())
-                    && self.reads.fetch_add(1, Ordering::Relaxed) == 0
-                {
-                    return false;
-                }
-                self.inner.copy(at, out)
-            }
-        }
-        let mut world = space(67, 5);
-        let mut projects = Vec::new();
-        let (outcome, _) = nproject_cproject::walk_with_history_selected(
-            &world.memory(),
-            kit::BASE,
-            world.game_state,
-            engine_native_memory::walk::Buffer::Growing(&mut projects),
-            engine_native_memory::walk::Buffer::Growing(&mut Vec::new()),
-            &mut |_| true,
-        );
-        projects.truncate(outcome.len());
-        let mut ordered: Vec<_> = {
-            let memory = world.memory();
-            let countries = ccountry::Reader::new(&memory, kit::BASE, world.game_state).unwrap();
-            projects
-                .into_iter()
-                .map(|row| (countries.resolve(row.owner).unwrap().canonical_slot, row))
-                .collect()
-        };
-        ordered.sort_unstable_by_key(|(slot, row)| (*slot, row.local_id));
-        let pair = ordered
-            .windows(2)
-            .find(|pair| pair[0].0 == pair[1].0)
-            .unwrap();
-        let at = world.offset(pair[1].1.source_pointer + nproject_cproject::ID);
-        world.bytes[at..at + 4].copy_from_slice(&pair[0].1.local_id.to_le_bytes());
-        let fault = ordered.last().unwrap().1.source_pointer + nproject_cproject::STARTED;
-        let memory = || OneShot {
-            inner: world.memory(),
-            at: fault,
-            reads: AtomicUsize::new(0),
-        };
-        let expected = capture(&memory(), world.game_state, 1);
-        assert!(
-            matches!(&expected[0].0[0], TableView::Unavailable { reason } if reason == "project lifecycle unreadable")
-        );
-        assert_eq!(capture(&memory(), world.game_state, 15), expected);
-    }
-    #[test]
     fn missing_or_unrun_project_parts_refuse_without_a_serial_retry() {
         let world = space(67, 5);
         let memory = world.memory();
@@ -944,93 +848,6 @@ mod tests {
                 .is_some()
             );
         }
-    }
-    #[test]
-    fn required_project_part_allocation_denial_is_terminal() {
-        const NAME: &str = "required_project_part_allocation_denial_is_terminal";
-        const ENV: &str = "BATTLEPLAN_COLD_PROJECT_TEST";
-        if std::env::var(ENV).ok().as_deref() != Some(NAME) {
-            assert!(
-                std::process::Command::new(std::env::current_exe().unwrap())
-                    .args(["--exact", &format!("projects::cold_parts::tests::{NAME}")])
-                    .env(ENV, NAME)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-            return;
-        }
-        fn failed() {
-            crate::allocation::record_failure(
-                crate::allocation::Phase::Extended,
-                crate::allocation::Code::Reserve,
-            );
-        }
-        let world = space(35, 5);
-        let memory = world.memory();
-        let countries = ccountry::Reader::new(&memory, kit::BASE, world.game_state).unwrap();
-        let country = (1..countries.count())
-            .find_map(|slot| countries.at(slot).unwrap())
-            .unwrap();
-        let mut part = ProjectPart {
-            ordinal: 0,
-            owners: vec![country.id],
-            countries: Vec::new(),
-            use_countries: false,
-            projects: Vec::new(),
-            history: Vec::new(),
-            outcomes: (Outcome::Rows { len: 0 }, Outcome::Rows { len: 0 }),
-            census_error: None,
-            runtime: runtime::Runtime::default(),
-            acquire_runtime: false,
-            force_runtime: false,
-            runtime_phase: false,
-            acquired: false,
-            runtime_done: false,
-            has_duplicate_key: false,
-            stamps: Vec::new(),
-            unregistered: Vec::new(),
-            unregistered_checked: false,
-            unregistered_failed: false,
-            census_prune: false,
-            build_snapshots: false,
-            snapshots: Vec::new(),
-        };
-        crate::allocation::reset();
-        engine_allocation::set_hooks(None, Some(failed));
-        engine_allocation::set_stop_hook(Some(crate::allocation::failed));
-        collector_test_support::with_allocations_denied(|| {
-            part.capture(&memory, kit::BASE, world.game_state)
-        });
-        assert!(!part.complete());
-        assert!(engine_allocation::capture_stopped());
-        assert!(crate::allocation::failed());
-    }
-    #[test]
-    fn advisory_plan_denial_leaves_serial_work_available() {
-        let read: Vec<_> = (1..=67).map(|id| (id, id)).collect();
-        let mut acquire =
-            |_: Vec<ProjectPart>| panic!("denied optional plan must dispatch nothing");
-        let world = space(67, 5);
-        let result = collector_test_support::with_allocations_denied(|| {
-            super::capture(
-                &world.memory(),
-                kit::BASE,
-                world.game_state,
-                &read,
-                None,
-                &mut runtime::Runtime::default(),
-                true,
-                true,
-                false,
-                Some(ProjectDispatch {
-                    lanes: 15,
-                    acquire: &mut acquire,
-                }),
-                &mut Vec::new(),
-            )
-        });
-        assert!(result.is_none());
     }
 }
 

@@ -1,7 +1,5 @@
 
 use collector_primitives::{clock, table_hash};
-#[cfg(test)]
-use collector_test_support as test_support;
 
 pub mod dirty_set;
 pub mod drift;

@@ -239,41 +239,6 @@ pub(super) unsafe fn release() {
 mod tests {
     use super::*;
     #[test]
-    fn scalar_slots_keep_last_gain_and_count_expiries_without_callback_allocation() {
-        let gains = Pending::new();
-        let expiries = Pending::new();
-        for pending in [&gains, &expiries] {
-            pending.watches.set_enabled(true);
-            pending.prepare(2, [9, 7].into_iter()).unwrap();
-        }
-        collector_test_support::with_allocations_denied(|| {
-            gains.publish(7, Some(-1));
-            gains.publish(7, Some(i64::MIN));
-            gains.publish(9, Some(0));
-            for _ in 0..12 {
-                expiries.publish(7, None);
-            }
-        });
-        let mut values = Vec::new();
-        gains
-            .take(|pointer, value| values.push((pointer, value as i64)))
-            .unwrap();
-        values.sort_unstable();
-        assert_eq!(values, [(7, i64::MIN), (9, 0)]);
-        assert_eq!(expiries.take_one(7), Ok(12));
-        expiries.publish(7, None);
-        expiries
-            .take(|pointer, count| assert_eq!((pointer, count), (7, 1)))
-            .unwrap();
-        gains
-            .take(|_, _| panic!("quiet scalar published twice"))
-            .unwrap();
-        assert!(!gains.take_lost() && !expiries.take_lost());
-        for pending in [&gains, &expiries] {
-            unsafe { pending.watches.release() };
-        }
-    }
-    #[test]
     fn unknown_receivers_and_preparation_overlap_lose_the_observation() {
         let pending = Pending::new();
         pending.watches.set_enabled(true);

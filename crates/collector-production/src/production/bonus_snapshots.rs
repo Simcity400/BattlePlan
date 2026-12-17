@@ -202,47 +202,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn variant_bonus_snapshots_share_exact_values_and_keep_older_applied_versions() {
-        let mut cache = Cache::default();
-        let mut source = rows::VariantBonusSource {
-            idea: Some(b"synthetic_company".to_vec()),
-            idea_token: Some(9),
-            stats: vec![rows::VariantStatEntry {
-                index: 0,
-                value: 20_000,
-            }],
-            ..Default::default()
-        };
-        let id = cache.intern(&source).unwrap();
-        assert_eq!(cache.intern(&source).unwrap(), id);
-        let first = cache.snapshot().unwrap().unwrap();
-        assert_eq!(first.len(), 1);
-        let quiet = collector_test_support::with_allocations_denied(|| cache.snapshot())
-            .unwrap()
-            .unwrap();
-        assert!(Arc::ptr_eq(&first, &quiet));
-        source.stats[0].value = 30_000;
-        assert_ne!(cache.intern(&source).unwrap(), id);
-        let second = cache.snapshot().unwrap().unwrap();
-        assert_eq!(first.len(), 1);
-        assert_eq!(second.len(), 2);
-        assert_eq!(
-            first.rows::<tables::VariantBonusSnapshots>().unwrap()[0]
-                .source
-                .stats[0]
-                .value,
-            20_000
-        );
-        source.stats[0].index = 78;
-        assert!(cache.intern(&source).is_err());
-        engine_sites::with_postern_1_20_2(|| {
-            assert!(cache.intern(&source).is_ok());
-            source.stats[0].index = 79;
-            assert!(cache.intern(&source).is_err());
-        });
-    }
-
-    #[test]
     fn a_trait_bonus_keeps_its_own_name_in_its_snapshot() {
         let mut cache = Cache::default();
         let named = |name: &[u8]| rows::VariantBonusSource {

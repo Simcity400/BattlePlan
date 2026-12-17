@@ -28,7 +28,6 @@ collector-memory.workspace = true
 collector-naval-history.workspace = true
 collector-primitives.workspace = true
 collector-projection.workspace = true
-collector-states.workspace = true
 collector-workers.workspace = true
 engine-allocation.workspace = true
 engine-land-inputs.workspace = true
@@ -70,7 +69,6 @@ collector-observers = { workspace = true, features = ["advisor_pool_changes", "a
 collector-plans = { workspace = true, features = ["default", "test-support"] }
 collector-production = { workspace = true, features = ["test-support"] }
 collector-raw = { workspace = true, features = ["test-support"] }
-collector-states = { workspace = true, features = ["default", "test-support"] }
 collector-workers = { workspace = true, features = ["default", "executor_join_help", "test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }

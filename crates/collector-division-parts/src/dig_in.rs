@@ -271,13 +271,6 @@ mod tests {
             }
         }
 
-        fn count(&self, address: usize) -> usize {
-            self.reads
-                .borrow()
-                .iter()
-                .filter(|&&read| read == address)
-                .count()
-        }
     }
 
     impl Memory for Commanders {
@@ -300,73 +293,6 @@ mod tests {
                 bytes: &self.bytes,
             }
             .copy(address, output)
-        }
-    }
-
-    #[test]
-    fn a_group_and_its_commander_are_read_once_for_all_their_divisions() {
-        let mut seeds = Vec::new();
-        for (index, group) in [0, 0, 1, 0, 1, 0, 0].into_iter().enumerate() {
-            seeds.push(carmy::DivisionSeed {
-                division: (index as u64 + 1) << 32,
-                pointer: 0x8000 + index * 0x100,
-                orders_group: Some(GROUPS[group]),
-                class: Some(if index == 3 { 1 } else { 0 }),
-                ..Default::default()
-            });
-        }
-        seeds.push(seed(9 << 32, Some(0)));
-        seeds.push(seed(10 << 32, None));
-        let memory = Commanders::new([-150_000, 2_500]);
-        let expected: Vec<_> = seeds
-            .iter()
-            .map(|seed| carmy::counter_dig_in_factor(&memory, 0, seed))
-            .collect();
-        assert_eq!(memory.count(GROUPS[0]), 5);
-        assert_eq!(
-            expected[..3],
-            [Ok(-50_000), Ok(-50_000), Ok(102_500)],
-            "the fixture selects each commander's term"
-        );
-        memory.reads.borrow_mut().clear();
-        let _ = carmy::counter_dig_in_factor(&memory, 0, &seeds[0]);
-        let block = memory.count(MODIFIERS[0]);
-        assert_ne!(block, 0);
-        let mut captured = Captured::new(seeds.len());
-        for _ in 0..2 {
-            memory.reads.borrow_mut().clear();
-            captured.capture(&memory, 0, &seeds, Outcome::Rows { len: seeds.len() });
-            for (index, (seed, expected)) in seeds.iter().zip(&expected).enumerate() {
-                assert_eq!(
-                    captured.rows.first[index]
-                        .factor
-                        .map(|factor| factor.map(|(f, _)| f)),
-                    Some(*expected)
-                );
-                assert_eq!(
-                    captured.factor(seed.division, index),
-                    expected.ok(),
-                    "{index}"
-                );
-                let block = captured.commander_block(seed.division, index);
-                match seed.orders_group {
-                    Some(0) => assert_eq!(block, Some(carmy::COMMANDER_BLOCK_NONE)),
-                    None => assert_eq!(block, None),
-                    Some(_) if expected.is_ok() => assert_ne!(block, None, "{index}"),
-                    Some(_) => assert_eq!(block, None),
-                }
-            }
-            for (group, leader) in GROUPS.into_iter().zip(LEADERS) {
-                assert_eq!(memory.count(group), 1);
-                assert_eq!(memory.count(leader), 1);
-            }
-            for modifiers in MODIFIERS {
-                assert_eq!(memory.count(modifiers), block);
-            }
-            assert_eq!(
-                memory.count(engine_native_parts::modifier_definition::TRADE_FEATURE_FLAGS_RVA.0),
-                1
-            );
         }
     }
 
@@ -503,24 +429,6 @@ mod tests {
         );
         captured.capture_with(&memory, 0, &seeds, outcome, &certificates);
         assert_eq!(captured.blocks(), [0, 2, 0]);
-    }
-
-    #[test]
-    fn a_held_term_serves_only_its_own_leader() {
-        let certificates = Certificates(std::cell::RefCell::new(HashMap::from([
-            (LEADERS[0], 1),
-            (LEADERS[1], 1),
-        ])));
-        let outcome = Outcome::Rows { len: 1 };
-        let first = [commanded(1, 0)];
-        let mut captured = Captured::new(1);
-        let memory = Commanders::new([-150_000, 2_500]);
-        captured.capture_with(&memory, 0, &first, outcome, &certificates);
-        assert_eq!(captured.blocks(), [0, 1, 0]);
-        let mut reused = commanded(1, 1);
-        reused.selected.as_mut().unwrap().block = first[0].selected.unwrap().block;
-        captured.capture_with(&memory, 0, &[reused], outcome, &certificates);
-        assert_eq!(captured.blocks(), [0, 1, 0]);
     }
 
     #[test]

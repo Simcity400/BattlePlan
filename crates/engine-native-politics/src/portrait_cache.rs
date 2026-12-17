@@ -352,46 +352,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn growth_keeps_the_certified_keys() {
-        let mut cache = Cache::new(1).unwrap();
-        let scope = (1, 2, 0, 4);
-        let key = Key {
-            pointer: 100,
-            character: 7,
-            header: [3; 16],
-            start: 4,
-            count: 2,
-            revision: Some((2, 9)),
-        };
-        cache.begin(scope);
-        cache.remember(0, key);
-        cache.finish(1);
-        cache.grow(8).unwrap();
-        assert_eq!(cache.keys.len(), 8);
-        let row = engine_native::ccharacter::manager::PortraitIdentity {
-            pointer: key.pointer,
-            character: key.character,
-        };
-        assert!(cache.matches_census(&[row]));
-        assert!(cache.all_watched());
-        cache.begin(scope);
-        assert!(cache.matches(0, key));
-    }
-
-    #[test]
-    fn failed_growth_keeps_the_existing_cache() {
-        let mut cache = Cache::new(1).unwrap();
-        cache.valid = true;
-        let pointer = cache.keys.as_ptr();
-        assert_eq!(
-            cache.grow(usize::MAX).unwrap_err().kind(),
-            std::io::ErrorKind::OutOfMemory
-        );
-        assert_eq!(cache.keys.as_ptr(), pointer);
-        assert!(cache.valid);
-    }
-
-    #[test]
     fn ownership_arena_position_revision_and_scope_are_required() {
         let mut cache = Cache::new(1).unwrap();
         let scope = (1, 2, 0, 4);

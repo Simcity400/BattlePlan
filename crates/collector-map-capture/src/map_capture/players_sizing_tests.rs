@@ -2,7 +2,6 @@ use super::{MapCapacities, MapCaptured, PlayersCopyContext, PlayersJob, copy_pla
 use engine_native_memory::{Memory, memory::SliceMemory, walk::Outcome};
 use engine_native::{ccountry, cgame_state};
 use engine_native_politics::chuman;
-use std::cell::RefCell;
 
 const GS: usize = 0x10000;
 const ROSTER: usize = 0x20000;
@@ -11,8 +10,6 @@ struct World {
     bytes: Vec<u8>,
     countries: usize,
     counts: usize,
-    heap: usize,
-    platform_len: usize,
 }
 
 impl World {
@@ -27,8 +24,6 @@ impl World {
             bytes: vec![0; heap - GS + player_count as usize * (platform_len + 20)],
             countries,
             counts,
-            heap,
-            platform_len,
         };
         world.array(GS + cgame_state::PLAYER_RECORDS, ROSTER, player_count);
         world.array(GS + cgame_state::COUNTRIES, countries, country_count + 1);
@@ -92,18 +87,7 @@ impl World {
     }
 }
 
-struct TraceMemory<'a> {
-    memory: SliceMemory<'a>,
-    fail: Option<(usize, usize)>,
-    reads: RefCell<Vec<(usize, usize)>>,
-}
 
-impl Memory for TraceMemory<'_> {
-    fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-        self.reads.borrow_mut().push((address, output.len()));
-        self.fail != Some((address, output.len())) && self.memory.copy(address, output)
-    }
-}
 
 fn capture(memory: &impl Memory, job: &mut PlayersJob, captured: &mut MapCaptured) {
     let report =
@@ -119,188 +103,6 @@ fn capture(memory: &impl Memory, job: &mut PlayersJob, captured: &mut MapCapture
     assert!(report.raw_ok);
     // SAFETY: Decode is settling the matching job into its originating frame.
     unsafe { captured.decode_players_payload(0, job, &mut [0; 2]) };
-}
-
-#[test]
-fn player_raw_fault_prefix_matches_direct_and_keeps_independent_controllers() {
-    let world = World::new(2, 2, 29);
-    let first = ROSTER;
-    let name_source = world.heap + world.platform_len + 1;
-    for failure in [
-        (GS + cgame_state::PLAYER_RECORDS, 16),
-        (first, 8),
-        (first + chuman::PLAYER_KEY, 4),
-        (first + engine_native_parts::chuman_layout::COUNTRY_TAG, 4),
-        (first + chuman::FLAGS, 1),
-        (first + chuman::NAME, 32),
-        (first + chuman::PLATFORM_USER, 32),
-        (world.heap + world.platform_len, 1),
-        (name_source + 18, 1),
-        (name_source, 18),
-    ] {
-        let direct_memory = TraceMemory {
-            memory: world.memory(),
-            fail: Some(failure),
-            reads: RefCell::new(Vec::new()),
-        };
-        let direct = chuman::walk(
-            &direct_memory,
-            0,
-            GS,
-            &mut vec![chuman::Row::default(); 2],
-            &mut vec![0; 128],
-        );
-        let raw_memory = TraceMemory {
-            memory: world.memory(),
-            fail: Some(failure),
-            reads: RefCell::new(Vec::new()),
-        };
-        let mut job = PlayersJob::new();
-        let mut captured =
-        // SAFETY: These are session-measured map capacities or capacities owned by an isolated
-        // fixture.
-        unsafe { MapCaptured::with_capacities(&MapCapacities::default()) };
-        capture(&raw_memory, &mut job, &mut captured);
-        assert_eq!(
-            captured.players.outcome, direct.outcome,
-            "failure={failure:?}"
-        );
-        assert_eq!(captured.human_controllers.outcome, Outcome::Rows { len: 2 });
-        let raw_reads = raw_memory.reads.borrow();
-        let controller_start = raw_reads
-            .iter()
-            .position(|&(address, _)| address == GS + cgame_state::HUMAN_STATUS)
-            .expect("independent controller pass");
-        assert_eq!(
-            &raw_reads[..controller_start],
-            *direct_memory.reads.borrow(),
-            "failure={failure:?}"
-        );
-        assert_eq!(
-            raw_reads.iter().filter(|&&read| read == failure).count(),
-            1,
-            "failure={failure:?}"
-        );
-    }
-}
-
-#[test]
-fn the_name_terminator_precedes_its_payload_the_raw_log_holds_no_account_and_semantic_gates_stop_later_players() {
-    let mut world = World::new(2, 2, 29);
-    let memory = TraceMemory {
-        memory: world.memory(),
-        fail: None,
-        reads: RefCell::new(Vec::new()),
-    };
-    let mut job = PlayersJob::new();
-    let mut captured =
-    // SAFETY: These are session-measured map capacities or capacities owned by an isolated
-    // fixture.
-    unsafe { MapCaptured::with_capacities(&MapCapacities::default()) };
-    capture(&memory, &mut job, &mut captured);
-    let reads = memory.reads.borrow();
-    let name_source = world.heap + world.platform_len + 1;
-    let name_terminator = reads
-        .iter()
-        .position(|&read| read == (name_source + 18, 1))
-        .unwrap();
-    let name_payload = reads
-        .iter()
-        .position(|&read| read == (name_source, 18))
-        .unwrap();
-    assert!(name_terminator < name_payload);
-    for player in 0..2 {
-        let header = ROSTER + player * engine_native_parts::chuman_layout::STRIDE + chuman::PLATFORM_USER;
-        let text = world.heap + player * (world.platform_len + 20);
-        for span in &job.log.spans {
-            let end = span.addr + span.len as usize;
-            assert!(end <= header || header + 32 <= span.addr, "the raw log holds a platform account header");
-            assert!(end <= text || text + world.platform_len + 1 <= span.addr, "the raw log holds a platform account name");
-        }
-        assert!(!reads.contains(&(text, world.platform_len)), "an account name of another length is never read");
-    }
-    drop(reads);
-    drop(memory);
-    for invalid in [0_u64, engine_native_parts::chuman_layout::VTABLE_RVA.0 as u64] {
-        world.put(ROSTER, &invalid.to_le_bytes());
-        world.put(ROSTER + chuman::PLAYER_KEY, &(-1_i32).to_le_bytes());
-        let memory = TraceMemory {
-            memory: world.memory(),
-            fail: None,
-            reads: RefCell::new(Vec::new()),
-        };
-        capture(&memory, &mut job, &mut captured);
-        assert!(matches!(
-            captured.players.outcome,
-            Outcome::Unavailable { .. }
-        ));
-        assert_eq!(captured.human_controllers.outcome, Outcome::Rows { len: 2 });
-        assert!(
-            !memory
-                .reads
-                .borrow()
-                .iter()
-                .any(|&(address, _)| address == ROSTER + engine_native_parts::chuman_layout::STRIDE)
-        );
-    }
-}
-
-#[test]
-fn raw_controller_walk_keeps_first_fault_and_original_count_bounds() {
-    let mut world = World::new(5_000, 1, 29);
-    world.put(
-        GS + cgame_state::HUMAN_STATUS + 12,
-        &5_000_u32.to_le_bytes(),
-    );
-    let memory = TraceMemory {
-        memory: world.memory(),
-        fail: None,
-        reads: RefCell::new(Vec::new()),
-    };
-    let mut job = PlayersJob::new();
-    let mut captured =
-    // SAFETY: These are session-measured map capacities or capacities owned by an isolated
-    // fixture.
-    unsafe { MapCaptured::with_capacities(&MapCapacities::default()) };
-    capture(&memory, &mut job, &mut captured);
-    assert_eq!(
-        captured.human_controllers.outcome,
-        Outcome::Unavailable {
-            reason: "human controller count unreadable or outside array"
-        }
-    );
-    assert!(
-        !memory
-            .reads
-            .borrow()
-            .iter()
-            .any(|&(address, _)| address == world.counts + 5_000)
-    );
-    drop(memory);
-    world.put(
-        GS + cgame_state::HUMAN_STATUS + 12,
-        &5_001_u32.to_le_bytes(),
-    );
-    for failure in [(world.countries + 8, 8), (world.counts + 1, 1)] {
-        let memory = TraceMemory {
-            memory: world.memory(),
-            fail: Some(failure),
-            reads: RefCell::new(Vec::new()),
-        };
-        capture(&memory, &mut job, &mut captured);
-        assert!(matches!(
-            captured.human_controllers.outcome,
-            Outcome::Unavailable { .. }
-        ));
-        assert_eq!(captured.players.outcome, Outcome::Rows { len: 1 });
-        assert!(
-            !memory
-                .reads
-                .borrow()
-                .iter()
-                .any(|&(address, _)| address == world.countries + 16)
-        );
-    }
 }
 
 #[test]

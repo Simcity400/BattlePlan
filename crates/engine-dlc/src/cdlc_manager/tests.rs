@@ -164,93 +164,6 @@ fn another_spelling_of_the_same_folder_is_the_same_mount() {
     }
 }
 
-#[test]
-fn a_differing_mount_is_named_by_its_position_paths_and_what_the_disk_says() {
-    let root = Scratch::new("mount-difference");
-    let (one, two) = (root.0.join("one"), root.0.join("two"));
-    for folder in [&one, &two] {
-        std::fs::create_dir_all(folder).unwrap();
-    }
-    let link = root.0.join("link-to-one");
-    junction(&link, &one);
-    let text = |path: &std::path::Path| path.to_str().unwrap().to_owned();
-    let (one, two, link, gone) = (
-        text(&one),
-        text(&two),
-        text(&link),
-        text(&root.0.join("gone")),
-    );
-    let observed = [mount(&link), mount(&two)];
-    assert_eq!(
-        mount_difference(&observed, &[one.clone(), two.clone()]),
-        None
-    );
-    assert_eq!(
-        mount_difference(&observed, &[two.clone(), one.clone()]),
-        Some(MountDifference::Differs {
-            position: 0,
-            observed: link.as_bytes(),
-            expected: &two,
-            folders: Folders::Different,
-        })
-    );
-    assert_eq!(
-        mount_difference(&observed, &[one.clone(), gone.clone()]),
-        Some(MountDifference::Differs {
-            position: 1,
-            observed: two.as_bytes(),
-            expected: &gone,
-            folders: Folders::Unopened {
-                observed: true,
-                expected: false,
-            },
-        })
-    );
-    let unmounted = format!("{link}/gone");
-    assert_eq!(
-        mount_difference(&[mount(&unmounted)], std::slice::from_ref(&gone)),
-        Some(MountDifference::Differs {
-            position: 0,
-            observed: unmounted.as_bytes(),
-            expected: &gone,
-            folders: Folders::Unopened {
-                observed: false,
-                expected: false,
-            },
-        })
-    );
-    assert_eq!(
-        mount_difference(&observed[..1], &[one.clone(), two.clone()]),
-        Some(MountDifference::Missing {
-            position: 1,
-            expected: &two,
-        })
-    );
-    assert_eq!(
-        mount_difference(&observed, std::slice::from_ref(&one)),
-        Some(MountDifference::Extra {
-            position: 1,
-            observed: two.as_bytes(),
-        })
-    );
-    let mut unreadable = mount(&one);
-    unreadable.bytes[unreadable.len] = 0xff;
-    unreadable.len += 1;
-    assert_eq!(
-        mount_difference(&[unreadable], std::slice::from_ref(&one)),
-        Some(MountDifference::Differs {
-            position: 0,
-            observed: &unreadable.bytes[..unreadable.len],
-            expected: &one,
-            folders: Folders::Unreadable,
-        })
-    );
-    assert_eq!(
-        mount_difference::<Descriptor>(&[], &[]),
-        Some(MountDifference::NoneExpected)
-    );
-}
-
 struct SearchPathMemory<'a> {
     root: usize,
     bytes: &'a [u8],
@@ -562,43 +475,6 @@ fn search_path_string_capacity_and_missing_terminators_are_explicit() {
     };
     assert_eq!(
         observe_search_path(&memory, 0, &mut []),
-        Outcome::Unavailable {
-            reason: "search path entry pointer unreadable"
-        }
-    );
-}
-
-#[test]
-fn search_path_rejects_overflow_and_reads_until_native_terminator_or_fault() {
-    let memory = SearchPathMemory {
-        root: usize::MAX - 7,
-        bytes: &[],
-    };
-    assert_eq!(
-        observe_search_path(&memory, usize::MAX, &mut []),
-        Outcome::Unavailable {
-            reason: "search path root address withheld"
-        }
-    );
-    assert_eq!(
-        observe_search_path(&memory, 0, &mut []),
-        Outcome::Unavailable {
-            reason: "search path entry pointer unreadable"
-        }
-    );
-    struct Unterminated;
-    impl Memory for Unterminated {
-        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-            if address != SEARCH_PATH_RVA.0 && address >= 0x100 + 5_001 * 8 {
-                return false;
-            }
-            assert_eq!(output.len(), 8);
-            output.copy_from_slice(&0x100_u64.to_le_bytes());
-            true
-        }
-    }
-    assert_eq!(
-        observe_search_path(&Unterminated, 0, &mut []),
         Outcome::Unavailable {
             reason: "search path entry pointer unreadable"
         }

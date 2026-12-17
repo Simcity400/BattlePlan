@@ -786,10 +786,6 @@ impl Captured {
         self.railway_building_at(usize::MAX, province)
     }
 
-    #[cfg(test)]
-    fn railway_selection(&self, province: u32) -> Option<rows::RailwaySelectionInputs> {
-        self.railway_selection_at(usize::MAX, province)
-    }
 
     #[cfg(test)]
     fn railway_building_at(&self, hint: usize, province: u32) -> Option<rows::RailwayBuildingState> {
@@ -803,30 +799,6 @@ impl Captured {
         })
     }
 
-    #[cfg(test)]
-    fn railway_selection_at(
-        &self,
-        hint: usize,
-        province: u32,
-    ) -> Option<rows::RailwaySelectionInputs> {
-        self.rail_hour?;
-        let selected = self.railway_row_at(hint, province)?.selection?;
-        let levels_slice = match self.rail_clean.as_deref() {
-            Some(clean) => clean.levels.as_slice(),
-            None => self.rail_levels.first.get(..self.rail_levels.len)?,
-        };
-        let levels = selected.levels.ok().and_then(|span| {
-            span.first
-                .checked_add(span.len)
-                .and_then(|end| levels_slice.get(span.first..end))
-                .map(|values| owned_vec(copy_vec(values)))
-        });
-        Some(rows::RailwaySelectionInputs {
-            levels,
-            pair_count: selected.pair_count.ok(),
-            building_level: selected.building_level.ok().flatten(),
-        })
-    }
 
     fn rail_cooldowns_input(
         &self,

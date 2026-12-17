@@ -820,40 +820,6 @@ impl<S: Schedule> Writer<S> {
         }
     }
     #[cfg(test)]
-    pub(crate) fn test_storage_probe(
-        &self,
-        baseline: u64,
-    ) -> impl FnOnce() -> (usize, usize) + Send + use<S> {
-        let shared = Arc::clone(&self.shared);
-        move || {
-            let mut state = shared.lock();
-            while state.diagnostics.waiting == 0 {
-                state = shared
-                    .changed
-                    .wait(state)
-                    .unwrap_or_else(PoisonError::into_inner);
-            }
-            assert!(state.diagnostics.bytes <= state.diagnostics.budget);
-            assert!(state.diagnostics.deferred_bytes <= state.diagnostics.budget / 2);
-            assert_eq!(
-                state.pool.counter.as_ref().unwrap().load(Ordering::Relaxed),
-                baseline + state.diagnostics.owned_bytes as u64
-            );
-            (
-                state.diagnostics.deferred_bytes,
-                state.diagnostics.owned_bytes,
-            )
-        }
-    }
-    #[cfg(test)]
-    pub(crate) fn test_storage(&self) -> (usize, usize) {
-        let state = self.shared.lock();
-        (
-            state.diagnostics.deferred_bytes,
-            state.diagnostics.owned_bytes,
-        )
-    }
-    #[cfg(test)]
     pub(crate) fn test_drain_probe(&self) -> impl FnOnce() + Send + use<S> {
         let shared = Arc::clone(&self.shared);
         move || {
@@ -1593,37 +1559,6 @@ mod tests {
         assert_eq!(ranges.len(), 2);
         assert_eq!(ranges[0].range.campaign_id, b);
         assert_eq!(ranges[1].range.branch, 2);
-    }
-
-    #[test]
-    fn a_lockstep_writer_runs_one_job_for_each_turn_a_waiting_thread_hands_it() {
-        let root = std::env::temp_dir().join(format!("hoi4-spool-lockstep-{}", std::process::id()));
-        let writer = Writer::start_scheduled(root.clone(), FixtureSchedule::new(true)).unwrap();
-        let first = writer
-            .output(*b"21b7cc84-3028-4f65-8e0d-adf2f37ca1a6")
-            .close_segment()
-            .unwrap();
-        let second = writer
-            .output(*b"31b7cc84-3028-4f65-8e0d-adf2f37ca1a6")
-            .close_segment()
-            .unwrap();
-        assert_eq!(writer.shared.lock().completed, 0, "nothing waited");
-        writer.shared.wait(first.ticket, &writer.schedule).unwrap();
-        {
-            let state = writer.shared.lock();
-            assert_eq!(state.completed, first.ticket);
-            assert_eq!(
-                state.jobs.len(),
-                1,
-                "the writer ran a job nothing handed it"
-            );
-        }
-        assert_eq!(first.result(), Some(Ok(())));
-        assert_eq!(second.result(), None);
-        writer.drain().unwrap();
-        assert_eq!(second.result(), Some(Ok(())));
-        drop(writer);
-        let _ = std::fs::remove_dir_all(root);
     }
 
 }

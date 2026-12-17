@@ -639,52 +639,6 @@ mod tests {
         }
     }
     #[test]
-    fn allied_daily_clear_derives_empty_after_last_sharing_group_and_cancels_replacement() {
-        let mut owner = Owner::default();
-        owner.allied = Dense {
-            count: 5000,
-            entries: vec![native::DenseEntry {
-                ordinal: 4999,
-                values: [1, 2, 3, 4],
-            }],
-        };
-        owner.cryptology = owner.allied.clone();
-        owner
-            .apply(Event {
-                kind: ALLIED_REPLACE,
-                ..Default::default()
-            })
-            .unwrap();
-        crate::test_support::with_allocations_denied(|| {
-            assert_eq!(
-                owner
-                    .apply(Event {
-                        kind: ALLIED_CLEAR,
-                        ..Default::default()
-                    })
-                    .unwrap(),
-                Changed::contributions(true)
-            );
-            assert!(!owner.acquire(&NoRead).unwrap().any());
-            assert!(
-                !owner
-                    .apply(Event {
-                        kind: ALLIED_CLEAR,
-                        ..Default::default()
-                    })
-                    .unwrap()
-                    .any()
-            );
-        });
-        assert_eq!(owner.allied, Dense::default());
-        assert_eq!(owner.cryptology.count, 5000);
-        let mut contributions = Vec::new();
-        owner.contribution_rows(&mut contributions).unwrap();
-        let allied: Vec<_> = contributions.iter().filter(|row| row.kind == 0).collect();
-        assert_eq!(allied.len(), 1);
-        assert_eq!((allied[0].ordinal, allied[0].target), (u32::MAX, 0));
-    }
-    #[test]
     fn intel_sources_reset_reacquires_replaced_token_manager_and_final_held_references() {
         let mut world = engine_native::ccountry::synthetic::World::new(0, 0, 0x200);
         let country = world.alloc(

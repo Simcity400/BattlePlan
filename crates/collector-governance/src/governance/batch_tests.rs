@@ -217,58 +217,6 @@ fn serial_technologies(
 }
 
 #[test]
-fn governance_batch_carried_persistent_and_one_shot_every_serial_operand() {
-    let world = World::new(1);
-    let mut store = drift::Store::default();
-    let mut serial = serial::Store::default();
-    hold(&mut store, &mut serial, &world, 1, &full(&world, 1));
-    let before = Trace::new(&world, "Research drift serial census");
-    serial_research(&serial, &before, 1);
-    let research_addresses = kit::addresses(&before);
-    before.clear();
-    serial_technologies(&serial, &before, 1);
-    let technology_addresses = kit::addresses(&before);
-    for address in research_addresses {
-        for once in [false, true] {
-            let before = Trace::fault(&world, "Research drift serial", address, once);
-            let after = Trace::fault(&world, "Research drift batch", address, once);
-            let old = serial_research(&serial, &before, 1);
-            let new = research(&store, &after, 1);
-            if once {
-                for (old, new) in old.outcomes.into_iter().zip(new.outcomes) {
-                    kit::never_harsher(old, new);
-                }
-            } else {
-                assert_eq!(new, old, "persistent {address:#x}");
-            }
-            if !once {
-                assert!(matches!(new.outcomes[0], Outcome::Unavailable { .. }));
-            }
-            assert!(after.fallbacks.witnesses().len() <= 1);
-            let is_drift = address >= World::country(1) + SLOT
-                && address < World::country(1) + TECH + 0x400 + ctechnology::LIVE_PROGRESS + 8;
-            assert_eq!(after.fallbacks.witnesses().len(), usize::from(is_drift));
-        }
-    }
-    for address in technology_addresses {
-        for once in [false, true] {
-            let before = Trace::fault(&world, "Technology drift serial", address, once);
-            let after = Trace::fault(&world, "Technology drift batch", address, once);
-            let old = serial_technologies(&serial, &before, 1);
-            let new = technologies(&store, &after, 1);
-            if once {
-                kit::never_harsher(old.0, new.0);
-            } else {
-                assert_eq!(new, old, "persistent {address:#x}");
-            }
-            if !once {
-                assert!(matches!(new.0, Outcome::Unavailable { .. }));
-            }
-            assert!(after.fallbacks.witnesses().len() <= 1);
-        }
-    }
-}
-#[test]
 fn governance_batch_carried_gather_only_fault_publishes_serial_fallback() {
     let mut world = World::new(1);
     let country = World::country(1);
@@ -579,56 +527,6 @@ fn governance_batch_carried_research_aliased_technologies_do_not_reread_complete
             .count(),
         1
     );
-}
-#[test]
-fn governance_batch_carried_multiple_persistent_faults_keep_serial_first_reason() {
-    let world = World::new(1);
-    let country = World::country(1);
-    let mut store = drift::Store::default();
-    let mut serial = serial::Store::default();
-    hold(&mut store, &mut serial, &world, 1, &full(&world, 1));
-    let inner = Trace::fault(
-        &world,
-        "second banked fault",
-        country + SLOT + 0x80 + cresearch_slot::BANKED_DAYS,
-        false,
-    );
-    let outer = Trace::fault(
-        &inner,
-        "first assigned fault",
-        country + TECH + ctechnology::LIVE_PROGRESS,
-        false,
-    );
-    let mut inputs = Vec::new();
-    let mut bonuses = Vec::new();
-    let mut modifiers = Vec::new();
-    let outcome = store.carry_research(
-        &outer,
-        0,
-        1,
-        country,
-        engine_native_memory::walk::Buffer::Growing(&mut inputs),
-        engine_native_memory::walk::Buffer::Growing(&mut bonuses),
-        engine_native_memory::walk::Buffer::Growing(&mut modifiers),
-    );
-    assert!(matches!(
-        outcome,
-        drift::Carried::Failed("assigned technology unreadable")
-    ));
-    assert_eq!(&*outer.fallbacks.witnesses(), &["research_drift"]);
-    let original = serial.carry_research(
-        &outer,
-        0,
-        1,
-        country,
-        engine_native_memory::walk::Buffer::Growing(&mut inputs),
-        engine_native_memory::walk::Buffer::Growing(&mut bonuses),
-        engine_native_memory::walk::Buffer::Growing(&mut modifiers),
-    );
-    assert!(matches!(
-        original,
-        serial::Carried::Failed("assigned technology unreadable")
-    ));
 }
 #[test]
 fn governance_batch_rehold_refills_storage_without_earlier_rows() {

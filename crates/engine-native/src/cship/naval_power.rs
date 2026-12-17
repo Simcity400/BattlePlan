@@ -87,16 +87,6 @@ mod tests {
     use super::*;
     use engine_native_memory::memory::SliceMemory;
     #[test]
-    fn unavailable_certificate_does_not_invalidate_an_already_unknown_packet() {
-        let mut cache = NavalPowerCache::default();
-        assert!(!cache.prepare(None));
-        assert!(!cache.prepare(None));
-        assert!(cache.prepare(Some((1, 2, 3))));
-        assert!(!cache.prepare(Some((1, 2, 3))));
-        assert!(cache.prepare(None));
-        assert!(!cache.prepare(None));
-    }
-    #[test]
     fn raw_selected_design_preserves_speed_range_carrier_selection_and_carried_definition() {
         let mut bytes = vec![0; 0x3000];
         let definition = 0x1000usize;

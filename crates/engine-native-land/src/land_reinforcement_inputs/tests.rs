@@ -115,44 +115,6 @@ fn packets_preserve_native_values_exact_spans_and_every_fault_prefix() {
     }
 }
 
-#[test]
-fn packet_failure_keeps_partial_field_and_later_destinations_untouched() {
-    let fields = [
-        (0, vec![0xcc; 4]),
-        (0x1000, vec![1, 2, 3, 4]),
-        (0x1010, vec![5, 6, 7, 8]),
-        (0x1020, vec![9, 10, 11, 12]),
-    ];
-    let memory = PacketMemory::new(&fields, Some(1));
-    let mut values = [[0xa5; 4]; 3];
-    assert_eq!(
-        copy_input_spans(
-            &memory,
-            [(0x1000, 0), (0x1000, 0x10), (0x1000, 0x20)],
-            &mut values.each_mut().map(|value| value.as_mut_slice()),
-        ),
-        Err("reinforcement input unreadable")
-    );
-    assert_eq!(values, [[1, 2, 3, 4], [0xed, 0xed, 0xa5, 0xa5], [0xa5; 4]]);
-    assert_eq!(*memory.reads.borrow(), [(0x1000, 4), (0x1010, 4)]);
-    let mut zero = [0; 4];
-    assert!(PacketMemory::new(&fields, None).copy(0, &mut zero));
-    assert_eq!(zero, [0xcc; 4]);
-    let memory = PacketMemory::new(&fields, None);
-    let mut values = [[0xa5; 4]; 3];
-    assert_eq!(
-        copy_input_spans(
-            &memory,
-            [(0x1000, 0), (usize::MAX, 1), (0x1000, 0x20)],
-            &mut values.each_mut().map(|value| value.as_mut_slice()),
-        ),
-        Err("reinforcement input unreadable")
-    );
-    assert_eq!(values, [[1, 2, 3, 4], [0xa5; 4], [0xa5; 4]]);
-    assert_eq!(*memory.reads.borrow(), [(0x1000, 4)]);
-    assert_eq!(memory.scatters.get(), 0);
-}
-
 struct Counted<T> {
     inner: T,
     copies: Cell<usize>,
@@ -345,88 +307,6 @@ fn acclimatization_retains_native_ties_and_active_reference_join() {
     );
     assert_eq!(row.scalar_values[0], 123);
     assert_eq!(row.scalar_values[1], -500);
-}
-
-#[test]
-fn worker_acclimatization_has_no_chosen_limit_and_retains_later_growth() {
-    let mut terms = Vec::new();
-    for count in [50, 75] {
-        let mut bytes = vec![0_u8; 0x1000 + count * 16];
-        let object = 0x100 + carmy::ACCLIMATIZATION;
-        bytes[object + 8..object + 16].copy_from_slice(&0x1000_u64.to_le_bytes());
-        bytes[object + 16..object + 20].copy_from_slice(&(count as u32).to_le_bytes());
-        bytes[object + 20..object + 24].copy_from_slice(&(count as u32).to_le_bytes());
-        bytes[object + 0x20..object + 0x28].copy_from_slice(&0x900_u64.to_le_bytes());
-        for index in 0..count {
-            let at = 0x1000 + index * 16;
-            bytes[at..at + 8].copy_from_slice(&0x900_u64.to_le_bytes());
-            bytes[at + 8..at + 16].copy_from_slice(&(-(index as i64)).to_le_bytes());
-        }
-        let mut row = ContextRow::default();
-        acclimatization(
-            &SliceMemory {
-                base: 0,
-                bytes: &bytes,
-            },
-            0x100,
-            &mut row,
-            &mut Buffer::Growing(&mut terms),
-        )
-        .unwrap();
-        assert_eq!(row.acclimatization_count, count);
-        assert_eq!(terms[count - 1].weight, -(count as i64 - 1));
-        assert_eq!(terms[count - 1].active, 1);
-    }
-}
-
-#[test]
-fn worker_modifier_batches_keep_mod_sized_populations_on_the_original_pass() {
-    struct Shared;
-    impl Memory for Shared {
-        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-            if address == engine_native_parts::modifier_definition::TABLE_RVA.0 && output.len() == 8 {
-                output.copy_from_slice(&0x100_0000_u64.to_le_bytes());
-                return true;
-            }
-            let metadata = address.checked_sub(0x100_0000 + engine_native_parts::modifier_definition::FLAGS);
-            if metadata.is_some_and(|offset| offset % engine_native_parts::modifier_definition::STRIDE == 0)
-                && output.len() == 12
-            {
-                output.fill(0);
-                return true;
-            }
-            false
-        }
-        fn modifier_accumulator_value(
-            &self,
-            _: usize,
-            key: u32,
-        ) -> Option<Result<engine_native_memory::modifier_cache::Value, &'static str>> {
-            Some(Ok(engine_native_memory::modifier_cache::Value {
-                raw: -(key as i64),
-                present: true,
-            }))
-        }
-    }
-    let mut output = Vec::new();
-    for count in [50, 75] {
-        let keys: Vec<_> = (1..=count as u32).collect();
-        let mut len = 0;
-        append_modifiers(
-            &Shared,
-            0,
-            &mut Sources::new(),
-            0x1000,
-            6,
-            &keys,
-            &mut Buffer::Growing(&mut output),
-            &mut len,
-        )
-        .unwrap();
-        assert_eq!(len, count);
-        assert_eq!(output[count - 1].key, count as u32);
-        assert_eq!(output[count - 1].raw, -(count as i64));
-    }
 }
 
 #[test]

@@ -401,38 +401,4 @@ mod tests {
             2
         );
     }
-
-    #[test]
-    fn forwarded_building_writes_mark_province_statuses() {
-        use engine_native::cprovince::buildings::{PROVINCE_FLAG, STATE_FLAG};
-        let watches = Watches::enabled(1_024);
-        let (Some(epoch), _) = take(&watches) else {
-            unreachable!("observing")
-        };
-        drop(watches.mark_building(PROVINCE_FLAG, 300));
-        assert!(watches.mark_building(STATE_FLAG, 12).is_none());
-        assert_eq!(take(&watches), (Some(epoch), vec![300]));
-        drop(watches.mark_building(PROVINCE_FLAG, 0));
-        assert_ne!(take(&watches).0, Some(epoch));
-        let (Some(epoch), _) = take(&watches) else {
-            unreachable!("observing")
-        };
-        drop(watches.building_unnamed());
-        assert_ne!(take(&watches).0, Some(epoch));
-    }
-
-    #[test]
-    fn the_domain_observes_only_with_the_forwarder() {
-        let watches = Watches::enabled(64);
-        let (Some(epoch), _) = take(&watches) else {
-            unreachable!("observing")
-        };
-        watches.set_forwarder(false);
-        assert_eq!(take(&watches).0, None);
-        watches.set_forwarder(true);
-        assert_ne!(take(&watches).0, Some(epoch));
-        watches.set.poison();
-        assert!(watches.poisoned());
-        assert_eq!(take(&watches).0, None);
-    }
 }

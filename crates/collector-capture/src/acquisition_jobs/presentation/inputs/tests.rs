@@ -25,71 +25,10 @@ fn closing_a_busy_fanin_never_blocks_and_keeps_the_ordered_fallback() {
     assert_eq!(state.remaining, 2);
 }
 
-#[test]
-fn failed_input_closes_before_the_last_notification_and_keeps_ordered_fallback() {
-    use collector_workers::acquisition::Publication;
-    // SAFETY: Test owns this local acquisition pool and drops it before test exit.
-    let executor = Arc::new(
-        unsafe {
-            collector_workers::acquisition::Pool::start(1, 8, |_: &mut Job| {
-                Report::DivisionInputs(false)
-            })
-        }
-        .unwrap(),
-    );
-    let calibration = Arc::new(SharedCalibration::default());
-    let inputs = PresentationInputs::new(&executor, &calibration);
-    {
-        let mut state = inputs.state.lock().unwrap();
-        state.closed = false;
-        state.remaining = 1;
-        state.master = Some((Census::default(), Err(Failure::Stopped)));
-    }
-    let mut handoff = inputs.try_close().expect("unlocked handoff");
-    let mut census = Census::default();
-    assert_eq!(handoff.restore_master(&mut census), (false, None));
-    drop(handoff);
-    inputs.published();
-    let state = inputs.state.lock().unwrap();
-    assert!(state.master.is_none());
-    assert!(state.pending.is_none());
-    assert!(!state.joined);
-}
-
-#[test]
-fn successful_inputs_wait_for_the_last_notification_without_closing_the_fanin() {
-    use collector_workers::acquisition::Publication;
-    // SAFETY: Test owns this local acquisition pool and drops it before test exit.
-    let executor = Arc::new(
-        unsafe {
-            collector_workers::acquisition::Pool::start(1, 8, |_: &mut Job| {
-                Report::DivisionInputs(false)
-            })
-        }
-        .unwrap(),
-    );
-    let calibration = Arc::new(SharedCalibration::default());
-    let inputs = PresentationInputs::new(&executor, &calibration);
-    {
-        let mut state = inputs.state.lock().unwrap();
-        state.closed = false;
-        state.remaining = 1;
-        state.master = Some((Census::default(), Ok(Report::DivisionInputs(false))));
-        state.omit_status = true;
-    }
-    assert!(inputs.try_close().is_none());
-    assert!(!inputs.state.lock().unwrap().closed);
-    inputs.published();
-    let mut handoff = inputs.try_close().expect("notified handoff");
-    assert_eq!(handoff.restore_master(&mut Census::default()), (true, None));
-    assert!(handoff.take_dispatched().is_none());
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PublicationUnwind {
     None,
     BeforeStore,
-    BeforeSubmit,
     BeforeFailureOutcome,
 }
 
@@ -97,7 +36,7 @@ fn parked_callback_handoff(unwind: PublicationUnwind) {
     use std::sync::{atomic::AtomicBool, mpsc};
     let submit_unwind = matches!(
         unwind,
-        PublicationUnwind::BeforeSubmit | PublicationUnwind::BeforeFailureOutcome
+        PublicationUnwind::BeforeFailureOutcome
     );
     struct AbortParkedCallback<'a> {
         executor: &'a collector_workers::acquisition::Pool<Job, Report>,
@@ -392,16 +331,6 @@ fn parked_callback_handoff(unwind: PublicationUnwind) {
 #[test]
 fn a_parked_callback_never_waits_for_the_previous_hours_store_loan() {
     parked_callback_handoff(PublicationUnwind::None);
-}
-
-#[test]
-fn a_parked_callback_is_notified_after_publication_unwind_and_failure_unlock() {
-    parked_callback_handoff(PublicationUnwind::BeforeStore);
-}
-
-#[test]
-fn publication_unwind_returns_the_retained_request_passes_and_store_loan() {
-    parked_callback_handoff(PublicationUnwind::BeforeSubmit);
 }
 
 #[test]

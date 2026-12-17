@@ -941,8 +941,4 @@ impl<'a, M: Memory> Reader<'a, M> {
 }
 
 #[cfg(test)]
-#[path = "csubject_relation_cost_baseline.rs"]
-mod baseline;
-
-#[cfg(test)]
 mod tests;

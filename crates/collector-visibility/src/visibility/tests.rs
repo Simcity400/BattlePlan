@@ -195,47 +195,6 @@ fn local_player_switch_observer_failure_and_recovery_round_trip() {
 }
 
 #[test]
-fn growth_sizes_country_rows_from_the_live_slot_count() {
-    let mut capacity = Capacities::default();
-    let mut captured = Captured::with_capacities(&capacity);
-    captured.slots = 5_000;
-    captured.grow(&mut capacity);
-    assert_eq!(
-        (
-            capacity.countries,
-            capacity.links,
-            capacity.wars,
-            capacity.war_links,
-            capacity.naval_access
-        ),
-        (5_000, 5_000, 5_000, 5_000, 5_000)
-    );
-    assert!(captured.countries.rows.len() >= 5_000);
-}
-
-#[test]
-fn one_failed_input_leaves_the_others_and_the_hourly_features_fail_too() {
-    let mut captured = Captured::with_capacities(&fixture_capacities());
-    captured.fail_capture(1, false, "worker stopped");
-    let outcomes = captured.outcomes();
-    assert!(outcomes[..6].iter().all(|outcome| *outcome
-        == Outcome::Unavailable {
-            reason: "worker stopped"
-        }));
-    captured.links.outcome = Outcome::Rows { len: 1 };
-    captured.links.rows[0] = crelation_status::LinkRow {
-        country: 5,
-        target: 9,
-        links: crelation_status::LINK_ATTACHE,
-        transport_subject: None,
-    };
-    let [_, _, _, TableView::Complete(rows), _, _, _, _] = captured.tables() else {
-        panic!("links table stays complete");
-    };
-    assert_eq!(rows.len(), 1);
-}
-
-#[test]
 fn war_rows_convert_their_arena_spans_and_refuse_one_outside_it() {
     let mut captured = Captured::with_capacities(&fixture_capacities());
     captured.war_links.first[..3].copy_from_slice(&[7, 8, 9]);

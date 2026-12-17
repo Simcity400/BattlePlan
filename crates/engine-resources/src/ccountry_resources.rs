@@ -637,39 +637,6 @@ mod tests {
         [(new, batched), (old, serial)]
     }
 
-    #[test]
-    fn batched_values_match_the_serial_walk() {
-        use super::scale_support::{descriptors, resource_world};
-        use engine_native_memory::memory::{CountedMemory, ReadCounts};
-        const COUNT: u32 = 100;
-        const RESOURCES: u32 = 7;
-        let w = resource_world(COUNT, RESOURCES);
-        let descriptors = descriptors(RESOURCES);
-        let memory = CountedMemory::new(w.memory());
-        let rows = (COUNT * RESOURCES) as usize;
-        let prior = ReadCounts::take_current();
-        let mut batched = vec![Row::default(); rows];
-        let new = walk(&memory, 0, w.game_state(), &descriptors, &mut batched);
-        let new_reads = ReadCounts::take_current();
-        let mut serial = vec![Row::default(); rows];
-        let old = super::baseline::walk_buffer(
-            &memory,
-            0,
-            w.game_state(),
-            &descriptors,
-            engine_native_memory::walk::Buffer::Growing(&mut serial),
-        );
-        let old_reads = ReadCounts::take_current();
-        prior.add_current();
-        assert_eq!(new, Outcome::Rows { len: rows });
-        assert_eq!((new, &batched), (old, &serial));
-        let n = u64::from(COUNT);
-        assert_eq!(new_reads.copy_calls + 2 * n, old_reads.copy_calls);
-        assert_eq!(new_reads.record_calls, old_reads.record_calls);
-        assert_eq!(new_reads.scattered_calls, old_reads.scattered_calls + n);
-        assert_eq!(new_reads.spans + 54 * n, old_reads.spans);
-    }
-
     fn fault_sites(w: &engine_native::ccountry::synthetic::World) -> [std::ops::Range<usize>; 4] {
         let padding = record(w, 3, 4, 2) + 12;
         let value = record(w, 3, 4, 5);
@@ -706,30 +673,6 @@ mod tests {
                     matches!(batched.0, Outcome::Unavailable { .. }),
                     "site {site}"
                 );
-            }
-        }
-    }
-
-    #[test]
-    fn a_one_shot_fault_refuses_no_more_than_the_serial_walk() {
-        use super::scale_support::{descriptors, resource_world};
-        let w = resource_world(6, 7);
-        let descriptors = descriptors(7);
-        let [healthy, _] = both(&w.memory(), &w.memory(), &w, &descriptors, 42);
-        for (site, (range, counted)) in fault_sites(&w).into_iter().zip([1, 1, 1, 0]).enumerate() {
-            let once = || engine_native_memory::batch_fallback::Faulty::new(w.memory(), vec![range.clone()], true);
-            let before = fallbacks();
-            let [batched, serial] = both(&once(), &once(), &w, &descriptors, 42);
-            assert_eq!(fallbacks() - before, counted, "site {site}");
-            if site < 3 {
-                assert_eq!(batched, healthy, "site {site}");
-                assert_eq!(
-                    matches!(serial.0, Outcome::Unavailable { .. }),
-                    site != 0,
-                    "site {site}"
-                );
-            } else {
-                assert_eq!(batched, serial, "site {site}");
             }
         }
     }

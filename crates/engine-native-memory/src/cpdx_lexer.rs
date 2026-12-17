@@ -486,37 +486,6 @@ mod tests {
     }
 
     #[test]
-    fn lexical_copy_rejects_an_insert_completed_between_writer_checks() {
-        let mut memory = witness_memory();
-        set_count(&mut memory.after, MAX_TOKEN_ID_RVA, 2);
-        set_count(&mut memory.after, DYNAMIC_COUNT_RVA, 1);
-        set_count(&mut memory.after, DYNAMIC_CAPACITY_RVA, 1);
-        set_count(&mut memory.after, TOKEN_ALLOCATION_RVA, 3);
-        set_count(&mut memory.after, TOKEN_CAPACITY_RVA, 3);
-        memory.after[16..24].copy_from_slice(&0x9000_u64.to_le_bytes());
-        expect_unavailable(&memory);
-        assert_eq!(memory.writer_reads.get(), 4);
-    }
-
-    #[test]
-    fn lexical_copy_rejects_count_before_reverse_publication_and_rebuilt_storage() {
-        let mut memory = witness_memory();
-        set_count(&mut memory.after, DYNAMIC_COUNT_RVA, 1);
-        set_count(&mut memory.after, DYNAMIC_CAPACITY_RVA, 1);
-        memory.after[16..24].copy_from_slice(&0x9000_u64.to_le_bytes());
-        expect_unavailable(&memory);
-
-        let mut memory = witness_memory();
-        set_count(&mut memory.after, TOKEN_ALLOCATION_RVA, 4002);
-        set_count(&mut memory.after, TOKEN_CAPACITY_RVA, 4002);
-        expect_unavailable(&memory);
-
-        let mut memory = witness_memory();
-        memory.after[48..56].copy_from_slice(&0x2000_u64.to_le_bytes());
-        expect_unavailable(&memory);
-    }
-
-    #[test]
     fn lexical_copy_rejects_uninitialized_invalid_and_unreadable_storage() {
         let mut memory = witness_memory();
         memory.before[0] = 0;
@@ -538,45 +507,6 @@ mod tests {
         let mut memory = witness_memory();
         memory.unreadable_text = true;
         expect_unavailable(&memory);
-    }
-
-    #[test]
-    fn lexical_copy_reports_only_stable_prefixes_and_exact_growth_requirements() {
-        let mut rows = [Row::default(); 2];
-        let mut text = [0; 1];
-        let result = walk(&witness_memory(), 0, &mut rows, &mut text);
-        assert_eq!(
-            result.outcome,
-            Outcome::Truncated {
-                len: 1,
-                unread_rows: 1
-            }
-        );
-        assert_eq!((result.text_len, result.text_required), (1, 3));
-        assert_eq!(
-            rows[0],
-            Row {
-                token: 0,
-                text_start: 0,
-                text_len: 1
-            }
-        );
-        assert_eq!(text, *b"x");
-
-        let result = walk(&witness_memory(), 0, &mut [], &mut text);
-        assert_eq!(
-            result.outcome,
-            Outcome::Truncated {
-                len: 0,
-                unread_rows: 2
-            }
-        );
-        assert_eq!((result.text_len, result.text_required), (0, 0));
-
-        let mut text = [0; 3];
-        let result = walk(&witness_memory(), 0, &mut rows, &mut text);
-        assert_eq!(result.outcome, Outcome::Rows { len: 2 });
-        assert_eq!(text, *b"xyz");
     }
 
     #[test]

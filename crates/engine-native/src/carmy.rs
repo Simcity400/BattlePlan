@@ -3162,18 +3162,6 @@ impl AcclimatizationBatch {
     }
 }
 
-#[cfg(test)]
-fn acclimatization_winner(
-    memory: &impl Memory,
-    base: usize,
-    seed: &DivisionSeed,
-    gathered_first: Option<&[u8]>,
-) -> Result<AcclimatizationWinner, &'static str> {
-    let expected_vtable =
-        engine_sites::at(base, engine_native_parts::acclimatization_data::VTABLE_RVA)
-            .map(|p| p as u64);
-    acclimatization_winner_with_vtable(memory, expected_vtable, seed, gathered_first)
-}
 
 fn acclimatization_winner_with_vtable(
     memory: &impl Memory,
@@ -3391,50 +3379,6 @@ pub fn commander_entrenchment(
     )
 }
 
-#[cfg(test)]
-fn status_counter_scalars(
-    memory: &impl Memory,
-    army: usize,
-) -> Result<(i64, i64, i64, i64), &'static str> {
-    use engine_native_memory::memory::RecordField;
-    const FIELDS: [RecordField; 4] = [
-        RecordField {
-            source_offset: COUNTER_ATTRITION,
-            destination_offset: 0,
-            len: 8,
-        },
-        RecordField {
-            source_offset: ENTRENCHMENT,
-            destination_offset: 8,
-            len: 8,
-        },
-        RecordField {
-            source_offset: ENTRENCHMENT_CAP,
-            destination_offset: 16,
-            len: 8,
-        },
-        RecordField {
-            source_offset: COUNTER_SUPPLY_STATUS,
-            destination_offset: 24,
-            len: 8,
-        },
-    ];
-    let mut bytes = [0; 32];
-    if memory.copy_records(
-        engine_native_memory::memory::RecordSources::Pointers(&[army]),
-        &engine_native_memory::memory::RecordLayout::new(&FIELDS, bytes.len()).unwrap(),
-        &mut bytes,
-    ) != FIELDS.len()
-    {
-        return Err("division presentation field unreadable");
-    }
-    Ok((
-        i64::from_le_bytes(bytes[..8].try_into().unwrap()),
-        i64::from_le_bytes(bytes[8..16].try_into().unwrap()),
-        i64::from_le_bytes(bytes[16..24].try_into().unwrap()),
-        i64::from_le_bytes(bytes[24..].try_into().unwrap()),
-    ))
-}
 
 #[cfg(test)]
 fn exercise_level(memory: &impl Memory, base: usize, army: usize) -> Result<i32, &'static str> {

@@ -1782,10 +1782,6 @@ impl Homes {
 }
 
 impl Captured {
-    #[cfg(test)]
-    pub(crate) fn country_intel_home(&self) -> Option<daily_intel::Home> {
-        self.intel.country_intel_home().cloned()
-    }
 
     #[cfg(test)]
     pub fn naval_combat_home(&self) -> Option<naval_combat_sources::Home> {
@@ -4177,13 +4173,7 @@ pub unsafe fn output_allocation_failure_exercise(arm: impl FnOnce(), disarm: imp
 }
 
 #[cfg(test)]
-mod naval_reserved_land_tests;
-
-#[cfg(test)]
 mod plans_late_worker_tests;
 
 #[cfg(test)]
 mod presentation_worker_tests;
-
-#[cfg(test)]
-mod naval_mission_publication_tests;

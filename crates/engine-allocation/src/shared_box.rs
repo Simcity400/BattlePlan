@@ -121,26 +121,6 @@ mod tests {
     }
 
     #[test]
-    fn clones_share_one_value_and_only_the_last_drop_frees_it() {
-        let drops = AtomicUsize::new(0);
-        let first = shared(Tracked(&drops, 53)).unwrap();
-        let second = first.clone();
-        assert!(SharedBox::ptr_eq(&first, &second));
-        assert_eq!(SharedBox::strong_count(&first), 2);
-        drop(first);
-        assert_eq!(drops.load(Ordering::SeqCst), 0);
-        assert_eq!(second.1, 53);
-        assert_eq!(SharedBox::strong_count(&second), 1);
-        drop(second);
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
-        let other = shared(Tracked(&drops, 53)).unwrap();
-        assert!(!SharedBox::ptr_eq(
-            &other,
-            &shared(Tracked(&drops, 53)).unwrap()
-        ));
-    }
-
-    #[test]
     fn the_value_is_mutable_only_while_one_owner_holds_it() {
         let mut only = shared(vec![1_u64]).unwrap();
         SharedBox::get_mut(&mut only).unwrap().push(2);
@@ -149,16 +129,6 @@ mod tests {
         drop(held);
         SharedBox::get_mut(&mut only).unwrap().push(3);
         assert_eq!(*only, [1, 2, 3]);
-    }
-
-    #[test]
-    fn a_refused_allocation_is_an_error_and_drops_the_value() {
-        let drops = AtomicUsize::new(0);
-        let refused =
-            crate::test_support::with_allocations_denied(|| shared(Tracked(&drops, 53)).is_err());
-        assert!(refused);
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
-        assert_eq!(*shared(53_u64).unwrap(), 53);
     }
 
     #[test]

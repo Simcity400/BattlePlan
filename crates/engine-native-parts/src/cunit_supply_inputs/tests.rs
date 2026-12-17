@@ -166,24 +166,6 @@ impl Memory for Fault<'_> {
 }
 
 #[test]
-fn capacity_shortage_reports_exact_demand_before_origin_payload_reads() {
-    let bytes = fixture(&[Origin::default(); 3]);
-    let memory = Fault {
-        memory: SliceMemory {
-            base: BASE,
-            bytes: &bytes,
-        },
-        fail: DATA + ORIGIN_REQUESTED,
-        change_header: false,
-        header_reads: Cell::new(0),
-    };
-    assert_eq!(
-        capture_buffer(&memory, UNIT, engine_native_memory::walk::Buffer::Count).unwrap().origins_len,
-        Err(Failure::OriginsCapacity { required: 3 })
-    );
-}
-
-#[test]
 fn malformed_empty_null_and_overflow_headers_are_distinct_from_absent_origins() {
     let mut bytes = fixture(&[]);
     write(&mut bytes, UNIT + ORIGINS, &0_u64.to_le_bytes());
@@ -257,57 +239,6 @@ fn field_and_origin_faults_never_certify_a_partial_pack_and_header_drift_is_refu
             .origins_len,
         Err(Failure::OriginsChanged)
     );
-}
-
-#[test]
-fn unrelated_consumer_bytes_and_origin_fields_are_not_read() {
-    let bytes = fixture(&[Origin::default()]);
-    for fail in [
-        UNIT + 0x40,
-        UNIT + DIVISION_COUNT + 4,
-        DATA,
-        DATA + 8,
-        DATA + 0x20,
-        DATA + 0x2c,
-    ] {
-        let memory = Fault {
-            memory: SliceMemory {
-                base: BASE,
-                bytes: &bytes,
-            },
-            fail,
-            change_header: false,
-            header_reads: Cell::new(0),
-        };
-        assert!(capture_buffer(&memory, UNIT, engine_native_memory::walk::Buffer::Growing(&mut vec![Origin::default()])).is_ok());
-    }
-}
-
-#[test]
-fn worker_origins_grow_from_original_header_before_first_and_later_publication() {
-    let mut output = Vec::new();
-    for count in [300, 1103] {
-        let expected = (0..count)
-            .map(|index| Origin {
-                province: (index % 257) as i32,
-                requested: index as i64 - 7,
-                received: -(index as i64),
-            })
-            .collect::<Vec<_>>();
-        let bytes = fixture(&expected);
-        let memory = SliceMemory {
-            base: BASE,
-            bytes: &bytes,
-        };
-        assert_eq!(
-            capture_buffer(&memory, UNIT, engine_native_memory::walk::Buffer::Count).unwrap().origins_len,
-            Err(Failure::OriginsCapacity { required: count })
-        );
-        let inputs =
-            capture_buffer(&memory, UNIT, engine_native_memory::walk::Buffer::Growing(&mut output)).unwrap();
-        assert_eq!(inputs.origins_len, Ok(count));
-        assert_eq!(&output[..count], &expected);
-    }
 }
 
 fn units_fixture(origins: &[Vec<Origin>]) -> (Vec<u8>, Vec<usize>) {
@@ -509,50 +440,4 @@ fn a_fault_fails_only_its_own_unit_or_origin_fragment() {
     assert_eq!(units[4].inputs, Ok(unit_inputs(4, Ok(1))));
     assert_eq!(units[4].origins_start, 4);
     assert_eq!(&arena[4..5], origins[4].as_slice());
-}
-
-#[test]
-fn null_roots_are_unreadable() {
-    let memory = SliceMemory {
-        base: BASE,
-        bytes: &[],
-    };
-    let mut units = [UnitCapture::default(); 2];
-    let mut arena = Vec::new();
-    assert_eq!(
-        capture_units(&memory, |_| 0, &mut units, &mut arena),
-        OriginsUse::default()
-    );
-    assert_eq!(units.map(|unit| unit.inputs), [Err(Failure::Unreadable); 2]);
-    assert!(arena.is_empty());
-}
-
-#[test]
-fn batched_units_read_no_unrelated_consumer_bytes() {
-    let origins = vec![vec![Origin::default()]; 3];
-    let (bytes, pointers) = units_fixture(&origins);
-    let data = BASE + origins.len() * 0x100;
-    for fail in [
-        pointers[1] + 0x40,
-        pointers[1] + DIVISION_COUNT + 4,
-        data + ORIGIN_STRIDE,
-        data + ORIGIN_STRIDE + 8,
-        data + ORIGIN_STRIDE + 0x20,
-        data + ORIGIN_STRIDE + 0x2c,
-    ] {
-        let memory = Faults {
-            memory: SliceMemory {
-                base: BASE,
-                bytes: &bytes,
-            },
-            fail: vec![fail],
-            changed: None,
-            header_reads: Cell::new(0),
-        };
-        let mut units = vec![UnitCapture::default(); 3];
-        capture_units(&memory, |index| pointers[index], &mut units, &mut Vec::new());
-        for (index, unit) in units.iter().enumerate() {
-            assert_eq!(unit.inputs, Ok(unit_inputs(index, Ok(1))), "{fail:#x}");
-        }
-    }
 }

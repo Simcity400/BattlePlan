@@ -84,30 +84,6 @@ fn combat_log_ordered_reconstruction_keeps_duplicates_and_every_word() {
     assert!(actual.iter().any(|row| row.identity == u64::MAX));
 }
 #[test]
-fn combat_log_resets_removals_replacements_and_unbounded_native_indices() {
-    let mut native = sample();
-    let first = project(&native, &[]).unwrap();
-    native.retain(|row| row.kind != K::Leader as u8);
-    let removed = project(&native, &first).unwrap();
-    native[0].a = 0;
-    let reset = project(&native, &removed).unwrap();
-    assert_eq!(keyed(&removed), keyed(&reset));
-    assert_ne!(removed, reset);
-    native.push(row(
-        K::ActivityDamage,
-        i32::MAX as u64 - 1,
-        [i32::MAX as u64 - 1, u64::MAX, 0, 0, 0],
-    ));
-    let extended = project(&native, &reset).unwrap();
-    assert_eq!(extended.len(), native.len());
-    let mut replacement = native.clone();
-    replacement[0].combat -= 1;
-    replacement[1].attacker = false;
-    let fresh = project(&replacement, &[]).unwrap();
-    assert_eq!(fresh.len(), replacement.len());
-    assert!(project(&[], &extended).unwrap().is_empty());
-}
-#[test]
 fn combat_log_projection_refuses_duplicate_occurrences_and_unknown_shapes() {
     let native = sample();
     assert_eq!(

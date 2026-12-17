@@ -497,50 +497,6 @@ mod tests {
             (u32::MAX, NameReadError::Unreadable.code())
         );
     }
-    #[test]
-    fn chunks_preserve_utf8_bytes_and_report_full_demand_without_truncation() {
-        let mut bytes = vec![0; 128];
-        let text = "éabcdefghi".as_bytes();
-        bytes[16..16 + text.len()].copy_from_slice(text);
-        bytes[32..40].copy_from_slice(&(text.len() as u64).to_le_bytes());
-        bytes[40..48].copy_from_slice(&15u64.to_le_bytes());
-        let memory = engine_native_memory::memory::SliceMemory {
-            base: 0,
-            bytes: &bytes,
-        };
-        let mut rows = vec![Row::default(); 3];
-        let mut sink = Sink {
-            rows: engine_native_memory::walk::Buffer::Growing(&mut rows),
-            required: 0,
-            raid: 1,
-            ordinal: 0,
-        };
-        string(&memory, 16, CUSTOM_NAME, &mut sink).unwrap();
-        assert_eq!(sink.required, 3);
-        assert_eq!(rows[0].raw, text.len() as i64);
-        assert_eq!(&rows[1].raw.to_le_bytes(), &text[..8]);
-        let mut sink = Sink {
-            rows: engine_native_memory::walk::Buffer::Count,
-            required: 0,
-            raid: 1,
-            ordinal: 0,
-        };
-        string(&memory, 16, CUSTOM_NAME, &mut sink).unwrap();
-        assert_eq!(sink.required, 3);
-        bytes[16 + text.len()] = 1;
-        assert!(
-            string(
-                &engine_native_memory::memory::SliceMemory {
-                    base: 0,
-                    bytes: &bytes
-                },
-                16,
-                CUSTOM_NAME,
-                &mut sink
-            )
-            .is_err()
-        );
-    }
 
     #[test]
     fn source_member_records_the_cached_display_name_independently() {

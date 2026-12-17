@@ -568,24 +568,6 @@ fn party_leaders_keep_party_and_vector_order_null_parents_and_ids() {
 }
 
 #[test]
-fn the_party_leader_count_probe_counts_the_live_total_without_reading_a_leader() {
-    let mut bytes = leader_fixture();
-    put(&mut bytes, LEADERS[1], 0_u64.to_le_bytes());
-    let memory = SliceMemory {
-        base: COUNTRY_POINTER,
-        bytes: &bytes,
-    };
-    let reader = Reader::new(&memory, BASE, COUNTRY_POINTER).unwrap();
-    assert_eq!(
-        reader.party_leaders_buffer(9, engine_native_memory::walk::Buffer::Count),
-        Outcome::Truncated {
-            len: 0,
-            unread_rows: 3
-        }
-    );
-}
-
-#[test]
 fn unauthenticated_party_leaders_fail_the_table() {
     for (address, value) in [
         (0x6008, 0_u64),

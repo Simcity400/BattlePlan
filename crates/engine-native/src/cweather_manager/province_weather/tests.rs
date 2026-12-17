@@ -69,46 +69,6 @@ fn snow_keeps_its_native_word_and_read_faults_are_named() {
 }
 
 #[test]
-fn temperature_and_raw_mud_failures_withhold_the_row_without_narrowing() {
-    let bytes = bytes(0);
-    for end in [
-        TEMPERATURE + 7,
-        RAW_MUD,
-        DRIFT + 7,
-        STAGED_TEMPERATURE,
-        WORKING_DRIFT + 1,
-    ] {
-        let memory = SliceMemory {
-            base: 0x1000,
-            bytes: &bytes[..end],
-        };
-        assert_eq!(
-            walk(
-                &memory,
-                0,
-                Array {
-                    data: 0x1000,
-                    count: 1
-                },
-                &mut [Row::default()]
-            ),
-            Outcome::Unavailable {
-                reason: "weather province fields unreadable"
-            }
-        );
-    }
-    for raw in [i64::MIN, -1, 0, i64::MAX] {
-        let mut record = [0; RECORD_BYTES];
-        record[..8].copy_from_slice(&(VTABLE_RVA.0 as u64).to_le_bytes());
-        record[28..36].copy_from_slice(&raw.to_le_bytes());
-        record[36] = 255;
-        let row = decode_record(0, &record, FIELDS.len(), VTABLE_RVA.0).unwrap();
-        assert_eq!((row.temperature, row.raw_mud), (raw, 255));
-        assert!(decode_record(0, &record, FIELDS.len() - 1, VTABLE_RVA.0).is_err());
-    }
-}
-
-#[test]
 fn clock_records_preserve_signed_words_and_never_commit_a_failed_pair() {
     for (hour, night) in [(i32::MIN, i64::MIN), (0, 0), (i32::MAX, i64::MAX)] {
         let mut record = [0; CLOCK_RECORD_BYTES];

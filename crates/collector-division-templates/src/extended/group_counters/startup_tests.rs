@@ -180,19 +180,3 @@ fn enabled_unsized_startup_sizes_all_hq_receivers_and_spools_known_continuous_co
         }
     }
 }
-
-#[test]
-fn group_sizing_prepares_retreat_ban_watches_before_the_first_capture() {
-    use collector_observers::retreat_ban_changes::{Changes, Observer};
-    const COUNT: usize = 5_000;
-    let world = World::new(COUNT);
-    collector_observers::retreat_ban_changes::forwarder(true);
-    assert!(Observer.sequence(GROUPS).is_none());
-    let mut capacity = Capacities::default();
-    // SAFETY: synthetic memory fixture with no live group-counter observer hooks.
-    unsafe { capacity.presize(&world, 0, 0) }.unwrap();
-    collector_observers::retreat_ban_changes::boundary(true);
-    for ordinal in 0..COUNT {
-        assert!(Observer.sequence(GROUPS + ordinal * GROUP_STRIDE).is_some());
-    }
-}

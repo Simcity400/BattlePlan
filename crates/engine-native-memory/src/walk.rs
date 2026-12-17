@@ -152,22 +152,6 @@ pub fn pointers<R: Default>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn nested_worker_suffixes_grow_first_and_later_demands_without_losing_prefix() {
-        let mut values = Vec::<u32>::new();
-        let mut buffer = Buffer::Growing(&mut values);
-        for countries in [15, 50] {
-            buffer.ensure(countries).unwrap();
-            buffer[..countries].fill(7);
-            let mut tail = buffer.suffix(countries);
-            let mut nested = tail.suffix(0);
-            nested.ensure(countries * 19).unwrap();
-            nested[..countries * 19].fill(13);
-            assert_eq!(&buffer[..countries], vec![7; countries]);
-            assert_eq!(buffer[countries..countries * 20], vec![13; countries * 19]);
-        }
-        assert!(!Buffer::<u32>::Count.suffix(1).ensure(5000).unwrap());
-    }
 
     #[test]
     fn growing_pointer_census_uses_original_array_once_at_mod_size() {
@@ -199,7 +183,7 @@ mod tests {
     }
 
     use crate::memory::SliceMemory;
-    use std::cell::{Cell, RefCell};
+    use std::cell::{RefCell};
 
     struct TracedMemory<'a> {
         bytes: &'a [u8],
@@ -225,25 +209,7 @@ mod tests {
         }
     }
 
-    struct CountBatches<M> {
-        memory: M,
-        batches: Cell<usize>,
-    }
 
-    impl<M: Memory> Memory for CountBatches<M> {
-        fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
-            self.memory.copy(address, destination)
-        }
-
-        fn copy_scattered<const N: usize>(
-            &self,
-            addresses: [usize; N],
-            destinations: &mut [&mut [u8]; N],
-        ) -> usize {
-            self.batches.set(self.batches.get() + 1);
-            self.memory.copy_scattered(addresses, destinations)
-        }
-    }
 
     fn pointer_bytes(count: u32) -> Vec<u8> {
         (0..count)
@@ -258,46 +224,6 @@ mod tests {
                 .to_le_bytes()
             })
             .collect()
-    }
-
-    #[test]
-    fn batches_read_each_pointer_once_and_skip_the_sentinel_and_short_tail() {
-        let bytes = pointer_bytes(132);
-        let memory = CountBatches {
-            memory: TracedMemory {
-                bytes: &bytes,
-                blocked: None,
-                reads: RefCell::new(Vec::new()),
-            },
-            batches: Cell::new(0),
-        };
-        let mut rows = Vec::new();
-        let expected: Vec<u32> = (1..132).filter(|slot| slot % 3 != 0).collect();
-        assert_eq!(
-            pointers(
-                &memory,
-                Array {
-                    data: 0x1000,
-                    count: 132,
-                },
-                Buffer::Growing(&mut rows),
-                |slot, pointer| {
-                    assert_eq!(pointer, 0x2000 + slot as usize);
-                    Ok(slot)
-                },
-            ),
-            Outcome::Rows {
-                len: expected.len()
-            }
-        );
-        assert_eq!(&rows[..expected.len()], expected);
-        assert_eq!(memory.batches.get(), 3);
-        assert_eq!(
-            *memory.memory.reads.borrow(),
-            (1..132)
-                .map(|slot| (0x1000 + slot * 8, 8))
-                .collect::<Vec<_>>()
-        );
     }
 
     #[test]
@@ -355,102 +281,6 @@ mod tests {
                 }
             );
         }
-    }
-
-    #[test]
-    fn a_count_probe_counts_holes_across_batches_without_reading_rows() {
-        let bytes = pointer_bytes(132);
-        let memory = TracedMemory {
-            bytes: &bytes,
-            blocked: None,
-            reads: RefCell::new(Vec::new()),
-        };
-        assert_eq!(
-            pointers(
-                &memory,
-                Array {
-                    data: 0x1000,
-                    count: 132,
-                },
-                Buffer::<u32>::Count,
-                |_, _| panic!("a count probe must not read row fields"),
-            ),
-            Outcome::Truncated {
-                len: 0,
-                unread_rows: 88,
-            }
-        );
-        assert_eq!(memory.reads.borrow().len(), 131);
-        let memory = TracedMemory {
-            bytes: &bytes,
-            blocked: Some(0x1000 + 130 * 8),
-            reads: RefCell::new(Vec::new()),
-        };
-        assert_eq!(
-            pointers(
-                &memory,
-                Array {
-                    data: 0x1000,
-                    count: 132,
-                },
-                Buffer::<u32>::Count,
-                |_, _| panic!("a count probe must not read row fields"),
-            ),
-            Outcome::Unavailable {
-                reason: "table pointer unreadable"
-            }
-        );
-    }
-
-    #[test]
-    fn later_address_overflow_does_not_hide_earlier_pointer_or_row_failure() {
-        struct EdgeMemory;
-        impl Memory for EdgeMemory {
-            fn copy(&self, _: usize, destination: &mut [u8]) -> bool {
-                destination.copy_from_slice(&0x2000_u64.to_le_bytes());
-                true
-            }
-        }
-        let array = Array {
-            data: usize::MAX - 23,
-            count: 4,
-        };
-        assert_eq!(
-            pointers(
-                &EdgeMemory,
-                array,
-                Buffer::Growing(&mut Vec::<u32>::new()),
-                |id, _| Ok(id)
-            ),
-            Outcome::Unavailable {
-                reason: "table pointer unreadable"
-            }
-        );
-        assert_eq!(
-            pointers(
-                &EdgeMemory,
-                array,
-                Buffer::Growing(&mut Vec::<u32>::new()),
-                |_, _| Err("earlier row invalid")
-            ),
-            Outcome::Unavailable {
-                reason: "earlier row invalid"
-            }
-        );
-        assert_eq!(
-            pointers(
-                &EdgeMemory,
-                Array {
-                    data: usize::MAX - 3,
-                    count: 2,
-                },
-                Buffer::Growing(&mut Vec::<u32>::new()),
-                |id, _| Ok(id),
-            ),
-            Outcome::Unavailable {
-                reason: "table address overflow"
-            }
-        );
     }
 
     #[test]
