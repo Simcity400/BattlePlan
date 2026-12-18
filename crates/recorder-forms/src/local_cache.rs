@@ -411,7 +411,7 @@ fn is_known_cache_file(path: &Path) -> bool {
     name == USED_MARKER
         || name == CACHE_MARKER
         || name == ACTIVE_LOCK
-        || path.extension().and_then(|e| e.to_str()) == Some("form")
+        || matches!(path.extension().and_then(|e| e.to_str()), Some("form" | "rows"))
 }
 
 fn remove_owned_cache_dir(dir: &Path) -> bool {

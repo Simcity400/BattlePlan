@@ -11,6 +11,7 @@ pub mod logs;
 pub mod named;
 pub mod rebuild;
 pub mod recorded;
+pub mod rows;
 mod save;
 pub mod streams;
 pub mod windows;

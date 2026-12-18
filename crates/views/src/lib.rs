@@ -68,6 +68,7 @@ pub enum Param {
     Choice { option: &'static str, map: &'static [(&'static str, &'static str)], otherwise: &'static str },
     RangeStart,
     Campaign,
+    Owned(&'static str),
 }
 
 pub fn rows_param(keys: &[Arc<str>]) -> String {
@@ -472,10 +473,10 @@ impl View {
                 let values: Vec<(&str, std::borrow::Cow<'_, str>)> = read
                     .params
                     .iter()
-                    .filter(|(_, param)| !matches!(param, Param::RangeStart | Param::Campaign))
+                    .filter(|(_, param)| !matches!(param, Param::RangeStart | Param::Campaign | Param::Owned(_)))
                     .map(|(name, param)| {
                         let value = match param {
-                            Param::RangeStart | Param::Campaign => unreachable!("a time mark is no dataset parameter"),
+                            Param::RangeStart | Param::Campaign | Param::Owned(_) => unreachable!("a time mark or the rows asked for is no dataset parameter"),
                             Param::Fixed(v) => std::borrow::Cow::Borrowed(*v),
                             Param::Option(o) => std::borrow::Cow::Borrowed(options.choice(o)),
                             Param::Rows(o) => std::borrow::Cow::Owned(rows_param(options.rows(o))),
@@ -485,7 +486,15 @@ impl View {
                         (*name, value)
                     })
                     .collect();
-                descriptor.params(values.iter().map(|(name, value)| (*name, &**value))).map(|p| descriptor.instance(p)).map_err(ViewError::Param)
+                let owned = read.params.iter().find_map(|(_, param)| match param {
+                    Param::Owned(option) => options.country(option),
+                    _ => None,
+                });
+                let instance = descriptor.params(values.iter().map(|(name, value)| (*name, &**value))).map(|p| descriptor.instance(p)).map_err(ViewError::Param)?;
+                Ok(match owned {
+                    Some(tag) => instance.only(&format!("{tag}#")),
+                    None => instance,
+                })
             })
             .collect()
     }

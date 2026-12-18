@@ -1,0 +1,188 @@
+use crate::common;
+
+use std::path::{Path, PathBuf};
+
+use dashboard_base::test_fixtures::{LEADERS_LOADED, fixture_leaders_recording};
+use recorder_forms::recorded::OpenControl;
+use recorder_forms::rows::{FormRow, FormRows, UNBUILT, agrees, build, layout};
+use recording::{Choices, Hour, Refusal};
+use recording_format::{Carry, FormKind};
+use replay::campaign::recorded::Threads;
+
+struct Folder(PathBuf);
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Met {
+    built: usize,
+    joined: usize,
+    births: usize,
+    deaths: usize,
+    cells: usize,
+    refused_unions: usize,
+}
+
+fn kept_by_row(folder: &Path, path: &Path, met: &mut Met) {
+    let control = OpenControl { cache_root: Some(folder.join("cache")), ..OpenControl::default() };
+    let recorded = recorder_forms::recorded::open(path, Threads::Global, &control).unwrap().recorded;
+    let reader = recorded.reader();
+    let choices = Choices::default();
+    let going = recording::Generation::new(0);
+    let seen = |rows: Vec<FormRow>| {
+        let mut rows: Vec<_> = rows.into_iter().map(|(key, rank, row, cells, name)| (key, rank, row, cells, name.map(|name| name.to_vec()))).collect();
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        rows
+    };
+    for tip in reader.branches().tips(&choices) {
+        let line = reader.line(tip.id, &choices).unwrap();
+        let hours: Vec<Hour> = line.stretches.iter().flat_map(|stretch| stretch.first..=stretch.last).collect();
+        let (first, last) = (hours[0], hours[hours.len() - 1]);
+        let middle = hours[hours.len() / 2];
+        let asked = [last, first, middle, first + 1, last - 1, middle - 1, first];
+        let joined = line.stretches.len() > 1;
+        for (decl, registration) in recorder_forms::decl::written() {
+            if !registration.chain() || decl.not_live.is_some() || recorder_forms::kind_of(decl, registration) != FormKind::Points {
+                continue;
+            }
+            for instance in recorder_forms::instances(registration.descriptor()) {
+                let name = recorder_forms::form_name(&instance);
+                let (Ok(form), Ok(attrs)) = (recorder_forms::back::form_of(reader, registration, &name), recorder_forms::back::form_of(reader, registration, &format!("{name}{}", recorder_forms::TABLE))) else { continue };
+                let (kept, width) = layout(reader, &going, &line, attrs, decl, registration).unwrap_or_else(|why| panic!("{name} on branch {}: its columns do not read: {why:?}", tip.id));
+                let bytes = match build(reader, &going, &line, form, &name, &kept, width) {
+                    Ok(bytes) => bytes,
+                    Err(Refusal::Refused { name: UNBUILT, detail }) if joined && decl.carry == Carry::Union => {
+                        assert!(detail.contains("Union across a join"), "{name} on branch {} is refused for the wrong reason: {detail}", tip.id);
+                        met.refused_unions += 1;
+                        continue;
+                    }
+                    Err(why) => panic!("{name} on branch {}: its rows are not kept by row: {why:?}", tip.id),
+                };
+                let file = folder.join(format!("{}-{}.rows", tip.id, name.replace(|c: char| !c.is_ascii_alphanumeric(), "_")));
+                std::fs::write(&file, &bytes).unwrap();
+                let rows = FormRows::open(std::fs::File::open(&file).unwrap()).unwrap();
+                agrees(reader, &going, &line, form, &rows, &kept, width, &hours).unwrap_or_else(|why| panic!("{name} on branch {}: {why}", tip.id));
+                let shown: Vec<_> = hours.iter().map(|&hour| seen(rows.at(hour, "", &kept, width).unwrap())).collect();
+                for (at, pair) in shown.windows(2).enumerate() {
+                    let (before, now) = (&pair[0], &pair[1]);
+                    met.births += now.iter().filter(|row| !before.iter().any(|held| held.0 == row.0)).count();
+                    met.deaths += before.iter().filter(|held| !now.iter().any(|row| row.0 == held.0)).count();
+                    met.cells += now.iter().filter(|row| before.iter().any(|held| held.0 == row.0 && held.3 != row.3)).count();
+                    let (a, b) = (hours[at], hours[at + 1]);
+                    let unchanged = rows.unchanged(a, b, "").unwrap();
+                    assert_eq!(unchanged, rows.unchanged(b, a, "").unwrap(), "{name} on branch {}: unchanged reads the same either way between hours {a} and {b}", tip.id);
+                    assert!(!unchanged || before == now, "{name} on branch {}: the rows file says nothing changed between hours {a} and {b}, but its rows differ", tip.id);
+                }
+                for &hour in &asked {
+                    let every = seen(rows.at(hour, "", &kept, width).unwrap());
+                    let mut prefixes: Vec<String> = vec![String::new(), "\u{7f}".to_owned()];
+                    for (_, _, key, ..) in &every {
+                        let key = key.as_ref().unwrap().as_str();
+                        prefixes.extend([key.to_owned(), key.chars().take(key.chars().count() / 2).collect(), key.chars().take(1).collect()]);
+                    }
+                    for prefix in &prefixes {
+                        let expected: Vec<_> = every.iter().filter(|row| row.2.as_ref().unwrap().as_str().starts_with(prefix.as_str())).cloned().collect();
+                        assert_eq!(seen(rows.at(hour, prefix, &kept, width).unwrap()), expected, "{name} on branch {} at hour {hour}: the rows under {prefix:?} are those of the whole answer whose keys begin with it", tip.id);
+                    }
+                }
+                met.built += 1;
+                met.joined += usize::from(joined && shown.iter().any(|rows| !rows.is_empty()));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_points_form_kept_by_row_shows_at_every_hour_exactly_the_rows_its_stored_form_shows_and_a_key_prefix_finds_exactly_its_rows() {
+    let _readers = common::recording_readers();
+    let folder = Folder(std::env::temp_dir().join(format!("bp-form-rows-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&folder.0);
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let mut met = Met::default();
+    let rich = folder.0.join("rich.battleplan");
+    common::rich::recording(&rich, b"form-rows-rich");
+    kept_by_row(&folder.0, &rich, &mut met);
+    let loaded = folder.0.join("loaded.battleplan");
+    fixture_leaders_recording(&loaded, b"form-rows-loaded", &LEADERS_LOADED);
+    kept_by_row(&folder.0, &loaded, &mut met);
+    assert!(met.built >= 20 && met.joined >= 1, "forms kept by row: {} in all, {} with rows across a join", met.built, met.joined);
+    assert!(met.births > 0 && met.deaths > 0 && met.cells > 0, "the forms' rows are born {} times, die {} times and change a cell {} times", met.births, met.deaths, met.cells);
+    assert!(met.refused_unions > 0, "a form that unites its rows across a join is refused, not kept by row");
+}
+
+#[test]
+fn a_dashboard_answer_asked_for_the_rows_under_a_key_prefix_is_made_from_the_rows_file_and_shows_exactly_those_rows_of_the_whole_answer() {
+    use dashboard_engine::live::{Ask, Generation};
+
+    let _readers = common::recording_readers();
+    let folder = Folder(std::env::temp_dir().join(format!("bp-form-rows-asked-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&folder.0);
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let path = folder.0.join("rich.battleplan");
+    common::rich::recording(&path, b"form-rows-asked");
+    let control = OpenControl { cache_root: Some(folder.0.join("cache")), ..OpenControl::default() };
+    let (opened, _) = app_shell::native::Native::open_with(&path, app_shell::native::campaign(&path).unwrap(), &app_state::session::Joins::new(), &control).unwrap();
+    let generation = Generation::new(0);
+    let points = || recorder_forms::decl::written().filter(|(decl, registration)| registration.chain() && decl.not_live.is_none() && recorder_forms::kind_of(decl, *registration) == FormKind::Points);
+    let names: Vec<String> = points().flat_map(|(_, registration)| recorder_forms::instances(registration.descriptor())).map(|instance| recorder_forms::form_name(&instance)).collect();
+    opened.native.keep_rows(&names, &generation);
+    let live = opened.native.live(opened.recording.branches[0].id).unwrap();
+    let stretches = live.reader().stretches();
+    let (first, last) = (stretches[0].1, stretches[stretches.len() - 1].2);
+    let asked = |instance: &dataset::Instance, hour: Hour| live.answer(&[Ask { instance: instance.clone(), at: live.at(hour) }], &generation).remove(0);
+    let middle = first + (last - first) / 2;
+    let (mut by_rows, mut refused) = (0usize, 0usize);
+    for (_, registration) in points() {
+        for whole in recorder_forms::instances(registration.descriptor()) {
+            let Ok(shown) = asked(&whole, last) else { continue };
+            let Some(prefix) = shown.state.table.rows().iter().find_map(|row| row.key.as_str().split_once('#').map(|(tag, _)| format!("{tag}#"))) else { continue };
+            let only = whole.clone().only(&prefix);
+            let before = live.reader().counts().forms_by_rows;
+            let _ = asked(&only, last);
+            let Some(kept) = live.reader().rows_kept(&only) else { continue };
+            assert_eq!(live.reader().counts().forms_by_rows > before, kept, "{only}: an answer is made from its rows file exactly when the file is kept");
+            if !kept {
+                refused += 1;
+                continue;
+            }
+            by_rows += 1;
+            for hour in [last, first, middle, last - 1, first + 1, middle, last] {
+                let (whole, picked) = (asked(&whole, hour), asked(&only, hour));
+                match (whole, picked) {
+                    (Ok(whole), Ok(picked)) => {
+                        let rows = |state: &dataset::State, under: &str| state.table.rows().iter().filter(|row| row.key.as_str().starts_with(under)).map(|row| (row.key.as_str().to_owned(), format!("{:?}", row.cells))).collect::<Vec<_>>();
+                        assert_eq!(rows(&picked.state, ""), rows(&whole.state, &prefix), "{only} under {prefix:?} at hour {hour}: the rows asked for are those of the whole answer, in its order");
+                        assert_eq!(format!("{:?}", picked.state.table.columns()), format!("{:?}", whole.state.table.columns()), "{only} at hour {hour}: the same columns");
+                        assert_eq!((format!("{:?}", picked.state.missing), format!("{:?}", picked.standing)), (format!("{:?}", whole.state.missing), format!("{:?}", whole.standing)), "{only} at hour {hour}: missing and standing read as the whole answer's");
+                    }
+                    (whole, picked) => assert_eq!(format!("{:?}", picked.err()), format!("{:?}", whole.err()), "{only} at hour {hour}: refused as the whole answer is"),
+                }
+            }
+        }
+    }
+    assert!(by_rows >= 3, "datasets answered from their rows files: {by_rows}, refused {refused}");
+    let kept: Vec<_> = walkdir(&folder.0.join("cache")).into_iter().filter(|path| path.extension().is_some_and(|ext| ext == "rows")).collect();
+    assert!(kept.len() >= by_rows, "each rows file is kept beside its forms: {kept:?}");
+}
+
+fn walkdir(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    out
+}

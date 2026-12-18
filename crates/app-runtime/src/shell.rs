@@ -788,6 +788,7 @@ enum RefreshWork {
 struct AnalyticsRefresh {
     from_revision: String,
     cancel: Arc<std::sync::atomic::AtomicBool>,
+    going: recording::Generation,
     rx: std::sync::mpsc::Receiver<RefreshSignal>,
     upgrade: app_base::ui_types::SaveUpgrade,
     waiting: bool,
@@ -800,6 +801,7 @@ fn join_refresh_handles(
 ) {
     for (_, entry) in std::mem::take(active) {
         entry.cancel.store(true, std::sync::atomic::Ordering::Release);
+        entry.going.move_to(1);
         if let RefreshWork::Running(handle) = entry.work {
             cancelled.push(handle);
         }
@@ -8480,14 +8482,20 @@ impl Shell {
         let wake_shard = Arc::clone(&self.wake);
         let tx_shard = tx.clone();
         let cancel_shard = Arc::clone(&cancel);
+        let going = recording::Generation::new(0);
+        let going_shard = going.clone();
         let shard_reader = Arc::clone(&live_reader);
         let on_shard_ready = Arc::new(move |shard_path: PathBuf, groups: Vec<String>| {
             if cancel_shard.load(std::sync::atomic::Ordering::Acquire) {
                 return;
             }
+            let by_rows: Vec<String> = groups.iter().filter(|name| catalogue::read_by_rows(name.split('?').next().unwrap_or(name))).cloned().collect();
             let sent = {
                 let mut guard = shard_reader.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(next) = io::attach_overlay_path(&guard, &shard_path, &groups) {
+                    if !by_rows.is_empty() {
+                        next.native().keep_rows(&by_rows, &going_shard);
+                    }
                     let next = Arc::new(next);
                     *guard = Arc::clone(&next);
                     let _ = tx_shard.send(RefreshSignal::ShardReady { reader: next, groups });
@@ -8530,7 +8538,7 @@ impl Shell {
             (wake_done)();
         });
         let upgrade = app_base::ui_types::SaveUpgrade { progress: None };
-        self.analytics_refreshes.insert(role, AnalyticsRefresh { from_revision, cancel, rx, upgrade, waiting, work: RefreshWork::Queued(pending) });
+        self.analytics_refreshes.insert(role, AnalyticsRefresh { from_revision, cancel, going, rx, upgrade, waiting, work: RefreshWork::Queued(pending) });
         let updating = self.analytics_updating_for(role);
         self.dashboard.set_analytics_updating(role, updating);
         self.redraw = true;
@@ -8554,6 +8562,7 @@ impl Shell {
     fn cancel_analytics_refresh(&mut self, role: Role) {
         if let Some(entry) = self.analytics_refreshes.remove(&role) {
             entry.cancel.store(true, std::sync::atomic::Ordering::Release);
+            entry.going.move_to(1);
             if let RefreshWork::Running(handle) = entry.work {
                 self.cancelled_refreshes.push(handle);
             }

@@ -41,7 +41,7 @@ impl Handle {
     }
 
     pub fn read_hours(&self, asked: &[(Instance, i32)]) -> Vec<Table> {
-        let asks: Vec<Ask> = asked.iter().map(|(instance, hour)| Ask { instance: instance.clone(), at: self.live.at(*hour), sort: None, rows: None }).collect();
+        let asks: Vec<Ask> = asked.iter().map(|(instance, hour)| Ask { instance: instance.clone(), at: self.live.at(*hour) }).collect();
         self.live
             .answer(&asks, &Generation::new(0))
             .into_iter()
