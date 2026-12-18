@@ -679,74 +679,90 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
         said.sort_by(|(a, _), (b, _)| ranked(b).total_cmp(&ranked(a)));
     }
     let wide: Vec<TipRow> = if stacked { fact_rows(exact_read.map_or(model, |read| &**read), "", h, false).collect() } else { Vec::new() };
-    let head = usize::from(stacked) + wide.len();
-    let room = l.tip_rows.saturating_sub(head);
     let mut labelled = widget_core::tooltip::Seen::new();
     for e in l.labels.iter().filter(|_| h == model.hour()).filter(|e| !e.value.truncated) {
         figure_seen(e, &mut labelled);
     }
-    let prints = |key: &RowKey, s: &Said<'_>| {
-        let row = s.row().about(series_fact(key));
-        !unheld(key) && !matches!(row.value, TipValue::NotRecorded | TipValue::NotApplicable) && !labelled.shows_row(&row)
-    };
-    let cut = said.iter().filter(|(key, s)| prints(key, s)).count() + head > l.tip_rows;
-    let kept = room.saturating_sub(1).max(1);
     let on = l.hover.as_ref().and_then(|x| x.on.as_ref());
-    if cut && room > 0 {
-        let wanted = |key: &RowKey| [on, model.spec().followed.as_ref()].contains(&Some(key));
-        let boundary = said.iter().enumerate().filter(|(_, (key, s))| prints(key, s)).nth(kept).map_or(said.len(), |(at, _)| at);
-        let (pinned, rest): (Vec<_>, Vec<_>) = said.split_off(boundary).into_iter().partition(|(key, s)| wanted(key) && prints(key, s));
-        let mut demoted = Vec::new();
-        while demoted.len() < pinned.len()
-            && let Some(at) = said.iter().rposition(|(key, s)| !wanted(key) && prints(key, s))
-        {
-            demoted.insert(0, said.remove(at));
-        }
-        said.extend(pinned);
-        said.extend(demoted);
-        said.extend(rest);
-    }
-    let shares = (model.spec().form == Form::Share).then(|| shares(model, &said, h)).flatten();
-    let lines: Vec<TipRow> = said
-        .iter()
-        .enumerate()
-        .map(|(i, (key, s))| {
-            let row = match shares.as_ref().and_then(|(parts, _)| parts[i].as_deref()) {
-                _ if unheld(key) => TipRow::new(s.name.drawn.clone(), TipValue::NotApplicable),
-                Some(share) => with_share(s.row(), share),
-                None => s.row(),
-            };
-            let row = if s.span.is_some() { TipRow { hour: None, ..row } } else { row };
-            row.swatch(l.paints.line(model, key)).art(model.art(key).filter(|a| a.is_flag()).cloned())
-        })
-        .collect();
-    let px = l.hover.as_ref().map_or(l.plot.x1, |x| x.px);
     if let Some(why) = (model.spec().form != Form::Lines).then(|| model.held_column(h)).flatten().and_then(composed) {
         widget_core::missing::met(why, None, Some(h));
     }
-    let read = lines.first().and_then(|r| r.hour).filter(|&at| lines.iter().all(|r| r.hour == Some(at)));
-    let mut rows = Vec::with_capacity(lines.len() + 1);
-    if stacked {
-        let total = match (&shares, summed.flatten()) {
-            (Some((_, total)), _) => Value::known(*total),
-            (None, Some(total)) => total,
-            (None, None) => stack_sum(model, &said, h),
-        };
-        rows.push(TipRow::of(TOTAL, &formatted(&total, model)).unit(model.spec().unit.as_deref()).strong());
-        rows.extend(wide);
-    }
-    for ((key, _), row) in said.iter().zip(lines) {
-        let row = row.about(series_fact(key));
-        rows.push(if !stacked && Some(*key) == on { row.strong() } else { row });
-        rows.extend(fact_rows(exact_read.filter(|read| read.has_line(key)).map_or(model, |read| &**read), key.as_str(), h, true));
-    }
-    if !stacked {
-        rows.extend(fact_rows(exact_read.map_or(model, |read| &**read), "", h, false));
-    }
-    let at = read.unwrap_or(h);
-    let tip = Tooltip::new(model.spec().measure.to_string(), Some(at), rows, Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1));
+    let px = l.hover.as_ref().map_or(l.plot.x1, |x| x.px);
+    let card = |said: &[(&RowKey, Said<'_>)]| {
+        let shares = (model.spec().form == Form::Share).then(|| shares(model, said, h)).flatten();
+        let lines: Vec<TipRow> = said
+            .iter()
+            .enumerate()
+            .map(|(i, (key, s))| {
+                let row = match shares.as_ref().and_then(|(parts, _)| parts[i].as_deref()) {
+                    _ if unheld(key) => TipRow::new(s.name.drawn.clone(), TipValue::NotApplicable),
+                    Some(share) => with_share(s.row(), share),
+                    None => s.row(),
+                };
+                let row = if s.span.is_some() { TipRow { hour: None, ..row } } else { row };
+                row.swatch(l.paints.line(model, key)).art(model.art(key).filter(|a| a.is_flag()).cloned())
+            })
+            .collect();
+        let read = lines.first().and_then(|r| r.hour).filter(|&at| lines.iter().all(|r| r.hour == Some(at)));
+        let mut rows = Vec::with_capacity(lines.len() + 1);
+        if stacked {
+            let total = match (&shares, summed.clone().flatten()) {
+                (Some((_, total)), _) => Value::known(*total),
+                (None, Some(total)) => total,
+                (None, None) => stack_sum(model, said, h),
+            };
+            rows.push(TipRow::of(TOTAL, &formatted(&total, model)).unit(model.spec().unit.as_deref()).strong());
+            rows.extend(wide.iter().cloned());
+        }
+        for ((key, _), row) in said.iter().zip(lines) {
+            let row = row.about(series_fact(key));
+            rows.push(if !stacked && Some(*key) == on { row.strong() } else { row });
+            rows.extend(fact_rows(exact_read.filter(|read| read.has_line(key)).map_or(model, |read| &**read), key.as_str(), h, true));
+        }
+        if !stacked {
+            rows.extend(fact_rows(exact_read.map_or(model, |read| &**read), "", h, false));
+        }
+        let tip = Tooltip::new(model.spec().measure.to_string(), Some(read.unwrap_or(h)), rows, Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1));
+        Tooltip { title_seen: true, ..tip }.beyond(&labelled)
+    };
+    let tip = card(&said);
     let _ = ranged;
-    Some(Tooltip { title_seen: true, ..tip }.beyond(&labelled))
+    let wanted = [on, model.spec().followed.as_ref()];
+    let placed = pinned(&tip.lines(), l.tip_rows, |part| wanted.iter().flatten().any(|key| key.as_str() == part));
+    if placed.is_empty() {
+        return Some(tip);
+    }
+    let class = |key: &RowKey| placed.iter().find(|(part, _)| &**part == key.as_str()).map_or((1, 0), |(_, class)| (0, *class));
+    said.sort_by_key(|(key, _)| class(key));
+    Some(card(&said))
+}
+
+fn pinned(printed: &[TipRow], most: usize, wanted: impl Fn(&str) -> bool) -> Vec<(Arc<str>, u8)> {
+    let Some(last) = most.checked_sub(1).filter(|&last| last > 0 && printed.len() > most) else { return Vec::new() };
+    let mut groups: Vec<(Arc<str>, usize, usize)> = Vec::new();
+    for (at, row) in printed.iter().enumerate() {
+        match row.of.as_ref().filter(|of| of.field == FACT_SERIES).and_then(|of| of.part.clone()) {
+            Some(part) => groups.push((part, at, 1)),
+            None => {
+                if let Some(group) = groups.last_mut().filter(|group| row.indent && group.1 + group.2 == at) {
+                    group.2 += 1;
+                }
+            }
+        }
+    }
+    let pulled: Vec<&(Arc<str>, usize, usize)> = groups.iter().filter(|group| group.1 + group.2 > last && wanted(&group.0)).collect();
+    if pulled.is_empty() {
+        return Vec::new();
+    }
+    let need: usize = pulled.iter().map(|group| group.2).sum();
+    let head = groups.first().map_or(0, |group| group.1);
+    let mut kept: Vec<&(Arc<str>, usize, usize)> = groups.iter().filter(|group| group.1 + group.2 <= last).collect();
+    while head + kept.iter().map(|group| group.2).sum::<usize>() + need > last
+        && let Some(at) = kept.iter().rposition(|group| !wanted(&group.0))
+    {
+        kept.remove(at);
+    }
+    kept.into_iter().map(|group| (group.0.clone(), 0)).chain(pulled.into_iter().map(|group| (group.0.clone(), 1))).collect()
 }
 
 fn said_row(model: &TimeChartModel, l: &ChartLayout, k: &RowKey) -> Option<TipRow> {
