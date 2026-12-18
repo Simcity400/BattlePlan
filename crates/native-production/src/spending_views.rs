@@ -46,7 +46,7 @@ const CONSTRUCTION_IC: Look = Look::country(BUILDING_TITLE, "Used", BUILDING_CHO
 pub(crate) const FACTORY_READS: &[Read] = &[
     Read { dataset: &SPENDING, params: &[("scope", Param::Choice { option: "scope", map: &[("air", "air")], otherwise: "land" })] },
     Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("air"))] },
-    Read { dataset: &LINES, params: &[] },
+    Read { dataset: &LINES, params: &[("rows", Param::Owned(COUNTRY.name))] },
     Read { dataset: &CONVERSION_LINES, params: &[] },
     Read { dataset: &SPENDING, params: &[("scope", Param::Choice { option: "scope", map: &[("air", "air")], otherwise: "land" }), ("at", Param::RangeStart)] },
     Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("air")), ("at", Param::RangeStart)] },
@@ -54,7 +54,7 @@ pub(crate) const FACTORY_READS: &[Read] = &[
 pub(crate) const DOCKYARD_READS: &[Read] = &[
     Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("dockyard-purposes"))] },
     Read { dataset: &REPAIRS, params: &[] },
-    Read { dataset: &LINES, params: &[] },
+    Read { dataset: &LINES, params: &[("rows", Param::Owned(COUNTRY.name))] },
     Read { dataset: &dataset::refit_history::REFIT_HISTORY, params: &[] },
     Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("dockyard-purposes")), ("at", Param::RangeStart)] },
     Read { dataset: &REPAIRS, params: &[("at", Param::RangeStart)] },

@@ -1,4 +1,3 @@
-use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
@@ -18,8 +17,6 @@ use crate::windows::Stock;
 pub struct Ask {
     pub instance: Instance,
     pub at: At,
-    pub sort: Option<usize>,
-    pub rows: Option<Range<usize>>,
 }
 
 #[derive(Clone, Debug)]
@@ -530,7 +527,7 @@ impl Live {
         self.on.scoped(|| match &request.window {
             Some(scope) => windowed_found(instance, self.windowed(&[WindowAsk { instance: instance.clone(), at, scope: scope.clone() }], &generation).remove(0), request.hour),
             None => {
-                let (answer, gapped) = self.on.answer(&[Ask { instance: instance.clone(), at, sort: None, rows: None }], &generation, None, self.registered).remove(0);
+                let (answer, gapped) = self.on.answer(&[Ask { instance: instance.clone(), at }], &generation, None, self.registered).remove(0);
                 found(instance, answer, gapped, request.hour)
             }
         })
@@ -538,7 +535,7 @@ impl Live {
 
     pub fn ask(&self, questions: &[Question], generation: &Generation) -> Vec<Reply> {
         self.on.scoped(|| {
-            let tables: Vec<Ask> = questions.iter().filter(|q| q.request.window.is_none()).map(|q| Ask { instance: q.instance.clone(), at: q.at, sort: None, rows: None }).collect();
+            let tables: Vec<Ask> = questions.iter().filter(|q| q.request.window.is_none()).map(|q| Ask { instance: q.instance.clone(), at: q.at }).collect();
             let mut tables = self.on.answer(&tables, generation, None, self.registered).into_iter().map(|(answer, _)| answer);
             questions
                 .iter()
@@ -573,7 +570,7 @@ impl Live {
             }
             let (windowed, at_hour): (Vec<&(Instance, Request)>, Vec<&(Instance, Request)>) = held.into_iter().partition(|(_, request)| request.window.is_some());
             if !at_hour.is_empty() && cancel_gen.load() == expected {
-                let questions: Vec<Ask> = at_hour.iter().map(|(instance, _)| Ask { instance: instance.clone(), at: self.at(hour), sort: None, rows: None }).collect();
+                let questions: Vec<Ask> = at_hour.iter().map(|(instance, _)| Ask { instance: instance.clone(), at: self.at(hour) }).collect();
                 let answered = self.on.answer_for(&questions, cancel_gen, expected, None, self.registered);
                 out.extend(at_hour.into_iter().zip(answered).filter_map(|((instance, request), (answer, gapped))| found(instance, answer, gapped, hour).map(|found| Delivery { request: request.clone(), found })));
             }

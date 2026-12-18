@@ -88,7 +88,7 @@ pub trait Source {
 
 impl Source for Live {
     fn tables(&self, descriptors: &[&'static Descriptor], hour: i32) -> Vec<Result<Arc<State>, String>> {
-        let asks: Vec<Ask> = descriptors.iter().map(|descriptor| Ask { instance: descriptor.instance(descriptor.defaults()), at: self.at(hour), sort: None, rows: None }).collect();
+        let asks: Vec<Ask> = descriptors.iter().map(|descriptor| Ask { instance: descriptor.instance(descriptor.defaults()), at: self.at(hour) }).collect();
         self.answer(&asks, &Generation::new(0)).into_iter().map(|answer| answer.map(|answer| answer.state).map_err(|refusal| refusal_text(&refusal))).collect()
     }
 

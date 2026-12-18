@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
@@ -47,6 +47,7 @@ pub struct Native {
     memberships: Mutex<HashMap<u64, crate::groups::Held>>,
     map: Mutex<Option<Result<Arc<viewer_playback::on_reader::OnReader>, String>>>,
     commands: OnceLock<Arc<recording_facts::commands::Records>>,
+    forms: Option<PathBuf>,
 }
 
 pub struct Opened {
@@ -205,13 +206,13 @@ impl Native {
 
     pub fn open_with(path: &Path, campaign: RecordingId, joins: &Joins, control: &OpenControl) -> Result<(Opened, bool), String> {
         let viewed = dashboard_base::stamps::span("open: recording index", || recorder_forms::recorded::open(path, Threads::bounded(), control)).map_err(|error| error.to_string())?;
-        Ok((Self::from_viewed(path, campaign, joins, viewed)?, false))
+        Ok((Self::from_viewed(path, campaign, joins, viewed, control.cache_root.as_deref())?, false))
     }
 
 
     pub fn open_immediate_in(path: &Path, campaign: RecordingId, joins: &Joins, cache_root: Option<&Path>) -> Result<Opened, String> {
         let viewed = dashboard_base::stamps::span("open: recording index", || recorder_forms::recorded::open_immediate(path, Threads::bounded(), cache_root)).map_err(|error| error.to_string())?;
-        Self::from_viewed(path, campaign, joins, viewed)
+        Self::from_viewed(path, campaign, joins, viewed, cache_root)
     }
 
     pub fn refresh_analytics(
@@ -223,7 +224,7 @@ impl Native {
         on_waiting: impl Fn(),
     ) -> Result<Result<(Opened, bool), Views>, std::io::Error> {
         match recorder_forms::recorded::refresh(path, Threads::bounded(), control, on_waiting, Some(self.recorded()))? {
-            Refreshed::Updated { viewed, replaced_in_place } => match Self::from_viewed(path, campaign, joins, *viewed) {
+            Refreshed::Updated { viewed, replaced_in_place } => match Self::from_viewed(path, campaign, joins, *viewed, control.cache_root.as_deref()) {
                 Ok(opened) => Ok(Ok((opened, replaced_in_place))),
                 Err(why) => Ok(Err(Views::NotUpdated(why))),
             },
@@ -242,7 +243,7 @@ impl Native {
         for (&branch, held) in self.lives.lock().unwrap_or_else(PoisonError::into_inner).iter() {
             if let Ok((old_live, facts)) = held {
                 let line = old_live.reader().line().clone();
-                let on = Arc::new(OnReader::new(updated.reader().clone(), line, facts.clone()));
+                let on = Arc::new(OnReader::new(updated.reader().clone(), line, facts.clone()).keeping_rows_of(old_live.reader()));
                 next_lives.insert(
                     branch,
                     Ok((Arc::new(Live::on_reader(on, catalogue::dataset, catalogue::recorded_series)), facts.clone())),
@@ -274,11 +275,16 @@ impl Native {
             memberships: Mutex::new(memberships),
             map: Mutex::new(map),
             commands,
+            forms: self.forms.clone(),
         })
     }
 
-    fn from_viewed(path: &Path, campaign: RecordingId, joins: &Joins, viewed: Viewed) -> Result<Opened, String> {
+    fn from_viewed(path: &Path, campaign: RecordingId, joins: &Joins, viewed: Viewed, cache_root: Option<&Path>) -> Result<Opened, String> {
         let Viewed { recorded, views } = viewed;
+        let forms = recorded.reader().file().map(|file| match cache_root {
+            Some(root) => recorder_forms::local_cache::recording_dir_in(root, file),
+            None => recorder_forms::local_cache::recording_dir(file),
+        });
         if hex(&recorded.campaign_id) != campaign {
             return Err(crate::io::CHANGED_WHILE_OPENING.to_owned());
         }
@@ -303,7 +309,7 @@ impl Native {
         let tables = recording_facts::Scope::of(recorded.reader());
         let recorded = Arc::new(recorded);
         OPEN.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&recorded));
-        Ok(Opened { native: Native { recorded, views, choices, main, withheld, tables, lives: Mutex::default(), show_hidden: SHOW_HIDDEN.load(Ordering::Relaxed), memberships: Mutex::default(), map: Mutex::new(None), commands: OnceLock::new() }, recording, identity, choices: chosen_runs })
+        Ok(Opened { native: Native { recorded, views, choices, main, withheld, tables, lives: Mutex::default(), show_hidden: SHOW_HIDDEN.load(Ordering::Relaxed), memberships: Mutex::default(), map: Mutex::new(None), commands: OnceLock::new(), forms }, recording, identity, choices: chosen_runs })
     }
 
     pub fn reader(&self) -> &Reader {
@@ -452,13 +458,40 @@ impl Native {
         made
     }
 
+    pub fn keep_rows(&self, forms: &[String], going: &recording::Generation) {
+        let Some(dir) = &self.forms else { return };
+        let reader = self.reader();
+        let mut lines: Vec<Line> = self.lives.lock().unwrap_or_else(PoisonError::into_inner).values().filter_map(|held| held.as_ref().ok()).map(|(live, _)| live.reader().line().clone()).collect();
+        if let Some(line) = self.main.and_then(|main| reader.line(main, &self.choices).ok())
+            && !lines.iter().any(|held| held.id == line.id)
+        {
+            lines.push(line);
+        }
+        lines.retain(|line| line.stretches.last().is_some_and(|stretch| reader.branches().runs.get(stretch.run.0 as usize).is_some_and(|run| !run.live)));
+        let began = going.load();
+        for name in forms {
+            if going.load() != began {
+                return;
+            }
+            let Some(registration) = catalogue::dataset(name.split('?').next().unwrap_or(name)) else { continue };
+            let recorder_forms::back::Route::Form(decl) = recorder_forms::back::route(registration) else { continue };
+            if !registration.chain() || recorder_forms::kind_of(decl, registration) != recording_format::FormKind::Points {
+                continue;
+            }
+            let Ok(ids) = recorder_forms::back::form_ids(reader, registration, name) else { continue };
+            for line in &lines {
+                let _ = recorder_forms::rows::stored(reader, going, line, ids, decl, registration, name, dir);
+            }
+        }
+    }
+
     fn make_live(&self, branch: u64) -> Result<(Arc<Live>, dataset::Facts), String> {
         let reader = self.reader().clone();
         let line = reader.line(branch, &self.choices).map_err(|refused| format!("Couldn’t read the recording’s history {branch}: {refused}"))?;
         let mut facts = dashboard_base::stamps::span("open: recorded facts", || dashboard_base::products::equipment_icon::recorded_pictures(dashboard_engine::facts::of(&reader, &line, Some(&self.recorded.identity), self.withheld.as_deref(), self.commands())));
         facts.definitions.hold_caches();
         facts.show_hidden = self.show_hidden;
-        let on = Arc::new(OnReader::new(reader, line, facts.clone()));
+        let on = Arc::new(OnReader::new(reader, line, facts.clone()).keeping_rows_in(self.forms.clone()));
         Ok((Arc::new(Live::on_reader(on, catalogue::dataset, catalogue::recorded_series)), facts))
     }
 }

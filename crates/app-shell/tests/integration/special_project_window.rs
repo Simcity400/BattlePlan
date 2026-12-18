@@ -49,7 +49,7 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     let hour = 30;
     let instance = native_research::projects::PROJECTS.instance(native_research::projects::PROJECTS.defaults());
     let dashboard = shared.apart();
-    let state = dashboard.answer(&[Ask { instance, at: dashboard.at(hour), sort: None, rows: None }], &Generation::new(0)).remove(0).expect("research.projects at the hour").state;
+    let state = dashboard.answer(&[Ask { instance, at: dashboard.at(hour) }], &Generation::new(0)).remove(0).expect("research.projects at the hour").state;
     drop(dashboard);
     let row = state.table.rows().iter().position(|row| row.key.as_str().contains("/p/701/1")).expect("the campaign records the project");
     let key = state.table.rows()[row].key.as_str().to_owned();

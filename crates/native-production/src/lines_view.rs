@@ -14,7 +14,7 @@ use crate::organisations::filter_country_rows;
 pub const EFFICIENCY_BAR: OptionSpec = OptionSpec { name: views::table::EFFICIENCY_BAR, label: "Efficiency As Bar", kind: OptionKind::Toggle { default: true } };
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY, EFFICIENCY_BAR];
-const READS: &[Read] = &[Read { dataset: &LINES, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &LINES, params: &[("rows", views::Param::Owned(COUNTRY.name))] }];
 const CHOOSE: &str = "Choose a country to see its production lines.";
 const ABSENT: &str = "The recording holds no reading for this production line at this hour.";
 const MISSING: &str = "Production lines were not recorded";

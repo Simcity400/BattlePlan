@@ -189,7 +189,7 @@ impl Descriptor {
     }
 
     pub fn instance(&'static self, params: Params) -> Instance {
-        Instance { descriptor: self, params }
+        Instance { descriptor: self, params, rows: None }
     }
 }
 
@@ -197,17 +197,26 @@ impl Descriptor {
 pub struct Instance {
     pub descriptor: &'static Descriptor,
     pub params: Params,
+    rows: Option<Arc<str>>,
 }
 
 impl Instance {
     pub fn name(&self) -> &'static str {
         self.descriptor.name
     }
+
+    pub fn only(self, prefix: &str) -> Instance {
+        Instance { rows: Some(Arc::from(prefix)), ..self }
+    }
+
+    pub fn rows(&self) -> Option<&str> {
+        self.rows.as_deref()
+    }
 }
 
 impl PartialEq for Instance {
     fn eq(&self, other: &Self) -> bool {
-        self.descriptor.name == other.descriptor.name && self.params == other.params
+        self.descriptor.name == other.descriptor.name && self.params == other.params && self.rows == other.rows
     }
 }
 
@@ -217,6 +226,7 @@ impl std::hash::Hash for Instance {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.descriptor.name.hash(state);
         self.params.hash(state);
+        self.rows.hash(state);
     }
 }
 
