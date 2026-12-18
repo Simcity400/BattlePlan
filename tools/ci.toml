@@ -342,7 +342,7 @@ archive = ["cargo", "nextest", "archive", "--archive-file", "{archive}", "--targ
 command = ["cargo", "nextest", "run", "--archive-file", "{archive}", "--workspace-remap", ".", "--profile", "hosted", "--no-fail-fast", "--no-tests=fail", "{packages}"]
 report = "target/nextest/hosted/junit.xml"
 shards = 1
-partition = { package = "app-shell", count = 8 }
+partition = { package = "app-shell", count = 3 }
 warm = ["cargo", "test", "--no-run", "--target", "x86_64-pc-windows-msvc", "{packages}"]
 widen = [".config/nextest.toml", ".github/actions/xwin/**", "tools/linux-setup.sh", "tools/release_cache.py"]
 
