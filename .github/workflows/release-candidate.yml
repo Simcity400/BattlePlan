@@ -175,7 +175,6 @@ jobs:
       FEED: ${{ needs.version.outputs.feed }}
       COMMIT: ${{ needs.version.outputs.commit }}
       CARGO_PROFILE_RELEASE_LTO: 'false'
-      XWIN_ARCH: x86_64
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -190,41 +189,8 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install Rust and cross-compilation tools
-        run: |
-          (rustup toolchain install && rustup target add x86_64-pc-windows-msvc) &
-          pid_rust=$!
-          tools/linux-setup.sh --cross
-          python -m pip install --disable-pip-version-check --quiet cargo-xwin==0.23.1
-          wait "$pid_rust"
-          mkdir -p "$RUNNER_TEMP/xwin-bin"
-          cat > "$RUNNER_TEMP/xwin-bin/clang-cl" <<'EOF'
-          #!/usr/bin/env python3
-          import os, sys
-          args = ['/FIstring.h' if arg == '-includestring.h' else arg for arg in sys.argv[1:]]
-          extra = ['/D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH'] if not any(a in ('--version', '-v', '/?', '-?') for a in args) else []
-          os.execv('/usr/bin/clang-19', ['clang-cl', '--driver-mode=cl', *extra, *args])
-          EOF
-          chmod +x "$RUNNER_TEMP/xwin-bin/clang-cl"
-          echo "$RUNNER_TEMP/xwin-bin" >> "$GITHUB_PATH"
-          echo "/usr/lib/llvm-19/bin" >> "$GITHUB_PATH"
-          echo "XWIN_CACHE_DIR=$GITHUB_WORKSPACE/.xwin-sdk" >> "$GITHUB_ENV"
-
-      - name: Restore Windows SDK cache
-        id: xwin-cache
-        uses: actions/cache/restore@v6
-        with:
-          path: .xwin-sdk
-          key: release-xwin-sdk-v1-x86_64
-          enableCrossOsArchive: true
-
-      - name: Prepare Windows SDK
-        run: |
-          if [[ "${{ steps.xwin-cache.outputs.cache-hit }}" == true ]]; then
-            python tools/release_cache.py lowercase-xwin --dir "$XWIN_CACHE_DIR"
-          else
-            cargo xwin cache xwin
-          fi
+      - name: Install Rust, cross-compilation tools and the Windows SDK
+        uses: ./.github/actions/xwin
 
       - name: Restore Cargo cache
         id: cargo-cache

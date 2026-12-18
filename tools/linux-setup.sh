@@ -8,7 +8,7 @@ Prepares a fresh Ubuntu 24.04 to build, link and test the Linux side of BattlePl
 virtual display the virtual-display tests run on included.
 --release: those, and the tools that pack the .deb and the AppImage (tools/release_pack_*.py).
 --pack: build and pack the Linux release on a runner without the display tests.
---cross: cross-compile the Windows release on Ubuntu.
+--cross: cross-compile the Windows release and CI's Windows tests on Ubuntu.
 With no option: those, the libraries and fonts the windowed apps load, Vulkan tools, the pinned
 toolchain and cargo-nextest."
 

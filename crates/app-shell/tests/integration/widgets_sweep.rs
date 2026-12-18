@@ -311,7 +311,7 @@ fn every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_las
     let text = scrub(&text, &root.0);
     let fresh = std::env::temp_dir().join(format!("battleplan-widgets-{}.txt", std::process::id()));
     std::fs::write(&fresh, &text).unwrap_or_else(|e| panic!("the new widget document could not be written to {}: {e}", fresh.display()));
-    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("integration").join("golden").join("widgets.txt");
+    let golden = common::manifest_dir().join("tests").join("integration").join("golden").join("widgets.txt");
     let bless = std::env::var_os("BATTLEPLAN_BLESS").is_some();
     if bless {
         std::fs::create_dir_all(golden.parent().unwrap()).unwrap();

@@ -1,8 +1,6 @@
 use crate::common;
 use crate::common::map::{PANIC, Session, Variant};
 
-use std::path::Path;
-
 use serde_json::Value;
 use synthetic_game::Part;
 
@@ -162,7 +160,7 @@ fn unpanicked(session: &Session) {
 }
 
 fn roster() -> Vec<String> {
-    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("integration").join("golden").join("map.txt");
+    let golden = common::manifest_dir().join("tests").join("integration").join("golden").join("map.txt");
     let text = std::fs::read_to_string(&golden).unwrap_or_else(|why| panic!("the map's golden file {} holds the baseline layer roster and cannot be read: {why}", golden.display()));
     let line = text.lines().map(str::trim_end).skip_while(|line| *line != "## layers").nth(1);
     line.unwrap_or_else(|| panic!("the map's golden file {} has no layer roster", golden.display())).split(", ").map(str::to_owned).collect()

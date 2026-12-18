@@ -2,16 +2,18 @@
 
 usage: python tools/ci.py check [--base REF]
        python tools/ci.py changes --tier TIER --base REF [--exact-base] [--everything] [--github-output FILE]
-       python tools/ci.py job --tier TIER --group GROUP --jobs NAMES --base REF [--exact-base] [--everything] [--shard AT/COUNT]
+       python tools/ci.py job --tier TIER --group GROUP --jobs NAMES --base REF [--exact-base] [--everything] [--shard AT/COUNT] [--archives DIR]
        python tools/ci.py times --target DIR
        python tools/ci.py warm --cache NAME --target DIR
 
 GitHub's hosted CI (.github/workflows/ci.yml) is the only test runner and the only gate. Its
-`changes` job gives each job its gate from the files alone and writes the matrix of legs; each leg
-runs `job` for its group, or for its share of a sharded job. `times` prepares a target folder
-restored from a cache, and `warm` fills one for the cache. `check` is a quick run
-here before a push for jobs a change touches that compile and test nothing. Exit 0 on success,
-1 on a failure, 2 when a job that should have run could not.
+`changes` job gives each job its gate from the files alone and writes the legs of three phases:
+`build` legs compile the tests of a job that builds on another group into archives, `test` legs
+run those archives and compile nothing, and `run` legs run everything else. Each leg runs `job`
+for its group, or for its share of a sharded job. `times` prepares a target folder restored from
+a cache, and `warm` fills one for the cache. `check` is a quick run here before a push for jobs a
+change touches that compile and test nothing. Exit 0 on success, 1 on a failure, 2 when a job
+that should have run could not.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -27,13 +29,14 @@ import sys
 import tempfile
 import time
 import tomllib
+from typing import NamedTuple
 import xml.etree.ElementTree as ElementTree
 
 _TOOLS = str(Path(__file__).resolve().parent)
 if _TOOLS not in sys.path:
     sys.path.insert(0, _TOOLS)
 import check_support
-from release_cache import UNIT_NAME, compiled_outputs, live_units
+from release_cache import UNIT_NAME, compiled_outputs, live_units, profile_dirs
 
 ROOT = Path(__file__).resolve().parents[1]
 PIPELINE_PATH = "tools/ci.toml"
@@ -42,6 +45,7 @@ NEXTEST_TESTS_FAILED = 100
 SHOWN_LINES = 40
 COMMAND_LIMIT = 24_000
 KINDS = {"command", "files", "crates"}
+PHASES = ("build", "run", "test")
 ORDER = ("fail", "not run", "pass", "skipped", "later", "ci only")
 EXIT = {"success": 0, "failure": 1, "error": 2}
 UNCHANGED = "no input changed since the base"
@@ -70,24 +74,6 @@ SHADER_COMPILER_JOB = {"win32": "rust-test", "linux": "rust-linux"}
 
 def cargo_target_dir(root, env):
     return Path((os.environ if env is None else env).get("CARGO_TARGET_DIR") or root / "target")
-
-
-def nextest_list_command(command):
-    """The `cargo nextest list` that builds what a `cargo nextest run` command runs and names each
-    test binary in JSON without running any, so with no wrapper such as xvfb-run."""
-    listed = []
-    for part in command[command.index("cargo"):]:
-        if part == "--no-fail-fast" or part.startswith("--no-tests="):
-            continue
-        listed.append("list" if part == "run" and listed[-1:] == ["nextest"] else part)
-    return [*listed, "--list-type", "binaries-only", "--message-format", "json"]
-
-
-def nextest_binaries(listing):
-    """(package, path) of each test binary that `nextest_list_command` names. Since Cargo 1.97 each
-    binary is in its own unit folder, so no one folder holds them all."""
-    binaries = json.loads(listing)["rust-binaries"].values()
-    return [(binary["binary-id"].split("::", 1)[0], Path(binary["binary-path"])) for binary in binaries]
 
 
 def file_sha256(path):
@@ -241,6 +227,8 @@ class Job:
     definition: str
     platform: str = ""
     partition: Partition | None = None
+    build: str = ""
+    archive: tuple = ()
 
 
 @dataclass
@@ -289,8 +277,9 @@ def load_pipeline(text):
             shards=table.get("shards", 0), warm=tuple(table.get("warm", ())),
             manifest=table.get("manifest", ""), package=table.get("package", ""),
             platform=plat_name, partition=partition,
+            build=table.get("build", ""), archive=tuple(table.get("archive", ())),
             definition=json.dumps([table, data["toolchain"].get(table["toolchain"]), groups.get(table.get("group")),
-                                   plat_table, skipped_plat], sort_keys=True))
+                                   plat_table, skipped_plat, groups.get(table.get("build"))], sort_keys=True))
         problems = [f"tier {job.tier!r}"] if job.tier not in tiers else []
         problems += [f"kind {job.kind!r}"] if job.kind not in KINDS else []
         problems += [f"toolchain {job.toolchain!r}"] if job.toolchain not in toolchains else []
@@ -303,6 +292,10 @@ def load_pipeline(text):
             problems.append("command, use {shard} with a shard count")
         if job.partition and (job.kind != "crates" or not tested(job) or not job.shards or "{packages}" not in job.command):
             problems.append("partition, use a sharded nextest crates job")
+        if (job.build or job.archive or "{archive}" in job.command) and (
+                job.build not in groups or job.kind != "crates" or not tested(job) or not job.shards
+                or "{archive}" not in job.command or "{archive}" not in job.archive or "{packages}" not in job.archive):
+            problems.append("build or archive, both for a sharded nextest crates job, each command naming {archive}")
         problems += ["warm, a command for a crates job with shards or a command job"] if job.warm and (
             job.kind == "files" or job.kind == "crates" and not job.shards) else []
         problems += ["manifest or package, one of them and for a command job"] if (job.manifest or job.package) and (
@@ -694,6 +687,8 @@ class Decision:
     whole: bool = False
     crates: list = field(default_factory=list)
     shard: str = "1/1"
+    phase: str = "run"
+    archive: str = ""
 
 
 def widened(ctx, job):
@@ -907,16 +902,17 @@ def scheduled_command(command):
 
 
 class Runner:
-    """Runs decided jobs, each logging to its own file in the run's folder."""
+    """Runs decided jobs, each logging to its own file in the run's folder; a job's archives are in
+    `archives`."""
 
-    def __init__(self, folder, values, crates, local=False, snapshot=None):
+    def __init__(self, folder, values, crates, local=False, snapshot=None, archives=None):
         self.folder, self.values, self.local = folder, values, local
         self.crates = crates
         self.snapshot = snapshot
+        self.archives = archives
 
-    def execute(self, command, log, listing=False, extra_env=None):
-        """The command's exit code, with its output in the log; with `listing`, also its standard
-        output, kept out of the log."""
+    def execute(self, command, log, extra_env=None):
+        """The command's exit code, with its output in the log."""
         env = dict(os.environ)
         env["PYTHONUTF8"] = "1"
         if extra_env:
@@ -927,19 +923,25 @@ class Runner:
             out.write(f"$ {' '.join(command)}\n".encode())
             out.flush()
             try:
-                done = subprocess.run(scheduled_command(command), cwd=ROOT, stdout=subprocess.PIPE if listing else out,
-                                      stderr=out if listing else subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
+                done = subprocess.run(scheduled_command(command), cwd=ROOT, stdout=out, stderr=subprocess.STDOUT,
+                                      stdin=subprocess.DEVNULL, env=env)
             except OSError as error:
                 out.write(f"could not start: {error}\n".encode())
-                done = subprocess.CompletedProcess(command, 127, b"")
-        return (done.returncode, done.stdout.decode("utf-8", errors="replace")) if listing else done.returncode
+                done = subprocess.CompletedProcess(command, 127)
+        return done.returncode
 
     def run(self, decision):
         job, log = decision.job, self.folder / f"{decision.job.name}.log"
         started = time.monotonic()
         values = dict(self.values, files=decision.arguments, packages=decision.arguments, shard=decision.shard)
-        command = job.command
-        report = ROOT / job.report if job.report and not self.local else None
+        command = job.archive if decision.phase == "build" else job.command
+        report = ROOT / job.report if job.report and not self.local and decision.phase != "build" else None
+        if job.build:
+            if decision.phase == "run" or self.archives is None:
+                return Outcome(job.name, "not run", "a job that builds on another group runs as a build or test shard with --archives",
+                               time.monotonic() - started, None)
+            self.archives.mkdir(parents=True, exist_ok=True)
+            values["archive"] = str(self.archives / f"{decision.archive}.tar.zst")
         if job.kind == "files" and decision.whole and job.whole:
             code = self.execute(expand(job.whole, values), log)
         elif job.kind == "files":
@@ -949,7 +951,7 @@ class Runner:
             if report:
                 report.unlink(missing_ok=True)
             loading = set()
-            if not self.local and SHADER_COMPILER_JOB.get(sys.platform) == job.name:
+            if not self.local and decision.phase != "build" and SHADER_COMPILER_JOB.get(sys.platform) == job.name:
                 loading = {name for name in decision.crates if "shader-pipeline" in test_reach(self.crates, {name})}
             extra_env = None
             if loading:
@@ -1164,10 +1166,22 @@ def split_digest(split):
     return hashlib.sha256(json.dumps(split).encode()).hexdigest()[:12]
 
 
+class Share(NamedTuple):
+    """A crates job's share of one runner: the crates it selects, the nextest partition it runs of
+    them, and, for a job that builds on another group, the archive that holds them and whether the
+    runner builds it or runs its tests."""
+    crates: list
+    partition: str = ""
+    archive: str = ""
+    phase: str = "run"
+
+
 def plan_shards(decisions):
     """Each sharded job's runners. A command job has the count it names. A crates job has its
     partition's package on `count` runners, each running its share of that package's tests when
-    there are several, and one runner for every other crate."""
+    there are several, and one runner for every other crate. A job that builds on another group
+    builds each of those two selections on a runner of that group into an archive, and its other
+    runners run the tests of an archive."""
     shards = {}
     for decision in decisions:
         job = decision.job
@@ -1179,16 +1193,23 @@ def plan_shards(decisions):
             alone = job.partition.package if job.partition and job.partition.package in decision.crates else None
             rest = [name for name in decision.crates if name != alone]
             count = job.partition.count if alone else 0
-            split = [([alone], f"count:{at}/{count}" if count > 1 else "") for at in range(1, count + 1)]
-            split += [(rest, "")] if rest else []
+            shapes = [shape for shape in ([alone] if alone else [], rest) if shape]
+            archives = {tuple(shape): f"{job.name}-{alone if shape == [alone] else 'others'}" for shape in shapes} if job.build else {}
+            phase = "test" if job.build else "run"
+            split = [Share(shape, "", archives[tuple(shape)], "build") for shape in shapes if job.build]
+            split += [Share([alone], f"count:{at}/{count}" if count > 1 else "", archives.get((alone,), ""), phase) for at in range(1, count + 1)]
+            split += [Share(rest, "", archives.get(tuple(rest), ""), phase)] if rest else []
             digest = split_digest(split)
             shards[job.name] = {f"{at}/{len(split)}/{digest}": part for at, part in enumerate(split, 1)}
     return shards
 
 
 def leg_cache(job):
-    """The name of the target folder cache the job's leg restores: a sharded job's own, or its
-    group's, which the group's unsharded jobs share as they share its leg."""
+    """The name of the target folder cache the job's legs restore: a job's own for the group it
+    builds on, a sharded job's own, or its group's, which the group's unsharded jobs share as they
+    share its leg."""
+    if job.build:
+        return f"{job.name}-{job.build}"
     return job.name if job.shards else GROUP_CACHE + job.group
 
 
@@ -1198,7 +1219,9 @@ def caches(pipeline):
 
 
 def matrix_legs(pipeline, decisions):
-    """One leg per shard. A group's ordinary checks can share its Clippy runner."""
+    """One leg per shard, each in the phase of the workflow that runs it and on its group's runner.
+    A group's ordinary checks can share its Clippy runner. A leg that runs an archive's tests needs
+    nothing but nextest and its archive."""
     def needs(group, key="setup"):
         return {f"needs_{need.replace('-', '_')}": True for need in pipeline.groups[group].get(key, [])}
     jobs_by_name = {job.name: job for job in pipeline.jobs}
@@ -1214,16 +1237,25 @@ def matrix_legs(pipeline, decisions):
             continue
         job = decision.job
         share = "clippy" in job.command and "lint-setup" in pipeline.groups[job.group]
-        for shard in split:
+        for shard, part in split.items():
             label = shard.rsplit("/", 1)[0] if job.kind == "crates" else shard
-            if job.kind == "crates":
-                setup = needs(job.group, "lint-setup" if share else "setup")
+            if part and part.archive:
+                label = " ".join(filter(None, [part.archive.removeprefix(f"{job.name}-"), part.partition.removeprefix("count:")]))
+            phase = part.phase if part else "run"
+            group = job.build if phase == "build" else job.group
+            if phase == "test":
+                setup = {}
+            elif job.kind == "crates":
+                setup = needs(group, "lint-setup" if share else "setup")
             else:
                 setup = {f"needs_{job.toolchain.replace('-', '_')}": True}
             if has_nextest([job.name]):
                 setup["needs_nextest"] = True
-            leg = dict(group=job.group, name=f"{job.name} {label}", jobs=job.name,
-                       shard=shard, cache=leg_cache(job), **setup)
+            leg = dict(group=group, runs_on=pipeline.groups[group]["runs-on"], phase=phase,
+                       name=f"{job.name} {'build ' if phase == 'build' else ''}{label}", jobs=job.name,
+                       shard=shard, cache="" if phase == "test" else leg_cache(job), **setup)
+            if part and part.archive:
+                leg["archive"] = part.archive
             if share:
                 lint.setdefault(job.group, leg)
             legs.append(leg)
@@ -1237,12 +1269,13 @@ def matrix_legs(pipeline, decisions):
         setup = needs(group)
         if has_nextest(names):
             setup["needs_nextest"] = True
-        out.append(dict(group=group, name=group, jobs=" ".join(names), shard="", cache=GROUP_CACHE + group, **setup))
+        out.append(dict(group=group, runs_on=pipeline.groups[group]["runs-on"], phase="run", name=group,
+                        jobs=" ".join(names), shard="", cache=GROUP_CACHE + group, **setup))
     return sorted(legs + out, key=lambda leg: not leg.get("needs_nextest"))
 
 
 def changes(args):
-    """The workflow's `changes` job: each job's gate, and the matrix of legs."""
+    """The workflow's `changes` job: each job's gate, and the legs of each phase."""
     ctx, _, decisions, base = plan(args.tier, args.base, exact=args.exact_base, everything=args.everything)
     for decision in decisions:
         print(f"  {decision.state:8} {decision.job.name:22} {decision.job.group:8} {decision.detail}")
@@ -1252,7 +1285,7 @@ def changes(args):
         matrix = [leg for leg in matrix if leg not in held]
         print(f"draft: the {', '.join(sorted(DRAFT_SKIPS))} suites wait until the pull request is ready for review, and its check fails until they run")
     for leg in matrix:
-        print(f"leg {leg['name']}: {leg['jobs']}")
+        print(f"{leg['phase']} leg {leg['name']}: {leg['jobs']}")
     print(f"legs: {len(matrix) or 'none'}")
     unplanned = [decision.job.name for decision in decisions if decision.state == "not run"]
     if unplanned:
@@ -1260,14 +1293,18 @@ def changes(args):
         return EXIT["error"]
     if args.github_output:
         with open(args.github_output, "a", encoding="utf-8") as out:
-            out.write(f"matrix={json.dumps(matrix, separators=(',', ':'))}\n")
-            out.write(f"any={'true' if matrix else 'false'}\n")
+            for phase in PHASES:
+                out.write(f"{phase}={json.dumps([leg for leg in matrix if leg['phase'] == phase], separators=(',', ':'))}\n")
             out.write(f"held={'true' if held else 'false'}\n")
             out.write(f"base={base}\n")
     return 0
 
 
-def take_shard(decisions, shard, planned=None):
+def take_shard(decisions, shard, planned=None, group=None):
+    """The decisions with the sharded one cut to this runner's share, or a refusal when the plan
+    here has no such share or gives it to a group other than `group`. A runner that runs an
+    archive's tests selects no packages: the archive holds its selection, and nextest takes none
+    with one."""
     shards = plan_shards(decisions)
     if planned is not None:
         decisions = [d for d in decisions if d.job.name in planned]
@@ -1283,13 +1320,17 @@ def take_shard(decisions, shard, planned=None):
     if mine is None:
         cut = replace(decision, shard=shard, detail=f"shard {shard}")
     else:
-        names, partition = mine
-        arguments = [arg for name in names for arg in ("-p", name)]
-        detail = f"shard {shard}: {len(names)} of {decision.detail}"
-        if partition:
-            arguments.extend(["--partition", partition])
-            detail += f", partition {partition}"
-        cut = replace(decision, detail=detail, arguments=arguments, crates=names)
+        runs_on = decision.job.build if mine.phase == "build" else decision.job.group
+        if group is not None and runs_on != group:
+            return decisions, [Outcome(decision.job.name, "fail", f"planned as shard {shard} on group {runs_on}, but this runner is group {group}")]
+        arguments = [] if mine.phase == "test" else [arg for name in mine.crates for arg in ("-p", name)]
+        detail = f"shard {shard}: {len(mine.crates)} of {decision.detail}"
+        if mine.phase != "run":
+            detail += f", {mine.phase} {mine.archive}"
+        if mine.partition:
+            arguments.extend(["--partition", mine.partition])
+            detail += f", partition {mine.partition}"
+        cut = replace(decision, detail=detail, arguments=arguments, crates=list(mine.crates), phase=mine.phase, archive=mine.archive)
     return [cut if d is decision else d for d in decisions], []
 
 
@@ -1300,12 +1341,12 @@ def job_group(args):
     if args.group not in ctx.pipeline.groups:
         sys.exit(f"tools/ci.toml has no group {args.group!r}")
     planned = args.jobs.split()
-    wrong = [d.job.name for d in decisions if d.job.name in planned and d.job.group != args.group]
+    wrong = [d.job.name for d in decisions if d.job.name in planned and args.group not in (d.job.group, d.job.build)]
     if wrong:
         sys.exit(f"planned jobs outside group {args.group}: {', '.join(wrong)}")
     outcomes = unplanned_outcomes(planned, decisions)
     if args.shard:
-        decisions, refused = take_shard(decisions, args.shard, planned)
+        decisions, refused = take_shard(decisions, args.shard, planned, args.group)
         if refused:
             return report(outcomes + refused, f"group {args.group} shard {args.shard}")
     else:
@@ -1313,7 +1354,7 @@ def job_group(args):
     folder = Path(tempfile.mkdtemp(prefix="ci-"))
     to_run = [d for d in decisions if d.state == "run"]
     snapshot = write_snapshot(folder, ctx, values, to_run, base)
-    runner = Runner(folder, values, ctx.crates, snapshot=snapshot)
+    runner = Runner(folder, values, ctx.crates, snapshot=snapshot, archives=Path(args.archives) if args.archives else None)
     outcomes += run_all(runner, to_run)
     return report(outcomes, f"group {args.group}" + (f" shard {args.shard}" if args.shard else ""))
 
@@ -1478,8 +1519,7 @@ def warm(name, target, github_output=None):
                 dxc_log.unlink(missing_ok=True)
         print(f"warmed {name} in {time.monotonic() - started:.0f}s, exit {code}, {len(live)} units", flush=True)
         if code == 0:
-            profiles = [folder for folder in Path(target).iterdir() if (folder / "build").is_dir()]
-            print(f"pruned {sum(prune(folder, live) for folder in profiles)} units the build did not use", flush=True)
+            print(f"pruned {sum(prune(folder, live) for folder in profile_dirs(Path(target)))} units the build did not use", flush=True)
             (Path(target) / BUILT_FROM).write_text(git("rev-parse", "HEAD").strip() + "\n", encoding="utf-8")
         else:
             save = False
@@ -1515,6 +1555,7 @@ def main(argv=None):
     grouped.add_argument("--exact-base", action="store_true", help="compare with the base itself, not the merge base")
     grouped.add_argument("--everything", action="store_true", help="run every job across everything it covers, whatever changed")
     grouped.add_argument("--shard", default="", metavar="AT/COUNT", help="run this runner's share of the one sharded job planned")
+    grouped.add_argument("--archives", metavar="DIR", help="the folder a job that builds on another group writes its archives to, or reads them from")
     timing = commands.add_parser("times", help="set file times for a target folder restored from a cache")
     timing.add_argument("--target", required=True)
     warming = commands.add_parser("warm", help="build what a target folder cache keeps, and name HEAD in it")

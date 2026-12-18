@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cache: [rust-clippy, rust-linux, rust-linux-clippy, rust-test]
+        cache: [rust-clippy, rust-linux, rust-linux-clippy]
     env:
       BATTLEPLAN_CI_CARGO: mbx
       MBX_SUMMARY: full
