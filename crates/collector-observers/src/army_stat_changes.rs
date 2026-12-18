@@ -522,10 +522,19 @@ unsafe extern "system" fn update_active_stats(
     third: usize,
     fourth: usize,
 ) -> usize {
-    let timing = crate::hook_timing::enter(crate::hook_timing::Family::ArmyStatChanges);
-    let _notification = WATCHES.notify(army, 0);
     let original: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
         unsafe { std::mem::transmute(ORIGINAL[0].load(Ordering::Acquire)) };
+    if !collector_timing::capture_gate::is_running() {
+        WATCHES.calls.increment(0);
+        let notification = WATCHES.registry.notify_watched(army);
+        if !notification.has_mark() {
+            return unsafe { original(army, second, third, fourth) };
+        }
+        let timing = crate::hook_timing::enter(crate::hook_timing::Family::ArmyStatChanges);
+        return timing.original(|| unsafe { original(army, second, third, fourth) });
+    }
+    let timing = crate::hook_timing::enter(crate::hook_timing::Family::ArmyStatChanges);
+    let _notification = WATCHES.notify(army, 0);
     timing.original(|| unsafe { original(army, second, third, fourth) })
 }
 
@@ -535,10 +544,19 @@ unsafe extern "system" fn refresh_cached_name(
     third: usize,
     fourth: usize,
 ) -> usize {
-    let timing = crate::hook_timing::enter(crate::hook_timing::Family::ArmyStatChanges);
-    let _notification = WATCHES.notify(member, 1);
     let original: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
         unsafe { std::mem::transmute(ORIGINAL[1].load(Ordering::Acquire)) };
+    if !collector_timing::capture_gate::is_running() {
+        WATCHES.calls.increment(1);
+        let notification = WATCHES.registry.notify_watched(member);
+        if !notification.has_mark() {
+            return unsafe { original(member, second, third, fourth) };
+        }
+        let timing = crate::hook_timing::enter(crate::hook_timing::Family::ArmyStatChanges);
+        return timing.original(|| unsafe { original(member, second, third, fourth) });
+    }
+    let timing = crate::hook_timing::enter(crate::hook_timing::Family::ArmyStatChanges);
+    let _notification = WATCHES.notify(member, 1);
     timing.original(|| unsafe { original(member, second, third, fourth) })
 }
 

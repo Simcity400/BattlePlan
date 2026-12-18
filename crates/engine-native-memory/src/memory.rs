@@ -75,6 +75,10 @@ impl<'a> RecordLayout<'a> {
         self.fields.len()
     }
 
+    pub const fn source_envelope(&self) -> Option<(usize, usize)> {
+        self.envelope
+    }
+
     pub const fn nonempty(&self) -> usize {
         self.nonempty
     }
@@ -341,11 +345,9 @@ pub fn is_canonical_range(addr: usize, len: usize) -> bool {
     if len == 0 {
         return true;
     }
-    let Some(end) = addr.checked_add(len.wrapping_sub(1)) else {
-        return false;
-    };
-    let high = addr >> 47;
-    matches!(high, 0 | 0x1FFFF) && end >> 47 == high
+    const LOW_END: usize = 1 << 47;
+    LOW_END.checked_sub(len).is_some_and(|last| addr <= last)
+        || (addr >= !(LOW_END - 1) && addr.checked_add(len - 1).is_some())
 }
 
 #[inline(always)]
@@ -900,9 +902,11 @@ unsafe fn guarded_copy(destination: *mut u8, address: usize, len: usize) -> bool
         fn seh_guarded_copy(dst: *mut u8, src: *const u8, len: usize) -> i32;
         fn seh_guarded_copy4(dst: *mut u8, src: *const u8) -> i32;
         fn seh_guarded_copy8(dst: *mut u8, src: *const u8) -> i32;
+        fn seh_guarded_copy16(dst: *mut u8, src: *const u8) -> i32;
     }
     let copied = unsafe {
         match len {
+            16 => seh_guarded_copy16(destination, address as *const u8),
             8 => seh_guarded_copy8(destination, address as *const u8),
             4 => seh_guarded_copy4(destination, address as *const u8),
             len => seh_guarded_copy(destination, address as *const u8, len),

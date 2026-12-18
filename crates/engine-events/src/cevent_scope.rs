@@ -101,39 +101,109 @@ pub fn copy_graph(
         let mut discovered = 1;
         let vtable = engine_sites::at(base, VTABLE_RVA)
             .ok_or("event scope vtable unreadable or differs")? as u64;
+        let mut raw_node = [0u8; SIZE];
         while len < discovered {
             let address = nodes[len].address;
-            let field = |offset: usize| {
-                address
-                    .checked_add(offset)
-                    .ok_or("event scope field address overflow")
+            let (
+                country,
+                random,
+                bindings,
+                references,
+                region,
+                targets,
+                state,
+                combat_context_unrecorded,
+            ) = if memory.copy(address, &mut raw_node) {
+                let u64_at = |off: usize| -> u64 {
+                    u64::from_le_bytes(raw_node[off..off + 8].try_into().unwrap())
+                };
+                let u32_at = |off: usize| -> u32 {
+                    u32::from_le_bytes(raw_node[off..off + 4].try_into().unwrap())
+                };
+                let i32_at = |off: usize| -> i32 {
+                    i32::from_le_bytes(raw_node[off..off + 4].try_into().unwrap())
+                };
+                if u64_at(0) != vtable {
+                    return Err("event scope vtable unreadable or differs");
+                }
+                let country = u32_at(COUNTRY_TAG);
+                let random = [u32_at(RANDOM_A), u32_at(RANDOM_B)];
+                let mut bindings = [0; 3];
+                for (binding, offset) in bindings.iter_mut().zip([ROOT, FROM, PREV]) {
+                    let next = u64_at(offset);
+                    *binding = intern(next as usize, nodes)?;
+                    discovered = discovered.max(*binding as usize + 1);
+                }
+                let mut references = [0; 9];
+                for (reference, offset) in references.iter_mut().zip(REFERENCE_FIELDS) {
+                    *reference = u64_at(offset);
+                }
+                let region = u64_at(STRATEGIC_REGION) as usize;
+                let targets = u64_at(TARGET_STORAGE) as usize;
+                let state = i32_at(STATE_ID);
+                let combat_context_unrecorded = u64_at(COMBAT_CONTEXT) != 0;
+                (
+                    country,
+                    random,
+                    bindings,
+                    references,
+                    region,
+                    targets,
+                    state,
+                    combat_context_unrecorded,
+                )
+            } else {
+                let field = |offset: usize| {
+                    address
+                        .checked_add(offset)
+                        .ok_or("event scope field address overflow")
+                };
+                if engine_native_memory::read::<u64>(memory, address) != Some(vtable) {
+                    return Err("event scope vtable unreadable or differs");
+                }
+                let country = engine_native_memory::read(memory, field(COUNTRY_TAG)?)
+                    .ok_or("event scope country unreadable")?;
+                let random = [
+                    engine_native_memory::read(memory, field(RANDOM_A)?)
+                        .ok_or("event scope random word unreadable")?,
+                    engine_native_memory::read(memory, field(RANDOM_B)?)
+                        .ok_or("event scope random word unreadable")?,
+                ];
+                let mut bindings = [0; 3];
+                for (binding, offset) in bindings.iter_mut().zip([ROOT, FROM, PREV]) {
+                    let next = engine_native_memory::read::<u64>(memory, field(offset)?)
+                        .ok_or("event scope binding unreadable")?;
+                    *binding = intern(next as usize, nodes)?;
+                    discovered = discovered.max(*binding as usize + 1);
+                }
+                let mut references = [0; 9];
+                for (reference, offset) in references.iter_mut().zip(REFERENCE_FIELDS) {
+                    *reference = engine_native_memory::read(memory, field(offset)?)
+                        .ok_or("event scope object reference unreadable")?;
+                }
+                let region = engine_native_memory::read::<u64>(memory, field(STRATEGIC_REGION)?)
+                    .ok_or("event scope strategic region pointer unreadable")?
+                    as usize;
+                let targets = engine_native_memory::read::<u64>(memory, field(TARGET_STORAGE)?)
+                    .ok_or("event scope target storage pointer unreadable")?
+                    as usize;
+                let state = engine_native_memory::read(memory, field(STATE_ID)?)
+                    .ok_or("event scope state unreadable")?;
+                let combat_context_unrecorded =
+                    engine_native_memory::read::<u64>(memory, field(COMBAT_CONTEXT)?)
+                        .ok_or("event scope combat context pointer unreadable")?
+                        != 0;
+                (
+                    country,
+                    random,
+                    bindings,
+                    references,
+                    region,
+                    targets,
+                    state,
+                    combat_context_unrecorded,
+                )
             };
-            if engine_native_memory::read::<u64>(memory, address) != Some(vtable) {
-                return Err("event scope vtable unreadable or differs");
-            }
-            let country =
-                engine_native_memory::read(memory, field(COUNTRY_TAG)?).ok_or("event scope country unreadable")?;
-            let random = [
-                engine_native_memory::read(memory, field(RANDOM_A)?)
-                    .ok_or("event scope random word unreadable")?,
-                engine_native_memory::read(memory, field(RANDOM_B)?)
-                    .ok_or("event scope random word unreadable")?,
-            ];
-            let mut bindings = [0; 3];
-            for (binding, offset) in bindings.iter_mut().zip([ROOT, FROM, PREV]) {
-                let next = engine_native_memory::read::<u64>(memory, field(offset)?)
-                    .ok_or("event scope binding unreadable")?;
-                *binding = intern(next as usize, nodes)?;
-                discovered = discovered.max(*binding as usize + 1);
-            }
-            let mut references = [0; 9];
-            for (reference, offset) in references.iter_mut().zip(REFERENCE_FIELDS) {
-                *reference = engine_native_memory::read(memory, field(offset)?)
-                    .ok_or("event scope object reference unreadable")?;
-            }
-            let region = engine_native_memory::read::<u64>(memory, field(STRATEGIC_REGION)?)
-                .ok_or("event scope strategic region pointer unreadable")?;
-            let region = region as usize;
             let strategic_region = if region == 0 {
                 None
             } else {
@@ -150,16 +220,23 @@ pub fn copy_graph(
                         .ok_or("event scope strategic region identity unreadable")?,
                 )
             };
-            let targets = engine_native_memory::read::<u64>(memory, field(TARGET_STORAGE)?)
-                .ok_or("event scope target storage pointer unreadable")?
-                as usize;
             let (target_storage_unrecorded, tooltip_storage_unrecorded) = if targets == 0 {
                 (false, false)
             } else {
-                let saved = engine_native_memory::cpdx_array::Array::read(memory, targets, TARGET_RECORD_BYTES);
+                let saved = engine_native_memory::cpdx_array::Array::read(
+                    memory,
+                    targets,
+                    TARGET_RECORD_BYTES,
+                );
                 let tooltip = targets
                     .checked_add(engine_native_memory::cpdx_array::STRIDE)
-                    .and_then(|at| engine_native_memory::cpdx_array::Array::read(memory, at, TARGET_RECORD_BYTES));
+                    .and_then(|at| {
+                        engine_native_memory::cpdx_array::Array::read(
+                            memory,
+                            at,
+                            TARGET_RECORD_BYTES,
+                        )
+                    });
                 (
                     saved.is_none_or(|rows| rows.count != 0),
                     tooltip.is_none_or(|rows| rows.count != 0),
@@ -171,11 +248,8 @@ pub fn copy_graph(
                 bindings,
                 references,
                 strategic_region,
-                state: engine_native_memory::read(memory, field(STATE_ID)?)
-                    .ok_or("event scope state unreadable")?,
-                combat_context_unrecorded: engine_native_memory::read::<u64>(memory, field(COMBAT_CONTEXT)?)
-                    .ok_or("event scope combat context pointer unreadable")?
-                    != 0,
+                state,
+                combat_context_unrecorded,
                 target_storage_unrecorded,
                 tooltip_storage_unrecorded,
             };

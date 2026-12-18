@@ -1433,11 +1433,7 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
         self.shared.work_ready.notify_one();
     }
     pub fn hold_pace(&self) {
-        let target = crate::cpu_sets::physical_cores()
-            .map(|cores| cores.saturating_sub(1))
-            .unwrap_or_else(|| usable_cpus() / 2)
-            .clamp(4, MAX_WORKERS);
-        self.hold_pace_with(target);
+        self.hold_pace_with(hurried_readers());
     }
 
     pub fn hold_pace_with(&self, target: usize) {
@@ -2201,7 +2197,9 @@ fn worker_loop<J: Send + 'static, R: Copy + Send + 'static, O: Observer>(
                     continue;
                 }
             }
-            shared.burst_peers.store(0, Ordering::Release);
+            if shared.burst_peers.load(Ordering::Relaxed) != 0 {
+                shared.burst_peers.store(0, Ordering::Release);
+            }
             if shared.active.load(Ordering::Acquire) == 0 {
                 crate::private_heap::PRIVATE_HEAP.maybe_flush_thread_cache();
             }
@@ -2212,8 +2210,7 @@ fn worker_loop<J: Send + 'static, R: Copy + Send + 'static, O: Observer>(
 }
 
 pub fn recommended_worker_count() -> usize {
-    let machine = std::thread::available_parallelism().map_or(1, usize::from);
-    worker_count_for_cpus(machine, allowed_cpus())
+    worker_count_for_topology(usable_cpus(), crate::cpu_sets::physical_cores())
 }
 
 pub fn usable_cpus() -> usize {
@@ -2221,8 +2218,14 @@ pub fn usable_cpus() -> usize {
     cpus(machine, allowed_cpus())
 }
 
-fn worker_count_for_cpus(machine: usize, allowed: Option<usize>) -> usize {
-    worker_count_for_topology(cpus(machine, allowed))
+fn hurried_for_cores(cores: usize) -> usize {
+    cores.saturating_sub(1).clamp(4, MAX_WORKERS)
+}
+
+pub fn hurried_readers() -> usize {
+    crate::cpu_sets::physical_cores()
+        .map(hurried_for_cores)
+        .unwrap_or_else(|| (usable_cpus() / 2).clamp(4, MAX_WORKERS))
 }
 
 fn cpus(machine: usize, allowed: Option<usize>) -> usize {
@@ -2236,14 +2239,29 @@ fn allowed_cpus() -> Option<usize> {
     (ok != 0 && process != 0).then(|| process.count_ones() as usize)
 }
 
-fn worker_count_for_topology(available: usize) -> usize {
-    available.saturating_sub(2).clamp(1, MAX_WORKERS)
+fn worker_count_for_topology(available: usize, physical: Option<usize>) -> usize {
+    let allowed = available.saturating_sub(2).clamp(1, MAX_WORKERS);
+    physical.map_or(allowed, |cores| allowed.min(hurried_for_cores(cores)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::{Barrier, mpsc};
+
+    #[test]
+    fn pool_keeps_every_eligible_reader_at_both_paces() {
+        for logical in 1..=64_usize {
+            let allowed = logical.saturating_sub(2).clamp(1, MAX_WORKERS);
+            assert_eq!(worker_count_for_topology(logical, None), allowed);
+            for cores in 1..=64_usize {
+                let beside = cores.saturating_sub(2).clamp(2, MAX_WORKERS);
+                let hurried = hurried_for_cores(cores);
+                let pool = worker_count_for_topology(logical, Some(cores));
+                assert_eq!(pool, allowed.min(beside.max(hurried)));
+            }
+        }
+    }
 
     fn progressed(ready: impl FnMut() -> bool) -> bool {
         progressed_within(collector_test_support::TEST_HANG_GUARD, ready)

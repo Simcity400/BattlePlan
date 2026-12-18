@@ -511,7 +511,7 @@ impl FinalizingAhead {
                 live.wait_for_facts(facts_packing);
                 live.paced(pace);
                 live.cycle_hours(24 * 7);
-                live.cadence(168, 48 << 20);
+                live.cadence(168, 24 << 20);
                 live.batch_hours(56);
                 let mut writing = Duration::ZERO;
                 let mut catch_up = false;
@@ -544,9 +544,9 @@ impl FinalizingAhead {
                             packing.catch_up(catch_up);
                             live.parallel_compression(catch_up);
                             if catch_up {
-                                live.cadence(240, 64 << 20);
+                                live.cadence(336, 48 << 20);
                             } else {
-                                live.cadence(168, 48 << 20);
+                                live.cadence(168, 24 << 20);
                             }
                         }
                         live.batch_hours(if backlog > 2 { 80 } else { 56 });

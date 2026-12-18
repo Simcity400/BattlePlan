@@ -104,6 +104,7 @@ impl Place {
 #[derive(Debug)]
 pub struct Transposer {
     places: Vec<Place>,
+    store_to_place: Vec<Option<usize>>,
     strings: u32,
     strings_next: u32,
     apart: Vec<(usize, Hour)>,
@@ -160,13 +161,18 @@ impl Transposer {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, NotContinued::Table(spec.table)));
             }
         }
-        let places = tables
+        let places: Vec<Place> = tables
             .iter()
             .map(|table| Place { store: table.store, index: run.declare(table.spec.clone()), shape: table.spec.shape, ordinals: Vec::new(), read: Vec::new(), appended_before: 0 })
             .collect();
+        let max_store = places.iter().map(|p| p.store).max().map_or(0, |m| m + 1);
+        let mut store_to_place = vec![None; max_store];
+        for (idx, place) in places.iter().enumerate() {
+            store_to_place[place.store] = Some(idx);
+        }
         let strings = run.declare(strings);
         let texts = Texts::declared(run.declare(texts));
-        Ok(Transposer { places, strings, strings_next: 0, apart: Vec::new(), texts, begun: false, scratch: Vec::new(), text_changes: Vec::new() })
+        Ok(Transposer { places, store_to_place, strings, strings_next: 0, apart: Vec::new(), texts, begun: false, scratch: Vec::new(), text_changes: Vec::new() })
     }
 
     pub fn resumed(forms: &mut FormRegistry<'_>, run: &mut RunWriter, tables: &[Recorded], store: &Store, apart: Vec<(usize, Hour)>) -> io::Result<Transposer> {
@@ -299,20 +305,36 @@ impl Transposer {
         let strings = store.strings();
         self.text_changes.clear();
         self.texts.learn(store)?;
-        for idx in 0..self.places.len() {
-            let table_index = self.places[idx].index;
-            let did_whole = {
-                let run = file.run(run_id).ok_or_else(|| invalid("the run under way is not open"))?;
+        if whole {
+            for idx in 0..self.places.len() {
+                let table_index = self.places[idx].index;
+                let did_whole = {
+                    let run = file.run(run_id).ok_or_else(|| invalid("the run under way is not open"))?;
+                    let mut place = std::mem::replace(
+                        &mut self.places[idx],
+                        Place { store: 0, index: 0, shape: Shape::State, ordinals: Vec::new(), read: Vec::new(), appended_before: 0 },
+                    );
+                    let res = self.place_hour(store, run, hour, true, strings, &mut place);
+                    self.places[idx] = place;
+                    res?
+                };
+                if did_whole {
+                    file.settle_whole_table(run_id, table_index, hour)?;
+                }
+            }
+        } else {
+            let run = file.run(run_id).ok_or_else(|| invalid("the run under way is not open"))?;
+            for &store_idx in store.log().present() {
+                let Some(idx) = self.store_to_place.get(store_idx).copied().flatten() else {
+                    continue;
+                };
                 let mut place = std::mem::replace(
                     &mut self.places[idx],
                     Place { store: 0, index: 0, shape: Shape::State, ordinals: Vec::new(), read: Vec::new(), appended_before: 0 },
                 );
-                let res = self.place_hour(store, run, hour, whole, strings, &mut place);
+                let res = self.place_hour(store, run, hour, false, strings, &mut place);
                 self.places[idx] = place;
-                res?
-            };
-            if whole && did_whole {
-                file.settle_whole_table(run_id, table_index, hour)?;
+                res?;
             }
         }
         let run = file.run(run_id).ok_or_else(|| invalid("the run under way is not open"))?;

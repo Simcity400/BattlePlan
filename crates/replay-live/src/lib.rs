@@ -1755,8 +1755,11 @@ impl LiveWriter {
         host.committed(&committed);
         if !stopping {
             if !tight {
-                self.store.trim_tables();
-                self.adapter.shed(&mut self.store);
+                let (store_bytes, _) = self.store.bytes();
+                if store_bytes.total() >= (96 << 20) {
+                    self.store.trim_tables();
+                    self.adapter.shed(&mut self.store);
+                }
                 if let Some(file) = self.file.as_mut() {
                     file.shed_forms(false, &engine_allocation::collect);
                 }

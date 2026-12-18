@@ -1815,16 +1815,22 @@ pub fn tag_profile() -> impl serde::Serialize {
 }
 
 unsafe extern "system-unwind" fn observe(registers: &Registers, tag: usize) {
+    if !LOG.enabled.load(Ordering::Relaxed) && !collector_timing::capture_gate::is_running() {
+        return;
+    }
     let _timing = crate::hook_timing::enter(crate::hook_timing::Family::FuelAwards);
     #[cfg(feature = "callback_profile")]
     let _tag = TagTimer::new(tag);
-    let call = LOG.enter();
     if !LOG.enabled.load(Ordering::Acquire) {
         return;
     }
     let memory = unsafe { LiveMemory::new() };
     let base = BASE.load(Ordering::Relaxed);
     if tag == 9 {
+        let call = LOG.enter();
+        if !LOG.enabled.load(Ordering::Acquire) {
+            return;
+        }
         let status = registers.rsi;
         THREAD_STATE.with(|state| {
             let mut state = state.borrow_mut();
@@ -1908,12 +1914,17 @@ unsafe extern "system-unwind" fn observe(registers: &Registers, tag: usize) {
                     let old = state.begin_distribution(next);
                     if let Some(prev) = old {
                         state.flush_held_counts();
-                        flush_batch_orphans(
-                            &call,
-                            &mut state.batch,
-                            prev.root,
-                            prev.started.country,
-                        );
+                        let call = LOG.enter();
+                        if LOG.enabled.load(Ordering::Acquire) {
+                            flush_batch_orphans(
+                                &call,
+                                &mut state.batch,
+                                prev.root,
+                                prev.started.country,
+                            );
+                        } else {
+                            state.batch.clear();
+                        }
                         COUNTERS[0].fetch_add(1, Ordering::Relaxed);
                         if let Some(pending) = state.pending.as_mut() {
                             pending.refused = true;
@@ -1928,12 +1939,17 @@ unsafe extern "system-unwind" fn observe(registers: &Registers, tag: usize) {
                     state.registry = native::Registry::default();
                     if let Some(prev) = state.pending.take() {
                         state.flush_held_counts();
-                        flush_batch_orphans(
-                            &call,
-                            &mut state.batch,
-                            prev.root,
-                            prev.started.country,
-                        );
+                        let call = LOG.enter();
+                        if LOG.enabled.load(Ordering::Acquire) {
+                            flush_batch_orphans(
+                                &call,
+                                &mut state.batch,
+                                prev.root,
+                                prev.started.country,
+                            );
+                        } else {
+                            state.batch.clear();
+                        }
                     } else {
                         state.batch.clear();
                     }
@@ -1983,13 +1999,18 @@ unsafe extern "system-unwind" fn observe(registers: &Registers, tag: usize) {
             if pending.refused {
                 REFUSAL.record(SETTLED_NAMES[pending.cause.unwrap_or(4)]);
             }
-            append_batch(
-                &call,
-                &mut state.batch,
-                pending,
-                settled.unwrap_or_default(),
-                &memory,
-            );
+            let call = LOG.enter();
+            if LOG.enabled.load(Ordering::Acquire) {
+                append_batch(
+                    &call,
+                    &mut state.batch,
+                    pending,
+                    settled.unwrap_or_default(),
+                    &memory,
+                );
+            } else {
+                state.batch.clear();
+            }
             return;
         }
         let Some(pending) = state.pending.as_mut() else {
@@ -2146,23 +2167,26 @@ unsafe extern "system-unwind" fn observe(registers: &Registers, tag: usize) {
                     absent_slot,
                     &memory,
                 );
-                if !buffered
-                    && !append(
-                        &call,
-                        Entry {
-                            root: pending.root,
-                            country: pending.started.country,
-                            recipient: Some(recipient),
-                            amount,
-                            name_reason,
-                            ..Default::default()
-                        },
-                        name.map(|n| n.to_stored()),
-                        &memory,
-                    )
-                {
-                    pending.refused = true;
-                    pending.cause.get_or_insert(3);
+                if !buffered {
+                    let call = LOG.enter();
+                    if !LOG.enabled.load(Ordering::Acquire)
+                        || !append(
+                            &call,
+                            Entry {
+                                root: pending.root,
+                                country: pending.started.country,
+                                recipient: Some(recipient),
+                                amount,
+                                name_reason,
+                                ..Default::default()
+                            },
+                            name.map(|n| n.to_stored()),
+                            &memory,
+                        )
+                    {
+                        pending.refused = true;
+                        pending.cause.get_or_insert(3);
+                    }
                 }
             }
             Err(reason) => {

@@ -1794,14 +1794,18 @@ impl Shared {
             if stop.load(Ordering::Acquire) || self.acquisition_failed() {
                 return Ok(());
             }
-            let build_paused = || self.frames.spool_stalled() || self.at_frame_limit();
             let needs_ahead = || {
-                !self.frames.spool_stalled()
-                    && self.frames.free_unparked() < crate::frame_pool::AHEAD
-                    && (self.frames.len() > self.frames.free_unparked() || !self.at_frame_limit())
+                let free = self.frames.free_unparked();
+                let can_reuse = self.frames.len() > free;
+                let need_growth = free == 0 || self.frames.live() < crate::frame_pool::SURPLUS_CAP;
+                crate::frame_pool::builds_ahead(free, self.frames.spool_stalled())
+                    && (can_reuse || (need_growth && !self.at_frame_limit()))
             };
             if needs_ahead() {
-                if !grace.is_zero() && self.frames.live() >= crate::frame_pool::STEADY {
+                if !grace.is_zero()
+                    && self.frames.live() >= crate::frame_pool::STEADY
+                    && self.frames.free_unparked() > 0
+                {
                     let deadline = std::time::Instant::now() + grace;
                     loop {
                         let Some(remaining) =
@@ -1816,7 +1820,7 @@ impl Shared {
                         if stop.load(Ordering::Acquire) || self.acquisition_failed() {
                             return Ok(());
                         }
-                        if !needs_ahead() {
+                        if self.frames.free_unparked() == 0 || !needs_ahead() {
                             break;
                         }
                     }
@@ -1839,7 +1843,7 @@ impl Shared {
                     observe(BuildAhead::Free);
                     continue;
                 }
-                if crate::frame_pool::builds_ahead(self.frames.free_unparked(), build_paused()) {
+                if needs_ahead() {
                     observe(BuildAhead::Starting);
                     // SAFETY: The dedicated builder or owning fixture prepares a spare while observers
                     // remain live.

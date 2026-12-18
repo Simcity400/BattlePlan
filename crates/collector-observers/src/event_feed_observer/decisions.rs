@@ -45,26 +45,45 @@ struct PendingPass {
     status: usize,
     container: u8,
     ordinal: u32,
-    flushed: bool,
-    anchor: Option<PassAnchor>,
 }
+
+const DEFERRED_PASSES: usize = 8;
 
 struct PendingPassStack {
     len: usize,
-    items: [PendingPass; 8],
+    flushed: usize,
+    items: [PendingPass; DEFERRED_PASSES],
+    anchors: [Option<PassAnchor>; DEFERRED_PASSES],
 }
 
 impl PendingPassStack {
     const fn new() -> Self {
         Self {
             len: 0,
+            flushed: 0,
             items: [PendingPass {
                 status: 0,
                 container: 0,
                 ordinal: 0,
-                flushed: false,
-                anchor: None,
-            }; 8],
+            }; DEFERRED_PASSES],
+            anchors: [None; DEFERRED_PASSES],
+        }
+    }
+
+    fn flush(&mut self) -> std::ops::Range<usize> {
+        let pending = self.flushed..self.len;
+        self.flushed = self.len;
+        pending
+    }
+
+    fn pop(&mut self, idx: usize) -> Option<Option<PassAnchor>> {
+        debug_assert_eq!(self.len, idx + 1);
+        self.len = idx;
+        if idx < self.flushed {
+            self.flushed = idx;
+            Some(self.anchors[idx].take())
+        } else {
+            None
         }
     }
 }
@@ -82,20 +101,25 @@ struct HourlyQuietStatus {
 
 std::thread_local! {
     static STATUS_CACHE: RefCell<StatusCache> = RefCell::new(StatusCache::default());
-    static PENDING_PASS_DEPTH: Cell<usize> = const { Cell::new(0) };
     static PENDING_PASSES: RefCell<PendingPassStack> = const { RefCell::new(PendingPassStack::new()) };
-    static HOURLY_QUIET_DEPTH: Cell<usize> = const { Cell::new(0) };
+    static IN_HOURLY: Cell<bool> = const { Cell::new(false) };
     static HOURLY_QUIET_STATUS: Cell<Option<HourlyQuietStatus>> = const { Cell::new(None) };
 }
 
 pub struct HourlyQuietScope {
+    nested: bool,
     prev: Option<HourlyQuietStatus>,
 }
 
 #[inline]
+pub(crate) fn in_hourly() -> bool {
+    IN_HOURLY.get()
+}
+
+#[inline]
 pub fn enter_hourly_quiet() -> HourlyQuietScope {
-    HOURLY_QUIET_DEPTH.set(HOURLY_QUIET_DEPTH.get() + 1);
     HourlyQuietScope {
+        nested: IN_HOURLY.replace(true),
         prev: HOURLY_QUIET_STATUS.replace(None),
     }
 }
@@ -104,31 +128,27 @@ impl Drop for HourlyQuietScope {
     #[inline]
     fn drop(&mut self) {
         HOURLY_QUIET_STATUS.set(self.prev);
-        let depth = HOURLY_QUIET_DEPTH.get();
-        if depth > 0 {
-            HOURLY_QUIET_DEPTH.set(depth - 1);
-        }
+        IN_HOURLY.set(self.nested);
     }
 }
 
 #[inline]
 pub(super) fn invalidate_hourly_quiet() {
-    if HOURLY_QUIET_DEPTH.get() != 0 {
+    if in_hourly() {
         HOURLY_QUIET_STATUS.set(None);
     }
 }
 
 pub(super) fn resolve_delayed_country(
-    serial: u64,
+    owner: &Owner,
     generation: u64,
-    base: usize,
     country: usize,
 ) -> Option<(engine_events::event_feed_sites::CountryIdentity, i32)> {
-    if HOURLY_QUIET_DEPTH.get() != 0
+    if in_hourly()
         && let Some(cached) = HOURLY_QUIET_STATUS.get()
-        && cached.serial == serial
+        && cached.serial == owner.serial
         && cached.generation == generation
-        && cached.base == base
+        && cached.base == owner.base
         && cached.country == country
     {
         return Some((cached.owner, cached.hour));
@@ -136,7 +156,7 @@ pub(super) fn resolve_delayed_country(
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
     let cached = STATUS_CACHE.with(|cache| {
         let cache = cache.borrow();
-        (cache.generation == generation && cache.base == base)
+        (cache.generation == generation && cache.base == owner.base)
             .then(|| cache.countries.get(&country).copied())
             .flatten()
     });
@@ -149,8 +169,8 @@ pub(super) fn resolve_delayed_country(
             Some(id_addr),
             Some(target_addr),
         ) = (
-            engine_sites::at(base, engine_native::cgame_state::SINGLETON_RVA),
-            engine_sites::at(base, engine_native::ccountry::VTABLE_RVA),
+            owner.decision_sites.singleton,
+            owner.decision_sites.country_vtable,
             cached
                 .state
                 .checked_add(engine_native::cgame_state::CURRENT_HOUR),
@@ -209,51 +229,23 @@ pub(super) fn resolve_delayed_country(
 
 #[inline(always)]
 pub(super) fn has_pending_pass() -> bool {
-    PENDING_PASS_DEPTH.get() != 0
+    PENDING_PASSES.with_borrow(|stack| stack.flushed < stack.len)
 }
 
 #[cold]
 pub(super) fn flush_pending_passes(owner: &Owner, store: &mut Store) {
     invalidate_hourly_quiet();
     let sites = owner.decision_sites;
-    let Some(generation) = observed(owner, store) else {
-        PENDING_PASSES.with(|stack| {
-            let mut stack = stack.borrow_mut();
-            let len = stack.len;
-            for item in &mut stack.items[..len] {
-                item.flushed = true;
-            }
-        });
-        PENDING_PASS_DEPTH.set(0);
+    let generation = observed(owner, store).filter(|&generation| store.decisions.matches(generation));
+    let pending = PENDING_PASSES.with_borrow_mut(PendingPassStack::flush);
+    let Some(generation) = generation else {
         return;
     };
-    if !store.decisions.matches(generation) {
-        PENDING_PASSES.with(|stack| {
-            let mut stack = stack.borrow_mut();
-            let len = stack.len;
-            for item in &mut stack.items[..len] {
-                item.flushed = true;
-            }
-        });
-        PENDING_PASS_DEPTH.set(0);
-        return;
-    }
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
-    let mut to_flush = [(0_usize, 0_u8, 0_u32, 0_usize); 8];
-    let mut count = 0_usize;
-    PENDING_PASSES.with(|stack| {
-        let mut stack = stack.borrow_mut();
-        let len = stack.len;
-        for (idx, item) in stack.items[..len].iter_mut().enumerate() {
-            if !item.flushed {
-                item.flushed = true;
-                to_flush[count] = (item.status, item.container, item.ordinal, idx);
-                count += 1;
-            }
-        }
-    });
-    PENDING_PASS_DEPTH.set(0);
-    for &(status, container, ordinal, idx) in &to_flush[..count] {
+    let changed = !pending.is_empty();
+    for idx in pending {
+        let PendingPass { status, container, ordinal } =
+            PENDING_PASSES.with_borrow(|stack| stack.items[idx]);
         match prefetch_status_world(&memory, owner.base, sites, generation, status, false) {
             Ok(sw) => {
                 let anchor = PassAnchor {
@@ -282,7 +274,7 @@ pub(super) fn flush_pending_passes(owner: &Owner, store: &mut Store) {
                         PENDING_PASSES.with(|stack| {
                             let mut stack = stack.borrow_mut();
                             if idx < stack.len {
-                                stack.items[idx].anchor = Some(anchor);
+                                stack.anchors[idx] = Some(anchor);
                             }
                         });
                     }
@@ -298,7 +290,7 @@ pub(super) fn flush_pending_passes(owner: &Owner, store: &mut Store) {
             }
         }
     }
-    if count != 0 {
+    if changed {
         script_demands(store);
     }
 }
@@ -310,75 +302,38 @@ pub enum PassGuard {
 
 #[inline]
 pub fn pass_begin_deferred(status: usize, container: u8, ordinal: u32) -> PassGuard {
-    let pushed = PENDING_PASSES.with(|stack| {
-        let mut stack = stack.borrow_mut();
-        if stack.len < stack.items.len() {
-            let idx = stack.len;
-            stack.items[idx] = PendingPass {
-                status,
-                container,
-                ordinal,
-                flushed: false,
-                anchor: None,
-            };
-            stack.len = idx + 1;
-            Some(idx)
-        } else {
-            None
-        }
+    let pushed = PENDING_PASSES.with_borrow_mut(|stack| {
+        let idx = stack.len;
+        *stack.items.get_mut(idx)? = PendingPass { status, container, ordinal };
+        stack.len += 1;
+        Some(idx)
     });
     match pushed {
-        Some(idx) => {
-            PENDING_PASS_DEPTH.set(PENDING_PASS_DEPTH.get() + 1);
-            PassGuard::Deferred(idx)
-        }
+        Some(idx) => PassGuard::Deferred(idx),
         None => PassGuard::Immediate(pass_begin(status, container, ordinal)),
     }
 }
 
 #[inline]
 pub fn pass_end_deferred(status: usize, container: u8, ordinal: u32, guard: PassGuard) {
-    match guard {
-        PassGuard::Deferred(idx) => {
-            let popped = PENDING_PASSES.with(|stack| {
-                let mut stack = stack.borrow_mut();
-                debug_assert_eq!(stack.len, idx + 1);
-                let item = stack.items[idx];
-                stack.len = idx;
-                item
-            });
-            if !popped.flushed {
-                let depth = PENDING_PASS_DEPTH.get();
-                if depth > 0 {
-                    PENDING_PASS_DEPTH.set(depth - 1);
-                }
-                pass_quiet(status, container, ordinal);
-            } else {
-                pass_end(status, container, popped.anchor);
-            }
-        }
-        PassGuard::Immediate(anchor) => pass_end(status, container, anchor),
+    let anchor = match guard {
+        PassGuard::Deferred(idx) => PENDING_PASSES.with_borrow_mut(|stack| stack.pop(idx)),
+        PassGuard::Immediate(anchor) => Some(anchor),
+    };
+    if let Some(anchor) = anchor {
+        pass_end(status, container, anchor);
+    } else {
+        pass_quiet(status, container, ordinal);
     }
 }
 
 pub fn pass_cancel_deferred(guard: PassGuard) {
     if let PassGuard::Deferred(idx) = guard {
-        let flushed = PENDING_PASSES.with(|stack| {
-            let mut stack = stack.borrow_mut();
+        PENDING_PASSES.with_borrow_mut(|stack| {
             if stack.len == idx + 1 {
-                let flushed = stack.items[idx].flushed;
-                stack.len = idx;
-                flushed
-            } else {
-                true
+                stack.pop(idx);
             }
         });
-        if !flushed {
-            let depth = PENDING_PASS_DEPTH.get();
-            if depth > 0 {
-                PENDING_PASS_DEPTH.set(depth - 1);
-            }
-        }
     }
 }
 
@@ -389,7 +344,7 @@ fn pass_quiet(status: usize, container: u8, ordinal: u32) {
     let sites = owner.decision_sites;
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
     let armed = FAULT.load(Ordering::Relaxed) == 0 && owner.armed.load(Ordering::Acquire);
-    let in_hourly = HOURLY_QUIET_DEPTH.get() != 0;
+    let in_hourly = in_hourly();
     let prefetched: Option<(u64, usize, native::CountryIdentity, i32)> = armed
         .then(crate::world_lifetime::token)
         .flatten()
@@ -634,30 +589,64 @@ fn prefetch_status_world<'a, M: Memory>(
             let mut id_bytes = [0_u8; 4];
             let mut target_bytes = [0_u8; 4];
             let mut hour_bytes = [0_u8; 4];
-            let all_ok = memory.copy_scattered_prefetched(
-                [
-                    singleton_addr,
-                    status,
-                    country_addr,
-                    countries_hdr_addr,
-                    cached.slot_addr,
-                    cached.country_ptr,
-                    id_addr,
-                    target_addr,
-                    hour_addr,
-                ],
-                &mut [
-                    &mut state_bytes[..],
-                    &mut status_vtable_bytes[..],
-                    &mut status_country_bytes[..],
-                    &mut countries_hdr_bytes[..],
-                    &mut slot_bytes[..],
-                    &mut country_vtable_bytes[..],
-                    &mut id_bytes[..],
-                    &mut target_bytes[..],
-                    &mut hour_bytes[..],
-                ],
-            ) == 9
+            let mut seed_bytes = [0_u8; 4];
+            let mut ov_bytes = [0_u8; 1];
+            let copied = if need_rebuild {
+                memory.copy_scattered_prefetched(
+                    [
+                        singleton_addr,
+                        status,
+                        country_addr,
+                        countries_hdr_addr,
+                        cached.slot_addr,
+                        cached.country_ptr,
+                        id_addr,
+                        target_addr,
+                        hour_addr,
+                        seed_addr,
+                        override_addr,
+                    ],
+                    &mut [
+                        &mut state_bytes[..],
+                        &mut status_vtable_bytes[..],
+                        &mut status_country_bytes[..],
+                        &mut countries_hdr_bytes[..],
+                        &mut slot_bytes[..],
+                        &mut country_vtable_bytes[..],
+                        &mut id_bytes[..],
+                        &mut target_bytes[..],
+                        &mut hour_bytes[..],
+                        &mut seed_bytes[..],
+                        &mut ov_bytes[..],
+                    ],
+                ) == 11
+            } else {
+                memory.copy_scattered_prefetched(
+                    [
+                        singleton_addr,
+                        status,
+                        country_addr,
+                        countries_hdr_addr,
+                        cached.slot_addr,
+                        cached.country_ptr,
+                        id_addr,
+                        target_addr,
+                        hour_addr,
+                    ],
+                    &mut [
+                        &mut state_bytes[..],
+                        &mut status_vtable_bytes[..],
+                        &mut status_country_bytes[..],
+                        &mut countries_hdr_bytes[..],
+                        &mut slot_bytes[..],
+                        &mut country_vtable_bytes[..],
+                        &mut id_bytes[..],
+                        &mut target_bytes[..],
+                        &mut hour_bytes[..],
+                    ],
+                ) == 9
+            };
+            let all_ok = copied
                 && u64::from_le_bytes(state_bytes) == cached.state as u64
                 && u64::from_le_bytes(status_vtable_bytes) == status_vtable_expected as u64
                 && u64::from_le_bytes(status_country_bytes) == cached.country_ptr as u64
@@ -672,21 +661,8 @@ fn prefetch_status_world<'a, M: Memory>(
                 && u32::from_le_bytes(target_bytes) == cached.owner.instance;
             if all_ok {
                 let hour = i32::from_le_bytes(hour_bytes);
-                let rebuild = if need_rebuild {
-                    let mut seed_bytes = [0_u8; 4];
-                    let mut ov_bytes = [0_u8; 1];
-                    if memory.copy_scattered_prefetched(
-                        [seed_addr, override_addr],
-                        &mut [&mut seed_bytes[..], &mut ov_bytes[..]],
-                    ) == 2
-                    {
-                        Some((i32::from_le_bytes(seed_bytes), i32::from(ov_bytes[0] != 0)))
-                    } else {
-                        return Err("decision rebuild fields unreadable");
-                    }
-                } else {
-                    None
-                };
+                let rebuild = need_rebuild
+                    .then(|| (i32::from_le_bytes(seed_bytes), i32::from(ov_bytes[0] != 0)));
                 let world =
                     native::provenance::World::from_prefetched(memory, base, cached.state, None)?;
                 return Ok(StatusWorld {
@@ -1657,6 +1633,26 @@ pub fn reactivated(pointer: usize, state: i32, paired: (usize, i32)) {
 mod tests {
     use super::*;
     use replay_data::event_feed_rows::decisions::{TARGETED, TARGETED_TIMED};
+
+    #[test]
+    fn nested_quiet_passes_keep_only_the_open_flushed_prefix() {
+        let outer = pass_begin_deferred(1, TARGETED, 2);
+        let inner = pass_begin_deferred(2, TARGETED, 3);
+        assert!(has_pending_pass());
+        assert_eq!(PENDING_PASSES.with_borrow_mut(PendingPassStack::flush), 0..2);
+        assert!(!has_pending_pass());
+        pass_cancel_deferred(inner);
+        let quiet = pass_begin_deferred(3, TARGETED, 4);
+        assert!(has_pending_pass());
+        pass_cancel_deferred(quiet);
+        assert!(!has_pending_pass());
+        let nested = pass_begin_deferred(4, TARGETED, 5);
+        assert_eq!(PENDING_PASSES.with_borrow_mut(PendingPassStack::flush), 1..2);
+        pass_cancel_deferred(nested);
+        pass_cancel_deferred(outer);
+        assert_eq!(PENDING_PASSES.with_borrow_mut(PendingPassStack::flush), 0..0);
+    }
+
     #[test]
     fn ordinary_reactivation_has_no_duration_setter_but_timed_requires_matching_pair() {
         assert_eq!(reactivation_days(TARGETED, 17, (0, 0)).unwrap(), None);

@@ -19,7 +19,7 @@ use std::{
 };
 
 pub const MAX_PARTS: usize = 8;
-const SHIPS_PER_PART: usize = 192;
+const SHIPS_PER_PART: usize = 512;
 
 pub fn parts_for(ships: usize) -> usize {
     ships.div_ceil(SHIPS_PER_PART).clamp(1, MAX_PARTS)
@@ -235,6 +235,13 @@ struct Variant {
     next_same_ptr: usize,
 }
 
+impl Variant {
+    fn certified(&self, changes: &dyn Changes, all_quiet: bool) -> bool {
+        self.certificate.is_some()
+            && (all_quiet || changes.variant_sequence(self.fields.pointer()) == self.certificate)
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Default, Debug)]
 struct CarryCost {
@@ -363,15 +370,8 @@ impl ShipStore {
         if variant.unchanged == Some(true) {
             return true;
         }
-        let certified = if variant.unchanged.is_none() && variant.certificate.is_some() {
-            if variant_quiet.is_some() {
-                true
-            } else {
-                changes.variant_sequence(variant.fields.pointer()) == variant.certificate
-            }
-        } else {
-            false
-        };
+        let certified =
+            variant.unchanged.is_none() && variant.certified(changes, variant_quiet.is_some());
         if certified {
             self.variants[old].unchanged = Some(true);
             counts.variants_carried += 1;
@@ -791,25 +791,6 @@ struct TaskState {
     held: Option<usize>,
     night_factor: Option<u64>,
     all_carried: bool,
-}
-
-fn doctrine_certificate(
-    changes: &dyn Changes,
-    sequence: Option<(u64, u64)>,
-    country: usize,
-) -> Option<[(u64, u64); 2]> {
-    Some([sequence?, changes.tree_sequence(country)?])
-}
-
-fn weather_certificate(
-    changes: &dyn Changes,
-    weather: &cship::OrganisationWeather,
-    country: usize,
-) -> Option<[(u64, u64); 2]> {
-    Some([
-        changes.weather_sequence(weather.region())?,
-        changes.tree_sequence(country)?,
-    ])
 }
 
 fn receivers(pointer: usize, fields: &cship::HeldShip) -> [usize; 3] {
@@ -1299,6 +1280,7 @@ impl Captured {
         }
     }
 
+    #[cfg(test)]
     fn begin_details(&mut self) {
         self.begin_details_keeping(false, false);
     }
@@ -1382,89 +1364,90 @@ impl Captured {
                     }
                 }
             }
-            self.unique_night_addrs.sort_unstable();
-            self.unique_night_addrs.dedup();
-            if !self.unique_night_addrs.is_empty()
-                && engine_allocation::advisory(|| {
-                    engine_allocation::reserve(
-                        &mut self.night_factors,
-                        self.unique_night_addrs.len(),
-                    )
-                })
-                .is_ok()
-            {
-                const NF_FIELDS: [engine_native_memory::memory::RecordField; 1] =
-                    [engine_native_memory::memory::RecordField {
-                        source_offset: 0,
-                        destination_offset: 0,
-                        len: 8,
-                    }];
-                const NF_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
-                    engine_native_memory::memory::RecordLayout::new(&NF_FIELDS, 8)
-                        .expect("valid night factor layout");
-                let mut nf_bytes = [0u8; 64 * 8];
-                let mut nf_complete = [false; 64];
-                for chunk in self.unique_night_addrs.chunks(64) {
-                    engine_native_memory::memory::gather_records_once(
-                        memory,
-                        chunk,
-                        &NF_LAYOUT,
-                        &mut nf_bytes[..chunk.len() * 8],
-                        &mut nf_complete[..chunk.len()],
-                        engine_native_memory::batch_fallback::Batch::TaskForceGathers,
-                    );
-                    for (j, &addr) in chunk.iter().enumerate() {
-                        let val = if nf_complete[j] {
-                            Some(u64::from_le_bytes(
-                                nf_bytes[j * 8..(j + 1) * 8].try_into().unwrap(),
-                            ))
-                        } else {
-                            engine_native_memory::read::<u64>(memory, addr)
-                        };
-                        self.night_factors.push((addr, val));
-                    }
-                }
-            }
+            let _ = self.gather_night_factors(memory);
         }
-        if !keep_tasks {
-            if !self.unique_tasks.is_empty()
-                && engine_allocation::advisory(|| {
-                    engine_allocation::resize(
-                        &mut self.gathered_tasks,
-                        self.unique_tasks.len(),
-                        None,
-                    )
-                })
-                .is_ok()
-            {
-                let census_slice: &[(usize, cship::TaskForceFields)] = self
-                    .shared_census_tasks
-                    .as_deref()
-                    .map_or(self.census_tasks.as_slice(), Vec::as_slice);
-                let mut all_from_census = !census_slice.is_empty();
-                if all_from_census {
-                    for (&task_ptr, dst) in
-                        self.unique_tasks.iter().zip(self.gathered_tasks.iter_mut())
-                    {
-                        if let Ok(pos) = census_slice.binary_search_by_key(&task_ptr, |&(p, _)| p) {
-                            *dst = Some(census_slice[pos].1);
-                        } else {
-                            all_from_census = false;
-                            break;
-                        }
-                    }
-                }
-                if all_from_census {
-                    fields.ensure_globals(memory);
-                } else {
-                    fields.gather_task_forces(memory, &self.unique_tasks, &mut self.gathered_tasks);
-                }
-            } else {
-                self.unique_tasks.clear();
-                self.gathered_tasks.clear();
-            }
+        if !keep_tasks
+            && (self.unique_tasks.is_empty() || self.gather_task_fields(memory, fields).is_none())
+        {
+            self.unique_tasks.clear();
+            self.gathered_tasks.clear();
         }
     }
+
+    fn gather_night_factors(&mut self, memory: &impl Memory) -> Option<()> {
+        self.unique_night_addrs.sort_unstable();
+        self.unique_night_addrs.dedup();
+        if !self.unique_night_addrs.is_empty() {
+            const NF_FIELDS: [engine_native_memory::memory::RecordField; 1] =
+                [engine_native_memory::memory::RecordField {
+                    source_offset: 0,
+                    destination_offset: 0,
+                    len: 8,
+                }];
+            const NF_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
+                engine_native_memory::memory::RecordLayout::new(&NF_FIELDS, 8)
+                    .expect("valid night factor layout");
+            let mut nf_bytes = [0u8; 64 * 8];
+            let mut nf_complete = [false; 64];
+            engine_allocation::advisory(|| {
+                engine_allocation::reserve(&mut self.night_factors, self.unique_night_addrs.len())
+            })
+            .ok()?;
+            for chunk in self.unique_night_addrs.chunks(64) {
+                engine_native_memory::memory::gather_records_once(
+                    memory,
+                    chunk,
+                    &NF_LAYOUT,
+                    &mut nf_bytes[..chunk.len() * 8],
+                    &mut nf_complete[..chunk.len()],
+                    engine_native_memory::batch_fallback::Batch::TaskForceGathers,
+                );
+                for (j, &addr) in chunk.iter().enumerate() {
+                    let val = if nf_complete[j] {
+                        Some(u64::from_le_bytes(nf_bytes[j * 8..(j + 1) * 8].try_into().unwrap()))
+                    } else {
+                        engine_native_memory::read::<u64>(memory, addr)
+                    };
+                    self.night_factors.push((addr, val));
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn gather_task_fields(
+        &mut self,
+        memory: &impl Memory,
+        fields: &mut cship::ShipFields,
+    ) -> Option<()> {
+        self.gathered_tasks.clear();
+        engine_allocation::advisory(|| {
+            engine_allocation::resize(&mut self.gathered_tasks, self.unique_tasks.len(), None)
+        })
+        .ok()?;
+        let census_slice: &[(usize, cship::TaskForceFields)] = self
+            .shared_census_tasks
+            .as_deref()
+            .map_or(self.census_tasks.as_slice(), Vec::as_slice);
+        let mut all_from_census = !census_slice.is_empty();
+        if all_from_census {
+            for (&task_ptr, dst) in self.unique_tasks.iter().zip(self.gathered_tasks.iter_mut()) {
+                if let Ok(pos) = census_slice.binary_search_by_key(&task_ptr, |&(p, _)| p) {
+                    *dst = Some(census_slice[pos].1);
+                } else {
+                    all_from_census = false;
+                    break;
+                }
+            }
+        }
+        if all_from_census {
+            fields.ensure_globals(memory);
+        } else {
+            fields.gather_task_forces(memory, &self.unique_tasks, &mut self.gathered_tasks);
+        }
+        Some(())
+    }
+
     fn begin_task(
         &mut self,
         memory: &impl Memory,
@@ -1637,12 +1620,16 @@ impl Captured {
                 .map(|(_, entries)| entries.as_slice())
         });
         let held_prev = state.held.map(|at| &self.store.tasks[at]);
-        let certificate = doctrine_certificate(carrying.changes, state.sequence, country);
+        let country_tree = carrying.changes.tree_sequence(country);
+        let certificate = state
+            .sequence
+            .zip(country_tree)
+            .map(|(sequence, tree)| [sequence, tree]);
         let country_terms = self
             .doctrine
             .country_terms()
             .filter(|&(observed, _)| observed == country)
-            .and_then(|(_, terms)| Some((carrying.changes.tree_sequence(country)?, terms)));
+            .and_then(|(_, terms)| Some((country_tree?, terms)));
         let weather = self
             .doctrine
             .weather()
@@ -1658,7 +1645,10 @@ impl Captured {
                             })
                     })
                     .or_else(|| engine_native_memory::read::<u64>(memory, weather.night_factor()))?;
-                let certificate = weather_certificate(carrying.changes, &weather, country)?;
+                let certificate = [
+                    carrying.changes.weather_sequence(weather.region())?,
+                    country_tree?,
+                ];
                 Some((weather, certificate, factor))
             });
         let location = state
@@ -2757,7 +2747,7 @@ impl Captured {
             .store
             .variants
             .iter()
-            .all(|variant| variant.certificate.is_some())
+            .all(|variant| variant.certified(carrying.changes, carrying.variant_quiet.is_some()))
         {
             return None;
         }
@@ -2785,13 +2775,20 @@ impl Captured {
         }
 
         let vtable = engine_sites::at(base, engine_native::ctask_force::VTABLE_RVA)? as u64;
-        let mut checked_task = 0usize;
-        for i in 0..count {
-            let task_ptr = self.store.hot[i].task;
-            if task_ptr == checked_task {
-                continue;
+        self.unique_tasks.clear();
+        self.unique_night_addrs.clear();
+        if self.store.tasks.is_empty() || self.store.tasks.len() > count {
+            return None;
+        }
+        engine_allocation::advisory(|| {
+            engine_allocation::reserve(&mut self.unique_tasks, self.store.tasks.len())
+        })
+        .ok()?;
+        for held_task in &self.store.tasks {
+            let task_ptr = held_task.pointer;
+            if task_ptr == 0 || self.unique_tasks.last() == Some(&task_ptr) {
+                return None;
             }
-            let held_task = self.store.task(task_ptr)?;
             if held_task.modifiers.is_none()
                 || held_task.weather.is_some() != held_task.location.is_some()
             {
@@ -2803,9 +2800,7 @@ impl Captured {
             }
             let sequence = carrying.changes.sequence(task_ptr);
             let (doc_cert, _) = held_task.doctrine?;
-            if doctrine_certificate(carrying.changes, sequence, held_task.country)
-                != Some(doc_cert)
-            {
+            if [sequence?, country_cert] != doc_cert {
                 return None;
             }
             let fleet = held_task.fleet?;
@@ -2818,8 +2813,8 @@ impl Captured {
                 return None;
             }
             if let Some((weather, weather_cert, _)) = held_task.weather
-                && weather_certificate(carrying.changes, &weather, held_task.country)
-                    != Some(weather_cert)
+                && [carrying.changes.weather_sequence(weather.region())?, country_cert]
+                    != weather_cert
             {
                 return None;
             }
@@ -2835,41 +2830,10 @@ impl Captured {
             {
                 return None;
             }
-            let leader = match terms.0.leader() {
-                Some(leader) => carrying.changes.tree_sequence(leader).map(Some),
-                None => Some(None),
-            };
-            if leader != Some(terms.1) {
+            if terms.0.leader() != fleet.leader || terms.1 != fleet.certificate.1 {
                 return None;
             }
-            if self.store.hot[i].terms_identity != identity {
-                return None;
-            }
-            checked_task = task_ptr;
-        }
-
-        let _reads = crate::read_accounting::table(TableId::ShipModels);
-        let started = qpc();
-        self.begin_details();
-        self.unique_tasks.clear();
-        self.unique_night_addrs.clear();
-        let mut checked_night_task = 0usize;
-        for i in 0..count {
-            let task_ptr = self.store.hot[i].task;
-            if task_ptr == checked_night_task {
-                continue;
-            }
-            checked_night_task = task_ptr;
-            engine_allocation::advisory(|| engine_allocation::reserve(&mut self.unique_tasks, 1))
-                .ok()?;
             self.unique_tasks.push(task_ptr);
-        }
-        self.unique_tasks.sort_unstable();
-        self.unique_tasks.dedup();
-        for &task_ptr in &self.unique_tasks {
-            let Some(held_task) = self.store.task(task_ptr) else {
-                return None;
-            };
             if let Some((weather, _, _)) = held_task.weather {
                 engine_allocation::advisory(|| {
                     engine_allocation::reserve(&mut self.unique_night_addrs, 1)
@@ -2878,51 +2842,17 @@ impl Captured {
                 self.unique_night_addrs.push(weather.night_factor());
             }
         }
-        self.unique_night_addrs.sort_unstable();
-        self.unique_night_addrs.dedup();
-        if !self.unique_night_addrs.is_empty() {
-            const NF_FIELDS: [engine_native_memory::memory::RecordField; 1] =
-                [engine_native_memory::memory::RecordField {
-                    source_offset: 0,
-                    destination_offset: 0,
-                    len: 8,
-                }];
-            const NF_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
-                engine_native_memory::memory::RecordLayout::new(&NF_FIELDS, 8)
-                    .expect("valid night factor layout");
-            let mut nf_bytes = [0u8; 64 * 8];
-            let mut nf_complete = [false; 64];
-            engine_allocation::advisory(|| {
-                engine_allocation::reserve(&mut self.night_factors, self.unique_night_addrs.len())
-            })
-            .ok()?;
-            for chunk in self.unique_night_addrs.chunks(64) {
-                engine_native_memory::memory::gather_records_once(
-                    memory,
-                    chunk,
-                    &NF_LAYOUT,
-                    &mut nf_bytes[..chunk.len() * 8],
-                    &mut nf_complete[..chunk.len()],
-                    engine_native_memory::batch_fallback::Batch::TaskForceGathers,
-                );
-                for (j, &addr) in chunk.iter().enumerate() {
-                    let val = if nf_complete[j] {
-                        Some(u64::from_le_bytes(nf_bytes[j * 8..(j + 1) * 8].try_into().unwrap()))
-                    } else {
-                        engine_native_memory::read::<u64>(memory, addr)
-                    };
-                    self.night_factors.push((addr, val));
-                }
-            }
-        }
+
+        let _reads = crate::read_accounting::table(TableId::ShipModels);
+        let started = qpc();
+        self.begin_details_keeping(true, false);
+        self.night_factors.clear();
+        self.gather_night_factors(memory)?;
         reused_pregather.0 = true;
         let mut weather_checked: [(usize, bool); 16] = [(0, false); 16];
         let mut weather_checked_len = 0_usize;
-        for &task_ptr in &self.unique_tasks {
-            let Some(held_index) = self.store.task_index(task_ptr) else {
-                return None;
-            };
-            if let Some((weather, _, factor)) = self.store.tasks[held_index].weather {
+        for held_task in &mut self.store.tasks {
+            if let Some((weather, _, factor)) = &mut held_task.weather {
                 let addr = weather.night_factor();
                 let night_factor = self
                     .night_factors
@@ -2930,7 +2860,7 @@ impl Captured {
                     .ok()
                     .and_then(|pos| self.night_factors[pos].1);
                 match night_factor {
-                    Some(v) if v == factor => {}
+                    Some(v) if v == *factor => {}
                     Some(v) => {
                         let unchanged = if let Some(&(_, ok)) = weather_checked
                             [..weather_checked_len]
@@ -2950,10 +2880,7 @@ impl Captured {
                         if !unchanged {
                             return None;
                         }
-                        if let Some((_, _, held_factor)) = &mut self.store.tasks[held_index].weather
-                        {
-                            *held_factor = v;
-                        }
+                        *factor = v;
                     }
                     _ => return None,
                 }
@@ -2971,31 +2898,7 @@ impl Captured {
                 hot.slots = slots;
             }
         }
-        self.gathered_tasks.clear();
-        engine_allocation::advisory(|| {
-            engine_allocation::resize(&mut self.gathered_tasks, self.unique_tasks.len(), None)
-        })
-        .ok()?;
-        let census_slice: &[(usize, cship::TaskForceFields)] = self
-            .shared_census_tasks
-            .as_deref()
-            .map_or(self.census_tasks.as_slice(), Vec::as_slice);
-        let mut all_from_census = !census_slice.is_empty();
-        if all_from_census {
-            for (&task_ptr, dst) in self.unique_tasks.iter().zip(self.gathered_tasks.iter_mut()) {
-                if let Ok(pos) = census_slice.binary_search_by_key(&task_ptr, |&(p, _)| p) {
-                    *dst = Some(census_slice[pos].1);
-                } else {
-                    all_from_census = false;
-                    break;
-                }
-            }
-        }
-        if all_from_census {
-            fields.ensure_globals(memory);
-        } else {
-            fields.gather_task_forces(memory, &self.unique_tasks, &mut self.gathered_tasks);
-        }
+        self.gather_task_fields(memory, fields)?;
         reused_pregather.1 = true;
         let mut last_task = 0usize;
         let mut last_terms_identity = 0u64;
@@ -3008,12 +2911,7 @@ impl Captured {
                     ok = false;
                     break;
                 };
-                let Some(task) = self
-                    .unique_tasks
-                    .binary_search(&hot.task)
-                    .ok()
-                    .and_then(|pos| self.gathered_tasks[pos])
-                else {
+                let Some(task) = self.gathered_tasks[held_index] else {
                     ok = false;
                     break;
                 };
@@ -3243,13 +3141,10 @@ impl Captured {
         });
         #[cfg(any(test, feature = "test-support"))]
         CARRY_COST.set(CarryCost::default());
-        let quiet_args = {
-            let c = carrying.borrow();
-            c.variant_quiet.map(|vq| (c.quiet, vq))
-        };
         let mut reused_pregather = (false, false);
-        let fast_report = quiet_args.and_then(|(expected_quiet, expected_variant_quiet)| {
+        let fast_report = variant_quiet.and_then(|expected_variant_quiet| {
             let mut c = carrying.borrow_mut();
+            let expected_quiet = c.quiet;
             let report = self.try_carry_quiet_part(
                 memory,
                 context.base,
@@ -3365,8 +3260,11 @@ impl Captured {
                 if self.store.hold() {
                     self.store.quiet = quiet;
                 }
-            } else if changes.quiet() == quiet {
-                self.store.quiet = quiet;
+            } else {
+                self.store.variant_quiet = variant_quiet;
+                if changes.quiet() == quiet {
+                    self.store.quiet = quiet;
+                }
             }
             self.store.rows = (self.store.held.len() == self.len).then(|| match held_rows {
                 Some((generation, held)) if held == self.len && self.unchanged_rows == self.len => {

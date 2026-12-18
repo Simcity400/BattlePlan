@@ -24,6 +24,7 @@ pub enum SectionKind {
     Named,
     EpochPart,
     Bundle,
+    Pack,
 }
 
 impl SectionKind {
@@ -43,6 +44,7 @@ impl SectionKind {
             SectionKind::Named => 12,
             SectionKind::EpochPart => 13,
             SectionKind::Bundle => 14,
+            SectionKind::Pack => 15,
         }
     }
 
@@ -62,6 +64,7 @@ impl SectionKind {
             12 => SectionKind::Named,
             13 => SectionKind::EpochPart,
             14 => SectionKind::Bundle,
+            15 => SectionKind::Pack,
             _ => return Err(Refused::damaged("an extent", format!("names unknown section kind {tag}"))),
         })
     }

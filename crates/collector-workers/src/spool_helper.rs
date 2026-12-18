@@ -20,7 +20,6 @@ const ENCODING_HELPERS: usize = 3;
 #[derive(Clone, Copy)]
 pub struct Helpers<'a> {
     pub pool: &'a [SpoolHelper],
-    pub backlogged: bool,
 }
 
 impl<'a> Helpers<'a> {
@@ -37,6 +36,16 @@ impl<'a> Helpers<'a> {
         unsafe { self.join_some(ENCODING_HELPERS, &|_: usize| job(), own) }
     }
 
+    /// The caller drains the same queue as the helpers. Once it runs out of work,
+    /// a helper that hasn't started yet has nothing left to claim.
+    ///
+    /// # Safety
+    /// As for `join_each`. No work may be assigned to a specific helper.
+    pub unsafe fn drain_queue<R>(self, job: &Job<'_>, own: impl FnOnce() -> R) -> R {
+        let helpers = &self.pool[..self.pool.len().min(ENCODING_HELPERS)];
+        join_from(helpers, 0, Round::SharedQueue, &|_| job(), own)
+    }
+
     /// # Safety
     /// The spool must be the only caller using each selected helper, including through other join
     /// APIs, until the whole round returns. Keep the helper and its borrowed job alive through that
@@ -47,33 +56,32 @@ impl<'a> Helpers<'a> {
         job: &(dyn Fn(usize) + Sync),
         own: impl FnOnce() -> R,
     ) -> R {
-        let mut own = Some(own);
-        let mut result = None;
         let helpers = &self.pool[..count.min(self.pool.len())];
-        join_from(helpers, 0, self.backlogged, job, &mut || {
-            result = own.take().map(|own| own());
-        });
-        result.expect("the own share ran once")
+        join_from(helpers, 0, Round::Assigned, job, own)
     }
 }
 
-fn join_from(
+#[derive(Clone, Copy)]
+enum Round {
+    Assigned,
+    SharedQueue,
+}
+
+fn join_from<R>(
     helpers: &[SpoolHelper],
     at: usize,
-    backlogged: bool,
+    round: Round,
     job: &(dyn Fn(usize) + Sync),
-    own: &mut dyn FnMut(),
-) {
+    own: impl FnOnce() -> R,
+) -> R {
     match helpers.get(at) {
         None => own(),
         Some(helper) => {
             let mine = || job(at);
             // SAFETY: The spool exclusively uses this helper until the job joins.
             unsafe {
-                helper.join(backlogged, &mine, || {
-                    join_from(helpers, at + 1, backlogged, job, own)
-                })
-            };
+                helper.join_round(round, &mine, || join_from(helpers, at + 1, round, job, own))
+            }
         }
     }
 }
@@ -158,6 +166,16 @@ impl SpoolHelper {
         job: &'a Job<'a>,
         own: impl FnOnce() -> R,
     ) -> R {
+        // SAFETY: The caller exclusively owns this helper until the job joins.
+        unsafe { self.join_round(Round::Assigned, job, own) }
+    }
+
+    unsafe fn join_round<'a, R>(
+        &self,
+        round: Round,
+        job: &'a Job<'a>,
+        own: impl FnOnce() -> R,
+    ) -> R {
         // SAFETY: erases the borrow of `job`; `Finish` below waits for the
         // helper before this frame can return or unwind.
         let erased =
@@ -171,20 +189,23 @@ impl SpoolHelper {
         struct Finish<'a>(&'a SpoolHelper);
         impl Drop for Finish<'_> {
             fn drop(&mut self) {
-                self.0.wait();
+                self.0.wait(Round::Assigned);
             }
         }
         let finish = Finish(self);
         let result = own();
         std::mem::forget(finish);
-        if self.wait() {
+        if self.wait(round) {
             panic!("spool helper job panicked");
         }
         result
     }
 
-    fn wait(&self) -> bool {
+    fn wait(&self, round: Round) -> bool {
         let mut state = self.shared.lock();
+        if matches!(round, Round::SharedQueue) && !state.running {
+            state.job = None;
+        }
         loop {
             if state.job.is_none() && !state.running {
                 return state.panicked;
@@ -304,6 +325,36 @@ mod tests {
     }
 
     #[test]
+    fn draining_a_shared_queue_retracts_only_unclaimed_jobs() {
+        let idle = SpoolHelper {
+            shared: Arc::default(),
+            thread: None,
+            thread_id: 0,
+        };
+        let helpers = Helpers {
+            pool: std::slice::from_ref(&idle),
+        };
+        // SAFETY: The fixture owns the helper and the caller empties the queue.
+        unsafe { helpers.drain_queue(&|| unreachable!(), || ()) };
+        assert!(idle.shared.lock().job.is_none());
+
+        // SAFETY: The fixture owns and joins its worker.
+        let worker = unsafe { SpoolHelper::start(None) }.unwrap();
+        let helpers = Helpers {
+            pool: std::slice::from_ref(&worker),
+        };
+        let claimed = std::sync::Barrier::new(2);
+        let completed = AtomicU32::new(0);
+        let job = || {
+            claimed.wait();
+            completed.fetch_add(1, Ordering::Relaxed);
+        };
+        // SAFETY: Both participants finish the single shared job in this round.
+        unsafe { helpers.drain_queue(&job, || claimed.wait()) };
+        assert_eq!(completed.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
     fn join_some_runs_each_index_once_on_its_own_helper_beside_the_own_share() {
         let pool = [
             // SAFETY: The attaching runtime or isolated fixture owns this worker through shutdown.
@@ -313,10 +364,7 @@ mod tests {
             // SAFETY: The attaching runtime or isolated fixture owns this worker through shutdown.
             unsafe { SpoolHelper::start(None) }.unwrap(),
         ];
-        let helpers = Helpers {
-            pool: &pool,
-            backlogged: false,
-        };
+        let helpers = Helpers { pool: &pool };
         for count in [1, 2, 3, 7] {
             let ran: [AtomicU32; 3] = std::array::from_fn(|_| AtomicU32::new(0));
             let runs = AtomicUsize::new(0);

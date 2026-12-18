@@ -329,7 +329,7 @@ impl Family {
     }
     fn period_log2(self) -> u32 {
         match self {
-            Self::Hourly | Self::MarketChanges => 0,
+            Self::Hourly => 0,
             _ => DEFAULT_PERIOD_LOG2,
         }
     }
@@ -404,6 +404,10 @@ impl Table {
         if !returning && crate::capture_gate::is_running() {
             crate::capture_gate::wait_if_blocking(family as usize);
         }
+        self.begin_span(slot, family, returning)
+    }
+    #[inline(always)]
+    fn begin_span(&'static self, slot: usize, family: Family, returning: bool) -> Span {
         let phase = label();
         let entry = &self.slots[slot];
         let shared = slot == SHARED_SLOT;
@@ -414,41 +418,10 @@ impl Table {
             &entry.calls[index]
         };
         let previous = bump(count, shared, 1);
-        let start = if previous & (family.period() - 1) == 0 || forced() {
-            now().max(1)
-        } else {
-            0
-        };
+        let sample = (previous & (family.period() - 1) == 0 || forced())
+            .then(|| Sample::start(&entry.samples[index], shared, returning));
         Span {
-            samples: &entry.samples[index],
-            shared,
-            returning,
-            start,
-            original: Cell::new(0),
-            originals: Cell::new(0),
-            _phase: phase,
-            _thread: PhantomData,
-        }
-    }
-    #[inline(always)]
-    fn enter_ungated(&'static self, slot: usize, family: Family) -> Span {
-        let phase = label();
-        let entry = &self.slots[slot];
-        let shared = slot == SHARED_SLOT;
-        let index = family as usize;
-        let previous = bump(&entry.calls[index], shared, 1);
-        let start = if previous & (family.period() - 1) == 0 || forced() {
-            now().max(1)
-        } else {
-            0
-        };
-        Span {
-            samples: &entry.samples[index],
-            shared,
-            returning: false,
-            start,
-            original: Cell::new(0),
-            originals: Cell::new(0),
+            sample,
             _phase: phase,
             _thread: PhantomData,
         }
@@ -601,7 +574,7 @@ pub fn enter(family: Family) -> Span {
 }
 #[inline(always)]
 pub fn enter_ungated(family: Family) -> Span {
-    TABLE.enter_ungated(current_slot(), family)
+    TABLE.begin_span(current_slot(), family, false)
 }
 #[inline(always)]
 pub fn enter_return(family: Family) -> Span {
@@ -613,27 +586,46 @@ pub fn label() -> collector_memory::terminal::Scope {
 }
 
 pub struct Span {
+    sample: Option<Sample>,
+    _phase: collector_memory::terminal::Scope,
+    _thread: PhantomData<*const ()>,
+}
+
+struct Sample {
     samples: &'static SampleCounters,
     shared: bool,
     returning: bool,
     start: u64,
     original: Cell<u64>,
     originals: Cell<u32>,
-    _phase: collector_memory::terminal::Scope,
-    _thread: PhantomData<*const ()>,
 }
+
 impl Span {
     #[inline(always)]
     pub fn original<T>(&self, original: impl FnOnce() -> T) -> T {
-        if self.start == 0 {
+        let Some(sample) = &self.sample else {
             return original();
-        }
+        };
         let begin = now();
         let result = original();
         let ticks = now().saturating_sub(begin);
-        self.original.set(self.original.get().saturating_add(ticks));
-        self.originals.set(self.originals.get().saturating_add(1));
+        sample.original.set(sample.original.get().saturating_add(ticks));
+        sample.originals.set(sample.originals.get().saturating_add(1));
         result
+    }
+}
+
+impl Sample {
+    #[inline(always)]
+    fn start(samples: &'static SampleCounters, shared: bool, returning: bool) -> Self {
+        Self {
+            samples,
+            shared,
+            returning,
+            start: now(),
+            original: Cell::new(0),
+            originals: Cell::new(0),
+        }
     }
     #[cold]
     #[inline(never)]
@@ -658,8 +650,8 @@ impl Span {
 impl Drop for Span {
     #[inline(always)]
     fn drop(&mut self) {
-        if self.start != 0 {
-            self.record();
+        if let Some(sample) = &self.sample {
+            sample.record();
         }
     }
 }
@@ -690,12 +682,7 @@ fn calibrate_overhead() {
             let before = CALIBRATION.detour.load(Ordering::Relaxed);
             let phase = label();
             let span = Span {
-                samples: &CALIBRATION,
-                shared: false,
-                returning: false,
-                start: now().max(1),
-                original: Cell::new(0),
-                originals: Cell::new(0),
+                sample: Some(Sample::start(&CALIBRATION, false, false)),
                 _phase: phase,
                 _thread: PhantomData,
             };

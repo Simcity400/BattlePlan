@@ -14,12 +14,24 @@ impl<K, V, const N: usize> Default for Recent<K, V, N> {
 }
 
 impl<K: PartialEq, V: Copy, const N: usize> Recent<K, V, N> {
+    #[inline]
     pub fn get(&self, key: &K) -> Option<V> {
-        self.entries
-            .iter()
-            .flatten()
-            .find(|(k, _)| k == key)
-            .map(|&(_, value)| value)
+        for entry in &self.entries {
+            let (stored, value) = entry.as_ref()?;
+            if stored == key {
+                return Some(*value);
+            }
+        }
+        None
+    }
+
+    pub fn clear(&mut self) {
+        for entry in &mut self.entries {
+            if entry.take().is_none() {
+                break;
+            }
+        }
+        self.next = 0;
     }
 
     pub fn insert(&mut self, key: K, value: V) {
@@ -30,5 +42,24 @@ impl<K: PartialEq, V: Copy, const N: usize> Recent<K, V, N> {
     #[cfg(any(test, feature = "test-support"))]
     pub fn is_empty(&self) -> bool {
         self.entries.iter().all(Option::is_none)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_restarts_the_prefix_before_and_after_wraparound() {
+        let mut recent = Recent::<u32, u8, 3>::default();
+        for count in [2, 3, 5] {
+            for key in 0..count {
+                recent.insert(key, key as u8);
+                assert_eq!(recent.get(&key), Some(key as u8));
+            }
+            recent.clear();
+            assert!(recent.is_empty());
+            assert_eq!(recent.get(&0), None);
+        }
     }
 }

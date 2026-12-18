@@ -142,6 +142,46 @@ fn a_collector_that_died_mid_hour_leaves_a_torn_spool_that_dev_finalize_recovers
 }
 
 #[test]
+fn packed_log_blocks_from_one_table_keep_distinct_cached_rows() {
+    use recording::{RecordingSource, source::Source};
+    use recording_format::writer::{LOG_BLOCK_ROWS, cycle};
+    use recording_format::{Cell, Codec, ColumnKind, FileWriter, RecordingFile, RunId, RunStart, StartReason, TableId, TableSpec};
+    use std::sync::Arc;
+
+    let run = RunId(1);
+    let table = TableId::Recorded(replay_data::rows::TableId::EventFeedHistory as u16);
+    let mut writer = FileWriter::create(Vec::new()).unwrap();
+    let start = RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: Some(1), loaded: None };
+    let index = writer.begin_run(run, start).unwrap().declare(TableSpec::log(table, &[ColumnKind::Number]));
+    for hour in 0..2 {
+        let log = writer.run(run).unwrap().log(index).unwrap();
+        for row in 0..LOG_BLOCK_ROWS {
+            log.born((hour as usize * LOG_BLOCK_ROWS + row) as u128, &[Cell::number(i64::from(hour))]);
+        }
+        writer.end_hour(run, hour).unwrap();
+    }
+    writer.finish_run(run).unwrap();
+    let input = RecordingFile::open(Arc::new(writer.sink().clone())).unwrap();
+    let layout = cycle::Layout { codec: Codec::Zstd, budget: 8 << 20, threads: 1, chains: &[], pace: &|| true, spent: None };
+    let image = cycle::layout_settled(&input, writer.settled().unwrap().from(true), &layout).unwrap();
+    writer.install(image).unwrap();
+    writer.settle(&[], 0).unwrap();
+
+    let source = RecordingSource::open(Arc::new(writer.into_sink())).unwrap();
+    let dir = source.recording_file().run_dir(run).unwrap();
+    let blocks = &dir.table(table).unwrap().log_blocks;
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0].extent, blocks[1].extent);
+    assert_ne!(blocks[0].slot, blocks[1].slot);
+    let boundary = LOG_BLOCK_ROWS as u64;
+    for at in [boundary, boundary - 1, boundary] {
+        let rows = source.log(run, table, at..at + 1).unwrap().rows;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].key, u128::from(at));
+    }
+}
+
+#[test]
 fn dictionary_backed_bytes_snapshots_keep_independent_rows_across_edits_and_seeks() {
     use recording::{At, Cell, Choices, ColumnId, Field, Generation, Keys, Limits, Reader, Scalar, TableId};
     use recording_format::{

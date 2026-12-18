@@ -2628,7 +2628,8 @@ pub struct Processor<S: Schedule = Unrestricted> {
     unpublished_families: u32,
     helpers: Vec<collector_workers::spool_helper::SpoolHelper>,
     backlogged: bool,
-    last_hour_ns: u64,
+    last_prepare_ns: u64,
+    helpers_active: bool,
     comparison: Box<crate::spool_compare::Counters>,
     writer: crate::spool_writer::Writer<S>,
     journal_thread: std::sync::Arc<crate::columnar::JournalThread>,
@@ -2794,7 +2795,8 @@ impl<S: Schedule> Processor<S> {
             unpublished_families: 0,
             helpers: Vec::new(),
             backlogged: false,
-            last_hour_ns: 0,
+            last_prepare_ns: 0,
+            helpers_active: false,
             comparison: Box::default(),
             writer,
             journal_thread,
@@ -3098,12 +3100,17 @@ impl<S: Schedule> Processor<S> {
             collector_memory::terminal::set_context(Default::default());
         }
         let mut branch = None;
+        let prepare_started = std::time::Instant::now();
         let result = self
             .prepare_frame_inner(captured, &mut branch, span)
             .map(|mut prepared| {
                 prepared.writer_epoch = writer_epoch;
                 prepared
             });
+        self.last_prepare_ns = prepare_started
+            .elapsed()
+            .as_nanos()
+            .min(u128::from(u64::MAX)) as u64;
         self.finish_preparation(captured, branch, result)
     }
 
@@ -3169,21 +3176,15 @@ impl<S: Schedule> Processor<S> {
             .campaigns
             .get_mut(&id)
             .expect("an opened campaign remains admitted");
-        let heavy = self.last_hour_ns >= 8_000_000;
         let use_helpers = !self.helpers.is_empty()
             && (self.backlogged
-                || heavy
+                || self.helpers_active
                 || !campaign.spool.is_open()
                 || captured.force_full
                 || self.stats.hours < 4);
         let helper = use_helpers.then(|| HelperSplit {
             helpers: collector_workers::spool_helper::Helpers {
                 pool: &self.helpers,
-                backlogged: self.backlogged
-                    || heavy
-                    || !campaign.spool.is_open()
-                    || captured.force_full
-                    || self.stats.hours < 4,
             },
             plan: self.stats.conversion.plan(self.helpers.len()),
         });
@@ -3668,17 +3669,13 @@ impl<S: Schedule> Processor<S> {
             campaign.gap(branch, clock.hour, clock.hour, reason)?;
             return self.drain_writer();
         }
-        let heavy = self.last_hour_ns >= 8_000_000;
         let use_helpers = !self.helpers.is_empty()
-            && (self.backlogged || heavy || !campaign.spool.is_open() || self.stats.hours < 4);
-        let helpers = use_helpers.then(|| {
-            collector_workers::spool_helper::Helpers {
-                pool: &self.helpers,
-                backlogged: self.backlogged
-                    || heavy
-                    || !campaign.spool.is_open()
-                    || self.stats.hours < 4,
-            }
+            && (self.backlogged
+                || self.helpers_active
+                || !campaign.spool.is_open()
+                || self.stats.hours < 4);
+        let helpers = use_helpers.then_some(collector_workers::spool_helper::Helpers {
+            pool: &self.helpers,
         });
         let write_started = std::time::Instant::now();
         collector_hook_failures::apply(&mut source)?;
@@ -3702,7 +3699,13 @@ impl<S: Schedule> Processor<S> {
             helpers,
             before_publication,
         );
-        self.last_hour_ns = write_started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+        let write_ns = write_started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+        let total_ns = self.last_prepare_ns.saturating_add(write_ns);
+        self.helpers_active = if self.helpers_active {
+            total_ns >= 2_000_000
+        } else {
+            total_ns >= 4_000_000
+        };
         let _span =
         // SAFETY: This worker records phases on the counters assigned to its spool role.
         unsafe { collector_workers::spool_phases::SPOOL
@@ -8034,7 +8037,8 @@ mod tests {
             unpublished_families: 0,
             helpers: Vec::new(),
             backlogged: false,
-            last_hour_ns: 0,
+            last_prepare_ns: 0,
+            helpers_active: false,
             comparison: Box::default(),
             writer: crate::spool_writer::Writer::start(PathBuf::new()).unwrap(),
             journal_thread: crate::columnar::JournalThread::start().unwrap(),
