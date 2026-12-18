@@ -18,7 +18,7 @@ crate::structure!(DivisionAttackStats {
     night: i64
 });
 impl Value for DivisionAttackStats {
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     const STRUCT_FIELDS: usize = 5;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 
@@ -109,7 +109,7 @@ crate::structure!(DivisionMovementStats {
     air_defense: i64
 });
 impl Value for DivisionMovementStats {
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     const STRUCT_FIELDS: usize = 4;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 
@@ -212,7 +212,7 @@ pub struct CommanderMovementStats {
 }
 crate::structure!(CommanderMovementStats { terrain: Vec<i64> });
 impl Value for CommanderMovementStats {
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     const STRUCT_FIELDS: usize = 1;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 
@@ -257,7 +257,7 @@ crate::structure!(CommanderAttackStats {
     night: i64
 });
 impl Value for CommanderAttackStats {
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     const STRUCT_FIELDS: usize = 6;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 
@@ -453,7 +453,7 @@ crate::structure!(AttackStats {
     night: Option<i64>
 });
 impl Value for AttackStats {
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     const STRUCT_FIELDS: usize = 4;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 
@@ -515,7 +515,7 @@ impl Value for AttackStats {
 
 crate::structure!(AttackTerrain { terrain: i32, attack: Option<i64> });
 impl Value for AttackTerrain {
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     const STRUCT_FIELDS: usize = 2;
     const MINIMUM_ENCODED_BYTES: usize = 2;
 
@@ -594,7 +594,7 @@ crate::structure!(DivisionAttackInputs {
     acclimatization: Option<i64>
 });
 impl Value for DivisionAttackInputs {
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     const STRUCT_FIELDS: usize = 5;
     const MINIMUM_ENCODED_BYTES: usize = 1 + PacketHour::MINIMUM_ENCODED_BYTES;
 
@@ -700,7 +700,7 @@ crate::structure!(CommanderAttackInputs {
     terrain: Option<Vec<AttackTerrain>>
 });
 impl Value for CommanderAttackInputs {
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     const STRUCT_FIELDS: usize = 6;
     const MINIMUM_ENCODED_BYTES: usize = 1;
 
