@@ -39,6 +39,7 @@ struct Held {
     ring: Option<egui::Rect>,
     settings: dashboard_core::protocol::ResolvedMapSettings,
     host: Host,
+    made_with: (Option<PathBuf>, Option<PathBuf>, wgpu::TextureFormat),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,14 +81,33 @@ impl Given {
     }
 }
 
+struct Parked {
+    held: Held,
+    given: Given,
+}
+
+impl Parked {
+    fn fits(&self, showing: &app_state::map::Showing, folders: &Folders, format: wgpu::TextureFormat) -> bool {
+        let (held, (game, user, made)) = (&self.given.showing, &self.held.made_with);
+        (&held.recording, &held.path, &held.revision, &held.joins) == (&showing.recording, &showing.path, &showing.revision, &showing.joins)
+            && (game, user) == (&folders.game, &folders.user)
+            && *made == format
+    }
+}
+
+pub type Teardown = Box<dyn FnOnce() + Send>;
+
 pub struct MapView {
     held: Option<Held>,
+    parked: Option<Parked>,
+    teardowns: Vec<Teardown>,
     pub given: Option<Given>,
     wake: Arc<dyn Fn(Duration) + Send + Sync>,
     style: Option<(scene_style::Tokens, scene_style::FamilyStyles, bool)>,
     pub refused: Option<String>,
     pub layers_refused: Option<String>,
     pub opened: u64,
+    pub revived: u64,
     pub destroyed: u64,
 }
 
@@ -114,12 +134,12 @@ fn opened(gpu: &embed::Gpu, format: wgpu::TextureFormat, path: &Path, (held, rev
 
 impl MapView {
     pub fn new(wake: Arc<dyn Fn(Duration) + Send + Sync>) -> Self {
-        Self { held: None, given: None, wake, style: None, refused: None, layers_refused: None, opened: 0, destroyed: 0 }
+        Self { held: None, parked: None, teardowns: Vec::new(), given: None, wake, style: None, refused: None, layers_refused: None, opened: 0, revived: 0, destroyed: 0 }
     }
 
     pub fn restyle(&mut self, tokens: &scene_style::Tokens, styles: &scene_style::FamilyStyles, reduced: bool) {
         self.style = Some((tokens.clone(), styles.clone(), reduced));
-        if let Some(held) = &mut self.held {
+        for held in self.held.iter_mut().chain(self.parked.as_mut().map(|parked| &mut parked.held)) {
             held.map.restyle(tokens, styles, reduced);
         }
     }
@@ -129,6 +149,9 @@ impl MapView {
         self.drop_held();
         self.given = None;
         let (held, revision) = source.ok_or(NO_SELECTION)?;
+        if self.revive((token, generation), (&camera, kept), showing, (folders, format)) {
+            return Ok(());
+        }
         self.given = Some(Given { showing: showing.clone(), source: Arc::downgrade(&held) });
         let recording = &showing.recording;
         let mut map = opened(gpu, format, &showing.path, (held, revision), kept.place, folders, settings, &self.wake)?;
@@ -140,8 +163,57 @@ impl MapView {
         apply(&mut map, &camera);
         map.context().enable_accesskit();
         self.opened += 1;
-        self.held = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: None, pane_cut: None, followed: false, sent: None, moving: kept.place, placed: kept.place, projection_scale: kept.projection_scale, access: None, ring: None, settings: settings.clone(), host });
+        self.held = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: None, pane_cut: None, followed: false, sent: None, moving: kept.place, placed: kept.place, projection_scale: kept.projection_scale, access: None, ring: None, settings: settings.clone(), host, made_with: (folders.game.clone(), folders.user.clone(), format) });
         Ok(())
+    }
+
+    pub fn end_parked(&mut self) {
+        if let Some(parked) = self.parked.take() {
+            self.destroyed += 1;
+            self.teardowns.push(parked.held.map.into_teardown());
+        }
+    }
+
+    fn revive(&mut self, (token, generation): (Token, u64), (camera, kept): (&Camera, &Kept), showing: &app_state::map::Showing, (folders, format): (&Folders, wgpu::TextureFormat)) -> bool {
+        if !self.parked.as_ref().is_some_and(|parked| parked.fits(showing, folders, format)) {
+            self.end_parked();
+            return false;
+        }
+        let Some(parked) = self.parked.take() else { return false };
+        let Parked { mut held, given } = parked;
+        (held.token, held.generation) = (token, generation);
+        if let Some(place) = kept.place.filter(|place| Some(*place) != held.placed) {
+            held.map.place(place.x, place.z, place.height);
+            (held.moving, held.placed) = (Some(place), Some(place));
+        }
+        apply(&mut held.map, camera);
+        held.camera = camera.clone();
+        held.sent = None;
+        self.given = Some(Given { showing: showing.clone(), source: given.source });
+        self.held = Some(held);
+        self.revived += 1;
+        true
+    }
+
+    pub fn park(&mut self, token: Token) {
+        if !self.held.as_ref().is_some_and(|held| held.token == token) {
+            return;
+        }
+        let (Some(mut held), Some(given)) = (self.held.take(), self.given.take()) else { return };
+        self.refused = None;
+        self.layers_refused = None;
+        held.map.release_input();
+        held.map.park();
+        (held.access, held.ring) = (None, None);
+        self.parked = Some(Parked { held, given });
+    }
+
+    pub fn take_teardowns(&mut self) -> Vec<Teardown> {
+        std::mem::take(&mut self.teardowns)
+    }
+
+    pub fn holds_scene(&self) -> bool {
+        self.held.is_some() || self.parked.is_some()
     }
 
     pub fn export(&mut self, view: embed::View, frame: &video_plan::frame_plan::PlannedFrame, placement: video_plan::frame_plan::PlacementKey) -> video_plan::Readiness<embed::Shot> {
@@ -238,7 +310,11 @@ impl MapView {
         }
     }
 
-    pub fn destroy_async(&mut self, token: Token) -> Option<Box<dyn FnOnce() + Send>> {
+    pub fn destroy_async(&mut self, token: Token) -> Option<Teardown> {
+        if let Some(parked) = self.parked.take_if(|parked| parked.held.token == token) {
+            self.destroyed += 1;
+            return Some(parked.held.map.into_teardown());
+        }
         if !self.held.as_ref().is_some_and(|held| held.token == token) {
             return None;
         }
@@ -259,6 +335,9 @@ impl MapView {
     }
 
     pub fn lose_device(&mut self) -> Option<Token> {
+        if self.parked.take().is_some() {
+            self.destroyed += 1;
+        }
         let token = self.held.as_ref().map(|held| held.token);
         self.drop_held();
         token
