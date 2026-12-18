@@ -4,6 +4,9 @@ inputs:
   export-env:
     description: Also give later steps the environment cargo-xwin gives Cargo, so that a plain cargo or cargo nextest command cross-compiles.
     default: 'false'
+  downloaded-sdk:
+    description: Use the SDK cargo-xwin downloads, kept in a cache of its own, where the release uses the one staged from a Windows runner.
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -33,19 +36,27 @@ runs:
       uses: actions/cache/restore@v6
       with:
         path: .xwin-sdk
-        key: release-xwin-sdk-v1-x86_64
+        key: ${{ inputs.downloaded-sdk == 'true' && 'xwin-sdk-downloaded-0.23.1-x86_64' || 'release-xwin-sdk-v1-x86_64' }}
         enableCrossOsArchive: true
 
     - name: Prepare Windows SDK
       shell: bash
       env:
         RESTORED: ${{ steps.xwin-cache.outputs.cache-hit }}
+        DOWNLOADED: ${{ inputs.downloaded-sdk }}
       run: |
-        if [[ "$RESTORED" == true ]]; then
-          python tools/release_cache.py lowercase-xwin --dir "$XWIN_CACHE_DIR"
-        else
+        if [[ "$RESTORED" != true ]]; then
           cargo xwin cache xwin
+        elif [[ "$DOWNLOADED" != true ]]; then
+          python tools/release_cache.py lowercase-xwin --dir "$XWIN_CACHE_DIR"
         fi
+
+    - name: Save the downloaded Windows SDK
+      if: inputs.downloaded-sdk == 'true' && steps.xwin-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: .xwin-sdk
+        key: xwin-sdk-downloaded-0.23.1-x86_64
 
     - name: Export the cross-compilation environment
       if: inputs.export-env == 'true'

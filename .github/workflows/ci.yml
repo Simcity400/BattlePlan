@@ -112,6 +112,7 @@ jobs:
         uses: ./.github/actions/xwin
         with:
           export-env: 'true'
+          downloaded-sdk: 'true'
       - uses: actions/cache/restore@v6
         with:
           path: |
