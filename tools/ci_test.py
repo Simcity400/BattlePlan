@@ -908,7 +908,7 @@ class RestoredTarget(unittest.TestCase):
                     target = Path(folder, f"target-{index}")
                     Path(target, "debug").mkdir(parents=True)
                     with self.subTest(expected=expected), patch.object(ci, "crates_from_manifests", return_value=workspace), \
-                            patch.object(ci, "RECORDER_BUILD", tuple(record("recorder"))), patch.object(ci.sys, "platform", "win32"), \
+                            patch.object(ci, "RECORDER_BUILD", tuple(record("recorder"))), \
                             patch.object(ci, "fetch_shader_compiler", return_value=0), contextlib.redirect_stdout(io.StringIO()):
                         ci.warm("rust-test", target)
                         self.assertEqual(seen.read_text(encoding="utf-8").splitlines(), expected)
@@ -1269,12 +1269,12 @@ class Pipeline(unittest.TestCase):
                         else:
                             self.assertIsNone(seen[0][1])
 
-    def test_windows_builds_the_recorder_before_the_app_shell_tests_that_start_it(self):
+    def test_the_leg_that_builds_the_app_shell_tests_builds_the_recorder_they_start_first(self):
         workspace = crates(**{"app-shell": [], "other": []})
         pipeline = ci.load_pipeline(PIPELINE.replace('name = "test"', 'name = "rust-test"'))
         job = next(job for job in pipeline.jobs if job.name == "rust-test")
         build, tests = list(ci.RECORDER_BUILD), ["cargo", "nextest", "run"]
-        with tempfile.TemporaryDirectory() as folder, patch.object(ci.sys, "platform", "win32"):
+        with tempfile.TemporaryDirectory() as folder:
             runner = ci.Runner(Path(folder), {}, workspace)
             seen, failing = [], set()
             def ran(command, log, extra_env=None):
@@ -1289,12 +1289,17 @@ class Pipeline(unittest.TestCase):
                         self.assertEqual(runner.run(ci.Decision(job, "run", crates=shard)).state, "pass")
                         self.assertEqual(seen, expected)
                 seen.clear()
+                self.assertEqual(runner.run(ci.Decision(job, "run", crates=["app-shell"], phase="test")).state, "pass")
+                self.assertEqual(seen, [tests], "a leg that only runs a built archive compiles nothing")
+                seen.clear()
                 failing.add(ci.RECORDER_BUILD)
                 outcome = runner.run(ci.Decision(job, "run", crates=["app-shell"]))
                 self.assertEqual((outcome.state, seen), ("fail", [build]), "the tests do not run without the recorder they start")
                 self.assertIn("battleplan-recorder.exe", outcome.detail)
         with patch.dict(ci.os.environ, {"GITHUB_ACTIONS": "true", ci.CARGO_ENV: "mbx"}):
             self.assertEqual(ci.scheduled_command(build), ["mbx", *build[1:]], "the recorder builds through the compile cache like every other build")
+        self.assertEqual(ci.recorder_build(["cargo", "nextest", "archive", "--target", "some-target", "{packages}"]), [*build, "--target", "some-target"],
+                         "it is built for the target the tests are built for, so it lands beside the app in the archive")
 
     def test_windows_and_linux_cover_every_workspace_crate_without_duplicating_portable_ones(self):
         pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))

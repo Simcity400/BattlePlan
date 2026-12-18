@@ -75,9 +75,15 @@ RECORDER_DIR_ENV = "BATTLEPLAN_RECORDER_DIR"
 
 
 def builds_recorder(job, crates):
-    """Whether a leg of `job` over `crates`, or the cache it restores, builds the recorder app first:
-    the Windows test job's does when it tests app-shell, whose dev tools start it."""
-    return sys.platform == "win32" and job.name == SHADER_COMPILER_JOB["win32"] and "app-shell" in crates
+    """Whether a build of `job` over `crates`, or the cache it restores, builds the recorder app too:
+    the Windows test job's does when it builds app-shell, whose dev tools start it."""
+    return job.name == SHADER_COMPILER_JOB["win32"] and "app-shell" in crates
+
+
+def recorder_build(beside):
+    """The recorder app's build for the target the command `beside` builds for, so the program lands
+    beside the app that command builds."""
+    return [*RECORDER_BUILD, *(beside[beside.index("--target"):][:2] if "--target" in beside else [])]
 
 
 def cargo_target_dir(root, env):
@@ -977,8 +983,8 @@ class Runner:
                 if stage_code != 0:
                     return Outcome(job.name, "fail", f"staging pinned shader compiler failed, exit {stage_code}", time.monotonic() - started, str(log))
                 extra_env = {SHADER_COMPILER_ENV: str(cache)}
-            if not self.local and builds_recorder(job, decision.crates):
-                build_code = self.execute(list(RECORDER_BUILD), log)
+            if not self.local and decision.phase != "test" and builds_recorder(job, decision.crates):
+                build_code = self.execute(recorder_build(command), log)
                 if build_code != 0:
                     return Outcome(job.name, "fail", f"building battleplan-recorder.exe, which app-shell's dev tools start, failed, exit {build_code}", time.monotonic() - started, str(log))
             if extra_env:
@@ -1517,7 +1523,7 @@ def warm(name, target, github_output=None):
                 print(f"warming {job.name}: {', '.join(f'{shape[0]} alone' if len(shape) == 1 else f'{len(shape)} crates together' for shape in shapes)}", flush=True)
             commands = [job.warm if shape is None else expand(job.warm, {"packages": [arg for name in shape for arg in ("-p", name)]}) for shape in shapes]
             if builds_recorder(job, names):
-                commands.append(list(RECORDER_BUILD))
+                commands.append(recorder_build(job.warm))
             for command in commands:
                 if tuple(command[:2]) == ("cargo", "metadata"):
                     code = subprocess.run(scheduled_command(command), cwd=ROOT, stdout=subprocess.DEVNULL,
