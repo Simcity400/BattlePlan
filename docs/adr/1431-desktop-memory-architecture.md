@@ -55,7 +55,7 @@ Before any code changes, heap profiling and Windows counters on the untouched re
 - `content_reader_gfx::SpriteSet` stores declarations in a lossless compact representation (`Declared::Compact`) deduplicated by `Weak` reference across `recording-facts` and `app-base::art`.
 - `content_reader_gui` exposes targeted window/button sprite readers so `country_flags` and `resources` do not build full GUI ASTs.
 - `content_reader_politics::ideas::read_tags` reads only `common/idea_tags/` (`~5 KiB`), keeping full `ideas()`, `characters()`, and `names()` lazy in `recording-facts::Definitions`.
-- `dataset::keyed::Resolved` is capped at `8,192` entries per dataset; `content_art::equipment_icon` caps `chosen` at `1,024`; `dashboard_text::artwork::Table` bounds in-RAM PNGs to `6 MiB` LRU with disk reload.
+- `dataset::keyed::Resolved` is capped at `8,192` entries per dataset; `content_art::equipment_icon` caps `chosen` at `16,384`; `dashboard_text::artwork::Table` bounds in-RAM PNGs to `6 MiB` LRU with disk reload.
 
 ### 4. Allocator, zstd routing, and thread pools
 
