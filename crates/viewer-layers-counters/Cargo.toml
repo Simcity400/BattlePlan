@@ -13,7 +13,6 @@ bench = false
 
 [dependencies]
 content-reader-map.workspace = true
-content-reader-script.workspace = true
 viewer-counter-kit.workspace = true
 viewer-counters-land.workspace = true
 viewer-counters-naval.workspace = true

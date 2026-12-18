@@ -14,7 +14,6 @@ doctest = false
 [dependencies]
 engine-native-parts.workspace = true
 engine-native-memory.workspace = true
-engine-native-politics.workspace = true
 engine-native-air.workspace = true
 engine-native-intelligence.workspace = true
 game-base.workspace = true

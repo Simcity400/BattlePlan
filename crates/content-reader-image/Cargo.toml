@@ -13,7 +13,6 @@ bench = false
 
 [dependencies]
 sha2.workspace = true
-png.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["bmp", "ico", "png", "tga"] }
 
 [features]

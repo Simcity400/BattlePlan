@@ -26,7 +26,6 @@ collector-raw.workspace = true
 
 [dev-dependencies]
 collector-test-support.workspace = true
-serde_json.workspace = true
 collector-memory = { workspace = true, features = ["test-support"] }
 collector-primitives = { workspace = true, features = ["test-support"] }
 collector-raw = { workspace = true, features = ["test-support"] }

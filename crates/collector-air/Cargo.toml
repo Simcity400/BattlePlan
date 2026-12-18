@@ -36,7 +36,6 @@ collector-raw.workspace = true
 collector-workers.workspace = true
 engine-air-history.workspace = true
 engine-allocation.workspace = true
-engine-events.workspace = true
 engine-map-air.workspace = true
 engine-mutations.workspace = true
 engine-native.workspace = true

@@ -61,7 +61,6 @@ serde = { workspace = true, features = ["derive"] }
 crc32fast = "1"
 engine-allocation.workspace = true
 engine-reference-values.workspace = true
-weather-period.workspace = true
 replay-identity.workspace = true
 
 [lints]

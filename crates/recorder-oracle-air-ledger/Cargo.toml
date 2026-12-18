@@ -13,7 +13,6 @@ bench = false
 
 [dependencies]
 content-reader-key-names.workspace = true
-content-reader-parser.workspace = true
 replay.workspace = true
 engine-air-history.workspace = true
 content-reader-regions.workspace = true

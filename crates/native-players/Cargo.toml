@@ -14,7 +14,6 @@ bench = false
 [dependencies]
 dataset.workspace = true
 game-model.workspace = true
-replay-data.workspace = true
 views.workspace = true
 widget-data.workspace = true
 widget-models.workspace = true

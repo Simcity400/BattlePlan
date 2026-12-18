@@ -18,7 +18,6 @@ blake3.workspace = true
 catalogue.workspace = true
 chrome-controls.workspace = true
 content-reader-gfx.workspace = true
-content-reader-image.workspace = true
 content-reader-key-names.workspace = true
 content-reader-layers.workspace = true
 content-reader-military.workspace = true
@@ -33,8 +32,6 @@ recording-line.workspace = true
 egui.workspace = true
 engine-executable.workspace = true
 game-model.workspace = true
-native-air.workspace = true
-native-economy.workspace = true
 native-land.workspace = true
 native-naval.workspace = true
 native-politics.workspace = true
@@ -42,7 +39,6 @@ native-production.workspace = true
 native-research.workspace = true
 native-wars.workspace = true
 native-world.workspace = true
-platform.workspace = true
 playback-clock.workspace = true
 recording.workspace = true
 recorder-forms.workspace = true
@@ -53,13 +49,11 @@ replay-data.workspace = true
 replay-files.workspace = true
 replay-frame.workspace = true
 replay-recording.workspace = true
-replay-settings.workspace = true
 rfd.workspace = true
 same-file.workspace = true
 scene-marks.workspace = true
 scene-render.workspace = true
 scene-style.workspace = true
-scene-text.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 unheld.workspace = true
@@ -68,7 +62,6 @@ views.workspace = true
 wgpu = "30.0.1"
 widget-core.workspace = true
 widget-data.workspace = true
-widget-models.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }

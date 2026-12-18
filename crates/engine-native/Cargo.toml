@@ -23,7 +23,6 @@ game-base.workspace = true
 engine-sites.workspace = true
 engine-allocation.workspace = true
 engine-executable.workspace = true
-replay-spool.workspace = true
 
 [dev-dependencies]
 engine-native-politics = { workspace = true, features = ["test-support"] }

@@ -12,11 +12,7 @@ test = false
 bench = false
 
 [dependencies]
-content-reader-key-names.workspace = true
 content-reader-map.workspace = true
-content-reader-parser.workspace = true
-content-reader-politics.workspace = true
-content-reader-script.workspace = true
 content-reader-country-names = { workspace = true }
 content-reader-localisation = { workspace = true }
 dashboard-text = { workspace = true }

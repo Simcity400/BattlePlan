@@ -21,7 +21,6 @@ windows-sys = { workspace = true, features = ["Win32_System_Performance", "Win32
 
 [dev-dependencies]
 collector-test-support.workspace = true
-serde_json.workspace = true
 
 [lints]
 workspace = true

@@ -35,7 +35,6 @@ engine-executable.workspace = true
 content-reader-country-names.workspace = true
 content-reader-division-names.workspace = true
 content-reader-events.workspace = true
-content-reader-image.workspace = true
 content-reader-localisation.workspace = true
 content-reader-naval-combat-defines.workspace = true
 content-reader-regions.workspace = true

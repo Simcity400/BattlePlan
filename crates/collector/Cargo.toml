@@ -79,7 +79,6 @@ census_changes = ["collector-runtime/census_changes"]
 unit_leader_trait_changes = ["collector-runtime/unit_leader_trait_changes"]
 
 [dependencies]
-collector-observers.workspace = true
 collector-operation-outcomes.workspace = true
 collector-runtime.workspace = true
 collector-workers.workspace = true

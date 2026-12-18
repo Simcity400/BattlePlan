@@ -17,7 +17,6 @@ engine-native-memory.workspace = true
 engine-mutations.workspace = true
 engine-sites.workspace = true
 serde = { workspace = true, features = ["derive"] }
-collector-status.workspace = true
 collector-hooks.workspace = true
 collector-timing.workspace = true
 

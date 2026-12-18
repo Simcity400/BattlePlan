@@ -24,7 +24,6 @@ native-naval.workspace = true
 native-world.workspace = true
 scene-marks.workspace = true
 scene-style.workspace = true
-viewer = { path = "../viewer" }
 views.workspace = true
 widget-core.workspace = true
 widget-data.workspace = true

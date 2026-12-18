@@ -143,7 +143,6 @@ collector-raw.workspace = true
 collector-session.workspace = true
 collector-ship-models.workspace = true
 collector-slow-tables.workspace = true
-collector-snapshots.workspace = true
 collector-spool.workspace = true
 collector-stability.workspace = true
 collector-states.workspace = true
@@ -162,7 +161,6 @@ engine-deployment.workspace = true
 engine-dlc.workspace = true
 engine-events.workspace = true
 engine-executable.workspace = true
-engine-fixed-layout.workspace = true
 engine-fuel.workspace = true
 engine-intelligence.workspace = true
 engine-land-inputs.workspace = true
@@ -173,14 +171,10 @@ engine-naval-history.workspace = true
 engine-occupation.workspace = true
 engine-peace.workspace = true
 engine-production.workspace = true
-engine-raid-inputs.workspace = true
 engine-railways.workspace = true
 engine-research.workspace = true
-engine-resources.workspace = true
 engine-scripts.workspace = true
 engine-sites.workspace = true
-engine-stability.workspace = true
-engine-visibility.workspace = true
 replay-data.workspace = true
 replay-frame = { workspace = true, features = ["capture"] }
 serde = { workspace = true, features = ["derive"] }
@@ -194,7 +188,6 @@ engine-native-politics = { workspace = true, features = ["test-support"] }
 replay.workspace = true
 replay-capture-spool = { workspace = true, features = ["journal"] }
 replay-recording.workspace = true
-proc-macro2 = "1.0.107"
 collector-test-support.workspace = true
 collector-advisors = { workspace = true, features = ["test-support"] }
 collector-air = { workspace = true, features = ["test-support"] }
@@ -263,7 +256,6 @@ engine-equipment.workspace = true
 engine-native = { workspace = true, features = ["batch-fallback-test-counts"] }
 recorder-replay.workspace = true
 syn = { version = "3.0.5", features = ["full", "visit"] }
-synthetic-game.workspace = true
 
 [lints]
 workspace = true

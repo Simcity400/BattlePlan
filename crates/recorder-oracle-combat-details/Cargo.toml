@@ -12,7 +12,6 @@ test = false
 bench = false
 
 [dependencies]
-engine-native-memory.workspace = true
 content-reader-parser.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true

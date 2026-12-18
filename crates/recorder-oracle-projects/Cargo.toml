@@ -12,7 +12,6 @@ test = false
 bench = false
 
 [dependencies]
-engine-native-memory.workspace = true
 engine-native-air.workspace = true
 content-reader-map.workspace = true
 content-reader-parser.workspace = true

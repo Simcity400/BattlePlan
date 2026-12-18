@@ -25,7 +25,6 @@ replay-data.workspace = true
 serde = { workspace = true, features = ["derive"] }
 collector-memory.workspace = true
 collector-primitives.workspace = true
-collector-status.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

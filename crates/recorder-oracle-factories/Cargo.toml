@@ -13,7 +13,6 @@ bench = false
 
 [dependencies]
 content-reader-key-names.workspace = true
-content-reader-script.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
 content-reader-save.workspace = true

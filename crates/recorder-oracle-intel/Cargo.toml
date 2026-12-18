@@ -13,9 +13,7 @@ bench = false
 
 [dependencies]
 engine-native-intelligence.workspace = true
-content-reader-layers.workspace = true
 content-reader-military.workspace = true
-content-reader-parser.workspace = true
 engine-intelligence.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
