@@ -981,6 +981,16 @@ impl App {
     }
 
     fn route(&mut self, event: AppEvent) -> Outcome<AppEffect> {
+        let leaves_shown = matches!(event, AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Launch(_) | AppEvent::Show(_) | AppEvent::Campaign(_, CampaignEvent::Close));
+        let remembered = if leaves_shown && self.leaving == Leaving::Staying { self.remember(false) } else { Vec::new() };
+        match self.routed(event) {
+            Outcome::Applied(effects) => Outcome::Applied(remembered.into_iter().chain(effects).collect()),
+            outcome if remembered.is_empty() => outcome,
+            _ => Outcome::Applied(remembered),
+        }
+    }
+
+    fn routed(&mut self, event: AppEvent) -> Outcome<AppEffect> {
         match event {
             AppEvent::Go(location) => {
                 if self.location == location {
@@ -1311,7 +1321,7 @@ impl App {
             }
             AppEvent::Leave(Leave::Restart) if self.update.install_refusal().is_some() => Outcome::refuse(self.update.install_refusal().unwrap_or_default().to_owned()),
             AppEvent::Leave(kind) => {
-                let remembered = if self.leaving == Leaving::Staying { self.remember() } else { Vec::new() };
+                let remembered = if self.leaving == Leaving::Staying { self.remember(true) } else { Vec::new() };
                 let unsaved = self.unsaved();
                 match self.leave(LeavingEvent::Request { kind, unsaved }) {
                     Outcome::Applied(effects) => Outcome::Applied(remembered.into_iter().chain(effects).collect()),
@@ -1515,7 +1525,7 @@ impl App {
         }
         let shown = self.campaigns.shown_role()?;
         let axis = self.compare_with(shown, branch, self.compared_roles()).axis();
-        (!(axis.first..=axis.last).contains(&hour)).then_some(branch.extent.first)
+        (!(axis.first..=axis.last).contains(&hour)).then_some(branch.extent.last)
     }
 
     pub fn read_by(&self, reads: Reads) -> Option<(&crate::session::Branch, Option<i32>)> {
@@ -1723,7 +1733,7 @@ impl App {
         outcome
     }
 
-    fn remember(&mut self) -> Vec<AppEffect> {
+    fn remember(&mut self, last: bool) -> Vec<AppEffect> {
         if self.notes_refused {
             return Vec::new();
         }
@@ -1736,11 +1746,14 @@ impl App {
                     Followed::Player | Followed::Gone { .. } => None,
                 };
                 let place = self.sample().map(|sample| crate::session::Place { hour: sample.hour(), header });
-                let last = crate::session::Last { path: recording.path.clone(), recording: recording.id.clone(), location: self.back() };
-                next = next.edited(NoteEdit::Place(recording.id.clone(), place)).edited(NoteEdit::Last(Some(last)));
+                next = next.edited(NoteEdit::Place(recording.id.clone(), place));
+                if last {
+                    next = next.edited(NoteEdit::Last(Some(crate::session::Last { path: recording.path.clone(), recording: recording.id.clone(), location: self.back() })));
+                }
             }
             Some((_, Campaign::Opening { .. } | Campaign::Failed { .. })) => {}
-            Some((_, Campaign::Empty)) | None => next = next.edited(NoteEdit::Last(None)),
+            Some((_, Campaign::Empty)) | None if last => next = next.edited(NoteEdit::Last(None)),
+            Some((_, Campaign::Empty)) | None => {}
         }
         if next == *self.notes.value() {
             return Vec::new();
@@ -1907,7 +1920,7 @@ impl App {
                 let within = |hour: &i32| (axis.first..=axis.last).contains(hour);
                 let resumed = resumed.filter(within);
                 let held = self.playback.sample().map(|sample| sample.hour()).filter(within);
-                PlaybackEvent::Open { branch: branch.id, extent: axis, at: resumed.or(held).unwrap_or(branch.extent.first) }
+                PlaybackEvent::Open { branch: branch.id, extent: axis, at: resumed.or(held).unwrap_or(branch.extent.last) }
             }
             _ => PlaybackEvent::Close,
         };

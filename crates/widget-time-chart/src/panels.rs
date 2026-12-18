@@ -305,8 +305,8 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         pointer: state.pointer_x.filter(|_| state.hover.is_some()),
         months: None,
         playback,
-        parts: (usize::try_from(st.part_count).unwrap_or(usize::MAX), st.other_part_mark),
         tip_rows: usize::try_from(cx.styles.chrome.tooltip_rows_count).unwrap_or(usize::MAX),
+        tip_list: usize::try_from(cx.styles.chrome.tooltip_list_count).unwrap_or(usize::MAX),
         paints,
         panels: Some(place),
         value_slot: (Vec::new(), 0.0),
@@ -322,7 +322,7 @@ fn hover(model: &TimeChartModel, state: &ChartState, place: &PanelsPlace) -> Opt
     let at = model.offset(hour)? as f32;
     let pointed = state.pointer_x.zip(state.pointer_y).and_then(|(x, y)| place.at(Point::new(x, y))).map(|(p, _)| p);
     let panel = pointed.or_else(|| state.line.as_ref().and_then(|k| place.panels.iter().find(|p| &p.key == k))).or_else(|| place.panels.first())?;
-    Some(HoverPlace { hour, at, px: place.x_in(panel, at), nearest: Some(panel.key.clone()), dots: Vec::new(), chip: None, exact: crate::layout::Exactly::at(state.exact.as_ref(), hour).cloned(), held: crate::layout::HoverPlace::held(model, state, hour) })
+    Some(HoverPlace { hour, at, px: place.x_in(panel, at), nearest: Some(panel.key.clone()), on: Some(panel.key.clone()), dots: Vec::new(), chip: None, exact: crate::layout::Exactly::at(state.exact.as_ref(), hour).cloned(), held: crate::layout::HoverPlace::held(model, state, hour) })
 }
 
 pub fn marks(model: &TimeChartModel, l: &ChartLayout, p: &PanelsPlace, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {

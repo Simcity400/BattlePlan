@@ -207,9 +207,11 @@ mod memory {
         app_shell::install();
         let run = Run::new("memory");
         let recording = run.recording("campaign");
+        let catalogue = fixture::every_view();
+        pages_file(&run, &catalogue.document());
         let pictured = |name: &str| json!({ "until-pictured": { "name": name, "seconds": 60 } });
         let mut steps = vec![json!({ "draw": true }), app(json!({ "Go": "Analytics" }))];
-        for page in &app_shell::catalogue::build().pages {
+        for page in &catalogue.pages {
             steps.push(app(json!({ "Pages": { "Show": page.id.0 } })));
             steps.push(pictured(&page.id.0));
         }
@@ -247,7 +249,9 @@ fn a_storm_times_every_seeded_change_to_its_finished_picture() {
     app_shell::install();
     let run = Run::new("storm");
     let recording = run.recording("campaign");
-    let pages: Vec<String> = app_shell::catalogue::build().pages.iter().take(2).map(|page| page.id.0.clone()).collect();
+    let catalogue = fixture::every_view();
+    pages_file(&run, &catalogue.document());
+    let pages: Vec<String> = catalogue.pages.iter().take(2).map(|page| page.id.0.clone()).collect();
     let steps = vec![
         json!({ "draw": true }),
         json!({ "measure": { "name": "opened" } }),
@@ -363,7 +367,7 @@ fn a_new_format_recording_opens_on_one_reader_shows_what_it_holds_and_releases_i
     let run = Run::new("native-open");
     fixture::install(&run);
     let native = native_recording(&run, "native");
-    let far = 44;
+    let far = 0;
     let scrubbed = |name: &str| vec![app(json!({ "Playback": { "Seek": far } })), frames(1), json!("settle"), frames(1), json!("settle"), frames(1), json!({ "snapshot": run.path(name) })];
     let on_the_map = |name: &str| vec![app(json!({ "Go": "Map" })), frames(2), json!("settle"), frames(1), json!({ "snapshot": run.path(name) }), app(json!({ "Go": "Analytics" })), frames(1)];
     let steps = script([
@@ -385,7 +389,7 @@ fn a_new_format_recording_opens_on_one_reader_shows_what_it_holds_and_releases_i
         assert!(shot["countries"]["list"].as_array().unwrap().iter().any(|country| country["name"] == "Zedland"));
     }
     let race = |shot: &Value| shown_values(shot).into_iter().find(|(view, ..)| view == "factories/race").map(|(_, _, values)| values);
-    assert_ne!(race(&opened_native), race(&native_far), "the hour scrubbed to shows that hour's values, not the first hour's");
+    assert_ne!(race(&opened_native), race(&native_far), "the hour scrubbed to shows that hour's values, not the opening hour's");
     let map = run.snapshot("native-map.json");
     assert_eq!(map["map"]["opened"].as_u64().unwrap(), native_far["map"]["opened"].as_u64().unwrap() + 1, "the map page makes one map for its visit");
     let hours = |shot: &Value| shot["map"]["given"]["pieces"].as_array().map(|pieces| pieces.iter().map(|piece| (piece[1].clone(), piece[2].clone())).collect::<Vec<_>>());
@@ -1292,6 +1296,122 @@ fn hovering_a_widget_draws_its_tooltip_from_the_data() {
 }
 
 #[test]
+fn a_line_charts_hover_keeps_one_row_order_wherever_the_pointer_is() {
+    use replay_data::rows::{CountryFactoriesRow, TableId, TableRows};
+    use replay_frame::frame::TableView;
+    app_shell::install();
+    let run = Run::new("tooltip-order");
+    let recording = run.dir.join("crossing.battleplan");
+    let factories = |count: i32| i64::from(count.max(1)) * 100_000;
+    dashboard_base::test_fixtures::fixture_loads_with(&recording, dashboard_base::test_fixtures::CAMPAIGN, &[(0..40, 0)], &|hour, frame| {
+        let rows = vec![
+            CountryFactoriesRow { country: 701, civilian_total_raw: factories(30 - hour), ..Default::default() },
+            CountryFactoriesRow { country: 801, civilian_total_raw: factories(10 + hour), ..Default::default() },
+        ];
+        frame.tables[TableId::CountryFactories.index()] = TableView::Complete(TableRows::CountryFactories(rows)).into();
+    });
+    let recording = recording.to_string_lossy().into_owned();
+    pages_file(&run, &fixture::of(&[("factories", "lines")]));
+    let probe = run.play(script([opened(&recording), vec![frames(3), json!("settle"), frames(3)]]), &[]);
+    let rect: Vec<f64> = widget(&probe, 1)["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let y = rect[1] + (rect[3] - rect[1]) * 0.6;
+    let shares = [0.12, 0.3, 0.55];
+    let mut moves = vec![opened(&recording), vec![frames(3), json!("settle"), frames(3)]];
+    for (at, share) in shares.into_iter().enumerate() {
+        let x = rect[0] + (rect[2] - rect[0]) * share;
+        moves.push(vec![json!({ "move": { "x": x, "y": y } }), frames(3), json!("settle"), json!({ "snapshot": run.path(&format!("at{at}.json")) })]);
+    }
+    run.play(script(moves), &[]);
+    let rows = |at: usize| -> Vec<(String, u64)> {
+        let end = run.snapshot(&format!("at{at}.json"));
+        let tip = end["tooltips"].as_array().unwrap().first().cloned().unwrap_or_else(|| panic!("hovering the chart at point {at} shows a tooltip"));
+        let figure = |value: &str| value.chars().filter(char::is_ascii_digit).collect::<String>().parse::<u64>().unwrap_or(0);
+        tip["rows"].as_array().unwrap().iter().filter_map(|row| Some((row["label"].as_str()?.to_owned(), figure(row["value"].as_str()?)))).collect()
+    };
+    let (early, late) = (rows(0), rows(shares.len() - 1));
+    assert_eq!(early.len(), 2, "the tooltip lists both countries: {early:?}");
+    assert!((early[0].1 > early[1].1) != (late[0].1 > late[1].1), "the fixture's lines cross between the first and last point: {early:?} then {late:?}");
+    let order = |rows: &[(String, u64)]| rows.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+    for at in 1..shares.len() {
+        assert_eq!(order(&rows(at)), order(&early), "moving along the chart keeps the rows in one order, whatever the values under the pointer");
+    }
+}
+
+#[test]
+fn transparency_off_draws_every_glass_surface_solid_and_on_draws_it_frosted() {
+    app_shell::install();
+    use app_state::settings::{Settings, Transparency};
+    let run = Run::new("transparency");
+    let recording = run.recording("campaign");
+    let drawn = |transparency: Transparency| {
+        let mut settings = Settings::default();
+        settings.appearance.transparency = transparency;
+        std::fs::write(config(&run).join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();
+        let end = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
+        end["appearanceInUse"]["glassDrawn"].as_bool().expect("the snapshot says whether glass is drawn")
+    };
+    assert!(drawn(Transparency::On), "Transparency On draws the frosted glass");
+    assert!(!drawn(Transparency::Off), "Transparency Off draws every glass surface solid");
+}
+
+#[test]
+fn hovering_directly_on_a_cut_line_brings_that_country_into_the_card_in_its_place() {
+    use replay_data::rows::{CountryFactoriesRow, TableId, TableRows};
+    use replay_frame::frame::TableView;
+    app_shell::install();
+    let run = Run::new("tooltip-on-line");
+    let recording = run.dir.join("many.battleplan");
+    const TAGS: [&str; 10] = ["TAA", "TAB", "TAC", "TAD", "TAE", "TAF", "TAG", "TAH", "TAI", "TAJ"];
+    let ids: Vec<u32> = (0..10).map(|at| 900 + at).collect();
+    let countries: Vec<dashboard_base::test_fixtures::NamedCountry> = ids.iter().zip(TAGS).enumerate().map(|(at, (&id, tag))| dashboard_base::test_fixtures::NamedCountry { slot: id, id, tag, name_tag: "", colour: [0.2 + 0.07 * at as f32, 0.4, 0.6], group: "calm", military: 1 }).collect();
+    dashboard_base::test_fixtures::fixture_loads_with(&recording, dashboard_base::test_fixtures::CAMPAIGN, &[(0..24, 0)], &|hour, frame| {
+        let named = dashboard_base::test_fixtures::named_frame(hour, &countries);
+        for table in [TableId::Countries, TableId::CountryLinks, TableId::CountryAppearance] {
+            frame.tables[table.index()] = named.tables[table.index()].clone();
+        }
+        let rows: Vec<CountryFactoriesRow> = ids.iter().enumerate().map(|(at, &id)| CountryFactoriesRow { country: id, civilian_total_raw: i64::from(40 - 3 * i32::try_from(at).unwrap()) * 100_000, ..Default::default() }).collect();
+        frame.tables[TableId::CountryFactories.index()] = TableView::Complete(TableRows::CountryFactories(rows)).into();
+    });
+    let recording = recording.to_string_lossy().into_owned();
+    pages_file(&run, &fixture::of(&[("factories", "lines")]));
+    let most = usize::try_from(scene_style::Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Dark), scene_style::Scale::ONE).styles().chrome.tooltip_rows_count).unwrap();
+    let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
+    let rect: Vec<f64> = widget(&probe, 1)["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let x = rect[0] + (rect[2] - rect[0]) * 0.4;
+    let ys: Vec<f64> = (0..).map(|step| rect[1] + (rect[3] - rect[1]) * 0.25 + 4.0 * f64::from(step)).take_while(|y| *y < rect[1] + (rect[3] - rect[1]) * 0.9).collect();
+    let mut steps = vec![opened(&recording), vec![frames(2), json!("settle"), frames(2)]];
+    for (at, y) in ys.iter().enumerate() {
+        steps.push(vec![json!({ "move": { "x": x, "y": y } }), frames(2), json!("settle"), json!({ "snapshot": run.path(&format!("line{at}.json")) })]);
+    }
+    run.play(script(steps), &[]);
+    let figure = |value: &str| value.starts_with("Figure").then(|| value.chars().filter(char::is_ascii_digit).collect::<String>().parse::<u64>().ok()).flatten();
+    let seen: Vec<Vec<u64>> = (0..ys.len())
+        .filter_map(|at| {
+            let end = run.snapshot(&format!("line{at}.json"));
+            let tip = end["tooltips"].as_array().unwrap().first().cloned()?;
+            Some(tip["rows"].as_array().unwrap().iter().filter_map(|row| figure(row["value"].as_str()?)).collect())
+        })
+        .collect();
+    let base = seen.first().cloned().expect("hovering the chart shows a tooltip");
+    assert!(base.windows(2).all(|pair| pair[0] >= pair[1]), "away from the lower lines the card is in value order: {base:?}");
+    let mut brought = std::collections::BTreeSet::new();
+    for values in &seen {
+        if *values == base {
+            continue;
+        }
+        let pulled = values[most - 2];
+        let was = base.iter().position(|v| *v == pulled).unwrap();
+        assert!(was >= most - 1, "only a line under the more row is ever moved, into the last shown row: {values:?}");
+        let others: Vec<u64> = values.iter().copied().filter(|v| *v != pulled).collect();
+        let kept: Vec<u64> = base.iter().copied().filter(|v| *v != pulled).collect();
+        assert_eq!(others, kept, "every other row keeps its place: {values:?}");
+        brought.insert(pulled);
+    }
+    assert!(!brought.is_empty(), "the sweep crossed lines that sit under the more row");
+    assert!(seen.iter().filter(|values| **values == base).count() > brought.len(), "and open space between lines leaves the card as it was");
+}
+
+#[test]
 fn sidebar_pages_add_rename_and_delete_a_page_through_the_pages_machine() {
     app_shell::install();
     use app_shell::arrange::*;
@@ -1840,7 +1960,7 @@ fn a_widget_reads_a_second_campaign_at_the_same_date_on_one_clock_and_each_recor
     pages_file(&run, &compared_document(app_state::compare::Alignment::Calendar));
     let steps = script([
         opened(&first),
-        vec![app(json!({ "Load": second }))],
+        vec![app(json!({ "Load": second })), seek(0)],
         settled(run.path("start.json")),
         vec![seek(30)],
         pictured(run.path("thirty.json")),
@@ -1928,9 +2048,9 @@ fn compared_widgets_follow_their_campaign_and_player_slot() {
     pages_file(&run, &document);
     run.play(script([
         opened(&first.to_string_lossy()),
-        vec![app(json!({ "Load": late }))],
+        vec![app(json!({ "Load": late })), seek(origin)],
         settled(run.path("players.json")),
-        vec![app(json!({ "Show": 1 })), frames(1), app(json!({ "Header": [1, { "Pick": { "tag": "ZZA", "slot": 7 } }] }))],
+        vec![app(json!({ "Show": 1 })), seek(i64::from(start)), frames(1), app(json!({ "Header": [1, { "Pick": { "tag": "ZZA", "slot": 7 } }] }))],
         settled(run.path("reversed.json")),
         vec![app(json!({ "Show": 0 })), seek(origin + 1)],
         settled(run.path("picked.json")),
@@ -1981,7 +2101,7 @@ fn a_stored_layout_with_anchors_aligns_the_second_campaign_at_its_anchor() {
     let second = native_sessions(&run, "second", SECOND, &[(24..96, 0)]);
     let reference = alone(&run, &second, &[24, 30]);
     pages_file(&run, &compared_document(app_state::compare::Alignment::Anchors(BTreeMap::from([(Role(0), 0), (Role(1), 0)]))));
-    let steps = script([opened(&first), vec![app(json!({ "Load": second }))], pictured(run.path("anchored.json")), vec![seek(6)], pictured(run.path("six.json"))]);
+    let steps = script([opened(&first), vec![app(json!({ "Load": second })), seek(0)], pictured(run.path("anchored.json")), vec![seek(6)], pictured(run.path("six.json"))]);
     run.play(steps, &[]);
     let anchored = run.snapshot("anchored.json");
     assert_eq!(extent(&anchored), (0, 71), "the second campaign sits on the clock from its anchor");
@@ -2249,6 +2369,48 @@ fn random_user_sequences_end_settled_with_every_document_as_the_app_holds_it() {
 }
 
 #[test]
+fn in_edit_mode_the_wheel_over_a_widget_scrolls_the_page() {
+    app_shell::install();
+    let run = Run::new("edit-wheel");
+    let recording = run.recording("campaign");
+    pages_file(&run, &fixture::stacked());
+    let edit = vec![opened(&recording), vec![json!({ "press": app_shell::arrange::EDIT }), frames(3)]];
+    let before = run.play(script(edit.clone()), &[]);
+    let top = |snapshot: &Value| widget(snapshot, 1)["shown"][1].as_f64().unwrap();
+    let shown: Vec<f64> = widget(&before, 1)["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let (x, y) = ((shown[0] + shown[2]) / 2.0, (shown[1] + shown[3]) / 2.0);
+    let after = run.play(script(edit.into_iter().chain([vec![json!({ "move": { "x": x, "y": y } }), frames(1), json!({ "wheel": { "x": x, "y": y, "dy": -240 } }), frames(10)]])), &[]);
+    assert!(top(&after) < top(&before), "the wheel over a card scrolls the page in edit mode: {} then {}", top(&before), top(&after));
+}
+
+#[test]
+fn a_widget_held_at_the_bottom_edge_scrolls_the_page_and_stays_under_the_pointer() {
+    app_shell::install();
+    use app_shell::arrange::*;
+    let run = Run::new("drag-edge");
+    let recording = run.recording("campaign");
+    pages_file(&run, &fixture::stacked());
+    let edit = vec![opened(&recording), vec![json!({ "press": EDIT }), frames(3)]];
+    let probe = run.play(script(edit.clone()), &[]);
+    let first = &probe["dashboard"]["widgets"].as_array().unwrap()[0];
+    let placement = first["placement"].as_u64().unwrap();
+    let grip: Vec<f64> = find(&probe, &format!("{MOVE} “{}”", first["name"].as_str().unwrap())).expect("the grip is on screen")["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let (gx, gy) = ((grip[0] + grip[2]) / 2.0, (grip[1] + grip[3]) / 2.0);
+    let bottom = 800.0 - 8.0;
+    let mut steps = vec![json!({ "down": { "x": gx, "y": gy } }), frames(1)];
+    for part in 1..=6 {
+        steps.extend([json!({ "move": { "x": gx, "y": gy + (bottom - gy) * f64::from(part) / 6.0 } }), frames(1)]);
+    }
+    steps.extend([json!({ "snapshot": run.path("arrived.json") }), frames(40), json!({ "snapshot": run.path("held.json") })]);
+    run.play(script(edit.into_iter().chain([steps])), &[]);
+    let top = |snapshot: &Value, at: u64| widget(snapshot, at)["shown"][1].as_f64().unwrap();
+    let other = probe["dashboard"]["widgets"].as_array().unwrap()[1]["placement"].as_u64().unwrap();
+    let (arrived, held) = (run.snapshot("arrived.json"), run.snapshot("held.json"));
+    assert!(top(&held, other) < top(&arrived, other) - 50.0, "holding a widget at the bottom edge scrolls the page: {} then {}", top(&arrived, other), top(&held, other));
+    assert!((top(&held, placement) - top(&arrived, placement)).abs() <= 1.0, "and the held widget stays under the pointer: {} then {}", top(&arrived, placement), top(&held, placement));
+}
+
+#[test]
 fn a_widget_drags_to_a_cell_and_resizes_by_its_corner_with_one_change_each_and_escape_cancels() {
     app_shell::install();
     use app_shell::arrange::*;
@@ -2275,9 +2437,9 @@ fn a_widget_drags_to_a_cell_and_resizes_by_its_corner_with_one_change_each_and_e
         if cancel {
             steps.extend([json!({ "key": { "name": "Escape" } }), frames(1)]);
         } else {
-            steps.push(json!({ "snapshot": run.path("held.json") }));
+            steps.extend([frames(30), json!({ "snapshot": run.path("held.json") })]);
         }
-        steps.extend([json!({ "up": { "x": to.0, "y": to.1 } }), frames(2)]);
+        steps.extend([json!({ "up": { "x": to.0, "y": to.1 } }), frames(30), json!({ "snapshot": run.path("settled.json") }), frames(10)]);
         steps
     };
     let cell = |snapshot: &Value| entry(snapshot, placement)["cell"].clone();
@@ -2287,11 +2449,16 @@ fn a_widget_drags_to_a_cell_and_resizes_by_its_corner_with_one_change_each_and_e
     assert_eq!(sent(&cancelled), 0, "Escape cancels the drag and nothing is sent: {:#}", cancelled["pagesSent"]);
     assert_eq!(cell(&cancelled), cell(&probe));
     let moved = run.play(script(edit.clone().into_iter().chain([drag((bx, by), (bx + across, by), false), vec![json!({ "shot": run.path("dropped.png") })]])), &[]);
-    assert_eq!(widget(&run.snapshot("held.json"), placement)["shown"], widget(&moved, placement)["shown"], "the moving widget already occupies its precise landing cell before release");
+    let rect = |snapshot: &Value| -> Vec<f64> { widget(snapshot, placement)["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect() };
+    let (start, held) = (rect(&probe), rect(&run.snapshot("held.json")));
+    assert!((held[0] - (start[0] + across)).abs() <= 1.0 && (held[1] - start[1]).abs() <= 1.0, "the held widget follows the pointer, not the grid: from {start:?} it is at {held:?}");
+    assert_eq!(rect(&run.snapshot("settled.json")), rect(&moved), "after the drop the widget glides into its cell and stays there");
     assert_eq!(sent(&moved), 1, "a drop sends one change, not one per cell crossed: {:#}", moved["pagesSent"]);
     assert!(cell_of(&cell(&moved)).x > cell_of(&cell(&probe)).x, "the widget moved right: {} then {}", cell(&probe), cell(&moved));
     let resized = run.play(script(edit.into_iter().chain([drag((cx, cy), (cx + across / 2.0, cy + across / 2.0), false)])), &[]);
-    assert_eq!(widget(&run.snapshot("held.json"), placement)["shown"], widget(&resized, placement)["shown"], "the resizing widget shows the size that will be saved");
+    let held = rect(&run.snapshot("held.json"));
+    assert!((held[2] - (start[2] + across / 2.0)).abs() <= 1.0 && (held[3] - (start[3] + across / 2.0)).abs() <= 1.0, "the resizing widget's corner follows the pointer: from {start:?} it is {held:?}");
+    assert_eq!(rect(&run.snapshot("settled.json")), rect(&resized), "after the drop the widget settles on the size that is saved");
     assert_eq!(sent(&resized), 1, "{:#}", resized["pagesSent"]);
     let (before, after) = (cell(&probe), cell(&resized));
     assert!(cell_of(&after).w > cell_of(&before).w && cell_of(&after).h > cell_of(&before).h, "the corner made it wider and taller: {before} then {after}");
@@ -2748,6 +2915,42 @@ fn every_page_has_a_widget_test_and_the_saved_layout_exercises_all_views() {
     assert!(missing.is_empty(), "the saved layouts exercise every view except the campaign map tile: {missing:?} missing");
     let maps: Vec<String> = catalogue.views.iter().filter(|entry| entry.map).map(|entry| format!("{}/{}", entry.view.kind, entry.view.view)).collect();
     assert_eq!(maps, ["map/default"], "the one view no default page holds is the campaign map tile, loaded only where the user places it");
+}
+
+#[test]
+fn a_fresh_profile_lands_on_the_campaign_overview_and_the_other_default_pages_start_empty() {
+    app_shell::install();
+    let catalogue = app_shell::catalogue::build();
+    let (overview, others) = catalogue.pages.split_first().expect("the catalogue has default pages");
+    assert_eq!((overview.id.0.as_str(), overview.label.as_str(), overview.views.len()), ("overview", "Campaign Overview", 20));
+    assert!(others.iter().all(|page| page.views.is_empty()), "every default page after the overview starts empty: {others:#?}");
+    let run = Run::new("campaign-overview");
+    let recording = run.recording("campaign");
+    let end = run.play(script([opened(&recording), vec![json!({ "resize": [1280, 3200] }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]]), &[]);
+    assert_eq!(end["app"]["page"]["id"], "overview", "an opened recording lands on the Campaign Overview");
+    let mut placed: Vec<(String, String)> = end["app"]["page"]["widgets"].as_array().unwrap().iter().map(|w| (w["kind"].as_str().unwrap().to_owned(), w["view"].as_str().unwrap().to_owned())).collect();
+    let mut defaults: Vec<(String, String)> = overview.views.iter().map(|(view, _)| (view.kind.clone(), view.view.clone())).collect();
+    placed.sort();
+    defaults.sort();
+    assert_eq!(placed, defaults, "the Campaign Overview places its twenty default widgets");
+    let drawn = end["dashboard"]["widgets"].as_array().unwrap();
+    let honest = |w: &Value| w["body"] == "picture" || w["body"] == "choose" || (w["body"] == "not-recorded" && w["reason"].as_str().is_some_and(|why| !why.trim().is_empty()));
+    assert!(drawn.len() == 20 && drawn.iter().all(|w| w["hidden"] == false && honest(w)), "every overview widget is shown and draws a picture or says why not: {drawn:#?}");
+}
+
+#[test]
+fn a_campaign_first_opens_at_its_end_and_reopens_where_it_was_left() {
+    app_shell::install();
+    let run = Run::new("open-at-end");
+    let recording = run.recording("campaign");
+    let first = run.play(script([opened(&recording)]), &[]);
+    let (start, end) = extent(&first);
+    assert!(start < end, "the fixture spans more than one hour");
+    assert_eq!(first["app"]["playback"]["hour"].as_i64(), Some(end), "a campaign never opened before lands on its last hour: {:#}", first["app"]["playback"]);
+    let left = start + (end - start) / 2;
+    let closed = vec![app(json!({ "Playback": { "Seek": left } })), frames(2), json!("settle"), frames(2), app(json!({ "Campaign": [0, "Close"] })), frames(2), json!("settle"), frames(1)];
+    let again = run.play(script([opened(&recording), closed, opened(&recording)]), &[]);
+    assert_eq!(again["app"]["playback"]["hour"].as_i64(), Some(left), "reopening the campaign lands where it was left: {:#}", again["app"]["playback"]);
 }
 
 fn opened_dashboard(run: &Run, recording: &str) -> Value {
@@ -3308,13 +3511,14 @@ fn chart_motion_drives(tokens: &scene_style::Tokens) -> String {
     format!("{:?} {:?}", tokens.motion, tokens.followers)
 }
 
-const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str, Driven); 9] = {
-    use app_state::settings::{ChartMotion, FrameRate, Motion, Scheme};
+const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str, Driven); 10] = {
+    use app_state::settings::{ChartMotion, FrameRate, Motion, Scheme, Transparency};
     use scene_style::Mode;
     [
         ("Colour Scheme", |s| s.appearance.scheme = Scheme::Light, "the mode drawn", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme_mode(s, true))))),
         ("Theme", |s| s.appearance.theme = "atlas".into(), "the theme built, or its refusal by name", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme(s, Mode::Dark).map(|t| *t.inputs()))))),
         ("Motion", |s| s.appearance.motion = Motion::Reduced, "whether motion is cut", Driven::By(|s| Some(app_shell::style::reduced(s, false).to_string()))),
+        ("Transparency", |s| s.appearance.transparency = Transparency::Off, "whether glass is drawn", Driven::By(|s| Some(app_shell::style::glass(s, true).to_string()))),
         ("Chart Motion", |s| s.appearance.chart_motion = ChartMotion::Cinematic, "the chart durations and followers", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| chart_motion_drives(&t)))),
         ("Smooth Number Transitions", |s| s.appearance.smooth_numbers = false, "the digit fade during playback", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| format!("{:?}", t.number_transition())))),
         ("Playback Frame Rate", |s| s.appearance.frame_rate = FrameRate::Uncapped, "the dashboard clock's frame rate (shell::frame_rate)", Driven::Source(include_str!("../../../app-runtime/src/shell.rs"), "settings.appearance.frame_rate")),

@@ -324,10 +324,6 @@ impl Family for HeatMatrix {
         layout.squared.or_else(grown).map(|n| widget_core::ViewDrawn { view: None, refused: Vec::new(), shown: Some(n) })
     }
 
-    fn resting(model: &MatrixModel, layout: &MatrixLayout, _: &MatrixState) -> Option<MatrixTarget> {
-        let rows = model.rows.rows().iter().map(|row| row.key.clone());
-        model.spec.0.followed.clone().into_iter().chain(rows).map(MatrixTarget::Row).find(|target| tooltip(model, layout, target).is_some())
-    }
 }
 
 fn pending_name(model: &MatrixModel, i: usize, rows: &mut Vec<TipRow>) {

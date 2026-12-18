@@ -1,7 +1,6 @@
 pub mod art;
 pub mod date_axis;
 pub mod date_chip;
-pub mod details;
 pub mod empty;
 pub mod ctx;
 pub mod family;

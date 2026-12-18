@@ -21,6 +21,14 @@ pub enum Motion {
     Reduced,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Transparency {
+    #[default]
+    System,
+    On,
+    Off,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChartMotion {
     Snappy,
@@ -56,6 +64,8 @@ pub struct Appearance {
     pub scheme: Scheme,
     pub theme: String,
     pub motion: Motion,
+    #[serde(default)]
+    pub transparency: Transparency,
     pub chart_motion: ChartMotion,
     #[serde(default = "smooth_numbers")]
     pub smooth_numbers: bool,
@@ -660,6 +670,7 @@ impl Default for Settings {
                 scheme: Scheme::Dark,
                 theme: DEFAULT_THEME.into(),
                 motion: Motion::System,
+                transparency: Transparency::System,
                 chart_motion: ChartMotion::Smooth,
                 smooth_numbers: smooth_numbers(),
                 frame_rate: FrameRate::Sixty,

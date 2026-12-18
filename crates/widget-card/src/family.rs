@@ -115,9 +115,6 @@ impl Family for Card {
         tooltip(model, layout, target).map(|t| Tooltip { anchor: posed.unwrap_or(t.anchor), ..t })
     }
 
-    fn resting(model: &CardModel, layout: &CardLayout, _: &CardState) -> Option<CardTarget> {
-        layout.visible.iter().map(|p| CardTarget::Row(p.key.clone())).find(|target| tooltip(model, layout, target).is_some_and(|tip| tip.adds()))
-    }
 }
 
 pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option<Tooltip> {

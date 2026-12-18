@@ -1047,6 +1047,15 @@ impl app_base::chrome_host::ChromeHost for Chrome {
         crate::components::note_input(&self.ctx, events);
     }
 
+    fn keyboard_led(&self) -> bool {
+        crate::components::keyboard_led(&self.ctx)
+    }
+
+    fn layout_glide(&self, elapsed_seconds: f32) -> Option<f32> {
+        let motion = self.kit.tokens.motion.layout;
+        (!self.kit.reduced && elapsed_seconds < motion.seconds()).then(|| motion.progress(elapsed_seconds))
+    }
+
     fn catalogue_previews(&self) -> &[crate::add_widgets::Preview] {
         Chrome::catalogue_previews(self)
     }
@@ -2568,9 +2577,15 @@ fn grid(ui: &mut egui::Ui, page: &app_state::layout::PageId, (height, inset, win
     bar.dormant_handle_opacity = bar.active_handle_opacity;
     bar.floating_width = bar.bar_width.min(inset);
     bar.bar_width = inset;
+    let wheel_over_edit = ui.ctx().pointer_hover_pos().filter(|at| viewport.contains(*at)).is_some_and(|at| crate::arrange::over_edit_overlay(ui.ctx(), at));
+    let autoscroll = ui.data_mut(|data| data.remove_temp::<f32>(egui::Id::new(crate::arrange::EDIT_AUTOSCROLL))).unwrap_or(0.0);
+    let edit_wheel = if wheel_over_edit && !expanded { ui.input(|input| input.smooth_scroll_delta.y) } else { 0.0 } + autoscroll;
     let output = area.show(&mut framed, |ui| {
         if scroll_by != 0.0 {
             ui.scroll_with_delta(egui::vec2(0.0, -scroll_by));
+        }
+        if edit_wheel != 0.0 {
+            ui.scroll_with_delta(egui::vec2(0.0, edit_wheel));
         }
         if let Some(within) = reveal {
             ui.scroll_to_rect(within.translate(ui.max_rect().min.to_vec2()), None);
@@ -2578,6 +2593,7 @@ fn grid(ui: &mut egui::Ui, page: &app_state::layout::PageId, (height, inset, win
         ui.set_min_height(height);
         ui.allocate_space(egui::vec2(ui.available_width(), height));
     });
+    ui.data_mut(|data| data.insert_temp(egui::Id::new(crate::arrange::PAGE_SCROLL), output.state.offset.y));
     (output.inner_rect, output.state.offset.y)
 }
 
