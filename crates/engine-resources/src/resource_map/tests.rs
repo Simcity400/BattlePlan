@@ -551,7 +551,7 @@ fn a_line_is_bad_only_below_the_threshold() {
 
 #[test]
 fn region_weights_skip_empty_roster_slots_and_refuse_a_foreign_object() {
-    use engine_native_parts::cstrategic_region as region;
+    use engine_native::cstrategic_region as region;
     let mut f = Fixture::new();
     f.array(GAME_STATE + cgame_state::STRATEGIC_REGIONS, 0x80000, 3);
     f.u64(0x80000, 0);
@@ -756,14 +756,14 @@ fn the_batched_temporary_walk_keeps_every_serial_row_and_refusal() {
 #[test]
 fn a_region_outside_the_records_is_full_and_one_inside_reads_its_efficiency() {
     let mut f = Fixture::new();
-    let stride = engine_native_naval::cstrategic_navy::REGIONAL_CONVOYS_STRIDE;
-    let efficiency = engine_native_naval::cstrategic_navy::REGIONAL_CONVOY_EFFICIENCY;
+    let stride = engine_native::cstrategic_navy::REGIONAL_CONVOYS_STRIDE;
+    let efficiency = engine_native::cstrategic_navy::REGIONAL_CONVOY_EFFICIENCY;
     f.u64(0x80000 + 2 * stride + efficiency, 45_000);
     let records = Array {
         data: 0x80000,
         count: 3,
     };
-    let read = |region| engine_native_naval::cstrategic_navy::regional_convoy_efficiency(&f, records, region);
+    let read = |region| engine_native::cstrategic_navy::regional_convoy_efficiency(&f, records, region);
     assert_eq!(read(2), Ok(45_000));
     assert_eq!(read(3), Ok(100_000));
     assert!(read(1).is_err());

@@ -281,7 +281,7 @@ pub fn run(
     log.read("dashboard.scripted_content", || {
         let content = dashboard_effects::read_scripted_content(Arc::clone(&resolved), language.clone())
             .map_err(io::Error::other)?;
-        let names = content_reader_scripted_localisation::scripted_localisation::names(&resolved.layers)?;
+        let names = content_reader_scripted_localisation::scripted_localisation::names(&resolved.layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))?;
         Ok((
             names,
             content.recursion,
@@ -699,7 +699,7 @@ fn map(
         }
     }
     log.read("dashboard.resource_bonuses", || {
-        dashboard_text::state_resources::resource_bonuses(defines)
+        dashboard_tables::state_resources::resource_bonuses(defines)
     });
     let Some(data) = &map else {
         log.not_run(&["states", "province_graph.neighbor_states"], "map");
@@ -846,7 +846,7 @@ fn politics(log: &mut Log, layers: &ResolvedLayers, defines: Option<&Defines>) {
     if let Some(names) = log.read("names", || content_reader_politics::names::read(layers)) {
         log.notes("names", Kind::Unsettled, &names.unknown);
     }
-    if let Some((_, warnings)) = log.read("focus", || content_reader_focus::focus::read(layers)) {
+    if let Some((_, warnings)) = log.read("focus", || content_reader_focus::focus::read(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))) {
         log.typed("focus", warnings);
     }
     if let Some(None) = log.read("focus.point_days", || {
@@ -1207,7 +1207,7 @@ fn sounds(log: &mut Log, layers: &ResolvedLayers, defines: Option<&Defines>) {
         }
     }
     if let Some(music) = log.read("viewer.music", || {
-        content_reader_sound::music::Music::read(layers)
+        content_reader_sound::music::Music::read(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))
     }) {
         for (message, count) in music.notes.entries() {
             for _ in 0..*count {
@@ -1287,7 +1287,7 @@ fn triggers(log: &mut Log, layers: &ResolvedLayers, defines: Option<&Defines>) {
         log.notes("tag_aliases", Kind::Unsettled, &aliases.unknown);
     }
     if let Some(names) = log.read("scripted_localisation", || {
-        content_reader_scripted_localisation::scripted_localisation::names(layers)
+        content_reader_scripted_localisation::scripted_localisation::names(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))
     }) {
         log.typed("scripted_localisation", names.warnings);
     }

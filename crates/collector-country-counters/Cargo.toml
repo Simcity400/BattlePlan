@@ -1,3 +1,4 @@
+
 [package]
 name = "collector-country-counters"
 version.workspace = true
@@ -15,7 +16,6 @@ test-support = ["collector-extended-support/test-support", "collector-memory/tes
 
 [dependencies]
 engine-native-intelligence.workspace = true
-engine-native-parts.workspace = true
 engine-native-memory.workspace = true
 engine-allocation.workspace = true
 engine-native.workspace = true
@@ -33,6 +33,7 @@ collector-projection.workspace = true
 collector-status.workspace = true
 
 [dev-dependencies]
+engine-native-parts = { workspace = true, features = ["test-support"] }
 engine-native-politics = { workspace = true, features = ["test-support"] }
 engine-native-naval = { workspace = true, features = ["test-support"] }
 engine-executable.workspace = true
@@ -54,7 +55,7 @@ workspace = true
 [target.'cfg(all(windows))'.dev-dependencies]
 collector-country-counters = { workspace = true, features = ["test-support"] }
 collector-hooks = { workspace = true, features = ["test-support"] }
-collector-lifetime = { workspace = true, features = ["test-support"] }
+collector-primitives = { workspace = true, features = ["test-support"] }
 collector-timing = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
@@ -66,7 +67,7 @@ unify-windows-sys = { package = "windows-sys", version = "0.52.0", default-featu
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 collector-country-counters = { workspace = true, features = ["test-support"] }
 collector-hooks = { workspace = true, features = ["test-support"] }
-collector-lifetime = { workspace = true, features = ["test-support"] }
+collector-primitives = { workspace = true, features = ["test-support"] }
 collector-timing = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }

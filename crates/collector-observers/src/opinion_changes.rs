@@ -49,14 +49,7 @@ fn installed() -> Option<&'static Log> {
     // stopped, so no borrow from here outlives either.
     unsafe { LOG.load(Ordering::Acquire).as_ref() }
 }
-#[repr(align(64))]
-pub struct Padded<T>(pub T);
-impl<T> std::ops::Deref for Padded<T> {
-    type Target = T;
-    fn deref(&self) -> &T {
-        &self.0
-    }
-}
+pub use collector_primitives::padded::Padded;
 
 static CURSOR: Padded<AtomicU64> = Padded(AtomicU64::new(0));
 static EPOCH: AtomicU64 = AtomicU64::new(1);

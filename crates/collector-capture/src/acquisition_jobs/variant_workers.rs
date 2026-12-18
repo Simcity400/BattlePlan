@@ -242,7 +242,7 @@ impl Work {
             }
             Self::IndustrialOrganisations { part, countries } => {
                 let cached = countries.roster_view(memory);
-                part.capture(&cached, base);
+                part.capture(&cached, base, &super::IntelEmbedded);
             }
             Self::FuelDemand {
                 part,

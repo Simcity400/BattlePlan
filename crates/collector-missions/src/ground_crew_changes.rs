@@ -120,15 +120,15 @@ pub struct Flags<'a, M> {
     country_map: Option<(usize, native::CountryMap)>,
 }
 
-impl<M: Memory> collector_air_sorties::air_sorties::RegionObserver for Flags<'_, M> {
-    fn detection_overrides(
+impl<M: Memory> Flags<'_, M> {
+    pub fn detection_overrides(
         &mut self,
         emit: &mut dyn FnMut(u32, i64) -> Result<(), &'static str>,
     ) -> Result<(), &'static str> {
         crate::air_detection_changes::with_values(self.memory, self.base, emit)
     }
 
-    fn observed(&mut self, country: usize, region: usize, object: Option<Region>) {
+    pub fn observed(&mut self, country: usize, region: usize, object: Option<Region>) {
         if self.cache.objects.contains_key(&(country, region))
             || self.cache.objects.len() < self.cache.objects.capacity()
         {
@@ -187,7 +187,7 @@ pub fn with_flags<R, M: Memory>(
     demand: usize,
     capture: impl FnOnce(&mut Flags<'_, M>) -> R,
 ) -> (R, bool) {
-    let lifetime = collector_lifetime::world_lifetime::token()
+    let lifetime = collector_primitives::world_lifetime::token()
         .zip(collector_observers::raid_changes::air_clear_token());
     let mut cache = CACHE
         .lock()
@@ -244,7 +244,7 @@ pub fn with_flags<R, M: Memory>(
         result,
         quiet.is_some()
             && WATCHES.quiet() == quiet
-            && collector_lifetime::world_lifetime::token()
+            && collector_primitives::world_lifetime::token()
                 .zip(collector_observers::raid_changes::air_clear_token())
                 == lifetime,
     )

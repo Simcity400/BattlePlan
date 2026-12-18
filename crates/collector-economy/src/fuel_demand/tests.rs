@@ -213,10 +213,8 @@ impl AirMemory {
         self.put(address + 12, &count.to_le_bytes());
     }
     fn registry(&mut self, handle: u64, pointer: usize, table: usize) {
-        use engine_native_parts::{
-            creference_registry as registry,
-            reference_bucket as bucket,
-        };
+        use engine_native::creference_registry as registry;
+        use engine_native_parts::reference_bucket as bucket;
         let root = registry::LOW_ROOTS_RVA.0 + handle as u32 as usize * 8;
         let entries = table + 0x100;
         self.span(root, 8);
@@ -241,11 +239,8 @@ impl AirMemory {
 
 #[test]
 fn cold_and_later_capture_grows_air_text_and_weather_from_original_headers() {
-    use engine_native_parts::{
-        air_fuel_defines as defines,
-        cair_wing_pool,
-        cstrategic_region,
-    };
+    use engine_native_parts::{air_fuel_defines as defines, cair_wing_pool};
+    use engine_native::cstrategic_region;
     use engine_native::{ccountry, cgame_state, cprovince, cweather_manager};
     use engine_native_memory::msvc_string;
     use engine_native_air::{

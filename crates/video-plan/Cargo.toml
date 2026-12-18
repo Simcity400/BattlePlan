@@ -1,0 +1,21 @@
+[package]
+name = "video-plan"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+test = false
+bench = false
+
+[dependencies]
+playback-clock.workspace = true
+recording.workspace = true
+serde = { workspace = true, features = ["derive"] }
+video-export.workspace = true
+
+[lints]
+workspace = true

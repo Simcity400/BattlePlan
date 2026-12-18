@@ -1,5 +1,3 @@
-extern crate replay_spool_core as replay_spool;
-
 use std::io;
 
 use engine_allocation as allocation;
@@ -283,7 +281,6 @@ impl std::fmt::Display for SampleBoundary {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[derive(replay_spool_derive::Spooled)]
 pub enum CaptureMode {
     Full,
     Map,

@@ -7,19 +7,15 @@ publish.workspace = true
 license.workspace = true
 
 [lib]
-test = false
 doctest = false
+test = false
+bench = false
 
 [features]
-test-support = ["replay-rows/test-support"]
+test-support = ["replay-data/test-support"]
 
 [dependencies]
-replay-rows.workspace = true
-replay-spool.workspace = true
-engine-allocation.workspace = true
-
-[dev-dependencies]
-replay-rows-politics = { workspace = true, features = ["test-support"] }
+replay-data.workspace = true
 
 [lints]
 workspace = true

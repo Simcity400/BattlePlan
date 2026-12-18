@@ -1,5 +1,5 @@
 use engine_native_memory::Memory;
-use engine_native_parts::modifier_accumulator;
+use engine_native::modifier_accumulator;
 use engine_native::cweather_manager::province_weather as sweather_per_province;
 
 pub type Entry = (u32, i64);

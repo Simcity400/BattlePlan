@@ -1,7 +1,7 @@
 use super::SelectedModelVariant;
 use engine_native_memory::{Memory, read};
 use engine_allocation as allocation;
-use engine_native_parts::cequipment_type;
+use crate::cequipment_type;
 use crate::cequipment_variant;
 
 pub(super) const HEAVY_ATTACK: usize = 0x1d8;

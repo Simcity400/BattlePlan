@@ -1,5 +1,4 @@
 use super::content::Content as StaticContent;
-use content_reader_country_names::country_names::CountryNames;
 use content_reader_localisation::{localisation::Argument, localisation::Localisation};
 use replay_data::{rows::LandCombatRow, rows::LandCombatSideRow, rows::tables};
 use replay_frame::frame::DecodedFrame;
@@ -235,7 +234,7 @@ pub fn build(
             static_content.scores,
         )
         .map_err(|e| format!("survival estimate: {e:?}"))?;
-        let names = CountryNames::read(frame, &static_content.localisation);
+        let names = replay_country_names::read(frame, &static_content.localisation);
         let result = seen(
             static_content.assets.as_ref(),
             &static_content.localisation,

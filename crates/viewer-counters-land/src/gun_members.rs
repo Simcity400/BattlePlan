@@ -1,7 +1,7 @@
 
 use content_reader_map::map::{MapData, ProvinceKind};
 use crate::land::{CounterTables, GunUnit, LandUnit};
-use dashboard_text::table_access::TokenKeys;
+use dashboard_tables::table_access::TokenKeys;
 use viewer_counter_kit::{CounterMap, type_tint, unit_flag_owner};
 use viewer_foundation::movement_timing::MovementContent;
 use viewer_foundation::perspective::{SharingUnknown, Sight, Vision};

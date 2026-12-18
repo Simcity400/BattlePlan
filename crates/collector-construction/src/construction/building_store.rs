@@ -1,7 +1,7 @@
 use crate::building_changes::{Changes, Counts};
 use engine_allocation as allocation;
 use engine_native_memory::{Memory, walk::Outcome};
-use engine_native_parts::cbuilding;
+use engine_native::cbuilding;
 use engine_native::cprovince::buildings::{
     self as cbuilding_status,
     Carry,

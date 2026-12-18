@@ -17,17 +17,11 @@ pub mod selected_inputs;
 
 pub const VTABLE_RVA: Rva = Rva(0x029e_f450);
 
-pub const PROVINCE_INFO_TABLE: usize = 0x08;
+pub use engine_native_parts::crailway_manager_layout::{CONSTRUCTOR_RVA, DESTRUCTOR_RVA, LOAD_TOKEN_RVA, PROVINCE_INFO_STRIDE, PROVINCE_INFO_TABLE, SET_PROVINCE_ON_COOLDOWN_RVA, UPDATE_COOLDOWNS_RVA};
 #[cfg(test)]
 pub const PROVINCE_INFO_COUNT: usize = 0x14;
 pub const COOLDOWN_PROVINCES: usize = 0x20;
 pub const COOLDOWN_PROVINCE_COUNT: usize = 0x2c;
-pub const PROVINCE_INFO_STRIDE: usize = 8;
-pub const CONSTRUCTOR_RVA: Rva = Rva(0x00f0_51e0);
-pub const DESTRUCTOR_RVA: Rva = Rva(0x00f0_54c0);
-pub const LOAD_TOKEN_RVA: Rva = Rva(0x00f0_8180);
-pub const SET_PROVINCE_ON_COOLDOWN_RVA: Rva = Rva(0x00f0_7810);
-pub const UPDATE_COOLDOWNS_RVA: Rva = Rva(0x00f0_6fc0);
 
 pub fn movement_speed(
     memory: &impl Memory,
@@ -104,17 +98,17 @@ fn railway_percentage_from_ids(
                     let efficiency = if building == 0 {
                         0
                     } else {
-                        eta_vtable(memory, base, building, engine_native_parts::cbuilding::VTABLE_RVA)?;
-                        if eta_read::<u64>(memory, building, engine_native_parts::cbuilding::BUILDING_STATUS)?
+                        eta_vtable(memory, base, building, engine_native::cbuilding::VTABLE_RVA)?;
+                        if eta_read::<u64>(memory, building, engine_native::cbuilding::BUILDING_STATUS)?
                             != eta_address(from.0, cprovince::BUILDING_STATUS)? as u64
                         {
                             return Err("ETA rail building backlink mismatch");
                         }
-                        let level = eta_read::<i16>(memory, building, engine_native_parts::cbuilding::LEVEL)?;
+                        let level = eta_read::<i16>(memory, building, engine_native::cbuilding::LEVEL)?;
                         let healthy =
-                            eta_read::<i16>(memory, building, engine_native_parts::cbuilding::HEALTHY_LEVEL)?;
+                            eta_read::<i16>(memory, building, engine_native::cbuilding::HEALTHY_LEVEL)?;
                         let partial = if level != 0 && level != healthy {
-                            eta_read::<i64>(memory, building, engine_native_parts::cbuilding::PARTIAL_HEALTH)?
+                            eta_read::<i64>(memory, building, engine_native::cbuilding::PARTIAL_HEALTH)?
                         } else {
                             0
                         };
@@ -230,11 +224,8 @@ fn eta_state_infrastructure(
     game_state: usize,
     state: usize,
 ) -> Result<i64, &'static str> {
-    use engine_native_parts::{
-        cbuilding as building,
-        cbuilding_database as database,
-        cbuilding_template as template,
-    };
+    use engine_native::cbuilding as building;
+    use engine_native_parts::{cbuilding_database as database, cbuilding_template as template};
     use engine_native::{cprovince::buildings as status, cstate};
     eta_vtable(memory, base, state, cstate::VTABLE_RVA)?;
     let states = eta_array(memory, game_state, cgame_state::STATES, 8)?;

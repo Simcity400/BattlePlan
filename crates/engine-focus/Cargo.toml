@@ -12,10 +12,10 @@ doctest = false
 [features]
 
 [dependencies]
+engine-native-parts.workspace = true
 engine-native-memory.workspace = true
 engine-sites.workspace = true
 engine-native.workspace = true
-engine-research.workspace = true
 
 [dev-dependencies]
 engine-native-memory = { workspace = true, features = ["test-support"] }

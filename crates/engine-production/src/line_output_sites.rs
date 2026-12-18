@@ -302,7 +302,7 @@ pub fn read_rocket_spending(
         .and_then(|address| usize::try_from(address).ok())
         .and_then(|status| production_status_country(memory, base, status).ok());
     let design =
-        variant.and_then(|variant| engine_native_parts::equipment_variant_identity::identity(memory, base, variant).ok());
+        variant.and_then(|variant| engine_native::equipment_variant_identity::identity(memory, base, variant).ok());
     let mut tick = RocketTick {
         country: country.unwrap_or(0),
         variant: design.unwrap_or(0),

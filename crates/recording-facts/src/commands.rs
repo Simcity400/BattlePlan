@@ -9,7 +9,7 @@ pub use replay_capture_spool::commands::LinePiece;
 use replay_capture_spool::commands::{self as spool, CountSeries, Index};
 use replay_data::identity::SessionStart;
 use replay_data::rows::TableId as RecordedTable;
-use replay_frame::branches::BranchStart;
+use replay_recording::branches::BranchStart;
 use replay_recording::control::ControlRecord;
 
 pub const GAP_REASON: &str = "This hour was not recorded";

@@ -29,9 +29,9 @@ use engine_native_memory::{
     Memory,
     capture_text::Owned,
     memory::LiveMemory,
-    save_allocation_counters::{self, AllocationCounters},
     walk::Outcome,
 };
+use engine_native::save_allocation_counters::{self, AllocationCounters};
 use engine_native::{
     carmy,
     ccountry,
@@ -157,7 +157,7 @@ impl CadenceState {
             && self.prev_hour.checked_add(1) == Some(clock.hour)
             && self.prev_signal == clock.play_session_started_at
             && self.prev_campaign.as_bytes() == clock.campaign_id
-            && self.prev_world == collector_lifetime::world_lifetime::generation()
+            && self.prev_world == collector_primitives::world_lifetime::generation()
     }
     #[cfg(test)]
     fn force_full(&mut self, clock: &Clock<&[u8]>) -> bool {
@@ -172,20 +172,20 @@ impl CadenceState {
             self.prev_campaign
                 .copy_prepared(clock.campaign_id)
                 .expect("campaign prepared before callback");
-            self.prev_world = collector_lifetime::world_lifetime::generation();
+            self.prev_world = collector_primitives::world_lifetime::generation();
             return FULL_FIRST;
         }
         let force = u8::from(self.prev_signal != clock.play_session_started_at) * FULL_SIGNAL
             | u8::from(self.prev_campaign.as_bytes() != clock.campaign_id) * FULL_CAMPAIGN
             | u8::from(self.prev_hour.checked_add(1) != Some(clock.hour)) * FULL_GAP
-            | u8::from(self.prev_world != collector_lifetime::world_lifetime::generation())
+            | u8::from(self.prev_world != collector_primitives::world_lifetime::generation())
                 * FULL_WORLD;
         self.prev_hour = clock.hour;
         self.prev_signal = clock.play_session_started_at;
         self.prev_campaign
             .copy_prepared(clock.campaign_id)
             .expect("campaign prepared before callback");
-        self.prev_world = collector_lifetime::world_lifetime::generation();
+        self.prev_world = collector_primitives::world_lifetime::generation();
         force
     }
 }
@@ -495,7 +495,7 @@ impl Captured {
         let empty_map = MapCapacities::default();
         let map_caps = if parked { &empty_map } else { map_capacities };
         let frame = Self {
-            world_generation: collector_lifetime::world_lifetime::generation(),
+            world_generation: collector_primitives::world_lifetime::generation(),
             capture_seq: 0,
             fixed_layout: None,
             map:
@@ -1392,7 +1392,7 @@ impl Shared {
             .then(|| {
                 collector_divisions::extended::division_presentation::held_store::Slot::new(
                     engine_allocation::boxed(
-                        collector_division_parts::attack_stats::ArmyStatStore::new(),
+                        collector_divisions::attack_stats::ArmyStatStore::new(),
                     )?,
                 )
             })
@@ -3059,7 +3059,7 @@ unsafe fn capture_body(shared: &Shared, hook_entry: i64, placement: Placement, f
     let memory = unsafe { LiveMemory::new() };
     #[cfg(feature = "acquisition_profile")]
     let memory = engine_native_memory::memory::CountedMemory::new(memory);
-    let world_generation = collector_lifetime::world_lifetime::generation();
+    let world_generation = collector_primitives::world_lifetime::generation();
     let clock_start = qpc();
     let clock_capture = unsafe { shared.prepared_clock_capture(&memory) };
     let (entry, campaign_epoch) = match clock_capture.read(&memory, shared.base) {
@@ -3068,9 +3068,9 @@ unsafe fn capture_body(shared: &Shared, hook_entry: i64, placement: Placement, f
     };
     let entry = entry.filter(|_| {
         world_generation != u64::MAX
-            && world_generation == collector_lifetime::world_lifetime::generation()
+            && world_generation == collector_primitives::world_lifetime::generation()
     });
-    collector_lifetime::world_lifetime::boundary(world_generation, entry.is_some());
+    collector_primitives::world_lifetime::boundary(world_generation, entry.is_some());
     collector_memory::terminal::set_context(collector_memory::terminal::Context {
         campaign_id: entry.and_then(|clock| clock.campaign_id.try_into().ok()),
         branch: None,
@@ -3513,7 +3513,7 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
             let characters_refresh = decode::characters_refresh_hour(clock.hour, force_full);
             let projects_refresh = decode::projects_refresh_hour(clock.hour, force_full);
             let lexical_max =
-                engine_sites::at(shared.base, engine_native_memory::cpdx_lexer::MAX_TOKEN_ID_RVA)
+                engine_sites::at(shared.base, engine_native::cpdx_lexer::MAX_TOKEN_ID_RVA)
                     .and_then(|at| engine_native_memory::read::<i32>(&memory, at))
                     .unwrap_or(-1);
             let lexical_refresh = decode::lexical_refresh_hour(clock.hour, force_full)
@@ -5676,7 +5676,9 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                                 completed!(naval_pending.take().expect("naval producer"), Naval);
                             let (install_ticks, stands) = naval_request
                                 .payload
-                                .install_wings_after(air_wing_payload.as_mut());
+                                .install_wings_after(
+                                    air_wing_payload.as_mut().map(wing_memberships),
+                                );
                             naval_install_ticks += install_ticks;
                             if !stands {
                                 report = Default::default();
@@ -5701,7 +5703,7 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                                 air_wing_report.copy_ticks[0] +=
                                 // SAFETY: This is the completed air job being restored to its
                                 // original frame once.
-                                unsafe { frame.map.install_owned_air(wings) };
+                                unsafe { frame.map.install_owned_air(owned_air_wings(wings)) };
                             }
                             frame.extended.naval_pilot().raw_mode =
                                 naval_report.raw_ok || naval_failure.is_some();
@@ -7102,7 +7104,7 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
         frame.table_ns[0] = shared.ns(clock_ticks);
         #[cfg(feature = "acquisition_profile")]
         collector_memory::read_accounting::snapshot_into(&mut frame.table_reads);
-        if frame.world_generation != collector_lifetime::world_lifetime::generation() {
+        if frame.world_generation != collector_primitives::world_lifetime::generation() {
             // SAFETY: The spool settled this frame's event-feed handoff before returning the slot.
             unsafe { frame.extended.discard_event_feed() };
             lost_observer_interval();
@@ -7259,6 +7261,30 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
         }
         lost_observer_interval();
         shared.dropped.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn wing_memberships(
+    job: &mut collector_air::extended::air::AirWingJob,
+) -> collector_naval_history::extended::naval_history::WingMemberships<'_> {
+    collector_naval_history::extended::naval_history::WingMemberships {
+        theatres_active: job.theatres_active,
+        outcome: job.naval_membership_outcome,
+        memberships: &mut job.naval_memberships,
+        required: job.required_memberships,
+    }
+}
+
+fn owned_air_wings(
+    job: &mut collector_air::extended::air::AirWingJob,
+) -> collector_map_capture::map_capture::OwnedAirWings<'_> {
+    collector_map_capture::map_capture::OwnedAirWings {
+        map_outcome: job.map_outcome,
+        map_rows: &mut job.map_rows,
+        names: &mut job.names,
+        names_len: job.names_len,
+        names_required: job.names_required,
+        name_failures: job.name_failures,
     }
 }
 
@@ -8227,7 +8253,7 @@ fn elapsed(begin: i64) -> u64 {
 }
 
 fn modifier_table_moved(shared: &Shared, memory: &impl engine_native_memory::Memory) -> bool {
-    let observed = engine_native_parts::modifier_definition::table(memory, shared.base)
+    let observed = engine_native::modifier_definition::table(memory, shared.base)
         .map_or([0, u64::MAX], |table| {
             [table.data as u64, u64::from(table.count)]
         });
@@ -8252,11 +8278,11 @@ fn new_division_mark(
     collector_new_divisions::new_divisions::next_mark(
         &shared.division_mark,
         daily,
-        engine_sites::at(shared.base, engine_native_memory::save_allocation_counters::NEXT_ID_RVA)
+        engine_sites::at(shared.base, engine_native::save_allocation_counters::NEXT_ID_RVA)
             .and_then(|at| engine_native_memory::read::<i32>(memory, at)),
         engine_sites::at(
             shared.base,
-            engine_native_memory::save_allocation_counters::ID_COUNTER_RVA,
+            engine_native::save_allocation_counters::ID_COUNTER_RVA,
         )
         .and_then(|at| engine_native_memory::read::<u32>(memory, at)),
     )

@@ -1,0 +1,32 @@
+[package]
+name = "collector-unit-inputs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[features]
+test-support = ["collector-memory/test-support", "collector-primitives/test-support"]
+
+[dependencies]
+engine-allocation.workspace = true
+engine-native.workspace = true
+engine-native-parts.workspace = true
+replay-data.workspace = true
+serde = { workspace = true, features = ["derive"] }
+collector-memory.workspace = true
+collector-primitives.workspace = true
+collector-projection.workspace = true
+collector-status.workspace = true
+
+[dev-dependencies]
+collector-memory = { workspace = true, features = ["test-support"] }
+collector-primitives = { workspace = true, features = ["test-support"] }
+collector-test-support.workspace = true
+
+[lints]
+workspace = true

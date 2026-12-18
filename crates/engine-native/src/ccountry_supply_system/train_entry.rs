@@ -1,6 +1,6 @@
 use engine_native_memory::{Memory, read};
 use crate::cequipment_variant;
-use engine_native_parts::creference_registry;
+use crate::creference_registry;
 pub const STRIDE: usize = 0x18;
 pub const VARIANT: usize = 0;
 pub const COUNT: usize = 8;
@@ -20,7 +20,7 @@ pub(crate) fn decode(memory: &impl Memory, base: usize, bytes: &[u8]) -> Result<
         }
         let pointer = creference_registry::resolve(memory, base, variant)?
             .ok_or("allocated train variant unresolved")?;
-        if engine_native_parts::equipment_variant_identity::identity(memory, base, pointer)? != variant {
+        if crate::equipment_variant_identity::identity(memory, base, pointer)? != variant {
             return Err("allocated train variant identity mismatch");
         }
         if pointer

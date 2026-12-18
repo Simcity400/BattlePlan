@@ -1,5 +1,5 @@
 use super::*;
-use collector_air::extended::roster_replay::RosterReplay;
+use collector_extended_support::roster_replay::RosterReplay;
 use engine_allocation::{reserve, reserve_exact, resize_default};
 
 #[cfg(test)]
@@ -13,6 +13,13 @@ const LAND_DETAILS_MASK: u32 = 0x06;
 const LAND_MEMBERS_MASK: u32 = 0x04;
 const AIR_DETAILS_MASK: u32 = 0x38;
 const OOB_MASK: u32 = 0x1C0;
+
+pub struct WingMemberships<'a> {
+    pub theatres_active: bool,
+    pub outcome: Outcome,
+    pub memberships: &'a mut Vec<engine_native_air::cair_wing::WingMembership>,
+    pub required: usize,
+}
 
 #[derive(Debug, Default)]
 pub struct NavalJob {
@@ -47,10 +54,7 @@ impl NavalJob {
         self.wings_follow = true;
     }
 
-    pub fn install_wings_after(
-        &mut self,
-        wings: Option<&mut collector_air::extended::air::AirWingJob>,
-    ) -> (u64, bool) {
+    pub fn install_wings_after(&mut self, wings: Option<WingMemberships<'_>>) -> (u64, bool) {
         self.wings_follow = false;
         let active = self.theatres_active;
         let ticks = match wings {
@@ -68,7 +72,7 @@ impl NavalJob {
         (ticks, true)
     }
 
-    pub fn install_wings(&mut self, job: &mut collector_air::extended::air::AirWingJob) -> u64 {
+    pub fn install_wings(&mut self, job: WingMemberships<'_>) -> u64 {
         self.theatres_active = job.theatres_active;
         if !job.theatres_active {
             self.wing_sources.clear();
@@ -77,11 +81,11 @@ impl NavalJob {
             return 0;
         }
         let begin = qpc();
-        let outcome = job.naval_membership_outcome;
-        std::mem::swap(&mut self.wing_sources, &mut job.naval_memberships);
+        let outcome = job.outcome;
+        std::mem::swap(&mut self.wing_sources, &mut *job.memberships);
         self.wing_sources.truncate(outcome.len());
         self.wing_outcome = Some(outcome);
-        self.wing_required = job.required_memberships;
+        self.wing_required = job.required;
         elapsed(begin)
     }
 
@@ -89,7 +93,7 @@ impl NavalJob {
         Self::default()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub(super) fn fixture() -> Self {
         let mut job = Self {
             log: RawLog::new(1 << 17, 4 << 20),
@@ -1267,10 +1271,8 @@ fn take_oob_member<M: engine_native_memory::Memory>(
 }
 
 fn copy_oob_registry(job: &mut NavalJob, memory: &impl engine_native_memory::Memory, base: usize) -> bool {
-    use engine_native_parts::{
-        creference_registry as registry,
-        reference_bucket as bucket,
-    };
+    use engine_native::creference_registry as registry;
+    use engine_native_parts::reference_bucket as bucket;
     let log = &mut job.log;
     let table = match nspan(
         log,

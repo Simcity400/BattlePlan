@@ -1,5 +1,5 @@
-use engine_native_parts::equipment_variant_identity::{VTABLE_RVA, identity};
-use engine_native_parts::equipment_variant_identity::identity_header;
+use crate::equipment_variant_identity::{VTABLE_RVA, identity};
+use crate::equipment_variant_identity::identity_header;
 pub mod pool;
 
 use engine_sites::{Rva, after_strength};
@@ -11,14 +11,15 @@ pub use design::*;
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
-    cpdx_lexer,
-    memory::{PosternLayout, RecordField, RecordLayout, RecordSources, postern_fields},
+    memory::{RecordField, RecordLayout, RecordSources, postern_fields},
     msvc_string,
     read,
     read_slice,
     walk::Outcome,
 };
-use engine_native_parts::cequipment_type;
+use crate::postern_layout::PosternLayout;
+use crate::cpdx_lexer;
+use crate::cequipment_type;
 use crate::cgame_state;
 
 pub use engine_executable::native_values::equipment_variant::REFERENCE_TYPE;
@@ -438,7 +439,7 @@ pub fn walk_definitions_carried<D: Default>(
         let mut equipment = [0; BATCH * 20];
         let mut archetypes = [0; BATCH];
         let mut archetype_bytes = [0; BATCH * 12];
-        let mut references = engine_native_parts::creference_registry::ScopedResolver::new(base);
+        let mut references = crate::creference_registry::ScopedResolver::new(base);
         for sources in variants.chunks(BATCH) {
             let mut carried: [Option<D>; BATCH] = std::array::from_fn(|_| None);
             let mut misses = [0; BATCH];
@@ -660,7 +661,7 @@ pub const ORGANISATION_TRAIT_COUNT: usize = 0x4b0;
 pub const STAT_FIXED_ONE: i64 = 100_000;
 pub const AIRCRAFT_DESIGNER_PLANE_MASK: u64 = 0x1d00_26fc_00;
 pub const BY_BLOOD_ALONE_MASK: u32 = 0x0000_0100;
-const DLC_FEATURE_MASK_RVA: Rva = engine_native_parts::modifier_definition::TRADE_FEATURE_FLAGS_RVA;
+const DLC_FEATURE_MASK_RVA: Rva = crate::modifier_definition::TRADE_FEATURE_FLAGS_RVA;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QuietToken {

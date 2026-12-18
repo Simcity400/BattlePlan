@@ -1,4 +1,5 @@
-use replay_recording::{capture::Capture, schema::schema};
+use replay_journal::capture::Capture;
+use replay_journal::schema::schema;
 use replay_journal::{columnar_journal::Witness, native_frame::{self, FrameHour, FrameWriter, RowFrame}};
 use replay_columnar::envelope;
 use replay_data::{
@@ -929,7 +930,7 @@ impl Live {
         self.counters.lost += (i64::from(last) - i64::from(first) + 1) as u64;
         let reason = self.counters.stopped.as_ref().map_or("", Reason::text);
         let gap = engine_allocation::string(reason).and_then(|reason| {
-            replay_capture_spool::spool::encode_record(&replay_capture_spool::spool::Record::Gap(replay_frame::branches::Gap {
+            replay_capture_spool::spool::encode_record(&replay_capture_spool::spool::Record::Gap(replay_recording::branches::Gap {
                 branch,
                 first_hour: first,
                 last_hour: last,

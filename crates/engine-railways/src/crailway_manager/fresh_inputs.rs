@@ -7,11 +7,8 @@ use engine_native_memory::{
     memory::{RecordField, RecordLayout, RecordSources},
     walk::Outcome,
 };
-use engine_native_parts::{
-    cbuilding as building,
-    cbuilding_database as database,
-    cbuilding_template as template,
-};
+use engine_native::cbuilding as building;
+use engine_native_parts::{cbuilding_database as database, cbuilding_template as template};
 use engine_native::{cprovince::buildings as status, cstate};
 use crate::cprovince_railway_info as info;
 

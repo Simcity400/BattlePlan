@@ -234,7 +234,7 @@ fn air(terms: &Terms<'_>) -> Speed {
         0
     };
     let penalty = mul(mul(s[15], share), s[17]);
-    let reduction = engine_native_parts::csub_unit_definition::movement_air_defense_value(s[16], s[18], s[19])?;
+    let reduction = engine_native::csub_unit_definition::movement_air_defense_value(s[16], s[18], s[19])?;
     Ok(penalty.wrapping_add(reduction).min(0))
 }
 

@@ -2,7 +2,7 @@ use engine_executable::modifier_keys as keys;
 use engine_native_memory::{Memory, cpdx_array::Array, read, walk::Outcome};
 use crate::{cair_wing, craid_instance, raid_speed_inputs};
 use engine_native::{carmy, cunit};
-use engine_native_parts::creference_registry;
+use engine_native::creference_registry;
 use engine_sites::Rva;
 
 mod context;

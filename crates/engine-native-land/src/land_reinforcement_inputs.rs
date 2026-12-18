@@ -3,7 +3,7 @@ use crate::combat_sources::{Run, Sources, share};
 use engine_native_memory::{Memory, cpdx_array::Array, read, walk::Buffer};
 use engine_native::{carmy, ccountry, cgame_state, cprovince, cunit};
 use engine_executable::modifier_keys as keys;
-use engine_native_parts::csub_unit_definition as subunit;
+use engine_native::csub_unit_definition as subunit;
 use engine_sites::{Rva, after_strength};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -211,7 +211,7 @@ fn append_modifiers(
             }
         }
     }
-    use engine_native_parts::modifier_definition as metadata;
+    use engine_native::modifier_definition as metadata;
     let table =
         sources.field::<u64>(memory, global(base, metadata::TABLE_RVA)?, 0, UNREADABLE)? as usize;
     for term in &mut output[start..*len] {
@@ -370,7 +370,8 @@ fn infrastructure(
     state: usize,
     row: &mut ContextRow,
 ) -> Result<(), &'static str> {
-    use engine_native_parts::{cbuilding, cbuilding_database, cbuilding_template};
+    use engine_native::cbuilding;
+    use engine_native_parts::{cbuilding_database, cbuilding_template};
     use engine_native::{cprovince::buildings as cbuilding_status, cstate};
     if state == 0 {
         return Ok(());
@@ -692,7 +693,7 @@ fn air(
     location: usize,
     row: &mut ContextRow,
 ) -> Result<(), &'static str> {
-    use engine_native_politics::cdiplomacy_status;
+    use engine_native::cdiplomacy_status;
     let owner = countries.resolve(field(memory, army, cunit::LOGICAL_OWNER)?)?;
     let active = *share(&mut sources.air_owners, owner.pointer, || {
         let diplomacy = pointer(memory, owner.pointer, ccountry::DIPLOMACY_STATUS)?;
@@ -748,7 +749,7 @@ fn transport_intel_lane(
     target: usize,
     target_country: engine_native_memory::country_identity::Country,
 ) -> Result<i64, &'static str> {
-    use engine_native_intelligence::{ccountry_intel, country_intel_row};
+    use engine_native::{ccountry_intel, country_intel_row};
     let raw = field::<i32>(memory, target, ccountry_intel::OWNER)?;
     if raw <= 0 {
         return Ok(0);
@@ -779,9 +780,9 @@ fn transport_owner(
     owner: engine_native_memory::country_identity::Country,
     arena: &mut Vec<TransportEnemy>,
 ) -> Result<TransportOwner, &'static str> {
-    use engine_native_intelligence::ccountry_intel;
-    use engine_native_politics::cdiplomacy_status;
-    use engine_native_naval::cstrategic_navy_manager;
+    use engine_native::ccountry_intel;
+    use engine_native::cdiplomacy_status;
+    use engine_native::cstrategic_navy_manager;
     cstrategic_navy_manager::authenticate(memory, base, game, owner)?;
     let owner_intel = pointer(memory, owner.pointer, ccountry::INTEL_TABLE)?;
     auth(memory, base, owner_intel, ccountry_intel::VTABLE_RVA)?;
@@ -858,12 +859,9 @@ fn transport_context(
     terms: &mut Vec<TransportTerm>,
     start: usize,
 ) -> Result<ContextRow, &'static str> {
-    use engine_native_parts::{
-        cstatic_modifier,
-        cstrategic_region,
-        modifier_definition as metadata,
-    };
-    use engine_native_naval::cstrategic_navy_manager;
+    use engine_native_parts::cstatic_modifier;
+    use engine_native::{cstrategic_region, modifier_definition as metadata};
+    use engine_native::cstrategic_navy_manager;
     use engine_native::cweather_manager::{self, region_weather as sweather_per_region};
     let mut row = ContextRow::default();
     row.flags[11] = 2;
@@ -1071,7 +1069,7 @@ pub fn capture_context_buffer(
         Some((_, _, stats)) => stats,
         None => {
             let stats = pointer(memory, army, cunit::STAT_BLOCK)?;
-            auth(memory, base, stats, engine_native_parts::csub_unit_definition::VTABLE_RVA)?;
+            auth(memory, base, stats, engine_native::csub_unit_definition::VTABLE_RVA)?;
             stats
         }
     };
@@ -1130,7 +1128,7 @@ pub fn capture_context_buffer(
     }
     row.flags[..4].copy_from_slice(&formation_flags(memory, army)?);
     row.flags[5] = u8::from(carmy::movement_attacking(memory, base, game, army)?);
-    use engine_native_parts::modifier_definition as metadata;
+    use engine_native::modifier_definition as metadata;
     let callback = sources.field::<u64>(
         memory,
         global(base, metadata::ELIGIBILITY_CALLBACK_RVA)?,

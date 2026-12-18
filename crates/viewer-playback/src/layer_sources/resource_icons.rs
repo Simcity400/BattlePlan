@@ -1,6 +1,6 @@
 use viewer_layers_political::resource_icons::Source;
 use crate::document::Content;
-use viewer_runtime::resource_origins;
+use viewer_foundation::resource_origins;
 
 impl Source for Content {
     fn origins(&self) -> Option<&resource_origins::Content> {

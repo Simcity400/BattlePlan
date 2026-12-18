@@ -1,3 +1,4 @@
+
 [package]
 name = "collector-army-icons"
 version.workspace = true
@@ -10,7 +11,7 @@ license.workspace = true
 doctest = false
 
 [features]
-test-support = ["collector-extended-support/test-support", "collector-memory/test-support", "collector-primitives/test-support", "collector-production/test-support"]
+test-support = ["collector-extended-support/test-support", "collector-memory/test-support", "collector-primitives/test-support"]
 
 [dependencies]
 engine-native-memory.workspace = true
@@ -21,7 +22,6 @@ serde = { workspace = true, features = ["derive"] }
 collector-extended-support.workspace = true
 collector-memory.workspace = true
 collector-primitives.workspace = true
-collector-production.workspace = true
 collector-projection.workspace = true
 
 [dev-dependencies]
@@ -30,7 +30,6 @@ collector-test-support.workspace = true
 collector-extended-support = { workspace = true, features = ["test-support"] }
 collector-memory = { workspace = true, features = ["test-support"] }
 collector-primitives = { workspace = true, features = ["test-support"] }
-collector-production = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true
@@ -41,7 +40,7 @@ workspace = true
 [target.'cfg(all(windows))'.dev-dependencies]
 collector-army-icons = { workspace = true, features = ["test-support"] }
 collector-hooks = { workspace = true, features = ["test-support"] }
-collector-lifetime = { workspace = true, features = ["test-support"] }
+collector-primitives = { workspace = true, features = ["test-support"] }
 collector-observers = { workspace = true, features = ["advisor_pool_changes", "air_base_carry_changes", "appearance_changes", "census_changes", "character_changes", "counter_changes", "country_input_changes", "default", "focus_changes", "naval_tree_changes", "opinion_changes", "order_membership_changes", "political_status_changes", "projects_changes", "province_combat_changes", "raid_changes", "rail_changes", "retreat_ban_changes", "roster_changes", "technology_changes", "territory_changes", "test-support", "unit_leader_changes", "unit_leader_trait_changes", "visibility_changes", "war_changes", "weather_changes", "wing_changes", "world_input_changes"] }
 collector-raw = { workspace = true, features = ["test-support"] }
 collector-timing = { workspace = true, features = ["test-support"] }
@@ -55,7 +54,7 @@ unify-windows-sys = { package = "windows-sys", version = "0.52.0", default-featu
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 collector-army-icons = { workspace = true, features = ["test-support"] }
 collector-hooks = { workspace = true, features = ["test-support"] }
-collector-lifetime = { workspace = true, features = ["test-support"] }
+collector-primitives = { workspace = true, features = ["test-support"] }
 collector-observers = { workspace = true, features = ["advisor_pool_changes", "air_base_carry_changes", "appearance_changes", "census_changes", "character_changes", "counter_changes", "country_input_changes", "default", "focus_changes", "naval_tree_changes", "opinion_changes", "order_membership_changes", "political_status_changes", "projects_changes", "province_combat_changes", "raid_changes", "rail_changes", "retreat_ban_changes", "roster_changes", "technology_changes", "territory_changes", "test-support", "unit_leader_changes", "unit_leader_trait_changes", "visibility_changes", "war_changes", "weather_changes", "wing_changes", "world_input_changes"] }
 collector-raw = { workspace = true, features = ["test-support"] }
 collector-timing = { workspace = true, features = ["test-support"] }

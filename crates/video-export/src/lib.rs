@@ -8,15 +8,14 @@ pub mod loops;
 pub mod mf;
 pub mod mf_worker;
 pub mod mp4_boxes;
-pub mod readiness;
+pub mod frame_key;
 pub mod schedule;
 pub mod size_plan;
 pub mod transport;
 pub mod webp_loop;
 
 pub use color::ColorSignal;
-pub use readiness::Readiness;
-pub use schedule::frame_plan::{FrameKey, FrameKeyKind, Work};
+pub use frame_key::{FrameKey, FrameKeyKind, Work};
 pub use transport::EncoderControl;
 
 use serde::{Deserialize, Serialize};

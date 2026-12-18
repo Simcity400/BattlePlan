@@ -11,12 +11,8 @@ use engine_native_memory::{
     },
     read,
 };
-use engine_native_parts::{
-    cbuilding,
-    cbuilding_database,
-    cbuilding_template as template,
-    modifier_accumulator,
-};
+use crate::{cbuilding, modifier_accumulator};
+use engine_native_parts::{cbuilding_database, cbuilding_template as template};
 use crate::{cprovince::{buildings as status, self}, ccountry, cgame_state, cstate};
 
 const INFRASTRUCTURE_DEFINITIONS: usize = 0x280;

@@ -1,11 +1,10 @@
 
 use crate::triggers::inputs::{Key, query, query_typed};
-use content_reader_country_names::{country_names::CountryNames, country_names::Operands};
+use replay_country_names::{country_names::CountryNames, country_names::Operands};
 
 pub(crate) struct RecordedNames<'a>(pub(super) CountryNames<'a>);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Query {
     Operands(u32),
     Name(u32),

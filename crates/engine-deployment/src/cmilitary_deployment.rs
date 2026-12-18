@@ -1,6 +1,7 @@
 
 use engine_native_memory::{Memory, cpdx_array::Array, read};
-use engine_native_parts::{carmy_manpower_values, equipment_entry};
+use engine_native_parts::carmy_manpower_values;
+use engine_native::equipment_entry;
 use engine_native::cequipment_variant::pool as cequipment_variant_pool;
 use crate::manpower_value_entry;
 use engine_sites::Rva;

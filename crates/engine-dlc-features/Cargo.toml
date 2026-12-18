@@ -12,7 +12,7 @@ test = false
 
 [dependencies]
 engine-reference-values.workspace = true
-engine-sites.workspace = true
+engine-rva.workspace = true
 
 [lints]
 workspace = true

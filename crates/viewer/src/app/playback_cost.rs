@@ -334,7 +334,7 @@ fn frame_ui(
     document: &mut Document,
 ) -> Result<egui::FullOutput, String> {
     let mut measured = Measured { viewer, state, document, result: Ok(()) };
-    let mut output = viewer_runtime::map_frame::run(
+    let mut output = viewer_frame::map_frame::run(
         ctx,
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -361,8 +361,8 @@ struct Measured<'a> {
     result: Result<(), String>,
 }
 
-impl viewer_runtime::map_frame::Surface for Measured<'_> {
-    fn turn(&mut self, ctx: &egui::Context, room: egui::Rect, lay: &mut dyn viewer_runtime::map_frame::Lay) -> viewer_runtime::map_frame::Shown<'_> {
+impl viewer_frame::map_frame::Surface for Measured<'_> {
+    fn turn(&mut self, ctx: &egui::Context, room: egui::Rect, lay: &mut dyn viewer_frame::map_frame::Lay) -> viewer_frame::map_frame::Shown<'_> {
         if self.viewer.campaign_tab {
             let (drawn, shown) = self.viewer.window_frame(ctx, room, lay, Some(self.state), self.document);
             self.result = match &self.viewer.error {
@@ -375,13 +375,13 @@ impl viewer_runtime::map_frame::Surface for Measured<'_> {
                 Ok(shown) => shown,
                 Err(error) => {
                     self.result = Err(error);
-                    viewer_runtime::map_frame::Shown::Nothing
+                    viewer_frame::map_frame::Shown::Nothing
                 }
             }
         }
     }
 
-    fn finish(&mut self, _ctx: &egui::Context, ended: viewer_runtime::map_frame::Ended) {
+    fn finish(&mut self, _ctx: &egui::Context, ended: viewer_frame::map_frame::Ended) {
         self.viewer.end_turn(ended);
     }
 }
@@ -411,7 +411,7 @@ fn absorb_textures(
 }
 
 fn gpu_counts() -> serde_json::Map<String, Value> {
-    let passes: serde_json::Map<String, Value> = viewer_runtime::profiling::take_pass_counts()
+    let passes: serde_json::Map<String, Value> = viewer_gpu::profiling::take_pass_counts()
         .into_iter()
         .map(|(lap, counts)| {
             let counts: serde_json::Map<String, Value> =
@@ -547,7 +547,7 @@ fn cycles_us(before: Option<u64>, hz: Option<f64>) -> Option<f64> {
 
 fn thread_us(before: Option<Duration>) -> Option<f64> {
     before
-        .zip(viewer_runtime::profiling::current_thread_cpu_time())
+        .zip(viewer_gpu::profiling::current_thread_cpu_time())
         .and_then(|(a, b)| b.checked_sub(a))
         .map(|used| used.as_secs_f64() * 1e6)
 }
@@ -700,7 +700,7 @@ pub(crate) fn measure(
     });
     let ctx = egui::Context::default();
     ctx.set_theme(egui::Theme::Dark);
-    viewer_runtime::profiling::cpu_clock_hz();
+    viewer_gpu::profiling::cpu_clock_hz();
     drain(&state)?;
     viewer.playhead = Some(Playhead { branch, hour: start, fraction: 0.0 });
     let warming = Instant::now();
@@ -791,7 +791,7 @@ pub(crate) fn measure(
             let late = paced::late_start(index, due_us, reached_us);
             let mut woke_us = None;
             if !late && index > 0 {
-                let waiting = viewer_runtime::profiling::current_thread_cpu_time();
+                let waiting = viewer_gpu::profiling::current_thread_cpu_time();
                 woke_us = wait_until(crate::playback_cost::frame_due(t0, due_us / 1e6)?)
                     .map(|woke| woke.duration_since(t0).as_secs_f64() * 1e6);
                 harness_wait_us += thread_us(waiting).unwrap_or(0.0);
@@ -865,7 +865,7 @@ pub(crate) fn measure(
             crate::perf_log::frame_start();
             let perf_frame = crate::perf_log::frame_id();
             drop(harness_cost);
-            let thread_before = viewer_runtime::profiling::current_thread_cpu_time();
+            let thread_before = viewer_gpu::profiling::current_thread_cpu_time();
             let product_start = Instant::now();
             let product_cost = cpu::scope("frame.product", Some("other"));
             let result = frame_ui(
@@ -1066,7 +1066,7 @@ pub(crate) fn measure(
         });
         viewer.capture.as_mut().unwrap().time = Some(index as f32 / schedule.refresh_hz as f32);
         let process_before = process_cycles();
-        let thread_before = viewer_runtime::profiling::current_thread_cpu_time();
+        let thread_before = viewer_gpu::profiling::current_thread_cpu_time();
         let frame_start = Instant::now();
         crate::perf_log::frame_start();
         let perf_frame = crate::perf_log::frame_id();
@@ -1259,7 +1259,7 @@ pub(crate) fn measure(
         "desired_maximum_frame_latency": schedule.windowed.then_some(state.surface_config.desired_maximum_frame_latency),
         "attached_display_hz": match &window {
             Some(window) => window.refresh_hz(),
-            None => content_reader_settings::settings::display_refresh_hz(None),
+            None => viewer_runtime::display_refresh::display_refresh_hz(None),
         },
         "frame_limit_hz": viewer_runtime::frame_limit::limit(),
         "scope": "The harness renders to offscreen textures with no surface, so no frame waits for vertical sync or a swap chain. gpu_wait_us is the harness's own drain after each submission, which a window does not pay: there the next frame's CPU work overlaps the GPU's, and a frame waits only when the GPU is a whole frame behind (the swap chain's queue is full). A frame's GPU work by pass is each frame's view record `gpu_passes` (microseconds, read back frames later: `frames_ago`), or `not_recorded` on an adapter without timestamps.",

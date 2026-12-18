@@ -26,7 +26,6 @@ pub fn check_reuse() -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Key {
     Table(TableId),
     Fields(TableId, u64),
@@ -83,7 +82,6 @@ fn in_world(mut reads: Vec<TableRead>) -> Vec<TableRead> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct TableRead {
     pub table: TableId,
     pub fields: u64,
@@ -94,7 +92,6 @@ pub struct TableRead {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct Owner {
     pub slot: u32,
     pub shift: u32,
@@ -102,7 +99,6 @@ pub struct Owner {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Resolution {
     Links,
     Countries,
@@ -546,14 +542,12 @@ fn ended(frame: HourFrame<'_>, read: &TableRead, from: Hour, to: Hour) -> bool {
 }
 
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 enum Value {
     Digest(u64),
     View(ViewIdentity),
 }
 
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 struct Read {
     key: Key,
     value: Value,
@@ -561,7 +555,6 @@ struct Read {
 }
 
 #[derive(Clone, Debug, Default)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct Inputs {
     reads: Vec<Read>,
     footprint: Vec<TableRead>,
@@ -867,7 +860,7 @@ hashed!(
     bool, i32, u32, u64, str, String,
     super::Failure, super::Eval, super::world::PartyLeaders, super::saved_event_targets::Selected,
     crate::scope::Target, crate::scope::Unresolved, crate::scripted_text::Object,
-    content_reader_key_names::tag_aliases::TagAlias, content_reader_country_names::country_names::Operands,
+    content_reader_key_names::tag_aliases::TagAlias, replay_country_names::country_names::Operands,
 );
 
 impl Fingerprint for super::world::Invasion<'_> {

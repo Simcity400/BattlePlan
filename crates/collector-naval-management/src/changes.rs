@@ -98,17 +98,17 @@ fn census(
         return Ok(None);
     }
     let countries = engine_native::ccountry::Reader::new(memory, base, state)?.count() as usize;
-    let fleets = engine_native_parts::creference_registry::entry_count(
+    let fleets = engine_native::creference_registry::entry_count(
         memory,
         base,
         engine_native::cfleet::HANDLE_TYPE,
     )?;
-    let ships = engine_native_parts::creference_registry::entry_count(
+    let ships = engine_native::creference_registry::entry_count(
         memory,
         base,
         engine_native::cship::HANDLE_TYPE,
     )?;
-    let refits = engine_native_parts::creference_registry::entry_count(
+    let refits = engine_native::creference_registry::entry_count(
         memory,
         base,
         engine_native_parts::cship_refit_production_line::REFERENCE_TYPE,

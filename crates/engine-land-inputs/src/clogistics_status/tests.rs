@@ -270,12 +270,12 @@ fn a_slot_past_the_controller_counts_follows_the_live_players() {
     let mut f = Fixture::new(3);
     f.array(GAME + cgame_state::HUMAN_STATUS, COUNTS, 2);
     f.array(GAME + cgame_state::PLAYER_RECORDS, 0x13000, 1);
-    f.pointer(0x13000, BASE + engine_native_parts::chuman_layout::VTABLE_RVA.0);
-    f.u32(0x13000 + engine_native_parts::chuman_layout::COUNTRY_TAG, MANUAL.1);
+    f.pointer(0x13000, BASE + engine_native::chuman_layout::VTABLE_RVA.0);
+    f.u32(0x13000 + engine_native::chuman_layout::COUNTRY_TAG, MANUAL.1);
     let (outcome, rows) = capture(&f, 8);
     assert_eq!(outcome, Outcome::Rows { len: 6 });
     assert_eq!(rows[3], expected(MANUAL, 0));
-    f.u32(0x13000 + engine_native_parts::chuman_layout::COUNTRY_TAG, AI.1);
+    f.u32(0x13000 + engine_native::chuman_layout::COUNTRY_TAG, AI.1);
     f.logistics(AI.0, AI.2, 3);
     let (outcome, rows) = capture(&f, 8);
     assert_eq!(outcome, Outcome::Rows { len: 6 });

@@ -15,7 +15,8 @@ use replay_data::{
     format::FormatVersion,
     witness::{TerminalWitness, UncommittedRange},
 };
-use replay_frame::branches::Gap;
+use recorder_derive_framework::framework::Writers;
+use replay_recording::branches::Gap;
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
@@ -24,8 +25,8 @@ use std::{
     time::Instant,
 };
 
-pub fn finalize_session(session_dir: &Path, replay_dir: &Path) -> Result<Vec<PathBuf>> {
-    let finalized = finalize_session_outcome(session_dir, replay_dir)?;
+pub fn finalize_session(session_dir: &Path, replay_dir: &Path, writers: fn() -> Writers) -> Result<Vec<PathBuf>> {
+    let finalized = finalize_session_outcome(session_dir, replay_dir, writers)?;
     if finalized.errors.is_empty() {
         Ok(finalized.replays)
     } else {
@@ -33,14 +34,15 @@ pub fn finalize_session(session_dir: &Path, replay_dir: &Path) -> Result<Vec<Pat
     }
 }
 
-pub fn finalize_session_outcome(session_dir: &Path, replay_dir: &Path) -> Result<Finalized> {
-    finalize_session_outcome_with_progress(session_dir, replay_dir, &|| Ok(()))
+pub fn finalize_session_outcome(session_dir: &Path, replay_dir: &Path, writers: fn() -> Writers) -> Result<Finalized> {
+    finalize_session_outcome_with_progress(session_dir, replay_dir, &|| Ok(()), writers)
 }
 
 pub fn finalize_session_outcome_with_progress(
     session_dir: &Path,
     replay_dir: &Path,
     progress: &dyn Fn() -> std::io::Result<()>,
+    writers: fn() -> Writers,
 ) -> Result<Finalized> {
     let settings = RecorderSettings::path();
     let naming = Naming {
@@ -52,7 +54,7 @@ pub fn finalize_session_outcome_with_progress(
         session_dir,
         replay_dir,
         progress,
-        Live::default(),
+        Live::new(writers),
         naming,
         &|_| Destination::Recording,
     )

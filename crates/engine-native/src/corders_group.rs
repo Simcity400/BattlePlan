@@ -17,12 +17,8 @@ use engine_native_memory::{
     walk::Outcome,
 };
 use crate::{carmy, corders_group_member, ctheatre, cunit, cunit_leader};
-use engine_native_parts::{
-    carmy_group,
-    creference_registry as registry,
-    ctheater_group,
-    reference_bucket as bucket,
-};
+use engine_native_parts::{carmy_group, ctheater_group, reference_bucket as bucket};
+use crate::creference_registry as registry;
 
 pub const VTABLE_RVA: Rva = Rva(0x029c_edc0);
 pub use engine_executable::native_values::orders_group::REFERENCE_TYPE;

@@ -10,11 +10,10 @@ license.workspace = true
 doctest = false
 
 [features]
-test-support = ["engine-native/test-support", "engine-native-memory/test-support", "engine-native-parts/test-support", "engine-native-politics/test-support", "engine-native-memory/test-support", "engine-native-parts/test-support", "layout-fixtures"]
+test-support = ["engine-native/test-support", "engine-native-memory/test-support", "engine-native-parts/test-support", "layout-fixtures"]
 layout-fixtures = []
 
 [dependencies]
-engine-native-politics.workspace = true
 engine-allocation.workspace = true
 engine-executable.workspace = true
 engine-native.workspace = true
@@ -24,7 +23,6 @@ engine-sites.workspace = true
 game-base.workspace = true
 
 [dev-dependencies]
-engine-native-politics = { workspace = true, features = ["test-support"] }
 engine-allocation = { workspace = true, features = ["test-support"] }
 engine-native = { workspace = true, features = ["test-support"] }
 engine-native-memory = { workspace = true, features = ["test-support"] }

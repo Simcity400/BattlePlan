@@ -1,5 +1,4 @@
 
-use engine_sites::Rva;
 use crate::{Memory, read, read_slice};
 
 pub const DATA: usize = 0;
@@ -8,7 +7,6 @@ pub const CAPACITY: usize = 24;
 pub const INLINE_CAPACITY: u64 = 15;
 pub const STRIDE: usize = 32;
 pub const ALIGNMENT: usize = 8;
-pub const CONSTRUCT_BYTES_CANDIDATE_RVA: Rva = Rva(0x0011_f030);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Text<const N: usize> {

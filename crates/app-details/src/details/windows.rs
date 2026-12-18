@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use app_base::draw_pass::PixelClip;
+use app_kit::draw_pass::PixelClip;
 use app_state::details::{DetailId, Details, Window};
 use scene_marks::{Rect, Scene};
 

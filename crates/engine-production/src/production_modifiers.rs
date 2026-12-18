@@ -6,7 +6,8 @@ use engine_native::{
     cproduction_status::{equipment_line as line, self},
     cequipment_variant,
 };
-use engine_native_parts::{cequipment_type as ty, cproduction_line};
+use engine_native::cequipment_type as ty;
+use engine_native_parts::cproduction_line;
 use engine_sites::{Rva, after_strength};
 
 pub use engine_executable::native_values::production_modifiers::KEYS;
@@ -523,7 +524,7 @@ fn capture_buffer(
             let variant_pointer = field::<u64>(memory, pointer, line::EQUIPMENT_VARIANT)?;
             let variant_pointer = usize::try_from(variant_pointer)
                 .map_err(|_| "production modifier variant pointer overflow")?;
-            let variant = engine_native_parts::equipment_variant_identity::identity(memory, base, variant_pointer)?;
+            let variant = engine_native::equipment_variant_identity::identity(memory, base, variant_pointer)?;
             let definition = field::<u64>(
                 memory,
                 variant_pointer,

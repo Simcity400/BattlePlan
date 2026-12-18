@@ -47,6 +47,7 @@ unify-windows-sys-0-61 = { package = "windows-sys", version = "0.61.2", default-
 engine-governance-tests = { path = "crates/engine-governance-tests" }
 playback-clock = { path = "crates/playback-clock" }
 playback-frames = { path = "crates/playback-frames" }
+playback-reader = { path = "crates/playback-reader" }
 app-state = { path = "crates/app-state" }
 app-agent = { path = "crates/app-agent" }
 app-base = { path = "crates/app-base" }
@@ -55,8 +56,11 @@ app-details-ui = { path = "crates/app-details-ui" }
 app-runtime = { path = "crates/app-runtime" }
 app-ui = { path = "crates/app-ui" }
 app-capture = { path = "crates/app-capture" }
+app-content = { path = "crates/app-content" }
+app-kit = { path = "crates/app-kit" }
 chrome-controls = { path = "crates/chrome-controls" }
 video-export = { path = "crates/video-export" }
+video-plan = { path = "crates/video-plan" }
 scene-controls = { path = "crates/scene-controls" }
 scene-marks = { path = "crates/scene-marks" }
 scene-style = { path = "crates/scene-style" }
@@ -92,6 +96,7 @@ engine-sites = { path = "crates/engine-sites" }
 product-codec = { path = "crates/product-codec" }
 content-witness = { path = "crates/content-witness" }
 content-art = { path = "crates/content-art" }
+map-keys = { path = "crates/map-keys" }
 map-products = { path = "crates/map-products" }
 map-content = { path = "crates/map-content" }
 viewer-counter-kit = { path = "crates/viewer-counter-kit" }
@@ -120,6 +125,7 @@ engagement-fold = { path = "crates/engagement-fold" }
 viewer-gpu = { path = "crates/viewer-gpu" }
 viewer-native-gui = { path = "crates/viewer-native-gui" }
 viewer-chrome = { path = "crates/viewer-chrome" }
+viewer-frame = { path = "crates/viewer-frame" }
 viewer-tooltip = { path = "crates/viewer-tooltip" }
 viewer-runtime = { path = "crates/viewer-runtime" }
 viewer-unit-reads = { path = "crates/viewer-unit-reads" }
@@ -141,9 +147,6 @@ recording = { path = "crates/recording" }
 recording-facts = { path = "crates/recording-facts" }
 recording-identities = { path = "crates/recording-identities" }
 replay-derive = { path = "crates/replay-derive" }
-replay-spool = { path = "crates/replay-spool" }
-replay-spool-core = { path = "crates/replay-spool-core" }
-replay-spool-derive = { path = "crates/replay-spool-derive" }
 weather-period = { path = "crates/weather-period" }
 recorder-oracle-weather = { path = "crates/recorder-oracle-weather" }
 recorder-oracle-wars = { path = "crates/recorder-oracle-wars" }
@@ -209,10 +212,11 @@ collector-air-histories = { path = "crates/collector-air-histories", default-fea
 collector-air-relations = { path = "crates/collector-air-relations", default-features = false }
 collector-air-records = { path = "crates/collector-air-records", default-features = false }
 collector-air-sorties = { path = "crates/collector-air-sorties", default-features = false }
+collector-unit-inputs = { path = "crates/collector-unit-inputs" }
+collector-orders = { path = "crates/collector-orders" }
 collector-output = { path = "crates/collector-output", default-features = false }
 collector-new-divisions = { path = "crates/collector-new-divisions", default-features = false }
 collector-naval-counters = { path = "crates/collector-naval-counters", default-features = false }
-collector-division-parts = { path = "crates/collector-division-parts", default-features = false }
 collector-naval-movement = { path = "crates/collector-naval-movement", default-features = false }
 collector-army-icons = { path = "crates/collector-army-icons", default-features = false }
 collector-war-overview = { path = "crates/collector-war-overview", default-features = false }
@@ -248,7 +252,6 @@ collector-projection = { path = "crates/collector-projection" }
 collector-raw = { path = "crates/collector-raw" }
 collector-memory = { path = "crates/collector-memory" }
 collector-logistics = { path = "crates/collector-logistics" }
-collector-lifetime = { path = "crates/collector-lifetime" }
 collector-metadata = { path = "crates/collector-metadata" }
 collector-snapshots = { path = "crates/collector-snapshots" }
 collector-certificates = { path = "crates/collector-certificates" }
@@ -276,13 +279,14 @@ collector-capture = { path = "crates/collector-capture", default-features = fals
 collector-map-capture = { path = "crates/collector-map-capture", default-features = false }
 collector-player-commands = { path = "crates/collector-player-commands", default-features = false }
 collector-spool = { path = "crates/collector-spool", default-features = false }
-collector-runtime = { path = "crates/collector-runtime", default-features = false }
 collector-workers = { path = "crates/collector-workers", default-features = false }
 blake3 = "1"
 bytemuck = "1"
 dashboard-core = { path = "crates/dashboard-core" }
 dashboard-effects = { path = "crates/dashboard-effects" }
 dashboard-text = { path = "crates/dashboard-text" }
+dashboard-tables = { path = "crates/dashboard-tables" }
+aircraft-catalogue = { path = "crates/aircraft-catalogue" }
 engine-mutations = { path = "crates/engine-mutations" }
 engine-focus = { path = "crates/engine-focus" }
 engine-events = { path = "crates/engine-events" }
@@ -337,14 +341,15 @@ widget-card = { path = "crates/widget-card" }
 engine-allocation = { path = "crates/engine-allocation" }
 engine-heap = { path = "crates/engine-heap" }
 engine-executable = { path = "crates/engine-executable" }
+engine-availability = { path = "crates/engine-availability" }
+engine-build = { path = "crates/engine-build" }
+engine-rva = { path = "crates/engine-rva" }
 synthetic-game = { path = "crates/synthetic-game" }
 engine-reference-values = { path = "crates/engine-reference-values" }
 content-reader-raids = { path = "crates/content-reader-raids" }
 content-reader-weather = { path = "crates/content-reader-weather" }
 content-reader-sound = { path = "crates/content-reader-sound" }
 content-reader-equipment-graphics = { path = "crates/content-reader-equipment-graphics" }
-content-reader-country-names = { path = "crates/content-reader-country-names" }
-content-reader-country-tags = { path = "crates/content-reader-country-tags" }
 content-reader-wargoals = { path = "crates/content-reader-wargoals" }
 content-reader-unit-path = { path = "crates/content-reader-unit-path" }
 content-reader-states = { path = "crates/content-reader-states" }
@@ -356,6 +361,7 @@ content-reader-province-area = { path = "crates/content-reader-province-area" }
 content-reader-naval-path = { path = "crates/content-reader-naval-path" }
 content-reader-naval-combat-defines = { path = "crates/content-reader-naval-combat-defines" }
 content-reader-localisation = { path = "crates/content-reader-localisation" }
+localisation-lookup = { path = "crates/localisation-lookup" }
 content-reader-gfx = { path = "crates/content-reader-gfx" }
 content-reader-focus = { path = "crates/content-reader-focus" }
 content-reader-events = { path = "crates/content-reader-events" }
@@ -388,12 +394,12 @@ platform = { path = "crates/platform" }
 replay = { path = "crates/replay" }
 replay-live = { path = "crates/replay-live" }
 replay-settings = { path = "crates/replay-settings" }
-replay-branches = { path = "crates/replay-branches" }
 replay-recording = { path = "crates/replay-recording" }
 replay-journal = { path = "crates/replay-journal" }
 replay-capture-spool = { path = "crates/replay-capture-spool" }
 replay-files = { path = "crates/replay-files" }
 replay-looks = { path = "crates/replay-looks" }
+replay-country-names = { path = "crates/replay-country-names" }
 recorder-derive = { path = "crates/recorder-derive" }
 recorder-derive-air = { path = "crates/recorder-derive-air" }
 recorder-derive-economy = { path = "crates/recorder-derive-economy" }
@@ -405,20 +411,8 @@ recorder-derive-politics = { path = "crates/recorder-derive-politics" }
 recorder-derive-world = { path = "crates/recorder-derive-world" }
 app-update = { path = "crates/app-update" }
 replay-data = { path = "crates/replay-data" }
-replay-rows = { path = "crates/replay-rows" }
-replay-rows-world = { path = "crates/replay-rows-world" }
-replay-rows-events = { path = "crates/replay-rows-events" }
-replay-rows-air = { path = "crates/replay-rows-air" }
-replay-rows-naval = { path = "crates/replay-rows-naval" }
 replay-rows-weather = { path = "crates/replay-rows-weather" }
-replay-rows-land = { path = "crates/replay-rows-land" }
-replay-rows-presentation = { path = "crates/replay-rows-presentation" }
-replay-rows-wars = { path = "crates/replay-rows-wars" }
-replay-rows-economy = { path = "crates/replay-rows-economy" }
-replay-rows-projects = { path = "crates/replay-rows-projects" }
-replay-rows-intelligence = { path = "crates/replay-rows-intelligence" }
 replay-rows-politics = { path = "crates/replay-rows-politics" }
-replay-rows-derived = { path = "crates/replay-rows-derived" }
 replay-identity = { path = "crates/replay-identity" }
 libc = "0.2.189"
 libloading = "0.9.1"
@@ -558,6 +552,11 @@ opt-level = 0
 [profile.dev-app.package.viewer-tooltip]
 opt-level = 0
 
+[profile.test-app]
+inherits = "dev-app"
+debug-assertions = true
+overflow-checks = true
+
 [profile.release-lto]
 inherits = "release"
 lto = "thin"
@@ -620,9 +619,6 @@ debug = "line-tables-only"
 debug = "line-tables-only"
 
 [profile.release-lto.package.collector-spool]
-debug = "line-tables-only"
-
-[profile.release-lto.package.collector-runtime]
 debug = "line-tables-only"
 
 [profile.release-lto.package.collector-workers]

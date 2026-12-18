@@ -72,7 +72,7 @@ impl Captured {
         &mut self,
         memory: &impl Memory,
         base: usize,
-        sources: super::production::Sources<'_, DivisionSource>,
+        sources: super::table_capture::Sources<'_, DivisionSource>,
         seeds: Option<&[carmy::DivisionSeed]>,
     ) -> [u64; N] {
         let _reads = crate::read_accounting::table(TABLES[0]);

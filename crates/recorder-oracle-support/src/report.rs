@@ -4,9 +4,8 @@ use std::{
 };
 
 use content_reader_save::Decimal;
-use replay::campaign::recorded::Recorded as Recording;
 use replay_data::{
-    BranchId, Hour, display::Step, identity::SampleBoundary, rows::TableId, rows::TableRows,
+    Hour, display::Step, identity::SampleBoundary, rows::TableId, rows::TableRows,
 };
 use replay_frame::{frame::DecodedFrame, frame::TableView};
 
@@ -53,31 +52,6 @@ pub fn daily_read(frame: &DecodedFrame, table: TableId) -> bool {
     frame.tables[table.index()].sampled_at() == Some(frame.hour) || frame.metrics.table_ns[table.index()] != 0
 }
 
-pub fn last_read_hours(
-    replay: &Recording,
-    branch: BranchId,
-    hour: Hour,
-) -> io::Result<BTreeMap<TableId, Hour>> {
-    let daily = TableId::ALL
-        .into_iter()
-        .filter(|&table| {
-            matches!(
-                replay_data::cadence::cadence(table),
-                replay_data::cadence::Cadence::Daily(_)
-            )
-        })
-        .collect::<Vec<_>>();
-    let mut last = BTreeMap::new();
-    if let replay::campaign::SeekResult::Frame(frame) = replay.seek_selected(branch, hour, Some(&daily))? {
-        for &table in &daily {
-            if let Some(read) = frame.tables[table.index()].sampled_at() {
-                last.insert(table, read);
-            }
-        }
-    }
-    Ok(last)
-}
-
 pub fn retired_table(table: TableId) -> bool {
     replay_data::format::FormatVersion::CURRENT
         .table_refusal(table)
@@ -96,8 +70,8 @@ pub fn recorded_table_counts(frame: &DecodedFrame) -> BTreeMap<TableId, Result<u
         .collect()
 }
 
-pub fn is_load_hour(branch: &replay_frame::branches::BranchStart, hour: Hour) -> bool {
-    branch.reason == replay_frame::branches::BranchReason::LoadSignal
+pub fn is_load_hour(branch: &replay_recording::branches::BranchStart, hour: Hour) -> bool {
+    branch.reason == replay_recording::branches::BranchReason::LoadSignal
         && branch.loaded_hour == Some(hour)
         && branch.first_hour == hour
 }
@@ -203,7 +177,7 @@ impl Report {
             .and_then(|reads| reads.warning())
     }
 
-    pub fn set_load_hour(&mut self, branch: &replay_frame::branches::BranchStart) {
+    pub fn set_load_hour(&mut self, branch: &replay_recording::branches::BranchStart) {
         self.load_hour = is_load_hour(branch, self.hour);
     }
 

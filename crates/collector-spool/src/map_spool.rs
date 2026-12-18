@@ -1356,7 +1356,7 @@ mod ship_names_tests {
         word(
             &mut bytes,
             EQUIPMENT,
-            engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64,
+            engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64,
         );
         word(
             &mut bytes,

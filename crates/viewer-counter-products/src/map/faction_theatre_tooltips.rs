@@ -1,6 +1,5 @@
 use viewer_foundation::tables::whole_rows;
 use super::counter_content;
-use content_reader_country_names::country_names::CountryNames;
 use content_reader_localisation::localisation::{Argument as Arg, Localisation};
 use content_reader_regions::regions::StrategicRegion;
 use replay_data::rows::{FactionTheatreRow, Recorded, tables};
@@ -107,7 +106,7 @@ pub fn facts(
         .require("FactionTheatres.countries")
         .and_then(|raws| raws.iter().map(|&raw| slot(raw)).collect::<Fact<Vec<_>>>());
     let wanted: Vec<u32> = owner.iter().copied().chain(countries.iter().flatten().copied()).collect();
-    let names = (!wanted.is_empty()).then(|| CountryNames::read_selected(frame, loc, wanted));
+    let names = (!wanted.is_empty()).then(|| replay_country_names::read_selected(frame, loc, wanted));
     let country = |slot: u32| -> Fact<Country> {
         let names = names.as_ref().ok_or("no country names were read")?;
         let tag = names

@@ -1,4 +1,4 @@
-use replay_recording::schema::schema;
+use replay_journal::schema::schema;
 use replay_columnar::{
     manifest::Status,
     state::Kind,
@@ -352,10 +352,10 @@ fn journal_mode(args: &[String]) -> io::Result<()> {
     let columns: Vec<usize> = kinds.iter().map(Vec::len).collect();
     let digested: Vec<usize> = (0..kinds.len()).filter(|table| !derived.contains(table)).collect();
     let archive = Archive::default();
-    let mut store = Store::new(kinds.clone(), replay_recording::schema::keeps_last().to_vec());
+    let mut store = Store::new(kinds.clone(), replay_journal::schema::keeps_last().to_vec());
     store.declare_logs(&replay_data::rows::logs())?;
     store.read_strings_from(Box::new(archive.clone()));
-    let mut adapter = Adapter::leaving(&derived, replay_recording::schema::names());
+    let mut adapter = Adapter::leaving(&derived, replay_journal::schema::names());
     let mut digests: Vec<TableDigest> = (0..kinds.len()).map(TableDigest::for_table).map(TableDigest::at_run_start).collect();
     let mut out = io::BufWriter::new(io::stdout().lock());
     let mut whole = blake3::Hasher::new();

@@ -1,16 +1,8 @@
-
-use engine_sites::Rva;
-pub const VTABLE_RVA: Rva = Rva(0x2a4b900);
-pub const STATUS: usize = 0x08;
-pub const PROGRESS_AVAILABLE_STATUS: u32 = 1;
-pub const PROGRESS: usize = 0x10;
-pub const TOTAL_PROGRESS: usize = 0x18;
-pub const PRODUCED_EQUIPMENT_POOL: usize = 0x20;
-pub const FIXED_POINT_SCALE: i64 = 100_000;
+pub use engine_native_parts::cupgrade_delivery_layout::*;
 
 use engine_native_memory::{Memory, cpdx_array::Array, read};
 use engine_native::cequipment_variant::pool as cequipment_variant_pool;
-use engine_native_parts::equipment_entry;
+use engine_native::equipment_entry;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
@@ -152,7 +144,7 @@ pub(crate) fn produced_row(
         army: parent.1,
         delivery_ordinal: parent.2,
         ordinal,
-        equipment: engine_native_parts::equipment_variant_identity::identity(memory, base, pointer)?,
+        equipment: engine_native::equipment_variant_identity::identity(memory, base, pointer)?,
         amount_raw: i64::from_le_bytes(bytes[8..16].try_into().unwrap()),
     })
 }

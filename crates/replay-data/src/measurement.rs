@@ -1,5 +1,5 @@
 use crate::rows::{TABLE_COUNT, TableId};
-pub use replay_rows::measurement::*;
+pub use crate::kit::measurement::*;
 
 impl Table for TableId {
     fn position(self) -> usize {
@@ -11,13 +11,13 @@ impl Table for TableId {
 }
 
 pub fn enable() {
-    replay_rows::measurement::enable(TABLE_COUNT);
+    crate::kit::measurement::enable(TABLE_COUNT);
 }
 
 pub fn snapshot() -> Vec<(Option<TableId>, Vec<(&'static str, u64)>)> {
-    replay_rows::measurement::snapshot()
+    crate::kit::measurement::snapshot()
 }
 
 pub fn source_masks() -> Vec<(TableId, TableId, u64)> {
-    replay_rows::measurement::source_masks()
+    crate::kit::measurement::source_masks()
 }

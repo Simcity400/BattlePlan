@@ -528,7 +528,7 @@ fn walk_air_part(job: &mut AirWingJob, memory: &impl Memory, ctx: AirWingCopyCon
     let score_ticks = std::cell::Cell::new([0_u64; 2]);
     let score = std::cell::RefCell::new(&mut job.game_score);
     let mut map_len = 0;
-    let mut fuel_references = engine_native_parts::creference_registry::ScopedResolver::new(ctx.base);
+    let mut fuel_references = engine_native::creference_registry::ScopedResolver::new(ctx.base);
     let mut variant_memo = super::VariantMemo::new();
     let map_rows = engine_native_memory::walk::Buffer::Growing(&mut job.map_rows);
     let sources = engine_native_memory::walk::Buffer::Growing(&mut job.sources);

@@ -16,9 +16,9 @@ content-reader-key-names.workspace = true
 content-reader-layers.workspace = true
 content-reader-parser.workspace = true
 engine-reference-values.workspace = true
-replay.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
+replay-recording.workspace = true
 content-reader-save.workspace = true
 
 [lints]

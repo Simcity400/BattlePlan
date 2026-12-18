@@ -1,3 +1,4 @@
+pub use engine_native_parts::naval_mission_inputs_layout::*;
 use engine_native::ctask_force::mission_layout::{
     CHARACTER_UNIT_LEADER,
     CHARACTER_UNIT_LEADER_REFERENCE,
@@ -28,11 +29,8 @@ use engine_native::{
     cunit,
     cweather_manager::{self, region_weather as sweather_per_region},
 };
-use engine_native_parts::{
-    cnaval_mission,
-    cnavy_leader,
-    modifier_accumulator::self as accumulator,
-};
+use engine_native_parts::{cnaval_mission, cnavy_leader};
+use engine_native::modifier_accumulator::self as accumulator;
 use engine_native_memory::modifier_cache::Value;
 use crate::cstrategic_navy;
 use engine_executable::modifier_keys as keys;
@@ -58,26 +56,13 @@ pub use engine_executable::native_values::naval_missions::{COUNTRY_KEYS, ESCORT,
 
 pub const MISSION_KINDS: [u32; 4] = [2, RAIDING, ESCORT, 9];
 
-pub const HUBS: usize = 0x170;
-
-pub const STAT_RAIDING: usize = 0x1f8;
-
 #[cfg(any(test, feature = "test-support"))]
 pub const FLEET_LEADER: usize = cfleet::LEADER;
 
-
-pub const MISSION_OWNER: usize = 0x10;
-pub const MISSION_CONVOYS: usize = 0x40;
-pub const MISSION_RANGE_FLEET: usize = 0xf0;
-pub const MISSION_RANGE: usize = 0xf8;
-
-pub const PRESENCE: usize = 0x148;
-pub const PRESENCE_ENTRIES: usize = PRESENCE + 0x08;
 const PRESENCE_MASK: usize = PRESENCE + 0x14;
 const PRESENCE_PROBE: usize = PRESENCE + 0x18;
 const PRESENCE_STRIDE: usize = 0x28;
 const PRESENCE_HASH: u32 = 0x045d_9f3b;
-pub const PRESENCE_WINDOW: usize = 0x2d0;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Operands {
@@ -116,12 +101,11 @@ const RAID_SPOTTING: usize = 0x80;
 const RAID_TARGETS: usize = 0x90;
 const RAID_REGION: usize = 0xe8;
 
-
 pub fn read_raiding_grid(
     memory: &impl Memory,
     base: usize,
     visit: cfleet::TaskForceVisit,
-    resolver: &mut engine_native_parts::creference_registry::ScopedResolver,
+    resolver: &mut engine_native::creference_registry::ScopedResolver,
 ) -> Option<RaidingGrid> {
     if visit.kind != RAIDING {
         return None;
@@ -138,7 +122,7 @@ pub fn read_raiding_grid(
             if pointer == 0 {
                 Some(0)
             } else {
-                engine_native_parts::cstrategic_region::id(memory, base, pointer as usize)
+                engine_native::cstrategic_region::id(memory, base, pointer as usize)
                     .ok()
                     .flatten()
             }
@@ -281,7 +265,6 @@ pub(crate) fn read_task_force_transport_observed(memory: &impl Memory, base: usi
     read_task_force_transport_observed_buffer(memory, base, visit, engine_native_memory::walk::Buffer::Growing(headquarters), original_header, original_owner)
 }
 
-
 pub fn read_task_force_transport_observed_buffer(
     memory: &impl Memory,
     base: usize,
@@ -401,7 +384,7 @@ pub fn read_task_force_transport_observed_buffer_with_stats(
             return Err("task-force location unreadable");
         }
         let region = u64::from_le_bytes(region_bytes);
-        row.region = engine_native_parts::cstrategic_region::id(memory, base, region as usize)?
+        row.region = engine_native::cstrategic_region::id(memory, base, region as usize)?
             .ok_or("task-force location has no strategic region")?;
         if !local_modifiers_copied {
             return Err("modifier accumulator header unreadable or invalid");

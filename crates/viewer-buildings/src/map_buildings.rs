@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 use viewer_foundation::building_facts::{SlotAdmission, admit_slot, is_floating_harbor_slot};
-use dashboard_text::table_access::Refusals;
+use dashboard_tables::table_access::Refusals;
 
 use content_reader_layers::ResolvedLayers;
 use content_reader_key_names::buildings::{BuildingType, Buildings, Slot};
@@ -31,7 +31,7 @@ pub use floating::HarbourCounts;
 pub use incremental::BuildingsBase;
 use incremental::{Chunked, Tally};
 
-use dashboard_text::table_access::{TokenKeys, TokenNames};
+use dashboard_tables::table_access::{TokenKeys, TokenNames};
 use viewer_models::{
     entity_animation::{BUILDING_DAMAGED, BUILDING_IDLE},
     ModelInstance,
@@ -1195,7 +1195,7 @@ impl MapBuildingAssets {
         city: &CityTerrain<'_>,
         bank: &Arc<BitMask>,
         base: Option<&BuildingsBase>,
-        spans: &mut viewer_runtime::profiling::BuilderSpans,
+        spans: &mut viewer_gpu::profiling::BuilderSpans,
     ) -> io::Result<(PreparedBuildings, MapBuildingSummary, BuildingsBase)> {
         self.field_patched_bound(input, vision, city, Some(bank), base, spans)
     }
@@ -1207,7 +1207,7 @@ impl MapBuildingAssets {
         city: &CityTerrain<'_>,
         bank: Option<&Arc<BitMask>>,
         base: Option<&BuildingsBase>,
-        spans: &mut viewer_runtime::profiling::BuilderSpans,
+        spans: &mut viewer_gpu::profiling::BuilderSpans,
     ) -> io::Result<(PreparedBuildings, MapBuildingSummary, BuildingsBase)> {
         let bank = bank
             .map(|bank| incremental::CityBank::new(city, bank))
@@ -1233,7 +1233,7 @@ impl MapBuildingAssets {
         city: &CityTerrain<'_>,
         shared_city: Option<&map_display_data::retained::Retained<Vec<bool>>>,
         base: Result<&BuildingsBase, &'static str>,
-        spans: &mut viewer_runtime::profiling::BuilderSpans,
+        spans: &mut viewer_gpu::profiling::BuilderSpans,
     ) -> io::Result<incremental::Built> {
         let frame = input.frame();
         let tokens = spans.measure("buildings.tokens", |_| {
@@ -1814,7 +1814,7 @@ impl MapBuildingAssets {
     }
 
     pub fn token_class(&self, token: u32, literal: Option<Option<&[u8]>>, lexical_complete: bool) -> TokenClass {
-        use dashboard_text::table_access::TokenError;
+        use dashboard_tables::table_access::TokenError;
         let unnamed = |error: TokenError| TokenClass::Refused { reason: error.to_string(), unnamed: true };
         if token == 0 {
             return unnamed(TokenError::Rejected);

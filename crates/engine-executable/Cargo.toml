@@ -17,6 +17,8 @@ path = "src/bin/executable-tables-check.rs"
 test-support = []
 
 [dependencies]
+engine-availability.workspace = true
+engine-build.workspace = true
 engine-reference-values.workspace = true
 job-priority.workspace = true
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info"] }

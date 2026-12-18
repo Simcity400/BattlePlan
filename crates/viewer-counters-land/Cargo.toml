@@ -23,6 +23,6 @@ viewer-unit-reads.workspace = true
 replay-data.workspace = true
 replay-derive.workspace = true
 replay-frame.workspace = true
-dashboard-text.workspace = true
+dashboard-tables.workspace = true
 [lints]
 workspace = true

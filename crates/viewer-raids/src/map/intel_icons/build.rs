@@ -1,7 +1,7 @@
 
 use super::values::{self, ONE};
 use super::*;
-use content_reader_country_names::country_names::CountryNames;
+use replay_country_names::country_names::CountryNames;
 use content_reader_localisation::localisation::Argument as Arg;
 use replay_data::{
     rows::CharacterOperativeRow, rows::PORTRAIT_LARGE, rows::ProvinceRow, rows::Recorded,
@@ -210,7 +210,7 @@ impl<'h, 'f> Hour<'h, 'f> {
             _ => report.note("operation entries are withheld: AgencyOperationBuffers has no shared client snapshot"),
         }
         let shared = Shared {
-            names: CountryNames::read_selected(frame, self.localisation, named),
+            names: replay_country_names::read_selected(frame, self.localisation, named),
             root_out: self.root_out_stacks(&tables),
             missions: super::missions::Inputs::new(self, &tables),
             tables,
@@ -723,7 +723,7 @@ impl<'h, 'f> Hour<'h, 'f> {
                     .into_iter()
                     .find(|(handle, _)| *handle == row.id)
                     .ok_or("the operative is not among its target's recorded counteroperatives")?;
-                Ok(content_reader_parser::fixed5::fixed5_to_string(contribution.1, 2))
+                Ok(game_base::fixed5::fixed5_to_string(contribution.1, 2))
             }
             ROOT_OUT => {
                 let key = (

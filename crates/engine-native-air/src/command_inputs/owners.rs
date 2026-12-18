@@ -1,6 +1,6 @@
 use engine_native_memory::{Memory, cpdx_array::Array, read};
 use engine_native::{ccountry, cgame_state};
-use engine_native_parts::creference_registry::HeaderResolver;
+use engine_native::creference_registry::HeaderResolver;
 use engine_executable::executable_tables::commands::{Object, Source, Target};
 use engine_sites::{Rva, after_strength};
 use std::io;
@@ -362,7 +362,8 @@ impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
     }
 
     fn building(&self, index: u32, state: u32) -> Result<Option<u32>, &'static str> {
-        use engine_native_parts::{cbuilding, cbuilding_database as database};
+        use engine_native::cbuilding;
+        use engine_native_parts::cbuilding_database as database;
         use engine_native::cprovince::buildings as status;
         if field::<u64>(self.memory, global(self.base, database::SINGLETON_RVA)?, 0)? as usize
             != self.inputs.building_database
@@ -658,10 +659,8 @@ mod tests {
         }
 
         fn references(&mut self, table: usize, references: &[(u64, usize)]) {
-            use engine_native_parts::{
-                creference_registry as registry,
-                reference_bucket as bucket,
-            };
+            use engine_native::creference_registry as registry;
+            use engine_native_parts::reference_bucket as bucket;
             let kind = references[0].0 as u32;
             assert!(kind < registry::LOW_ROOT_COUNT);
             let entries = table + 0x100;
@@ -948,14 +947,14 @@ mod tests {
         memory.put(0xa000, &0xb000u64.to_le_bytes());
         memory.put(
             0xb000,
-            &((base + engine_native_parts::cbuilding::VTABLE_RVA.0) as u64).to_le_bytes(),
+            &((base + engine_native::cbuilding::VTABLE_RVA.0) as u64).to_le_bytes(),
         );
         memory.put(
-            0xb000 + engine_native_parts::cbuilding::BUILDING_STATUS,
+            0xb000 + engine_native::cbuilding::BUILDING_STATUS,
             &(status as u64).to_le_bytes(),
         );
         memory.put(
-            0xb000 + engine_native_parts::cbuilding::TEMPLATE,
+            0xb000 + engine_native::cbuilding::TEMPLATE,
             &0x5000u64.to_le_bytes(),
         );
         memory.put(

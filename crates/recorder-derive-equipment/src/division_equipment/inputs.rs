@@ -31,7 +31,7 @@ fn row<R: RowCodec>(hour: &Hour<'_>, table: TableId, slot: u32, mask: u64) -> io
     let held = hour.table(table);
     let key = held.key(slot).ok_or_else(|| forces::invalid(format!("{table:?} slot {slot} holds no row")))?;
     let format = FormatVersion::CURRENT.version();
-    R::from_wire_fields(key, mask, &mut |column| replay_frame::frame::field(&held, slot, column, format))
+    R::from_wire_fields(key, mask, &mut |column| recording::columns::field(&held, slot, column, format))
 }
 
 fn keyed<R: RowCodec>(hour: &Hour<'_>, table: TableId, key: u128, mask: u64) -> io::Result<Option<R>> {

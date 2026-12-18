@@ -18,7 +18,7 @@ use std::{
     },
 };
 use viewer_counter_kit::type_tint;
-use viewer_counters::counters::CounterContent;
+use viewer_counter_kit::CounterMap;
 use viewer_counters_land::gun_layers::{GunPlaced, GunRoute, LayeredGuns};
 use viewer_counters_land::gun_members::{Gun, GunFields, GunGround, GunJoins, gun_member, gun_name};
 use viewer_gpu::camera::Pose;
@@ -28,26 +28,38 @@ use viewer_foundation::{
     movement_timing::MovementContent,
 };
 use viewer_unit_reads::railway_gun_counter::{GunOperands, RailStatus};
-use dashboard_text::table_access::{TokenError, TokenKeys};
+use dashboard_tables::table_access::{TokenError, TokenKeys};
 
 pub type Hostility = BTreeMap<u64, Result<bool, &'static str>>;
 
 pub struct Content {
-    counters: Option<Arc<CounterContent>>,
+    anchors: Arc<BTreeMap<(u32, u32), [f32; 3]>>,
+    default_anchors: Arc<BTreeMap<u32, [f32; 3]>>,
+    icons_cutoff: f32,
     land: Box<dyn Fn(u32) -> bool + Send + Sync>,
     movement: Option<Arc<MovementContent>>,
     subunits: Result<TokenKeys, String>,
 }
 
 impl Content {
-    pub fn new(counters: Arc<CounterContent>, map: Arc<MapData>, movement: Option<Arc<MovementContent>>) -> Self {
+    pub fn new(counters: &CounterMap, map: Arc<MapData>, movement: Option<Arc<MovementContent>>) -> Self {
         let subunits = counters.subunit_tokens.clone();
-        Self { counters: Some(counters), land: Box::new(move |province| GunGround::land_of(&map)(province)), movement, subunits }
+        Self {
+            anchors: Arc::clone(&counters.anchors),
+            default_anchors: Arc::clone(&counters.default_anchors),
+            icons_cutoff: counters.defines.icons_cutoff,
+            land: Box::new(move |province| GunGround::land_of(&map)(province)),
+            movement,
+            subunits,
+        }
     }
 
-
     fn icons_cutoff(&self) -> f32 {
-        self.counters.as_ref().map_or(f32::INFINITY, |counters| counters.defines.icons_cutoff)
+        self.icons_cutoff
+    }
+
+    fn anchor(&self, province: u32, kind: u32) -> Option<[f32; 3]> {
+        viewer_unit_reads::counter_anchors::stack_anchor(&self.anchors, &self.default_anchors, province, kind)
     }
 }
 
@@ -502,7 +514,7 @@ impl GunCounters {
             self.phases[2].0 += 1;
         }
         let content = &self.content;
-        let anchor = |id: u32, kind: u32| content.counters.as_ref().and_then(|counters| counters.anchor(id, kind));
+        let anchor = |id: u32, kind: u32| content.anchor(id, kind);
         let ground = GunGround { anchor: &anchor, land: &*content.land, movement: content.movement.as_deref() };
         let joins = Joins { tables, columns, vision: seen.0, relations: seen.1, hostility: seen.2, names: &self.names, on_rail: Flag::new(false) };
         let gun = gun_member(&fields, ground, &joins);
@@ -623,6 +635,8 @@ impl GunCounters {
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
+
+impl<S: viewer_layer_core::layers::Stage> viewer_layer_core::layers::Draw<S> for GunCounters {}
 
 impl Layer for GunCounters {
     fn held_viewer(&self) -> Option<u32> {

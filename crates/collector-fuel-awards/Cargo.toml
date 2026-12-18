@@ -1,3 +1,4 @@
+
 [package]
 name = "collector-fuel-awards"
 version.workspace = true
@@ -10,7 +11,7 @@ license.workspace = true
 doctest = false
 
 [features]
-test-support = ["collector-extended-support/test-support", "collector-hooks/test-support", "collector-lifetime/test-support", "collector-observers/test-support", "collector-primitives/test-support", "collector-timing/test-support"]
+test-support = ["collector-extended-support/test-support", "collector-hooks/test-support", "collector-primitives/test-support", "collector-observers/test-support", "collector-timing/test-support"]
 callback_profile = []
 
 [dependencies]
@@ -21,10 +22,10 @@ engine-native.workspace = true
 engine-sites.workspace = true
 replay-data.workspace = true
 replay-frame = { workspace = true, features = ["capture"] }
+replay-recording.workspace = true
 serde = { workspace = true, features = ["derive"] }
 collector-extended-support.workspace = true
 collector-hooks.workspace = true
-collector-lifetime.workspace = true
 collector-observers.workspace = true
 collector-primitives.workspace = true
 collector-status.workspace = true
@@ -36,7 +37,6 @@ engine-native-parts.workspace = true
 collector-test-support.workspace = true
 collector-extended-support = { workspace = true, features = ["test-support"] }
 collector-hooks = { workspace = true, features = ["test-support"] }
-collector-lifetime = { workspace = true, features = ["test-support"] }
 collector-observers = { workspace = true, features = ["default", "test-support"] }
 collector-primitives = { workspace = true, features = ["test-support"] }
 collector-timing = { workspace = true, features = ["test-support"] }

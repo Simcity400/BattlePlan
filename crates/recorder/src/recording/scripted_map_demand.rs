@@ -79,7 +79,7 @@ pub(super) fn read(layers: &ResolvedLayers, language: &str) -> io::Result<serde_
     let mut victory_point = false;
     if !modes.modes.is_empty() {
         let localisation = content_reader_localisation::localisation::read(layers, language)?;
-        let scripted = content_reader_scripted_localisation::scripted_localisation::names(layers)?;
+        let scripted = content_reader_scripted_localisation::scripted_localisation::names(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))?;
         let mut pending = modes
             .modes
             .iter()

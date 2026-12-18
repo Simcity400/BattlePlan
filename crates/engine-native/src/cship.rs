@@ -1,9 +1,10 @@
 pub mod modifier_sources;
 
 use engine_native_memory::{
-    Memory, memory::{PosternLayout, postern_fields}, msvc_string::Descriptor, read, recent::Recent,
+    Memory, memory::{postern_fields}, msvc_string::Descriptor, read, recent::Recent,
 };
-use engine_native_parts::cequipment_type;
+use crate::postern_layout::PosternLayout;
+use crate::cequipment_type;
 use crate::{
     cequipment_variant::{self, pool as cequipment_variant_pool},
     cname_group_member,
@@ -37,7 +38,7 @@ pub const SUNK_CONVOYS: usize = 0x3c;
 pub const EQUIPMENT_POOL: usize = 0x40;
 pub const CLASS_DATABASE_ID: usize = 0x88;
 pub const SUBUNIT_DEFINITION: usize = 0x80;
-pub const SUBUNIT_INDEX: usize = SUBUNIT_DEFINITION + engine_native_parts::csub_unit_definition::DATABASE_INDEX;
+pub const SUBUNIT_INDEX: usize = SUBUNIT_DEFINITION + crate::csub_unit_definition::DATABASE_INDEX;
 pub const DEFINITION: usize = 0x98;
 pub const CATEGORY: usize = 0xe0;
 pub const FALLBACK_SPRITE: usize = 0xe8;
@@ -45,7 +46,7 @@ pub const FORMATION_FLAGS: usize = 0x628;
 pub const DEFINITION_VALID: usize = 0x90;
 pub const MAXIMUM_STRENGTH: usize = 0x308;
 pub const MAXIMUM_SPEED: usize =
-    SUBUNIT_DEFINITION + engine_native_parts::csub_unit_definition::MAXIMUM_SPEED;
+    SUBUNIT_DEFINITION + crate::csub_unit_definition::MAXIMUM_SPEED;
 pub const BASE_ORGANISATION: usize = 0x300;
 pub const CARRIER_AIR_BASE: usize = 0x730;
 pub const ANTI_AIR_BASE: usize = 0x218;
@@ -375,8 +376,8 @@ fn read_model_observed_inner(
         {
             return Err("ship model variant fields unreadable");
         }
-        row.variant = engine_native_parts::equipment_variant_identity::identity_from_header(
-            engine_sites::at(base, engine_native_parts::equipment_variant_identity::VTABLE_RVA)
+        row.variant = crate::equipment_variant_identity::identity_from_header(
+            engine_sites::at(base, crate::equipment_variant_identity::VTABLE_RVA)
                 .ok_or("ship model module overflow")?,
             identity,
         )?;
@@ -442,7 +443,7 @@ pub fn read_model_subunit_index(
         .filter(|_| pointer != 0)
         .ok_or("ship subunit address overflow")?;
     let header = read::<[u8; 12]>(memory, definition).ok_or("ship subunit identity unreadable")?;
-    let expected = engine_sites::at(base, engine_native_parts::csub_unit_definition::VTABLE_RVA)
+    let expected = engine_sites::at(base, crate::csub_unit_definition::VTABLE_RVA)
         .ok_or("ship subunit module overflow")? as u64;
     if u64::from_le_bytes(header[..8].try_into().unwrap()) != expected
         || u32::from_le_bytes(header[8..].try_into().unwrap()) != source.class_id as u32
@@ -817,7 +818,7 @@ pub struct OrganisationMemo {
     doctrine_keys: modifier_sources::DoctrineKeys,
     weather: Option<OrganisationWeather>,
     weather_cache: WeatherCache,
-    definitions: engine_native_parts::modifier_definition::DefinitionMemo,
+    definitions: crate::modifier_definition::DefinitionMemo,
     own: Option<(usize, OrganisationOperands)>,
     modifier_guards: [Option<u16>; 1 << ORGANISATION_KEYS.len()],
 }
@@ -987,7 +988,7 @@ pub fn organisation_modifier_guard_matches(
     let mut current = 0;
     for (index, key) in ORGANISATION_KEYS.into_iter().enumerate() {
         if guard >> (index * 2) & 3 != 0 {
-            let (_, flags) = engine_native_parts::modifier_definition::effective_observed_memo(
+            let (_, flags) = crate::modifier_definition::effective_observed_memo(
                 memory,
                 base,
                 key,
@@ -1089,7 +1090,7 @@ fn read_organisation_weather_memo(
     memory: &impl Memory,
     base: usize,
     sources: [usize; 5],
-    definitions: &engine_native_parts::modifier_definition::DefinitionMemo,
+    definitions: &crate::modifier_definition::DefinitionMemo,
     cache: &mut WeatherCache,
     factor: impl FnOnce() -> Result<i64, &'static str>,
 ) -> Result<(OrganisationWeather, i64), &'static str> {
@@ -1226,7 +1227,7 @@ fn doctrine_contribution(
     base: usize,
     task: usize,
     country: usize,
-    definitions: &engine_native_parts::modifier_definition::DefinitionMemo,
+    definitions: &crate::modifier_definition::DefinitionMemo,
     keys: &mut modifier_sources::DoctrineKeys,
 ) -> Result<[i64; 4], &'static str> {
     use crate::cship::modifier_sources as sources;
@@ -1509,7 +1510,7 @@ pub fn read_task_terms(
             None
         } else {
             auth(fleet, crate::cfleet::VTABLE_RVA)?;
-            engine_native_parts::creference_registry::resolve(memory, base, field(memory, fleet, 0xb0)?)?
+            crate::creference_registry::resolve(memory, base, field(memory, fleet, 0xb0)?)?
         };
         let value = if let Some(leader) = leader {
             auth(leader, engine_native_parts::cnavy_leader::VTABLE_RVA)?;
@@ -1573,7 +1574,7 @@ fn influence_terms(
             Ok(())
         }
     };
-    let Some(character) = engine_native_parts::creference_registry::resolve(memory, base, reference)? else {
+    let Some(character) = crate::creference_registry::resolve(memory, base, reference)? else {
         return Ok(None);
     };
     auth(character, crate::ccharacter::VTABLE_RVA)?;
@@ -1581,7 +1582,7 @@ fn influence_terms(
     let leader = if direct != 0 {
         Some(direct)
     } else {
-        engine_native_parts::creference_registry::resolve(memory, base, field(memory, character, 0xc8)?)?
+        crate::creference_registry::resolve(memory, base, field(memory, character, 0xc8)?)?
     };
     let Some(leader) = leader else {
         return Ok(None);
@@ -1766,7 +1767,7 @@ fn read_organisation_observation(
                 None
             } else {
                 auth(fleet, crate::cfleet::VTABLE_RVA)?;
-                engine_native_parts::creference_registry::resolve(memory, base, field(memory, fleet, 0xb0)?)?
+                crate::creference_registry::resolve(memory, base, field(memory, fleet, 0xb0)?)?
             };
             let value = if let Some(leader) = leader {
                 auth(leader, engine_native_parts::cnavy_leader::VTABLE_RVA)?;
@@ -1913,7 +1914,7 @@ pub fn read_maximum_organisation_from_terms(
             .enumerate()
         {
             if raw.present {
-                let (effective, flags) = engine_native_parts::modifier_definition::effective_observed_memo(
+                let (effective, flags) = crate::modifier_definition::effective_observed_memo(
                     memory,
                     base,
                     key,
@@ -1978,7 +1979,7 @@ fn read_organisation_criticals(
     memory: &impl Memory,
     base: usize,
     criticals: engine_native_memory::cpdx_array::Array,
-    definitions: &engine_native_parts::modifier_definition::DefinitionMemo,
+    definitions: &crate::modifier_definition::DefinitionMemo,
 ) -> Result<[i64; 4], &'static str> {
     let mut critical = [0i64; 4];
     for index in 0..criticals.count {
@@ -2008,7 +2009,7 @@ fn combine_organisation(
     terms: &TaskTerms,
     contributions: [[i64; 4]; 5],
     critical: [i64; 4],
-    definitions: &engine_native_parts::modifier_definition::DefinitionMemo,
+    definitions: &crate::modifier_definition::DefinitionMemo,
 ) -> Result<[i64; 3], &'static str> {
     let [own, medals, pride, terrain, leader] = contributions;
     let mut total = terms.country;
@@ -2073,11 +2074,11 @@ fn effective_scalar(
     base: usize,
     address: usize,
     key: u32,
-    definitions: &engine_native_parts::modifier_definition::DefinitionMemo,
+    definitions: &crate::modifier_definition::DefinitionMemo,
 ) -> Result<i64, &'static str> {
-    let value = engine_native_parts::modifier_accumulator::lookup_at(memory, address, key)?;
+    let value = crate::modifier_accumulator::lookup_at(memory, address, key)?;
     if value.present {
-        engine_native_parts::modifier_definition::effective_memo(memory, base, key, value.raw, definitions)
+        crate::modifier_definition::effective_memo(memory, base, key, value.raw, definitions)
     } else {
         Ok(0)
     }
@@ -2087,7 +2088,7 @@ fn organisation_modifier_values(
     memory: &impl Memory,
     base: usize,
     address: usize,
-    definitions: &engine_native_parts::modifier_definition::DefinitionMemo,
+    definitions: &crate::modifier_definition::DefinitionMemo,
 ) -> Result<[i64; 4], &'static str> {
     organisation_modifier_observation(memory, base, address, definitions)
         .map(|observation| observation.values)
@@ -2103,7 +2104,7 @@ const ORGANISATION_KEYS: [u32; 4] = [
 fn modifier_guard(flags: Option<u32>) -> u16 {
     match flags {
         None => 1,
-        Some(flags) if flags & engine_native_parts::modifier_definition::CLAMP_MAXIMUM != 0 => 3,
+        Some(flags) if flags & crate::modifier_definition::CLAMP_MAXIMUM != 0 => 3,
         Some(_) => 2,
     }
 }
@@ -2119,10 +2120,10 @@ fn organisation_modifier_observation(
     memory: &impl Memory,
     base: usize,
     address: usize,
-    definitions: &engine_native_parts::modifier_definition::DefinitionMemo,
+    definitions: &crate::modifier_definition::DefinitionMemo,
 ) -> Result<OrganisationModifiers, &'static str> {
     use engine_native_memory::modifier_cache::Value;
-    use engine_native_parts::modifier_accumulator::lookup_many_at;
+    use crate::modifier_accumulator::lookup_many_at;
 
     const SORTED_KEYS: [u32; 4] = [
         engine_executable::modifier_keys::NAVY_ORG,
@@ -2149,7 +2150,7 @@ fn organisation_modifier_observation(
         };
         raw_values[native] = raw;
         if raw.present {
-            let (effective, flags) = engine_native_parts::modifier_definition::effective_observed_memo(
+            let (effective, flags) = crate::modifier_definition::effective_observed_memo(
                 memory,
                 base,
                 key,

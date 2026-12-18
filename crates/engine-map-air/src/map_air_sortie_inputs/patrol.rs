@@ -104,13 +104,13 @@ impl HeldNight {
         region: usize,
         expected_region: Option<u32>,
     ) -> Result<i64, &'static str> {
-        if engine_native_parts::cstrategic_region::id(memory, base, region)? != expected_region
+        if engine_native::cstrategic_region::id(memory, base, region)? != expected_region
             || expected_region.is_none()
         {
             return Err("Air patrol sampled region identity differs from its registration");
         }
         let provinces = region
-            .checked_add(engine_native_parts::cstrategic_region::PROVINCES)
+            .checked_add(engine_native::cstrategic_region::PROVINCES)
             .and_then(|at| Array::read(memory, at, 8))
             .ok_or("Air patrol sampled region province vector unreadable")?;
         let count = i32::try_from(provinces.count)
@@ -253,19 +253,19 @@ mod tests {
         );
         put(
             REGION,
-            &(engine_native_parts::cstrategic_region::VTABLE_RVA.0 as u64).to_le_bytes(),
+            &(engine_native::cstrategic_region::VTABLE_RVA.0 as u64).to_le_bytes(),
         );
-        put(REGION + engine_native_parts::cstrategic_region::ID, &7_u32.to_le_bytes());
+        put(REGION + engine_native::cstrategic_region::ID, &7_u32.to_le_bytes());
         put(
-            REGION + engine_native_parts::cstrategic_region::PROVINCES,
+            REGION + engine_native::cstrategic_region::PROVINCES,
             &(LIST as u64).to_le_bytes(),
         );
         put(
-            REGION + engine_native_parts::cstrategic_region::PROVINCES + 8,
+            REGION + engine_native::cstrategic_region::PROVINCES + 8,
             &2_u32.to_le_bytes(),
         );
         put(
-            REGION + engine_native_parts::cstrategic_region::PROVINCES_COUNT,
+            REGION + engine_native::cstrategic_region::PROVINCES_COUNT,
             &2_u32.to_le_bytes(),
         );
         put(LIST, &(FIRST as u64).to_le_bytes());

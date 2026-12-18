@@ -16,6 +16,7 @@ recorder-derive-framework.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
+recording.workspace = true
 
 [lints]
 workspace = true

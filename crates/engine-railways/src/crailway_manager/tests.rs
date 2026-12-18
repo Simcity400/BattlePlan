@@ -127,26 +127,26 @@ fn eta_fixture() -> EtaMemory {
     put(
         &mut bytes,
         0x3000,
-        (engine_native_parts::cbuilding::VTABLE_RVA.0 as u64).to_le_bytes(),
+        (engine_native::cbuilding::VTABLE_RVA.0 as u64).to_le_bytes(),
     );
     put(
         &mut bytes,
-        0x3000 + engine_native_parts::cbuilding::BUILDING_STATUS,
+        0x3000 + engine_native::cbuilding::BUILDING_STATUS,
         (0x1600_u64 + cprovince::BUILDING_STATUS as u64).to_le_bytes(),
     );
     put(
         &mut bytes,
-        0x3000 + engine_native_parts::cbuilding::LEVEL,
+        0x3000 + engine_native::cbuilding::LEVEL,
         4_i16.to_le_bytes(),
     );
     put(
         &mut bytes,
-        0x3000 + engine_native_parts::cbuilding::HEALTHY_LEVEL,
+        0x3000 + engine_native::cbuilding::HEALTHY_LEVEL,
         2_i16.to_le_bytes(),
     );
     put(
         &mut bytes,
-        0x3000 + engine_native_parts::cbuilding::PARTIAL_HEALTH,
+        0x3000 + engine_native::cbuilding::PARTIAL_HEALTH,
         5_000_000_i64.to_le_bytes(),
     );
     EtaMemory {
@@ -200,7 +200,7 @@ fn rail_building_supplement_keeps_old_rows_and_faults_independent() {
         );
         assert_eq!(buildings[1].building, Ok(None));
     }
-    memory.refused = Some(0x4000 + engine_native_parts::cbuilding::PARTIAL_HEALTH);
+    memory.refused = Some(0x4000 + engine_native::cbuilding::PARTIAL_HEALTH);
     let mut buildings = vec![fresh_inputs::RailwayBuildingRow::default(); 2];
     let result = walk_with_buildings(
         &memory,
@@ -272,7 +272,7 @@ fn eta_rail_speed_uses_directed_edge_damage_and_cooldown() {
         0x1000 + info::COOLDOWN_TICKS,
         0_i32.to_le_bytes(),
     );
-    memory.refused = Some(0x4000 + engine_native_parts::cbuilding::PARTIAL_HEALTH);
+    memory.refused = Some(0x4000 + engine_native::cbuilding::PARTIAL_HEALTH);
     assert!(movement_speed(&memory, 0, MEMORY_BASE, 0x1600, 0x1900).is_err());
     memory.refused = None;
     put(
@@ -288,7 +288,8 @@ fn eta_rail_speed_uses_directed_edge_damage_and_cooldown() {
 
 #[test]
 fn eta_infrastructure_uses_healthy_levels_and_native_maximum_precedence() {
-    use engine_native_parts::{cbuilding as b, cbuilding_template as t};
+    use engine_native::cbuilding as b;
+    use engine_native_parts::cbuilding_template as t;
     use engine_native::{cprovince::buildings as s, cstate};
     let mut memory = eta_fixture();
     let bytes = &mut memory.bytes;

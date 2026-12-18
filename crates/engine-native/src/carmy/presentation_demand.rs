@@ -140,7 +140,7 @@ fn presentation_demand_advisory(
                 }
             }
         }
-        match engine_native_parts::cunit_supply_inputs::origin_demand(&headers, seed.pointer) {
+        match crate::cunit_supply_inputs::origin_demand(&headers, seed.pointer) {
             Ok(count) => add(&mut demand.supply_origins, count)?,
             Err(reason) => {
                 demand.failure.get_or_insert(reason.reason());

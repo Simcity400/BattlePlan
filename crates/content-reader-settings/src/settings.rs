@@ -3,6 +3,7 @@ use crate::{
     gui::native::{Case, PersistentKey, PointAxis},
     parser::{self, Document, Item},
 };
+use dashboard_core::map_display::option_defaults;
 use std::{
     fs,
     io::{self, Read},
@@ -328,10 +329,10 @@ pub struct MapOptions {
 
 impl MapOptions {
     pub const DEFAULT: Self = Self {
-        day_night: true,
-        allied_plans: false,
-        country_counter_colours: false,
-        nato_counters: false,
+        day_night: option_defaults::DAY_NIGHT,
+        allied_plans: option_defaults::ALLIED_PLANS,
+        country_counter_colours: option_defaults::COUNTRY_COUNTER_COLOURS,
+        nato_counters: option_defaults::NATO_COUNTERS,
     };
 
     pub fn read(settings: &SettingsKeys) -> (Self, Vec<String>) {
@@ -851,41 +852,6 @@ pub fn desktops() -> io::Result<Vec<Result<Desktop, String>>> {
 #[cfg(not(windows))]
 pub fn desktops() -> io::Result<Vec<Result<Desktop, String>>> {
     Err(io::Error::other("Monitor sizes are only read on Windows"))
-}
-
-#[cfg(windows)]
-pub fn display_refresh_hz(window: Option<usize>) -> Option<u32> {
-    use windows_sys::Win32::Graphics::Gdi::{
-        DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetMonitorInfoW, MONITORINFOEXW,
-        MONITOR_DEFAULTTONEAREST, MonitorFromWindow,
-    };
-    let device = window.and_then(|window| {
-        let mut info = MONITORINFOEXW {
-            monitorInfo: windows_sys::Win32::Graphics::Gdi::MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFOEXW>() as u32,
-                ..Default::default()
-            },
-            szDevice: [0; 32],
-        };
-        let found = unsafe {
-            let monitor = MonitorFromWindow(window as _, MONITOR_DEFAULTTONEAREST);
-            !monitor.is_null()
-                && GetMonitorInfoW(monitor, std::ptr::from_mut(&mut info).cast()) != 0
-        };
-        found.then_some(info.szDevice)
-    });
-    let mut mode = DEVMODEW {
-        dmSize: std::mem::size_of::<DEVMODEW>() as u16,
-        ..Default::default()
-    };
-    let name = device.as_ref().map_or(std::ptr::null(), |device| device.as_ptr());
-    let found = unsafe { EnumDisplaySettingsW(name, ENUM_CURRENT_SETTINGS, &raw mut mode) } != 0;
-    (found && mode.dmDisplayFrequency > 1).then_some(mode.dmDisplayFrequency)
-}
-
-#[cfg(not(windows))]
-pub fn display_refresh_hz(_window: Option<usize>) -> Option<u32> {
-    None
 }
 
 pub fn effective_gui_scale(authored: f32, frame: [u32; 2]) -> f32 {

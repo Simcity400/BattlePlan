@@ -26,7 +26,7 @@ pub fn mods(modifiers: egui::Modifiers) -> Mods {
     Mods { ctrl: modifiers.ctrl, shift: modifiers.shift, alt: modifiers.alt, logo: modifiers.mac_cmd }
 }
 
-pub use viewer::keys::{NUM_MINUS, NUM_PLUS};
+pub use map_keys::{NUM_MINUS, NUM_PLUS};
 use app_state::keys::{self as keymap, Bound, GameDefaults, GameKey, Keymap, Overrides, Source};
 
 pub fn code(key: egui::Key, physical: Option<egui::Key>) -> u32 {
@@ -131,18 +131,18 @@ pub fn pressed(event: &egui::Event, chords: &[app_state::keys::Chord]) -> bool {
     matches!(event, egui::Event::Key { repeat: false, .. }) && chord_of(event).and_then(|(key, mods)| app_state::keys::Chord::of(key, mods)).is_some_and(|chord| chords.contains(&chord))
 }
 
-pub fn viewer_chord(chord: keymap::Chord) -> Option<viewer::keys::Chord> {
+pub fn viewer_chord(chord: keymap::Chord) -> Option<map_keys::Chord> {
     let (key, _) = egui_key(chord.key)?;
     let key = match chord.key {
         Key::NumPlus => NUM_PLUS,
         Key::NumMinus => NUM_MINUS,
         _ => key,
     };
-    Some(viewer::keys::Chord { ctrl: chord.ctrl, shift: chord.shift, alt: chord.alt, key, game: keymap::game_text(chord) })
+    Some(map_keys::Chord { ctrl: chord.ctrl, shift: chord.shift, alt: chord.alt, key, game: keymap::game_text(chord) })
 }
 
-pub fn viewer_keys(keymap: &Keymap, overrides: &Overrides) -> viewer::keys::Keys {
-    let mut keys = viewer::keys::Keys::default();
+pub fn viewer_keys(keymap: &Keymap, overrides: &Overrides) -> map_keys::Keys {
+    let mut keys = map_keys::Keys::default();
     for action in keymap::ACTIONS.into_iter().filter(|action| !matches!(action.scope(), keymap::Scope::App | keymap::Scope::Playback)) {
         let authored = matches!(action.source(), Source::Game(GameKey::Button(_) | GameKey::Slot(_) | GameKey::Minimap));
         if authored && !overrides.contains_key(action.id()) {
@@ -196,7 +196,7 @@ impl<T> CampaignRead<T> {
     }
 }
 
-pub use viewer::keys::SLOT_MODE;
+pub use map_keys::SLOT_MODE;
 
 pub fn slot_modes(read: &[(String, String)]) -> std::collections::BTreeMap<u8, String> {
     (1..=keymap::MAP_SLOTS).filter_map(|slot| {

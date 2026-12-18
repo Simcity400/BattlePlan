@@ -14,7 +14,8 @@ use engine_native_memory::{
     msvc_string,
     walk::{Buffer, Outcome},
 };
-use engine_native_parts::{cair_wing_pool, equipment_entry};
+use engine_native_parts::cair_wing_pool;
+use engine_native::equipment_entry;
 use engine_native::{ccountry, cgame_state, cprovince, cstate};
 use engine_native_air::{
     cace,
@@ -65,6 +66,25 @@ use collector_air_sorties::{
     air_reference_witness::{self, BaseWitness},
     air_sorties::{self, Sorties},
 };
+
+struct GroundCrewRegions<'a, 'b, M>(&'a mut collector_missions::ground_crew_changes::Flags<'b, M>);
+impl<M: Memory> air_sorties::RegionObserver for GroundCrewRegions<'_, '_, M> {
+    fn detection_overrides(
+        &mut self,
+        emit: &mut dyn FnMut(u32, i64) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
+        self.0.detection_overrides(emit)
+    }
+
+    fn observed(
+        &mut self,
+        country: usize,
+        region: usize,
+        object: Option<engine_map_air::map_air_country_region_modifier::Region>,
+    ) {
+        self.0.observed(country, region, object);
+    }
+}
 
 pub struct MissionSources<'a, C> {
     pub parent: Outcome,
@@ -768,7 +788,7 @@ impl Captured {
                                 self.active[11],
                                 missions,
                                 &self.references.rows[..len],
-                                flags,
+                                &mut GroundCrewRegions(&mut *flags),
                             ),
                             Err(reason) => self.sorties.fail(
                                 Outcome::Unavailable { reason },
@@ -1701,13 +1721,13 @@ impl VariantMemo {
             if cached_ptr == pointer {
                 return Ok(cached_handle);
             }
-            let handle = engine_native_parts::equipment_variant_identity::identity(
+            let handle = engine_native::equipment_variant_identity::identity(
                 memory, base, pointer,
             )?;
             self.slots[slot] = (pointer, handle);
             return Ok(handle);
         }
-        engine_native_parts::equipment_variant_identity::identity(memory, base, pointer)
+        engine_native::equipment_variant_identity::identity(memory, base, pointer)
     }
 }
 

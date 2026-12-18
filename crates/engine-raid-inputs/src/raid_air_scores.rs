@@ -2,13 +2,14 @@
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
-    memory::{PosternLayout, RecordField, RecordLayout, RecordSources, postern_fields},
+    memory::{RecordField, RecordLayout, RecordSources, postern_fields},
     read,
     walk::{Buffer, Outcome},
 };
+use engine_native::postern_layout::PosternLayout;
 use engine_native::cgame_state;
-use engine_native_air::cstrategic_air;
-use engine_native_parts::cstrategic_region;
+use engine_native::cstrategic_air;
+use engine_native::cstrategic_region;
 use engine_sites::Rva;
 use std::sync::Arc;
 
@@ -872,9 +873,9 @@ mod tests {
             world.header(0x1000 + cgame_state::COUNTRIES, countries_at, slots);
             world.header(0x1000 + cgame_state::COUNTRY_LINKS, links_at, slots);
             world.put(0x1000 + cgame_state::STRATEGIC_AIR_MANAGER, MEMORY + 0x2000);
-            world.put(0x2000, BASE + engine_native_air::cstrategic_air_manager::VTABLE_RVA.0);
+            world.put(0x2000, BASE + engine_native_parts::cstrategic_air_manager::VTABLE_RVA.0);
             world.header(
-                0x2000 + engine_native_air::cstrategic_air_manager::COUNTRY_AIR,
+                0x2000 + engine_native_parts::cstrategic_air_manager::COUNTRY_AIR,
                 air_at,
                 slots,
             );

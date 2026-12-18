@@ -4,7 +4,6 @@ use std::io;
 pub const GAME_SCORE_DISABLED_REASON: &str = "game score capture disabled at attachment";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct FormatVersion(u16);
 
 impl Default for FormatVersion {

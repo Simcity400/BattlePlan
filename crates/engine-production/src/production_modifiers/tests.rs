@@ -1,12 +1,7 @@
 use super::*;
 use engine_native::ccountry::synthetic::World;
-use engine_native_parts::{
-    cequipment_type as ty,
-    cmilitary_production_line,
-    cnaval_production_line,
-    crailway_gun_production_line,
-    cship_refit_production_line,
-};
+use engine_native::cequipment_type as ty;
+use engine_native_parts::{cmilitary_production_line, cnaval_production_line, crailway_gun_production_line, cship_refit_production_line};
 use std::{cell::Cell, collections::BTreeMap};
 
 struct Fixture {
@@ -28,7 +23,7 @@ impl Fixture {
         let equipment = world.alloc(0x5c0);
         let factories = world.alloc(24);
         let bonuses = world.alloc(9 * 16);
-        world.u64(variant, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+        world.u64(variant, engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64);
         world.u64(
             variant + 8,
             (9 << 32) | u64::from(cequipment_variant::REFERENCE_TYPE),

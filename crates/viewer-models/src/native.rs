@@ -884,7 +884,7 @@ impl DrawList {
             }
         }
         if let Some(clock) = clock {
-            viewer_runtime::profiling::record_lap("native_encode_caller", clock.elapsed());
+            viewer_gpu::profiling::record_lap("native_encode_caller", clock.elapsed());
         }
     }
 
@@ -1244,8 +1244,8 @@ impl ModelPass {
             let caller = clock.map_or(std::time::Duration::ZERO, |clock| clock.elapsed());
 
             if wall_profile {
-                viewer_runtime::profiling::record_lap("native_encode_caller", caller);
-                viewer_runtime::profiling::record_lap(
+                viewer_gpu::profiling::record_lap("native_encode_caller", caller);
+                viewer_gpu::profiling::record_lap(
                     "native_turns_finish_wait",
                     std::time::Duration::ZERO,
                 );
@@ -1276,8 +1276,8 @@ impl ModelPass {
         frame: ModelFrame<'_>,
         inputs: Inputs<'_>,
     ) -> io::Result<bool> {
-        let _wall = viewer_runtime::profiling::span("native_caster_prepare");
-        let _pass = viewer_runtime::profiling::span(prepare_span(self.label, Queue::Caster));
+        let _wall = viewer_gpu::profiling::span("native_caster_prepare");
+        let _pass = viewer_gpu::profiling::span(prepare_span(self.label, Queue::Caster));
         if self.field.native_order.is_empty() {
             return Ok(!self.cast.replace(false));
         }
@@ -1326,8 +1326,8 @@ impl ModelPass {
             native.lent = None;
             native.lit_call(arena.frame(), usize::from(queue == Queue::Alternate))
         };
-        let _wall = viewer_runtime::profiling::span("native_lit_prepare");
-        let _pass = viewer_runtime::profiling::span(prepare_span(self.label, queue));
+        let _wall = viewer_gpu::profiling::span("native_lit_prepare");
+        let _pass = viewer_gpu::profiling::span(prepare_span(self.label, queue));
         let own = !matches!(caller, plan_tail::Caller::Unchanged);
         let pixel = if own { None } else { object.pixel };
         let mut shared = inputs.frames.to_vec();
@@ -2125,7 +2125,7 @@ impl ModelPass {
     }
 
     pub fn warm_added(&self, device: &wgpu::Device, map: [u32; 2], samples: u32) -> io::Result<()> {
-        let _span = viewer_runtime::profiling::span("model_warm_added");
+        let _span = viewer_gpu::profiling::span("model_warm_added");
         let from = self.warmed.get();
         if from >= self.meshes.len() {
             return Ok(());
@@ -2231,12 +2231,12 @@ impl ModelPass {
         queue: Queue,
         object: &mut ObjectConstants,
     ) -> io::Result<DrawList> {
-        let _wall = viewer_runtime::profiling::span(if queue == Queue::Caster {
+        let _wall = viewer_gpu::profiling::span(if queue == Queue::Caster {
             "native_caster_prepare"
         } else {
             "native_lit_prepare"
         });
-        let _pass = viewer_runtime::profiling::span(prepare_span(self.label, queue));
+        let _pass = viewer_gpu::profiling::span(prepare_span(self.label, queue));
         let draws = self.walk_native(arena, frame, inputs, queue, object, None)?;
         draws.check_motion(arena);
         Ok(draws)
@@ -2586,7 +2586,7 @@ impl ModelPass {
                                 {
                                     Some(key) => key,
                                     None => {
-                                        let _first = viewer_runtime::profiling::span(
+                                        let _first = viewer_gpu::profiling::span(
                                             "native_first_part",
                                         );
                                         crate::count(crate::Count::FirstParts, 1);

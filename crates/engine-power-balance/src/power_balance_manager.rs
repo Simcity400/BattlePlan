@@ -12,7 +12,7 @@ use engine_native_memory::{
     walk::Outcome,
 };
 use engine_native::{ccountry, cgame_state};
-use engine_native_parts::{modifier_accumulator, modifier_definition};
+use engine_native::{modifier_accumulator, modifier_definition};
 use crate::{
     modifier_keys,
     power_balance_definition,

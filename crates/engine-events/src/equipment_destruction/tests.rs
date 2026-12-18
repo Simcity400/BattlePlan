@@ -119,7 +119,7 @@ fn signed_snapshot_preserves_full_native_signed_quantities() {
     bytes[0x20..0x28].copy_from_slice(&0x1080u64.to_le_bytes());
     bytes[0x28..0x2c].copy_from_slice(&2i32.to_le_bytes());
     bytes[0x2c..0x30].copy_from_slice(&2i32.to_le_bytes());
-    bytes[0x100..0x108].copy_from_slice(&(engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64).to_le_bytes());
+    bytes[0x100..0x108].copy_from_slice(&(engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64).to_le_bytes());
     let handle = (5000u64 << 32) | u64::from(cequipment_variant::REFERENCE_TYPE);
     bytes[0x108..0x110].copy_from_slice(&handle.to_le_bytes());
     for (index, quantity) in [ADD_QUANTITY_BOUND, -ADD_QUANTITY_BOUND]

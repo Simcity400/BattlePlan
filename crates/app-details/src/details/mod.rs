@@ -7,7 +7,7 @@ pub mod game;
 pub mod game_text;
 pub mod host;
 pub mod land_battle;
-pub use app_base::details_layout as layout;
+pub use app_kit::details_layout as layout;
 pub mod leaders;
 pub mod naval_battle;
 pub mod navy;
@@ -83,11 +83,11 @@ pub fn not_built(endpoint: &str, subject: &str) -> String {
 
 pub fn layers<'a>(
     analytics: bool,
-    map: Option<(&'a mut dyn app_base::draw_pass::PreparedPass, Option<app_base::draw_pass::PixelClip>)>,
-    windows: Vec<(app_state::details::DetailId, scene_render::WidgetId, app_base::draw_pass::PixelClip)>,
-    chrome: Option<&'a mut dyn app_base::draw_pass::PreparedPass>,
-) -> Vec<app_base::draw_pass::Layer<'a>> {
-    use app_base::draw_pass::Layer;
+    map: Option<(&'a mut dyn app_kit::draw_pass::PreparedPass, Option<app_kit::draw_pass::PixelClip>)>,
+    windows: Vec<(app_state::details::DetailId, scene_render::WidgetId, app_kit::draw_pass::PixelClip)>,
+    chrome: Option<&'a mut dyn app_kit::draw_pass::PreparedPass>,
+) -> Vec<app_kit::draw_pass::Layer<'a>> {
+    use app_kit::draw_pass::Layer;
     let mut layers = Vec::with_capacity(windows.len() + 3);
     if analytics {
         layers.push(Layer::Scene { renderer: 0, backdrop: true, only: None, clip: None });
@@ -103,29 +103,29 @@ pub fn layers<'a>(
 }
 
 pub enum Pane<'a> {
-    Rows(scene_render::WidgetId, app_base::draw_pass::PixelClip),
+    Rows(scene_render::WidgetId, app_kit::draw_pass::PixelClip),
     Layered {
         widget: scene_render::WidgetId,
-        clip: app_base::draw_pass::PixelClip,
-        body: Option<(&'a mut dyn app_base::draw_pass::PreparedPass, app_base::draw_pass::PixelClip)>,
-        front: Option<(scene_render::WidgetId, app_base::draw_pass::PixelClip)>,
-        top: Option<(&'a mut dyn app_base::draw_pass::PreparedPass, app_base::draw_pass::PixelClip)>,
+        clip: app_kit::draw_pass::PixelClip,
+        body: Option<(&'a mut dyn app_kit::draw_pass::PreparedPass, app_kit::draw_pass::PixelClip)>,
+        front: Option<(scene_render::WidgetId, app_kit::draw_pass::PixelClip)>,
+        top: Option<(&'a mut dyn app_kit::draw_pass::PreparedPass, app_kit::draw_pass::PixelClip)>,
     },
     Battle {
         widget: scene_render::WidgetId,
-        clip: app_base::draw_pass::PixelClip,
-        map: Option<(&'a mut dyn app_base::draw_pass::PreparedPass, app_base::draw_pass::PixelClip)>,
-        game: Option<(&'a mut dyn app_base::draw_pass::PreparedPass, app_base::draw_pass::PixelClip)>,
+        clip: app_kit::draw_pass::PixelClip,
+        map: Option<(&'a mut dyn app_kit::draw_pass::PreparedPass, app_kit::draw_pass::PixelClip)>,
+        game: Option<(&'a mut dyn app_kit::draw_pass::PreparedPass, app_kit::draw_pass::PixelClip)>,
     },
 }
 
 pub fn stacked<'a>(
-    page: Option<app_base::draw_pass::PixelClip>,
-    map: Option<(&'a mut dyn app_base::draw_pass::PreparedPass, Option<app_base::draw_pass::PixelClip>)>,
+    page: Option<app_kit::draw_pass::PixelClip>,
+    map: Option<(&'a mut dyn app_kit::draw_pass::PreparedPass, Option<app_kit::draw_pass::PixelClip>)>,
     panes: Vec<Pane<'a>>,
-    chrome: Option<&'a mut dyn app_base::draw_pass::PreparedPass>,
-) -> Vec<app_base::draw_pass::Layer<'a>> {
-    use app_base::draw_pass::Layer;
+    chrome: Option<&'a mut dyn app_kit::draw_pass::PreparedPass>,
+) -> Vec<app_kit::draw_pass::Layer<'a>> {
+    use app_kit::draw_pass::Layer;
     let mut layers = vec![Layer::Backdrop { renderer: 0 }];
     if let Some(clip) = page {
         layers.push(Layer::Page { renderer: 0, clip });

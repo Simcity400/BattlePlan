@@ -10,7 +10,7 @@ license.workspace = true
 doctest = false
 
 [features]
-test-support = ["engine-native/test-support", "engine-native-memory/test-support", "engine-native-parts/test-support", "engine-native-memory/test-support", "engine-native-parts/test-support"]
+test-support = ["engine-native/test-support", "engine-native-memory/test-support", "engine-native-parts/test-support"]
 
 [dependencies]
 engine-allocation.workspace = true

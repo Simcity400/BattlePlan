@@ -40,7 +40,7 @@ pub fn capture_details(
     let variant = field::<u64>(memory, pointer, 8)? as usize;
     if variant == 0
         || field::<u64>(memory, variant, 0)?
-            != engine_sites::at(base, engine_native_parts::equipment_variant_identity::VTABLE_RVA)
+            != engine_sites::at(base, engine_native::equipment_variant_identity::VTABLE_RVA)
                 .ok_or("naval result air variant module overflow")? as u64
     {
         return Err("naval result air variant identity mismatch");

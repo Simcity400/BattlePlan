@@ -291,9 +291,9 @@ mod tests {
             (COUNTRY + ccountry::POLITICAL_STATUS, STATUS),
             (STATUS, BASE + engine_native_parts::cpolitical_status_layout::VTABLE_RVA.0),
             (STATUS + engine_native_parts::cpolitical_status_layout::COUNTRY, COUNTRY),
-            (PARTY, BASE + engine_native_parts::cpolitical_party_layout::VTABLE_RVA.0),
-            (PARTY + engine_native_parts::cpolitical_party_layout::ID, 37),
-            (PARTY + engine_native_parts::cpolitical_party_layout::IDEOLOGY_GROUP, IDEOLOGY),
+            (PARTY, BASE + engine_native::cpolitical_party_layout::VTABLE_RVA.0),
+            (PARTY + engine_native::cpolitical_party_layout::ID, 37),
+            (PARTY + engine_native::cpolitical_party_layout::IDEOLOGY_GROUP, IDEOLOGY),
             (IDEOLOGY, BASE + cideology_group::VTABLE_RVA.0),
             (IDEOLOGY + cideology_group::ID, 37),
         ] {
@@ -429,7 +429,7 @@ mod tests {
         literal.copy(&memory, &mut token).unwrap();
         assert_eq!(&token, b"mod_party");
         assert!(literal.copy(&memory, &mut [0; 8]).is_err());
-        put(&mut bytes, PARTY + engine_native_parts::cpolitical_party_layout::ID, 38);
+        put(&mut bytes, PARTY + engine_native::cpolitical_party_layout::ID, 38);
         assert!(
             party_literal(
                 &SliceMemory {
@@ -695,7 +695,7 @@ pub fn party_literal(
     if pointer == 0 {
         return Ok(None);
     }
-    let (id, ideology) = engine_native_parts::cpolitical_party_layout::identity(memory, base, pointer)?;
+    let (id, ideology) = engine_native::cpolitical_party_layout::identity(memory, base, pointer)?;
     Ok(Some((
         id,
         literal(
@@ -746,7 +746,7 @@ pub fn balances(
         let party = if pointer == 0 {
             None
         } else {
-            Some(engine_native_parts::cpolitical_party_layout::identity(memory, base, pointer)?.0)
+            Some(engine_native::cpolitical_party_layout::identity(memory, base, pointer)?.0)
         };
         (Some(pp), party)
     } else {
@@ -890,16 +890,16 @@ pub fn daily_record_demand(
 }
 
 pub fn lexical_key_demand(memory: &impl Memory, base: usize) -> Result<usize, &'static str> {
-    let address = engine_native_memory::cpdx_lexer::witness_address(base)?;
+    let address = engine_native::cpdx_lexer::witness_address(base)?;
     let header = read::<[u8; 64]>(memory, address).ok_or("lexer witness unreadable")?;
-    let witness = engine_native_memory::cpdx_lexer::PreparedWitness::from_header(header)?;
+    let witness = engine_native::cpdx_lexer::PreparedWitness::from_header(header)?;
     let mut longest = 0;
     for token in 0..=witness.maximum() {
         let address = witness
             .table()
             .checked_add(
                 (token as usize)
-                    .checked_mul(engine_native_memory::cpdx_lexer::TOKEN_NAME_STRIDE)
+                    .checked_mul(engine_native::cpdx_lexer::TOKEN_NAME_STRIDE)
                     .ok_or("lexer key index overflow")?,
             )
             .ok_or("lexer key address overflow")?;

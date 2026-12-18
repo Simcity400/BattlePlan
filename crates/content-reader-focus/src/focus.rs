@@ -1,4 +1,3 @@
-use content_reader_key_names::key_name_products::KeyNamesExt as _;
 use crate::key_names::KeyNames;
 use content_reader_script::native::{self, Shape};
 use crate::{
@@ -631,21 +630,21 @@ pub fn point_days(layers: &ResolvedLayers) -> io::Result<Option<f64>> {
         .filter(|days| days.is_finite() && *days > 0.0))
 }
 
-pub fn read(layers: &ResolvedLayers) -> io::Result<(Focuses, Vec<crate::Diagnostic>)> {
-    let national = read_store(layers, Database::National)?;
-    let continuous = read_store(layers, Database::Continuous)?;
+pub fn read(layers: &ResolvedLayers, names: content_reader_script::key_names::KeyNamesSource<'_, ResolvedLayers>) -> io::Result<(Focuses, Vec<crate::Diagnostic>)> {
+    let national = read_store(layers, Database::National, names)?;
+    let continuous = read_store(layers, Database::Continuous, names)?;
     let mut files: Vec<_> = national.notes.iter().chain(&continuous.notes).collect();
     files.sort_by(|a, b| (a.layer, &a.path).cmp(&(b.layer, &b.path)));
     let warnings = files.into_iter().flat_map(|file| file.notes.iter().cloned()).collect();
     Ok((Focuses { national: Arc::clone(&national.store), continuous: Arc::clone(&continuous.store) }, warnings))
 }
 
-pub fn read_national(layers: &ResolvedLayers) -> io::Result<(Focuses, Vec<crate::Diagnostic>)> {
-    read_database(layers, Database::National)
+pub fn read_national(layers: &ResolvedLayers, names: content_reader_script::key_names::KeyNamesSource<'_, ResolvedLayers>) -> io::Result<(Focuses, Vec<crate::Diagnostic>)> {
+    read_database(layers, Database::National, names)
 }
 
-pub fn read_database(layers: &ResolvedLayers, database: Database) -> io::Result<(Focuses, Vec<crate::Diagnostic>)> {
-    let read = read_store(layers, database)?;
+pub fn read_database(layers: &ResolvedLayers, database: Database, names: content_reader_script::key_names::KeyNamesSource<'_, ResolvedLayers>) -> io::Result<(Focuses, Vec<crate::Diagnostic>)> {
+    let read = read_store(layers, database, names)?;
     let warnings = read.notes.iter().flat_map(|file| file.notes.iter().cloned()).collect();
     let store = Arc::clone(&read.store);
     let definitions = match database {
@@ -655,9 +654,9 @@ pub fn read_database(layers: &ResolvedLayers, database: Database) -> io::Result<
     Ok((definitions, warnings))
 }
 
-pub fn read_static(layers: &ResolvedLayers, database: Database) -> io::Result<StaticFocuses> {
+pub fn read_static(layers: &ResolvedLayers, database: Database, names: content_reader_script::key_names::KeyNamesSource<'_, ResolvedLayers>) -> io::Result<StaticFocuses> {
     let paths = database_paths(layers, Some(database))?;
-    let names = layers.key_names(content_reader_defines::defines::read)?;
+    let names = names(layers)?;
     let workers = std::thread::available_parallelism().map_or(1, usize::from).clamp(1, 4);
     let (definitions, _) = parse_files(&paths, &names, workers, |path| path.read(layers), parse)?;
     Ok(definitions.to_static_lookup(database))
@@ -700,14 +699,14 @@ struct ReadStore {
     notes: Vec<FileNotes>,
 }
 
-fn read_store(layers: &ResolvedLayers, database: Database) -> io::Result<Arc<ReadStore>> {
+fn read_store(layers: &ResolvedLayers, database: Database, names: content_reader_script::key_names::KeyNamesSource<'_, ResolvedLayers>) -> io::Result<Arc<ReadStore>> {
     let product = match database {
         Database::National => "national focus definitions",
         Database::Continuous => "continuous focus definitions",
     };
     layers.retained_product(product, 1, &[], |layers| {
         let paths = database_paths(layers, Some(database))?;
-        let names = layers.key_names(content_reader_defines::defines::read)?;
+        let names = names(layers)?;
         let workers = std::thread::available_parallelism().map_or(1, usize::from);
         let (definitions, notes) = parse_files(&paths, &names, workers, |path| path.read(layers), parse)?;
         let store = match database {

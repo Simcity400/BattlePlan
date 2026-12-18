@@ -5,7 +5,7 @@ use engine_native_memory::{
     memory::{RecordField, RecordLayout, RecordSources},
     walk::Outcome,
 };
-use engine_native_air::cstrategic_air;
+use engine_native::cstrategic_air;
 use crate::{sair_wing_combat_data, sdamage_entry};
 use engine_sites::Rva;
 
@@ -357,9 +357,9 @@ impl Reader {
             None => Err(3),
             Some(bytes) => {
                 let expected =
-                    engine_sites::at(base, engine_native_parts::equipment_variant_identity::VTABLE_RVA)
+                    engine_sites::at(base, engine_native::equipment_variant_identity::VTABLE_RVA)
                         .ok_or("variant module address overflow")?;
-                engine_native_parts::equipment_variant_identity::identity_from_header(expected, bytes)
+                engine_native::equipment_variant_identity::identity_from_header(expected, bytes)
                     .map_err(|_| 4)
             }
         };
@@ -547,7 +547,7 @@ fn equipment(
     holder: &mut Holder,
 ) -> Result<Result<std::ops::Range<usize>, u8>, &'static str> {
     use engine_native::cequipment_variant::pool as pool;
-    use engine_native_parts::equipment_entry as entry;
+    use engine_native::equipment_entry as entry;
     let at = sair_wing_combat_data::EQUIPMENT_POOL;
     let expected =
         engine_sites::at(base, pool::VTABLE_RVA).ok_or("equipment pool vtable address overflow")?;
@@ -667,13 +667,13 @@ pub fn locate(
         .and_then(|at| engine_native_memory::read::<u64>(memory, at))
         .and_then(|pointer| usize::try_from(pointer).ok())
         .ok_or("strategic air manager pointer unreadable or address overflow")?;
-    let expected = engine_sites::at(base, engine_native_air::cstrategic_air_manager::VTABLE_RVA)
+    let expected = engine_sites::at(base, engine_native_parts::cstrategic_air_manager::VTABLE_RVA)
         .ok_or("strategic air manager vtable address overflow")?;
     if manager == 0 || engine_native_memory::read::<u64>(memory, manager) != Some(expected as u64) {
         return Err("strategic air manager vtable unreadable or mismatched");
     }
     let slots = manager
-        .checked_add(engine_native_air::cstrategic_air_manager::COUNTRY_AIR)
+        .checked_add(engine_native_parts::cstrategic_air_manager::COUNTRY_AIR)
         .and_then(|at| Array::read(memory, at, 8))
         .ok_or("strategic air country roster unreadable or invalid")?;
     let Some(slot) = slots.element(canonical, 8) else {
@@ -720,7 +720,7 @@ mod tests {
     use super::*;
     use engine_native_memory::memory::SliceMemory;
     use engine_native::{ccountry, cgame_state};
-    use engine_native_air::cstrategic_air_manager;
+    use engine_native_parts::cstrategic_air_manager;
 
     const MEMORY_BASE: usize = 0x1000;
     const IMAGE_BASE: usize = 0x1_4000_0000;
@@ -1092,7 +1092,7 @@ mod tests {
         put(
             &mut bytes,
             VARIANT,
-            &((IMAGE_BASE + engine_native_parts::equipment_variant_identity::VTABLE_RVA.0) as u64).to_le_bytes(),
+            &((IMAGE_BASE + engine_native::equipment_variant_identity::VTABLE_RVA.0) as u64).to_le_bytes(),
         );
         put(&mut bytes, VARIANT + 8, &handle.to_le_bytes());
         let memory = SliceMemory {

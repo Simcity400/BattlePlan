@@ -1,16 +1,9 @@
-use engine_native_parts::cair_wing_layout::GROUP_HANDLE;
-use engine_native_parts::cair_wing_layout::{
-    POOL,
-    SECONDARY,
-    SECONDARY_VTABLE_RVA,
-    VTABLE_RVA,
-};
+pub use engine_native_parts::cair_wing_layout::*;
 
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
     memory::{
-        PosternLayout,
         RecordField,
         RecordLayout,
         RecordSources,
@@ -22,8 +15,10 @@ use engine_native_memory::{
     read,
     walk::{Buffer, Outcome},
 };
+use engine_native::postern_layout::PosternLayout;
 use crate::{air_mission, cstrategic_air, cstrategic_air_manager};
-use engine_native_parts::{cair_wing_pool, creference_registry, cstrategic_region};
+use engine_native_parts::cair_wing_pool;
+use engine_native::{creference_registry, cstrategic_region};
 use engine_native::{ccountry, cgame_state, corders_group};
 use engine_sites::{Rva, after_strength};
 
@@ -31,43 +26,10 @@ pub mod fuel_inputs;
 pub mod replacement;
 pub mod transport_operands;
 
-pub const ID: usize = 0x1c;
-pub const PLANE_COUNT: usize = 0x7c;
-pub const ACQUIRED_MANPOWER: usize = 0x80;
-pub const AIR_ACCIDENTS: usize = 0x84;
-pub const MISSION: usize = 0x90;
-pub const EQUIPMENT_BANK: usize = 0x1f8;
-pub const EQUIPMENT_POOL: usize = 0x1d8;
 #[cfg(any(test, feature = "layout-fixtures"))]
 pub const EQUIPMENT_BANK_CAPACITY: usize = 0x200;
-pub const EQUIPMENT_BANK_COUNT: usize = 0x204;
-pub const EXPERIENCE: usize = 0x218;
-pub const MODIFIERS: usize = 0x238;
-pub const NIGHT_OPERATIONS_STAT: usize = 0x4c;
-pub const BASE_OVERRIDE: usize = 0x48;
-pub const RELOCATION_PROGRESS: usize = 0x50;
-pub const RELOCATION_DISTANCE: usize = 0x58;
-pub const ELIGIBILITY_COUNTER: usize = 0x60;
-pub const ELIGIBILITY_LIMIT: usize = 0x64;
-pub const ELIGIBILITY_VETO: usize = 0x79;
-pub const ACE_REFERENCE: usize = 0x2e8;
-pub const BASE_RANGE: usize = 0x500;
-pub const MAXIMUM_SPEED: usize = 0x580;
-pub const BASE_FUEL: usize = 0x5b8;
-pub const COUNTRY_OVERRIDE: usize = 0x9c4;
-pub const EXILE_COUNTRY: usize = 0x9c8;
-pub const ATTACHED_ORDERS_GROUP: usize = 0x9b8;
-pub const NAME: usize = 0x998;
-pub const TACTICAL_MISSION: u32 = 1 << 1;
 
-pub const DEFAULT_STATS: usize = 0x390;
-pub const MISSION_STATS: usize = 0x968;
-pub const MISSION_STAT_INDEXES: usize = 0x18;
-pub const MISSION_STAT_STRIDE: usize = 0x270;
-
-pub fn mission_stat_stride() -> usize {
-    engine_sites::stat_count() * size_of::<i64>()
-}
+pub use engine_native::air_wing_mission_stats::{MissionStatError, mission_stat_index, mission_stat_record, mission_stat_stride};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScoreLeaf {
@@ -85,66 +47,6 @@ pub struct GameScoreWalk {
 }
 
 pub const EVERY_OWNER: std::ops::Range<u32> = 0..u32::MAX;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MissionStatError {
-    MultipleMissionBits,
-    IndexUnreadable,
-    AddressOverflow,
-    HeaderInvalid,
-    IndexNegative,
-    IndexOutsideArray,
-}
-
-impl MissionStatError {
-    pub const fn reason(self) -> &'static str {
-        match self {
-            Self::MultipleMissionBits => "air wing mission stat requires one mission bit",
-            Self::IndexUnreadable => "air wing mission stat index unreadable",
-            Self::AddressOverflow => "air wing mission stat address overflow",
-            Self::HeaderInvalid => "air wing mission stat header invalid",
-            Self::IndexNegative => "air wing mission stat index negative",
-            Self::IndexOutsideArray => "air wing mission stat index outside array",
-        }
-    }
-}
-
-pub fn mission_stat_index(
-    memory: &impl Memory,
-    wing: usize,
-    mission: u32,
-) -> Result<i8, MissionStatError> {
-    if mission == 0 {
-        return Ok(-1);
-    }
-    if !mission.is_power_of_two() {
-        return Err(MissionStatError::MultipleMissionBits);
-    }
-    wing.checked_add(after_strength(MISSION_STATS) + MISSION_STAT_INDEXES)
-        .and_then(|at| at.checked_add(mission.trailing_zeros() as usize))
-        .and_then(|at| read(memory, at))
-        .ok_or(MissionStatError::IndexUnreadable)
-}
-
-pub fn mission_stat_record(
-    memory: &impl Memory,
-    wing: usize,
-    index: i8,
-) -> Result<usize, MissionStatError> {
-    if index == -1 {
-        return wing
-            .checked_add(DEFAULT_STATS)
-            .ok_or(MissionStatError::AddressOverflow);
-    }
-    let roster = wing
-        .checked_add(after_strength(MISSION_STATS))
-        .and_then(|at| Array::read(memory, at, mission_stat_stride()))
-        .ok_or(MissionStatError::HeaderInvalid)?;
-    let index = u32::try_from(index).map_err(|_| MissionStatError::IndexNegative)?;
-    roster
-        .element(index, mission_stat_stride())
-        .ok_or(MissionStatError::IndexOutsideArray)
-}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
@@ -544,9 +446,9 @@ pub fn read_equipment(
         let len = output.len().min(entries.count as usize);
         for (ordinal, destination) in output[..len].iter_mut().enumerate() {
             let address = entries
-                .element(ordinal as u32, engine_native_parts::equipment_entry::STRIDE)
+                .element(ordinal as u32, engine_native::equipment_entry::STRIDE)
                 .ok_or("air wing equipment entry address overflow")?;
-            let entry = engine_native_parts::equipment_entry::read(memory, base, address, ordinal as u32)?;
+            let entry = engine_native::equipment_entry::read(memory, base, address, ordinal as u32)?;
             *destination = EquipmentRow {
                 wing: wing.id,
                 ordinal: entry.source_ordinal,

@@ -591,7 +591,7 @@ fn fresh_supply_preserves_native_lazy_branches_and_transfer_skips() {
 
 #[test]
 fn tooltip_suffixes_preserve_prefixes_and_independent_fragments() {
-    use engine_native_parts::cunit_supply_inputs::{self as supply, Failure, Origin};
+    use engine_native::cunit_supply_inputs::{self as supply, Failure, Origin};
     const SECOND_GUN: usize = 0x10000;
     const FIRST_ORIGINS: usize = 0x10500;
     const SECOND_ORIGINS: usize = 0x10600;

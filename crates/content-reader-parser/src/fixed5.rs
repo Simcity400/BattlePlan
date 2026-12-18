@@ -1,8 +1,6 @@
 
 use crate::crt::{Scanned, scan_i32, scan_i64};
 
-pub use game_base::fixed5::{fixed5_percent, fixed5_to_string, format_fixed5};
-
 pub fn script_fixed5(bytes: &[u8]) -> Option<i64> {
     let bytes = crate::parser::c_string(bytes);
     let whole = match scan_i64(bytes) {

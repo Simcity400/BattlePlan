@@ -10,7 +10,10 @@ license.workspace = true
 doctest = false
 
 [dependencies]
-engine-executable.workspace = true
+engine-availability.workspace = true
+engine-build.workspace = true
+engine-reference-values.workspace = true
+engine-rva.workspace = true
 
 [lints]
 workspace = true

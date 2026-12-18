@@ -23,22 +23,6 @@ pub trait Asking: Clone + Send + 'static {
     fn read(&self, branch: BranchId, hour: Hour, seek: u64, rows: Arc<DecodedFrame>, engaged: Option<Arc<History>>) -> Self::Made;
 }
 
-#[derive(Clone)]
-pub enum NoCombat {}
-
-impl Asking for NoCombat {
-    type Key = std::convert::Infallible;
-    type Made = std::convert::Infallible;
-
-    fn key(&self) -> Self::Key {
-        match *self {}
-    }
-
-    fn read(&self, _: BranchId, _: Hour, _: u64, _: Arc<DecodedFrame>, _: Option<Arc<History>>) -> Self::Made {
-        match *self {}
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Joined {
     pub answered: bool,

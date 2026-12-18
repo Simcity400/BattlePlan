@@ -12,7 +12,7 @@ test = false
 bench = false
 
 [dependencies]
-app-base.workspace = true
+app-kit.workspace = true
 app-details.workspace = true
 app-state.workspace = true
 chrome-controls.workspace = true

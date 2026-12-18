@@ -1,8 +1,8 @@
 
-use engine_characters::cscientist;
+use engine_native::cscientist;
 use engine_executable::modifier_keys;
 use engine_allocation as allocation;
-use engine_projects::nproject_cprogram_status;
+use engine_native::nproject_cprogram_status;
 
 pub mod climited_use_tech_bonus;
 pub mod climited_use_tech_cost_reduction;

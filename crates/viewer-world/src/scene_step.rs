@@ -12,7 +12,7 @@ struct Part {
 impl Part {
     fn new(name: &'static str) -> Self {
         let began = viewer_runtime::view_record::on()
-            .then(|| (std::time::Instant::now(), viewer_runtime::profiling::current_thread_cpu_time()));
+            .then(|| (std::time::Instant::now(), viewer_gpu::profiling::current_thread_cpu_time()));
         Self { name, began }
     }
 }
@@ -24,7 +24,7 @@ impl Drop for Part {
         };
         use viewer_runtime::view_record::add;
         add("presentation_wall_us", self.name, wall.elapsed().as_micros() as u64);
-        if let (Some(cpu), Some(now)) = (cpu, viewer_runtime::profiling::current_thread_cpu_time()) {
+        if let (Some(cpu), Some(now)) = (cpu, viewer_gpu::profiling::current_thread_cpu_time()) {
             add("presentation_cpu_us", self.name, now.saturating_sub(cpu).as_micros() as u64);
         }
     }
@@ -91,7 +91,7 @@ impl Presentation<'_> {
             province_frame,
             pose_tick,
         } = self;
-        let view_span = viewer_runtime::profiling::span("step_view");
+        let view_span = viewer_gpu::profiling::span("step_view");
         let visible = camera.visible_ground(size, MARGIN);
         let animation_offsets = wrap_offsets(visible, camera.map.x());
         drop(view_span);
@@ -101,12 +101,12 @@ impl Presentation<'_> {
                 && rails_shown
             {
                 let _part = Part::new("trains");
-                let _trains_span = viewer_runtime::profiling::span("step_trains");
-                let field_span = viewer_runtime::profiling::span("train_field");
+                let _trains_span = viewer_gpu::profiling::span("step_trains");
+                let field_span = viewer_gpu::profiling::span("train_field");
                 pass.replace_field(&assets.library, plan.field(assets, animation_time));
                 drop(field_span);
                 if pose_tick {
-                    let _animate_span = viewer_runtime::profiling::span("train_animate");
+                    let _animate_span = viewer_gpu::profiling::span("train_animate");
                     pass.animate(animation_time, visible, &animation_offsets);
                 }
             }
@@ -116,7 +116,7 @@ impl Presentation<'_> {
             }
             let gates = gates.for_mode(&visibility);
             let history_part = Part::new("history");
-            let history_profile = viewer_runtime::profiling::thread_span("history_update");
+            let history_profile = viewer_gpu::profiling::thread_span("history_update");
             unit_history.set_transition_step(scale_delta, Some(transition_time));
             let models = unit_history.update_models_with_frame(
                 camera,
@@ -131,7 +131,7 @@ impl Presentation<'_> {
             drop(history_part);
             if let Some(arrows) = movement_arrows {
                 let _part = Part::new("arrows");
-                let _arrows_span = viewer_runtime::profiling::span("step_arrows");
+                let _arrows_span = viewer_gpu::profiling::span("step_arrows");
                 arrows.advance(
                     transition_delta,
                     transition_reset,
@@ -141,38 +141,38 @@ impl Presentation<'_> {
             }
             if let Some(text) = animated_text {
                 let _part = Part::new("text");
-                let _text_span = viewer_runtime::profiling::span("step_text");
+                let _text_span = viewer_gpu::profiling::span("step_text");
                 text.advance(camera, transition_time, province_frame);
             }
             if let Some(pass) = map_buildings {
                 let _part = Part::new("buildings");
-                let _buildings_span = viewer_runtime::profiling::span("step_buildings");
+                let _buildings_span = viewer_gpu::profiling::span("step_buildings");
                 if viewer_runtime::profile_writer::profiling() {
-                    viewer_runtime::profiling::record_count(
+                    viewer_gpu::profiling::record_count(
                         "building_field_reused",
                         u64::from(models.buildings.is_none()),
                     );
-                    viewer_runtime::profiling::record_count(
+                    viewer_gpu::profiling::record_count(
                         "building_field_updated",
                         u64::from(models.buildings.is_some()),
                     );
                 }
                 if let Some(placed) = models.buildings {
-                    let _place_span = viewer_runtime::profiling::span("building_place");
+                    let _place_span = viewer_gpu::profiling::span("building_place");
                     pass.update_placed(placed, BUILDING_TILE);
                 }
                 if pose_tick && pass.has_instances() {
-                    let _animate_span = viewer_runtime::profiling::span("building_animate");
+                    let _animate_span = viewer_gpu::profiling::span("building_animate");
                     let _animate_profile =
-                        viewer_runtime::profiling::thread_span("building_animate");
+                        viewer_gpu::profiling::thread_span("building_animate");
                     pass.animate(animation_time, visible, &animation_offsets);
                 }
             }
             if let Some(pass) = unit_models {
                 let _part = Part::new("units");
-                let _units_span = viewer_runtime::profiling::span("step_units");
-                let place_span = viewer_runtime::profiling::span("unit_place");
-                let place_profile = viewer_runtime::profiling::thread_span("unit_place");
+                let _units_span = viewer_gpu::profiling::span("step_units");
+                let place_span = viewer_gpu::profiling::span("unit_place");
+                let place_profile = viewer_gpu::profiling::thread_span("unit_place");
                 viewer_runtime::view_record::add(
                     "unit walk",
                     "placed",
@@ -181,12 +181,12 @@ impl Presentation<'_> {
                 pass.update_moving(models.units, viewer_unit_history::unit_history::UNIT_TILE);
                 drop(place_profile);
                 drop(place_span);
-                let clocks_span = viewer_runtime::profiling::span("unit_clocks");
+                let clocks_span = viewer_gpu::profiling::span("unit_clocks");
                 pass.set_clocks(unit_history.combat_clocks());
                 drop(clocks_span);
                 if pose_tick && pass.has_instances() {
-                    let _animate_span = viewer_runtime::profiling::span("unit_animate");
-                    let _animate_profile = viewer_runtime::profiling::thread_span("unit_animate");
+                    let _animate_span = viewer_gpu::profiling::span("unit_animate");
+                    let _animate_profile = viewer_gpu::profiling::thread_span("unit_animate");
                     pass.animate(animation_time, None, &[0.0]);
                 }
             }
@@ -202,13 +202,13 @@ impl Presentation<'_> {
         let mut struck = BTreeSet::new();
         if let (Some(pass), Some(ambient)) = (map_frame, ambient) {
             let _part = Part::new("map_frame");
-            let _map_frame_span = viewer_runtime::profiling::span("step_map_frame");
-            let strike_span = viewer_runtime::profiling::span("strike_update");
+            let _map_frame_span = viewer_gpu::profiling::span("step_map_frame");
+            let strike_span = viewer_gpu::profiling::span("strike_update");
             let (impacts, clocks) = strikes.update(camera, size, animation_time, |key| {
                 pass.root_play_position(key)
             });
             drop(strike_span);
-            let ambient_span = viewer_runtime::profiling::span("ambient_update");
+            let ambient_span = viewer_gpu::profiling::span("ambient_update");
             let placed = ambient.update_if_changed(
                 camera,
                 size,
@@ -222,7 +222,7 @@ impl Presentation<'_> {
                     let (seed, identity) = instance.animation_key();
                     (*mesh, seed, identity)
                 };
-                let place_span = viewer_runtime::profiling::span("map_frame_place");
+                let place_span = viewer_gpu::profiling::span("map_frame_place");
                 pass.set_hidden(hidden_map_frame_actors(
                     graphics,
                     placed.iter().map(key),
@@ -235,11 +235,11 @@ impl Presentation<'_> {
                 pass.update_placed(placed, 256.);
                 drop(place_span);
             }
-            let clocks_span = viewer_runtime::profiling::span("map_frame_clocks");
+            let clocks_span = viewer_gpu::profiling::span("map_frame_clocks");
             pass.set_clocks(clocks);
             drop(clocks_span);
             if pose_tick {
-                let _animate_span = viewer_runtime::profiling::span("map_frame_animate");
+                let _animate_span = viewer_gpu::profiling::span("map_frame_animate");
                 pass.animate(animation_time, None, &[0.]);
             }
             struck.extend(pass.clock_actor_addresses());
@@ -261,7 +261,7 @@ pub(super) struct Beside {
     pub size: [u32; 2],
     pub animation_time: f32,
     pub pose_tick: bool,
-    pub records: Option<viewer_runtime::profiling::ThreadRecords>,
+    pub records: Option<viewer_gpu::profiling::ThreadRecords>,
 }
 
 impl Beside {
@@ -269,8 +269,8 @@ impl Beside {
         let Self { graphics, camera, size, animation_time, pose_tick, .. } = self;
         if let Some((pass, assets, plan)) = self.aircraft.as_mut() {
             let _part = Part::new("aircraft");
-            let _aircraft_span = viewer_runtime::profiling::span("step_aircraft");
-            let field_span = viewer_runtime::profiling::span("aircraft_field");
+            let _aircraft_span = viewer_gpu::profiling::span("step_aircraft");
+            let field_span = viewer_gpu::profiling::span("aircraft_field");
             let (mut field, hidden) = plan.field(
                 assets,
                 animation_time,
@@ -278,21 +278,21 @@ impl Beside {
                 &|key| pass.root_play_position(key),
             );
             drop(field_span);
-            let place_span = viewer_runtime::profiling::span("aircraft_place");
+            let place_span = viewer_gpu::profiling::span("aircraft_place");
             pass.replace_field(&assets.library(), &mut field);
             pass.set_hidden(hidden);
             drop(place_span);
             if pose_tick {
-                let _animate_span = viewer_runtime::profiling::span("aircraft_animate");
-                let _animate_profile = viewer_runtime::profiling::thread_span("aircraft_animate");
+                let _animate_span = viewer_gpu::profiling::span("aircraft_animate");
+                let _animate_profile = viewer_gpu::profiling::thread_span("aircraft_animate");
                 pass.animate(animation_time, None, &[0.]);
             }
         }
         let (sprawl, city_presentation) = (self.sprawl.as_mut(), self.city_presentation.as_mut());
         if let (Some(pass), Some(presentation)) = (sprawl, city_presentation) {
             let _part = Part::new("cities");
-            let _cities_span = viewer_runtime::profiling::span("step_cities");
-            let update_span = viewer_runtime::profiling::span("city_update");
+            let _cities_span = viewer_gpu::profiling::span("step_cities");
+            let update_span = viewer_gpu::profiling::span("city_update");
             let placed = presentation.update(
                 camera,
                 size,
@@ -305,21 +305,21 @@ impl Beside {
                 1,
             );
             if let Some(placed) = placed {
-                let _place_span = viewer_runtime::profiling::span("city_place");
+                let _place_span = viewer_gpu::profiling::span("city_place");
                 viewer_runtime::view_record::add("city sprawl", "placed", placed.len() as u64);
                 pass.update_placed(placed, viewer_buildings::sprawl::SPRAWL_TILE);
             }
             drop(update_span);
-            let clocks_span = viewer_runtime::profiling::span("city_clocks");
+            let clocks_span = viewer_gpu::profiling::span("city_clocks");
             pass.set_clock_records(presentation.clock_records(), animation_time);
             drop(clocks_span);
             if pose_tick && pass.has_instances() {
-                let _animate_span = viewer_runtime::profiling::span("city_animate");
-                let _animate_profile = viewer_runtime::profiling::thread_span("city_animate");
+                let _animate_span = viewer_gpu::profiling::span("city_animate");
+                let _animate_profile = viewer_gpu::profiling::thread_span("city_animate");
                 pass.animate(animation_time, None, &[0.0]);
             }
         }
-        self.records = viewer_runtime::profiling::take_thread_records();
+        self.records = viewer_gpu::profiling::take_thread_records();
         self
     }
 }

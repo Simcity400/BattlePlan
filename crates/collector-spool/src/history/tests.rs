@@ -11,9 +11,10 @@ fn event_feed_history_seeds_sequence_generation_and_counts_from_retained_rows() 
         event_feed_rows::EventFeedHistoryRow, event_feed_rows::EventFeedSource, rows::CampaignRow,
         rows::TableId, rows::TableRows,
     };
+    use replay_recording::branches::{BranchReason, BranchStart, Parentage};
     use replay_frame::{
-        branches::BranchReason, branches::BranchStart, branches::Parentage, frame::DecodedFrame,
-        frame::FrameEncoder, frame::Metrics, frame::TableUpdate, frame::TableView,
+        frame::DecodedFrame, frame::FrameEncoder, frame::Metrics, frame::TableUpdate,
+        frame::TableView,
     };
     let id = b"01234567-89ab-cdef-0123-456789abcdef";
     let mut records = vec![Record::SessionStart(session())];
@@ -251,7 +252,7 @@ fn only_a_campaigns_own_unambiguous_unsaved_recording_stands_in_for_its_saved_on
 }
 
 fn opened(session: SessionStart) -> Vec<Record> {
-    use replay_frame::branches::{BranchReason, BranchStart, Parentage};
+    use replay_recording::branches::{BranchReason, BranchStart, Parentage};
     let branch = BranchStart {
         id: 1,
         session: session.id,
@@ -292,9 +293,9 @@ fn completion_sequence_seed_keeps_finalized_keys_across_reattach_and_branches() 
     use replay_data::{
         rows::CampaignRow, rows::OperationCompletionRow, rows::TableId, rows::TableRows,
     };
+    use replay_recording::branches::{BranchReason, BranchStart, Parentage};
     use replay_frame::{
-        branches::BranchReason, branches::BranchStart, branches::Parentage, frame::DecodedFrame,
-        frame::FrameEncoder, frame::Metrics, frame::TableView,
+        frame::DecodedFrame, frame::FrameEncoder, frame::Metrics, frame::TableView,
     };
     let id = b"01234567-89ab-cdef-0123-456789abcdef";
     let frame = |branch, hour, sequence| {
@@ -367,9 +368,9 @@ fn resumed_politics_epoch_includes_observed_rows_when_coverage_is_unavailable() 
         rows::CampaignRow, rows::ClockRow, rows::CountryPowerChangeRow, rows::TableId,
         rows::TableRows,
     };
+    use replay_recording::branches::{BranchReason, BranchStart, Parentage};
     use replay_frame::{
-        branches::BranchReason, branches::BranchStart, branches::Parentage, frame::DecodedFrame,
-        frame::FrameEncoder, frame::Metrics, frame::TableView,
+        frame::DecodedFrame, frame::FrameEncoder, frame::Metrics, frame::TableView,
     };
     let session = session();
     let mut tables = std::array::from_fn(|_| TableView::Unavailable {
@@ -432,9 +433,9 @@ fn naval_sequence_prepares_every_retained_branch_before_resuming_same_process() 
         rows::CampaignRow, rows::ClockRow, rows::NavalResultSourceRow, rows::TableId,
         rows::TableRows,
     };
+    use replay_recording::branches::{BranchReason, BranchStart, Parentage};
     use replay_frame::{
-        branches::BranchReason, branches::BranchStart, branches::Parentage, frame::Frame,
-        frame::Metrics, frame::TableUpdate,
+        frame::Frame, frame::Metrics, frame::TableUpdate,
     };
     let id = "01234567-89ab-cdef-0123-456789abcdef";
     let other_id = "11234567-89ab-cdef-0123-456789abcdef";
@@ -541,9 +542,9 @@ fn market_and_other_event_ledger_sequences_restore_all_retained_prefixes_before_
         rows::AirLossEventRow, rows::BuildingBombingDamageRow, rows::CampaignRow, rows::ClockRow,
         rows::MarketEventRow, rows::NuclearStrikeRow, rows::TableId, rows::TableRows,
     };
+    use replay_recording::branches::{BranchReason, BranchStart, Parentage};
     use replay_frame::{
-        branches::BranchReason, branches::BranchStart, branches::Parentage, frame::Frame,
-        frame::Metrics, frame::TableUpdate,
+        frame::Frame, frame::Metrics, frame::TableUpdate,
     };
     let id = "21234567-89ab-cdef-0123-456789abcdef";
     let other_id = "31234567-89ab-cdef-0123-456789abcdef";
@@ -788,9 +789,9 @@ fn resident_history_lease_never_blocks_recorder_append_or_rollback() {
 #[test]
 fn the_history_load_leaves_no_thread_it_started_running() {
     use replay_data::{rows::CampaignRow, rows::TableId, rows::TableRows};
+    use replay_recording::branches::{BranchReason, BranchStart, Parentage};
     use replay_frame::{
-        branches::BranchReason, branches::BranchStart, branches::Parentage, frame::DecodedFrame,
-        frame::FrameEncoder, frame::Metrics, frame::TableView,
+        frame::DecodedFrame, frame::FrameEncoder, frame::Metrics, frame::TableView,
     };
     const CHILD: &str = "BATTLEPLAN_HISTORY_LOAD_THREADS";
     if std::env::var_os(CHILD).is_none() {

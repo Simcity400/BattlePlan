@@ -1,0 +1,590 @@
+
+use engine_sites::Rva;
+use engine_native_memory::{Memory, msvc_string, read, read_slice, walk::Outcome};
+use std::sync::atomic::{Ordering, compiler_fence};
+
+pub const INITIALIZED_RVA: Rva = Rva(0x0368f570);
+pub const MAX_TOKEN_ID_RVA: Rva = Rva(0x0368f574);
+pub const STATIC_MAX_TOKEN_ID_RVA: Rva = Rva(0x0368f57c);
+pub const DYNAMIC_TOKENS_RVA: Rva = Rva(0x0368f580);
+pub const DYNAMIC_CAPACITY_RVA: Rva = Rva(0x0368f588);
+pub const DYNAMIC_COUNT_RVA: Rva = Rva(0x0368f58c);
+pub const WRITER_FLAG_RVA: Rva = Rva(0x0368f59c);
+pub const TOKEN_NAMES_RVA: Rva = Rva(0x0368f5a0);
+pub const TOKEN_ALLOCATION_RVA: Rva = TOKEN_NAMES_RVA.after(8);
+pub const TOKEN_CAPACITY_RVA: Rva = Rva(0x0368f5ac);
+pub const TOKEN_NAME_STRIDE: usize = 0x20;
+pub const ADD_DYNAMIC_TOKEN_RVA: Rva = Rva(0x0253ded0);
+
+const WITNESS_MEMBERS: [Rva; 8] = [
+    MAX_TOKEN_ID_RVA,
+    STATIC_MAX_TOKEN_ID_RVA,
+    DYNAMIC_TOKENS_RVA,
+    DYNAMIC_CAPACITY_RVA,
+    DYNAMIC_COUNT_RVA,
+    WRITER_FLAG_RVA,
+    TOKEN_NAMES_RVA,
+    TOKEN_CAPACITY_RVA,
+];
+
+pub const fn witness_offset(key: Rva) -> usize {
+    key.0 - INITIALIZED_RVA.0
+}
+
+pub fn witness_address(base: usize) -> Result<usize, &'static str> {
+    let block = engine_sites::at(base, INITIALIZED_RVA).ok_or("lexer witness withheld")?;
+    if block.checked_add(64).is_none() {
+        return Err("lexer address overflow");
+    }
+    for key in WITNESS_MEMBERS {
+        if engine_sites::at(base, key) != Some(block + witness_offset(key)) {
+            return Err("lexer witness members withheld or not one block");
+        }
+    }
+    Ok(block)
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Row {
+    pub token: u32,
+    pub text_start: usize,
+    pub text_len: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Walk {
+    pub outcome: Outcome,
+    pub text_len: usize,
+    pub text_required: usize,
+}
+
+impl Walk {
+    fn unavailable(reason: &'static str) -> Self {
+        Self {
+            outcome: Outcome::Unavailable { reason },
+            text_len: 0,
+            text_required: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreparedWitness {
+    maximum: u32,
+    static_maximum: u32,
+    dynamic_pointer: u64,
+    dynamic_capacity: u32,
+    dynamic_count: u32,
+    table: usize,
+    allocation: u32,
+    length: u32,
+}
+
+impl PreparedWitness {
+    fn read(memory: &impl Memory, base: usize) -> Result<Self, &'static str> {
+        let block = witness_address(base)?;
+        let writer = block + witness_offset(WRITER_FLAG_RVA);
+        compiler_fence(Ordering::SeqCst);
+        if read::<u32>(memory, writer) != Some(0) {
+            return Err("lexer writer active or unreadable");
+        }
+        compiler_fence(Ordering::SeqCst);
+        let header =
+            read::<[u8; 64]>(memory, block).ok_or("lexer witness unreadable")?;
+        compiler_fence(Ordering::SeqCst);
+        if read::<u32>(memory, writer) != Some(0) {
+            return Err("lexer writer active or unreadable");
+        }
+        compiler_fence(Ordering::SeqCst);
+        Self::from_header(header)
+    }
+
+    pub fn from_header(header: [u8; 64]) -> Result<Self, &'static str> {
+        if header[0] != 1 {
+            return Err("lexer is not initialized");
+        }
+        let signed = |key: Rva| -> Result<u32, &'static str> {
+            let offset = witness_offset(key);
+            u32::try_from(i32::from_le_bytes(
+                header[offset..offset + 4].try_into().unwrap(),
+            ))
+            .map_err(|_| "lexer witness has negative count")
+        };
+        let pointer = |key: Rva| {
+            let offset = witness_offset(key);
+            u64::from_le_bytes(header[offset..offset + 8].try_into().unwrap())
+        };
+        if signed(WRITER_FLAG_RVA)? != 0 {
+            return Err("lexer writer active during witness");
+        }
+        let witness = Self {
+            maximum: signed(MAX_TOKEN_ID_RVA)?,
+            static_maximum: signed(STATIC_MAX_TOKEN_ID_RVA)?,
+            dynamic_pointer: pointer(DYNAMIC_TOKENS_RVA),
+            dynamic_capacity: signed(DYNAMIC_CAPACITY_RVA)?,
+            dynamic_count: signed(DYNAMIC_COUNT_RVA)?,
+            table: usize::try_from(pointer(TOKEN_NAMES_RVA))
+                .map_err(|_| "lexer pointer overflow")?,
+            allocation: signed(TOKEN_ALLOCATION_RVA)?,
+            length: signed(TOKEN_CAPACITY_RVA)?,
+        };
+        if witness.static_maximum.checked_add(witness.dynamic_count) != Some(witness.maximum)
+            || witness.dynamic_count > witness.dynamic_capacity
+            || (witness.dynamic_count != 0 && witness.dynamic_pointer == 0)
+            || witness.table == 0
+            || witness.maximum >= witness.length
+            || witness.length > witness.allocation
+        {
+            return Err("lexer witness has inconsistent extents");
+        }
+        witness
+            .table
+            .checked_add(
+                (witness.length as usize)
+                    .checked_mul(TOKEN_NAME_STRIDE)
+                    .ok_or("lexer token table extent overflow")?,
+            )
+            .ok_or("lexer token table extent overflow")?;
+        Ok(witness)
+    }
+
+    pub fn maximum(self) -> u32 {
+        self.maximum
+    }
+
+    pub fn static_maximum(self) -> u32 {
+        self.static_maximum
+    }
+
+    pub fn table(self) -> usize {
+        self.table
+    }
+}
+
+pub fn demand(memory: &impl Memory, base: usize) -> Result<(usize, usize), &'static str> {
+    let before = PreparedWitness::read(memory, base)?;
+    let dictionary = TokenNames {
+        table: before.table,
+        maximum: before.maximum,
+    };
+    let rows = before.maximum as usize + 1;
+    let mut bytes = 0usize;
+    for token in 0..rows {
+        let name = dictionary.text(memory, token as u32)?;
+        let end = bytes
+            .checked_add(name.len())
+            .ok_or("lexer text arena extent overflow")?;
+        probe_growth_prefix(memory, name.source(), name.len(), bytes, end)?;
+        bytes = end;
+    }
+    if PreparedWitness::read(memory, base)? != before {
+        return Err("lexer changed during sizing");
+    }
+    Ok((rows, bytes))
+}
+
+pub fn walk(memory: &impl Memory, base: usize, rows: &mut [Row], text: &mut [u8]) -> Walk {
+    let before = match PreparedWitness::read(memory, base) {
+        Ok(witness) => witness,
+        Err(reason) => return Walk::unavailable(reason),
+    };
+    let dictionary = TokenNames {
+        table: before.table,
+        maximum: before.maximum,
+    };
+    let total = before.maximum as usize + 1;
+    let mut result = Walk {
+        outcome: Outcome::Rows { len: 0 },
+        text_len: 0,
+        text_required: 0,
+    };
+    let mut len = 0;
+    for (token, destination) in rows.iter_mut().take(total).enumerate() {
+        let name = match dictionary.text(memory, token as u32) {
+            Ok(name) => name,
+            Err(reason) => return Walk::unavailable(reason),
+        };
+        let Some(end) = result.text_len.checked_add(name.len()) else {
+            return Walk::unavailable("lexer text arena extent overflow");
+        };
+        if end > text.len() {
+            result.text_required = match probe_growth_prefix(
+                memory,
+                name.source(),
+                name.len(),
+                result.text_len,
+                text.len(),
+            ) {
+                Ok(required) => required,
+                Err(reason) => return Walk::unavailable(reason),
+            };
+            break;
+        }
+        if let Err(reason) = name.copy(memory, &mut text[result.text_len..end]) {
+            return Walk::unavailable(reason);
+        }
+        *destination = Row {
+            token: token as u32,
+            text_start: result.text_len,
+            text_len: name.len(),
+        };
+        result.text_len = end;
+        result.text_required = end;
+        len += 1;
+    }
+    let after = match PreparedWitness::read(memory, base) {
+        Ok(witness) => witness,
+        Err(reason) => return Walk::unavailable(reason),
+    };
+    if before != after {
+        return Walk::unavailable("lexer changed during copy");
+    }
+    result.outcome = if len == total {
+        Outcome::Rows { len }
+    } else {
+        Outcome::Truncated {
+            len,
+            unread_rows: (total - len) as u32,
+        }
+    };
+    result
+}
+
+pub fn probe_growth_prefix(
+    memory: &impl Memory,
+    address: usize,
+    len: usize,
+    used: usize,
+    capacity: usize,
+) -> Result<usize, &'static str> {
+    const CHUNK: usize = 4096;
+    let end = used
+        .checked_add(len)
+        .ok_or("lexer text arena extent overflow")?;
+    let target = end.min(capacity.saturating_mul(2).max(CHUNK));
+    let prefix = target
+        .checked_sub(used)
+        .ok_or("lexer text arena extent overflow")?;
+    let mut scratch = [0; CHUNK];
+    for offset in (0..prefix).step_by(CHUNK) {
+        let count = (prefix - offset).min(CHUNK);
+        let source = address
+            .checked_add(offset)
+            .ok_or("lexer token extent overflow")?;
+        if !read_slice(memory, source, &mut scratch[..count]) {
+            return Err("lexer token bytes unreadable");
+        }
+    }
+    Ok(target)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenNames {
+    table: usize,
+    maximum: u32,
+}
+
+pub fn unchanged(
+    memory: &impl Memory,
+    base: usize,
+    before: PreparedWitness,
+) -> Result<(), &'static str> {
+    if PreparedWitness::read(memory, base)? == before {
+        Ok(())
+    } else {
+        Err("lexer changed during lookup")
+    }
+}
+
+impl TokenNames {
+    pub fn witnessed(
+        memory: &impl Memory,
+        base: usize,
+    ) -> Result<(Self, PreparedWitness), &'static str> {
+        let witness = PreparedWitness::read(memory, base)?;
+        Ok((
+            Self {
+                table: witness.table,
+                maximum: witness.maximum,
+            },
+            witness,
+        ))
+    }
+
+    pub fn text(self, memory: &impl Memory, token: u32) -> Result<TokenText, &'static str> {
+        if token > self.maximum {
+            return Err("lexer token exceeds native maximum");
+        }
+        let address = self
+            .table
+            .checked_add(
+                (token as usize)
+                    .checked_mul(TOKEN_NAME_STRIDE)
+                    .ok_or("lexer token address overflow")?,
+            )
+            .ok_or("lexer token address overflow")?;
+        let header =
+            read::<[u8; 32]>(memory, address).ok_or("lexer token string header unreadable")?;
+        let text = TokenText::from_header(address, header)?;
+        if read::<u8>(memory, text.source + text.len) != Some(0) {
+            return Err("lexer token terminator unreadable or invalid");
+        }
+        Ok(text)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenText {
+    source: usize,
+    len: usize,
+}
+
+impl TokenText {
+    pub fn from_header(address: usize, header: [u8; 32]) -> Result<Self, &'static str> {
+        let len = u64::from_le_bytes(header[16..24].try_into().unwrap());
+        let capacity = u64::from_le_bytes(header[24..32].try_into().unwrap());
+        if capacity < msvc_string::INLINE_CAPACITY || len > capacity {
+            return Err("lexer token string header invalid");
+        }
+        let len = usize::try_from(len).map_err(|_| "lexer token length overflow")?;
+        let source = if capacity == msvc_string::INLINE_CAPACITY {
+            address
+        } else {
+            usize::try_from(u64::from_le_bytes(header[..8].try_into().unwrap()))
+                .ok()
+                .filter(|&p| p != 0)
+                .ok_or("lexer token pointer invalid")?
+        };
+        source
+            .checked_add(len)
+            .ok_or("lexer token extent overflow")?;
+        Ok(TokenText { source, len })
+    }
+
+    pub fn source(self) -> usize {
+        self.source
+    }
+
+    pub fn len(self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.len == 0
+    }
+    pub fn copy(self, memory: &impl Memory, output: &mut [u8]) -> Result<(), &'static str> {
+        if output.len() < self.len {
+            return Err("lexer token destination too small");
+        }
+        if !read_slice(memory, self.source, &mut output[..self.len]) {
+            return Err("lexer token bytes unreadable");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+    use std::cell::Cell;
+
+    struct WitnessMemory {
+        before: [u8; 64],
+        after: [u8; 64],
+        names: [u8; 64],
+        copied: Cell<bool>,
+        writer_reads: Cell<usize>,
+        busy_on: Option<usize>,
+        unreadable_text: bool,
+    }
+
+    impl Memory for WitnessMemory {
+        fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
+            if address == WRITER_FLAG_RVA.0 {
+                let count = self.writer_reads.get() + 1;
+                self.writer_reads.set(count);
+                destination.copy_from_slice(&u32::from(self.busy_on == Some(count)).to_le_bytes());
+                return true;
+            }
+            if address == INITIALIZED_RVA.0 {
+                destination.copy_from_slice(if self.copied.get() {
+                    &self.after
+                } else {
+                    &self.before
+                });
+                return true;
+            }
+            self.copied.set(true);
+            if self.unreadable_text && address == 0x1000 && destination.len() == 1 {
+                return false;
+            }
+            SliceMemory {
+                base: 0x1000,
+                bytes: &self.names,
+            }
+            .copy(address, destination)
+        }
+    }
+
+    fn set_count(header: &mut [u8; 64], key: Rva, value: i32) {
+        let offset = witness_offset(key);
+        header[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn witness_memory() -> WitnessMemory {
+        let mut header = [0; 64];
+        header[0] = 1;
+        set_count(&mut header, MAX_TOKEN_ID_RVA, 1);
+        set_count(&mut header, STATIC_MAX_TOKEN_ID_RVA, 1);
+        set_count(&mut header, TOKEN_ALLOCATION_RVA, 2);
+        set_count(&mut header, TOKEN_CAPACITY_RVA, 2);
+        header[48..56].copy_from_slice(&0x1000_u64.to_le_bytes());
+        let mut names = [0; 64];
+        names[0] = b'x';
+        names[16..24].copy_from_slice(&1_u64.to_le_bytes());
+        names[24..32].copy_from_slice(&15_u64.to_le_bytes());
+        names[32..34].copy_from_slice(b"yz");
+        names[48..56].copy_from_slice(&2_u64.to_le_bytes());
+        names[56..64].copy_from_slice(&15_u64.to_le_bytes());
+        WitnessMemory {
+            before: header,
+            after: header,
+            names,
+            copied: Cell::new(false),
+            writer_reads: Cell::new(0),
+            busy_on: None,
+            unreadable_text: false,
+        }
+    }
+
+    fn expect_unavailable(memory: &WitnessMemory) {
+        let result = walk(memory, 0, &mut [Row::default(); 2], &mut [0; 8]);
+        assert!(
+            matches!(result.outcome, Outcome::Unavailable { .. }),
+            "{result:?}"
+        );
+        assert_eq!((result.text_len, result.text_required), (0, 0));
+        assert!(
+            memory.writer_reads.get() <= 4,
+            "the walker must never retry"
+        );
+    }
+
+    #[test]
+    fn lexical_copy_rejects_a_writer_at_each_witness_edge_without_retrying() {
+        for edge in 1..=4 {
+            let mut memory = witness_memory();
+            memory.busy_on = Some(edge);
+            expect_unavailable(&memory);
+            assert_eq!(memory.copied.get(), edge > 2);
+        }
+        let mut memory = witness_memory();
+        set_count(&mut memory.before, WRITER_FLAG_RVA, 1);
+        expect_unavailable(&memory);
+        assert!(!memory.copied.get());
+    }
+
+    #[test]
+    fn lexical_copy_rejects_uninitialized_invalid_and_unreadable_storage() {
+        let mut memory = witness_memory();
+        memory.before[0] = 0;
+        expect_unavailable(&memory);
+        let mut memory = witness_memory();
+        memory.after[0] = 0;
+        expect_unavailable(&memory);
+        for (field, value) in [
+            (DYNAMIC_COUNT_RVA, -1),
+            (MAX_TOKEN_ID_RVA, i32::MAX),
+            (TOKEN_CAPACITY_RVA, 1),
+            (TOKEN_ALLOCATION_RVA, 1),
+        ] {
+            let mut memory = witness_memory();
+            set_count(&mut memory.before, field, value);
+            expect_unavailable(&memory);
+            assert!(!memory.copied.get());
+        }
+        let mut memory = witness_memory();
+        memory.unreadable_text = true;
+        expect_unavailable(&memory);
+    }
+
+    #[test]
+    fn lexical_dictionary_preserves_bytes_and_has_no_lossy_capacity_path() {
+        let mut bytes = [0_u8; 128];
+        bytes[..4].copy_from_slice(&[b'x', 0, 255, b'y']);
+        bytes[16..24].copy_from_slice(&4_u64.to_le_bytes());
+        bytes[24..32].copy_from_slice(&15_u64.to_le_bytes());
+        bytes[32..40].copy_from_slice(&0x1060_u64.to_le_bytes());
+        bytes[48..56].copy_from_slice(&17_u64.to_le_bytes());
+        bytes[56..64].copy_from_slice(&31_u64.to_le_bytes());
+        bytes[96..113].copy_from_slice(b"a_long_token_name");
+        let memory = SliceMemory {
+            base: 0x1000,
+            bytes: &bytes,
+        };
+        let dictionary = TokenNames {
+            table: 0x1000,
+            maximum: 1,
+        };
+        let first = dictionary.text(&memory, 0).unwrap();
+        let mut output = [99_u8; 32];
+        assert!(first.copy(&memory, &mut output[..3]).is_err());
+        assert_eq!(output, [99; 32]);
+        first.copy(&memory, &mut output).unwrap();
+        assert_eq!(&output[..4], &[b'x', 0, 255, b'y']);
+        let second = dictionary.text(&memory, 1).unwrap();
+        assert_eq!(second.len(), 17);
+        second.copy(&memory, &mut output).unwrap();
+        assert_eq!(&output[..17], b"a_long_token_name");
+        assert!(dictionary.text(&memory, 2).is_err());
+    }
+
+    #[test]
+    fn lexical_dictionary_rejects_corrupt_headers_and_missing_terminators() {
+        let mut bytes = [0_u8; 32];
+        let dictionary = TokenNames {
+            table: 0x1000,
+            maximum: 0,
+        };
+        assert!(
+            dictionary
+                .text(
+                    &SliceMemory {
+                        base: 0x1000,
+                        bytes: &bytes
+                    },
+                    0
+                )
+                .is_err()
+        );
+        bytes[16..24].copy_from_slice(&3_u64.to_le_bytes());
+        bytes[24..32].copy_from_slice(&15_u64.to_le_bytes());
+        bytes[..4].copy_from_slice(b"fail");
+        assert!(
+            dictionary
+                .text(
+                    &SliceMemory {
+                        base: 0x1000,
+                        bytes: &bytes
+                    },
+                    0
+                )
+                .is_err()
+        );
+        bytes[3] = 0;
+        assert_eq!(
+            dictionary
+                .text(
+                    &SliceMemory {
+                        base: 0x1000,
+                        bytes: &bytes
+                    },
+                    0
+                )
+                .unwrap()
+                .len(),
+            3
+        );
+    }
+}

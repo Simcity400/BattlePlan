@@ -22,7 +22,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use viewer_counters::counters::CounterContent;
+use viewer_counter_kit::CounterMap;
 use viewer_counters_naval::air_missions::{
     AirPasses, AirValues, Ground,
     counts_withheld, ground_of, interception_gate, interception_received_of, region_alerts, supplied, supply_refusal,
@@ -44,7 +44,7 @@ pub struct Content {
 }
 
 impl Content {
-    pub fn new(counters: &CounterContent) -> Self {
+    pub fn new(counters: &CounterMap) -> Self {
         Self { timeout: counters.air_log_timeout().map_err(str::to_owned), ground: counters.ground_crew_defines().map_err(str::to_owned) }
     }
 }
@@ -869,6 +869,8 @@ impl AirMissionCounters {
     }
 
 }
+
+impl<S: viewer_layer_core::layers::Stage> viewer_layer_core::layers::Draw<S> for AirMissionCounters {}
 
 impl Layer for AirMissionCounters {
     fn held_viewer(&self) -> Option<u32> {

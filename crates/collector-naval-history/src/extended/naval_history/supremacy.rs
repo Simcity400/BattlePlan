@@ -143,7 +143,8 @@ fn copy_supremacy_tables(
     const BATCH: usize = 64;
     const IDENTITY_LEN: usize = cstrategic_region::RUNTIME_SLOT - cstrategic_region::ID + 4;
     const REGION_STRIDE: usize = 16 + IDENTITY_LEN + 8;
-    use engine_native_memory::memory::{PosternLayout, postern_fields};
+    use engine_native_memory::memory::{postern_fields};
+    use engine_native::postern_layout::PosternLayout;
     const REGION_FIELDS: [engine_native_memory::memory::RecordField; 3] = [
         engine_native_memory::memory::RecordField {
             source_offset: 0,

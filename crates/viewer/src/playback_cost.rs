@@ -631,7 +631,7 @@ fn run(request: Request, window: Window) -> io::Result<()> {
     if gpu_pass_times {
         viewer_gpu::gpu_passes::record();
     }
-    viewer_runtime::frame_limit::limit_to(frame_limit);
+    viewer_runtime::frame_limit::limit_to(frame_limit.filter(|hz| dashboard_core::protocol::MAP_FRAME_LIMIT_RANGE.contains(hz)));
     viewer_runtime::display_refresh::pace_at(schedule.refresh_hz);
     schedule.refresh_hz = viewer_runtime::display_refresh::rate();
     fs::create_dir(output)?;

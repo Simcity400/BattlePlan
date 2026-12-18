@@ -294,7 +294,7 @@ unsafe extern "system" fn pre(
                     });
                 }
                 SERIAL_FALLBACKS.fetch_add(1, Ordering::Relaxed);
-                let region_id = engine_native_parts::cstrategic_region::id(&memory, base, region)?
+                let region_id = engine_native::cstrategic_region::id(&memory, base, region)?
                     .ok_or("air loss region unexpectedly null")?;
                 let claimed = LEDGER.claim((receiver, region_id as usize))?;
                 token = Some(claimed);

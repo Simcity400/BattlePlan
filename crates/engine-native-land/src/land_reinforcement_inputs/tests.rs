@@ -139,14 +139,14 @@ fn raw_modifier_preserves_negative_values_absence_and_order() {
     struct WithMetadata<'a>(&'a [u8]);
     impl Memory for WithMetadata<'_> {
         fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-            if address == engine_native_parts::modifier_definition::TABLE_RVA.0 {
+            if address == engine_native::modifier_definition::TABLE_RVA.0 {
                 output.copy_from_slice(&0x10000_u64.to_le_bytes());
                 return true;
             }
             if address
                 == 0x10000
-                    + 5 * engine_native_parts::modifier_definition::STRIDE
-                    + engine_native_parts::modifier_definition::FLAGS
+                    + 5 * engine_native::modifier_definition::STRIDE
+                    + engine_native::modifier_definition::FLAGS
             {
                 output.fill(0);
                 output[..4].copy_from_slice(&7_u32.to_le_bytes());
@@ -215,7 +215,7 @@ fn transport_without_static_feature_preserves_branch_without_normal_dependencies
     put(0x1000, carmy::VTABLE_RVA.0 as u64);
     put(0x1000 + cunit::HANDLE, 0x1234_0000_0033);
     put(0x1000 + cunit::STAT_BLOCK, 0x2000);
-    put(0x2000, engine_native_parts::csub_unit_definition::VTABLE_RVA.0 as u64);
+    put(0x2000, engine_native::csub_unit_definition::VTABLE_RVA.0 as u64);
     put(0x1000 + cunit::LOCATION, 0x3000);
     put(0x1000 + carmy::NAVAL_TRANSFER_MEMBERSHIP, 42);
     put(0x1000 + cunit::LOGICAL_OWNER, 1);
@@ -224,8 +224,8 @@ fn transport_without_static_feature_preserves_branch_without_normal_dependencies
     put(0x3000 + cprovince::ID, 14);
     put(0x3800 + engine_native::cprovince::definition::ID, 14);
     put(0x3000 + cprovince::STRATEGIC_REGION, 0x4000);
-    put(0x4000, engine_native_parts::cstrategic_region::VTABLE_RVA.0 as u64);
-    put(0x4000 + engine_native_parts::cstrategic_region::ID, 22);
+    put(0x4000, engine_native::cstrategic_region::VTABLE_RVA.0 as u64);
+    put(0x4000 + engine_native::cstrategic_region::ID, 22);
     put(0x7000 + cgame_state::WEATHER_MANAGER, 0x5000);
     put(0x5000, engine_native::cweather_manager::VTABLE_RVA.0 as u64);
     put(0x7000 + cgame_state::COUNTRIES, 0x8000);
@@ -248,8 +248,8 @@ fn transport_without_static_feature_preserves_branch_without_normal_dependencies
                 "naval transfer reached a normal land packet"
             );
             if [
-                engine_native_parts::modifier_definition::ELIGIBILITY_CALLBACK_RVA.0,
-                engine_native_parts::modifier_definition::TRADE_FEATURE_FLAGS_RVA.0,
+                engine_native::modifier_definition::ELIGIBILITY_CALLBACK_RVA.0,
+                engine_native::modifier_definition::TRADE_FEATURE_FLAGS_RVA.0,
             ]
             .contains(&address)
             {
@@ -324,7 +324,7 @@ fn supply_and_priority_category_arenas_keep_all_mod_sized_occurrences() {
             0x2000,
         );
         memory.array(0x1000 + 0xc0, 0x10_0000, count as u32);
-        memory.u64(0x2000, engine_native_parts::csub_unit_definition::VTABLE_RVA.0 as u64);
+        memory.u64(0x2000, engine_native::csub_unit_definition::VTABLE_RVA.0 as u64);
         memory.u32(0x2008, 7);
         memory.u32(0x2000 + 0x5d8, 9);
         memory.put(0x2000 + 0x5b7, &[1]);
@@ -402,15 +402,12 @@ fn diplomacy_at(slot: usize) -> usize {
 }
 
 fn transport_fixture(enemies: u32) -> (Sparse, Vec<TransportTerm>) {
-    use engine_native_intelligence::{ccountry_intel, country_intel_row};
-    use engine_native_politics::cdiplomacy_status;
+    use engine_native::{ccountry_intel, country_intel_row};
+    use engine_native::cdiplomacy_status;
     use engine_native::{cweather_manager, cprovince::definition as province_definition};
-    use engine_native_naval::{cstrategic_navy, cstrategic_navy_manager};
-    use engine_native_parts::{
-        cstatic_modifier,
-        cstrategic_region,
-        modifier_definition as metadata,
-    };
+    use engine_native::{cstrategic_navy, cstrategic_navy_manager};
+    use engine_native_parts::cstatic_modifier;
+    use engine_native::{cstrategic_region, modifier_definition as metadata};
     const STATS: usize = 0x21_0000;
     const LOCATION: usize = 0x22_0000;
     const REGION: usize = 0x23_0000;
@@ -437,7 +434,7 @@ fn transport_fixture(enemies: u32) -> (Sparse, Vec<TransportTerm>) {
     m.u64(ARMY + cunit::STAT_BLOCK, STATS as u64);
     m.u64(ARMY + cunit::LOCATION, LOCATION as u64);
     m.u32(ARMY + cunit::LOGICAL_OWNER, 1);
-    m.u64(STATS, engine_native_parts::csub_unit_definition::VTABLE_RVA.0 as u64);
+    m.u64(STATS, engine_native::csub_unit_definition::VTABLE_RVA.0 as u64);
     m.u64(LOCATION, cprovince::VTABLE_RVA.0 as u64);
     m.u64(LOCATION + cprovince::DEFINITION, LOCATION as u64 + 0x1000);
     m.u32(LOCATION + cprovince::ID, 14);
@@ -581,7 +578,7 @@ fn transport_enemy_failure_is_not_a_shorter_enemy_list() {
     let (mut memory, _) = transport_fixture(5_000);
     memory
         .0
-        .remove(&(diplomacy_at(4_901) + engine_native_politics::cdiplomacy_status::CAPITULATED));
+        .remove(&(diplomacy_at(4_901) + engine_native::cdiplomacy_status::CAPITULATED));
     let result = capture_context_buffer(&memory, 0, GAME, &mut Sources::new(), ARMY, HANDLE, engine_native_memory::walk::Buffer::Growing(&mut vec![ModifierTerm::default(); 2]), engine_native_memory::walk::Buffer::Count, engine_native_memory::walk::Buffer::Count, &mut Vec::new(), 0);
     assert_eq!(result, Err("reinforcement input unreadable"));
 }

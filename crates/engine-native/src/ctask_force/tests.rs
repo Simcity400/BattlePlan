@@ -146,7 +146,7 @@ fn motion_rows_carry_routes_and_the_naval_combat_role() {
 
 struct CombatLinksMemory {
     bytes: Vec<u8>,
-    registry: engine_native_parts::creference_registry::test_support::Fixture,
+    registry: crate::creference_registry::test_support::Fixture,
     fault: Option<usize>,
     change_header: bool,
     header_reads: std::cell::Cell<usize>,
@@ -176,7 +176,7 @@ impl Memory for CombatLinksMemory {
 
 fn combat_links_fixture() -> (CombatLinksMemory, [u64; 2]) {
     use crate::cland_combat;
-    use engine_native_parts::creference_registry::test_support::Fixture;
+    use crate::creference_registry::test_support::Fixture;
     const NAVAL: usize = 0x3500;
     let first = (u64::from(u32::MAX) << 32) | 0xfedc_ba98;
     let naval = (0x8000_0000_u64 << 32) | 0xfedc_ba98;
@@ -200,7 +200,7 @@ fn combat_links_fixture() -> (CombatLinksMemory, [u64; 2]) {
     registry.entry(Fixture::index(first), 1, first, (COMBAT + 0x10) as u64);
     registry.entry(Fixture::index(naval), 1, naval, (NAVAL + 0x10) as u64);
     registry.put(
-        0x1000 + engine_native_parts::creference_registry::COUNT,
+        0x1000 + crate::creference_registry::COUNT,
         &2_u32.to_le_bytes(),
     );
     (
@@ -368,7 +368,7 @@ fn mission_fixture() -> Vec<u8> {
         );
         put(
             &mut bytes,
-            region + engine_native_parts::cstrategic_region::ID,
+            region + crate::cstrategic_region::ID,
             &id.to_le_bytes(),
         );
     }

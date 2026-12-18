@@ -1,6 +1,9 @@
 use super::air::{array, pointer, slot};
 use super::*;
-use engine_native_air::{cair_base, cair_wing, cstrategic_air, cstrategic_air_manager};
+use engine_native_parts::cair_base_layout as cair_base;
+use engine_native_parts::cair_wing_layout as cair_wing;
+use engine_native::cstrategic_air;
+use engine_native_parts::cstrategic_air_manager;
 use engine_native_parts::cair_wing_pool;
 use engine_native::{ccountry, cfleet, corders_group};
 use engine_native_memory::{msvc_string, walk::Outcome};
@@ -68,11 +71,11 @@ fn demand_inner(
                 let containers = array(memory, site, cair_base::COUNTRY_CONTAINERS, 8)?;
                 let entry = pointer(memory, containers, slot(memory, &countries, country.id)?)?;
                 if entry == 0
-                    || field::<i32>(memory, entry, engine_native_air::ccountry_air_container::POOLS_COUNT)? <= 0
+                    || field::<i32>(memory, entry, engine_native_parts::ccountry_air_container::POOLS_COUNT)? <= 0
                 {
                     continue;
                 }
-                let pools = array(memory, entry, engine_native_air::ccountry_air_container::POOLS, 8)?;
+                let pools = array(memory, entry, engine_native_parts::ccountry_air_container::POOLS, 8)?;
                 for index in 0..pools.count {
                     let pool = pointer(memory, pools, index)?;
                     let wings = array(memory, pool, cair_wing_pool::WINGS, 8)?;
@@ -83,7 +86,7 @@ fn demand_inner(
                         let region = field::<u64>(
                             memory,
                             wing,
-                            cair_wing::MISSION + engine_native_air::air_mission::REGION,
+                            cair_wing::MISSION + engine_native_parts::air_mission::REGION,
                         )? as usize;
                         if region != 0 {
                             crate::allocation::reserve(&mut regions, 1)

@@ -26,7 +26,7 @@ fn number(table: &TableView<'_>, column: usize, slot: u32) -> Option<i64> {
 fn row<R: RowCodec>(table: TableId, view: &TableView<'_>, slot: u32) -> io::Result<R> {
     let key = view.key(slot).ok_or_else(|| invalid(format!("{table:?} slot {slot} holds no row")))?;
     let format = FormatVersion::CURRENT.version();
-    R::from_wire(key, &mut |column| replay_frame::frame::field(view, slot, column, format)).map_err(|error| invalid(format!("{table:?} row {key}: {error}")))
+    R::from_wire(key, &mut |column| recording::columns::field(view, slot, column, format)).map_err(|error| invalid(format!("{table:?} row {key}: {error}")))
 }
 
 pub(super) struct Pack {

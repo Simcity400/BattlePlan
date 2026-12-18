@@ -1,7 +1,8 @@
 
 use engine_sites::Rva;
 use super::{EtaOperands, FreshEtaObservations, Row, at, key};
-use engine_native_memory::{Memory, cpdx_array::Array, fixed5, read};
+use engine_native_memory::{Memory, cpdx_array::Array, read};
+use game_base::fixed5;
 use engine_native::{
     carmy,
     cequipment_variant,
@@ -9,7 +10,7 @@ use engine_native::{
     cprovince::{self, definition as province_definition},
 };
 use crate::{cnaval_unit_transfer, crailway_manager, fixed_layout, railway_gun_speed};
-use engine_native_parts::creference_registry::HeaderResolver;
+use engine_native::creference_registry::HeaderResolver;
 use std::cell::OnceCell;
 
 const VARIANT: usize = 0x338;
@@ -57,7 +58,7 @@ fn variant(
     };
     if handle as u32 != cequipment_variant::REFERENCE_TYPE
         || handle >> 32 == 0
-        || field::<u64>(memory, variant, 0)? != key(base, engine_native_parts::equipment_variant_identity::VTABLE_RVA)? as u64
+        || field::<u64>(memory, variant, 0)? != key(base, engine_native::equipment_variant_identity::VTABLE_RVA)? as u64
         || field::<u64>(memory, variant, cequipment_variant::TYPE)? != handle
     {
         return Err("railway gun ETA equipment variant identity mismatch");

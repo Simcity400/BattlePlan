@@ -1,0 +1,9 @@
+pub const HUBS: usize = 0x170;
+pub const STAT_RAIDING: usize = 0x1f8;
+pub const MISSION_OWNER: usize = 0x10;
+pub const MISSION_CONVOYS: usize = 0x40;
+pub const MISSION_RANGE_FLEET: usize = 0xf0;
+pub const MISSION_RANGE: usize = 0xf8;
+pub const PRESENCE: usize = 0x148;
+pub const PRESENCE_WINDOW: usize = 0x2d0;
+pub const PRESENCE_ENTRIES: usize = PRESENCE + 0x08;

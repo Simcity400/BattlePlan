@@ -14,6 +14,7 @@ bench = false
 [dependencies]
 app-agent.workspace = true
 app-base.workspace = true
+app-content.workspace = true
 app-capture.workspace = true
 app-details.workspace = true
 app-state.workspace = true
@@ -24,6 +25,7 @@ content-reader-layers.workspace = true
 content-reader-weather.workspace = true
 dashboard-base.workspace = true
 dashboard-core.workspace = true
+content-reader-settings.workspace = true
 dashboard-engine.workspace = true
 dataset.workspace = true
 egui.workspace = true
@@ -31,10 +33,12 @@ egui-winit = { version = "0.36.2", default-features = false, features = ["access
 engine-heap.workspace = true
 game-model.workspace = true
 job-priority.workspace = true
+map-keys.workspace = true
 native-land.workspace = true
 native-naval.workspace = true
 platform.workspace = true
 playback-clock.workspace = true
+playback-frames.workspace = true
 png.workspace = true
 recorder-forms.workspace = true
 recording.workspace = true
@@ -57,7 +61,9 @@ shader-pipeline = { path = "../shader-pipeline" }
 timeline.workspace = true
 unheld.workspace = true
 video-export.workspace = true
+video-plan.workspace = true
 viewer = { path = "../viewer" }
+viewer-game-windows.workspace = true
 viewer-runtime.workspace = true
 views.workspace = true
 wgpu = "30.0.1"

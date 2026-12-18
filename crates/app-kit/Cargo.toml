@@ -1,0 +1,40 @@
+[package]
+name = "app-kit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+test = false
+bench = false
+
+[dependencies]
+app-capture.workspace = true
+app-state.workspace = true
+chrome-controls.workspace = true
+content-reader-layers.workspace = true
+dataset.workspace = true
+egui.workspace = true
+engine-heap.workspace = true
+platform.workspace = true
+playback-clock.workspace = true
+recording.workspace = true
+recording-facts.workspace = true
+replay.workspace = true
+replay-settings.workspace = true
+same-file.workspace = true
+scene-marks.workspace = true
+scene-render.workspace = true
+scene-style.workspace = true
+unheld.workspace = true
+video-export.workspace = true
+views.workspace = true
+wgpu = "30.0.1"
+widget-core.workspace = true
+widget-data.workspace = true
+
+[lints]
+workspace = true

@@ -66,7 +66,7 @@ impl Prepared {
         &self,
         loc: &Localisation,
         recorded: &str,
-        labels: Option<&viewer_runtime::recorded_labels::RecordedLabels>,
+        labels: Option<&viewer_foundation::recorded_labels::RecordedLabels>,
     ) -> Tooltip {
         let mut out = Tooltip::default();
         for op in &self.0 {
@@ -145,7 +145,7 @@ impl Value {
 }
 
 fn percent(raw: i64) -> String {
-    let text = content_reader_parser::fixed5::fixed5_percent(raw.clamp(0, 100_000), 0, true);
+    let text = game_base::fixed5::fixed5_percent(raw.clamp(0, 100_000), 0, true);
     if raw < 75_000 {
         format!("\u{11}R{text}\u{11}!")
     } else if raw < 100_000 {

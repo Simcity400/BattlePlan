@@ -1,8 +1,6 @@
+pub use engine_native_parts::operative_action_implementation_layout::*;
 
 use engine_sites::Rva;
-pub const TARGET_COUNTRY: usize = 0x10;
-pub const TARGET_POINTER: usize = 0x18;
-pub const BOOST_IDEOLOGY: usize = 0x40;
 
 pub const VTABLE_RVAS: [Rva; 8] = [
     Rva(0x02a9_8bd8),

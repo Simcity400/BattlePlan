@@ -12,14 +12,8 @@ use engine_native::{
     cunit,
     cweather_manager::{self, region_weather as sweather_per_region},
 };
-use engine_native_parts::{
-    cbuilding_database,
-    ccombat_tactic,
-    cstrategic_region,
-    csub_unit_definition,
-    cterrain_type,
-    modifier_definition,
-};
+use engine_native_parts::{cbuilding_database, cterrain_type};
+use engine_native::{ccombat_tactic, cstrategic_region, csub_unit_definition, modifier_definition};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -626,10 +620,8 @@ fn world(shape: &Shape) -> Built {
 }
 
 fn register_templates(w: &mut World, templates: &[usize]) {
-    use engine_native_parts::{
-        creference_registry as registry,
-        reference_bucket as bucket,
-    };
+    use engine_native::creference_registry as registry;
+    use engine_native_parts::reference_bucket as bucket;
     let buckets = (templates.len() * 2).next_power_of_two().max(8);
     let (mask, overflow) = (buckets as u32 - 1, buckets.trailing_zeros() as u8 + 2);
     let table = w.alloc(0x40);
@@ -684,12 +676,8 @@ fn register_templates(w: &mut World, templates: &[usize]) {
 
 fn leaders(w: &mut World, count: usize, country: u32) -> Vec<usize> {
     use engine_native::{carmy_leader, corders_group, cunit_leader};
-    use engine_native_parts::{
-        cnull_combat_tactic,
-        creference_registry as registry,
-        cunit_leader_skill,
-        reference_bucket as bucket,
-    };
+    use engine_native_parts::{cnull_combat_tactic, cunit_leader_skill, reference_bucket as bucket};
+    use engine_native::creference_registry as registry;
     if count == 0 {
         return Vec::new();
     }
@@ -796,7 +784,7 @@ pub(super) fn allocation_failure_exercise(arm: impl FnOnce(), disarm: impl FnOnc
             break;
         }
         captured.reset();
-        captured.capture(&built.world, 0, GAME);
+        captured.capture(&built.world, 0, GAME, &Unwatched);
         if crate::allocation::failed() {
             break;
         }
@@ -850,7 +838,7 @@ fn observe(captured: &Captured) -> Observed {
 #[cfg(test)]
 fn pass(captured: &mut Captured, world: &impl Memory) {
     captured.reset();
-    captured.capture(world, 0, GAME);
+    captured.capture(world, 0, GAME, &Unwatched);
 }
 
 #[cfg(test)]

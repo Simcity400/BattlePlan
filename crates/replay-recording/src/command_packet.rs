@@ -162,7 +162,7 @@ pub struct Batch {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Phase {
-    pub start: replay_branches::BranchStart,
+    pub start: crate::branches::BranchStart,
     pub campaign: [u8; 36],
     pub qpc: u64,
     pub hour: i32,
@@ -408,7 +408,7 @@ impl Packet {
             phase: match input.u8()? {
                 0 => None,
                 1 => {
-                    let start = replay_branches::BranchStart::decode(input)?;
+                    let start = crate::branches::BranchStart::decode(input)?;
                     let mut campaign = [0; 36];
                     for byte in &mut campaign {
                         *byte = input.u8()?;

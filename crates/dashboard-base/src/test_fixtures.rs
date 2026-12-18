@@ -811,9 +811,9 @@ fn fixture_sessions_as(path: &std::path::Path, campaign: &[u8], sessions: &[(std
                     unreachable!("a session's records start its branch")
                 };
                 start.session = 1;
-                start.reason = replay_frame::branches::BranchReason::LoadSignal;
+                start.reason = replay_recording::branches::BranchReason::LoadSignal;
                 start.loaded_hour = Some(start.first_hour);
-                start.parent = replay_frame::branches::Parentage::Probable { branch: 1, hour: start.first_hour };
+                start.parent = replay_recording::branches::Parentage::Probable { branch: 1, hour: start.first_hour };
             }
             input
         })

@@ -29,9 +29,8 @@ fn short(bytes: &mut [u8], at: usize, value: &[u8]) {
 use engine_native_memory::msvc_string;
 
 pub fn fixture() -> Vec<u8> {
-    use engine_native_memory::cgame_date;
     use engine_native::{cgame_state, cprovince};
-    use engine_native_parts::csub_unit_definition;
+    use engine_native::csub_unit_definition;
     use engine_naval_history::csunk_ship_info;
     let mut bytes = vec![0_u8; 0x2000];
     put(
@@ -63,12 +62,12 @@ pub fn fixture() -> Vec<u8> {
         put(
             &mut bytes,
             record + csunk_ship_info::SINK_DATE,
-            &(cgame_date::VTABLE_RVA.0 as u64).to_le_bytes(),
+            &(engine_native_parts::cgame_date_layout::VTABLE_RVA.0 as u64).to_le_bytes(),
         );
         put(
             &mut bytes,
             record + csunk_ship_info::SINK_DATE_PERSISTENT,
-            &(cgame_date::PERSISTENT_VTABLE_RVA.0 as u64).to_le_bytes(),
+            &(engine_native_parts::cgame_date_layout::PERSISTENT_VTABLE_RVA.0 as u64).to_le_bytes(),
         );
         put(
             &mut bytes,

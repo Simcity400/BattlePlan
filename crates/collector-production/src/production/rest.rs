@@ -447,7 +447,7 @@ fn copy_max_factories(
     variant: usize,
     defines: &mut Option<[i32; 6]>,
 ) -> Option<i32> {
-    use engine_native_parts::cequipment_type;
+    use engine_native::cequipment_type;
     let optional = match kind {
         cequipment_production_line::KIND_RAILWAY_GUN => {
             return copy_factory_define(log, memory, base, defines, 5);

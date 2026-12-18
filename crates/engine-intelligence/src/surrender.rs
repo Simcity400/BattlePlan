@@ -1,8 +1,8 @@
 use crate::{ccountry_collaboration_data as relation, ccountry_collaboration_status as status};
 use engine_native::ccountry;
 use engine_native_memory::{Memory, country_identity::Country, cpdx_array::Array, read};
-use engine_native_parts::{modifier_accumulator, modifier_definition};
-use engine_occupation::pdx_robin_hood_table;
+use engine_native::{modifier_accumulator, modifier_definition};
+use engine_native_memory::pdx_robin_hood_table;
 use engine_sites::Rva;
 
 const SURRENDER_LIMIT_OPERAND: Rva = Rva(0x0072_1c8d);
@@ -163,7 +163,7 @@ impl Hour {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine_occupation::{pdx_robin_hood_bucket as bucket, pdx_robin_hood_table as table};
+    use engine_native_memory::{pdx_robin_hood_bucket as bucket, pdx_robin_hood_table as table};
 
     #[test]
     fn selected_collaboration_distinguishes_an_absent_pair_from_invalid_evidence() {

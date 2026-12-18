@@ -1,5 +1,3 @@
-use content_reader_key_names::key_name_products::KeyNamesExt as _;
-
 use content_reader_script::native::{self, Shape};
 use crate::{
     ResolvedLayers,
@@ -304,8 +302,8 @@ pub fn parse(input: &[u8], names: &KeyNames) -> io::Result<Database> {
     })
 }
 
-pub fn read(layers: &ResolvedLayers) -> io::Result<Database> {
-    let names = layers.key_names(content_reader_defines::defines::read)?;
+pub fn read(layers: &ResolvedLayers, names: content_reader_script::key_names::KeyNamesSource<'_, ResolvedLayers>) -> io::Result<Database> {
+    let names = names(layers)?;
     let mut database = Database::default();
     for path in script_files::paths(layers, "common/wargoals/", Some(".txt"))? {
         match parse(&path.read(layers)?, &names) {
@@ -325,8 +323,8 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<Database> {
     Ok(database)
 }
 
-pub fn read_names(layers: &ResolvedLayers) -> io::Result<Names> {
-    let database = read(layers)?;
+pub fn read_names(layers: &ResolvedLayers, names: content_reader_script::key_names::KeyNamesSource<'_, ResolvedLayers>) -> io::Result<Names> {
+    let database = read(layers, names)?;
     if let Some(why) = database.gap {
         return Err(invalid(why));
     }

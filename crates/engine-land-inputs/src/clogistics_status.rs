@@ -2,13 +2,15 @@
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
-    memory::{PosternLayout, RecordField, RecordSources, postern_fields},
+    memory::{RecordField, RecordSources, postern_fields},
     read,
     read_slice,
     walk::Outcome,
 };
+use engine_native::postern_layout::PosternLayout;
 use engine_native::{ccountry, cgame_state};
-use engine_native_parts::{cequipment_database as database, cequipment_type};
+use engine_native_parts::cequipment_database as database;
+use engine_native::cequipment_type;
 use crate::{
     cloop_history,
     loop_history_record_fields as record_fields,
@@ -356,7 +358,7 @@ fn check_window(
     );
     let wrapped = bytes[window::WRAPPED];
     let Some(records) = records.filter(|records| {
-        capacity == cloop_history::DAILY_WINDOW_CAPACITY
+        capacity == engine_reference_values::native_values::air_history::DAILY_WINDOW_CAPACITY
             && records.count == capacity
             && slot < capacity
             && wrapped <= 1

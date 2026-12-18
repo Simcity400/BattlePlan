@@ -366,7 +366,7 @@ fn resolve(memory: &impl Memory, base: usize, raw: u64) -> Result<Option<usize>,
     if raw as u32 != craid_instance::REFERENCE_TYPE_VALUE {
         return Err("wing raid reference type unsupported");
     }
-    let Some(pointer) = engine_native_parts::creference_registry::resolve(memory, base, raw)? else {
+    let Some(pointer) = engine_native::creference_registry::resolve(memory, base, raw)? else {
         return Ok(None);
     };
     let identity =

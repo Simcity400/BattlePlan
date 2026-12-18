@@ -1,3 +1,4 @@
+pub use engine_native_parts::cace_layout::*;
 
 use engine_native_memory::{
     Memory,
@@ -8,30 +9,9 @@ use engine_native_memory::{
     walk::Outcome,
 };
 use engine_native::ccountry;
-use engine_sites::Rva;
 
-pub const VTABLE_RVA: Rva = Rva(0x0285_be00);
-pub const REFERENCE: usize = 0x08;
-pub const ID: usize = 0x0c;
-pub const AIRCRAFT_TYPE_MASK: usize = 0x18;
-pub const MODIFIERS: usize = 0x30;
-pub const OWNER_COUNTRY: usize = 0xe0;
-pub const ASSIGNED_WING_REFERENCE: usize = 0xe8;
-pub const NAME: usize = 0xf0;
-pub const SURNAME: usize = 0x110;
-pub const CALLSIGN: usize = 0x130;
-pub const PORTRAIT_GENDER: usize = 0x150;
-pub const GUI_MALE_PORTRAIT_POOLS: usize = 0xd78;
-pub const GUI_FEMALE_PORTRAIT_POOLS: usize = 0xd90;
 #[cfg(any(test, feature = "test-support"))]
 pub const PORTRAIT_POOL_INDEX: usize = 0x154;
-pub const ALIVE: usize = 0x158;
-pub const KILL_TYPE: usize = 0x15c;
-pub const KILLER_ACE_REFERENCE: usize = 0x160;
-pub const KILLER_COUNTRY: usize = 0x168;
-pub const HANDLED: usize = 0x16c;
-pub const TYPE_DEFINITION: usize = 0x170;
-pub const TYPE_NAME: usize = 0x08;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct TextRange {
@@ -310,14 +290,14 @@ pub fn portrait_sources(
 ) -> Result<[Option<msvc_string::Descriptor>; 3], &'static str> {
     let gui = read::<u64>(
         memory,
-        engine_sites::at(base, engine_native_politics::cgui::SINGLETON_RVA)
+        engine_sites::at(base, engine_native_parts::cgui::SINGLETON_RVA)
             .ok_or("ace GUI singleton address overflow")?,
     )
     .and_then(|p| usize::try_from(p).ok())
     .filter(|p| *p != 0)
     .ok_or("ace GUI not available")?;
     if read::<u64>(memory, gui)
-        != engine_sites::at(base, engine_native_politics::cgame_gui::VTABLE_RVA).map(|p| p as u64)
+        != engine_sites::at(base, engine_native_parts::cgame_gui::VTABLE_RVA).map(|p| p as u64)
     {
         return Err("ace GUI identity mismatch");
     }
@@ -677,8 +657,8 @@ mod tests {
         memory.bytes(ACE[0] + PORTRAIT_GENDER, &[7, 0, 0, 0, 3, 0, 0, 0]);
         memory.u64(ACE[0] + TYPE_DEFINITION, DEFINITION as u64);
         memory.inline(DEFINITION + TYPE_NAME, b"custommod_type");
-        memory.u64(engine_native_politics::cgui::SINGLETON_RVA.0, GUI as u64);
-        memory.u64(GUI, engine_native_politics::cgame_gui::VTABLE_RVA.0 as u64);
+        memory.u64(engine_native_parts::cgui::SINGLETON_RVA.0, GUI as u64);
+        memory.u64(GUI, engine_native_parts::cgame_gui::VTABLE_RVA.0 as u64);
         memory.array(GUI + 0xd90, POOLS, 2);
         memory.array(POOLS + engine_native_memory::cpdx_array::STRIDE, STRINGS, 2);
         memory.inline(STRINGS, b"GFX_other_ace");

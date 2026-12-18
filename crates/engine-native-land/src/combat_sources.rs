@@ -1,9 +1,10 @@
 
 use engine_native_memory::{
     Memory,
-    memory::{PosternLayout, Raw, RecordField, RecordLayout, RecordSources, postern_fields},
+    memory::{Raw, RecordField, RecordLayout, RecordSources, postern_fields},
     read,
 };
+use engine_native::postern_layout::PosternLayout;
 use std::{
     hash::Hash,
     io,
@@ -193,7 +194,7 @@ const STAT_STRIDE: usize = 0x78;
 const ARMY_LAYOUT: RecordLayout<'static> = RecordLayout::new(&ARMY_FIELDS, ARMY_STRIDE).unwrap();
 const STAT_LAYOUT: PosternLayout = PosternLayout::new(
     &STAT_FIELDS,
-    &postern_fields(STAT_FIELDS, engine_native_parts::csub_unit_definition::MAXIMUM_SPEED),
+    &postern_fields(STAT_FIELDS, engine_native::csub_unit_definition::MAXIMUM_SPEED),
     STAT_STRIDE,
 );
 const STAT_POINTER: usize = 0x060;

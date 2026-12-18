@@ -31,7 +31,7 @@ impl Native {
         s.u64(GAME + cgame_state::MARKET_MANAGER, MANAGER as u64);
         s.u64(
             VARIANT,
-            engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64,
+            engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64,
         );
         s.u64(VARIANT + 8, VARIANT_ID);
         s.country(0, 0x1000, 0, 1);

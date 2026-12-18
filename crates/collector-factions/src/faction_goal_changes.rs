@@ -5,7 +5,7 @@ use engine_mutations::{
     faction_goal_mutations::Receiver,
 };
 use engine_native_memory::Memory;
-use engine_native_parts::cfaction_goal_status as native;
+use engine_native::cfaction_goal_status as native;
 use std::{
     mem::ManuallyDrop,
     ops::Range,

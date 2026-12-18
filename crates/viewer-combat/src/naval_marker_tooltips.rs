@@ -1,5 +1,4 @@
 use super::content::Content as StaticContent;
-use content_reader_country_names::country_names::CountryNames;
 use content_reader_localisation::{localisation::Argument, localisation::Localisation};
 use replay_data::{
     rows::NavalCombatDetailsRow, rows::NavalCombatShipRow, rows::ShipRow, rows::TableSchema,
@@ -234,7 +233,7 @@ pub fn build(
                 || contains(&side.summary.secondary_countries, viewer, &links)?)
         });
         let [a, b]: [Result<bool, String>; 2] = membership;
-        let names = CountryNames::read(frame, &static_content.localisation);
+        let names = replay_country_names::read(frame, &static_content.localisation);
         seen(
             static_content.assets.as_ref(),
             &static_content.localisation,

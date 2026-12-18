@@ -1,7 +1,8 @@
 
+use crate::SceneAssets;
 use std::time::Instant;
 use super::{Buildings, Declared, FromLayer, Install, NOT_SLOTTED, Placement, READ, Seen, Upper};
-use viewer_layer_core::{layers::{Change, Changed, Settling, Fed as Products, Gpu, Inputs, Layer, Published, Scope, Scoped, Sight, Upstream, View}, playhead_host::{OrdersPolicy, mirror::{Mirror, Mirrors}, views::{Store, Views}}};
+use viewer_layer_core::{layers::{Change, Changed, Settling, Fed as Products, Gpu, Inputs, Layer, Published, Scope, Scoped, Sight, Stage, Upstream, View}, playhead_host::{OrdersPolicy, mirror::{Mirror, Mirrors}, views::{Store, Views}}};
 use playhead::Step;
 use replay_columnar::state::Kind;
 use replay_data::{Hour, rows::TableId};
@@ -120,7 +121,7 @@ impl Work {
         }
         for step in steps {
             self.mirrors.apply(&step);
-            self.model.apply_with(&step, &self.mirrors, &Upstream::new(&[]));
+            self.model.apply_with(&step, &self.mirrors, &Upstream::none());
             self.stands = Some(step.last());
         }
         match seeing {
@@ -499,7 +500,7 @@ impl BuildingsFed {
         self.send(Job::Frame { epoch: self.epoch, request: self.request(), stamp, declared, steps, seeing, given, scene });
     }
 
-    fn withdraw(&mut self, gpu: &mut Gpu<'_>) {
+    fn withdraw<S: Stage<Scene = viewer_world::scene::Scene>>(&mut self, gpu: &mut Gpu<'_, S>) {
         if self.installed.take().is_some() {
             gpu.scene.withhold_map_buildings(None);
         }
@@ -608,6 +609,67 @@ impl BuildingsFed {
             Some(error) => Err(io::Error::other(format!("The buildings' worker could not settle: {error}"))),
             None => Ok(()),
         }
+    }
+}
+
+impl<S: viewer_layer_core::layers::Stage<Scene = viewer_world::scene::Scene>> viewer_layer_core::layers::Draw<S> for BuildingsFed
+where
+    S::Content: SceneAssets,
+{
+    fn upload(&mut self, gpu: &mut Gpu<'_, S>) -> io::Result<()> {
+        let may_lag = self.policy.may_lag();
+        if may_lag && (!self.current_seek() || self.declared_now().columns.is_none()) {
+            self.withdraw(gpu);
+            return Ok(());
+        }
+        if self.declared_now().columns.is_none() {
+            return Ok(());
+        }
+        let thresholds = gpu.scene.city_damage_thresholds();
+        match gpu.content.display_binding() {
+            Ok(bank) if self.scene != Some((bank, thresholds)) => {
+                self.scene = Some((bank, thresholds));
+                if self.tracks_request() {
+                    self.revise();
+                }
+                self.send_frame(None, Vec::new(), None, None, self.scene);
+            }
+            Ok(_) => {}
+            Err(error) if self.refused.is_none() => return Err(error),
+            Err(_) => {}
+        }
+        self.exchange(gpu.whole && !may_lag)?;
+        if may_lag {
+            if !self.ready_for_request() {
+                self.withdraw(gpu);
+                return Ok(());
+            }
+            if self.refused.is_some() {
+                self.install_refusal(|why| gpu.scene.withhold_map_buildings(Some(why)));
+                return Ok(());
+            }
+            if self.pending.is_none() {
+                if let Some(held) = &mut self.installed {
+                    if held.revision == self.revision && held.covered && held.refusal.is_none() {
+                        held.verified = self.products.shown();
+                    } else {
+                        self.withdraw(gpu);
+                    }
+                }
+                return Ok(());
+            }
+        }
+        if self.refused.is_some() || self.pending.is_none() {
+            return Ok(());
+        }
+        if !gpu.whole && !gpu.content.map_buildings().is_ready() {
+            gpu.content.map_buildings().warm(|| {});
+            return Ok(());
+        }
+        let started = Instant::now();
+        self.install_pending(|install| super::install(gpu, install))?;
+        self.install_ns += Instant::now().duration_since(started).as_nanos() as u64;
+        Ok(())
     }
 }
 
@@ -734,62 +796,6 @@ impl Layer for BuildingsFed {
             self.send_frame(declared, steps, seeing, given, None);
         }
         self.exchange(whole)
-    }
-
-    fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
-        let may_lag = self.policy.may_lag();
-        if may_lag && (!self.current_seek() || self.declared_now().columns.is_none()) {
-            self.withdraw(gpu);
-            return Ok(());
-        }
-        if self.declared_now().columns.is_none() {
-            return Ok(());
-        }
-        let thresholds = gpu.scene.city_damage_thresholds();
-        match gpu.content.products.display_binding() {
-            Ok(bank) if self.scene != Some((bank, thresholds)) => {
-                self.scene = Some((bank, thresholds));
-                if self.tracks_request() {
-                    self.revise();
-                }
-                self.send_frame(None, Vec::new(), None, None, self.scene);
-            }
-            Ok(_) => {}
-            Err(error) if self.refused.is_none() => return Err(error),
-            Err(_) => {}
-        }
-        self.exchange(gpu.whole && !may_lag)?;
-        if may_lag {
-            if !self.ready_for_request() {
-                self.withdraw(gpu);
-                return Ok(());
-            }
-            if self.refused.is_some() {
-                self.install_refusal(|why| gpu.scene.withhold_map_buildings(Some(why)));
-                return Ok(());
-            }
-            if self.pending.is_none() {
-                if let Some(held) = &mut self.installed {
-                    if held.revision == self.revision && held.covered && held.refusal.is_none() {
-                        held.verified = self.products.shown();
-                    } else {
-                        self.withdraw(gpu);
-                    }
-                }
-                return Ok(());
-            }
-        }
-        if self.refused.is_some() || self.pending.is_none() {
-            return Ok(());
-        }
-        if !gpu.whole && !gpu.content.map_buildings.is_ready() {
-            gpu.content.map_buildings.warm(|| {});
-            return Ok(());
-        }
-        let started = Instant::now();
-        self.install_pending(|install| super::install(gpu, install))?;
-        self.install_ns += Instant::now().duration_since(started).as_nanos() as u64;
-        Ok(())
     }
 
     fn uploaded(&self) -> bool {

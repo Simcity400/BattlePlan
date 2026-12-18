@@ -399,12 +399,12 @@ mod tests {
             put(
                 &mut bytes,
                 date,
-                (engine_native_memory::cgame_date::VTABLE_RVA.0 as u64).to_le_bytes(),
+                (engine_native_parts::cgame_date_layout::VTABLE_RVA.0 as u64).to_le_bytes(),
             );
             put(
                 &mut bytes,
                 date + engine_native_memory::cgame_date::PERSISTENT_BASE,
-                (engine_native_memory::cgame_date::PERSISTENT_VTABLE_RVA.0 as u64).to_le_bytes(),
+                (engine_native_parts::cgame_date_layout::PERSISTENT_VTABLE_RVA.0 as u64).to_le_bytes(),
             );
             put(
                 &mut bytes,

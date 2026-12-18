@@ -5,7 +5,7 @@ use engine_native_memory::{
     read_slice,
     walk::{Buffer, Outcome},
 };
-use engine_native_parts::creference_registry;
+use engine_native::creference_registry;
 use engine_sites::Rva;
 
 pub const REGISTRY: usize = 0x6c0;
@@ -432,7 +432,7 @@ mod tests {
     }
     #[test]
     fn live_character_leader_and_nonnull_zero_region_are_distinct_witnesses() {
-        use engine_native_parts::creference_registry::{
+        use engine_native::creference_registry::{
             self as r,
             test_support::Fixture as Registry,
         };

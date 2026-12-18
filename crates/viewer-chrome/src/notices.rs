@@ -1,5 +1,5 @@
 use egui::{Rect, Ui};
-use viewer_runtime::map_frame::{Diagnostics, Look, Notices};
+use viewer_frame::map_frame::{Diagnostics, Look, Notices};
 
 fn plate_rect(clip: Rect, points: f32, look: &Look) -> Rect {
     let inset = look.sizes.notice_inset * points;

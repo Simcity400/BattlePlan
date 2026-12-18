@@ -180,6 +180,20 @@ impl Intel {
     }
 }
 
+impl<S: viewer_layer_core::layers::Stage<Scene = viewer_world::scene::Scene>> viewer_layer_core::layers::Draw<S> for Intel {
+    fn upload(&mut self, gpu: &mut Gpu<'_, S>) -> io::Result<()> {
+        if self.uploaded() || self.texels.is_empty() {
+            return Ok(());
+        }
+        let (texels, _) = self.take_pending()?;
+        gpu.scene.set_hour_layers(gpu.device, gpu.queue, viewer_world::scene::HourLayers { buildings: None, political: None, border_plans: None, snow_mud: None, fog: Some((&texels, self.drawn)), unit_models: None, rails: None, names: None, orders: None })?;
+        self.shown = Some(texels);
+        self.shown_drawn = self.drawn;
+        self.upload_cells.clear();
+        Ok(())
+    }
+}
+
 impl Layer for Intel {
     fn name(&self) -> &'static str {
         "intel"
@@ -270,18 +284,6 @@ impl Layer for Intel {
             let content = Arc::clone(content);
             self.settle_cells(&content);
         }
-        Ok(())
-    }
-
-    fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
-        if self.uploaded() || self.texels.is_empty() {
-            return Ok(());
-        }
-        let (texels, _) = self.take_pending()?;
-        gpu.scene.set_hour_layers(gpu.device, gpu.queue, viewer_world::scene::HourLayers { buildings: None, political: None, border_plans: None, snow_mud: None, fog: Some((&texels, self.drawn)), unit_models: None, rails: None, names: None, orders: None })?;
-        self.shown = Some(texels);
-        self.shown_drawn = self.drawn;
-        self.upload_cells.clear();
         Ok(())
     }
 

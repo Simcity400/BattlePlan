@@ -138,27 +138,3 @@ impl Drop for Charge {
 pub fn vector_bytes<T>(values: &Vec<T>) -> u64 {
     values.capacity() as u64 * size_of::<T>() as u64
 }
-
-pub fn diagnostics() -> impl serde::Serialize {
-    let snapshot = TRACKER.snapshot();
-    let current = snapshot.current;
-    crate::status::status!({
-        "scope": "owned raw payload, tracked observer stores and decode-index capacities across idle, in-flight and retired objects; not process memory or an allocator-level bound",
-        "current": {
-            "payload_vector_capacity_bytes": current.payload_vectors,
-            "auxiliary_vector_capacity_bytes": current.auxiliary_vectors,
-            "index_vector_capacity_bytes": current.index_vectors,
-            "allocated_index_owners": snapshot.allocated_index_owners,
-            "index_map_entry_capacity_lower_bound_bytes": current.index_map_entries_lower_bound,
-            "total_capacity_lower_bound_bytes": current.total(),
-        },
-        "peak_total_capacity_lower_bound_bytes": snapshot.peak_total_lower_bound,
-        "peak_scope": "aggregate live charges after constructor/growth/index-preparation checkpoints; not a sum of component peaks",
-        "excluded": [
-            "HashMap bucket/control storage beyond the entry-capacity lower bound",
-            "allocator metadata, rounding, and transient overlap during reallocation",
-            "inline job/index objects, pool-vector backing storage, decode/retirement queues and other static/container metadata",
-            "typed frame pools, spool/encoder allocations, worker stacks and game/process memory",
-        ],
-    })
-}

@@ -1,6 +1,7 @@
 use super::*;
 use engine_native_air::{cair_wing, cstrategic_air};
-use engine_native_parts::{cair_wing_pool, cbuilding, cbuilding_template};
+use engine_native_parts::{cair_wing_pool, cbuilding_template};
+use engine_native::cbuilding;
 use engine_native::{
     cprovince::{buildings as cbuilding_status, self},
     cgame_state,

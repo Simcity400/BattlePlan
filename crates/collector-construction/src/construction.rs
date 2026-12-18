@@ -9,12 +9,8 @@ use engine_allocation::{copy_vec, map_slice, owned_vec, reserve, reserve_exact};
 use engine_deployment::manpower_value_entry;
 use engine_intelligence::{ccountry_collaboration_data, ccountry_collaboration_status};
 use engine_native_memory::{Memory, cpdx_array::Array, msvc_string, walk::Outcome};
-use engine_native_parts::{
-    carmy_manpower_values,
-    cbuilding,
-    cproduction_line,
-    cstate_template,
-};
+use engine_native_parts::{carmy_manpower_values, cproduction_line, cstate_template};
+use engine_native::cbuilding;
 use engine_native::{
     cprovince::{buildings as cbuilding_status, self},
     ccountry,

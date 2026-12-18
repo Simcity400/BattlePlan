@@ -314,6 +314,8 @@ impl Engagements {
     }
 }
 
+impl<S: crate::layers::Stage> crate::layers::Draw<S> for Engagements {}
+
 impl Layer for Engagements {
     fn retirement(&self) -> Option<Retirement> {
         let history = Arc::clone(&self.index.as_ref()?.history);
@@ -344,7 +346,7 @@ impl Layer for Engagements {
         self.columns.clear();
         for table in REBUILT_FROM {
             inputs.table(table, true)?;
-            let columns = replay_recording::column_kind::columns(table.schema())?;
+            let columns = replay_journal::column_kind::columns(table.schema())?;
             for column in 0..columns.len() {
                 inputs.index(table, column)?;
             }

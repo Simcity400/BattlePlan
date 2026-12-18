@@ -1,5 +1,5 @@
 
-use engine_sites::Rva;
+use engine_rva::Rva;
 pub const VTABLE_RVA: Rva = Rva(0x029c_0908);
 pub const PROVINCES: usize = 0x08;
 pub const PROVINCE_COUNT: usize = 0x14;

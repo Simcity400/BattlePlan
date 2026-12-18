@@ -6,16 +6,16 @@ use super::*;
 )]
 pub enum StatusWork {
     Preparation {
-        store: Option<Arc<collector_division_parts::attack_stats::ArmyStatStore>>,
-        part: collector_division_parts::attack_stats::PreparationPart,
+        store: Option<Arc<crate::attack_stats::ArmyStatStore>>,
+        part: crate::attack_stats::PreparationPart,
     },
     Status {
         prepared: Arc<carmy::StatusPacket>,
         part: carmy::StatusPart,
-        attack: collector_division_parts::attack_stats::AttackPart,
+        attack: crate::attack_stats::AttackPart,
         naming: NamingPart,
         carry: engine_allocation::SharedBox<NamingCarry>,
-        store: Option<Arc<collector_division_parts::attack_stats::ArmyStatStore>>,
+        store: Option<Arc<crate::attack_stats::ArmyStatStore>>,
     },
 }
 impl StatusWork {
@@ -24,7 +24,7 @@ impl StatusWork {
         memory: &impl Memory,
         context: CaptureContext,
         seeds: &[DivisionSeed],
-        changes: &dyn collector_division_parts::army_stat_changes::Changes,
+        changes: &dyn crate::army_stat_changes::Changes,
     ) {
         match self {
             Self::Preparation { store, part } => part.capture(

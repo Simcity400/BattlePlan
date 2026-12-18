@@ -1,4 +1,4 @@
-use viewer_runtime::label_reads::VICTORY_POINT;
+use viewer_foundation::label_reads::VICTORY_POINT;
 use viewer_foundation::unit_rules::DEFENDING;
 use std::collections::BTreeMap;
 pub const STACK_KINDS: u32 = 0x27;

@@ -1205,6 +1205,8 @@ impl SightCopy {
     }
 }
 
+impl<S: crate::layers::Stage> crate::layers::Draw<S> for Vision {}
+
 impl Layer for Vision {
     fn held_viewer(&self) -> Option<u32> {
         self.ours()

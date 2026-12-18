@@ -1,80 +1,39 @@
-#[cfg(not(all(windows, target_arch = "x86_64", target_env = "msvc")))]
+#![recursion_limit = "512"]
+
+#[cfg(all(not(test), not(all(windows, target_arch = "x86_64", target_env = "msvc"))))]
 compile_error!("collector requires Windows x64 MSVC");
 
-#[global_allocator]
-static ALLOCATOR: Allocator = Allocator;
-
-struct Allocator;
-
-unsafe impl std::alloc::GlobalAlloc for Allocator {
-    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
-        unsafe { collector_workers::private_heap::PRIVATE_HEAP.alloc(layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
-        unsafe { collector_workers::private_heap::PRIVATE_HEAP.alloc_zeroed(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
-        unsafe { collector_workers::private_heap::PRIVATE_HEAP.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
-        unsafe { collector_workers::private_heap::PRIVATE_HEAP.realloc(ptr, layout, size) }
-    }
-}
-
+#[cfg(not(test))]
+mod dll;
 pub use collector_operation_outcomes::operation_outcomes::BATTLEPLAN_OPERATION_OUTCOME_CALLBACKS;
 
-use std::ffi::c_void;
-use windows_sys::Win32::{
-    Foundation::{CloseHandle, HINSTANCE},
-    System::Threading::CreateThread,
-};
+#[cfg(test)]
+mod air_registration_contract_tests;
+mod division_panel_forwarder;
+mod hook_failures;
+mod hook_inventory;
+#[cfg(test)]
+mod hook_sites_tests;
+#[cfg(test)]
+mod land_detach_tests;
+#[cfg(test)]
+mod operation_retry_tests;
+mod progress;
+pub mod runtime;
+#[cfg(test)]
+mod state_flags_publication_tests;
+mod status_file;
+mod status_writer;
+mod world_lifetime;
+#[cfg(test)]
+mod template_worker_tests;
 
-const DLL_THREAD_DETACH: u32 = 3;
+#[cfg(test)]
+#[global_allocator]
+static TEST_ALLOCATOR: collector_test_support::FailingAllocator =
+    collector_test_support::FailingAllocator;
 
-#[unsafe(no_mangle)]
+#[cfg(test)]
 #[used]
-pub static _pRawDllMain: unsafe extern "system" fn(HINSTANCE, u32, *mut c_void) -> i32 =
-    raw_dll_main;
-
-unsafe extern "system" fn raw_dll_main(
-    _module: HINSTANCE,
-    reason: u32,
-    reserved: *mut c_void,
-) -> i32 {
-    if reason == DLL_THREAD_DETACH {
-        // SAFETY: CRT thread detach has finished and this thread's collector work has ended.
-        unsafe { collector_workers::private_heap::PRIVATE_HEAP.thread_exit() };
-    }
-    // SAFETY: CRT process detach and Rust atexit/FLS destructors have finished before raw detach.
-    unsafe { collector_workers::private_heap::PRIVATE_HEAP.detach(reason, reserved) };
-    1
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _reserved: *mut c_void) -> i32 {
-    if reason == 1 {
-        if !collector_workers::private_heap::PRIVATE_HEAP.ready() {
-            return 0;
-        }
-        let thread = unsafe {
-            CreateThread(
-                std::ptr::null(),
-                0,
-                Some(collector_runtime::runtime::worker),
-                module,
-                0,
-                std::ptr::null_mut(),
-            )
-        };
-        if thread.is_null() {
-            return 0;
-        }
-        unsafe {
-            CloseHandle(thread);
-        }
-    }
-    1
-}
+#[unsafe(link_section = ".CRT$XCU")]
+static TEST_THREAD_STACK: unsafe extern "C" fn() = collector_test_support::reserve_test_stack;

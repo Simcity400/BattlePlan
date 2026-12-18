@@ -435,7 +435,8 @@ fn naval_body_failures_are_scoped_but_broken_parent_links_are_not_silenced() {
 fn counter_inputs_read_mission_links_colour_and_ordered_roster_with_bounds() {
     const REGIONS: usize = 0xb300;
     const REGION: usize = 0xb400;
-    use engine_native_parts::{cnaval_mission as mission, cstrategic_region};
+    use engine_native_parts::cnaval_mission as mission;
+    use crate::cstrategic_region;
     let mut bytes = fixture();
     let root = TASK + ctask_force::NAVAL_MISSION;
     put64(&mut bytes, root, mission::VTABLE_RVA.0 as u64);
@@ -585,7 +586,7 @@ fn missions_are_authenticated_by_the_counter_walk_and_the_mission_collector() {
     put64(&mut bytes, root + mission::TASK_FORCE, TASK as u64);
     array(&mut bytes, GS + cgame_state::STRATEGIC_REGIONS, REGIONS, 2);
     put64(&mut bytes, REGIONS + 8, REGION as u64);
-    put32(&mut bytes, REGION + engine_native_parts::cstrategic_region::ID, 1);
+    put32(&mut bytes, REGION + crate::cstrategic_region::ID, 1);
     array(
         &mut bytes,
         root + mission::ACCESSIBLE_REGIONS,
@@ -620,7 +621,8 @@ fn missions_are_authenticated_by_the_counter_walk_and_the_mission_collector() {
 #[test]
 fn task_force_supply_uses_the_admitted_primary_root_and_preserves_name_and_scalar_fragments() {
     use crate::cname_group_member::Names;
-    use engine_native_parts::{cnaval_mission, cunit_supply_inputs as supply};
+    use engine_native_parts::cnaval_mission;
+    use crate::cunit_supply_inputs as supply;
     let mut bytes = fixture();
     let root = TASK + ctask_force::NAVAL_MISSION;
     put64(&mut bytes, root, cnaval_mission::VTABLE_RVA.0 as u64);
@@ -1040,16 +1042,16 @@ fn certified_fleet_region_payload_keeps_occurrences_and_authenticates_each_refer
     put64(
         &mut bytes,
         region,
-        engine_native_parts::cstrategic_region::VTABLE_RVA.0 as u64,
+        crate::cstrategic_region::VTABLE_RVA.0 as u64,
     );
-    put32(&mut bytes, region + engine_native_parts::cstrategic_region::ID, 7);
+    put32(&mut bytes, region + crate::cstrategic_region::ID, 7);
     let other = 0x600;
     put64(
         &mut bytes,
         other,
-        engine_native_parts::cstrategic_region::VTABLE_RVA.0 as u64,
+        crate::cstrategic_region::VTABLE_RVA.0 as u64,
     );
-    put32(&mut bytes, other + engine_native_parts::cstrategic_region::ID, 3);
+    put32(&mut bytes, other + crate::cstrategic_region::ID, 3);
     for (at, pointer) in [region, other, region].into_iter().enumerate() {
         put64(&mut bytes, 0x100 + at * 8, pointer as u64);
     }

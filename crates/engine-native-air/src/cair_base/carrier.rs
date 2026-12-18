@@ -1,10 +1,7 @@
 
 use engine_native_memory::{Memory, cpdx_array::{self, Array}, read, walk::Buffer};
-use engine_native_parts::{
-    cair_wing_pool,
-    creference_registry,
-    csub_unit_definition as definition,
-};
+use engine_native_parts::cair_wing_pool;
+use engine_native::{creference_registry, csub_unit_definition as definition};
 use engine_native::{ccountry, cname_group_member, cship};
 use crate::{ccountry_air_container, cstrategic_air};
 

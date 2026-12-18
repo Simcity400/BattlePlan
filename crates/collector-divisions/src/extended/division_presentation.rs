@@ -1,8 +1,7 @@
 use collector_primitives::{
     clock::qpc,
-    table_capture::{Arena, CaptureRows, grow_capacity, grow_vec},
+    table_capture::{Arena, CaptureRows, Sources, grow_capacity, grow_vec},
 };
-use collector_production::production::Sources;
 use collector_projection::{
     projection::{Projection, ledger_table, ledger_table_masked, scalar_table},
     table_conversion::unavailable,
@@ -39,9 +38,9 @@ const STATUS_PART_ENTRIES: usize = 384;
 #[derive(Default)]
 pub struct PartsShelf {
     naming: Option<Vec<NamingPart>>,
-    prep: Option<Vec<collector_division_parts::attack_stats::PreparationPart>>,
+    prep: Option<Vec<crate::attack_stats::PreparationPart>>,
     status: Option<Vec<carmy::StatusPart>>,
-    attack: Option<Vec<collector_division_parts::attack_stats::AttackPart>>,
+    attack: Option<Vec<crate::attack_stats::AttackPart>>,
     geometry: Option<cprovince::GeometryPacket>,
 }
 
@@ -59,19 +58,19 @@ pub fn home_allocated_bytes(home: &PartsHome) -> usize {
         parts.capacity() * size_of::<NamingPart>()
             + parts.iter().map(NamingPart::allocated_bytes).sum::<usize>()
     }) + guard.prep.as_ref().map_or(0, |parts| {
-        parts.capacity() * size_of::<collector_division_parts::attack_stats::PreparationPart>()
+        parts.capacity() * size_of::<crate::attack_stats::PreparationPart>()
             + parts
                 .iter()
-                .map(collector_division_parts::attack_stats::PreparationPart::allocated_bytes)
+                .map(crate::attack_stats::PreparationPart::allocated_bytes)
                 .sum::<usize>()
     }) + guard.status.as_ref().map_or(0, |parts| {
         parts.capacity() * size_of::<carmy::StatusPart>()
             + parts.iter().map(carmy::StatusPart::allocated_bytes).sum::<usize>()
     }) + guard.attack.as_ref().map_or(0, |parts| {
-        parts.capacity() * size_of::<collector_division_parts::attack_stats::AttackPart>()
+        parts.capacity() * size_of::<crate::attack_stats::AttackPart>()
             + parts
                 .iter()
-                .map(collector_division_parts::attack_stats::AttackPart::allocated_bytes)
+                .map(crate::attack_stats::AttackPart::allocated_bytes)
                 .sum::<usize>()
     }) + guard
         .geometry
@@ -724,7 +723,7 @@ impl Capacities {
     ) -> Result<(), &'static str> {
         let count =
             collector_extended_support::demand::rows(carmy::walk(memory, base, state, &mut []))?;
-        collector_division_parts::army_stat_changes::demand_divisions(count);
+        crate::army_stat_changes::demand_divisions(count);
         let mut rows = engine_allocation::default_vec::<carmy::Row>(count)
             .map_err(|_| "division name sizing allocation failed")?;
         let mut groups = cname_group_member::GroupKeys::try_with_capacity(count, count)
@@ -791,7 +790,7 @@ fn status_packet(c: &Capacities) -> carmy::StatusPacket {
         manpower: 0,
         acclimatization_categories: 0,
         thresholds: 0,
-        modifiers: engine_native_parts::modifier_accumulator::SnapshotCapacity {
+        modifiers: engine_native::modifier_accumulator::SnapshotCapacity {
             nodes: c.status,
             entries: 0,
         },
@@ -829,7 +828,7 @@ impl SpeedTermsPass {
         state: usize,
         sources: Sources<'_, DivisionSeed>,
     ) -> CaptureReport {
-        self.capture_with_parallel(memory, base, state, sources, None)
+        self.capture_with_parallel(memory, base, state, sources, None, &speed_terms::Unobserved)
     }
 
     pub fn capture_with_parallel(
@@ -839,6 +838,7 @@ impl SpeedTermsPass {
         state: usize,
         sources: Sources<'_, DivisionSeed>,
         parallel: Option<speed_terms::ParallelRunner<'_>>,
+        templates: &dyn speed_terms::TemplateSequences,
     ) -> CaptureReport {
         let mut report = CaptureReport::default();
         let terms = self.terms.acquire_with(
@@ -848,6 +848,7 @@ impl SpeedTermsPass {
             sources.rows,
             source_outcome(&sources),
             parallel,
+            templates,
         );
         report.ticks[7..].copy_from_slice(&terms);
         report
@@ -855,7 +856,7 @@ impl SpeedTermsPass {
 }
 
 pub struct MovementPass {
-    land: collector_division_parts::division_land::Captured,
+    land: crate::division_land::Captured,
     land_ticks: u64,
     pub movement: CaptureRows<carmy::MovementRow>,
     paths: Arena<u32>,
@@ -863,14 +864,14 @@ pub struct MovementPass {
     transport: movement_carry::Transport,
     transport_inputs: Vec<(usize, Option<TransportInputs>)>,
     geometry: cprovince::GeometryPacket,
-    dig_in: collector_division_parts::dig_in::Captured,
+    dig_in: crate::dig_in::Captured,
     dig_in_ticks: u64,
     owned_pending: bool,
     status: bool,
 }
 
 pub struct MovementLandWork {
-    pub land: collector_division_parts::division_land::Captured,
+    pub land: crate::division_land::Captured,
     pub outcome: Outcome,
     pub ticks: u64,
 }
@@ -882,7 +883,7 @@ impl MovementLandWork {
 }
 
 pub struct MovementDigInWork {
-    pub dig_in: collector_division_parts::dig_in::Captured,
+    pub dig_in: crate::dig_in::Captured,
     pub len: usize,
     pub ticks: u64,
 }
@@ -1015,7 +1016,7 @@ impl MovementPass {
                 let land_work = MovementLandWork {
                     land: std::mem::replace(
                         &mut self.land,
-                        collector_division_parts::division_land::Captured::new(0),
+                        crate::division_land::Captured::new(0),
                     ),
                     outcome,
                     ticks: 0,
@@ -1023,7 +1024,7 @@ impl MovementPass {
                 let dig_in_work = MovementDigInWork {
                     dig_in: std::mem::replace(
                         &mut self.dig_in,
-                        collector_division_parts::dig_in::Captured::new(0),
+                        crate::dig_in::Captured::new(0),
                     ),
                     len: rows.len(),
                     ticks: 0,
@@ -1073,7 +1074,7 @@ impl MovementPass {
 }
 
 pub struct Captured {
-    land: collector_division_parts::division_land::Captured,
+    land: crate::division_land::Captured,
     land_ticks: u64,
     pub movement: CaptureRows<carmy::MovementRow>,
     pub status: CaptureRows<carmy::StatusRow>,
@@ -1097,10 +1098,10 @@ pub struct Captured {
     daily_status: daily_status::DailyStatus,
     prepared_status: Option<Arc<carmy::StatusPacket>>,
     status_parts: Vec<carmy::StatusPart>,
-    attack_parts: Vec<collector_division_parts::attack_stats::AttackPart>,
-    preparation_parts: Vec<collector_division_parts::attack_stats::PreparationPart>,
+    attack_parts: Vec<crate::attack_stats::AttackPart>,
+    preparation_parts: Vec<crate::attack_stats::PreparationPart>,
     parts_home: Option<PartsHome>,
-    preparation_store: Option<Arc<collector_division_parts::attack_stats::ArmyStatStore>>,
+    preparation_store: Option<Arc<crate::attack_stats::ArmyStatStore>>,
     preparation_store_loaned: bool,
     prefetching: bool,
     probes_ready: bool,
@@ -1115,8 +1116,8 @@ pub struct Captured {
     status_part_count: usize,
     pub status_workers: usize,
     status_prepared: bool,
-    dig_in: collector_division_parts::dig_in::Captured,
-    attack: collector_division_parts::attack_stats::Captured,
+    dig_in: crate::dig_in::Captured,
+    attack: crate::attack_stats::Captured,
     phase_ticks: [u64; PHASES],
     membership: MembershipCapacity,
     source_capacity: usize,
@@ -1151,7 +1152,7 @@ impl Captured {
 
     pub fn vacant() -> Self {
         Self {
-            land: collector_division_parts::division_land::Captured::new(0),
+            land: crate::division_land::Captured::new(0),
             land_ticks: 0,
             movement: CaptureRows::new(0),
             status: CaptureRows::new(0),
@@ -1196,7 +1197,7 @@ impl Captured {
             status_part_count: 0,
             status_workers: 1,
             status_prepared: false,
-            dig_in: collector_division_parts::dig_in::Captured::new(0),
+            dig_in: crate::dig_in::Captured::new(0),
             attack: Default::default(),
             phase_ticks: [0; PHASES],
             membership: MembershipCapacity::default(),
@@ -1214,7 +1215,7 @@ impl Captured {
             .unwrap_or_else(|_| carmy::MovementPacket::vacant());
         let _ = movement_packet.reserve_combat_references(c.combat_references);
         Self {
-            land: collector_division_parts::division_land::Captured::new(c.movement.max(c.status)),
+            land: crate::division_land::Captured::new(c.movement.max(c.status)),
             land_ticks: 0,
             movement: CaptureRows::new(c.movement),
             status: CaptureRows::new(c.status),
@@ -1261,7 +1262,7 @@ impl Captured {
             status_part_count: 0,
             status_workers: 1,
             status_prepared: false,
-            dig_in: collector_division_parts::dig_in::Captured::new(c.status),
+            dig_in: crate::dig_in::Captured::new(c.status),
             attack: Default::default(),
             phase_ticks: [0; PHASES],
             membership: c.membership,
@@ -1319,11 +1320,11 @@ impl Captured {
         return_pooled_parts(&self.parts_home, |s| &mut s.naming, parts);
     }
 
-    fn take_prep_parts(&self) -> Vec<collector_division_parts::attack_stats::PreparationPart> {
+    fn take_prep_parts(&self) -> Vec<crate::attack_stats::PreparationPart> {
         take_pooled_parts(&self.parts_home, |s| &mut s.prep)
     }
 
-    fn return_prep_parts(&self, parts: Vec<collector_division_parts::attack_stats::PreparationPart>) {
+    fn return_prep_parts(&self, parts: Vec<crate::attack_stats::PreparationPart>) {
         return_pooled_parts(&self.parts_home, |s| &mut s.prep, parts);
     }
 
@@ -1335,11 +1336,11 @@ impl Captured {
         return_pooled_parts(&self.parts_home, |s| &mut s.status, parts);
     }
 
-    fn take_attack_parts(&self) -> Vec<collector_division_parts::attack_stats::AttackPart> {
+    fn take_attack_parts(&self) -> Vec<crate::attack_stats::AttackPart> {
         take_pooled_parts(&self.parts_home, |s| &mut s.attack)
     }
 
-    fn return_attack_parts(&self, parts: Vec<collector_division_parts::attack_stats::AttackPart>) {
+    fn return_attack_parts(&self, parts: Vec<crate::attack_stats::AttackPart>) {
         return_pooled_parts(&self.parts_home, |s| &mut s.attack, parts);
     }
 
@@ -1425,23 +1426,23 @@ impl Captured {
                     + 2 * std::mem::size_of::<usize>()
             })
             + self.preparation_parts.capacity()
-                * std::mem::size_of::<collector_division_parts::attack_stats::PreparationPart>()
+                * std::mem::size_of::<crate::attack_stats::PreparationPart>()
             + self
                 .preparation_parts
                 .iter()
-                .map(collector_division_parts::attack_stats::PreparationPart::allocated_bytes)
+                .map(crate::attack_stats::PreparationPart::allocated_bytes)
                 .sum::<usize>()
             + self.preparation_store.as_ref().map_or(0, |store| {
                 store.allocated_bytes()
-                    + std::mem::size_of::<collector_division_parts::attack_stats::ArmyStatStore>()
+                    + std::mem::size_of::<crate::attack_stats::ArmyStatStore>()
                     + 2 * std::mem::size_of::<usize>()
             })
             + self.attack_parts.capacity()
-                * std::mem::size_of::<collector_division_parts::attack_stats::AttackPart>()
+                * std::mem::size_of::<crate::attack_stats::AttackPart>()
             + self
                 .attack_parts
                 .iter()
-                .map(collector_division_parts::attack_stats::AttackPart::allocated_bytes)
+                .map(crate::attack_stats::AttackPart::allocated_bytes)
                 .sum::<usize>()
             + self.status_parts.capacity() * std::mem::size_of::<carmy::StatusPart>()
             + self
@@ -1526,7 +1527,7 @@ impl Captured {
         MovementPass {
             land: std::mem::replace(
                 &mut self.land,
-                collector_division_parts::division_land::Captured::new(0),
+                crate::division_land::Captured::new(0),
             ),
             land_ticks: std::mem::take(&mut self.land_ticks),
             movement: std::mem::replace(&mut self.movement, CaptureRows::new(0)),
@@ -1540,7 +1541,7 @@ impl Captured {
             geometry: self.take_geometry(),
             dig_in: std::mem::replace(
                 &mut self.dig_in,
-                collector_division_parts::dig_in::Captured::new(0),
+                crate::dig_in::Captured::new(0),
             ),
             dig_in_ticks: 0,
             owned_pending: std::mem::take(&mut self.movement_owned_pending),
@@ -1840,7 +1841,7 @@ impl Captured {
             base,
             seeds,
             None,
-            &collector_division_parts::army_stat_changes::Observer,
+            &crate::army_stat_changes::Observer,
         );
     }
 
@@ -1856,7 +1857,7 @@ impl Captured {
             context,
             sources,
             None,
-            &collector_division_parts::army_stat_changes::Observer,
+            &crate::army_stat_changes::Observer,
         )
     }
 
@@ -1866,8 +1867,8 @@ impl Captured {
         memory: &impl Memory,
         context: CaptureContext,
         sources: Sources<'_, DivisionSeed>,
-        army_stats: Option<&mut collector_division_parts::attack_stats::ArmyStatStore>,
-        changes: &dyn collector_division_parts::army_stat_changes::Changes,
+        army_stats: Option<&mut crate::attack_stats::ArmyStatStore>,
+        changes: &dyn crate::army_stat_changes::Changes,
     ) -> CaptureReport {
         let (rows, outcome) = (sources.rows, sources.outcome);
         let mut pass = self.take_movement();
@@ -1899,14 +1900,14 @@ impl Captured {
         memory: &impl Memory,
         context: CaptureContext,
         sources: Sources<'_, DivisionSeed>,
-        store: Option<&mut collector_division_parts::attack_stats::ArmyStatStore>,
+        store: Option<&mut crate::attack_stats::ArmyStatStore>,
     ) {
         self.prepare_status_observed(
             memory,
             context,
             sources,
             store,
-            &collector_division_parts::army_stat_changes::Observer,
+            &crate::army_stat_changes::Observer,
         );
     }
 
@@ -1915,8 +1916,8 @@ impl Captured {
         memory: &impl Memory,
         context: CaptureContext,
         sources: Sources<'_, DivisionSeed>,
-        mut store: Option<&mut collector_division_parts::attack_stats::ArmyStatStore>,
-        changes: &dyn collector_division_parts::army_stat_changes::Changes,
+        mut store: Option<&mut crate::attack_stats::ArmyStatStore>,
+        changes: &dyn crate::army_stat_changes::Changes,
     ) {
         if !self.prefetching
             && let Some(store) = store.as_deref_mut()
@@ -1951,7 +1952,7 @@ impl Captured {
     fn begin_preparation(
         &mut self,
         sources: &Sources<'_, DivisionSeed>,
-        store: Option<&mut collector_division_parts::attack_stats::ArmyStatStore>,
+        store: Option<&mut crate::attack_stats::ArmyStatStore>,
     ) -> bool {
         self.reset_status();
         let divisions = source_outcome(sources).len();
@@ -1980,7 +1981,7 @@ impl Captured {
         }
         if let Some(store) = store {
             let held = self.preparation_store.get_or_insert_with(|| {
-                Arc::new(collector_division_parts::attack_stats::ArmyStatStore::new())
+                Arc::new(crate::attack_stats::ArmyStatStore::new())
             });
             std::mem::swap(
                 store,
@@ -1995,7 +1996,7 @@ impl Captured {
 
     pub fn restore_preparation_store(
         &mut self,
-        store: Option<&mut collector_division_parts::attack_stats::ArmyStatStore>,
+        store: Option<&mut crate::attack_stats::ArmyStatStore>,
     ) {
         if self.preparation_store_loaned {
             std::mem::swap(
@@ -2066,14 +2067,14 @@ impl Captured {
         memory: &impl Memory,
         context: CaptureContext,
         sources: Sources<'_, DivisionSeed>,
-        army_stats: Option<&mut collector_division_parts::attack_stats::ArmyStatStore>,
+        army_stats: Option<&mut crate::attack_stats::ArmyStatStore>,
     ) -> CaptureReport {
         self.capture_status_observed(
             memory,
             context,
             sources,
             army_stats,
-            &collector_division_parts::army_stat_changes::Observer,
+            &crate::army_stat_changes::Observer,
         )
     }
 
@@ -2082,8 +2083,8 @@ impl Captured {
         memory: &impl Memory,
         context: CaptureContext,
         sources: Sources<'_, DivisionSeed>,
-        mut army_stats: Option<&mut collector_division_parts::attack_stats::ArmyStatStore>,
-        changes: &dyn collector_division_parts::army_stat_changes::Changes,
+        mut army_stats: Option<&mut crate::attack_stats::ArmyStatStore>,
+        changes: &dyn crate::army_stat_changes::Changes,
     ) -> CaptureReport {
         let (rows, outcome) = (sources.rows, sources.outcome);
         let status = if self.status_prepared && self.status_part_count == 0 {
@@ -2166,7 +2167,7 @@ impl Captured {
         memory: &impl Memory,
         context: CaptureContext,
         sources: Sources<'_, DivisionSeed>,
-        mut store: Option<&mut collector_division_parts::attack_stats::ArmyStatStore>,
+        mut store: Option<&mut crate::attack_stats::ArmyStatStore>,
     ) {
         let _reads = collector_memory::read_accounting::table(TableId::DivisionStatus);
         if self.owned_settlement
@@ -2371,7 +2372,7 @@ impl Captured {
             sources,
             None,
             None,
-            &collector_division_parts::army_stat_changes::Observer,
+            &crate::army_stat_changes::Observer,
             false,
         );
         terms.capture(memory, base, state, Sources { rows, outcome });
@@ -2392,8 +2393,8 @@ impl Captured {
         state: usize,
         sources: Sources<'_, DivisionSeed>,
         hour: Option<i32>,
-        mut army_stats: Option<&mut collector_division_parts::attack_stats::ArmyStatStore>,
-        changes: &dyn collector_division_parts::army_stat_changes::Changes,
+        mut army_stats: Option<&mut crate::attack_stats::ArmyStatStore>,
+        changes: &dyn crate::army_stat_changes::Changes,
         prepare_only: bool,
     ) -> u64 {
         let probes_ready = self.probes_ready;
@@ -2565,7 +2566,7 @@ impl Captured {
             }
             if let Some(store) = army_stats.as_deref_mut() {
                 let held = self.preparation_store.get_or_insert_with(|| {
-                    Arc::new(collector_division_parts::attack_stats::ArmyStatStore::new())
+                    Arc::new(crate::attack_stats::ArmyStatStore::new())
                 });
                 std::mem::swap(
                     store,
@@ -2737,9 +2738,9 @@ impl Captured {
         if std::mem::take(&mut self.movement_owned_pending) {
             let started = qpc();
             for reason in self.movement_packet.combat_reference_failures() {
-                collector_division_parts::unit_combat_references::observe_failure(reason);
+                crate::unit_combat_references::observe_failure(reason);
             }
-            collector_division_parts::unit_combat_references::demand(
+            crate::unit_combat_references::demand(
                 false,
                 self.movement_packet.combat_references_required(),
                 self.movement_packet.combat_references_capacity(),
@@ -3044,16 +3045,16 @@ impl Captured {
                     Some(sample) => sample.id(),
                     None => {
                         let supply = self.supply_sample_at(r, index);
-                        collector_division_parts::supply_inputs::record_displayed(supply.0, record);
+                        crate::supply_inputs::record_displayed(supply.0, record);
                         match supply.2 {
                             Some(origins) => {
                                 record.word(origins.len() as i64);
                                 for origin in origins {
                                     record.word(i64::from(origin.province));
-                                    record.word(collector_division_parts::supply_inputs::displayed(
+                                    record.word(crate::supply_inputs::displayed(
                                         origin.requested,
                                     ));
-                                    record.word(collector_division_parts::supply_inputs::displayed(
+                                    record.word(crate::supply_inputs::displayed(
                                         origin.received,
                                     ));
                                 }
@@ -3310,7 +3311,7 @@ impl Captured {
                             None
                         } else {
                             let supply = self.supply_sample_at(r, index);
-                            collector_division_parts::supply_inputs::project_division(
+                            crate::supply_inputs::project_division(
                                 supply.0, supply.2,
                             )
                         },
@@ -3542,7 +3543,7 @@ impl Captured {
                             if kept & (1 << 18) != 0 && r.combat_count == 0 {
                                 None
                             } else {
-                                collector_division_parts::unit_combat_references::project(
+                                crate::unit_combat_references::project(
                                     request,
                                     self.movement_packet.combat_references(r),
                                     r.combat_count,
@@ -3635,9 +3636,9 @@ impl Captured {
         row: &carmy::StatusRow,
         index: usize,
     ) -> (
-        Option<engine_native_parts::cunit_supply_inputs::Inputs>,
-        Option<engine_native_parts::cunit_supply_inputs::Failure>,
-        Option<&[engine_native_parts::cunit_supply_inputs::Origin]>,
+        Option<engine_native::cunit_supply_inputs::Inputs>,
+        Option<engine_native::cunit_supply_inputs::Failure>,
+        Option<&[engine_native::cunit_supply_inputs::Origin]>,
     ) {
         match self.daily_status.sample(index) {
             Some(sample) => (sample.inputs, sample.failure, sample.origins()),
@@ -3691,10 +3692,8 @@ pub mod tests {
     fn template_registry(
         world: &mut scale_fixture::World,
     ) -> (Box<[u8; 32]>, Vec<u8>, Box<[u8; 40]>) {
-        use engine_native_parts::{
-            creference_registry as registry,
-            reference_bucket as bucket,
-        };
+        use engine_native::creference_registry as registry;
+        use engine_native_parts::reference_bucket as bucket;
         let word = |offset| u64::from_le_bytes(world.bytes[offset..offset + 8].try_into().unwrap());
         let templates: std::collections::BTreeSet<_> = world
             .armies
@@ -3791,7 +3790,7 @@ pub mod tests {
 
     #[test]
     fn naming_carries_an_untouched_member_and_rereads_a_touched_one() {
-        use collector_division_parts::army_stat_changes::Watches;
+        use crate::army_stat_changes::Watches;
         struct Reads<'a, M>(&'a M, std::cell::RefCell<Vec<usize>>);
         impl<M: Memory> Memory for Reads<'_, M> {
             fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
@@ -3827,14 +3826,14 @@ pub mod tests {
             })
             .collect();
         let watches = Watches::enabled(16);
-        let mut store = collector_division_parts::attack_stats::ArmyStatStore::new();
+        let mut store = crate::attack_stats::ArmyStatStore::new();
         let mut captured = Captured::with_capacities(&Capacities {
             status: seeds.len(),
             name_groups: world.shape.countries,
             cached_name_bytes: 64,
             ..Capacities::default()
         });
-        let mut hour = |store: &mut collector_division_parts::attack_stats::ArmyStatStore| {
+        let mut hour = |store: &mut crate::attack_stats::ArmyStatStore| {
             store.observations.finish();
             let memory = Reads(&live, Default::default());
             let outcome = Outcome::Rows { len: seeds.len() };
@@ -4582,8 +4581,8 @@ pub mod tests {
 
     #[test]
     fn presentation_status_split_keeps_rows_holds_and_certificates() {
-        use collector_division_parts::army_stat_changes::Watches;
-        use collector_division_parts::attack_stats::ArmyStatStore;
+        use crate::army_stat_changes::Watches;
+        use crate::attack_stats::ArmyStatStore;
         let populated = Populated::with_shape(scale_fixture::Shape {
             countries: 500,
             divisions: 1_600,
@@ -4770,8 +4769,9 @@ pub mod tests {
     fn cold_attach_and_post_gap_keyframes_admit_every_experience_column() {
         use replay_capture_spool::spool::{Record, encode_record};
         use replay_data::{rows::RowCodec, rows::TableRows};
+        use replay_recording::branches::Gap;
         use replay_frame::{
-            branches::Gap, frame::DecodedFrame, frame::FrameEncoder, frame::Metrics,
+            frame::DecodedFrame, frame::FrameEncoder, frame::Metrics,
         };
         let populated = Populated::new();
         let inputs = populated.census.unit_inputs().unwrap();
@@ -4890,7 +4890,7 @@ pub mod tests {
             strength_factor: 57_038,
             supply_grace_maximum: i64::MAX,
             supply_grace_remaining: i64::MIN,
-            supply: Some(engine_native_parts::cunit_supply_inputs::Inputs {
+            supply: Some(engine_native::cunit_supply_inputs::Inputs {
                 asked: 123_456,
                 disruption: 4,
                 ..Default::default()

@@ -1,7 +1,8 @@
 use std::io;
 
 use replay_columnar::store::Value;
-use replay_frame::frame::{TableView, check_table_field, rows_of_fields, value_field};
+use replay_frame::frame::TableView;
+use crate::columns::{check_table_field, rows_of_fields, value_field};
 use replay_frame::rows::Field as RowField;
 
 use crate::batch::Ctx;

@@ -1,7 +1,7 @@
 
 mod fold;
 
-use viewer_layer_core::{layers::{Settling, Due, Fed, Gpu, Inputs, Layer, List, Num, Published, Upstream, View}, owned::{Shape, Table}};
+use viewer_layer_core::{layers::{Settling, Due, Fed, Gpu, Inputs, Layer, List, Num, Published, Stage, Upstream, View}, owned::{Shape, Table}};
 use viewer_layer_core::playhead_host::mirror::{Mirror, Mirrors};
 use fold::Fold;
 use map_snow::{Refresh, SnowCells, SnowMud, Summary, winter::Winter};
@@ -187,9 +187,9 @@ trait Target {
     fn finish(&mut self, grid: &Arc<SnowMud>, continuity: Continuity) -> io::Result<()>;
 }
 
-struct OnScene<'a, 'b>(&'a mut Gpu<'b>);
+struct OnScene<'a, 'b, S: Stage>(&'a mut Gpu<'b, S>);
 
-impl Target for OnScene<'_, '_> {
+impl<S: Stage<Scene = viewer_world::scene::Scene>> Target for OnScene<'_, '_, S> {
     fn takes_parts(&self, grid: &SnowMud, continuity: Continuity) -> bool {
         self.0.scene.snow_mud_takes_parts(grid, continuity)
     }
@@ -557,6 +557,13 @@ pub fn summary(side: &viewer_layer_core::playhead_host::MapSide<impl viewer_laye
     })
 }
 
+impl<S: viewer_layer_core::layers::Stage<Scene = viewer_world::scene::Scene>> viewer_layer_core::layers::Draw<S> for Snow {
+    fn upload(&mut self, gpu: &mut Gpu<'_, S>) -> io::Result<()> {
+        let _push = replay_frame::cpu::scope("snow.push", Some("snow"));
+        self.push(&mut OnScene(gpu))
+    }
+}
+
 impl Layer for Snow {
     fn name(&self) -> &'static str {
         "snow"
@@ -646,11 +653,6 @@ impl Layer for Snow {
         self.exchange(true);
         self.spent[1] += started.elapsed().as_nanos() as u64;
         Ok(())
-    }
-
-    fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
-        let _push = replay_frame::cpu::scope("snow.push", Some("snow"));
-        self.push(&mut OnScene(gpu))
     }
 
     fn uploaded(&self) -> bool {

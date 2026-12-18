@@ -18,7 +18,7 @@ fn serial(
     memory: &impl Memory,
     seeds: &[carmy::DivisionSeed],
     outcome: Outcome,
-    held: &[Option<engine_native_parts::csub_unit_definition::DivisionMaxima>],
+    held: &[Option<crate::csub_unit_definition::DivisionMaxima>],
 ) -> (StatusPacket, Vec<carmy::StatusRow>, u64) {
     let mut packet = StatusPacket::new(seeds.len()).unwrap();
     packet.capture_holding(memory, 0, GS, seeds, outcome, held, &[]);
@@ -33,7 +33,7 @@ fn split_hour(
     memory: &(impl Memory + Sync),
     seeds: &[carmy::DivisionSeed],
     source: Outcome,
-    held: &[Option<engine_native_parts::csub_unit_definition::DivisionMaxima>],
+    held: &[Option<crate::csub_unit_definition::DivisionMaxima>],
     packet: &mut StatusPacket,
     parts: &mut [StatusPart],
 ) -> (Vec<carmy::StatusRow>, u64, u64) {
@@ -75,7 +75,7 @@ fn assert_same(
     memory: &(impl Memory + Sync),
     seeds: &[carmy::DivisionSeed],
     source: Outcome,
-    held: &[Option<engine_native_parts::csub_unit_definition::DivisionMaxima>],
+    held: &[Option<crate::csub_unit_definition::DivisionMaxima>],
 ) {
     let (expected, rows, refused) = serial(memory, seeds, source, held);
     for count in [1, 2, 3, 7, 15, 23] {
@@ -207,7 +207,7 @@ fn status_split_failed_part_keeps_the_first_range_reason() {
 
 #[test]
 fn status_split_nonempty_supply_origins_and_footer_faults_rebase_exactly() {
-    use engine_native_parts::cunit_supply_inputs as supply;
+    use crate::cunit_supply_inputs as supply;
     let (mut source, mut seeds, _) = distinct_status_world(65);
     let origins = 0x4200_0000;
     let mut rows = vec![0; 2 * supply::ORIGIN_STRIDE];

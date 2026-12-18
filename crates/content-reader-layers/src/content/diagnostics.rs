@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, replay_spool::Spooled)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Notes {
     uncovered: BTreeMap<u32, BTreeSet<LayerPath>>,
     overlays: BTreeMap<String, BTreeSet<LayerPath>>,
@@ -15,7 +15,7 @@ struct Notes {
     refused: BTreeSet<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, replay_spool::Spooled)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Diagnostics(Option<Arc<Notes>>);
 
 static EMPTY: Notes = Notes {

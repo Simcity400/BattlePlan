@@ -970,6 +970,8 @@ impl LandMarkers {
     }
 }
 
+impl<S: viewer_layer_core::layers::Stage> viewer_layer_core::layers::Draw<S> for LandMarkers {}
+
 impl Layer for LandMarkers {
     fn held_viewer(&self) -> Option<u32> {
         self.perspective().map(|(_, vision)| vision.ours())

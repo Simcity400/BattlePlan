@@ -57,10 +57,10 @@ pub trait Build: Send + Sync + 'static {
     fn counts(&self, product: &Self::Product, each: &mut dyn FnMut(&'static str, u64)) {
         let _ = (product, each);
     }
-    fn install(&self, gpu: &mut crate::layers::Gpu<'_>, product: Option<&Self::Product>, continuity: Continuity) -> io::Result<Option<Self::Product>> {
-        let _ = (gpu, product, continuity);
-        Ok(None)
-    }
+}
+
+pub trait Install<S: crate::layers::Stage>: Build {
+    fn install(&self, gpu: &mut crate::layers::Gpu<'_, S>, product: Option<&Self::Product>, continuity: Continuity) -> io::Result<Option<Self::Product>>;
 }
 
 pub struct Built<P> {
@@ -925,21 +925,6 @@ impl<B: Build> crate::layers::Layer for Whole<B> {
         self.join(mirrors, upstream, settling)
     }
 
-    fn upload(&mut self, gpu: &mut crate::layers::Gpu<'_>) -> io::Result<()> {
-        let Some(window) = &mut self.window else { return Ok(()) };
-        if !window.install {
-            return Ok(());
-        }
-        let continuity = installing(window.owed);
-        window.owed = window.owed.saturating_sub(1);
-        let product = self.held.as_ref().filter(|_| self.open).and_then(|built| built.product.as_ref().ok());
-        if let Some(replaced) = self.build.install(gpu, product, continuity)? {
-            self.rebuilt.retire(replaced);
-        }
-        (window.install, window.empty) = (false, product.is_none());
-        Ok(())
-    }
-
     fn uploaded(&self) -> bool {
         self.window.as_ref().is_none_or(|window| !window.install)
     }
@@ -971,5 +956,22 @@ impl<B: Build> crate::layers::Layer for Whole<B> {
 
     fn held(&self) -> usize {
         self.held.as_ref().and_then(|built| built.product.as_ref().ok()).map_or(0, self.bytes)
+    }
+}
+
+impl<S: crate::layers::Stage, B: Install<S>> crate::layers::Draw<S> for Whole<B> {
+    fn upload(&mut self, gpu: &mut crate::layers::Gpu<'_, S>) -> io::Result<()> {
+        let Some(window) = &mut self.window else { return Ok(()) };
+        if !window.install {
+            return Ok(());
+        }
+        let continuity = installing(window.owed);
+        window.owed = window.owed.saturating_sub(1);
+        let product = self.held.as_ref().filter(|_| self.open).and_then(|built| built.product.as_ref().ok());
+        if let Some(replaced) = self.build.install(gpu, product, continuity)? {
+            self.rebuilt.retire(replaced);
+        }
+        (window.install, window.empty) = (false, product.is_none());
+        Ok(())
     }
 }

@@ -32,7 +32,7 @@ pub(crate) fn row(
         country,
         army,
         ordinal,
-        equipment: engine_native_parts::equipment_variant_identity::identity(memory, base, pointer)?,
+        equipment: engine_native::equipment_variant_identity::identity(memory, base, pointer)?,
         request_raw: i64::from_le_bytes(bytes[REQUEST..TOTAL].try_into().unwrap()),
         total_raw: i64::from_le_bytes(bytes[TOTAL..STRIDE].try_into().unwrap()),
     })

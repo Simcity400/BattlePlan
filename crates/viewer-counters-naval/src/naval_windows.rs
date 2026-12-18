@@ -71,7 +71,7 @@ pub fn update_naval(
     strategic: bool,
     resources: &dyn native_gui::Resources,
 ) -> Result<(), String> {
-    let _profile = viewer_runtime::profiling::span("dc_nu_base_setters");
+    let _profile = viewer_gpu::profiling::span("dc_nu_base_setters");
     let c = base_controls(root)?;
     for (button, shown) in [(c.background, !strategic), (c.strategic, strategic)] {
         instance.set_frame(
@@ -561,7 +561,7 @@ impl UpdateLaps {
     fn lap(&mut self, name: &'static str) {
         if let Some(last) = self.0 {
             let now = std::time::Instant::now();
-            viewer_runtime::profiling::record_lap(name, now.duration_since(last));
+            viewer_gpu::profiling::record_lap(name, now.duration_since(last));
             self.0 = Some(now);
         }
     }
@@ -581,7 +581,7 @@ pub fn present(
     combats: &mut Batch,
     report: &mut CounterReport,
 ) -> io::Result<()> {
-    let update_profile = viewer_runtime::profiling::span("dc_naval_update");
+    let update_profile = viewer_gpu::profiling::span("dc_naval_update");
     let mut update_laps = UpdateLaps::new();
     let native = inputs.windows;
     let viewport = gui_resources_viewport(inputs.viewport, inputs.ui_scale);
@@ -850,7 +850,7 @@ pub fn present(
     windows.pointed = pointed_source;
     update_laps.lap("dc_nu_bookkeeping");
     drop(update_profile);
-    let tick_profile = viewer_runtime::profiling::span("dc_naval_tick");
+    let tick_profile = viewer_gpu::profiling::span("dc_naval_tick");
     tick(
         windows,
         native,
@@ -860,7 +860,7 @@ pub fn present(
         report,
     );
     drop(tick_profile);
-    let markers_profile = viewer_runtime::profiling::span("dc_naval_markers");
+    let markers_profile = viewer_gpu::profiling::span("dc_naval_markers");
     if let Some(missions) = &missions {
         naval_missions::draw(
             inputs,
@@ -886,7 +886,7 @@ pub fn present(
         draw_results(inputs, plan, windows, result, &resources, combats, report)?;
     }
     drop(markers_profile);
-    let ports_profile = viewer_runtime::profiling::span("dc_ports");
+    let ports_profile = viewer_gpu::profiling::span("dc_ports");
     if let Some(base) = native.naval_base() {
         draw_ports(
             inputs,
@@ -902,7 +902,7 @@ pub fn present(
         )?;
     }
     drop(ports_profile);
-    let _at_sea_profile = viewer_runtime::profiling::span("dc_naval_at_sea");
+    let _at_sea_profile = viewer_gpu::profiling::span("dc_naval_at_sea");
     const NAVAL_SEA_ITEM_PART: u32 = 102;
     let mut sea_painted = std::mem::take(&mut windows.sea_painted);
     for (flotilla, plate) in placed_at_sea {
@@ -2189,7 +2189,7 @@ fn settle_counters(windows: &mut Windows, forces: &Forces) {
 }
 
 fn reach_items(windows: &mut Windows, icon: IconSlot, held: &[Held]) -> Result<(), String> {
-    let _profile = viewer_runtime::profiling::span("dc_nu_held");
+    let _profile = viewer_gpu::profiling::span("dc_nu_held");
     let Some((native, _)) = windows.built.clone() else {
         return Ok(());
     };
@@ -2339,7 +2339,7 @@ fn read_grids(
     resources: &dyn native_gui::Resources,
     stamp: Option<u64>,
 ) -> (Option<Arc<Layout>>, Option<String>) {
-    let _profile = viewer_runtime::profiling::span("dc_nu_grid_layout");
+    let _profile = viewer_gpu::profiling::span("dc_nu_grid_layout");
     match layout_stamped_arc_flagged(instance, window, resources, false, stamp, None) {
         Ok(laid) => (laid, None),
         Err(refusals) => (
@@ -2459,7 +2459,7 @@ fn append(
     key: ItemKey,
     template: &native::Element,
 ) -> Result<bool, String> {
-    let _profile = viewer_runtime::profiling::span("dc_nu_grid_append");
+    let _profile = viewer_gpu::profiling::span("dc_nu_grid_append");
     let held = windows
         .grids
         .entry((key.icon, grid.path.clone()))
@@ -2508,7 +2508,7 @@ fn finalize(
     laid: Option<&Layout>,
     viewport: [i32; 2],
 ) -> Result<(), String> {
-    let _profile = viewer_runtime::profiling::span("dc_nu_grid_finalize");
+    let _profile = viewer_gpu::profiling::span("dc_nu_grid_finalize");
     let Some((native, _)) = windows.built.clone() else {
         return Ok(());
     };
@@ -2566,7 +2566,7 @@ fn base_frame(
     }
     let result = (|| -> Result<(), String> {
         let mut erased: Vec<(SlotId, Vec<Held>)> = Vec::new();
-        let maps_profile = viewer_runtime::profiling::span("dc_nu_base_maps");
+        let maps_profile = viewer_gpu::profiling::span("dc_nu_base_maps");
         let mut provinces: BTreeSet<u32> = pool.live().map(|(owner, ..)| *owner).collect();
         if let Some(pass) = &plan.bases {
             provinces.extend(pass.bases.iter().map(|(province, _)| *province));
@@ -2626,7 +2626,7 @@ fn base_frame(
         };
         let flags = viewer_counter_kit::gui_windows::window_flags(inputs, plan.countries.as_deref());
         let resources = viewer_counter_kit::gui_windows::gui_assets(inputs, flags.as_ref());
-        let maps_profile = viewer_runtime::profiling::span("dc_nu_base_maps");
+        let maps_profile = viewer_gpu::profiling::span("dc_nu_base_maps");
         let glyphs: HashMap<_, _> = bases
             .glyphs
             .iter()
@@ -2775,7 +2775,7 @@ fn update_base(
     };
     windows.base_written.remove(&slot);
     let instance = pool.get(slot).ok_or("an updated icon has no window")?;
-    let update_profile = viewer_runtime::profiling::span("dc_nu_base_update");
+    let update_profile = viewer_gpu::profiling::span("dc_nu_base_update");
     match glyph {
         Some(glyph) => {
             if let Err(why) = update_naval(instance, window, glyph, scale, strategic, resources) {
@@ -2791,7 +2791,7 @@ fn update_base(
         }
     }
     drop(update_profile);
-    let items_profile = viewer_runtime::profiling::span("dc_nu_base_items");
+    let items_profile = viewer_gpu::profiling::span("dc_nu_base_items");
     let overflow = base_items(windows, instance, window, slot, items_slice, resources, report)?;
     drop(items_profile);
     pool.rewrote(slot, Rewrote::Update);

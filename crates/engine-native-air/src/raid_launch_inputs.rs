@@ -13,12 +13,8 @@ use crate::{
     cstrategic_air,
     cstrategic_air_manager,
 };
-use engine_native_parts::{
-    cconvoys,
-    cequipment_type,
-    modifier_accumulator,
-    modifier_definition::{DefinitionMemo, effective_memo},
-};
+use engine_native_parts::cconvoys;
+use engine_native::{cequipment_type, modifier_accumulator, modifier_definition::{DefinitionMemo, effective_memo}};
 use engine_native::{
     ccountry,
     cequipment_variant::pool as cequipment_variant_pool,
@@ -636,7 +632,7 @@ const MANAGER_FIELDS: [RecordField; 4] = [
 const MANAGER_BYTES: usize = 40;
 const MANAGER_LAYOUT: RecordLayout<'static> = layout(&MANAGER_FIELDS, MANAGER_BYTES);
 const STOCK_ROWS: usize = 1024;
-const ROW: usize = engine_native_parts::allocation_equipment_row::STRIDE;
+const ROW: usize = engine_native::allocation_equipment_row::STRIDE;
 
 fn stockpiles(
     memory: &impl Memory,
@@ -809,7 +805,7 @@ fn emit(
             continue;
         };
         let quantity = i64::from_le_bytes(
-            row[engine_native_parts::allocation_equipment_row::AMOUNT..ROW]
+            row[engine_native::allocation_equipment_row::AMOUNT..ROW]
                 .try_into()
                 .unwrap(),
         );
@@ -1604,7 +1600,7 @@ pub mod test_support;
 pub(crate) mod tests {
     use super::test_support::Counted;
     use super::*;
-    use engine_native_parts::{allocation_equipment_row, modifier_definition};
+    use engine_native::{allocation_equipment_row, modifier_definition};
     use std::collections::BTreeMap;
 
     const AIR_RANGE: u32 = 0x05;

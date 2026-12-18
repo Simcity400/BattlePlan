@@ -17,8 +17,6 @@ test-support = []
 [dependencies]
 engine-allocation = { workspace = true, features = ["zstd"] }
 game-base.workspace = true
-replay-branches.workspace = true
-replay-columnar.workspace = true
 replay-data.workspace = true
 serde = { workspace = true, features = ["derive"] }
 

@@ -9,7 +9,7 @@ use engine_native_memory::{
 };
 use engine_allocation as allocation;
 use engine_native::{ccountry, cequipment_variant::pool as cequipment_variant_pool};
-use engine_native_parts::{cequipment_type, equipment_entry};
+use engine_native::{cequipment_type, equipment_entry};
 use engine_sites::Rva;
 
 use crate::{cequipment_market_status as status, cpurchase_contract as contract};

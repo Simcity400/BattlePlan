@@ -1095,9 +1095,22 @@ def taken_notes(repo, tag, existing, dist):
     return download(repo, tag, "notes.json", dist)
 
 
+BUILD_SOURCES = ("crates/engine-build/src/lib.rs", "crates/engine-executable/src/build.rs")
+
+
+def build_source(commit):
+    """The file naming the game builds at a commit: where it is now, or where it was before the build identities moved."""
+    for path in BUILD_SOURCES[:-1]:
+        try:
+            return git("show", f"{commit}:{path}")
+        except Refused:
+            pass
+    return git("show", f"{commit}:{BUILD_SOURCES[-1]}")
+
+
 def downloads(channel, commit, urls):
     """Use the build identified by the candidate's commit, even on a later promotion."""
-    source = git("show", f"{commit}:crates/engine-executable/src/build.rs")
+    source = build_source(commit)
     current = re.search(r"pub const CURRENT_BUILD: Build = (\w+);", source)
     version = current and re.search(rf'pub const {current[1]}: Build = Build \{{\s*version: "([\d.]+)"', source)
     title = f"**{channel.capitalize()}**"

@@ -7,7 +7,7 @@ The process-start identity tells game instances apart even when Windows reuses a
 
 The recorder creates the session folder, names the lifecycle events and supplies immutable demand up front. Absent map event choices admit every family. Campaigns on the history exclusion list omit their previous recording history. Collector and recorder hold the same exclusive output reservation through capture and finalization, including for campaigns with no replay yet. The collector unlocks before signalling completion, because the recorder may finalize as soon as it sees that event. Lifecycle events may be signalled, reset or waited on from any thread; only their owner closes the handle, on drop.
 
-[Attachment and admission](../../crates/collector-runtime/src/runtime.rs)
+[Attachment and admission](../../crates/collector/src/runtime.rs)
 
 ## Verify sites before reading or hooking
 The runtime prepares immutable metadata before publishing hooks and resolves game sites through the located image; the executable stays mapped for the process lifetime. An unknown build warns, then verifies or withholds each part by name. On the reference build every resolved site must match its expected position. Essential families must verify before the remaining game reads and hooks proceed. A nonessential family that fails its sentinel stays uninstalled and its tables use the normal unobserved read path.
@@ -34,4 +34,4 @@ Detach drains decode first, in FIFO hour order; decoded frames go to the spool's
 
 The restoration test treats a pending cache flush as incomplete and checks later independent cases are still visited. The publication guard test uses capacity overflow to exercise refusal classification without allocator hooks or a huge allocation. Stage tests use an absent temporary directory so no capture files land in the checkout.
 
-[Restoration and drain](../../crates/collector-runtime/src/runtime.rs)
+[Restoration and drain](../../crates/collector/src/runtime.rs)

@@ -1,3 +1,4 @@
+
 [package]
 name = "collector-player-commands"
 version.workspace = true
@@ -14,15 +15,13 @@ default = []
 acquisition_profile = ["engine-native/acquisition_profile", "collector-memory/acquisition_profile"]
 order_membership_oracle = ["acquisition_profile", "engine-native/order_membership_oracle"]
 tap-foreign-probe = ["collector-hooks/tap-foreign-probe"]
-test-support = ["collector-hooks/test-support", "collector-lifetime/test-support", "collector-memory/test-support", "collector-primitives/test-support", "collector-timing/test-support", "dep:collector-test-support"]
+test-support = ["collector-hooks/test-support", "collector-primitives/test-support", "collector-memory/test-support", "collector-timing/test-support", "dep:collector-test-support"]
 
 [dependencies]
-engine-native-parts.workspace = true
 engine-native-memory.workspace = true
 engine-native-air.workspace = true
 replay-recording.workspace = true
 collector-hooks.workspace = true
-collector-lifetime.workspace = true
 collector-memory.workspace = true
 collector-primitives.workspace = true
 collector-status.workspace = true
@@ -40,7 +39,6 @@ collector-test-support = { workspace = true, optional = true }
 replay-capture-spool.workspace = true
 collector-test-support.workspace = true
 collector-hooks = { workspace = true, features = ["test-support"] }
-collector-lifetime = { workspace = true, features = ["test-support"] }
 collector-memory = { workspace = true, features = ["test-support"] }
 collector-primitives = { workspace = true, features = ["test-support"] }
 collector-timing = { workspace = true, features = ["test-support"] }

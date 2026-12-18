@@ -84,7 +84,7 @@ fn defense_breakdown(
     let mut text = values::coloured('H', &header);
     text.push('\n');
     if defines.base != 0 {
-        let base = content_reader_parser::fixed5::fixed5_to_string(defines.base, 1);
+        let base = game_base::fixed5::fixed5_to_string(defines.base, 1);
         text.push_str(&localise(
             hour.localisation,
             "MODIFIER_BASE_VALUE_STR",
@@ -157,7 +157,7 @@ fn defense_breakdown(
         text.push_str(": ");
         text.push_str(&values::coloured(
             'H',
-            &content_reader_parser::fixed5::fixed5_to_string(contribution, 1),
+            &game_base::fixed5::fixed5_to_string(contribution, 1),
         ));
         text.push('\n');
     }

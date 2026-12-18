@@ -4,7 +4,7 @@ use app_state::export::{CameraSpec, FollowTarget, UnitRef};
 use replay_data::rows::{TableId, tables};
 use replay_frame::frame::DecodedFrame;
 use video_export::follow::{self, Bounds, Provinces, Seen, Stretch, Target};
-use viewer::embed::reader_frames::{Framed, Frames};
+use playback_frames::{Framed, Frames};
 
 use super::{Control, Stopped};
 

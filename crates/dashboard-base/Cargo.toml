@@ -15,6 +15,7 @@ bench = false
 test-support = ["dep:replay-capture-spool", "dep:recorder-derive", "dep:replay-live", "dep:synthetic-game", "replay-live/test-support", "replay-frame/test-support", "dashboard-text/test-support", "dashboard-effects/test-support", "content-art/test-support", "content-reader-image/test-support", "content-reader-key-names/test-support", "content-reader-layers/test-support", "content-reader-script/test-support", "content-reader-gfx/test-support", "content-reader-localisation/test-support", "content-reader-settings/test-support"]
 
 [dependencies]
+game-base.workspace = true
 content-art.workspace = true
 content-reader-defines.workspace = true
 content-reader-gui.workspace = true
@@ -36,6 +37,7 @@ content-reader-localisation.workspace = true
 content-reader-settings.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
+replay-recording.workspace = true
 dashboard-core.workspace = true
 dashboard-effects.workspace = true
 dashboard-text.workspace = true

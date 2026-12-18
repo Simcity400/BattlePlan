@@ -1,5 +1,33 @@
-use engine_sites::Rva;
+use engine_rva::Rva;
 
 pub const VTABLE_RVA: Rva = Rva(0x029d_28a0);
 
 pub const CODENAME: usize = 0xfd0;
+pub const IDENTITY: usize = 0x08;
+pub const TYPE: usize = 0x08;
+pub const ID: usize = 0x0c;
+pub const HANDLE_TYPE: u32 = 4713;
+pub const NAME: usize = 0x20;
+pub const PORTRAIT_GFX: usize = 0x100;
+pub const OWNER_COUNTRY: usize = 0x120;
+pub const TRAITS: usize = 0xdc8;
+pub const TRAIT_CAPACITY: usize = 0xdd0;
+pub const TRAIT_COUNT: usize = 0xdd4;
+pub const SKILL_OBJECT: usize = 0xe60;
+pub const EXPERIENCE: usize = 0xe68;
+pub const COOLDOWN_KIND: usize = 0xe84;
+pub const COOLDOWN_START_HOUR: usize = 0xe90;
+pub const COOLDOWN_END_HOUR: usize = 0xea8;
+pub const COOLDOWN_ASSIGNMENT: u32 = 1;
+pub const NATIONALITIES: usize = 0xf68;
+pub const MODIFIER_ACCUMULATOR: usize = 0x418;
+pub const OPERATION_REFERENCE: usize = 0xf80;
+pub const PENDING_MISSION: usize = 0xf88;
+pub const PENDING_MISSION_PRESENT: usize = 0xfa8;
+pub const CAPTURER_COUNTRY: usize = 0xfb0;
+pub const CAPTURE_HOUR: usize = 0xfc0;
+pub const ASSIGNMENT: usize = 0x1080;
+pub const ACTION: usize = 0x1088;
+pub const MISSION_ASSIGNMENT: u32 = 3;
+pub const OPERATION_ASSIGNMENT: u32 = 4;
+pub const SET_OWNER_RVA: Rva = Rva(0x00c7_bc30);

@@ -64,7 +64,7 @@ pub fn presented(
     metadata: &Metadata,
     notes: &mut BTreeMap<String, usize>,
 ) -> Vec<Hover> {
-    let _observe_profile = viewer_runtime::profiling::span("dc_observe");
+    let _observe_profile = viewer_gpu::profiling::span("dc_observe");
     let placed = native_gui::Layout {
         size: layout.size,
         parts: holder.place(place, layout),

@@ -223,9 +223,9 @@ fn the_daily_hour_stores_both_id_counters_and_later_hours_compare_by_handle_type
     struct Counterset(i32, u32);
     impl Memory for Counterset {
         fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-            let bytes = if address == engine_native_memory::save_allocation_counters::NEXT_ID_RVA.0 {
+            let bytes = if address == engine_native::save_allocation_counters::NEXT_ID_RVA.0 {
                 self.0.to_le_bytes()
-            } else if address == engine_native_memory::save_allocation_counters::ID_COUNTER_RVA.0 {
+            } else if address == engine_native::save_allocation_counters::ID_COUNTER_RVA.0 {
                 self.1.to_le_bytes()
             } else {
                 return false;
@@ -594,7 +594,7 @@ fn prepared_cadence() -> CadenceState {
 fn native_world_change_forces_full_acquisition_with_matching_clock_fields() {
     let mut cadence = prepared_cadence();
     assert!(cadence.force_full(&cadence_clock(100, 1).borrowed()));
-    cadence.prev_world = collector_lifetime::world_lifetime::generation() + 1;
+    cadence.prev_world = collector_primitives::world_lifetime::generation() + 1;
     assert!(!cadence.continuous(&cadence_clock(101, 1).borrowed()));
     assert!(cadence.force_full(&cadence_clock(101, 1).borrowed()));
     assert!(cadence.continuous(&cadence_clock(102, 1).borrowed()));
@@ -736,7 +736,7 @@ fn divisions_split_copy_matches_direct_walk() {
 
 fn divisions_presentation_memory() -> impl engine_native_memory::Memory {
     use super::divisions_test_kit as kit;
-    use engine_native_parts::csub_unit_definition as stats;
+    use engine_native::csub_unit_definition as stats;
     struct Memory(Vec<u8>);
     impl engine_native_memory::Memory for Memory {
         fn copy(&self, address: usize, output: &mut [u8]) -> bool {
@@ -962,7 +962,7 @@ fn no_frame_acquisition_marks_naval_sources_unavailable_before_reuse() {
         acquire(
             &shared,
             Dispatch {
-                world_generation: collector_lifetime::world_lifetime::generation(),
+                world_generation: collector_primitives::world_lifetime::generation(),
                 campaign_epoch: 1,
                 index,
                 entry: Some(clock(41, 7).borrowed()),

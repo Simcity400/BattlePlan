@@ -1,3 +1,4 @@
+use crate::SceneAssets;
 use viewer_layer_core::layers::{Carried, Settling, Dirty, Gpu, Inputs, Layer, Num, Upstream, View};
 use viewer_layer_core::playhead_host::mirror::{Mirror, Mirrors};
 use playhead::Step;
@@ -109,6 +110,45 @@ impl Weather {
     }
 }
 
+impl<S: viewer_layer_core::layers::Stage<Scene = viewer_world::scene::Scene>> viewer_layer_core::layers::Draw<S> for Weather
+where
+    S::Content: SceneAssets,
+{
+    fn upload(&mut self, gpu: &mut Gpu<'_, S>) -> io::Result<()> {
+        let Some(field) = self.staged.take() else { return Ok(()) };
+        let Some((placement, viewport, projection)) = self.view else { return Ok(()) };
+        let content = gpu.content;
+        let mut defines = content.map_defines();
+        defines.projection = projection;
+        let camera = viewer_gpu::camera::Camera {
+            center: placement.center,
+            height: placement.height,
+            map: content.map_size(),
+            defines,
+            pose: placement.pose,
+        };
+        if camera.height > content.weather_distance_cutoff() && !content.weather_effects().is_ready() {
+            (self.installed, self.kinds_changed) = (self.hour.map(|hour| (hour, false)), false);
+            return Ok(());
+        }
+        if gpu.scene.awaits(viewer_world::scene::parts::Part::Weather) {
+            self.staged = Some(field);
+            return Ok(());
+        }
+        if !gpu.whole && !content.weather_effects().is_ready() {
+            content.weather_effects().warm(|| {});
+            self.staged = Some(field);
+            return Ok(());
+        }
+        let assets = content.weather_effects().try_load()?;
+        let prepared = viewer_weather_effects::weather_effects::prepare(assets, field, camera, viewport);
+        let continuity = if self.installed.is_some_and(|(_, pushed)| pushed) { viewer_runtime::presentation::Continuity::Continue } else { viewer_runtime::presentation::Continuity::Reset };
+        drop(gpu.scene.set_prepared_weather_effects(gpu.device, gpu.queue, Arc::clone(assets), prepared, continuity)?);
+        (self.installed, self.kinds_changed) = (self.hour.map(|hour| (hour, true)), false);
+        Ok(())
+    }
+}
+
 impl Layer for Weather {
     fn name(&self) -> &'static str {
         "weather"
@@ -188,40 +228,6 @@ impl Layer for Weather {
             return Ok(());
         }
         self.staged = Some(self.field()?);
-        Ok(())
-    }
-
-    fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
-        let Some(field) = self.staged.take() else { return Ok(()) };
-        let Some((placement, viewport, projection)) = self.view else { return Ok(()) };
-        let content = gpu.content;
-        let mut defines = content.map_defines;
-        defines.projection = projection;
-        let camera = viewer_gpu::camera::Camera {
-            center: placement.center,
-            height: placement.height,
-            map: viewer_gpu::camera::MapSize { width: content.map.width, height: content.map.height },
-            defines,
-            pose: placement.pose,
-        };
-        if camera.height > content.weather_distance_cutoff && !content.weather_effects.is_ready() {
-            (self.installed, self.kinds_changed) = (self.hour.map(|hour| (hour, false)), false);
-            return Ok(());
-        }
-        if gpu.scene.awaits(viewer_world::scene::parts::Part::Weather) {
-            self.staged = Some(field);
-            return Ok(());
-        }
-        if !gpu.whole && !content.weather_effects.is_ready() {
-            content.weather_effects.warm(|| {});
-            self.staged = Some(field);
-            return Ok(());
-        }
-        let assets = content.weather_effects.try_load()?;
-        let prepared = viewer_weather_effects::weather_effects::prepare(assets, field, camera, viewport);
-        let continuity = if self.installed.is_some_and(|(_, pushed)| pushed) { viewer_runtime::presentation::Continuity::Continue } else { viewer_runtime::presentation::Continuity::Reset };
-        drop(gpu.scene.set_prepared_weather_effects(gpu.device, gpu.queue, Arc::clone(assets), prepared, continuity)?);
-        (self.installed, self.kinds_changed) = (self.hour.map(|hour| (hour, true)), false);
         Ok(())
     }
 

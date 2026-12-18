@@ -1,6 +1,6 @@
 use super::*;
 use crate::cstrategic_resource_database;
-use engine_native_parts::modifier_definition;
+use engine_native::modifier_definition;
 use std::collections::BTreeMap;
 
 #[derive(Default)]

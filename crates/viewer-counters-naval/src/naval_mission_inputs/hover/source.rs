@@ -1,6 +1,6 @@
 use replay_data::rows::{ModifierBreakdownNode, NavalMissionLedgerRow};
 use super::{Fact, Hour, Localisation, ModifierDefinitionRow, Op, Prepared, whole_rows, keys, tables, tooltip_text};
-use viewer_runtime::recorded_labels::RecordedLabels;
+use viewer_foundation::recorded_labels::RecordedLabels;
 
 pub fn prepare_ledger(
     hour: &Hour<'_>,

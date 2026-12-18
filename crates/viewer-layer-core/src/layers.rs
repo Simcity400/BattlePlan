@@ -72,19 +72,24 @@ impl Default for View {
     }
 }
 
-pub struct Gpu<'a> {
+pub trait Stage: 'static {
+    type Scene;
+    type Content: Send + Sync;
+}
+
+pub struct Gpu<'a, S: Stage> {
     pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,
-    pub scene: &'a mut viewer_world::scene::Scene,
-    pub content: &'a crate::scene_content::SceneContent,
+    pub scene: &'a mut S::Scene,
+    pub content: &'a S::Content,
     pub counter_gui: &'a viewer_native_gui::native_resources::GuiResources,
     pub whole: bool,
 }
 
-pub trait Installs: Send {
+pub trait Installs<S: Stage>: Send {
     fn name(&self) -> &'static str;
 
-    fn install(&mut self, gpu: &mut Gpu<'_>, through: Option<Hour>, composed: u64) -> io::Result<()>;
+    fn install(&mut self, gpu: &mut Gpu<'_, S>, through: Option<Hour>, composed: u64) -> io::Result<()>;
 
     fn shown(&self) -> Option<Hour>;
 
@@ -92,7 +97,7 @@ pub trait Installs: Send {
 
     fn wrote(&self) -> Wrote;
 
-    fn reassert(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
+    fn reassert(&mut self, gpu: &mut Gpu<'_, S>) -> io::Result<()> {
         let _ = gpu;
         Ok(())
     }
@@ -276,11 +281,6 @@ pub trait Layer: AsAny + Send {
         Ok(())
     }
 
-    fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
-        let _ = gpu;
-        Ok(())
-    }
-
     fn timed(&self) -> bool {
         false
     }
@@ -288,10 +288,6 @@ pub trait Layer: AsAny + Send {
     fn timed_at(&mut self, hour: Hour, composed: u64) -> io::Result<()> {
         let _ = (hour, composed);
         Ok(())
-    }
-
-    fn installs(&mut self) -> Option<Box<dyn Installs>> {
-        None
     }
 
     fn shown_through(&self) -> Option<Hour> {
@@ -395,55 +391,106 @@ pub trait Layer: AsAny + Send {
     }
 }
 
-enum UpstreamLayers<'a> {
-    Slice(&'a [Box<dyn Layer>]),
-    Refs { layers: &'a [&'a dyn Layer], vision: Option<&'a crate::vision::Vision> },
+pub trait Draw<S: Stage>: Layer {
+    fn upload(&mut self, gpu: &mut Gpu<'_, S>) -> io::Result<()> {
+        let _ = gpu;
+        Ok(())
+    }
+
+    fn installs(&mut self) -> Option<Box<dyn Installs<S>>> {
+        None
+    }
+}
+
+pub trait Find {
+    fn layer(&self, at: usize) -> Option<&dyn Layer>;
+}
+
+impl<S: Stage> Find for Vec<Box<dyn Draw<S>>> {
+    fn layer(&self, at: usize) -> Option<&dyn Layer> {
+        self.get(at).map(|layer| &**layer as &dyn Layer)
+    }
+}
+
+impl<S: Stage> Find for &[Box<dyn Draw<S>>] {
+    fn layer(&self, at: usize) -> Option<&dyn Layer> {
+        self.get(at).map(|layer| &**layer as &dyn Layer)
+    }
+}
+
+impl Find for Vec<&dyn Layer> {
+    fn layer(&self, at: usize) -> Option<&dyn Layer> {
+        self.get(at).copied()
+    }
+}
+
+struct Nothing;
+
+impl Find for Nothing {
+    fn layer(&self, _at: usize) -> Option<&dyn Layer> {
+        None
+    }
+}
+
+static NOTHING: Nothing = Nothing;
+
+#[derive(Clone, Copy)]
+pub struct Layers<'a>(&'a dyn Find);
+
+impl<'a> Layers<'a> {
+    pub fn of(layers: &'a dyn Find) -> Self {
+        Self(layers)
+    }
+
+    pub fn at(self, at: usize) -> Option<&'a dyn Layer> {
+        self.0.layer(at)
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = &'a dyn Layer> {
+        let found = self.0;
+        (0..).map_while(move |at| found.layer(at))
+    }
+
+    pub fn get<T: 'static>(self) -> Option<&'a T> {
+        self.iter().find_map(|layer| layer.any().downcast_ref::<T>())
+    }
 }
 
 pub struct Upstream<'a> {
-    layers: UpstreamLayers<'a>,
+    layers: Layers<'a>,
+    vision: Option<&'a crate::vision::Vision>,
 }
 
 impl<'a> Upstream<'a> {
-    pub fn new(layers: &'a [Box<dyn Layer>]) -> Self {
-        Self { layers: UpstreamLayers::Slice(layers) }
+    pub fn new(layers: &'a dyn Find) -> Self {
+        Self { layers: Layers(layers), vision: None }
     }
 
-    pub fn from_refs(layers: &'a [&'a dyn Layer]) -> Self {
-        Self { layers: UpstreamLayers::Refs { layers, vision: None } }
+    pub fn none() -> Self {
+        Self::new(&NOTHING)
     }
 
-    pub(crate) fn from_refs_with_vision(layers: &'a [&'a dyn Layer], vision: Option<&'a crate::vision::Vision>) -> Self {
-        Self { layers: UpstreamLayers::Refs { layers, vision } }
+    pub(crate) fn with_vision(layers: &'a dyn Find, vision: Option<&'a crate::vision::Vision>) -> Self {
+        Self { layers: Layers(layers), vision }
     }
 
     pub fn get<T: 'static>(&self) -> Option<&'a T> {
-        match self.layers {
-            UpstreamLayers::Slice(layers) => layers.iter().find_map(|layer| layer.any().downcast_ref::<T>()),
-            UpstreamLayers::Refs { layers, vision } => {
-                if let Some(vision) = vision
-                    && let Some(found) = (vision as &dyn std::any::Any).downcast_ref::<T>()
-                {
-                    return Some(found);
-                }
-                layers.iter().find_map(|layer| layer.any().downcast_ref::<T>())
-            }
+        if let Some(vision) = self.vision
+            && let Some(found) = (vision as &dyn std::any::Any).downcast_ref::<T>()
+        {
+            return Some(found);
         }
+        self.layers.get::<T>()
     }
 
     pub fn changed<T: 'static>(&self) -> Change<'a> {
         static NONE: Changed = Changed { kinds: Vec::new(), everything: false };
-        match self.layers {
-            UpstreamLayers::Slice(layers) => layers.iter().find(|layer| layer.any().is::<T>()).and_then(|layer| layer.changed()).unwrap_or(&NONE).read(),
-            UpstreamLayers::Refs { layers, vision } => {
-                if let Some(vision) = vision
-                    && (vision as &dyn std::any::Any).is::<T>()
-                {
-                    return vision.changed().unwrap_or(&NONE).read();
-                }
-                layers.iter().find(|layer| layer.any().is::<T>()).and_then(|layer| layer.changed()).unwrap_or(&NONE).read()
-            }
+        if let Some(vision) = self.vision
+            && (vision as &dyn std::any::Any).is::<T>()
+        {
+            return vision.changed().unwrap_or(&NONE).read();
         }
+        self.layers.iter().find(|layer| layer.any().is::<T>()).and_then(|layer| layer.changed()).unwrap_or(&NONE).read()
     }
 }
 
@@ -635,7 +682,9 @@ fn counting_in_view() -> bool {
 
 #[derive(Clone, Copy)]
 pub struct SightInputs<'a> {
-    pub scene: &'a crate::scene_content::SceneContent,
+    pub size: MapSize,
+    pub defines: viewer_gpu::camera::MapDefines,
+    pub bounds: &'a BTreeMap<u32, [f32; 4]>,
     pub state_provinces: &'a BTreeMap<u32, Vec<u32>>,
 }
 
@@ -655,13 +704,13 @@ impl<'a> Sight<'a> {
         if view.viewport == [0, 0] || !counting_in_view() {
             return Self::none();
         }
-        let camera = placement.on(MapSize::of(&content.scene.map), view.defines(content.scene.map_defines));
+        let camera = placement.on(content.size, view.defines(content.defines));
         let eye = camera.eye();
         Self { admission: Some(Admission::new(camera, view.viewport)), content: Some(content), eye: Some(eye) }
     }
 
     pub fn province(&self, province: u32) -> Option<bool> {
-        Some(self.admission.as_ref()?.admits_province(&self.content?.scene.counters.bounds, province))
+        Some(self.admission.as_ref()?.admits_province(self.content?.bounds, province))
     }
 
     pub fn state(&self, state: u32) -> Option<bool> {
@@ -678,7 +727,7 @@ impl<'a> Sight<'a> {
 
     pub fn province_heard(&self, province: u32, hearing: Option<f32>) -> Option<bool> {
         let (eye, hearing) = (self.eye?, hearing?);
-        let Some(&[min_x, min_z, max_x, max_z]) = self.content?.scene.counters.bounds.get(&province) else { return Some(false) };
+        let Some(&[min_x, min_z, max_x, max_z]) = self.content?.bounds.get(&province) else { return Some(false) };
         let [dx, dz] = [eye[0] - eye[0].clamp(min_x, max_x), eye[2] - eye[2].clamp(min_z, max_z)];
         Some(dx * dx + dz * dz <= hearing * hearing)
     }

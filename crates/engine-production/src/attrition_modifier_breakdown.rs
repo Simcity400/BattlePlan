@@ -1,6 +1,6 @@
 
 use engine_native_memory::{Memory, cpdx_array::Array, msvc_string, read};
-use engine_native_parts::{modifier_accumulator, modifier_definition};
+use engine_native::{modifier_accumulator, modifier_definition};
 
 mod repeats;
 pub use repeats::RepeatCache;

@@ -78,7 +78,7 @@ pub fn details(
         nato: false,
         flag_exists: &flag_exists,
         scripted: Default::default(),
-        countries: content_reader_country_names::country_names::CountryNames::read(frame, &content.localisation),
+        countries: replay_country_names::read(frame, &content.localisation),
     };
     super::Details { header, entries: context.detail_entries(targets) }
 }
@@ -125,7 +125,7 @@ pub fn build_from(input: Inputs<'_>) -> Tooltip {
         nato,
         flag_exists,
         scripted: Default::default(),
-        countries: content_reader_country_names::country_names::CountryNames::read(frame, loc),
+        countries: replay_country_names::read(frame, loc),
     };
     let result = match key {
         Key::Raid {
@@ -173,7 +173,7 @@ struct Context<'a, 'w> {
     scripted_content: &'a Result<dashboard_text::scripted_text::ScriptedContent>,
     ours: u32,
     nato: bool,
-    countries: content_reader_country_names::country_names::CountryNames<'a>,
+    countries: replay_country_names::country_names::CountryNames<'a>,
     flag_exists: &'w dyn Fn(&str) -> bool,
     scripted: OnceCell<dashboard_text::scripted_text::ScriptedText<'a>>,
 }
@@ -330,12 +330,12 @@ impl<'a> Context<'a, '_> {
         localise(self.loc, key, &[]).map(Some)
     }
     fn victory_point(&self, province: u32) -> Result<Option<String>> {
-        content_reader_raids::raids::target::victory_point(self.world.frame(), province, |key, country_variant| {
+        crate::raid_target::victory_point(self.world.frame(), province, |key, country_variant| {
             self.target_localisation(key, country_variant)
         })
     }
     fn location(&self, scope: &RaidScope) -> Result<String> {
-        content_reader_raids::raids::target::location(
+        crate::raid_target::location(
             self.world.frame(),
             scope,
             |key, country_variant| self.target_localisation(key, country_variant),

@@ -502,7 +502,7 @@ fn movement_accumulator_internal(
         && movement_global::<u32>(
             memory,
             base,
-            engine_native_parts::modifier_definition::TRADE_FEATURE_FLAGS_RVA,
+            crate::modifier_definition::TRADE_FEATURE_FLAGS_RVA,
         )? & (1 << 17)
             != 0
         && let Some(hq) = movement_hq_root(memory, base, own)?
@@ -521,7 +521,7 @@ pub fn separate_hq_order(
         || movement_global::<u32>(
             memory,
             base,
-            engine_native_parts::modifier_definition::TRADE_FEATURE_FLAGS_RVA,
+            crate::modifier_definition::TRADE_FEATURE_FLAGS_RVA,
         )? & (1 << 17)
             == 0
     {
@@ -810,7 +810,7 @@ impl MovementPreparation {
                     movement_global::<u32>(
                         memory,
                         base,
-                        engine_native_parts::modifier_definition::TRADE_FEATURE_FLAGS_RVA,
+                        crate::modifier_definition::TRADE_FEATURE_FLAGS_RVA,
                     )
                 });
                 prepared.flags = Some(flags);
@@ -889,7 +889,7 @@ pub fn movement_block_prepared(
                 movement_global::<u32>(
                     memory,
                     base,
-                    engine_native_parts::modifier_definition::TRADE_FEATURE_FLAGS_RVA,
+                    crate::modifier_definition::TRADE_FEATURE_FLAGS_RVA,
                 )
             })
         });
@@ -1268,7 +1268,7 @@ pub fn retreat_bans(
             (CANNOT_RETREAT_WHILE_DEFENDING, RETREAT_BANNED_DEFENDING),
             (CANNOT_RETREAT_WHILE_ATTACKING, RETREAT_BANNED_ATTACKING),
         ] {
-            if engine_native_parts::modifier_accumulator::lookup_effective_at(memory, base, accumulator, key)?
+            if crate::modifier_accumulator::lookup_effective_at(memory, base, accumulator, key)?
                 .effective
                 > 0
             {
@@ -1297,7 +1297,7 @@ fn movement_entries(
     accumulator: usize,
 ) -> Result<MovementEntries, &'static str> {
     let mut values = [engine_native_memory::modifier_cache::Value::default(); MOVEMENT_MODIFIER_KEYS.len()];
-    engine_native_parts::modifier_accumulator::lookup_many_at(
+    crate::modifier_accumulator::lookup_many_at(
         memory,
         accumulator,
         &MOVEMENT_MODIFIER_KEYS,
@@ -1368,7 +1368,7 @@ fn bans_from_entries(
     memory: &impl engine_native_memory::Memory,
     base: usize,
     entries: &[u8],
-    memo: &engine_native_parts::modifier_definition::DefinitionMemo,
+    memo: &crate::modifier_definition::DefinitionMemo,
 ) -> Result<(u8, MovementEntries), &'static str> {
     let mut previous = 0;
     let mut bits = 0;
@@ -1391,7 +1391,7 @@ fn bans_from_entries(
             CANNOT_RETREAT_WHILE_ATTACKING => RETREAT_BANNED_ATTACKING,
             _ => continue,
         };
-        if engine_native_parts::modifier_definition::effective_memo(memory, base, key, raw, memo)? > 0 {
+        if crate::modifier_definition::effective_memo(memory, base, key, raw, memo)? > 0 {
             bits |= bit;
         }
     }
@@ -1404,7 +1404,7 @@ pub fn retreat_bans_many(
     groups: &[usize],
     known: &[Option<Result<usize, &'static str>>],
     output: &mut [Result<Option<RetreatBans>, &'static str>],
-    memo: &engine_native_parts::modifier_definition::DefinitionMemo,
+    memo: &crate::modifier_definition::DefinitionMemo,
     held: &mut dyn FnMut(usize) -> Option<RetreatBans>,
 ) {
     use engine_native_memory::{cpdx_array::Array, memory::RecordSources};
@@ -1618,7 +1618,7 @@ pub fn retreat_bans_many(
                     let offset = [MOVEMENT_MODIFIER, SEPARATE_HQ_MOVEMENT_MODIFIER][block];
                     let result = movement_at(leader.leader, offset + MODIFIER_ACCUMULATOR)
                         .and_then(|at| {
-                            engine_native_parts::modifier_accumulator::lookup_many_at(
+                            crate::modifier_accumulator::lookup_many_at(
                                 memory,
                                 at,
                                 &key,
@@ -1633,7 +1633,7 @@ pub fn retreat_bans_many(
                                 .zip([RETREAT_BANNED_DEFENDING, RETREAT_BANNED_ATTACKING])
                             {
                                 if value.present
-                                    && engine_native_parts::modifier_definition::effective_memo(
+                                    && crate::modifier_definition::effective_memo(
                                         memory, base, key, value.raw, memo,
                                     )? > 0
                                 {
@@ -1818,12 +1818,12 @@ pub fn attack_stats_into(
         for entry in entries[..len * MOVEMENT_TERRAIN_STRIDE].chunks_exact(MOVEMENT_TERRAIN_STRIDE)
         {
             out.terrain.push(i64::from_le_bytes(
-                entry[engine_native_parts::csub_unit_definition::UNIT_ADJUSTER_ATTACK..][..8]
+                entry[crate::csub_unit_definition::UNIT_ADJUSTER_ATTACK..][..8]
                     .try_into()
                     .unwrap(),
             ));
             out.movement_terrain.push(i64::from_le_bytes(
-                entry[engine_native_parts::csub_unit_definition::UNIT_ADJUSTER_MOVEMENT..][..8]
+                entry[crate::csub_unit_definition::UNIT_ADJUSTER_MOVEMENT..][..8]
                     .try_into()
                     .unwrap(),
             ));

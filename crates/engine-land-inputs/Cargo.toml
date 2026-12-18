@@ -12,19 +12,17 @@ doctest = false
 [features]
 
 [dependencies]
+engine-reference-values.workspace = true
 engine-allocation.workspace = true
 engine-native-parts.workspace = true
 engine-native-memory.workspace = true
-engine-native-politics.workspace = true
-engine-native-land.workspace = true
 engine-sites.workspace = true
-engine-air-history.workspace = true
-engine-deployment.workspace = true
 engine-executable.workspace = true
 engine-native.workspace = true
 game-base.workspace = true
 
 [dev-dependencies]
+engine-deployment = { workspace = true }
 engine-native-politics = { workspace = true, features = ["test-support"] }
 engine-native-parts = { workspace = true, features = ["test-support"] }
 engine-native-memory = { workspace = true, features = ["test-support"] }

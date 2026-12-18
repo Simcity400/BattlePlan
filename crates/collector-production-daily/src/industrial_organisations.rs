@@ -15,6 +15,12 @@ use replay_data::{
 };
 use replay_frame::frame::TableView;
 
+pub trait EmbeddedCertificates {
+    fn offer(&self, organisations: usize);
+    fn variables(&self, store: usize) -> Option<(u64, u64, u64)>;
+    fn flags(&self, store: usize) -> Option<(u64, u64)>;
+}
+
 pub const N: usize = 4;
 pub const TABLES: [TableId; N] = [
     TableId::IndustrialOrganisations,
@@ -46,10 +52,10 @@ impl Capacities {
         memory: &impl Memory,
         base: usize,
         state: usize,
+        embedded: &impl EmbeddedCertificates,
     ) -> Result<(), &'static str> {
         let (organisations, history, bytes) = native::demand(memory, base, state)?;
-        collector_intel::variable_changes::offer_embedded(organisations);
-        collector_intel::flag_changes::offer_embedded(organisations);
+        embedded.offer(organisations);
         crate::table_capture::grow_capacity(&mut self.organisations, organisations);
         crate::table_capture::grow_capacity(&mut self.history, history);
         crate::table_capture::grow_capacity(&mut self.bytes, bytes);
@@ -194,13 +200,23 @@ impl Captured {
         game_state: usize,
         hour: i32,
         force_full: bool,
+        embedded: &impl EmbeddedCertificates,
     ) -> [u64; N] {
-        self.capture_parallel(memory, base, game_state, hour, force_full, 1, &mut |mut parts| {
-            for part in &mut parts {
-                part.capture(memory, base);
-            }
-            Ok(parts)
-        })
+        self.capture_parallel(
+            memory,
+            base,
+            game_state,
+            hour,
+            force_full,
+            1,
+            embedded,
+            &mut |mut parts| {
+                for part in &mut parts {
+                    part.capture(memory, base, embedded);
+                }
+                Ok(parts)
+            },
+        )
     }
 
     pub fn capture_parallel(
@@ -211,6 +227,7 @@ impl Captured {
         hour: i32,
         force_full: bool,
         lanes: usize,
+        embedded: &impl EmbeddedCertificates,
         run: &mut impl FnMut(Vec<MioPart>) -> Result<Vec<MioPart>, &'static str>,
     ) -> [u64; N] {
         self.reset();
@@ -336,6 +353,7 @@ impl Captured {
         }
         let mut visitor = DetailsVisitor {
             memory,
+            embedded,
             base,
             details: &mut self.details.rows,
             policies: &mut self.policies.rows,
@@ -631,10 +649,16 @@ pub struct MioPart {
 }
 
 impl MioPart {
-    pub fn capture(&mut self, memory: &impl Memory, base: usize) {
+    pub fn capture(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        embedded: &impl EmbeddedCertificates,
+    ) {
         let _reads = crate::read_accounting::table(TABLES[0]);
         let mut visitor = DetailsVisitor {
             memory,
+            embedded,
             base,
             details: &mut self.details,
             policies: &mut self.policies,
@@ -684,8 +708,9 @@ struct PolicyHeld {
     country: u32,
     token: Option<Token>,
 }
-struct DetailsVisitor<'a, M> {
+struct DetailsVisitor<'a, M, E> {
     memory: &'a M,
+    embedded: &'a E,
     base: usize,
     details: &'a mut Vec<native::details::Row>,
     policies: &'a mut Vec<native::details::CountryPolicies>,
@@ -706,7 +731,7 @@ fn ensure<T: Default>(rows: &mut Vec<T>, index: usize) -> Result<(), &'static st
     }
     Ok(())
 }
-impl<M: Memory> native::Visitor for DetailsVisitor<'_, M> {
+impl<M: Memory, E: EmbeddedCertificates> native::Visitor for DetailsVisitor<'_, M, E> {
     fn country(&mut self, identity: &engine_native_memory::country_identity::Country, status: usize) {
         self.current_slot = identity.canonical_slot;
         if self.policies_failure.is_some() {
@@ -756,8 +781,8 @@ impl<M: Memory> native::Visitor for DetailsVisitor<'_, M> {
         if self.details_failure.is_some() {
             return;
         }
+        let embedded = self.embedded;
         let result = (|| {
-            use collector_intel::flag_changes::Changes;
             ensure(self.details, self.details_len)?;
             ensure(self.held, self.details_len)?;
             let row = &mut self.details[self.details_len];
@@ -771,8 +796,8 @@ impl<M: Memory> native::Visitor for DetailsVisitor<'_, M> {
             let flags_at = pointer
                 .checked_add(native::details::FLAGS)
                 .ok_or("organisation flag address overflow")?;
-            let variables = collector_intel::variable_changes::embedded_certificate(variables_at);
-            let flags = collector_intel::flag_changes::Observer.sequence(flags_at);
+            let variables = embedded.variables(variables_at);
+            let flags = embedded.flags(flags_at);
             let carry = [
                 same && rosters.is_some() && rosters == held.rosters,
                 same && variables.is_some() && variables == held.variables,
@@ -805,13 +830,8 @@ impl<M: Memory> native::Visitor for DetailsVisitor<'_, M> {
                 rosters: rosters.filter(|_| {
                     rosters == collector_observers::world_input_changes::mio_rosters(pointer)
                 }),
-                variables: variables.filter(|_| {
-                    variables
-                        == collector_intel::variable_changes::embedded_certificate(variables_at)
-                }),
-                flags: flags.filter(|_| {
-                    flags == collector_intel::flag_changes::Observer.sequence(flags_at)
-                }),
+                variables: variables.filter(|_| variables == embedded.variables(variables_at)),
+                flags: flags.filter(|_| flags == embedded.flags(flags_at)),
             };
             self.details_len += 1;
             Ok::<_, &'static str>(())

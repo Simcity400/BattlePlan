@@ -66,7 +66,7 @@ pub fn divider(box_px: scene_marks::Rect, hairline: f32) -> scene_marks::Rect {
 }
 
 pub fn fonts() -> egui::FontDefinitions {
-    dashboard_base::stamps::span("fonts: egui definitions", || fonts_for(&Default::default(), None))
+    platform::stamps::span("fonts: egui definitions", || fonts_for(&Default::default(), None))
 }
 
 pub const SYMBOL_FALLBACK: &str = "Manrope";
@@ -102,7 +102,7 @@ pub fn fonts_for(families: &scene_text::Families, catalogue: Option<&scene_text:
         proportional.insert(0, name.clone());
     }
     let proportional = proportional.clone();
-    let tabular = dashboard_base::stamps::span("fonts: tabular primary", scene_text::tabular_primary_font).map(|bytes| {
+    let tabular = platform::stamps::span("fonts: tabular primary", scene_text::tabular_primary_font).map(|bytes| {
         let name = "Inter latin tabular".to_owned();
         fonts.font_data.insert(name.clone(), Arc::new(egui::FontData::from_owned(bytes)));
         name

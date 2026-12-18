@@ -10,6 +10,7 @@ use replay_live::{self as live, Admit, Applied, Asked, Committed, Compaction, Fa
 use replay_journal::columnar_journal::{Journal, Source};
 use replay_settings::{packing::{Packing, Phase}, publication, recorder_settings::RecorderSettings};
 use replay_files::recording_files::{self, NamesLock};
+use recorder_derive_framework::framework::Writers;
 use replay_columnar::{manifest::Status, store::Store};
 use replay_data::{
     BranchId, Hour, format::FormatVersion, identity::Identity, identity::is_campaign_uuid,
@@ -497,6 +498,7 @@ impl Campaign {
         set_aside: Option<&NamesLock>,
         facts_packing: bool,
         stop: &dyn Fn() -> bool,
+        writers: fn() -> Writers,
     ) -> Result<Reached> {
         let campaign_dir = session_dir.join(campaign);
         loop {
@@ -509,7 +511,7 @@ impl Campaign {
                 else {
                     return Ok(Reached::Journal);
                 };
-                self.open(session_dir, replay_dir, campaign, capture, ended, set_aside)?;
+                self.open(session_dir, replay_dir, campaign, capture, ended, set_aside, writers)?;
             }
             let admissions = session_admissions(session_dir)?;
             let (capture, writer, journal) = self.writer.as_mut().expect("opened");
@@ -623,6 +625,7 @@ impl Campaign {
         capture: u32,
         ended: bool,
         names_lock: Option<&NamesLock>,
+        writers: fn() -> Writers,
     ) -> Result<()> {
         let campaign_dir = session_dir.join(campaign);
         let _lock = match names_lock {
@@ -653,7 +656,7 @@ impl Campaign {
             if let Some(pace) = &self.pace {
                 cycles.paced(Arc::clone(pace));
             }
-            LiveWriter::open_for_session(&path, &source, capture, recorder_derive::writers(), cycles, kept, ended)
+            LiveWriter::open_for_session(&path, &source, capture, writers(), cycles, kept, ended)
         };
         let opened = match open() {
             Err(error)
@@ -715,8 +718,8 @@ pub struct Unsaved {
     pub undecided: bool,
 }
 
-#[derive(Default)]
 pub struct Live {
+    writers: fn() -> Writers,
     campaigns: BTreeMap<String, Box<Campaign>>,
     loads: Vec<Load>,
     facts_packing: Option<Arc<AtomicBool>>,
@@ -729,6 +732,21 @@ pub struct Live {
 }
 
 impl Live {
+    pub fn new(writers: fn() -> Writers) -> Self {
+        Live {
+            writers,
+            campaigns: BTreeMap::new(),
+            loads: Vec::new(),
+            facts_packing: None,
+            pace: None,
+            cycle_hours: None,
+            cadence: None,
+            batch_hours: None,
+            defer_compactions: false,
+            parallel_compression: false,
+        }
+    }
+
     pub fn wait_for_facts(&mut self, packing: Arc<AtomicBool>) {
         self.facts_packing = Some(packing);
     }
@@ -811,6 +829,7 @@ impl Live {
                 None,
                 packing,
                 stop,
+                self.writers,
             );
             grew |= before != campaign.observed.span.map(|_| campaign.observed.latest);
             match reached {
@@ -937,6 +956,7 @@ impl Live {
                 Some(&lock),
                 false,
                 &|| false,
+                self.writers,
             )? {
                 Reached::Undecided => {
                     return waits(
@@ -1041,7 +1061,7 @@ fn live_contents(held: &mut Campaign, replay_dir: &Path, campaign: &str, through
             let mode = held.capture_mode?;
             let store = writer.store();
             let frame = |at: Hour| {
-                replay_frame::frame::stored_frame(
+                recording::columns::stored_frame(
                     recording_name::name_tables().iter().map(|&table| (table, store.view(table.index()))),
                     (branch, at),
                     mode,
@@ -1602,6 +1622,7 @@ pub(super) fn end_campaign(
         None,
         false,
         &stop,
+        live.writers,
     );
     drop(pack);
     held.reported(campaign);

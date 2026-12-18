@@ -1,13 +1,11 @@
 use engine_native_memory::{Memory, cpdx_array::Array, msvc_string, read};
-use engine_native_air::{
-    cair_base,
-    ccountry_air_container,
-    cstrategic_air,
-    cstrategic_air_manager,
-};
+use engine_native_parts::cair_base_layout as cair_base;
+use engine_native_parts::ccountry_air_container;
+use engine_native::cstrategic_air;
+use engine_native_parts::cstrategic_air_manager;
 use engine_native::{ccountry, cfleet, cgame_state, cunit};
 use crate::ccountry_fuel_status as fuel;
-use engine_native_parts::creference_registry;
+use engine_native::creference_registry;
 use engine_sites::Rva;
 
 pub const BEGIN: Rva = Rva(0x0117_e3a3);

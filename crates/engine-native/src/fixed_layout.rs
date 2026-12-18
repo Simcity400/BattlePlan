@@ -1,0 +1,440 @@
+use engine_executable::fixed_tokens::FixedToken;
+use engine_native_memory::{Memory, msvc_string, read};
+use crate::cpdx_lexer;
+use crate::modifier_definition as definition;
+
+pub use engine_executable::build::FIXED_MODIFIER_GAP as GAP;
+
+pub const FIXED_MODIFIERS_WITHHELD: &str = "fixed modifier names are withheld on this build";
+
+pub const TOKENS: &[FixedToken] = &[
+    FixedToken::StateInfrastructureBuilding,
+    FixedToken::NuclearBomb,
+    FixedToken::ThermonuclearBomb,
+    FixedToken::IdleResearch,
+    FixedToken::Fixed15Formatter,
+    FixedToken::MaximumSpeed,
+];
+
+fn modifier_names() -> std::io::Result<&'static [&'static str]> {
+    engine_executable::executable_tables::keywords()?.fixed_modifiers()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub name: &'static str,
+    pub index: u32,
+    pub reason: &'static str,
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "{} ({:#x}): {}", self.name, self.index, self.reason)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Report {
+    pub static_token_maximum: u32,
+    pub gap: Result<(), &'static str>,
+    pub modifiers: [Result<(), &'static str>; GAP as usize],
+    pub tokens: [Result<(), &'static str>; TOKENS.len()],
+}
+
+impl Report {
+    pub fn is_verified(&self) -> bool {
+        self.gap.is_ok() && self.modifiers.iter().chain(&self.tokens).all(Result::is_ok)
+    }
+
+    pub fn failures(&self) -> impl Iterator<Item = Failure> + Clone + '_ {
+        self.layout_failures().chain(self.token_failures())
+    }
+
+    fn layout_failures(&self) -> impl Iterator<Item = Failure> + Clone + '_ {
+        let gap = self.gap.err().map(|reason| Failure {
+            name: "modifier definition gap",
+            index: GAP,
+            reason,
+        });
+        let rows = modifier_names()
+            .expect("a report exists only after its names were read")
+            .iter()
+            .zip(&self.modifiers)
+            .enumerate()
+            .filter_map(|(index, (&name, result))| {
+                result.err().map(|reason| Failure {
+                    name,
+                    index: index as u32,
+                    reason,
+                })
+            });
+        gap.into_iter().chain(rows)
+    }
+
+    fn token_failures(&self) -> impl Iterator<Item = Failure> + Clone + '_ {
+        TOKENS.iter().zip(&self.tokens).filter_map(|(token, result)| {
+            result.err().map(|reason| Failure {
+                name: token.label(),
+                index: token.id(),
+                reason,
+            })
+        })
+    }
+
+    pub fn failure(&self, keys: &[u32], tokens: &[FixedToken]) -> Option<Failure> {
+        (!keys.is_empty())
+            .then(|| self.layout_failures().next())
+            .flatten()
+            .or_else(|| {
+                self.token_failures()
+                    .find(|failure| tokens.iter().any(|token| token.id() == failure.index))
+            })
+    }
+}
+
+const _: () = assert!(definition::TOKEN == definition::INDEX + 4);
+
+pub fn check(memory: &impl Memory, base: usize, buffer: &mut [u8]) -> Result<Report, &'static str> {
+    let names = modifier_names().map_err(|_| FIXED_MODIFIERS_WITHHELD)?;
+    let (dictionary, witness) = cpdx_lexer::TokenNames::witnessed(memory, base)?;
+    let table = definition::table(memory, base)?;
+    let mut spells = |token: u32, name: &str| -> Result<bool, &'static str> {
+        let text = dictionary.text(memory, token)?;
+        if text.len() != name.len() {
+            return Ok(false);
+        }
+        text.copy(memory, buffer)?;
+        Ok(&buffer[..name.len()] == name.as_bytes())
+    };
+    let gap = match table.element(GAP, definition::STRIDE) {
+        None => Err("gap row missing"),
+        Some(address) => {
+            let row =
+                read::<[u8; definition::STRIDE]>(memory, address).ok_or("gap row unreadable")?;
+            if row == gap_bytes() {
+                Ok(())
+            } else {
+                Err("row is not the default-constructed gap")
+            }
+        }
+    };
+    let mut modifiers = [Ok(()); GAP as usize];
+    for (key, (result, &name)) in modifiers.iter_mut().zip(names).enumerate() {
+        let key = key as u32;
+        let Some(address) = table.element(key, definition::STRIDE) else {
+            *result = Err("definition row missing");
+            continue;
+        };
+        let words = read::<[u8; 8]>(memory, address + definition::INDEX)
+            .ok_or("definition index/token unreadable")?;
+        let index = u32::from_le_bytes(words[..4].try_into().unwrap());
+        let token = u32::from_le_bytes(words[4..].try_into().unwrap());
+        if index != key || token == 0 {
+            *result = Err("definition index/token inconsistent");
+        } else if !spells(token, name)? {
+            *result = Err("definition token spells a different script name");
+        }
+    }
+    let static_token_maximum = witness.static_maximum();
+    let mut tokens = [Ok(()); TOKENS.len()];
+    for (result, &token) in tokens.iter_mut().zip(TOKENS) {
+        match spelling(token) {
+            Err(reason) => *result = Err(reason),
+            Ok(_) if token.id() > static_token_maximum => {
+                *result = Err("exceeds the static token maximum");
+            }
+            Ok(name) if !spells(token.id(), name)? => {
+                *result = Err("token spells a different name");
+            }
+            Ok(_) => {}
+        }
+    }
+    cpdx_lexer::unchanged(memory, base, witness)?;
+    if definition::table(memory, base)? != table {
+        return Err("modifier definition table changed during layout check");
+    }
+    Ok(Report {
+        static_token_maximum,
+        gap,
+        modifiers,
+        tokens,
+    })
+}
+
+pub fn longest_name() -> usize {
+    let names = modifier_names().map_or(&[][..], |names| names);
+    names
+        .iter()
+        .map(|name| name.len())
+        .chain(TOKENS.iter().filter_map(|&token| spelling(token).ok()).map(str::len))
+        .max()
+        .unwrap_or(0)
+}
+
+fn spelling(token: FixedToken) -> Result<&'static str, &'static str> {
+    engine_executable::executable_tables::keywords()
+        .map_err(|_| token.unproven())?
+        .fixed(token)
+}
+
+fn gap_bytes() -> [u8; definition::STRIDE] {
+    let mut bytes = [0; definition::STRIDE];
+    for string in [
+        definition::NAME_KEY,
+        definition::POSTFIX_KEY,
+        definition::ARGUMENT,
+    ] {
+        let at = string + msvc_string::CAPACITY;
+        bytes[at..at + 8].copy_from_slice(&msvc_string::INLINE_CAPACITY.to_le_bytes());
+    }
+    bytes[definition::CATEGORY_MASK..definition::CATEGORY_MASK + 4]
+        .copy_from_slice(&u32::MAX.to_le_bytes());
+    bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_executable::modifier_keys;
+    use std::{cell::Cell, collections::BTreeMap};
+
+    fn initialize_tables() {
+        static TABLES: std::sync::OnceLock<engine_executable::executable_tables::Tables> =
+            std::sync::OnceLock::new();
+        let tables = TABLES.get_or_init(|| {
+            TOKENS
+                .iter()
+                .fold(synthetic_game::Executable::empty(), |game, token| {
+                    game.keyword(token.id(), &format!("synthetic_token_{:x}", token.id()))
+                })
+                .modifiers((0..GAP).map(|index| format!("synthetic_modifier_{index:x}")))
+                .pinned()
+                .build()
+        });
+        engine_executable::executable_tables::enter(Some(tables));
+    }
+
+    fn check(memory: &impl Memory, base: usize) -> Result<Report, &'static str> {
+        initialize_tables();
+        let mut buffer = vec![0; super::longest_name()];
+        super::check(memory, base, &mut buffer)
+    }
+
+    const TABLE: usize = 0x10000;
+    const NAMES: usize = 0x400000;
+    const TEXT: usize = 0x600000;
+    const KEY_TOKENS: u32 = 0x1000;
+
+    struct Fixture(BTreeMap<usize, u8>);
+    impl Fixture {
+        fn put(&mut self, address: usize, bytes: &[u8]) {
+            self.0.extend(
+                bytes
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &byte)| (address + index, byte)),
+            );
+        }
+        fn new() -> Self {
+            initialize_tables();
+            let mut result = Self(BTreeMap::new());
+            let mut header = [0; 16];
+            header[..8].copy_from_slice(&(TABLE as u64).to_le_bytes());
+            header[8..12].copy_from_slice(&(GAP + 1).to_le_bytes());
+            header[12..].copy_from_slice(&(GAP + 1).to_le_bytes());
+            result.put(definition::TABLE_RVA.0, &header);
+            result.put(TABLE + GAP as usize * definition::STRIDE, &gap_bytes());
+            let mut lexer = [0; 64];
+            lexer[0] = 1;
+            lexer[48..56].copy_from_slice(&(NAMES as u64).to_le_bytes());
+            lexer[56..60].copy_from_slice(&0x6001_u32.to_le_bytes());
+            lexer[60..64].copy_from_slice(&0x6001_u32.to_le_bytes());
+            result.put(cpdx_lexer::INITIALIZED_RVA.0, &lexer);
+            result.maximum(0x5000);
+            for (index, &name) in modifier_keys::names().unwrap().iter().enumerate() {
+                let index = index as u32;
+                let mut row = [0; 8];
+                row[..4].copy_from_slice(&index.to_le_bytes());
+                row[4..].copy_from_slice(&(KEY_TOKENS + index).to_le_bytes());
+                result.put(
+                    TABLE + index as usize * definition::STRIDE + definition::INDEX,
+                    &row,
+                );
+                result.name(KEY_TOKENS + index, name.as_bytes());
+            }
+            for &token in TOKENS {
+                result.name(token.id(), spelling(token).unwrap().as_bytes());
+            }
+            result
+        }
+        fn maximum(&mut self, maximum: u32) {
+            self.put(cpdx_lexer::MAX_TOKEN_ID_RVA.0, &maximum.to_le_bytes());
+            self.put(cpdx_lexer::STATIC_MAX_TOKEN_ID_RVA.0, &maximum.to_le_bytes());
+        }
+        fn name(&mut self, token: u32, name: &[u8]) {
+            let mut header = [0; 32];
+            let pointer = TEXT + token as usize * 128;
+            header[..8].copy_from_slice(&(pointer as u64).to_le_bytes());
+            header[16..24].copy_from_slice(&(name.len() as u64).to_le_bytes());
+            header[24..32].copy_from_slice(&(name.len().max(16) as u64).to_le_bytes());
+            self.put(NAMES + token as usize * 32, &header);
+            self.put(pointer, name);
+            self.put(pointer + name.len(), &[0]);
+        }
+    }
+    impl Memory for Fixture {
+        fn copy(&self, address: usize, bytes: &mut [u8]) -> bool {
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                let Some(value) = self.0.get(&(address + index)) else {
+                    return false;
+                };
+                *byte = *value;
+            }
+            true
+        }
+    }
+
+    #[test]
+    fn every_builtin_is_verified_and_a_mismatch_fails_every_fixed_key_by_name() {
+        let mut fixture = Fixture::new();
+        let valid = check(&fixture, 0).unwrap();
+        assert!(valid.is_verified());
+        assert_eq!(valid.static_token_maximum, 0x5000);
+        let names = modifier_keys::names().unwrap();
+        for index in [0, names.len() / 2, names.len() - 1] {
+            let name = names[index];
+            let index = index as u32;
+            let mut wrong = name.as_bytes().to_vec();
+            wrong[0] = b'!';
+            fixture.name(KEY_TOKENS + index, &wrong);
+            let report = check(&fixture, 0).unwrap();
+            assert!(!report.is_verified());
+            assert_eq!(report.modifiers.iter().filter(|r| r.is_err()).count(), 1);
+            for key in [modifier_keys::ALL_INDICES[0], modifier_keys::NAVY_ORG] {
+                let failure = report.failure(&[key], &[]).unwrap();
+                assert_eq!((failure.name, failure.index), (name, index));
+                assert!(failure.to_string().contains("different script name"));
+            }
+            assert_eq!(
+                report.failure(&[], &[FixedToken::IdleResearch]),
+                None
+            );
+            assert_eq!(report.failures().collect::<Vec<_>>().len(), 1);
+            fixture.name(KEY_TOKENS + index, name.as_bytes());
+        }
+    }
+
+    #[test]
+    fn gap_is_required_and_must_be_the_whole_default_row() {
+        for offset in [
+            0,
+            16,
+            24,
+            definition::FLAGS,
+            definition::CATEGORY_MASK,
+            definition::FEATURE_SELECTOR,
+            definition::INDEX,
+            definition::TOKEN,
+            definition::PRECISION,
+        ] {
+            let mut fixture = Fixture::new();
+            let at = TABLE + GAP as usize * definition::STRIDE + offset;
+            *fixture.0.get_mut(&at).unwrap() ^= 1;
+            let report = check(&fixture, 0).unwrap();
+            let failure = report
+                .failure(&[modifier_keys::ARMY_SPEED_FACTOR], &[])
+                .unwrap();
+            assert_eq!(failure.name, "modifier definition gap");
+            assert_eq!(
+                report.failure(&[], &[FixedToken::IdleResearch]),
+                None
+            );
+        }
+        let mut fixture = Fixture::new();
+        fixture.put(definition::TABLE_RVA.0 + 12, &GAP.to_le_bytes());
+        assert_eq!(check(&fixture, 0).unwrap().gap, Err("gap row missing"));
+    }
+
+    #[test]
+    fn static_tokens_must_spell_their_name_within_the_inclusive_maximum() {
+        initialize_tables();
+        for (position, &token) in TOKENS.iter().enumerate() {
+            let name = token.label();
+            let id = token.id();
+            let mut fixture = Fixture::new();
+            fixture.put(cpdx_lexer::STATIC_MAX_TOKEN_ID_RVA.0, &id.to_le_bytes());
+            fixture.put(cpdx_lexer::MAX_TOKEN_ID_RVA.0, &0x5000_u32.to_le_bytes());
+            fixture.put(
+                cpdx_lexer::DYNAMIC_COUNT_RVA.0,
+                &(0x5000 - id).to_le_bytes(),
+            );
+            fixture.put(cpdx_lexer::DYNAMIC_CAPACITY_RVA.0, &0x5000_u32.to_le_bytes());
+            fixture.put(cpdx_lexer::DYNAMIC_TOKENS_RVA.0, &0x800000_u64.to_le_bytes());
+            assert_eq!(check(&fixture, 0).unwrap().tokens[position], Ok(()));
+            fixture.put(
+                cpdx_lexer::STATIC_MAX_TOKEN_ID_RVA.0,
+                &(id - 1).to_le_bytes(),
+            );
+            fixture.put(
+                cpdx_lexer::DYNAMIC_COUNT_RVA.0,
+                &(0x5001 - id).to_le_bytes(),
+            );
+            let report = check(&fixture, 0).unwrap();
+            assert_eq!(report.static_token_maximum, id - 1);
+            let failure = report.failure(&[], &[token]).unwrap();
+            assert_eq!(failure.name, name);
+            assert_eq!(failure.reason, "exceeds the static token maximum");
+            assert!(report.failures().any(|item| item == failure));
+
+            let mut fixture = Fixture::new();
+            fixture.name(id, b"renumbered");
+            let report = check(&fixture, 0).unwrap();
+            assert_eq!(
+                report.tokens[position],
+                Err("token spells a different name")
+            );
+            assert_eq!(report.failure(&[], &[token]).unwrap().name, name);
+        }
+    }
+
+    #[test]
+    fn changing_dictionary_or_table_repeats_the_check() {
+        struct Changing {
+            fixture: Fixture,
+            address: usize,
+            observations: Cell<usize>,
+        }
+        impl Memory for Changing {
+            fn copy(&self, address: usize, bytes: &mut [u8]) -> bool {
+                if !self.fixture.copy(address, bytes) {
+                    return false;
+                }
+                if address == self.address {
+                    let calls = self.observations.get();
+                    self.observations.set(calls + 1);
+                    if calls != 0 {
+                        bytes[0] ^= 1;
+                    }
+                }
+                true
+            }
+        }
+        for address in [cpdx_lexer::INITIALIZED_RVA.0, definition::TABLE_RVA.0] {
+            let fixture = Changing {
+                fixture: Fixture::new(),
+                address,
+                observations: Cell::new(0),
+            };
+            assert!(check(&fixture, 0).is_err());
+            assert_eq!(fixture.observations.get(), 2);
+        }
+    }
+
+    #[test]
+    fn appended_dynamic_rows_do_not_change_the_builtin_layout() {
+        let mut fixture = Fixture::new();
+        fixture.put(definition::TABLE_RVA.0 + 8, &(GAP + 2).to_le_bytes());
+        fixture.put(definition::TABLE_RVA.0 + 12, &(GAP + 2).to_le_bytes());
+        assert!(check(&fixture, 0).unwrap().is_verified());
+    }
+}

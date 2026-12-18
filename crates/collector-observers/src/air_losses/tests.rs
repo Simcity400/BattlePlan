@@ -1,7 +1,8 @@
 use super::*;
 use engine_air_history::{cloop_history, loop_history_record_fields, loop_history_window};
 use engine_native_air::cstrategic_air;
-use engine_native_parts::{cair_wing_pool, cstrategic_region, csub_unit_definition};
+use engine_native_parts::cair_wing_pool;
+use engine_native::{cstrategic_region, csub_unit_definition};
 use engine_native::{ccountry, cgame_state};
 use std::sync::Mutex;
 #[cfg(feature = "tap-foreign-probe")]

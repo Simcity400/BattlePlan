@@ -1,6 +1,6 @@
 use engine_native_memory::{Memory, cpdx_array::Array, read};
 use engine_allocation as allocation;
-use engine_native_parts::{cequipment_type, equipment_entry};
+use engine_native::{cequipment_type, equipment_entry};
 use engine_native::{cequipment_variant::pool as cequipment_variant_pool, corders_group};
 use engine_sites::Rva;
 
@@ -241,7 +241,7 @@ mod tests {
         );
         put(&mut bytes, 0x2090, 31);
         bytes[0x2094] = 5;
-        put(&mut bytes, 0x3000, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+        put(&mut bytes, 0x3000, engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64);
         put(&mut bytes, 0x3008, (u64::from(u32::MAX) << 32) | 70);
         put(&mut bytes, 0x4000, cequipment_type::VTABLE_RVA.0 as u64);
         put(&mut bytes, 0x4008, 41);

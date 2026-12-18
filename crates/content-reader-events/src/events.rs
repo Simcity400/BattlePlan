@@ -1,4 +1,3 @@
-use content_reader_key_names::key_name_products::KeyNamesExt as _;
 use content_reader_script::native::{self, Shape};
 use crate::{
     ResolvedContent, ResolvedLayers,
@@ -473,6 +472,7 @@ impl EventRead {
 
 pub struct LazyEvents {
     layers: EventLayers,
+    key_names: content_reader_script::key_names::KeyNamesRead<ResolvedLayers>,
     cache: Mutex<Cache>,
     hidden_cache: RwLock<HashMap<Vec<u8>, Result<bool, String>>>,
 }
@@ -639,17 +639,19 @@ impl Index {
 }
 
 impl LazyEvents {
-    pub fn new(layers: Arc<ResolvedLayers>) -> Self {
+    pub fn new(layers: Arc<ResolvedLayers>, key_names: content_reader_script::key_names::KeyNamesRead<ResolvedLayers>) -> Self {
         Self {
             layers: EventLayers::Layers(layers),
+            key_names,
             cache: Mutex::default(),
             hidden_cache: RwLock::default(),
         }
     }
 
-    pub fn from_content(content: Arc<ResolvedContent>) -> Self {
+    pub fn from_content(content: Arc<ResolvedContent>, key_names: content_reader_script::key_names::KeyNamesRead<ResolvedLayers>) -> Self {
         Self {
             layers: EventLayers::Content(content),
+            key_names,
             cache: Mutex::default(),
             hidden_cache: RwLock::default(),
         }
@@ -731,7 +733,7 @@ impl LazyEvents {
                             let file = Observed::new(|| {
                                 let bytes = raw.get().as_ref().map_err(Clone::clone)?;
                                 let names =
-                                    self.layers.key_names(content_reader_defines::defines::read).map_err(|error| error.to_string())?;
+                                    (self.key_names)(&self.layers).map_err(|error| error.to_string())?;
                                 Ok::<_, String>(read_events(bytes, &names, None))
                             });
                             file.get().as_ref().map_err(Clone::clone)?;
@@ -805,7 +807,7 @@ impl LazyEvents {
                 let bytes = path
                     .read(&self.layers)
                     .map_err(|error| format!("{path}: {error}"))?;
-                let names = self.layers.key_names(content_reader_defines::defines::read).map_err(|error| error.to_string())?;
+                let names = (self.key_names)(&self.layers).map_err(|error| error.to_string())?;
                 Ok::<_, String>((bytes, names))
             });
             let walks = if apart {

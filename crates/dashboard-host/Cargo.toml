@@ -12,7 +12,7 @@ test = false
 bench = false
 
 [dependencies]
-dashboard-engine.workspace = true
+dashboard-live.workspace = true
 dataset.workspace = true
 scene-marks.workspace = true
 views.workspace = true

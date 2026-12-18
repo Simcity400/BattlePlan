@@ -3,12 +3,8 @@ use super::{
     ConstructionRestJob, N,
 };
 use engine_intelligence::ccountry_collaboration_status;
-use engine_native_parts::{
-    carmy_manpower_values,
-    cbuilding,
-    cproduction_line,
-    cstate_template,
-};
+use engine_native_parts::{carmy_manpower_values, cproduction_line, cstate_template};
+use engine_native::cbuilding;
 use engine_native::{
     cprovince::buildings as cbuilding_status,
     ccountry,

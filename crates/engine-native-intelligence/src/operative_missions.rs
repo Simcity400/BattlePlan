@@ -6,11 +6,8 @@ use engine_native_memory::{
 };
 use engine_native_memory::msvc_string::Literal;
 use engine_native::{ccountry, cstate, crelation::subject::{Name, NameWalk}};
-use engine_native_parts::{
-    cideology_group,
-    modifier_accumulator,
-    modifier_definition::NamedKey,
-};
+use engine_native_parts::cideology_group;
+use engine_native::{modifier_accumulator, modifier_definition::NamedKey};
 use crate::{
     cintelligence_agency,
     coperative_leader::{
@@ -48,7 +45,7 @@ const CLIENT_COUNTRY: usize = 0x520;
 const CLIENT_COUNTRY_FALLBACK: usize = 0x524;
 
 fn warning_handles(memory: &impl Memory, base: usize) -> Result<Vec<u64>, &'static str> {
-    use engine_native_air::command_inputs::{IDLER_RVA, IN_GAME_IDLER_VTABLE_RVA};
+    use engine_native_parts::cin_game_idler::{SINGLETON_A_RVA as IDLER_RVA, VTABLE_RVA as IN_GAME_IDLER_VTABLE_RVA};
     let idler = field::<u64>(memory, site(base, IDLER_RVA)?, 0)? as usize;
     if idler == 0
         || read::<u64>(memory, idler)

@@ -12,7 +12,7 @@ use engine_native_memory::{
     walk::Outcome,
 };
 use engine_native::cship;
-use engine_native_parts::modifier_accumulator::{SnapshotArena, SnapshotCapacity};
+use engine_native::modifier_accumulator::{SnapshotArena, SnapshotCapacity};
 use std::{
     cell::RefCell,
     sync::{Arc, OnceLock},
@@ -99,7 +99,7 @@ impl<M: Memory> Memory for ModifierMemory<'_, M> {
             if let Some(result) = arena.existing_at(address, key) {
                 return Some(result);
             }
-            return Some(engine_native_parts::modifier_accumulator::lookup_snapshot(
+            return Some(engine_native::modifier_accumulator::lookup_snapshot(
                 entries.as_flattened(),
                 key,
             ));
@@ -868,6 +868,25 @@ fn shared_slot<R>(range: usize, visit: impl FnOnce(&mut Option<Shared>) -> R) ->
 }
 
 static SERIALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl collector_extended_support::map_visitors::ShipSources for Captured {
+    #[inline]
+    fn begin_sources(&mut self) {
+        Captured::begin_sources(self);
+    }
+    #[inline]
+    fn visit_task(&mut self, fields: cship::TaskForceFields) {
+        Captured::visit_task(self, fields);
+    }
+    #[inline]
+    fn visit_source(&mut self, pointer: usize, source: &cship::Row) {
+        Captured::visit_source(self, pointer, source);
+    }
+    #[inline]
+    fn finish_sources(&mut self, parent: Outcome) {
+        Captured::finish_sources(self, parent);
+    }
+}
 
 impl Captured {
     pub fn vacant() -> Self {
@@ -3544,7 +3563,7 @@ mod tests;
 mod acquisition_tests;
 
 fn naval_power_certificate() -> Option<(u64, u64, u64)> {
-    let world = collector_lifetime::world_lifetime::token()?;
+    let world = collector_primitives::world_lifetime::token()?;
     let (epoch, sequence) =
         collector_model_inputs::local_subunit_changes::equipment_content_quiet()?;
     Some((world, epoch, sequence))

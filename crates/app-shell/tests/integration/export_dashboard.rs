@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use app_capture::capture::{PollMode, ReadbackPoll, ReadbackSlot, RenderTarget};
@@ -14,8 +14,8 @@ use scene_marks::Rect;
 use scene_render::{BackdropSpec, GlassTier, Renderer, RendererOptions};
 use scene_style::{ColourRole, FamilyStyles, Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
-use video_export::readiness::{Failed, Missing, Readiness, Wait};
-use video_export::schedule::frame_plan::{
+use video_plan::readiness::{Failed, Missing, Readiness, Wait};
+use video_plan::frame_plan::{
     Absence, EffectiveTimeMode, HourWindow, MotionIntent, ParticipantAbsence, ParticipantSample, ParticipantState, PlacementKey, PlannedFrame, PlannedParticipant, TrackId, ViewWindowPolicy, VirtualTime,
 };
 use video_export::schedule::{FrameKind, ScheduledFrame};
@@ -51,19 +51,19 @@ fn sided(_: &Options, state: &State, _: &dataset::rows::Population, beside: &vie
     b.build().map_err(views::not_built)
 }
 
-static SIDED: View = View {
+static SIDED: LazyLock<View> = LazyLock::new(|| View {
     kind: "export-test",
     view: "sided",
     title: "Sided meter",
     label: "Meter",
     family: Family::Meter,
-    reads: &[Read { dataset: &catalogue::ARMY, params: &[] }, Read { dataset: &dataset::countries::COUNTRIES, params: &[] }],
+    reads: Vec::leak(vec![Read { dataset: &catalogue::ARMY, params: &[] }, Read { dataset: &dataset::countries::COUNTRIES, params: &[] }]),
     options: &[],
     program: Program::Meter(sided),
     choose: None,
-};
+});
 
-static PLAIN: View = View { view: "plain", title: "Plain meter", reads: &[Read { dataset: &catalogue::FACTORIES, params: &[] }], ..SIDED };
+static PLAIN: LazyLock<View> = LazyLock::new(|| View { view: "plain", title: "Plain meter", reads: Vec::leak(vec![Read { dataset: &catalogue::FACTORIES, params: &[] }]), ..*SIDED });
 
 fn named(tag: &str) -> Cell {
     Cell::Text(TextValue::from_option(Some(tag), Reason::new("no name").unwrap()))
@@ -262,7 +262,7 @@ fn waits(readiness: &Readiness<()>) -> Vec<Wait> {
 #[test]
 fn a_held_side_next_pose_or_art_accepts_zero_frames_and_exact_results_accept_hours_10_and_10_5() {
     app_shell::install();
-    let mut rig = Rig::new(&[(1, &SIDED)]);
+    let mut rig = Rig::new(&[(1, &*SIDED)]);
     let ten = frame(0, 10, 0.0, vec![participant(1, 10, None, 0.0)]);
     let questions = rig.export.begin(&ten);
     let at = |hour: i32| At { revision: revision(), line: LINE, hour };
@@ -298,7 +298,7 @@ fn a_held_side_next_pose_or_art_accepts_zero_frames_and_exact_results_accept_hou
 #[test]
 fn a_wrong_revision_line_or_generation_and_a_failed_next_projection_are_rejected() {
     app_shell::install();
-    let mut rig = Rig::new(&[(1, &SIDED)]);
+    let mut rig = Rig::new(&[(1, &*SIDED)]);
     let ten = frame(0, 10, 0.0, vec![participant(1, 10, None, 0.0)]);
     let questions = rig.export.begin(&ten);
     let main = &questions[0];
@@ -333,7 +333,7 @@ struct Run {
 }
 
 fn run(reversed: bool) -> Run {
-    let mut rig = Rig::new(&[(1, &SIDED), (2, &PLAIN)]);
+    let mut rig = Rig::new(&[(1, &*SIDED), (2, &*PLAIN)]);
     let mut out = Run { pixels: Vec::new(), missing: Vec::new(), bodies: Vec::new() };
     for planned in [frame(0, 10, 0.0, vec![participant(1, 10, None, 0.0), gap(2, 13)]), frame(1, 10, 0.5, vec![participant(1, 10, Some(11), 0.5), gap(2, 13)])] {
         let mut questions = rig.export.begin(&planned);

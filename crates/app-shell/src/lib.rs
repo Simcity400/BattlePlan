@@ -1,9 +1,13 @@
+#[cfg(feature = "link")]
+extern crate dev_dylib_app as _;
+
 pub use app_base::{
-    args, art, brand, catalogue, console, detect, dev_session, dev_styles, groups, header, input, lane, map, map_settings, missing, pool, popout, presets, publish, shield_flag, style, table_choices, theme_file, watch,
+    args, brand, catalogue, console, detect, dev_session, dev_styles, groups, header, input, lane, map_settings, missing, pool, popout, presets, publish, style, table_choices, theme_file, watch,
 };
+pub use app_content::{art, shield_flag};
 pub use app_details::{io, native, revision};
 pub use app_runtime::{
-    dashboard, data, export_nv, export_nv12, headless, instance, measure, passes, script, seen, shell, snapshot, update_host, window,
+    dashboard, data, export_nv, export_nv12, headless, instance, map, measure, passes, script, seen, shell, snapshot, update_host, window,
 };
 #[cfg(target_os = "linux")]
 pub use app_runtime::reveal;
@@ -15,7 +19,10 @@ pub use app_ui::{
 
 pub mod details {
     pub use app_details::details::*;
-    pub use app_ui::aircraft;
+    pub mod aircraft {
+        pub use app_content::aircraft_state::load_catalogue;
+        pub use app_ui::aircraft::*;
+    }
 }
 
 pub mod export {

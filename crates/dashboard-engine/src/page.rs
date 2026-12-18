@@ -1,43 +1,18 @@
 use std::sync::{Arc, OnceLock};
 
-use scene_marks::{Fades, Patch, Point, Rect};
+use scene_marks::{Fades, Patch, Rect};
 use dataset::{Instance, Shape};
 use views::{Options, Scope, Side, View, ViewError, WindowSide};
 use widget_core::body::{Action, Retry};
-use widget_core::{Body, Button, Ctx, Intent, Mods, Nav};
+use widget_core::{Body, Ctx, Intent};
 
 use crate::cadence::Clock;
 use crate::core::{Content, Decision, Delivered, Delivery, Engine, Exact, Found, Missing, Pose, Posed, Reading, Request, SourceId, TimeBind, Wanted};
 use crate::hosted::{Hosted, Sided, Spawn, WindowSided};
+pub use crate::hosted::{Handled, Input, Outstanding, Placement, now};
 use crate::live::{At, Question, Refusal, Reply};
 use crate::store::Read;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Input {
-    Move(Point),
-    Leave,
-    Press(Point, Button),
-    Release(Point, Button),
-    Wheel { at: Point, delta: Point, step: widget_core::Step },
-    Key { nav: Nav, mods: Mods, time_ms: u64 },
-    Tab { back: bool },
-    Focus(bool),
-    Opened(Option<widget_core::FrameControl>),
-}
-
-pub struct Placement {
-    pub key: u64,
-    pub view: &'static View,
-    pub options: Options,
-    pub rect: Rect,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Handled {
-    pub intents: Vec<Intent>,
-    pub used: bool,
-}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PageFrame {
@@ -90,15 +65,6 @@ impl Participant {
             Self::Absent { .. } => &[],
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Outstanding {
-    Answer(i32),
-    Side(i32),
-    NextPose(i32),
-    Picture(i32),
-    Failed(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -292,10 +258,6 @@ fn window_side(decision: &Decision) -> Option<WindowSided> {
         Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail).into()),
         _ => None,
     }
-}
-
-pub fn now() -> u64 {
-    platform::meter::precise_thread_ns()
 }
 
 static UPDATE_POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();

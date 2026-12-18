@@ -569,6 +569,8 @@ impl Drop for Orders {
     }
 }
 
+impl<S: viewer_layer_core::layers::Stage> viewer_layer_core::layers::Draw<S> for Orders {}
+
 impl Layer for Orders {
     fn lags_while_playing(&self) -> bool {
         self.policy.may_lag()

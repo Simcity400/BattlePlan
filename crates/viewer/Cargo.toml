@@ -12,6 +12,7 @@ bench = false
 doctest = false
 
 [dependencies]
+viewer-frame.workspace = true
 platform.workspace = true
 content-reader-layers.workspace = true
 content-reader-map.workspace = true
@@ -21,6 +22,7 @@ replay-files.workspace = true
 replay-recording.workspace = true
 recording.workspace = true
 viewer-counter-kit.workspace = true
+map-keys.workspace = true
 viewer-engagements.workspace = true
 viewer-foundation.workspace = true
 viewer-gpu.workspace = true
@@ -73,6 +75,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
 video-export.workspace = true
+video-plan.workspace = true
 engine-heap.workspace = true
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 egui-winit = { version = "0.36.2", default-features = false, features = ["clipboard", "x11", "wayland"] }

@@ -3,7 +3,7 @@ use viewer_layers_political::left_to_layers::LeftToLayers;
 
 mod trade_route_read;
 use trade_route_read::TradeRouteRead;
-use viewer_layer_core::scene_content::{OverlayLayers, SceneContent, links_of};
+use viewer_layer_core::scene_content::{OverlayLayers, links_of};
 use viewer_layer_core::playhead_host::lock;
 
 use crate::map_icons::MapIcons;
@@ -132,7 +132,12 @@ fn decided(
     decision.reason().is_some().then(|| (key, decision.clone()))
 }
 
-impl crate::on_reader::OnReader {
+trait Opening {
+    fn refresh_content(&self, options: &ResolveOptions) -> io::Result<Arc<content_reader_layers::content::ResolvedContent>>;
+    fn warnings(&self) -> Vec<String>;
+}
+
+impl Opening for crate::on_reader::OnReader {
     fn refresh_content(&self, options: &ResolveOptions) -> io::Result<Arc<content_reader_layers::content::ResolvedContent>> {
         let _generation = content_reader_layers::content::Generation::enter();
         let fresh = Arc::new(self.content(options)?);
@@ -241,6 +246,38 @@ impl Content {
     }
 }
 
+pub struct SceneContent {
+    pub tables: Option<engine_executable::executable_tables::Tables>,
+    pub products: map_products::ProductContent,
+    pub map: Arc<content_reader_map::map::MapData>,
+    pub map_defines: viewer_gpu::camera::MapDefines,
+    pub assets: Arc<viewer_world::scene_content::MapAssets>,
+    pub border_meshes: Arc<viewer_borders::borders::BorderMeshes>,
+    pub radar_centers: viewer_aircraft::radar_symbols::Centers,
+    pub map_buildings: viewer_runtime::deferred::Deferred<io::Result<viewer_buildings::map_buildings::MapBuildingAssets>>,
+    pub building_shrink_distance: f32,
+    pub rail_assets: viewer_runtime::deferred::Deferred<io::Result<viewer_rail::railways::RailAssets>>,
+    pub aircraft: viewer_runtime::deferred::Deferred<io::Result<Arc<viewer_aircraft::aircraft::AircraftAssets>>>,
+    pub trains: viewer_runtime::deferred::Deferred<io::Result<Arc<viewer_rail::trains::TrainAssets>>>,
+    pub bridges: viewer_runtime::deferred::Deferred<io::Result<viewer_rail::railways::Bridges>>,
+    pub unit_models: viewer_runtime::deferred::Deferred<viewer_unit_models::unit_models::UnitModelAssets>,
+    pub unit_model_gates: viewer_unit_reads::model_admission::Gates,
+    pub weather_effects: viewer_runtime::deferred::Deferred<io::Result<Arc<viewer_weather_effects::weather_effects::Assets>>>,
+    pub weather_distance_cutoff: f32,
+    pub movement: Option<Arc<viewer_foundation::movement_timing::MovementContent>>,
+    pub province_geometry: Arc<viewer_gpu::province_geometry::ProvinceGeometry>,
+}
+
+impl SceneContent {
+    pub fn heights(&self) -> viewer_gpu::province_map::HeightField<'_> {
+        viewer_gpu::province_map::HeightField {
+            width: self.assets.heightmap.width,
+            height: self.assets.heightmap.height,
+            values: self.assets.heightmap_texels(),
+        }
+    }
+}
+
 pub struct Content {
     loading: content_reader_layers::content::Loading,
     first_frame_reported: std::sync::atomic::AtomicBool,
@@ -334,6 +371,31 @@ impl std::ops::Deref for Hour<'_> {
     fn deref(&self) -> &Content {
         self.content
     }
+}
+
+fn camera_law(
+    defines: &content_reader_defines::defines::Defines,
+    settings: &content_reader_settings::settings::SettingsKeys,
+) -> io::Result<CameraLaw> {
+    use content_reader_settings::settings::constructed;
+    let setting = |key: &str, constructed: f32| -> io::Result<f32> {
+        settings
+            .f32_or_constructed(&[key], constructed)
+            .ok_or_else(|| viewer_runtime::errors::invalid(format!("settings.txt {key} is not a number")))
+    };
+    Ok(CameraLaw::new(
+        CameraLaw::content_defines(defines)?,
+        viewer_gpu::camera::motion::Speeds {
+            zoom_speed: setting("zoom_speed", constructed::ZOOM_SPEED)?,
+            camera_speed: setting("camera_speed", constructed::CAMERA_SPEED)?,
+            scroll_speed: setting("scroll_speed", constructed::SCROLL_SPEED)?,
+            edge_scrolling: settings
+                .bool_or_constructed(&["corner_scrolling"], constructed::CORNER_SCROLLING)
+                .ok_or_else(|| {
+                    viewer_runtime::errors::invalid("settings.txt corner_scrolling is not yes or no".to_owned())
+                })?,
+        },
+    ))
 }
 
 impl std::ops::Deref for Content {
@@ -945,7 +1007,7 @@ impl PreparedOverlay {
             )));
         }
         let mut still = self.take_still();
-        let mut spans = viewer_runtime::profiling::BuilderSpans::new(false);
+        let mut spans = viewer_gpu::profiling::BuilderSpans::new(false);
         match hour.prepare_overlay_with(camera, viewport, ui_scale, tables, view, rows, &mut spans, Some(&mut still)) {
             Ok(placed) => {
                 self.finish_project(placed, hour, camera, viewport, ui_scale, tables.ours(), lay_ins);
@@ -1118,7 +1180,7 @@ impl PreparedOverlay {
             .window_cache
             .at(logical.map(|v| v as u32))?;
         let inputs = hour.counter_inputs(&windows, display, camera, viewport, ui_scale, &self.counter_view);
-        let schedule_profile = viewer_runtime::profiling::span("d_schedule");
+        let schedule_profile = viewer_gpu::profiling::span("d_schedule");
         lock(&inputs.schedule)
             .present(&inputs.content.bounds, camera, viewport, time);
         if replay_frame::cpu::enabled() || viewer_runtime::view_record::on() {
@@ -1162,10 +1224,10 @@ impl PreparedOverlay {
             adjacency_rules,
         } = &mut *views;
         label_view.set_cleaning(cleaning);
-        let owner_profile = viewer_runtime::profiling::FrameOwners::new();
+        let owner_profile = viewer_gpu::profiling::FrameOwners::new();
         let (counters, other) = std::thread::scope(|scope| {
             let counters_handle = scope.spawn(job_priority::carry(|| {
-                let _span = viewer_runtime::profiling::span("d_counters");
+                let _span = viewer_gpu::profiling::span("d_counters");
                 owner_profile.measure("counters", || {
                     icons.draw_branched(&inputs, time, owner_profile, naval, pings, bases, land_combats)
                 })
@@ -1191,10 +1253,10 @@ impl PreparedOverlay {
                         time: Some(time),
                     };
                     let (_, labels_owner) = owner_profile.measure("labels", || {
-                        let _span = viewer_runtime::profiling::span("d_labels");
+                        let _span = viewer_gpu::profiling::span("d_labels");
                         labels.draw_scheduled(context, &dirty, pointed_province, label_view);
                     });
-                    let modes_profile = viewer_runtime::profiling::span("d_modes");
+                    let modes_profile = viewer_gpu::profiling::span("d_modes");
                     let (raid_quads, raids_owner) = owner_profile.measure("raids", || {
                         let mut raid_batch = Batch::default();
                         let mut raid_hits = Vec::new();
@@ -1283,7 +1345,7 @@ impl PreparedOverlay {
             .into_iter()
             .chain(other_owners)
         {
-            viewer_runtime::profiling::record_owner_sample(sample);
+            viewer_gpu::profiling::record_owner_sample(sample);
         }
         let (raid_quads, mode_icons) = other;
         counters?;
@@ -1675,9 +1737,9 @@ impl Document {
         if visual_fallback.is_some() {
             return Self::load_opening(path, options, allow_unverified, initial, on, visual_mods, texture_quality, visual_fallback, prebuild_gpu);
         }
-        let mut scene = lock(&on.scene);
+        let mut scene = lock(on.scene());
         content_reader_layers::stop::check()?;
-        if let Some(held) = scene.as_ref()
+        if let Some(held) = scene.as_ref().and_then(|held| (**held).downcast_ref::<SharedScene>())
             && held.allow_unverified == allow_unverified
             && held.options.game_dir == options.game_dir
             && held.options.user_dir == options.user_dir
@@ -1694,7 +1756,7 @@ impl Document {
             return Self::from_shared_content(content, Arc::clone(on), initial);
         }
         let document = Self::load_opening(path, options, allow_unverified, initial, on, visual_mods, texture_quality, None, prebuild_gpu)?;
-        *scene = Some(SharedScene { options: options.clone(), allow_unverified, content: Arc::downgrade(&document.content) });
+        *scene = Some(Box::new(SharedScene { options: options.clone(), allow_unverified, content: Arc::downgrade(&document.content) }));
         Ok(document)
     }
 
@@ -2050,8 +2112,8 @@ impl Document {
                 .bool_at(&["maprenderingoptions", "draw_map_full_res"])
                 .unwrap_or(true);
             let game_strategic_names = settings.bool_at(&["strategic_regions"]).unwrap_or(false);
-            let game_audio = dashboard_core::map_settings::game_audio(&settings);
-            let game_dev_master = dashboard_core::map_settings::game_dev_master(&settings);
+            let game_audio = content_reader_settings::map_settings::game_audio(&settings);
+            let game_dev_master = content_reader_settings::map_settings::game_dev_master(&settings);
             let cursors = crate::cursors::Cursors::load_from_tables(tables, |path| {
                 content.layers.read_uncovered(path)
             });
@@ -2067,7 +2129,7 @@ impl Document {
                 "camera motion",
                 &art_defines,
                 &defines,
-                |defines| CameraLaw::load(defines, &settings),
+                |defines| camera_law(defines, &settings),
             )?;
             let minimap_defines = viewer_world::map_assets::graphics_define(
                 &content.layers,
@@ -3706,7 +3768,6 @@ impl Document {
                     map_defines,
                     assets,
                     border_meshes,
-                    counters: counters.clone(),
                     radar_centers,
                     map_buildings,
                     building_shrink_distance,
@@ -4600,7 +4661,7 @@ impl<'a> Hour<'a> {
         map_display_data::buildings::Buildings,
         viewer_buildings::map_buildings::MapBuildingSummary,
     )> {
-        let spans = &mut viewer_runtime::profiling::BuilderSpans::new(false);
+        let spans = &mut viewer_gpu::profiling::BuilderSpans::new(false);
         let _cost = replay_frame::cpu::scope("viewer", Some("buildings"));
         self.product_hour.buildings(
             self.map_buildings.try_load()?,
@@ -4614,7 +4675,7 @@ impl<'a> Hour<'a> {
         &self,
         perspective: &perspective::Choice,
     ) -> io::Result<viewer_unit_models::unit_models::PreparedModels> {
-        let spans = &mut viewer_runtime::profiling::BuilderSpans::new(false);
+        let spans = &mut viewer_gpu::profiling::BuilderSpans::new(false);
         self.unit_models_with(perspective, true, &mut |_| {}, |assets, inputs, lap| {
             assets.prepare_with_spans(inputs, lap, spans)
         })
@@ -4939,7 +5000,7 @@ impl<'a> Hour<'a> {
         engaged: Option<&crate::engaged_index::EngagedIndex>,
     ) -> io::Result<OverlayTables> {
         let ours = self.vision(perspective)?.ours();
-        self.hour_tables_with_raids(perspective, Arc::new(self.raid_icons(ours)), engaged, viewer_counter_kit::Kinds::default(), &mut viewer_runtime::profiling::BuilderSpans::new(false), true)
+        self.hour_tables_with_raids(perspective, Arc::new(self.raid_icons(ours)), engaged, viewer_counter_kit::Kinds::default(), &mut viewer_gpu::profiling::BuilderSpans::new(false), true)
     }
 
     fn raid_icons(&self, ours: u32) -> raids::RaidIcons {
@@ -4953,7 +5014,7 @@ impl<'a> Hour<'a> {
         raids: Arc<raids::RaidIcons>,
         engaged: Option<&crate::engaged_index::EngagedIndex>,
         left_out: viewer_counter_kit::Kinds,
-        spans: &mut viewer_runtime::profiling::BuilderSpans,
+        spans: &mut viewer_gpu::profiling::BuilderSpans,
         radar: bool,
     ) -> io::Result<OverlayTables> {
         self.hour_tables_layered(perspective, raids, engaged, left_out, false, spans, radar)
@@ -4966,7 +5027,7 @@ impl<'a> Hour<'a> {
         engaged: Option<&crate::engaged_index::EngagedIndex>,
         left_out: viewer_counter_kit::Kinds,
         labels_by_layers: bool,
-        spans: &mut viewer_runtime::profiling::BuilderSpans,
+        spans: &mut viewer_gpu::profiling::BuilderSpans,
         radar: bool,
     ) -> io::Result<OverlayTables> {
         self.hour_tables_of(perspective, raids, crate::overlay::RaidAdmission::Bounded, engaged.map(|index| index.shared.as_ref()), left_out, labels_by_layers, spans, radar, counters::Need::WHOLE)
@@ -4984,7 +5045,7 @@ impl<'a> Hour<'a> {
         left: LeftToLayers,
         labels_by_layers: bool,
         need: counters::Need,
-        spans: &mut viewer_runtime::profiling::BuilderSpans,
+        spans: &mut viewer_gpu::profiling::BuilderSpans,
     ) -> io::Result<OverlayTables> {
         self.seed_vision(perspective, vision);
         let mut tables = self.hour_tables_of(perspective, raids, raid_admission, engaged, left_out, labels_by_layers, spans, !left.radar, need)?;
@@ -5003,7 +5064,7 @@ impl<'a> Hour<'a> {
         engaged: Option<&viewer_engagements::engagement_history::History>,
         left_out: viewer_counter_kit::Kinds,
         labels_by_layers: bool,
-        spans: &mut viewer_runtime::profiling::BuilderSpans,
+        spans: &mut viewer_gpu::profiling::BuilderSpans,
         radar: bool,
         need: counters::Need,
     ) -> io::Result<OverlayTables> {
@@ -5118,7 +5179,7 @@ impl<'a> Hour<'a> {
             tables,
             view,
             rows,
-            &mut viewer_runtime::profiling::BuilderSpans::new(false),
+            &mut viewer_gpu::profiling::BuilderSpans::new(false),
             None,
         )
     }
@@ -5281,7 +5342,7 @@ impl<'a> Hour<'a> {
         tables: &OverlayTables,
         view: &CounterView,
         rows: &OverlayRows,
-        spans: &mut viewer_runtime::profiling::BuilderSpans,
+        spans: &mut viewer_gpu::profiling::BuilderSpans,
         still: Option<&mut Still>,
     ) -> io::Result<PreparedOverlay> {
         let lazy_version = self.icons.lazy.version();
@@ -5304,7 +5365,7 @@ impl<'a> Hour<'a> {
         let fraction = self.hour_fraction;
         let prepare_counters = || {
             let _cost = replay_frame::cpu::scope("viewer", Some("actors/units"));
-            let _span = viewer_runtime::profiling::span("p_counters");
+            let _span = viewer_gpu::profiling::span("p_counters");
             rows.read("counters", frame, |_| prepare_counters_with(&counter_inputs, tables, view, lazy_version))
         };
         let prepare_other = |labels: &mut labels::PreparedLabels| {
@@ -5319,7 +5380,7 @@ impl<'a> Hour<'a> {
             );
             let raid_report = tables.raids.report.clone();
             {
-                let _span = viewer_runtime::profiling::span("p_labels");
+                let _span = viewer_gpu::profiling::span("p_labels");
                 let _cost = replay_frame::cpu::scope("viewer", Some("labels"));
                 labels.project(&label_at);
             }

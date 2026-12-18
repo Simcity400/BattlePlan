@@ -60,7 +60,7 @@ pub fn prepare(demand: usize) {
     if !LOCAL_ENABLED.load(Ordering::Acquire) || !RESET_ENABLED.load(Ordering::Acquire) {
         return;
     }
-    let lifetime = collector_lifetime::world_lifetime::token();
+    let lifetime = collector_primitives::world_lifetime::token();
     let Some(lifetime_id) = lifetime else {
         return;
     };
@@ -378,7 +378,7 @@ fn event_slice(index: usize, navy: usize, second: usize) -> Option<usize> {
             let region = if index == 0 {
                 engine_native_memory::read::<u32>(
                     &memory,
-                    second.checked_add(engine_native_parts::cstrategic_region::ID)?,
+                    second.checked_add(engine_native::cstrategic_region::ID)?,
                 )?
             } else {
                 u32::try_from(second).ok()?

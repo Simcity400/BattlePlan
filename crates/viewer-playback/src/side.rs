@@ -1,5 +1,6 @@
 use crate::{map_open::{Combat, MapSide}, overlay};
 use viewer_layer_core::playhead_host::{Doing, Frame, Head, LayerParts, MapClock, OnScreen, OrdersPolicy, Overlaying, Waited, lock, views, whole_picture_drawn};
+use crate::map_open::Products as MapStage;
 use viewer_layer_core::layers::{Gpu, Installs, Layer, Retirement, View, drawn_layer as drawn};
 use replay_data::Hour;
 use std::{
@@ -133,7 +134,7 @@ pub struct SideThread {
     campaign_scripts: bool,
     require_lagging_scripts: bool,
     products: Products,
-    installs: Vec<Box<dyn Installs>>,
+    installs: Vec<Box<dyn Installs<MapStage>>>,
     install_failure: Option<String>,
     doing: Arc<Doing>,
     composed: Arc<std::sync::atomic::AtomicU64>,
@@ -215,7 +216,7 @@ impl SideThread {
         self.installs.iter().filter_map(|installs| installs.shown()).min()
     }
 
-    pub fn reassert(&mut self, gpu: &mut Gpu<'_>) {
+    pub fn reassert(&mut self, gpu: &mut Gpu<'_, MapStage>) {
         for installs in &mut self.installs {
             if let Err(error) = installs.reassert(gpu) {
                 self.install_failure = Some(format!("The map's layer {} stopped writing its borders again: {error}", installs.name()));
@@ -227,7 +228,7 @@ impl SideThread {
         self.installs.iter().filter_map(|installs| installs.plans_shown()).max()
     }
 
-    pub fn install(&mut self, gpu: &mut Gpu<'_>, through: Option<Hour>) {
+    pub fn install(&mut self, gpu: &mut Gpu<'_, MapStage>, through: Option<Hour>) {
         if self.installs.is_empty() {
             return;
         }
@@ -733,7 +734,7 @@ impl Window<'_> {
         &mut self.turn.side
     }
 
-    pub fn upload(&mut self, gpu: &mut Gpu<'_>) {
+    pub fn upload(&mut self, gpu: &mut Gpu<'_, MapStage>) {
         let side = &mut self.turn.side;
         if side.failure().is_some() {
             return;
@@ -1249,8 +1250,8 @@ impl Products {
         self.routes = side.draws("units").then(|| drawn::<viewer_layers_forces::convoys::Convoys>(side, "convoys")).flatten().and_then(viewer_layers_forces::convoys::Convoys::shown);
         self.left = viewer_layers_political::left_to_layers::LeftToLayers::of(Some(side.layer_parts()));
         self.placements = viewer_layers_political::names::drawn(side);
-        self.counters = viewer_layers_counters::counter_kinds::published(side.layer_parts());
-        self.counter_kinds = viewer_layers_counters::counter_kinds::draws(side.layer_parts());
+        self.counters = crate::counter_kinds::published(side.layer_parts());
+        self.counter_kinds = crate::counter_kinds::draws(side.layer_parts());
         self.units = viewer_layers_forces::units::prepared(side).cloned();
         let made = side.last_frame().made;
         if self.movement_of != Some(made) {

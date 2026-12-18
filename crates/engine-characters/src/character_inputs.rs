@@ -9,14 +9,10 @@ use engine_native_memory::{
     walk::Outcome,
 };
 use engine_native::{cadvisor, ccharacter::{self, at, manager::Roster}, cunit_leader};
-use engine_native_politics::{ccountry_leader, character_leader_node};
-use engine_native_parts::{
-    character_advisor_node,
-    creference_registry,
-    cunit_leader_skill,
-    cunit_leader_trait,
-    null_unit_leader_skill,
-};
+use engine_native_parts::ccountry_leader_layout as ccountry_leader;
+use engine_native_parts::character_leader_node;
+use engine_native_parts::{character_advisor_node, cunit_leader_skill, cunit_leader_trait, null_unit_leader_skill};
+use engine_native::creference_registry;
 use crate::cscientist;
 
 fn site(base: usize, key: engine_sites::Rva) -> Result<usize, &'static str> {

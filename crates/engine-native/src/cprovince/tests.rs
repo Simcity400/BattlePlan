@@ -481,7 +481,8 @@ fn current_victory_points_preserve_signed_word_and_transition_to_zero() {
 
 #[test]
 fn movement_operands_sum_native_forts() {
-    use engine_native_parts::{cbuilding, cbuilding_template};
+    use crate::cbuilding;
+    use engine_native_parts::cbuilding_template;
     let build = |first: i16, second: i16, weight: i32| {
         let mut bytes = provinces();
         bytes.resize(0x4000, 0);
@@ -621,7 +622,7 @@ struct ConflictMemory {
 }
 
 const REGISTRY_ROOT: usize =
-    engine_native_parts::creference_registry::LOW_ROOTS_RVA.0 + crate::corders_group::REFERENCE_TYPE as usize * 8;
+    crate::creference_registry::LOW_ROOTS_RVA.0 + crate::corders_group::REFERENCE_TYPE as usize * 8;
 
 impl Memory for ConflictMemory {
     fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
@@ -638,12 +639,8 @@ impl Memory for ConflictMemory {
 }
 
 fn conflict_fixture() -> ConflictMemory {
-    use engine_native_parts::{
-        cland_border_war_combat,
-        cland_border_war_combatant,
-        creference_registry as registry,
-        reference_bucket as bucket,
-    };
+    use engine_native_parts::{cland_border_war_combat, cland_border_war_combatant, reference_bucket as bucket};
+    use crate::creference_registry as registry;
     use crate::{
         cland_combat,
         corders_group,
@@ -862,7 +859,8 @@ fn province_at(id: usize) -> usize {
 }
 
 fn carry_fixture() -> Vec<u8> {
-    use engine_native_parts::{cbuilding, cbuilding_template};
+    use crate::cbuilding;
+    use engine_native_parts::cbuilding_template;
     let mut bytes = many_provinces(67);
     bytes.resize(0x20000, 0);
     let at = |offset: usize| (offset + 0x1000) as u64;

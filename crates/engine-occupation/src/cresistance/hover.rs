@@ -2,7 +2,7 @@ use super::*;
 use engine_native::ccountry;
 use engine_native_memory::{msvc_string, read};
 use engine_allocation as allocation;
-use engine_native_parts::modifier_accumulator;
+use engine_native::modifier_accumulator;
 
 pub use engine_reference_values::native_values::resistance::{
     DECAY, GROWTH, HOVER_KEYS as KEYS, NO_COMPLIANCE_GAIN, OCCUPIED_DECAY, OCCUPIED_GROWTH,
@@ -228,11 +228,11 @@ pub fn read_inputs(
         if failed {
             return Err("occupation effect allocation failed");
         }
-        let definitions = engine_native_parts::modifier_definition::DefinitionMemo::default();
+        let definitions = engine_native::modifier_definition::DefinitionMemo::default();
         let mut used = 0;
         for index in 0..entries.len() {
             let (key, raw) = entries[index];
-            let (value, flags) = engine_native_parts::modifier_definition::effective_observed_memo(
+            let (value, flags) = engine_native::modifier_definition::effective_observed_memo(
                 memory,
                 base,
                 key,
@@ -442,19 +442,19 @@ pub(super) mod tests {
         struct EffectMemory<'a>(&'a [u8], Cell<usize>, bool);
         impl Memory for EffectMemory<'_> {
             fn copy(&self, address: usize, out: &mut [u8]) -> bool {
-                if address == engine_native_parts::modifier_definition::TABLE_RVA.0 {
+                if address == engine_native::modifier_definition::TABLE_RVA.0 {
                     out.copy_from_slice(&0x3000_0000_u64.to_le_bytes());
                     return true;
                 }
-                if address == engine_native_parts::modifier_definition::ELIGIBILITY_CALLBACK_RVA.0 {
+                if address == engine_native::modifier_definition::ELIGIBILITY_CALLBACK_RVA.0 {
                     out.copy_from_slice(&0_u64.to_le_bytes());
                     return true;
                 }
                 if (0x3000_0000..0x3004_0000).contains(&address) {
                     out.fill(0);
                     if self.2
-                        && (address - 0x3000_0000) % engine_native_parts::modifier_definition::STRIDE
-                            == engine_native_parts::modifier_definition::FEATURE_SELECTOR
+                        && (address - 0x3000_0000) % engine_native::modifier_definition::STRIDE
+                            == engine_native::modifier_definition::FEATURE_SELECTOR
                     {
                         out.copy_from_slice(&1_u32.to_le_bytes());
                     }

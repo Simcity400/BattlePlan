@@ -12,7 +12,7 @@ test = false
 bench = false
 
 [dependencies]
-content-reader-country-names.workspace = true
+replay-country-names.workspace = true
 replay-data.workspace = true
 
 [lints]

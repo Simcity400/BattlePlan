@@ -928,6 +928,8 @@ impl Convoys {
     }
 }
 
+impl<S: viewer_layer_core::layers::Stage> viewer_layer_core::layers::Draw<S> for Convoys {}
+
 impl Layer for Convoys {
     fn name(&self) -> &'static str {
         "convoys"

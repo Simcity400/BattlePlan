@@ -3,7 +3,7 @@ use engine_sites::Rva;
 use engine_native_memory::{Memory, cpdx_array::Array, read};
 use engine_native::{cgame_state, cnaval_combat};
 use crate::cnaval_combat_results;
-use engine_native_parts::creference_registry;
+use engine_native::creference_registry;
 
 pub struct Site {
     pub name: &'static str,

@@ -1,10 +1,11 @@
-use engine_native_parts::chuman_layout::{VTABLE_RVA, STRIDE, COUNTRY_TAG};
+use engine_native::chuman_layout::{VTABLE_RVA, STRIDE, COUNTRY_TAG};
+pub use engine_native::chuman_layout::{NAME, PLATFORM_USER, PLAYER_KEY, name_is_account};
 
 use engine_sites::Rva;
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
-    msvc_string::{self, Descriptor},
+    msvc_string,
     read,
     read_slice,
     walk::Outcome,
@@ -12,11 +13,8 @@ use engine_native_memory::{
 use engine_native::{ccountry, cgame_state};
 
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x00c1_0190);
-pub const PLATFORM_USER: usize = 0x20;
-pub const NAME: usize = 0x40;
 pub const DATE: usize = 0x78;
 pub const FLAGS: usize = 0x94;
-pub const PLAYER_KEY: usize = 0x98;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
@@ -39,13 +37,6 @@ pub struct NameWalk {
 pub struct ControllerRow {
     pub country: u32,
     pub count: i8,
-}
-
-pub fn name_is_account(memory: &impl Memory, pointer: usize) -> Result<bool, &'static str> {
-    let at = |offset| pointer.checked_add(offset).ok_or("player address overflow");
-    let name = Descriptor::read(memory, at(NAME)?).map_err(|_| "player name unreadable")?;
-    let account = Descriptor::read(memory, at(PLATFORM_USER)?).map_err(|_| "player account name unreadable")?;
-    name.same_text(&account, memory).map_err(|_| "player account name unreadable")
 }
 
 pub fn walk(

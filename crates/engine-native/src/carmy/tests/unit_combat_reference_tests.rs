@@ -1,5 +1,6 @@
 use super::*;
-use engine_native_parts::{creference_registry as registry, reference_bucket};
+use crate::creference_registry as registry;
+use engine_native_parts::reference_bucket;
 
 const COMBAT_REFERENCE: u64 = 0xffff_fffe_0000_1b59;
 const TABLE: usize = 0x1b000;

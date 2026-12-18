@@ -317,9 +317,9 @@ pub fn boundary(clock: Option<Clock>) {
         return;
     };
     let transition = WORLD_GENERATION.swap(
-        collector_lifetime::world_lifetime::generation(),
+        collector_primitives::world_lifetime::generation(),
         Ordering::SeqCst,
-    ) != collector_lifetime::world_lifetime::generation()
+    ) != collector_primitives::world_lifetime::generation()
         || !previous.is_some_and(|before| {
             before.hour.checked_add(1) == Some(clock.hour)
                 && before.campaign_id == clock.campaign_id
@@ -408,7 +408,7 @@ fn attempt(attempts: &AtomicUsize, demand: &AtomicUsize) {
 }
 fn observing() -> bool {
     ENABLED.load(Ordering::SeqCst)
-        && !collector_lifetime::world_lifetime::invalidating()
+        && !collector_primitives::world_lifetime::invalidating()
         && !collector_memory::terminal::failed()
 }
 
@@ -438,12 +438,12 @@ unsafe extern "system-unwind" fn constructor(pointer: usize, caller: usize) -> u
     if !observing() {
         return call.returned(run());
     }
-    let generation = collector_lifetime::world_lifetime::generation();
+    let generation = collector_primitives::world_lifetime::generation();
     let returned = run();
     call.observe();
     let birth = if kind == native::BirthKind::Unknown {
         Err("naval result sources unknown constructor caller")
-    } else if generation != collector_lifetime::world_lifetime::generation() {
+    } else if generation != collector_primitives::world_lifetime::generation() {
         Err("naval result source native world changed during constructor")
     } else {
         let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
@@ -474,10 +474,10 @@ unsafe fn result_call(site: usize, result: usize, combat: usize) -> usize {
     if !observing() {
         return call.returned(run());
     }
-    let generation = collector_lifetime::world_lifetime::generation();
+    let generation = collector_primitives::world_lifetime::generation();
     let returned = run();
     call.observe();
-    let input = if generation != collector_lifetime::world_lifetime::generation() {
+    let input = if generation != collector_primitives::world_lifetime::generation() {
         Err("naval result source native world changed during original")
     } else {
         let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };

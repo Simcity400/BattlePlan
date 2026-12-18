@@ -1,27 +1,8 @@
+pub use engine_native_parts::nproject_cprogram_layout::*;
 
 use engine_native_memory::{Memory, msvc_string, read, read_slice, walk::Outcome};
 use engine_native::ccountry;
 use crate::nproject_cprogram_status;
-use engine_sites::Rva;
-
-pub const VTABLE_RVA: Rva = Rva(0x029e_e080);
-pub const REFERENCE_TYPE: u32 = 83;
-pub const TYPE: usize = 0x08;
-pub const ID: usize = 0x0c;
-pub const OWNER_PRIMARY: usize = 0x18;
-pub const PROVINCE_PRIMARY: usize = 0x1c;
-pub const BUILDING: usize = 0x20;
-pub const ACTIVE_PROJECT_HANDLE: usize = 0x50;
-pub const ACTIVE_FLAG: usize = 0x54;
-pub const SCIENTIST_REFERENCE_TYPE: usize = 0x58;
-pub const OWNER_COPY: usize = 0x170;
-pub const PROVINCE_COPY: usize = 0x174;
-pub const UNREAD_PROTOTYPE_REWARDS: usize = 0x178;
-pub const SUPPORTING_SCIENTISTS: usize = 0xb0;
-pub const ASSIGNMENT_STRIDE: usize = 0x30;
-pub const ASSIGNMENT_TIMER: usize = 0x10;
-pub const ASSIGNMENT_TIMED: usize = 0x28;
-pub const ASSIGNMENT_BYTES: usize = 17;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Assignment {
