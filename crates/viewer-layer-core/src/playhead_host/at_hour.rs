@@ -9,6 +9,8 @@ use replay_columnar::state::Kind;
 use replay_data::{Hour, rows::{LOGS, TableId}, scope::CaptureMode};
 use viewer_unit_reads::counter_move::MovedHours;
 
+pub use playback_frames::Unread;
+
 use super::mirror::{Marks, Mirror, Mirrors, Names, Notes, Touched, Visited};
 use crate::layers::{Layer, Moving, Read};
 
@@ -27,13 +29,6 @@ fn same_stretch(line: &Line, a: Hour, b: Hour) -> bool {
 
 fn steps_through(standing: &Standing) -> bool {
     matches!(standing, Standing::Complete | Standing::NotRecorded(_) | Standing::Unavailable(_))
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Unread {
-    NotReady,
-    Outside { first: Hour, last: Hour },
-    Beyond { through: Hour },
 }
 
 

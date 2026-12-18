@@ -20,7 +20,7 @@ use viewer_counter_kit::{
 use viewer_counter_kit::counter_groups::{Extents, Level};
 use viewer_counter_kit::flotilla::Flotilla;
 use viewer_counter_kit::layouts::window;
-use viewer_counters_naval::naval::{NavalContext, NavalUnit, add_task_forces, naval_can_join};
+use viewer_counter_kit::task_forces::{NavalLinks, NavalUnit, TaskForces};
 use viewer_foundation::templates;
 use viewer_foundation::mode_visibility::{UnitKinds, Visibility};
 use viewer_foundation::perspective::{SharingUnknown, Sight, Vision};
@@ -1843,7 +1843,7 @@ pub fn land_counters<'a>(
     layered_guns: Option<&LayeredGuns>,
     owner: &impl Fn(u32) -> Option<u32>,
     land: &CounterTables<'a>,
-    naval: &NavalContext<'a>,
+    naval: &impl TaskForces<'a>,
     geography: &Geography,
     friendly: &impl Fn(u32, u32) -> bool,
     mut retained: Option<&mut ColumnPlans>,
@@ -1890,7 +1890,7 @@ pub fn land_counters<'a>(
         let recorded = layered_guns.map_or(land.guns.recorded, |guns| guns.recorded);
         out.report.unavailable_railway_guns = unavailable + recorded.max(out.report.unavailable_railway_guns - unavailable);
     }
-    add_task_forces(inputs, owner, &land.naval(), naval, &admission, |key, unit| {
+    naval.add_task_forces(inputs, owner, &land.naval(), &admission, |key, unit| {
         sources.entry(key).or_default().units.push(SourceUnit::Naval(unit));
     }, &mut out.report);
     if viewer_runtime::view_record::on() {
@@ -2229,13 +2229,13 @@ impl ColumnProgram {
     }
 }
 
-fn column_program(
+fn column_program<'a>(
     inputs: &CounterInputs<'_>,
     units: &[&SourceUnit<'_>],
     height: f32,
     rules: JoinRules,
     land: &CounterTables<'_>,
-    naval: &NavalContext<'_>,
+    naval: &impl TaskForces<'a>,
     undecided: &mut BTreeMap<u64, SharingUnknown>,
 ) -> ColumnProgram {
     let mut drawn = Vec::new();
@@ -2262,7 +2262,7 @@ fn column_program(
             ) {
                 return false;
             }
-            naval_can_join(rep, unit, rules, land.countries, naval)
+            naval.can_join(rep, unit, rules, land.countries)
         }
         _ => false,
     });
@@ -3220,8 +3220,8 @@ pub fn draw_type_icon(
 }
 
 impl<'a> CounterTables<'a> {
-    pub fn naval(&self) -> viewer_counters_naval::naval::NavalLinks<'a> {
-        viewer_counters_naval::naval::NavalLinks {
+    pub fn naval(&self) -> NavalLinks<'a> {
+        NavalLinks {
             countries: self.countries,
             vision: self.vision,
             order: self.order,

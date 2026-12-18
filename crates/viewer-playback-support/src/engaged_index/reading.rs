@@ -5,7 +5,7 @@ use engagement_fold::fold::whole_core;
 use replay_frame::frame::DecodedFrame;
 use std::{sync::Arc, time::Instant};
 use viewer_foundation::perspective::Country;
-use viewer_layer_core::playhead_host::engaged_form::EngagedForm;
+use viewer_engagements::engaged_form::EngagedForm;
 
 const FOLDED_PER_BATCH: Hour = 24;
 

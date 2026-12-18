@@ -13,7 +13,7 @@ use content_reader_layers::ResolvedLayers;
 use content_reader_mesh::mesh;
 use content_reader_image::{IndexedImage, SharedRgba8Image as Rgba8Image, dds, native::Decode};
 
-use viewer_scene_base::shadow::{BUFFER_FORMAT, DEPTH_MAP_FORMAT};
+use viewer_gpu::shadow::{BUFFER_FORMAT, DEPTH_MAP_FORMAT};
 use viewer_gpu::{
     camera::{Camera, MapDefines, WATER_HEIGHT},
     gpu_contract::{DEPTH_FORMAT, Targets, buffer},
@@ -256,7 +256,7 @@ pub struct TreeMeshAssets {
 }
 
 pub struct TreeLod {
-    pub geometry: viewer_scene_base::mesh_shader::Geometry,
+    pub geometry: viewer_gpu::mesh_shader::Geometry,
     pub diffuse: dds::Texture,
     pub normal: dds::Texture,
 }
@@ -286,7 +286,7 @@ impl TreeAssets {
         }
         let mut meshes = Vec::new();
         let size = [rivers.width, rivers.height];
-        let mut materials = viewer_scene_base::mesh_effect::Materials::new(layers, size, decode);
+        let mut materials = viewer_gpu::mesh_effect::Materials::new(layers, size, decode);
         let below = layers.without_overlays();
         let below_roster = layers.recorded_descriptor_roster()?;
         let recorded = below.as_ref().zip(below_roster.as_deref());
@@ -299,7 +299,7 @@ impl TreeAssets {
                 |from_recording| match recorded {
                     Some((stack, roster)) if from_recording => {
                         let materials = recorded_materials.get_or_insert_with(|| {
-                            viewer_scene_base::mesh_effect::Materials::new(stack, size, decode)
+                            viewer_gpu::mesh_effect::Materials::new(stack, size, decode)
                         });
                         load_mesh(stack, decode, roster.mesh_definitions(), palette, materials)
                     }
@@ -382,7 +382,7 @@ fn load_mesh(
     decode: Decode,
     meshes: &BTreeMap<String, mesh::MeshDefinition>,
     palette: u8,
-    materials: &mut viewer_scene_base::mesh_effect::Materials,
+    materials: &mut viewer_gpu::mesh_effect::Materials,
 ) -> io::Result<TreeMeshAssets> {
     let name = mapobject_name(palette);
     let definition = tree_definition(meshes, palette)?;
@@ -407,7 +407,7 @@ fn load_mesh(
         let lod = selected
             .map(|(sub, material)| {
                 Ok::<_, io::Error>(TreeLod {
-                    geometry: viewer_scene_base::mesh_shader::Geometry::from_mesh(sub, scale)
+                    geometry: viewer_gpu::mesh_shader::Geometry::from_mesh(sub, scale)
                         .map_err(|error| invalid(format!("{path}: {error}")))?,
                     diffuse: texture(&material.diffuse)?,
                     normal: texture(&material.normal)?,
@@ -432,7 +432,7 @@ fn first_tree_record<'a>(
 ) -> io::Result<Option<(&'a mesh::SubMesh, mesh::Material)>> {
     for shape in shapes {
         for sub in &shape.meshes {
-            if viewer_scene_base::mesh_effect::candidate(sub) {
+            if viewer_gpu::mesh_effect::candidate(sub) {
                 let material = definition.material(&shape.name, sub);
                 if admitted(&material, sub)? {
                     return Ok(Some((sub, material)));
@@ -511,10 +511,10 @@ pub struct ReceiverInputs<'a> {
 pub struct LitInputs<'a> {
     pub fog: bool,
     pub pulses: bool,
-    pub retained: Option<&'a RefCell<viewer_scene_base::shader_scene::State>>,
+    pub retained: Option<&'a RefCell<viewer_gpu::shader_scene::State>>,
     pub view: usize,
     pub frames: &'a [&'a [u8]],
-    pub retained_pixel_b2: viewer_scene_base::shader_constants::WorldPixelConstants,
+    pub retained_pixel_b2: viewer_gpu::shader_constants::WorldPixelConstants,
     pub textures: [(u32, &'a wgpu::TextureView); 9],
     pub high: bool,
 }
@@ -557,7 +557,7 @@ pub struct TreePass {
     admitted: RefCell<Admitted>,
     drawn: Cell<u32>,
     drawn_buckets: Cell<u32>,
-    caster: viewer_scene_base::shadow::CasterId,
+    caster: viewer_gpu::shadow::CasterId,
 }
 
 impl TreePass {
@@ -610,7 +610,7 @@ impl TreePass {
                 device,
                 effect,
                 BUFFER_FORMAT,
-                viewer_scene_base::shadow_blur::DEPTH_FORMAT,
+                viewer_gpu::shadow_blur::DEPTH_FORMAT,
             )?,
             compiled_caster: viewer_scene_base::tree_caster::Caster::new(
                 device,
@@ -653,7 +653,7 @@ impl TreePass {
             admitted: RefCell::default(),
             drawn: Cell::new(0),
             drawn_buckets: Cell::new(0),
-            caster: viewer_scene_base::shadow::CasterId::next(),
+            caster: viewer_gpu::shadow::CasterId::next(),
         })
     }
 
@@ -708,7 +708,7 @@ impl TreePass {
         self.drawn_buckets.get()
     }
 
-    pub fn caster_id(&self) -> viewer_scene_base::shadow::CasterId {
+    pub fn caster_id(&self) -> viewer_gpu::shadow::CasterId {
         self.caster
     }
 
@@ -784,7 +784,7 @@ impl TreePass {
             .live(inputs.fog)
             .max(clock.pixel_motion(inputs.retained_pixel_b2.time_read_by(&compiled.pipeline)));
         let mut pass =
-            viewer_scene_base::shader_scene::surface_pass(encoder, targets, "trees", animated);
+            viewer_gpu::shader_scene::surface_pass(encoder, targets, "trees", animated);
         let pass = &mut pass;
         shader_pipeline::gpu::stats::pipeline();
         pass.set_pipeline(&compiled.pipeline.pipeline);

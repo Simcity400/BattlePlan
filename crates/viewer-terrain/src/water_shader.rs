@@ -15,7 +15,7 @@ fn refuse(reason: impl Into<String>) -> io::Error {
 }
 
 pub fn load(layers: &ResolvedLayers, map: [u32; 2], decode: Decode) -> io::Result<Arc<Effect>> {
-    let (mut library, defines) = viewer_scene_base::shader_sources::library(layers, map, decode);
+    let (mut library, defines) = viewer_gpu::shader_sources::library(layers, map, decode);
     library
         .load(b"gfx/FX/pdxwater.shader", &defines)
         .map_err(refuse)
@@ -65,11 +65,11 @@ fn quad(map: [u32; 2]) -> [[i16; 2]; 4] {
 pub struct Inputs<'a> {
     pub fog: bool,
     pub animated_sea_bed: bool,
-    pub retained: Option<&'a RefCell<viewer_scene_base::shader_scene::State>>,
+    pub retained: Option<&'a RefCell<viewer_gpu::shader_scene::State>>,
     pub frames: &'a [&'a [u8]],
     pub time: f32,
     pub size: [u32; 2],
-    pub retained_pixel_b2: viewer_scene_base::shader_constants::WorldPixelConstants,
+    pub retained_pixel_b2: viewer_gpu::shader_constants::WorldPixelConstants,
     pub textures: [&'a wgpu::TextureView; 16],
 }
 
@@ -78,8 +78,8 @@ pub const REFRACTION_SLOT: u32 = 5;
 pub const SHADOW_SLOT: u32 = 15;
 
 pub struct Water {
-    retained: viewer_scene_base::shader_scene::Program,
-    clock: viewer_scene_base::shader_constants::SurfaceClock,
+    retained: viewer_gpu::shader_scene::Program,
+    clock: viewer_gpu::shader_constants::SurfaceClock,
     pipeline: Arc<gpu::Pipeline>,
     vertices: wgpu::Buffer,
     pub reads_snow_mud: bool,
@@ -105,7 +105,7 @@ impl Water {
             let compiled = effect.compiled(selection.index).map_err(refuse)?;
             let reads_snow_mud = reads_snow_mud(&compiled);
             let sea_bed = sea_bed(&compiled);
-            let texel_reads = viewer_scene_base::shadow::texel_reads(&compiled, SHADOW_SLOT, technique);
+            let texel_reads = viewer_gpu::shadow::texel_reads(&compiled, SHADOW_SLOT, technique);
             let mut state =
                 gpu::State::authored(&effect.source, &effect.source.techniques[selection.index])
                     .map_err(refuse)?;
@@ -145,15 +145,15 @@ impl Water {
             let pipeline = gpu::Cache::default()
                 .get_pass(device, &selection, &state, &pass)
                 .map_err(refuse)?;
-            viewer_scene_base::shader_constants::scene(&pipeline).map_err(refuse)?;
-            viewer_scene_base::shader_constants::both(&pipeline, 3, 16, std::slice::from_ref(&(0..12)))
+            viewer_gpu::shader_constants::scene(&pipeline).map_err(refuse)?;
+            viewer_gpu::shader_constants::both(&pipeline, 3, 16, std::slice::from_ref(&(0..12)))
                 .map_err(refuse)?;
             let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("native water strip"),
                 contents: bytemuck::cast_slice(&quad(map)),
                 usage: wgpu::BufferUsages::VERTEX,
             });
-            let retained = viewer_scene_base::shader_scene::Program::new(
+            let retained = viewer_gpu::shader_scene::Program::new(
                 &selection,
                 &pass.vertices,
                 &state,
@@ -162,7 +162,7 @@ impl Water {
             );
             Ok(Self {
                 retained,
-                clock: viewer_scene_base::shader_constants::SurfaceClock::new(&compiled, 3, 0, &[]),
+                clock: viewer_gpu::shader_constants::SurfaceClock::new(&compiled, 3, 0, &[]),
                 pipeline,
                 vertices,
                 reads_snow_mud,
@@ -225,7 +225,7 @@ impl Water {
                             .any(|key| key == binding(REFRACTION_SLOT, Stage::Pixel))),
             ),
         );
-        let mut pass = viewer_scene_base::shader_scene::surface_pass(
+        let mut pass = viewer_gpu::shader_scene::surface_pass(
             encoder,
             targets,
             "compiled water",

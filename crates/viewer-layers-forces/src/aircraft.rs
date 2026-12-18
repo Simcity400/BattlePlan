@@ -10,7 +10,8 @@ use std::{
 use viewer_unit_reads::{counter_move::RouteWorld, task_force_visual::TaskForceMotions};
 use viewer_runtime::presentation::Continuity;
 use viewer_gpu::province_map::HeightField;
-use viewer_aircraft::aircraft::{AircraftPlan, Kept, KeptModels, ModelsMade};
+use viewer_aircraft::aircraft::{AircraftPlan, Kept};
+use viewer_unit_models::kept_models::{KeptModels, ModelsMade};
 use viewer_unit_models::equipment_graphics::{Decided, LimitValues, Limits};
 
 pub const TABLES: &[TableId] = &[

@@ -8,20 +8,11 @@ pub fn next_projection_id() -> u64 {
 
 
 pub mod actor_check;
-pub mod actor_motion;
 pub mod gradient;
 pub mod lane;
-pub mod line_lod;
 pub mod mesh_budget;
-pub mod mesh_effect;
-pub mod mesh_shader;
 pub mod particle_shader;
 pub mod pointlights;
 pub mod post;
 pub mod projection_fold;
-pub mod shader_constants;
-pub mod shader_scene;
-pub mod shader_sources;
-pub mod shadow;
-pub mod shadow_blur;
 pub mod tree_caster;

@@ -8,7 +8,7 @@ use replay_data::rows::TableRows;
 use replay_frame::frame::TableView;
 
 pub mod winter;
-pub const SNOW_MUD_BLOCK: u32 = 4;
+pub use map_display_data::SNOW_MUD_BLOCK;
 
 #[derive(Clone, Copy)]
 struct ProvinceMap<'a> {

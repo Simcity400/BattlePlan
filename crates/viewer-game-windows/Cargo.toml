@@ -45,9 +45,9 @@ shader-pipeline = { path = "../shader-pipeline" }
 viewer-foundation.workspace = true
 viewer-gpu.workspace = true
 viewer-native-gui.workspace = true
-viewer-playback-support.workspace = true
 wgpu.workspace = true
 content-reader-map.workspace = true
+playback-frames.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.36.2", default-features = false, features = ["wayland", "x11"] }

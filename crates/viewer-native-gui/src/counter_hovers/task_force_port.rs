@@ -1,6 +1,6 @@
 use super::gui_authored::Authored;
 use super::unit_hits as unit_selection;
-use viewer_unit_reads::counter_inputs::{self, NavalMember};
+use viewer_runtime::unit_rules::{self, NavalMember};
 use viewer_runtime::geometry::contains;
 use crate::native_gui::HitGeometry;
 use std::sync::Arc;
@@ -64,7 +64,7 @@ impl Metadata {
             hold_fire = merge(
                 hold_fire,
                 if matches!(member.mission, 2 | 3) {
-                    counter_inputs::engagement_refused(
+                    unit_rules::engagement_refused(
                         inputs.running_away,
                         inputs.engagement_rule,
                         member.mission,
@@ -79,7 +79,7 @@ impl Metadata {
                 if member.has_fleet {
                     member.fleet_regions.map(|count| {
                         count != 0
-                            && counter_inputs::effective_mission(
+                            && unit_rules::effective_mission(
                                 member.mission,
                                 inputs.detached_activity,
                                 inputs.repair_last_mission,
@@ -92,7 +92,7 @@ impl Metadata {
             no_regions = merge(
                 no_regions,
                 Some(
-                    counter_inputs::needs_regions(member.mission)
+                    unit_rules::needs_regions(member.mission)
                         && inputs.mission_region_count == 0,
                 ),
             );

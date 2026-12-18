@@ -39,7 +39,6 @@ replay-frame.workspace = true
 shader-pipeline.workspace = true
 viewer-models.workspace = true
 viewer-scene-base.workspace = true
-viewer-unit-models.workspace = true
 game-base.workspace = true
 
 [lints]

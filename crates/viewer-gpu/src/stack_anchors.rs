@@ -1,5 +1,5 @@
 use super::province_map::HeightField;
-use viewer_foundation::unit_rules::STANDSTILL;
+use viewer_runtime::unit_rules::STANDSTILL;
 use content_reader_layers::ResolvedLayers;
 use std::{collections::BTreeMap, io};
 

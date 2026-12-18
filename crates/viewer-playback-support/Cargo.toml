@@ -30,6 +30,7 @@ job-priority = { workspace = true }
 map-content = { workspace = true }
 map-snow = { workspace = true }
 recording.workspace = true
+playhead = { path = "../playhead" }
 replay-data = { workspace = true }
 replay-frame = { workspace = true }
 rmp-serde.workspace = true
@@ -45,7 +46,6 @@ viewer-counters-naval.workspace = true
 viewer-engagements = { workspace = true }
 viewer-foundation = { workspace = true }
 viewer-gpu = { workspace = true }
-viewer-layer-core = { workspace = true }
 viewer-map-icons = { workspace = true }
 viewer-map-modes = { workspace = true }
 viewer-map-text = { workspace = true }
@@ -53,8 +53,8 @@ viewer-native-gui = { workspace = true }
 viewer-raids = { path = "../viewer-raids" }
 viewer-runtime = { workspace = true }
 viewer-unit-reads = { workspace = true }
-viewer-world = { workspace = true }
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+playback-frames.workspace = true
 
 [lints]
 workspace = true

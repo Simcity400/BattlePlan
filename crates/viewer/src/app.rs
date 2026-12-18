@@ -49,7 +49,7 @@ use dashboard_core::map_display::option_defaults;
 use viewer_runtime::diagnostics_panel::tooltip_warning_lines;
 use viewer_world::scene::SceneInput;
 use viewer_counter_kit::CounterReport;
-use viewer_runtime::name_draw::Placements;
+use map_display_data::landscape::Placements;
 use viewer_native_gui::sprites::Batch;
 use viewer_map_icons::labels::LabelReport;
 use viewer_map_text::name_pass::{LayerFade, StrategicNames};
@@ -957,7 +957,7 @@ fn first_scene(
         apply("scene.sprawl", SceneInput::SetSprawl(document.sprawl.try_load()?))?;
         apply("scene.trains", SceneInput::WarmTrains(document.trains.try_load()?))?;
         apply("scene.aircraft", SceneInput::WarmAircraft(document.aircraft.try_load()?))?;
-        apply("scene.unit_models", SceneInput::WarmUnitModels(&document.unit_models))?;
+        document.unit_models.with_set(|set| apply("scene.unit_models", SceneInput::WarmUnitModels(set)))?;
         apply(
             "scene.map_buildings",
             SceneInput::WarmMapBuildings(document.map_buildings.try_load()?),

@@ -3,7 +3,6 @@ pub mod at_hour;
 pub mod combat;
 pub(crate) mod shown_vision;
 pub mod details;
-pub mod engaged_form;
 pub mod feed;
 pub mod fixed_turn;
 pub mod mirror;
@@ -11,6 +10,9 @@ pub mod standing;
 mod script_values;
 pub mod timeline;
 pub mod views;
+
+pub use playhead::whole_picture_drawn;
+pub use viewer_engagements::engaged_form;
 
 use crate::layers::{Read, Upstream, Settling, Gpu, Inputs, Installs, Layer, View};
 use mirror::Mirrors;
@@ -21,7 +23,6 @@ use viewer_counter_kit::Kinds;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     io,
-    ops::RangeBounds,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
@@ -2844,10 +2845,6 @@ pub struct OnScreen {
 }
 
 pub const LATE_FRAMES_KEPT: u32 = 3;
-
-pub fn whole_picture_drawn(whole: bool, drawn: Option<Hour>, hours: impl RangeBounds<Hour>) -> bool {
-    whole && drawn.is_some_and(|hour| hours.contains(&hour))
-}
 
 impl OnScreen {
     pub fn loading(&self) -> bool {

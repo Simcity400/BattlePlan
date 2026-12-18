@@ -26,7 +26,6 @@ content-reader-localisation.workspace = true
 map-display-data.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
-viewer-map-modes.workspace = true
 
 [lints]
 workspace = true

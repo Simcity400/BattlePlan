@@ -12,14 +12,15 @@ use std::{
     io,
     sync::{Arc, Mutex},
 };
-use viewer_scene_base::{particle_shader::{self, Instance, Packet}, shader_scene::Partial};
+use viewer_gpu::shader_scene::Partial;
+use viewer_scene_base::particle_shader::{self, Instance, Packet};
 use viewer_gpu::gpu_contract::{self, Targets};
 
 pub struct Inputs<'a> {
     pub frame: &'a [u8],
     pub grid: &'a [u8],
     pub textures: [&'a wgpu::TextureView; 10],
-    pub retained: &'a mut viewer_scene_base::shader_scene::State,
+    pub retained: &'a mut viewer_gpu::shader_scene::State,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -523,7 +524,7 @@ struct Applied {
 }
 
 impl Applied {
-    fn scale(&mut self, state: &mut viewer_scene_base::shader_scene::State, bytes: &[u8]) -> bool {
+    fn scale(&mut self, state: &mut viewer_gpu::shader_scene::State, bytes: &[u8]) -> bool {
         if self
             .scale
             .as_ref()
@@ -543,7 +544,7 @@ impl Applied {
         false
     }
 
-    fn object(&mut self, state: &mut viewer_scene_base::shader_scene::State, bytes: &[u8]) -> bool {
+    fn object(&mut self, state: &mut viewer_gpu::shader_scene::State, bytes: &[u8]) -> bool {
         if self
             .object
             .as_ref()
@@ -561,7 +562,7 @@ impl Applied {
         false
     }
 
-    fn quad(&mut self, state: &mut viewer_scene_base::shader_scene::State, bytes: &Arc<[u8]>) -> bool {
+    fn quad(&mut self, state: &mut viewer_gpu::shader_scene::State, bytes: &Arc<[u8]>) -> bool {
         if self.quad {
             return true;
         }
@@ -629,7 +630,7 @@ pub(super) struct Renderer {
     samples: u32,
     indices: wgpu::Buffer,
     quad: Arc<[u8]>,
-    retained: viewer_scene_base::shader_scene::State,
+    retained: viewer_gpu::shader_scene::State,
     max_particles: usize,
     techniques: Techniques,
     packing: packing::Uploads,
@@ -770,7 +771,7 @@ impl Renderer {
                 stream.select_program(&program.selection, &program.layouts);
                 stream.bind_blend(program.state.blend, program.state.write_mask);
                 stream.bind_rasterizer(program.raster.clone());
-                for (key, sampler) in viewer_scene_base::mesh_shader::map_samplers() {
+                for (key, sampler) in viewer_gpu::mesh_shader::map_samplers() {
                     if key % 2 == 1 && (4..14).contains(&(key / 2)) {
                         stream.bind_texture(key / 2, Stage::Pixel, None, Some(&sampler));
                     }
@@ -869,7 +870,7 @@ impl Renderer {
             }
             stream.bind_constants(2, Stage::Pixel, Some(inputs.grid));
             stream.bind_depth_stencil(depth);
-            let map_samplers = viewer_scene_base::mesh_shader::map_samplers();
+            let map_samplers = viewer_gpu::mesh_shader::map_samplers();
             for (slot, texture) in inputs.textures.iter().enumerate() {
                 let slot = slot as u32 + 4;
                 stream.bind_texture(

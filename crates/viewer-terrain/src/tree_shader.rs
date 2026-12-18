@@ -23,8 +23,8 @@ fn constants(fade: f32) -> Vec<u8> {
 pub const SHADOW_SLOT: u32 = 8;
 
 pub struct Lit {
-    pub clock: viewer_scene_base::shader_constants::RegionClock,
-    retained: viewer_scene_base::shader_scene::Program,
+    pub clock: viewer_gpu::shader_constants::RegionClock,
+    retained: viewer_gpu::shader_scene::Program,
     pub pipeline: Arc<gpu::Pipeline>,
     pub texel_reads: Option<String>,
 }
@@ -45,7 +45,7 @@ impl Lit {
                 .map_err(refuse)?
                 .ok_or_else(|| refuse(format!("{name} absent; retained program unavailable")))?;
             let compiled = effect.compiled(selection.index).map_err(refuse)?;
-            let texel_reads = viewer_scene_base::shadow::texel_reads(&compiled, SHADOW_SLOT, name);
+            let texel_reads = viewer_gpu::shadow::texel_reads(&compiled, SHADOW_SLOT, name);
             let mut state =
                 gpu::State::authored(&effect.source, &effect.source.techniques[selection.index])
                     .map_err(refuse)?;
@@ -61,10 +61,10 @@ impl Lit {
             let pipeline = gpu::Cache::default()
                 .get_pass(device, &selection, &state, &pass)
                 .map_err(refuse)?;
-            viewer_scene_base::shader_constants::scene(&pipeline).map_err(refuse)?;
-            viewer_scene_base::shader_constants::both(&pipeline, 1, 80, std::slice::from_ref(&(0..76)))
+            viewer_gpu::shader_constants::scene(&pipeline).map_err(refuse)?;
+            viewer_gpu::shader_constants::both(&pipeline, 1, 80, std::slice::from_ref(&(0..76)))
                 .map_err(refuse)?;
-            let retained = viewer_scene_base::shader_scene::Program::new(
+            let retained = viewer_gpu::shader_scene::Program::new(
                 &selection,
                 &pass.vertices,
                 &state,
@@ -73,7 +73,7 @@ impl Lit {
             );
             Ok(Self {
                 retained,
-                clock: viewer_scene_base::shader_constants::RegionClock::new(&compiled, 13),
+                clock: viewer_gpu::shader_constants::RegionClock::new(&compiled, 13),
                 pipeline,
                 texel_reads,
             })
@@ -82,10 +82,10 @@ impl Lit {
 
     pub fn retain(
         &self,
-        retained: &mut viewer_scene_base::shader_scene::State,
+        retained: &mut viewer_gpu::shader_scene::State,
         scene: &[u8],
         fade: f32,
-        b2: viewer_scene_base::shader_constants::WorldPixelConstants,
+        b2: viewer_gpu::shader_constants::WorldPixelConstants,
         textures: &BTreeMap<u32, wgpu::TextureView>,
     ) {
         let b1 = constants(fade);
@@ -115,7 +115,7 @@ impl Lit {
         arena: &gpu::Arena,
         scene: &[u8],
         fade: f32,
-        retained_pixel_b2: viewer_scene_base::shader_constants::WorldPixelConstants,
+        retained_pixel_b2: viewer_gpu::shader_constants::WorldPixelConstants,
         textures: &BTreeMap<u32, wgpu::TextureView>,
     ) -> io::Result<gpu::Bindings> {
         retained_pixel_b2.check(&self.pipeline).map_err(refuse)?;

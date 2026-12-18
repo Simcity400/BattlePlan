@@ -23,7 +23,7 @@ fn refuse(reason: impl Into<String>) -> io::Error {
 }
 
 pub fn load(layers: &ResolvedLayers, map: [u32; 2], decode: Decode) -> io::Result<Arc<Effect>> {
-    let (mut library, defines) = viewer_scene_base::shader_sources::library(layers, map, decode);
+    let (mut library, defines) = viewer_gpu::shader_sources::library(layers, map, decode);
     library
         .load(b"gfx/FX/strait.shader", &defines)
         .map_err(refuse)
@@ -37,8 +37,8 @@ struct Vertex {
 }
 
 struct Compiled {
-    clock: viewer_scene_base::shader_constants::SurfaceClock,
-    retained: viewer_scene_base::shader_scene::Program,
+    clock: viewer_gpu::shader_constants::SurfaceClock,
+    retained: viewer_gpu::shader_scene::Program,
     pipeline: Arc<gpu::Pipeline>,
     stencil_reference: u32,
 }
@@ -98,8 +98,8 @@ impl Compiled {
             let pipeline = gpu::Cache::default()
                 .get_pass(device, &selection, &state, &pass)
                 .map_err(refuse)?;
-            viewer_scene_base::shader_constants::scene(&pipeline).map_err(refuse)?;
-            let retained = viewer_scene_base::shader_scene::Program::new(
+            viewer_gpu::shader_constants::scene(&pipeline).map_err(refuse)?;
+            let retained = viewer_gpu::shader_scene::Program::new(
                 &selection,
                 &pass.vertices,
                 &state,
@@ -107,7 +107,7 @@ impl Compiled {
                 &program.depth_stencil(technique),
             );
             Ok(Self {
-                clock: viewer_scene_base::shader_constants::SurfaceClock::scene(&compiled),
+                clock: viewer_gpu::shader_constants::SurfaceClock::scene(&compiled),
                 retained,
                 pipeline,
                 stencil_reference,
@@ -200,7 +200,7 @@ impl Straits {
         targets: &Targets,
         frames: &[&[u8]],
         snow_mud_and_intel: [&wgpu::TextureView; 2],
-        retained: Option<&RefCell<viewer_scene_base::shader_scene::State>>,
+        retained: Option<&RefCell<viewer_gpu::shader_scene::State>>,
         visible: bool,
     ) -> io::Result<()> {
         let compiled = self
@@ -244,7 +244,7 @@ impl Straits {
         if !visible {
             return Ok(());
         }
-        let mut pass = viewer_scene_base::shader_scene::surface_pass(
+        let mut pass = viewer_gpu::shader_scene::surface_pass(
             encoder,
             targets,
             "compiled straits",

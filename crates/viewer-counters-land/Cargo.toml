@@ -15,7 +15,6 @@ bench = false
 content-reader-gui.workspace = true
 content-reader-map.workspace = true
 viewer-counter-kit.workspace = true
-viewer-counters-naval.workspace = true
 viewer-foundation.workspace = true
 viewer-gpu.workspace = true
 viewer-native-gui.workspace = true

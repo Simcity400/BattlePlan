@@ -1,4 +1,5 @@
 pub mod buildings;
+pub mod color_list;
 pub mod copy_index;
 pub mod dirty;
 pub mod identities;
@@ -16,6 +17,8 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 pub use paged::{PAGE_ITEMS, Paged};
+
+pub const SNOW_MUD_BLOCK: u32 = 4;
 
 pub const CONTRACT: &str = "map-display/fog-weather/v1";
 

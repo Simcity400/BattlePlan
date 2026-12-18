@@ -9,9 +9,8 @@ use viewer_gpu::province_map::ProvinceMap;
 use viewer_gpu::province_schedule::{FrameRestore, ProvinceFrame, Shared};
 use viewer_runtime::unit_handle::Unit;
 
-use viewer_buildings::map_buildings::BuildingHistory;
-use viewer_scene_base::mesh_budget::Budget;
-use viewer_models::{ModelField, ModelInstance};
+use viewer_scene_base::mesh_budget::{Budget, Interleaved};
+use viewer_models::{ModelField, ModelInstance, ModelLibrary};
 use viewer_gpu::{camera::Camera, province_schedule::Update};
 use viewer_unit_reads::model_admission::Gates;
 
@@ -22,6 +21,21 @@ use provinces::Provinces;
 pub use naval::Sources as NavalSources;
 
 pub const MESH_FORWARD_OFFSET: f32 = std::f32::consts::FRAC_PI_2;
+
+pub const UNIT_TILE: f32 = 128.0;
+
+#[derive(Clone, Copy)]
+pub struct ModelSet<'a> {
+    pub library: &'a std::sync::RwLock<ModelLibrary>,
+    pub gates: Gates,
+    pub bounds: &'a Arc<BTreeMap<u32, [f32; 4]>>,
+}
+
+impl ModelSet<'_> {
+    pub fn library(&self) -> std::sync::RwLockReadGuard<'_, ModelLibrary> {
+        self.library.read().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -1066,16 +1080,15 @@ impl History {
         self.held_walks = if held == 0 { 0 } else { self.held_walks + 1 };
     }
 
-    #[expect(clippy::too_many_arguments, reason = "the camera and viewport, the time and gates, the limit, the building history and the province frame")]
-    pub fn update_models_with_frame(
+    #[expect(clippy::too_many_arguments, reason = "the camera and viewport, the time and gates, the limit, the building frame and the province frame")]
+    pub fn update_models_with_frame<B: Interleaved<Placed = (usize, ModelInstance)>>(
         &mut self,
         camera: Camera,
         viewport: [u32; 2],
         time: f32,
         gates: Gates,
         limit: i32,
-        buildings: &mut BuildingHistory,
-        buildings_enabled: bool,
+        buildings: impl FnOnce(f32, bool) -> B,
         frame: Option<&ProvinceFrame>,
     ) -> FrameModels {
         let _update_span = viewer_runtime::profiling::span("step_update_models");
@@ -1083,7 +1096,7 @@ impl History {
             self.prepare_province_bounds();
         }
         let building_time = self.building_time.take().unwrap_or(time);
-        let mut buildings = buildings.frame(camera, viewport, building_time, buildings_enabled, self.steady);
+        let mut buildings = buildings(building_time, self.steady);
         use viewer_runtime::frame_budget;
         let admission = frame_budget::actors_admission();
         if matches!(admission, Some(frame_budget::ActorsAdmission::Deadline(_)))

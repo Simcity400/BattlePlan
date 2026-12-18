@@ -15,16 +15,7 @@ use viewer_gpu::{
 };
 use viewer_scene_base::post::PostAssets;
 
-pub struct AssetBitmaps {
-    pub heightmap: Arc<IndexedImage>,
-    pub rivers: Arc<IndexedImage>,
-    pub trees: Arc<IndexedImage>,
-    pub perm_snow: Arc<[bool]>,
-    pub spawn_city: Arc<viewer_gpu::province_map::BitMask>,
-    pub atlas_of_palette: [u8; 256],
-    pub terrain_indices: content_reader_image::Bytes,
-    pub warnings: Vec<String>,
-}
+pub use viewer_gpu::asset_bitmaps::AssetBitmaps;
 
 pub fn load_asset_bitmaps(
     products: Option<&map_content::loader::Loader>,
@@ -172,7 +163,7 @@ pub fn load_with_products_and_bitmaps(
                     h.finish(),
                     |stack| {
                         let mut lines = Vec::new();
-                        viewer_scene_base::shader_sources::check(stack, &mut lines).map(|()| lines)
+                        viewer_gpu::shader_sources::check(stack, &mut lines).map(|()| lines)
                     },
                 )
             })
@@ -236,7 +227,7 @@ pub fn load_with_products_and_bitmaps(
                 })
             })
         });
-        let shadow_blur = shader("shadow blur shader", viewer_scene_base::shadow_blur::load)?;
+        let shadow_blur = shader("shadow blur shader", viewer_gpu::shadow_blur::load)?;
         Ok((
             content_reader_layers::parallel::join(h_audit)?,
             content_reader_layers::parallel::join(h_arrows)?,

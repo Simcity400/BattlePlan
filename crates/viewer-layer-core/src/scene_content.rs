@@ -90,7 +90,7 @@ pub struct SceneContent {
     pub map_defines: viewer_gpu::camera::MapDefines,
     pub assets: Arc<viewer_world::scene_content::MapAssets>,
     pub border_meshes: Arc<viewer_borders::borders::BorderMeshes>,
-    pub counters: Arc<viewer_counters::counters::CounterContent>,
+    pub counters: Arc<dyn std::ops::Deref<Target = viewer_counter_kit::CounterMap> + Send + Sync>,
     pub radar_centers: viewer_aircraft::radar_symbols::Centers,
     pub map_buildings: viewer_runtime::deferred::Deferred<io::Result<viewer_buildings::map_buildings::MapBuildingAssets>>,
     pub building_shrink_distance: f32,

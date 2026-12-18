@@ -30,7 +30,6 @@ shader-pipeline.workspace = true
 viewer-foundation.workspace = true
 viewer-gpu.workspace = true
 viewer-runtime.workspace = true
-viewer-unit-reads.workspace = true
 
 [lints]
 workspace = true

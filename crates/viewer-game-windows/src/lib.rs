@@ -4,7 +4,7 @@ use content_reader_layers::ResolvedLayers;
 use content_reader_localisation::localisation::{self, Localisation, Piece, pieces};
 use replay_data::rows::TableId;
 use replay_frame::frame::DecodedFrame;
-use viewer_playback_support::reader_frames::{Framed, Frames};
+use playback_frames::{Framed, Frames};
 use eframe::wgpu;
 use serde::{Deserialize, Serialize};
 use std::{

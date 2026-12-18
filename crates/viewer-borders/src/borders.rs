@@ -1,6 +1,6 @@
 use std::{collections::HashMap, io};
 
-use viewer_scene_base::line_lod;
+use viewer_gpu::line_lod;
 
 use viewer_gpu::province_map::{HeightField, ProvinceMap};
 
