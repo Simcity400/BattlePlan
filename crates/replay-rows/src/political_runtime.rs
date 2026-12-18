@@ -1,4 +1,5 @@
 use super::*;
+use crate::value::value_struct;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -19,7 +20,7 @@ opaque_value!(PoliticalRuntimeScalars);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use replay_rows::{codec::Decoder, value::Value};
+    use crate::{codec::Decoder, value::Value};
     #[test]
     fn runtime_scalars_exact_signed_values_refusal_and_freshness_round_trip() {
         let values = PoliticalRuntimeScalars {
