@@ -1,5 +1,5 @@
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[derive(replay_spool::Spooled)]
+#[derive(replay_spool_derive::Spooled)]
 pub struct StrategicRedeploymentInputs {
     pub country_modifier: i64,
     pub state_modifier: Option<i64>,
@@ -15,7 +15,7 @@ impl StrategicRedeploymentInputs {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[derive(replay_spool::Spooled)]
+#[derive(replay_spool_derive::Spooled)]
 pub enum StrategicActionFailure {
     Owner,
     CountryModifier,
@@ -39,7 +39,7 @@ impl StrategicActionFailure {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[derive(replay_spool::Spooled)]
+#[derive(replay_spool_derive::Spooled)]
 pub enum StrategicAction {
     #[default]
     Unreached,

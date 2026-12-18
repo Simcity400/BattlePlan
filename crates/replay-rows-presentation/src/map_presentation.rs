@@ -439,15 +439,6 @@ pub struct FleetCounterInputRow {
 typed_codec!(FleetCounterInputRow, 64, |r| r.fleet as u128, |k| Self { fleet: k as u64, ..Default::default() },
  { 0 => (red): U32, 1 => (green): U32, 2 => (blue): U32, 3 => (alpha): U32, 4 => (mission_region_count): I32, 5 => (task_forces): U64List, 6 => (mission_regions): Opaque }, |_r| Ok(()));
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
-pub struct ZeroSubjectInputs {
-    pub relation_type: Option<u32>,
-    pub parties: Option<[Option<u32>; 2]>,
-}
-value_struct!(ZeroSubjectInputs { relation_type: Option<u32>, parties: Option<[Option<u32>; 2]> });
-impl OpaqueValue for ZeroSubjectInputs {}
-
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ManpowerReferences(Option<std::sync::Arc<Vec<u64>>>);

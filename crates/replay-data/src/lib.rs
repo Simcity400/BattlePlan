@@ -2,11 +2,10 @@
 pub mod cadence;
 #[doc(hidden)]
 pub mod checkpoint;
-pub use replay_rows::{codec, display, fixed_point};
+pub use replay_rows::{codec, day_night, display, fixed_point};
 pub use replay_rows_events::event_feed_rows;
 pub use replay_rows_land::naval_trees;
 pub use replay_rows_weather::temperature;
-pub use replay_rows_world::day_night;
 pub mod country_flags;
 pub mod format;
 pub mod identity;
@@ -16,34 +15,36 @@ pub mod measurement;
 pub mod military_aid;
 #[doc(hidden)]
 pub mod ops {
-    pub use replay_tables_economy::*;
-    pub use replay_tables_world::*;
-    pub use replay_tables_events::*;
-    pub use replay_tables_air::*;
-    pub use replay_tables_naval::*;
-    pub use replay_tables_weather::*;
-    pub use replay_tables_land::*;
-    pub use replay_tables_presentation::*;
-    pub use replay_tables_wars::*;
-    pub use replay_tables_derived::*;
+    pub use replay_rows_economy::ops::*;
+    pub use replay_rows_world::ops::*;
+    pub use replay_rows_events::ops::*;
+    pub use replay_rows_air::ops::*;
+    pub use replay_rows_naval::ops::*;
+    pub use replay_rows_weather::ops::*;
+    pub use replay_rows_land::ops::*;
+    pub use replay_rows_presentation::ops::*;
+    pub use replay_rows_wars::ops::*;
+    pub use replay_rows_derived::ops::*;
     pub use replay_rows_projects::ops::*;
     pub use replay_rows_intelligence::ops::*;
     pub use replay_rows_politics::ops::*;
-    #[cfg(feature = "test-support")]
     pub mod fixtures {
-        pub use replay_tables_economy::fixtures::*;
-        pub use replay_tables_world::fixtures::*;
-        pub use replay_tables_events::fixtures::*;
-        pub use replay_tables_air::fixtures::*;
-        pub use replay_tables_naval::fixtures::*;
-        pub use replay_tables_weather::fixtures::*;
-        pub use replay_tables_land::fixtures::*;
-        pub use replay_tables_presentation::fixtures::*;
-        pub use replay_tables_wars::fixtures::*;
-        pub use replay_tables_derived::fixtures::*;
-        pub use replay_rows_projects::ops::fixtures::*;
-        pub use replay_rows_intelligence::ops::fixtures::*;
-        pub use replay_rows_politics::ops::fixtures::*;
+        #[cfg(feature = "test-support")]
+        pub use {
+            replay_rows_economy::ops::fixtures::*,
+            replay_rows_world::ops::fixtures::*,
+            replay_rows_events::ops::fixtures::*,
+            replay_rows_air::ops::fixtures::*,
+            replay_rows_naval::ops::fixtures::*,
+            replay_rows_weather::ops::fixtures::*,
+            replay_rows_land::ops::fixtures::*,
+            replay_rows_presentation::ops::fixtures::*,
+            replay_rows_wars::ops::fixtures::*,
+            replay_rows_derived::ops::fixtures::*,
+            replay_rows_projects::ops::fixtures::*,
+            replay_rows_intelligence::ops::fixtures::*,
+            replay_rows_politics::ops::fixtures::*,
+        };
     }
 }
 pub mod rows;

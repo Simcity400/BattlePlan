@@ -1,5 +1,5 @@
 [package]
-name = "replay-tables-derived"
+name = "replay-spool-core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -7,16 +7,9 @@ publish.workspace = true
 license.workspace = true
 
 [lib]
+doctest = false
 test = false
 bench = false
-doctest = false
-
-[features]
-test-support = ["replay-rows-derived/test-support"]
-
-[dependencies]
-replay-rows.workspace = true
-replay-rows-derived.workspace = true
 
 [lints]
 workspace = true

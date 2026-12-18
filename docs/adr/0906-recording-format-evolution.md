@@ -18,6 +18,6 @@ The current layout keeps the position of every field that is no longer captured.
 
 Retired tables keep their identifiers and type framing reserved and are refused by name in every recording, for example "NavalMineLevels is retired and no longer recorded". This covers the reserved transport and nearest-base tables and `PowerSpendTotals`.
 
-The table registry points to typed operations compiled by the table owners. The replay table crates each compile one partition to avoid instantiating every table's operations in the same crate. The dispatch is once per table and operation, with the row loop inside the typed function.
+The table registry points to typed operations compiled by the table owners. Each row crate compiles the operations of its own tables, so no crate instantiates every table's operations. The dispatch is once per table and operation, with the row loop inside the typed function.
 
 [Packet codec](../../crates/replay-rows/src/extended_rows/packet_hour.rs) · [Retired row fields](../../crates/replay-rows/src/rows/retired.rs) · [Reserved split rows](../../crates/replay-rows-naval/src/reserved_split.rs) · [Table operations](../../crates/replay-rows/src/rows/ops.rs)

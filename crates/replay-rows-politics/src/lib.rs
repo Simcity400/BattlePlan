@@ -3,8 +3,6 @@ use replay_rows::codec::{Decoder, invalid_static as invalid, put_varint};
 use replay_rows::rows::*;
 use replay_rows::typed_codec;
 use replay_rows::{opaque_value, value_struct};
-use replay_rows_presentation::*;
-use replay_rows_world::*;
 use std::io;
 
 #[cfg(any(test, feature = "test-support"))]

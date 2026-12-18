@@ -1,5 +1,5 @@
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[derive(replay_spool::Spooled)]
+#[derive(replay_spool_derive::Spooled)]
 pub struct AirInputs {
     pub reached: bool,
     pub mission_first: u32,

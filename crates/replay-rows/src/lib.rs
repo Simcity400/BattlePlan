@@ -1,6 +1,7 @@
 #[doc(hidden)]
 pub mod checkpoint;
 pub mod codec;
+pub mod day_night;
 pub mod display;
 #[doc(hidden)]
 pub mod event_feed_values;

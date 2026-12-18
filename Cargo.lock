@@ -6032,7 +6032,8 @@ dependencies = [
 name = "game-base"
 version = "0.1.0"
 dependencies = [
- "replay-spool",
+ "replay-spool-core",
+ "replay-spool-derive",
 ]
 
 [[package]]
@@ -9430,16 +9431,6 @@ dependencies = [
  "replay-rows-weather",
  "replay-rows-world",
  "replay-spool",
- "replay-tables-air",
- "replay-tables-derived",
- "replay-tables-economy",
- "replay-tables-events",
- "replay-tables-land",
- "replay-tables-naval",
- "replay-tables-presentation",
- "replay-tables-wars",
- "replay-tables-weather",
- "replay-tables-world",
  "serde",
 ]
 
@@ -9483,7 +9474,8 @@ name = "replay-identity"
 version = "0.1.0"
 dependencies = [
  "engine-allocation",
- "replay-spool",
+ "replay-spool-core",
+ "replay-spool-derive",
 ]
 
 [[package]]
@@ -9618,8 +9610,6 @@ dependencies = [
  "game-base",
  "replay-rows",
  "replay-rows-land",
- "replay-rows-weather",
- "replay-rows-world",
  "replay-spool",
 ]
 
@@ -9642,8 +9632,6 @@ dependencies = [
  "engine-allocation",
  "replay-rows",
  "replay-rows-politics",
- "replay-rows-presentation",
- "replay-rows-world",
  "replay-spool",
 ]
 
@@ -9654,9 +9642,7 @@ dependencies = [
  "engine-allocation",
  "engine-reference-values",
  "replay-rows",
- "replay-rows-land",
  "replay-rows-presentation",
- "replay-rows-world",
  "replay-spool",
 ]
 
@@ -9689,7 +9675,6 @@ dependencies = [
  "game-base",
  "replay-rows",
  "replay-rows-weather",
- "replay-rows-world",
  "replay-spool",
  "weather-period",
 ]
@@ -9699,7 +9684,6 @@ name = "replay-rows-world"
 version = "0.1.0"
 dependencies = [
  "engine-allocation",
- "game-base",
  "replay-rows",
  "replay-rows-world",
  "replay-spool",
@@ -9723,92 +9707,17 @@ dependencies = [
 name = "replay-spool"
 version = "0.1.0"
 dependencies = [
+ "replay-spool-core",
  "replay-spool-derive",
 ]
 
 [[package]]
+name = "replay-spool-core"
+version = "0.1.0"
+
+[[package]]
 name = "replay-spool-derive"
 version = "0.1.0"
-
-[[package]]
-name = "replay-tables-air"
-version = "0.1.0"
-dependencies = [
- "replay-rows",
- "replay-rows-air",
-]
-
-[[package]]
-name = "replay-tables-derived"
-version = "0.1.0"
-dependencies = [
- "replay-rows",
- "replay-rows-derived",
-]
-
-[[package]]
-name = "replay-tables-economy"
-version = "0.1.0"
-dependencies = [
- "replay-rows",
- "replay-rows-economy",
-]
-
-[[package]]
-name = "replay-tables-events"
-version = "0.1.0"
-dependencies = [
- "replay-rows",
- "replay-rows-events",
-]
-
-[[package]]
-name = "replay-tables-land"
-version = "0.1.0"
-dependencies = [
- "replay-rows",
- "replay-rows-land",
-]
-
-[[package]]
-name = "replay-tables-naval"
-version = "0.1.0"
-dependencies = [
- "replay-rows",
- "replay-rows-naval",
-]
-
-[[package]]
-name = "replay-tables-presentation"
-version = "0.1.0"
-dependencies = [
- "replay-rows",
- "replay-rows-presentation",
-]
-
-[[package]]
-name = "replay-tables-wars"
-version = "0.1.0"
-dependencies = [
- "replay-rows",
- "replay-rows-wars",
-]
-
-[[package]]
-name = "replay-tables-weather"
-version = "0.1.0"
-dependencies = [
- "replay-rows",
- "replay-rows-weather",
-]
-
-[[package]]
-name = "replay-tables-world"
-version = "0.1.0"
-dependencies = [
- "replay-rows",
- "replay-rows-world",
-]
 
 [[package]]
 name = "retour"

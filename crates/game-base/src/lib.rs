@@ -1,3 +1,5 @@
+extern crate replay_spool_core as replay_spool;
+
 pub mod acclimatization;
 pub mod air_participants;
 pub mod air_power;

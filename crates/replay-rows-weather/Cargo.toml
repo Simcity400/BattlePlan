@@ -10,10 +10,9 @@ license.workspace = true
 doctest = false
 
 [features]
-test-support = ["replay-rows/test-support", "replay-rows-world/test-support"]
+test-support = ["replay-rows/test-support"]
 
 [dependencies]
-replay-rows-world.workspace = true
 weather-period.workspace = true
 game-base.workspace = true
 replay-rows.workspace = true

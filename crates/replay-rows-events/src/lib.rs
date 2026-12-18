@@ -15,3 +15,13 @@ mod map_events;
 mod nuclear;
 mod nuclear_rows;
 pub use nuclear_rows::*;
+
+#[doc(hidden)]
+pub mod ops {
+    use super::*;
+    replay_rows::row_ops! {
+        EventFeedHistory => EventFeedHistoryRow,
+        NuclearStrikes => NuclearStrikeRow,
+        MapEvents => MapEventsRow,
+    }
+}

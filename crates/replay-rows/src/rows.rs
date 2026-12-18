@@ -1952,6 +1952,36 @@ pub use air_history_channels::*;
 #[path = "shared_rows.rs"]
 mod shared_rows;
 pub use shared_rows::*;
+#[path = "attack_inputs.rs"]
+mod attack_inputs;
+pub use attack_inputs::*;
+#[path = "unit_combat_references.rs"]
+mod unit_combat_references;
+pub use unit_combat_references::*;
+#[path = "political_runtime.rs"]
+mod political_runtime;
+pub use political_runtime::*;
+#[path = "selected_routes.rs"]
+mod selected_routes;
+pub use selected_routes::*;
+#[path = "railway_inputs.rs"]
+mod railway_inputs;
+pub use railway_inputs::*;
+#[path = "naval_modifier_trees.rs"]
+mod naval_modifier_trees;
+pub use naval_modifier_trees::*;
+#[path = "sunk_ship.rs"]
+mod sunk_ship;
+pub use sunk_ship::*;
+#[path = "division_templates.rs"]
+mod division_templates;
+pub use division_templates::*;
+#[path = "unit_supply.rs"]
+mod unit_supply;
+pub use unit_supply::*;
+#[path = "zero_subject.rs"]
+mod zero_subject;
+pub use zero_subject::*;
 
 #[cfg(any(test, feature = "capture", feature = "test-support"))]
 pub mod capture;
