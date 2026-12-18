@@ -1764,7 +1764,10 @@ fn format_3_key_major_bytes_codecs_roundtrip_merge_and_chunk_filter() {
     for col in 0..4 {
         let col_idx = column_of(&dir, table, Field::Value(col as u16));
         let entry0 = file.epoch_entry(&dir, table, col_idx, 0).expect("entry0").expect("present");
-        let raw0 = file.section(&entry0.parts[0].extent).expect("raw epoch");
+        let part = &entry0.parts[0];
+        let mut raw0 = Vec::new();
+        file.read_part_extent_into(&part.extent, part.slot, &mut raw0)
+            .expect("raw epoch");
         let snap_range = crate::epoch::head_snapshot_range(&raw0).expect("snap range");
         assert_eq!(raw0[snap_range.end], 3, "col {col} must use RUN_KEY_MAJOR_BYTES");
         assert_eq!(raw0[snap_range.end + 1], expected_sub[col], "col {col} must exercise expected bytes sub-codec");

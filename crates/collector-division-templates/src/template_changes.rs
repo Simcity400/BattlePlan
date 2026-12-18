@@ -727,29 +727,14 @@ unsafe extern "system-unwind" fn set_template_unit_type(
     third: usize,
     fourth: usize,
 ) -> usize {
-    let original: NativeFunction =
-        unsafe { std::mem::transmute(ORIGINAL[UNIT_TYPE_SITE].load(Ordering::Acquire)) };
-    let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
-    if !collector_timing::capture_gate::is_running()
-        && first.checked_sub(DATA).is_some_and(|p| p != 0)
-        && first
-            .checked_add(
-                engine_native::creferenced_division_template::UNIT_TYPE_OVERRIDE - DATA,
-            )
-            .and_then(|at| engine_native_memory::read::<u32>(&memory, at))
-            == Some(second as u32)
-    {
-        WATCHES.calls.increment(UNIT_TYPE_SITE);
-        WATCHES
-            .unchanged_unit_type_writes
-            .fetch_add(1, Ordering::Relaxed);
-        return unsafe { original(first, second, third, fourth) };
-    }
     let timing = collector_timing::hook_timing::enter(
         collector_timing::hook_timing::Family::TemplateChanges,
     );
     let running = ManuallyDrop::new(WATCHES.registry.running());
+    let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
     let notification = ManuallyDrop::new(WATCHES.unit_type_notification(&memory, first, second));
+    let original: NativeFunction =
+        unsafe { std::mem::transmute(ORIGINAL[UNIT_TYPE_SITE].load(Ordering::Acquire)) };
     let result = timing.original(|| unsafe { original(first, second, third, fourth) });
     drop(ManuallyDrop::into_inner(notification));
     drop(ManuallyDrop::into_inner(running));

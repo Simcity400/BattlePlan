@@ -36,6 +36,25 @@ fn apply(pipeline: &Pipeline, budget: &mut Budget, now: u64, native: &AtomicU32)
 }
 
 #[test]
+fn an_empty_frame_pool_runs_the_pipeline_at_normal_priority_during_capture() {
+    let pipeline = fixture(true);
+    let _callback = pipeline.callback();
+    let mut budget = Budget::default();
+    let pressure = budget.wanted(pipeline.pressure(), 0);
+    for role in [Role::Decode, Role::Spool, Role::Helper(0)] {
+        assert_eq!(
+            priority(for_role(pressure, role.slot())),
+            THREAD_PRIORITY_NORMAL
+        );
+    }
+    pipeline.publish();
+    assert_eq!(
+        priority(for_role(pipeline.pressure(), Role::Spool.slot())),
+        THREAD_PRIORITY_BELOW_NORMAL
+    );
+}
+
+#[test]
 fn every_final_read_registration_and_syscall_race_retries_off_callback() {
     for boundary in [
         Boundary::WriterRegistered,
