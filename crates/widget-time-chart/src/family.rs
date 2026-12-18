@@ -728,7 +728,7 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
     let tip = card(&said);
     let _ = ranged;
     let wanted = [on, model.spec().followed.as_ref()];
-    let placed = pinned(&tip.lines(), l.tip_rows, |part| wanted.iter().flatten().any(|key| key.as_str() == part));
+    let placed = pinned(&tip.listed(l.tip_list), l.tip_rows, |part| wanted.iter().flatten().any(|key| key.as_str() == part));
     if placed.is_empty() {
         return Some(tip);
     }
@@ -750,13 +750,11 @@ fn pinned(printed: &[TipRow], most: usize, wanted: impl Fn(&str) -> bool) -> Vec
             }
         }
     }
-    let pulled: Vec<&(Arc<str>, usize, usize)> = groups.iter().filter(|group| group.1 + group.2 > last && wanted(&group.0)).collect();
-    if pulled.is_empty() {
-        return Vec::new();
-    }
-    let need: usize = pulled.iter().map(|group| group.2).sum();
+    let pulled: Vec<&(Arc<str>, usize, usize)> = groups.iter().filter(|group| group.1 >= last && wanted(&group.0)).collect();
+    let Some(final_pull) = pulled.last() else { return Vec::new() };
+    let need = pulled.iter().map(|group| group.2).sum::<usize>() + 1 - final_pull.2;
     let head = groups.first().map_or(0, |group| group.1);
-    let mut kept: Vec<&(Arc<str>, usize, usize)> = groups.iter().filter(|group| group.1 + group.2 <= last).collect();
+    let mut kept: Vec<&(Arc<str>, usize, usize)> = groups.iter().filter(|group| group.1 < last).collect();
     while head + kept.iter().map(|group| group.2).sum::<usize>() + need > last
         && let Some(at) = kept.iter().rposition(|group| !wanted(&group.0))
     {

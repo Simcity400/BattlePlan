@@ -306,6 +306,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         months: None,
         playback,
         tip_rows: usize::try_from(cx.styles.chrome.tooltip_rows_count).unwrap_or(usize::MAX),
+        tip_list: usize::try_from(cx.styles.chrome.tooltip_list_count).unwrap_or(usize::MAX),
         paints,
         panels: Some(place),
         value_slot: (Vec::new(), 0.0),
