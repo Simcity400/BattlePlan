@@ -857,6 +857,10 @@ fn full_fits(m: &MatrixModel, rows: (usize, usize), column: &str, cw: f32, cx: &
     })
 }
 
+pub(super) fn cell_opacity(ramp: crate::Ramp, cx: &Ctx<'_>) -> f32 {
+    if ramp == crate::Ramp::Diverging { cx.styles.heat_matrix.diverging_opacity } else { 1.0 }
+}
+
 fn cell_label(cf: &CellFacts<'_>, look: &CellLook, rect: Rect, frame: &Frame<'_>, compact: bool, cx: &Ctx<'_>) -> Option<((f32, ShapedText, Color), String)> {
     let st = &cx.styles.heat_matrix;
     if rect.width() < st.cell_text_min_width || rect.height() < st.cell_text_min_height {
@@ -875,7 +879,9 @@ fn cell_label(cf: &CellFacts<'_>, look: &CellLook, rect: Rect, frame: &Frame<'_>
         return None;
     };
     let fill: Color = cx.tokens.ramp(legend::kind_of(frame.census.span.ramp)).at(t.from).into();
-    let ink = readable_on(fill, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark));
+    let ground = cx.ink(scene_style::ColourRole::SurfaceCanvas);
+    let shade = widget_core::ctx::mix(ground, fill, cell_opacity(frame.census.span.ramp, cx));
+    let ink = readable_on(shade, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark));
     let shaped = cx.shape(&text, font, None);
     let tx = (rect.x0 + f32::midpoint(rect.width(), -shaped.width)).round();
     Some(((tx, shaped, ink), text))

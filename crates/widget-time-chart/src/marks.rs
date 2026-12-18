@@ -440,6 +440,10 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
     let slots = declare_all(l, cx, out);
     let plot = l.plot;
     let stamps = &l.stamps;
+    if let Some(text) = &l.headline {
+        let y = plot.y0 - cx.styles.time_chart.rule_label_gap - text.descent;
+        out.b.text(Key::of((l.stacked.ns, "headline")), Point::new(plot.x0, y.round()), text, cx.ink(cx.styles.time_chart.value_ink));
+    }
     out.group(Key::of((l.stacked.ns, "g", "ticks")), stamps.ticks, |out| ticks(l, &slots.ticks, cx, out));
     out.b.set_clip(slots.clip);
     if let Some(slot) = slots.overlays {

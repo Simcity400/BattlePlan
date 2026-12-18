@@ -969,6 +969,7 @@
    "cellTextMinWidth",
    "cellTextMinHeight",
    "cellFontMinHeight",
+   "divergingOpacity",
    "nameFont",
    "headFont",
    "cellFont",

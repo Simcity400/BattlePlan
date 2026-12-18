@@ -84,7 +84,12 @@ impl Moment<'_> {
     }
 
     fn title(&self) -> TextValue {
-        self.title.map_or_else(|| TextValue::NotApplicable(widget_core::Reason::new("The moment names no title").expect("fixed reason")), |w| w.name.clone())
+        let Some(title) = self.title else { return TextValue::NotApplicable(widget_core::Reason::new("The moment names no title").expect("fixed reason")) };
+        let prefix = scene_marks::Unrecorded::Adjective.token();
+        match title.name.text().and_then(|s| s.as_str().strip_prefix(prefix)) {
+            Some(rest) if rest.starts_with(char::is_whitespace) && !rest.trim().is_empty() => title.name.relabelled(rest.trim_start().to_owned()),
+            _ => title.name.clone(),
+        }
     }
 
     fn title_flag(&self) -> Option<&Art> {
@@ -170,11 +175,13 @@ pub fn heights(model: &TableModel, order: &Ordered, width: f32, density: Density
     let st = &cx.styles.table;
     let band = band_height(feed, width, density, cx);
     let row_h = st.row_height.get(density);
+    let grouped = feed == Feed::Day && density != Density::Compact && width < st.feed_wide_min;
     let mut out = vec![row_h; order.lines.len()];
     for span in &order.panes {
         for i in span.start as usize..(span.end as usize).min(out.len()) {
             let l = &order.lines[i];
             out[i] = match l.kind {
+                LineKind::Row if grouped && new_day(model, order, i, span.start as usize) => band + line_h(TypeRole::Label, cx) + st.subject_gap,
                 LineKind::Row => band,
                 LineKind::Gap(from, _) if crate::layout::is_marker(model, from) => cx.styles.table.marker_row_height,
                 LineKind::Gap(..) => row_h,
@@ -229,27 +236,38 @@ impl Pen<'_, '_> {
 }
 
 #[expect(clippy::too_many_arguments, reason = "a feed row is drawn from its line, its place and its look")]
-pub fn row_marks(model: &TableModel, order: &Ordered, (line, start, cued): (usize, usize, bool), hovered: bool, x0: f32, width: f32, density: Density, cx: &Ctx<'_>, (marks, areas, said): (&mut Vec<(u16, Mark)>, &mut Vec<(TableTarget, Rect)>, &mut widget_core::tooltip::Seen)) {
+pub fn row_marks(model: &TableModel, order: &Ordered, (line, start, cued): (usize, usize, bool), hovered: bool, band: Rect, density: Density, cx: &Ctx<'_>, (marks, areas, said): (&mut Vec<(u16, Mark)>, &mut Vec<(TableTarget, Rect)>, &mut widget_core::tooltip::Seen)) {
     let Some(feed) = of(model) else { return };
     let st = &cx.styles.table;
     let c = Cols::of(model);
     let l = &order.lines[line];
     let r = l.row as usize;
     let m = moment(model, c, r);
-    let x1 = x0 + width;
     let mut pen = Pen { marks, said, cx };
-    let band_h = band_height(feed, width, density, cx);
-    let band = Rect::new(x0, 0.0, x1, band_h);
     if hovered {
         pen.marks.push((ROW, Mark::Band { rect: band, role: st.hover_band }));
     }
     areas.push((TableTarget::Row(m.key.clone()), band));
     match feed {
-        Feed::Day => day_row(&m, band, (new_day(model, order, line, start), cued, crate::layout::row_acts(model, r, cx)), &mut pen),
+        Feed::Day => {
+            let group = density != Density::Compact && band.width() < st.feed_wide_min;
+            let mut entry = band;
+            if group {
+                entry.y0 = (band.y1 - st.row_height.get(density)).max(band.y0);
+                if entry.y0 - band.y0 >= line_h(TypeRole::Label, cx) {
+                    let date = format_day(m.hour);
+                    let label = cx.fit_label(&date, TypeRole::Label, band.width());
+                    let label = pen.said(widget_core::tooltip::Of::field(FACT_DAY), date, label);
+                    pen.text(band.x0, band.y0, entry.y0 - band.y0, label, cx.ink(st.tertiary_ink));
+                }
+            }
+            let day = (!group).then(|| new_day(model, order, line, start));
+            day_row(&m, entry, (day, cued, hovered && crate::layout::row_acts(model, r, cx)), &mut pen);
+        }
         Feed::Cards => card_row(&m, band, density, &mut pen),
     }
     if st.show_dividers {
-        pen.rule(x0, x1, band.y1);
+        pen.rule(band.x0, band.x1, band.y1);
     }
 }
 
@@ -330,20 +348,22 @@ fn chosen_marks(pen: &mut Pen<'_, '_>, m: &Moment<'_>, x: f32, room: f32, top: f
     pen.text(tx, top, height, t, pen.cx.ink(st.secondary_ink));
 }
 
-fn day_row(m: &Moment<'_>, band: Rect, (new_day, cued, acts): (bool, bool, bool), pen: &mut Pen<'_, '_>) {
+fn day_row(m: &Moment<'_>, band: Rect, (date, cued, acts): (Option<bool>, bool, bool), pen: &mut Pen<'_, '_>) {
     let cx = pen.cx;
     let st = &cx.styles.table;
     let size = size(band.width(), cx);
     let (top, h) = (band.y0, band.height());
     let mut x = band.x0;
     let day_w = date_width(size, cx);
-    if new_day {
+    if date == Some(true) {
         let said = date_column(m.hour, size);
         let t = cx.fit_label(&said, TypeRole::Label, day_w);
         let t = pen.said(widget_core::tooltip::Of::field(FACT_DAY), said, t);
         pen.text(x, top, h, t, cx.ink(st.secondary_ink));
     }
-    x += day_w + st.feed_part_gap;
+    if date.is_some() {
+        x += day_w + st.feed_part_gap;
+    }
     lead_mark(pen, m, Rect::from_size(x, top + f32::midpoint(h, -st.flag_h), st.flag_w, st.flag_h));
     x += st.flag_w + st.feed_part_gap;
     let mut right = band.x1;
@@ -378,14 +398,6 @@ fn day_row(m: &Moment<'_>, band: Rect, (new_day, cued, acts): (bool, bool, bool)
         let cx0 = right - col;
         chosen_marks(pen, m, cx0, col, top, h);
         right = cx0 - st.feed_part_gap;
-    } else if m.chosen.is_some() {
-        let title = m.title();
-        let need = cx.text.width(&words(&title), &cx.ty(st.name_font)) + st.feed_part_gap + st.feed_part_gap;
-        let spare = right - x - need;
-        if spare >= st.feed_chosen_min_width {
-            chosen_marks(pen, m, right - spare, spare, top, h);
-            right -= spare;
-        }
     }
     title_marks(pen, m, x, (right - x).max(0.0), top, h);
     if m.war() && target_x >= x {

@@ -209,6 +209,7 @@ pub struct LegendEntry {
     pub hidden: bool,
     pub size: Option<f64>,
     pub art: Option<crate::Art>,
+    pub flag_name: Option<String>,
     pub folded: Vec<crate::TipRow>,
     pub folded_ids: Vec<Arc<str>>,
 }
@@ -247,7 +248,11 @@ pub use crate::legend_toggle::{FEWER, MORE, more_label};
 
 fn swatch_room(e: &LegendEntry, cx: &Ctx<'_>) -> f32 {
     let l = &cx.styles.legend;
-    if e.pattern == Pattern::Words { 0.0 } else { l.swatch + l.swatch_gap }
+    if e.pattern == Pattern::Words {
+        return 0.0;
+    }
+    let flag = if e.flag_name.is_some() { cx.styles.table.flag_w + l.swatch_gap } else { 0.0 };
+    l.swatch + l.swatch_gap + flag
 }
 
 fn entry_width(e: &LegendEntry, font: &scene_style::TypeStyle, cx: &Ctx<'_>) -> f32 {
@@ -367,7 +372,7 @@ pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, na
     let hidden = &rank[kept.len()..];
     let rows = hidden.iter().map(|&i| {
         let entry = &entries[i];
-        legend_row(&entry.label, Some(entry.sample(cx)), entry.art.clone())
+        legend_row(crate::legend_toggle::spoken(entry), Some(entry.sample(cx)), entry.art.clone())
     });
     let folded_ids = hidden.iter().filter_map(|&i| entries[i].id.clone()).collect();
     kept.push(LegendEntry { folded_ids, ..legend_more(hidden.len(), rows, named, cx) });
@@ -509,7 +514,12 @@ pub fn legend_at<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entrie
                 continue;
             }
             draw_swatch(&mut out.b, k, sw, e.sample(cx), radius, cx);
-            let tx = sw.x1 + l.swatch_gap;
+            if e.flag_name.is_some() && let Some(art) = &e.art {
+                let st = &cx.styles.table;
+                let flag = Rect::from_size(sw.x1 + l.swatch_gap, (top + f32::midpoint(row_h, -st.flag_h)).round(), st.flag_w, st.flag_h);
+                crate::art::flag(out, k.child("flag"), flag, art, cx);
+            }
+            let tx = x + swatch_room(e, cx);
             x = match cx.fit_words(&e.label, l.font, (rect.x1 - tx).max(0.0)) {
                 Some(t) => {
                     out.b.text(k.child("label"), Point::new(tx.round(), baseline(top, row_h, &t)), &t, if e.hidden { hidden_ink } else { ink });

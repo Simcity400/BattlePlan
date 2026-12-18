@@ -1017,7 +1017,11 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
     });
     let two_lines = model.spec().looks.iter().any(|look| look.head.is_some());
     let head_height = if spec.looks.iter().any(|look| look.subject.is_some()) {
-        st.subject_head_height
+        if state.choices.opened {
+            st.subject_head_height
+        } else {
+            (cx.ty(st.subject_name_font).line_height * st.name_lines_count as f32 + cx.ty(st.subject_sub_font).line_height + st.subject_gap + st.cell_pad_x).ceil()
+        }
     } else if two_lines {
         st.column_head_height.max((cx.ty(st.head_font).line_height + cx.ty(TypeRole::Label).line_height).ceil())
     } else {
@@ -1076,8 +1080,9 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
         _ => fit::fit(model, (pane_w - cue_room(model, &fitted, cx), if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, (&fitted, if spec.log.is_some() { &measured } else { &fitted }), (&state.choices, &state.forms), cx),
     };
     let fit = if feed.is_some() || fit_reused { fit } else { names_beside_flags(model, fit, (&fitted, sorted), cx) };
-    let base = if feed.is_none() && !spec.media && names_cut(model, &fit, &fitted, cx) {
-        let two = widget_core::list::whole(st.media_row_height.get(state.choices.density(model)));
+    let base = if fit.stacked_log || (feed.is_none() && !spec.media && names_cut(model, &fit, &fitted, cx)) {
+        let two = if fit.stacked_log { base + cx.ty(TypeRole::Label).line_height + st.subject_gap } else { st.media_row_height.get(state.choices.density(model)) };
+        let two = widget_core::list::whole(two);
         for p in &mut panes {
             p.geo = geometry(model, &order, p.lines.clone(), p.pick.as_deref(), st, (two, 0.0), &heights);
         }
@@ -1599,6 +1604,9 @@ pub(crate) fn acts_in(model: &TableModel, columns: impl IntoIterator<Item = usiz
 }
 
 fn actions_end(g: &Step<'_, '_>, x0: f32) -> Option<(f32, bool)> {
+    if g.fit.stacked_log {
+        return Some((x0 + g.fit.content - g.scroll_x, false));
+    }
     let st = &g.cx.styles.table;
     let c = g.fit.cols.get(g.acting?)?;
     let shift = if c.pinned { 0.0 } else { g.scroll_x };
@@ -1864,7 +1872,8 @@ fn feed_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
             p.row = Some(row);
             p.hour = info.hour;
             p.name = cells::name_of(&info.name).spoken;
-            crate::feed::row_marks(model, g.order, (line, start, g.cued), hovered, pane.x, pane.width, g.state.choices.density(model), g.cx, (&mut p.marks, &mut p.areas, &mut p.said));
+            let band = Rect::from_size(pane.x, 0.0, pane.width, p.height);
+            crate::feed::row_marks(model, g.order, (line, start, g.cued), hovered, band, g.state.choices.density(model), g.cx, (&mut p.marks, &mut p.areas, &mut p.said));
         }
         LineKind::Group(_) => {}
     }
@@ -2067,11 +2076,9 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
         p.marks.push((ROW, Mark::Text { origin: Point::new(x.round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.rank_ink) }));
     }
     for c in &g.fit.cols {
-        let shift = if c.pinned { 0.0 } else { g.scroll_x };
-        let cell_rect = Rect::new(x0 + c.x - shift, 0.0, x0 + c.x + c.width - shift, height);
         let target = if c.pinned { &mut p.marks } else { &mut p.scrolled };
         if r.cell_focus == Some(c.column) {
-            target.push((CELL, Mark::Focus { rect: cell_rect }));
+            target.push((CELL, Mark::Focus { rect: cell_rect(g, r, c) }));
         }
     }
 }
@@ -2196,6 +2203,22 @@ fn label_reach(g: &Step<'_, '_>, row: usize, ci: usize, x0: f32) -> f32 {
     x0 + b - shift - drawn
 }
 
+fn cell_rect(g: &Step<'_, '_>, r: &RowCx, c: &Col) -> Rect {
+    let left = r.x - if c.pinned { 0.0 } else { g.scroll_x };
+    if !g.fit.stacked_log {
+        return Rect::from_size(left + c.x, 0.0, c.width, r.height);
+    }
+    let st = &g.cx.styles.table;
+    let right = left + g.fit.content;
+    let middle = f32::midpoint(r.height, 0.0).round();
+    let date_end = (left + g.cx.text.width("30 May 1948", &g.cx.ty(TypeRole::Label)) + st.cell_pad_x + st.cell_pad_x + st.flag_gap).ceil().min(right);
+    match g.model.look(c.column).kind {
+        Kind::Who => Rect::new(left, 0.0, right, middle),
+        Kind::Date => Rect::new(left, middle, date_end, r.height),
+        _ => Rect::new(date_end, middle, right, r.height),
+    }
+}
+
 fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> CellOut {
     let cx = g.cx;
     let st = &cx.styles.table;
@@ -2204,13 +2227,12 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     let row = l.row as usize;
     let info = model.rows.info(row);
     let x0 = r.x;
-    let height = r.height;
-    let shift = if c.pinned { 0.0 } else { g.scroll_x };
-    let (a, b) = c.inner(st.cell_pad_x);
+    let cell_rect = cell_rect(g, r, c);
+    let height = cell_rect.height();
     let tree_cell = Some(ci) == g.tree && g.treed;
     let open = r.open == Some(true);
-    let (x0c, x1c, cx0, cx1) = (x0 + a - shift, x0 + b - shift, x0 + c.x - shift, x0 + c.x + c.width - shift);
-    let cell_rect = Rect::new(cx0, 0.0, cx1, height);
+    let (cx0, cx1) = (cell_rect.x0, cell_rect.x1);
+    let (x0c, x1c) = (cx0 + c.lead + st.cell_pad_x, cx1 - c.trail - st.cell_pad_x);
     let next_row = g.next.and_then(|n| n.rows.position(&l.key));
     let next = g.next.zip(next_row).filter(|&(_, nr)| revealed(g.next_shown, Some(nr)) == Some(true)).and_then(|(n, nr)| next_column(model, n, c.column).map(|nc| (n, nr, nc, g.next_scales[c.column])));
     let mut cc = CellCx {
@@ -2225,9 +2247,10 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
         x1: x1c,
         cell_x0: cx0,
         cell_x1: cx1,
+        top: cell_rect.y0,
         height,
         indent: 0.0,
-        muted: info.muted,
+        muted: info.muted || cell_rect.y0 > 0.0,
         strong: info.total || model.rows.cell(row, c.column).figure().is_some_and(|f| f.strong),
         new_day: r.new_day,
         hover: r.hovered,
@@ -2257,7 +2280,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
             };
             cc.marks.push(Mark::Line { from: a, to: b, width: w, colour: ink });
             cc.marks.push(Mark::Line { from: b, to: c2, width: w, colour: ink });
-            cc.areas.push((TableTarget::Toggle(l.key.clone()), Rect::new(cc.x0 + indent - f32::midpoint(st.cell_pad_x, 0.0), 0.0, cc.x0 + indent + lane, height)));
+            cc.areas.push((TableTarget::Toggle(l.key.clone()), Rect::new(cc.x0 + indent - f32::midpoint(st.cell_pad_x, 0.0), 0.0, cc.x0 + indent + lane, r.height)));
         }
         cc.indent = indent + lane;
     }

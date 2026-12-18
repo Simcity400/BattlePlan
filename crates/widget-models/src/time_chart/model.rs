@@ -108,6 +108,7 @@ pub struct ChartSpec {
     pub moved: Option<Arc<str>>,
     pub point: Option<widget_data::drill::Sibling>,
     pub summary: Option<Arc<str>>,
+    pub headline_fact: Option<Arc<str>>,
 }
 
 pub mod col {
@@ -1355,6 +1356,7 @@ impl TimeChartBuilder {
                 moved: None,
                 point: None,
                 summary: None,
+                headline_fact: None,
             },
             origin,
             hour,

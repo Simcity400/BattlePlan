@@ -39,6 +39,7 @@ pub struct CellCx<'a, 'b> {
     pub x1: f32,
     pub cell_x0: f32,
     pub cell_x1: f32,
+    pub top: f32,
     pub height: f32,
     pub indent: f32,
     pub muted: bool,
@@ -78,7 +79,7 @@ fn progress_fill(bar: Option<&Value>, value: Option<&Value>) -> Option<f32> {
 
 impl CellCx<'_, '_> {
     fn mid(&self) -> f32 {
-        f32::midpoint(self.height, 0.0)
+        self.top + f32::midpoint(self.height, 0.0)
     }
 
     fn ink(&self, role: scene_style::ColourRole) -> Color {
@@ -104,7 +105,7 @@ impl CellCx<'_, '_> {
 
     fn text_at(&mut self, x: f32, text: ShapedText, ink: Color) -> f32 {
         let w = text.width;
-        let y = baseline(0.0, self.height, &text);
+        let y = baseline(self.top, self.height, &text);
         self.marks.push(Mark::Text { origin: Point::new(x.round(), y), text, ink });
         w
     }
@@ -186,7 +187,7 @@ impl CellCx<'_, '_> {
 
     fn missing_in_cell(&mut self, f: &Formatted) -> f32 {
         let st = &self.cx.styles.table;
-        let cell = Rect::new(self.cell_x0, 0.0, self.cell_x1, self.height);
+        let cell = Rect::new(self.cell_x0, self.top, self.cell_x1, self.top + self.height);
         if f.look == Look::Pending {
             let h = self.cx.styles.frame.skeleton_bar_height.min(self.height);
             let r = Rect::new(cell.x0, (self.mid() - f32::midpoint(h, 0.0)).round(), cell.x1, (self.mid() + f32::midpoint(h, 0.0)).round());
@@ -382,7 +383,7 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
             deferred = Some((t, ink));
             cc.shown(Field::Note, Shown::Exact);
             tail = format!(" {}{tail}", note.text().drawn);
-        } else if t.width + st.bar_gap < room {
+        } else if t.width + st.bar_gap < room && (cc.model.look(cc.column).subject.is_none() || t.width + cc.cx.text.width(&v.drawn, &cc.cx.ty(cc.figure_font())) <= room) {
             right_edge -= t.width;
             cc.text_at(right_edge, t, ink);
             cc.shown(Field::Note, Shown::Exact);
@@ -598,7 +599,7 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         },
         _ => cc.primary(),
     };
-    let role = if cc.strong && status.is_none() { TypeRole::BodyStrong } else { st.name_font };
+    let role = if cc.top > 0.0 { TypeRole::Label } else if cc.strong && status.is_none() { TypeRole::BodyStrong } else { st.name_font };
     cc.shown(Field::Value, facts::shown(f));
     let tag = country.filter(|_| !f.look.is_missing());
     let flagged = who.and_then(|w| w.art.as_ref()).is_some_and(|a| a.is_flag() || tag.is_some());

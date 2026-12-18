@@ -745,6 +745,7 @@ fn lines(model: &TimelineModel, state: &TimelineState, (compact, every): (bool, 
         let kind = kind_of(row).unwrap_or(Kind::Lane);
         let height = match kind {
             Kind::Heading => st.heading_height,
+            Kind::Group if cell(L::Sub).text().is_some() => st.lane_height,
             _ if compact || cell(L::Sub).text().is_none() => st.lane_height_compact,
             _ => st.lane_height,
         };
@@ -1029,8 +1030,10 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
     let band = Rect::new(x0, 0.0, x1, h);
     if hovered {
         m.push(Mark::Band(band));
+    } else if lane.kind == Kind::Group {
+        m.push(Mark::Rect { rect: Tween::from(band), radius: st.icon_radius, ink: faded(cx.ink(st.group_divider), st.lighter_opacity) });
     }
-    let right = if cue_width(&c.model.lanes.rows()[line.index], cx) > 0.0 {
+    let right = if (hovered || focused) && cue_width(&c.model.lanes.rows()[line.index], cx) > 0.0 {
         let (cue, ink) = widget_core::paint::drill_cue(cx);
         m.push(Mark::Text { origin: Tween::from(Point::new((right - cue.width).round(), widget_core::ctx::baseline(0.0, h, &cue))), text: cue, ink });
         right - cue_width(&c.model.lanes.rows()[line.index], cx)
@@ -1045,6 +1048,9 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         m.push(Mark::Ring { rect: band });
     }
     let mut x = geo.label.0 + st.indent * line.depth as f32;
+    if line.depth > 0 && lane.flag.is_some() {
+        x += st.media_gap;
+    }
     let mut toggle = None;
     if let Some(is_open) = open {
         let cxm = x + f32::midpoint(0.0, st.chevron_width);
@@ -1073,6 +1079,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         *x += size.0 + st.media_gap;
     };
     let mut names = Vec::new();
+    let media_x = x;
     let flag_at = lane.flag.is_some().then_some(m.len());
     if let Some(a) = lane.flag {
         picture(&mut m, &mut x, a, (st.flag_w, st.flag_h), widget_core::art::flag_radius(c.cx), "art", &mut names);
@@ -1092,14 +1099,21 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
     let heading = lane.kind == Kind::Heading;
     let outcome_said = lane.outcome.filter(|_| geo.outcome.is_some());
     let sub = lane.sub.filter(|s| outcome_said.is_none_or(|o| o != *s));
-    let two = !heading && !line.inline && sub.is_some() && !geo.compact && h > st.lane_height_compact;
-    let (font, ink) = if heading { (st.heading_font, cx.ink(st.heading_ink)) } else { (st.name_font, cx.ink(st.name_ink)) };
+    let two = !heading && !line.inline && sub.is_some() && h > st.lane_height_compact;
+    let (font, ink) = match lane.kind {
+        Kind::Heading => (st.heading_font, cx.ink(st.heading_ink)),
+        Kind::Group => (scene_style::TypeRole::BodyStrong, cx.ink(st.name_ink)),
+        _ => (st.name_font, cx.ink(st.name_ink)),
+    };
     let sub_said = sub.filter(|_| two).map(|s| said(s, facts::DETAIL)).filter(|f| !f.look.is_missing());
-    let sub_x = x + if lane.sub_icon.is_some() && x + st.sub_icon_size <= right { st.sub_icon_size + st.pair_gap } else { 0.0 };
+    let compact_group = lane.kind == Kind::Group && lane.flag.is_some() && sub_said.as_ref().is_some_and(|s| cx.text.width(&s.drawn, &cx.ty(st.sub_font)) > right - x);
+    let sub_start = if compact_group { media_x } else { x };
+    let sub_x = sub_start + if lane.sub_icon.is_some() && sub_start + st.sub_icon_size <= right { st.sub_icon_size + st.pair_gap } else { 0.0 };
     let (name_line, sub_line) = (cx.ty(font).line_height, cx.ty(st.sub_font).line_height);
     let sub_lines = sub_said.as_ref().map(|f| cx.wrap_within(&f.drawn, st.sub_font, (right - sub_x).max(0.0), ((h - name_line) / sub_line).floor() as usize)).unwrap_or_default();
     let titled = lane.kind == Kind::Group;
-    let set = if c.geo.alone.binary_search(&line.index).is_ok() { FlagSet::Bare } else { c.geo.names.0 };
+    let member = line.depth > 0 && lane.pair.is_none() && cx.names && lane.flag.is_some_and(widget_core::Art::is_flag);
+    let set = if member { FlagSet::Named } else if c.geo.alone.binary_search(&line.index).is_ok() { FlagSet::Bare } else { c.geo.names.0 };
     let unnamed = !titled && lane.flag.is_some_and(widget_core::Art::is_flag) && !set.named();
     let name_line = if unnamed { 0.0 } else { name_line };
     let (name_mid, sub_mid) = match sub_lines.len() {
@@ -1111,6 +1125,9 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         }
     };
     let room = (right - x).max(0.0);
+    if compact_group && let Some(Mark::Art { rect, .. }) = flag_at.and_then(|i| m.get_mut(i)) {
+        *rect = Rect::from_size(rect.x0, (name_mid - f32::midpoint(st.flag_h, 0.0)).round(), st.flag_w, st.flag_h);
+    }
     let sep_font = cx.ty(st.sub_font);
     let sep_w = cx.text.width("\u{2013}", &sep_font);
     let flag2 = if lane.pair_flag.is_some() { st.flag_w + st.media_gap } else { 0.0 };
@@ -1128,7 +1145,15 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         }
         None => (room, false),
     };
-    let (end, shown) = words(&mut m, (x, name_room, name_mid), lane.name, facts::NAME, font, ink, (!titled && lane.flag.is_some_and(widget_core::Art::is_flag), set), c);
+    let (end, shown) = if member && let Some(name) = lane.name.text() {
+        let text = cx.fit_label(name.as_str(), font, name_room);
+        let y = baseline(name_mid - st.bar_height, st.bar_height + st.bar_height, &text);
+        let end = x + text.width;
+        m.push(Mark::Text { origin: Tween::from(Point::new(x.round(), y)), text, ink });
+        (end, Shown::of(said(lane.name, facts::NAME).look))
+    } else {
+        words(&mut m, (x, name_room, name_mid), lane.name, facts::NAME, font, ink, (!titled && lane.flag.is_some_and(widget_core::Art::is_flag), set), c)
+    };
     shows(&mut m, "name", shown);
     if end <= x {
         alone(&mut m, flag_at);
@@ -1180,7 +1205,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         shows(&mut m, "sub", shown);
     }
     if two && let Some(s) = sub {
-        let mut sx = x;
+        let mut sx = sub_start;
         if let Some(a) = lane.sub_icon {
             let size = st.sub_icon_size;
             if sx + size <= right {
@@ -1690,7 +1715,13 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
     }
     let h = line.height;
     let mid = f32::midpoint(0.0, h);
-    let bar_h = if lane.kind == Kind::Group { st.group_rule_height } else { st.bar_height };
+    let bar_h = if lane.kind == Kind::Group {
+        st.group_rule_height
+    } else if line.depth > 0 && lane.flag.is_some() {
+        f32::midpoint(st.bar_height, st.group_rule_height).round()
+    } else {
+        st.bar_height
+    };
     let y0 = (mid - f32::midpoint(bar_h, 0.0)).round();
     let y1 = y0 + bar_h;
     let first = it.facts.first().expect("an item holds a run");

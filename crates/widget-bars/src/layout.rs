@@ -523,6 +523,7 @@ fn axes_of(marks: &[Mark]) -> u32 {
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Geo {
+    pub share_detail: bool,
     pub left: f32,
     pub right: f32,
     pub rank_x: f32,
@@ -1189,7 +1190,7 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
     } else {
         Vec::new()
     };
-    let note = spec.readout_header.as_deref().filter(|_| (keyed_race || keyed_parts && form == Form::Shares) && w >= st.readout_narrow_below);
+    let note = spec.readout_header.as_deref().filter(|_| !geo.share_detail && (keyed_race || keyed_parts && form == Form::Shares) && w >= st.readout_narrow_below);
     let fold_lines = widget_core::paint::legend_lines(if side { LegendAt::Side } else { LegendAt::Top }, if side { h - st.pad_top - st.pad_bottom } else { h }, cx);
     let band_w = caption_width;
     let legend_entries = widget_core::paint::legend_fit(legend_entries, if side { cx.styles.legend.side_width } else { band_w }, widget_core::paint::Fold { lines: fold_lines, open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, if side { None } else { note }, legend_at, cx);
@@ -1206,7 +1207,13 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
         let width = |text: &str| cx.text.width(text, &name_style);
         drawn.is_some_and(|name| width(&name) > geo.name_w && name.split_whitespace().next().is_some_and(|word| width(word) <= geo.name_w))
     };
-    let height_of = |geo: &Geo, i: usize, row_h: f32| if is_section(t, &cols, i) { st.section_height } else if wraps(geo, i) { wrapped - st.row_height + row_h } else { row_h };
+    let height_of = |geo: &Geo, i: usize, row_h: f32| {
+        if is_section(t, &cols, i) {
+            return st.section_height;
+        }
+        let title = if wraps(geo, i) { wrapped - st.row_height + row_h } else { row_h };
+        if geo.share_detail { title + st.row_height } else { title }
+    };
     let rows_h: f32 = drawn.iter().map(|&i| height_of(&geo, i, st.row_height)).sum();
     let room_beside = |axis_h: f32| h - st.pad_top - caption_h - legend_h - st.pad_bottom - axis_h;
     let unit_h = if form == Form::Race && spec.unit.is_some() { cx.ty(TypeRole::Label).line_height.ceil() } else { 0.0 };
@@ -1910,9 +1917,11 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
             let narrow = w < st.share_narrow_below;
             g.short = narrow;
             let readout_room = (right - name_x - st.name_gap - st.name_gap - keep).min(st.readout_max).min(ratio(st.readout_max_ratio)).floor();
-            let readout_w = match any_readout {
-                true => Some(said_width(t, cols, rows, cx).ceil().min(readout_room)),
-                false => Some(sample_total_width(t, cols.whole, rows, sample, narrow, cx).ceil().clamp(st.share_total_min, st.share_readout)),
+            g.share_detail = cols.note.is_some() && any_readout && body.width() < cx.styles.frame.compact_width;
+            let readout_w = match (g.share_detail, any_readout) {
+                (true, _) => None,
+                (_, true) => Some(said_width(t, cols, rows, cx).ceil().min(readout_room)),
+                (_, false) => Some(sample_total_width(t, cols.whole, rows, sample, narrow, cx).ceil().clamp(st.share_total_min, st.share_readout)),
             };
             let fit = |readout_w: Option<f32>| {
                 let plot_end = readout_w.map_or(right, |w| right - w - st.name_gap);
@@ -2008,8 +2017,12 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
             } else {
                 st.paired_value
             };
-            g.gutter_left = column.max(sample_value_width(t, cols.left, rows, sample, g.short, st.value_font, cx).ceil());
-            g.gutter_right = column.max(sample_value_width(t, cols.right, rows, sample, g.short, st.value_font, cx).ceil());
+            let value_slot = |col| {
+                let measured = sample_value_width(t, col, rows, sample, g.short, st.value_font, cx).ceil();
+                if w < cx.styles.frame.compact_width { measured.max(cx.text.width("–", &cx.ty(st.value_font)).ceil()) } else { measured.max(column) }
+            };
+            g.gutter_left = value_slot(cols.left);
+            g.gutter_right = value_slot(cols.right);
             let least_plot = st.min_bar + st.min_bar + g.gap + g.gap;
             let room = |ratio_w: f32, pair: bool| {
                 let end = if ratio_w > 0.0 { right - ratio_w - g.gap } else { right };
@@ -2031,7 +2044,8 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
                 (name_w, room - name_w)
             };
             let ((paired_names, paired_plot), (names, _)) = (named_beside(g.readout_w, true), named_beside(g.readout_w, false));
-            g.show_pair = paired_plot >= st.paired_plot_least && (flag_names || paired_names >= names);
+            let enough_names = paired_names >= cx.styles.table.slim_width;
+            g.show_pair = (paired_plot >= st.paired_plot_least && (flag_names || paired_names >= names)) || (paired_plot >= keep && enough_names);
             g.readout_x = right - g.readout_w;
             let end = if g.show_readout { g.readout_x - g.gap } else { right };
             if !g.show_pair {
@@ -2232,8 +2246,9 @@ fn place(
     let spec = &model.spec.0;
     let t = &model.rows;
     let key = t.rows()[i].key.clone();
-    let mid = f32::midpoint(height, 0.0);
-    let mut r = Row { cx, height, mid, marks: Vec::new(), labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), said: widget_core::tooltip::Seen::new() };
+    let main_h = if g.share_detail { (height - st.row_height).max(0.0) } else { height };
+    let mid = f32::midpoint(main_h, 0.0);
+    let mut r = Row { cx, height: main_h, mid, marks: Vec::new(), labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let band = Rect::new(body.x0, 0.0, body.x1, height);
 
     if is_section(t, cols, i) {
@@ -2308,7 +2323,7 @@ fn place(
                 Some(f) => {
                     let flag = !spec.require_names && cell(t, i, cols.art).art().is_some_and(Art::is_flag);
                     let line = cx.ty(st.name_font).line_height;
-                    let lines = if g.name_w > 0.0 { cx.wrap_beside(&f.drawn, st.name_font, g.name_w, (height / line).floor() as usize, flag, g.names) } else { Vec::new() };
+                    let lines = if g.name_w > 0.0 { cx.wrap_beside(&f.drawn, st.name_font, g.name_w, (main_h / line).floor() as usize, flag, g.names) } else { Vec::new() };
                     if !lines.is_empty() {
                         r.stacked(|_| g.name_x, lines, line, if name_missing { muted } else { ink });
                         r.shows(Field::Name, f.look);
@@ -2472,6 +2487,19 @@ fn place(
         }
         Shape::Shares { whole, parts } => {
             let wf = whole.text();
+            let percents = whole_percents(parts);
+            if g.share_detail {
+                let leaders = if facts.withheld.is_none() && facts.unsplit.is_none() {
+                    leading_shares(parts, percents.as_deref(), g.right - g.name_x, cx)
+                } else {
+                    None
+                };
+                let summary = leaders.or_else(|| facts.readout.primary.map(|s| text_of(s).drawn));
+                if let Some(summary) = summary {
+                    let text = cx.fit_label(&summary, TypeRole::Label, (g.right - g.name_x).max(0.0));
+                    r.label(None, Tween::from(g.name_x), f32::midpoint(height, 0.0), text, muted, (g.name_x, g.right));
+                }
+            }
             let by = r.bar_y(bar_h);
             let plot = Rect::new(g.plot_left, by, g.plot_right, by + bar_h);
             let full = axes[0].target;
@@ -2507,7 +2535,6 @@ fn place(
             } else {
                 let a = axes[0];
                 let pieces: Vec<Piece> = parts.iter().map(|p| piece(p, p.share.as_ref().and_then(Share::fraction))).collect();
-                let percents = whole_percents(parts);
                 let (next_parts, next_whole) = later.as_ref().filter(|_| split_next).and_then(|n| match &n.shape {
                     Shape::Shares { parts, whole } => Some((Some(parts), whole.amount())),
                     _ => None,
@@ -2555,7 +2582,7 @@ fn place(
                     }
                     let (x0, x1) = (s.from.0 as f32, s.from.1 as f32);
                     let px = a.px(x1) - a.px(x0) - st.segment_gap;
-                    let label = p.share.as_ref().filter(|_| spec.segment_labels && px >= st.segment_label_min).and_then(|share| {
+                    let label = p.share.as_ref().filter(|_| !g.share_detail && spec.segment_labels && px >= st.segment_label_min).and_then(|share| {
                         let said = percents.as_ref().and_then(|whole| s.index.and_then(|k| whole.get(k))).map_or_else(|| share.text().drawn.clone(), widget_core::format::percent_text);
                         let shaped = cx.shape(&said, st.segment_label_font, None);
                         (shaped.width <= px - st.segment_label_pad - st.segment_label_pad).then_some(shaped)
@@ -2645,7 +2672,8 @@ fn place(
                     if !g.show_pair {
                         continue;
                     }
-                    let text = cx.shape(&f.drawn, value_style, None);
+                    let reading = if f.drawn.is_empty() { "–" } else { &f.drawn };
+                    let text = cx.shape(reading, value_style, None);
                     let w = text.width;
                     let lead = if f.look.is_missing() { cx.ink(st.missing_ink) } else if f.look == Look::Zero { muted } else { value_ink };
                     let end = if drawn { Tween::new(len(now), len(later)) } else { Tween::from(0.0) };
@@ -2659,7 +2687,7 @@ fn place(
                 }
                 if let (true, Some((ratio, decimals))) = (g.show_readout, ratio) {
                     let said = ratio.text(*decimals);
-                    let text = cx.shape(&said, RATIO_FONT, None);
+                    let text = cx.shape(if said.is_empty() { "–" } else { &said }, RATIO_FONT, None);
                     let ink = match ratio {
                         Ratio::Unknown(_) => cx.ink(st.missing_ink),
                         Ratio::Undivided => muted,
@@ -2854,6 +2882,26 @@ fn place(
     let opp_art = facts.opp_art.clone();
     let selected = (spec.emphasis && spec.followed.as_ref() == Some(&key)).then_some(band);
     Placed { index: i, slot, last, key, top, height, held: false, marks: r.marks, labels: r.labels, areas: r.areas, entering: r.entering, spoken, section: false, axes, head, name_missing, art: art_unshown, opp_art, ids, head_stamp, stamp: Stamp::fresh(), selected, said: r.said, printed }
+}
+
+fn leading_shares(parts: &[Part<'_>], percents: Option<&[u32]>, width: f32, cx: &Ctx<'_>) -> Option<String> {
+    let mut sides: Vec<_> = parts.iter().enumerate().filter_map(|(i, p)| {
+        let share = p.share.as_ref()?;
+        let fraction = share.fraction()?;
+        (fraction > 0.0).then_some((fraction, i, p.count.label, share))
+    }).collect();
+    sides.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut summary = String::new();
+    for (_, i, name, share) in sides {
+        let value = percents.and_then(|whole| whole.get(i)).map_or_else(|| share.text().drawn.clone(), widget_core::format::percent_text);
+        let label = format!("{name} {value}");
+        let next = if summary.is_empty() { label } else { format!("{summary}  ·  {label}") };
+        if !summary.is_empty() && cx.text.width(&next, &cx.ty(TypeRole::Label)) > width {
+            break;
+        }
+        summary = next;
+    }
+    (!summary.is_empty()).then_some(summary)
 }
 
 pub(crate) fn whole_percents(parts: &[Part<'_>]) -> Option<Vec<u32>> {

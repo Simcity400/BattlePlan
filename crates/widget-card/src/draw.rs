@@ -369,21 +369,23 @@ fn reading_hero(facts: &HeroFacts<'_>, icon: Icon, rect: Rect, cx: &Ctx<'_>) -> 
     let st = &cx.styles.card;
     let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let value = facts.value.text();
-    let (end, _) = pen.figure(rect, value, (cx.styles.table.figure_font, cx.ink(st.hero_ink)), Field::Value, true);
-    let cy = rect.centre().y;
+    let label_h = cx.ty(st.label_font).line_height;
+    let slot = Rect::new(rect.x0, rect.y0 + label_h, rect.x1, rect.y1 - st.gap);
+    let _ = pen.figure(slot, value, (cx.styles.table.figure_font, cx.ink(st.hero_ink)), Field::Value, false);
+    let cy = rect.y0 + f32::midpoint(label_h, 0.0);
     let size = st.chevron_size;
     let mut x = rect.x0;
-    let room = end - x - st.gap;
-    if room >= size + st.gap + cx.text.width(facts.label, &cx.ty(cx.styles.table.name_font)) {
+    let room = rect.width() - st.gap;
+    if room >= size + st.gap + cx.text.width(facts.label, &cx.ty(st.label_font)) {
         let rect = Rect::from_size(x, (cy - f32::midpoint(size, 0.0)).round(), size, size);
         pen.marks.push(Mark::Icon { rect, icon, ink: cx.ink(st.label_ink) });
         x = rect.x1 + st.gap;
     }
-    let label = cx.fit_whole(facts.label, cx.styles.table.name_font, (end - x - st.gap).max(0.0));
+    let label = cx.fit_whole(facts.label, st.label_font, (rect.x1 - x - st.gap).max(0.0));
     if !label.truncated && !label.glyphs.is_empty() {
         pen.said.shows(Field::Label.of(), facts.label.to_owned());
     }
-    pen.text(x, cy, label, cx.ink(st.title_ink));
+    pen.text(x, cy, label, cx.ink(st.label_ink));
     HeroDrawn { marks: pen.marks, spoken: Spoken { name: facts.label.to_owned(), printed: value.drawn.clone(), spoken: facts.speech() }, said: pen.said }
 }
 

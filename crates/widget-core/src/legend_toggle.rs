@@ -27,6 +27,9 @@ pub fn node(key: Key, rect: Rect, label: &str, id: &str, hidden: bool) -> Node {
 }
 
 pub fn spoken(e: &LegendEntry) -> String {
+    if let Some(name) = &e.flag_name {
+        return format!("{name} {}", e.label);
+    }
     if e.folded.is_empty() {
         return e.label.clone();
     }

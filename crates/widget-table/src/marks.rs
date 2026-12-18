@@ -420,7 +420,8 @@ fn subject_head(model: &TableModel, head: &crate::layout::Head, h: Rect, subject
     let (x0, x1) = (head.rect.x0 + st.cell_pad_x, head.rect.x1 - st.cell_pad_x);
     let room = (x1 - x0).max(0.0);
     let top = h.y0 + st.cell_pad_x;
-    if let Some(a) = &subject.art {
+    let compact = h.height() < st.subject_head_height;
+    if !compact && let Some(a) = &subject.art {
         let w = st.subject_art_w.min(room);
         subject_art(out, key.child("art"), Rect::from_size((x1 - w).round(), top.round(), w, st.subject_art_h), a, cx);
     }
@@ -446,7 +447,8 @@ fn subject_head(model: &TableModel, head: &crate::layout::Head, h: Rect, subject
         widget_core::art::flag(out, key.child("flag"), r, f, cx);
     }
     let label = model.columns()[head.column].label.to_string();
-    let lines = cx.wrap_clamped(&label, st.subject_name_font, room, st.subject_lines_count as usize);
+    let count = if compact { st.name_lines_count } else { st.subject_lines_count } as usize;
+    let lines = cx.wrap_clamped(&label, st.subject_name_font, room, count);
     let mut y = sub_top - st.subject_gap - name_style.line_height * lines.len() as f32;
     for (k, line) in lines.iter().enumerate() {
         out.b.text(key.child(("name", k)), Point::new((x1 - line.width).round(), baseline(y, name_style.line_height, line)), line, cx.ink(st.primary_ink));

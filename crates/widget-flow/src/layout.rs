@@ -717,7 +717,16 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
     let lit = lens(c.state).is_some_and(|t| t == &target || matches!(t, FlowTarget::Node(e) if target.touches(e)));
     let others = matches!(link.from, End::Others(_)) || matches!(link.to, End::Others(_));
     let unfollowed = lens(c.state).is_none() && !c.followed.is_empty() && !c.followed.iter().any(|f| *f == &link.from || *f == &link.to);
-    let opacity = if lit { st.ribbon_hover_opacity } else { st.ribbon_opacity } * if others { st.others_opacity } else { 1.0 } * if unfollowed { st.unfollowed_opacity } else { 1.0 };
+    let opacity = if lit {
+        st.ribbon_hover_opacity
+    } else if lens(c.state).is_some() || unfollowed {
+        st.ribbon_opacity * st.unfollowed_opacity
+    } else if others {
+        st.ribbon_opacity * st.others_opacity
+    } else {
+        let weight = (g.band / st.flag_h).clamp(0.0, 1.0);
+        st.ribbon_opacity + (st.ribbon_hover_opacity - st.ribbon_opacity) * weight
+    };
     let mut pen = Pen { cx, marks: Vec::new(), unshown: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let now = Ends { a: g.a, b: g.b, width: g.band };
     let then = c.then.filter(|(_, r)| glides(value, &r.links[l])).map(|(t, _)| t.links[l]).map(|t| Ends { a: t.a, b: t.b, width: t.band });
@@ -1075,10 +1084,10 @@ pub fn layout(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, bo
     let (head_l, head_r, head_u) = heads(model, size);
     let header_h = if !head_l.is_empty() || !head_r.is_empty() || head_u.is_some() { st.header_height } else { 0.0 };
     let sizes = Sizes::of(cx, centred);
-    let top = match (size, model.spec.0.top) {
-        (Size::Tiny, Some(top)) => Some(top.min(st.tiny_top_count)),
-        (Size::Tiny, None) => Some(st.tiny_top_count),
-        (_, top) => top,
+    let top = if size == Size::Tiny || (parts && !centred && body.width() < cx.styles.frame.compact_width) {
+        Some(model.spec.0.top.unwrap_or(st.tiny_top_count).min(st.tiny_top_count))
+    } else {
+        model.spec.0.top
     };
     let wide = widget_core::paint::wide(body, cx);
     let at = model.spec.0.legend.unwrap_or_default().shown(wide);

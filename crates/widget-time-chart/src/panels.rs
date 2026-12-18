@@ -253,6 +253,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
     let target = (0.0, top);
     let domain = Domain { key: axis_key(), target, data: Tween::from((0.0, most.max(0.0))) };
     ChartLayout {
+        headline: None,
         body,
         plot,
         small: true,

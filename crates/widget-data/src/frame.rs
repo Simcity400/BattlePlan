@@ -171,6 +171,8 @@ pub struct Foot {
 
 fn names(own: &Phrase, piece: &str) -> bool {
     match own {
+        Phrase::Count(count) => count.nouns.1.as_ref() == piece,
+        Phrase::Words(words) => words.split_once(' ').is_some_and(|(number, noun)| noun == piece && number.parse::<usize>().is_ok()),
         Phrase::Ranked { lead: Some(_), by: Some(by) } => **by == *piece,
         Phrase::ShareOf(of) => **of == *piece,
         _ => false,

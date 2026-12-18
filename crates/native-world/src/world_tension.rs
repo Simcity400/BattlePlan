@@ -435,15 +435,19 @@ fn lines_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut
     ).map_err(views::not_recorded)
 }
 
-const UNCAPPED: &[series::Fact] = &[series::Fact { part: PART_SUM, label: "Uncapped Sum", format: PERCENT, decimals: FIXED5 }];
+const WORLD_FACTS: &[series::Fact] = &[
+    series::Fact { part: PART_TOTAL, label: TOTAL.label, format: PERCENT, decimals: FIXED5 },
+    series::Fact { part: PART_SUM, label: "Uncapped Sum", format: PERCENT, decimals: FIXED5 },
+];
 
 fn stack_lines(options: &Options, beside: &Beside<'_>) -> Lines {
-    Lines::part(options, beside, PART_SHARE).with_other(series::OTHER).unit(UNIT).with_world_facts(WORLD_SLOT, UNCAPPED)
+    Lines::part(options, beside, PART_SHARE).with_other(series::OTHER).unit(UNIT).with_world_facts(WORLD_SLOT, WORLD_FACTS)
 }
 
 fn stack_project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     let mut model = series::chart(&SHARE_LOOK, &stack_lines(options, beside), slice, hour)?.into_model();
     model.spec.0.form = Form::Stacked;
+    model.spec.0.headline_fact = Some(TOTAL.label.into());
     model.spec.0.area = true;
     model.spec.0.axis.full = Some(Fixed::integer(FULL_TENSION));
     Valid::new(model).map_err(views::not_built)
