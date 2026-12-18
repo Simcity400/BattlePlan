@@ -55,8 +55,7 @@ pub const SESSION_STATE: usize = 0x30;
 pub const SESSION_PLAYER: usize = 0x84;
 pub const REMOVED_PLAYER_KEY: usize = 0x2c;
 const HUMAN_COUNTRY_AUTOMATION_RVA: Rva = Rva(0x033d_daa9);
-pub use engine_native_parts::cin_game_idler::{SINGLETON_A_RVA as IDLER_RVA, VTABLE_RVA as IN_GAME_IDLER_VTABLE_RVA};
-pub const IDLER_PAUSED: usize = 0x6c1;
+pub use engine_native_parts::cin_game_idler::{PAUSED as IDLER_PAUSED, SINGLETON_A_RVA as IDLER_RVA, VTABLE_RVA as IN_GAME_IDLER_VTABLE_RVA};
 
 pub fn idler_sites(base: usize) -> Result<(), &'static str> {
     engine_sites::require(base, &[IDLER_RVA, IN_GAME_IDLER_VTABLE_RVA])

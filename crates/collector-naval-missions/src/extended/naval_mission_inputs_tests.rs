@@ -763,7 +763,7 @@ fn a_quiet_hour_reads_only_countries_whose_commanders_changed() {
     assert!(owners(&views).is_empty());
     assert!(!captured.selection().contains(5) && !captured.selection().contains(29));
     let fleet = world.fleets[7];
-    world.put(fleet + native::FLEET_LEADER, leader(99));
+    world.put(fleet + cfleet::LEADER, leader(99));
     let views = capture(&mut captured, &world, 6, false, &mut fingerprints);
     assert_eq!(owners(&views), [7]);
     assert_eq!(captured.selection().early_count, 1);
@@ -968,7 +968,7 @@ fn bad_owner_keeps_raw_operand_row_and_linked_family_available() {
 fn stale_leader_has_an_explicit_zero_row() {
     let mut world = build(1);
     let stale = (99_999_u64 << 32) | TYPE;
-    world.put(world.fleets[1] + native::FLEET_LEADER, stale);
+    world.put(world.fleets[1] + cfleet::LEADER, stale);
     let mut captured = Captured::with_capacities(&fixture_capacities(&world)).fixture();
     let views = capture(
         &mut captured,
