@@ -26,6 +26,7 @@ pub const READS: &[ViewRead] = &[
     ViewRead { dataset: &THEATRES, params: &[] },
     ViewRead { dataset: &THEATRE_REGIONS, params: &[] },
     ViewRead { dataset: &dataset::factions::FACTION_NAMES, params: &[] },
+    ViewRead { dataset: &dataset::factions::FACTIONS, params: &[] },
 ];
 
 const PARTIAL_BUCKET: &str = "Some readings in these hours are partial; a finer zoom shows each hour.";
@@ -188,12 +189,25 @@ fn categories(sides: &BTreeSet<u64>, beside: &Beside<'_>, hour: i32) -> Vec<Cate
             (side, kind, label, paint, tag)
         })
         .collect();
+    let factions = match beside.of(&dataset::factions::FACTIONS) {
+        Some(Side::Read(members)) => Labels::factions(members),
+        _ => Labels::default(),
+    };
     let told = told_apart(&found);
     found
         .iter()
         .zip(told)
         .enumerate()
-        .map(|(at, ((side, _, _, paint, _), label))| Category::new(&category_key(*side), &label, Some(paint.unwrap_or(Paint::Series((at % 256) as u8)))))
+        .map(|(at, ((side, kind, _, paint, _), label))| {
+            let mut category = Category::new(&category_key(*side), &label, Some(paint.unwrap_or(Paint::Series((at % 256) as u8))));
+            let (_, _, id) = split_series_key(*side);
+            category.art = match *kind {
+                KIND_FACTION => factions.who(id).2,
+                KIND_COUNTRY | KIND_WAR => labels.who_at(id, hour).2,
+                _ => None,
+            };
+            category
+        })
         .collect()
 }
 

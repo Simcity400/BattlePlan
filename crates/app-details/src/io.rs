@@ -206,7 +206,7 @@ impl Reader {
             let live = self.native.live(branch)?;
             let on = live.reader();
             let Some(span) = on.span() else {
-                return Ok(Some(native_politics::feed_view::count_occurrences(std::iter::empty())));
+                return Ok(Some(native_politics::feed_view::count_occurrences(i32::MIN, std::iter::empty())));
             };
             let instance = native_politics::feed::FEED_LOG.instance(native_politics::feed::FEED_LOG.defaults());
             let rows = on
@@ -222,7 +222,7 @@ impl Reader {
                     dashboard_live::Refusal::Gap(gap) => gap.reason.to_string(),
                     other => format!("{other:?}"),
                 })?;
-            Ok(rows.map(|rows| native_politics::feed_view::count_occurrences(rows.iter())))
+            Ok(rows.map(|rows| native_politics::feed_view::count_occurrences(span.first(), rows.iter())))
         })();
         self.feed_counts
             .lock()

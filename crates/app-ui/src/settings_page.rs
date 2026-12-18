@@ -9,7 +9,6 @@ use taffy::prelude::*;
 use crate::chrome::Act;
 use crate::components::{self as kit_ui, ConfirmChoice, Confirmation, Kind, Kit, Size};
 use crate::icons::Icon;
-pub use crate::menu::{eased, since};
 use crate::components::Availability;
 pub use crate::menu::build::Height;
 use crate::menu::build::{Segments, Steps};
@@ -135,7 +134,7 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "folders.recordings", section: Section::Folders, title: "Recordings Folder", keywords: "library replays campaigns" },
     SettingEntry { id: "appearance.scheme", section: Section::Appearance, title: "Colour Scheme", keywords: "dark light system mode color" },
     SettingEntry { id: "appearance.themes", section: Section::Appearance, title: "Themes", keywords: "theme palette custom colours fonts corners glass backdrop opacity menus hovers popups dialogs transparency import export new" },
-    SettingEntry { id: "appearance.motion", section: Section::Appearance, title: "Motion", keywords: "animation reduced transitions" },
+    SettingEntry { id: "appearance.motion", section: Section::Appearance, title: "Interface Motion", keywords: "animation reduced transitions" },
     SettingEntry { id: "appearance.transparency", section: Section::Appearance, title: TRANSPARENCY, keywords: "glass frosted blur translucent see through solid opaque menus hovers popups panels" },
     SettingEntry { id: "appearance.chart_motion", section: Section::Appearance, title: "Chart Motion", keywords: "snappy smooth cinematic animation" },
     SettingEntry { id: "appearance.smooth_numbers", section: Section::Appearance, title: SMOOTH_NUMBERS, keywords: "figures digits fade playback animation" },
@@ -245,7 +244,7 @@ fn nav_row(m: &mut Menu<'_>, id: egui::Id, icon: Option<Icon>, current: bool, ch
     let style = Style { min_size: taffy::Size { width: auto(), height: length(height) }, padding: taffy::Rect { left: length(pad_left), right: length(c.nav_item_pad_right), top: length(0.0), bottom: length(0.0) }, ..build::row(c.nav_item_gap) };
     m.nav_row(id, current, style, |m| {
         if let Some(icon) = icon {
-            m.boxed(build::centred(build::fixed(c.nav_parent_icon_size, c.nav_parent_icon_size)), |m| m.icon(icon, c.nav_parent_icon_size, if current { c.row_ink } else { c.quiet_ink }, false));
+            m.boxed(build::centred(build::fixed(c.nav_parent_icon_size, c.nav_parent_icon_size)), |m| m.icon(icon, c.nav_parent_icon_size, if current { c.shell_tint_ink } else { c.quiet_ink }, false));
         }
         m.boxed(build::grow(build::row(0.0)), add);
     })
@@ -299,8 +298,8 @@ fn nav(m: &mut Menu<'_>, app: &App, at: Section, height: f32, acts: &mut Vec<Act
                 for &(section, label) in SECTIONS {
                     let on_map = matches!(section, Section::Map(_)) && matches!(at, Section::Map(_));
                     let current = same_section(section, at) && !on_map;
-                    let font = if same_section(section, at) { c.nav_parent_current_font } else { c.nav_parent_font };
-                    let response = nav_row(m, egui::Id::new(("settings nav", label)), Some(section_icon(section)), current, false, |m| m.label(label, font, c.row_ink, false));
+                    let font = if same_section(section, at) { c.nav_parent_current_font } else { c.nav_child_font };
+                    let response = nav_row(m, egui::Id::new(("settings nav", label)), Some(section_icon(section)), current, false, |m| m.label(label, font, if current { c.shell_tint_ink } else { c.row_ink }, false));
                     nav_info(&response, label, same_section(section, at));
                     if response.clicked() && !same_section(section, at) {
                         acts.push(Act::app(AppEvent::Go(Location::Settings(section))));
@@ -381,11 +380,8 @@ fn result_line(m: &mut Menu<'_>, entry: &SettingEntry, query: &str) {
 
 fn map_children(m: &mut Menu<'_>, at: Section, acts: &mut Vec<Act>) {
     let c = m.kit.c;
-    let ctx = m.ctx();
     let open = matches!(at, Section::Map(_));
-    let (changed, before) = since(&ctx, egui::Id::new("settings map children"), &open);
-    let progress = if before.is_some() { eased(&ctx, &m.kit, m.kit.tokens.motion.settle, changed) } else { 1.0 };
-    let shown = if open { progress } else { 1.0 - progress };
+    let shown = m.toward(egui::Id::new("settings map children"), open, m.kit.tokens.motion.control);
     if shown <= 0.0 {
         return;
     }
@@ -397,7 +393,7 @@ fn map_children(m: &mut Menu<'_>, at: Section, acts: &mut Vec<Act>) {
             for &(page, label) in MAP_PAGES {
                 let current = at == Section::Map(page);
                 let font = if current { c.nav_child_current_font } else { c.nav_child_font };
-                let response = nav_row(m, egui::Id::new(("settings nav map", label)), None, current, true, |m| m.label(label, font, c.row_ink, false));
+                let response = nav_row(m, egui::Id::new(("settings nav map", label)), None, current, true, |m| m.label(label, font, if current { c.shell_tint_ink } else { c.quiet_ink }, false));
                 nav_info(&response, label, current);
                 if response.clicked() && !current {
                     acts.push(Act::app(AppEvent::Go(Location::Settings(Section::Map(page)))));
@@ -420,8 +416,8 @@ pub struct Inputs<'a> {
     pub version: &'a str,
 }
 
-pub fn closed(ctx: &egui::Context, kit: &Kit) {
-    crate::menu::modal::fade_out(ctx, kit, modal_id());
+pub fn closed(ctx: &egui::Context) {
+    crate::menu::modal::closed(ctx, modal_id());
 }
 
 pub fn hairline(m: &mut Menu<'_>, across: bool) {
@@ -463,14 +459,11 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, at: Section, inputs: &In
                 m.boxed(head, |m| {
                     m.text(SETTINGS, TypeRole::Body, c.quiet_ink);
                     m.icon(Icon::ChevronRight, c.nav_chevron_size, c.quiet_ink, false);
-                    match at {
-                        Section::Map(page) => {
-                            m.text(section_label(at), TypeRole::Body, c.quiet_ink);
-                            m.icon(Icon::ChevronRight, c.nav_chevron_size, c.quiet_ink, false);
-                            m.label(map_page_label(page), TypeRole::BodyStrong, c.overlay_ink, false);
-                        }
-                        _ => m.label(section_label(at), TypeRole::BodyStrong, c.overlay_ink, false),
+                    if matches!(at, Section::Map(_)) {
+                        m.text(section_label(at), TypeRole::Body, c.quiet_ink);
+                        m.icon(Icon::ChevronRight, c.nav_chevron_size, c.quiet_ink, false);
                     }
+                    m.label(page_label(at), TypeRole::FigureLarge, c.overlay_ink, false);
                     close = m.icon_button(egui::Id::new("settings close"), Icon::Close, CLOSE_SETTINGS, false, Availability::Open).clicked();
                 });
                 hairline(m, true);
@@ -493,9 +486,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, at: Section, inputs: &In
     });
     if close || out.dismissed {
         if close {
-            closed(ctx, kit);
-        } else {
-            crate::menu::host::ghost(ctx, &kit.floating(), modal_id());
+            closed(ctx);
         }
         acts.push(Act::app(AppEvent::Go(app.back())));
     }
@@ -835,11 +826,11 @@ fn appearance(m: &mut Menu<'_>, app: &App, settings: &Settings, (room, compact):
         next
     };
     let mut out = Vec::new();
-    section(m, "Colour Scheme", None, |_| {}, |m| {
-        settings_row(m, "appearance.scheme", true, Height::Row, |m| crate::theme_library::scheme_tiles(m, settings, &mut out));
-    });
+    heading(m, "Colour Scheme", None, |_| {});
+    settings_row(m, "appearance.scheme", true, Height::Row, |m| crate::theme_library::scheme_tiles(m, settings, &mut out));
+    m.space(m.kit.c.settings_block_gap);
     let mut asked = Vec::new();
-    section(
+    heading(
         m,
         "Themes",
         None,
@@ -854,14 +845,13 @@ fn appearance(m: &mut Menu<'_>, app: &App, settings: &Settings, (room, compact):
                 asked.push(Act::app(AppEvent::Theme(ThemeEvent::Begin { base: None, draft, half: editing_half(&m.kit) })));
             }
         },
-        |m| {
-            settings_row(m, "appearance.themes", true, Height::Row, |m| crate::theme_library::library(m, settings, (room, compact), &mut out, acts));
-            files_status(m, app, acts);
-        },
     );
+    settings_row(m, "appearance.themes", true, Height::Row, |m| crate::theme_library::library(m, settings, (room, compact), &mut out, acts));
+    files_status(m, app, acts);
+    m.space(m.kit.c.settings_block_gap);
     acts.extend(asked);
     section(m, "Motion", None, |_| {}, |m| {
-        row(m, "appearance.motion", true, "Motion", |m| choice(m, egui::Id::new("settings motion"), "Motion", look.motion, &[(Motion::System, "System"), (Motion::Full, "Full"), (Motion::Reduced, "Reduced")], |motion| out.push(with(&|s| s.appearance.motion = motion))));
+        row(m, "appearance.motion", true, "Interface Motion", |m| choice(m, egui::Id::new("settings motion"), "Motion", look.motion, &[(Motion::System, "System"), (Motion::Full, "Full"), (Motion::Reduced, "Reduced")], |motion| out.push(with(&|s| s.appearance.motion = motion))));
         row(m, "appearance.transparency", false, TRANSPARENCY, |m| choice(m, egui::Id::new("settings transparency"), TRANSPARENCY, look.transparency, &[(Transparency::System, "System"), (Transparency::On, "On"), (Transparency::Off, "Off")], |transparency| out.push(with(&|s| s.appearance.transparency = transparency))));
         row(m, "appearance.chart_motion", false, "Chart Motion", |m| {
             choice(m, egui::Id::new("settings chart motion"), "Chart Motion", look.chart_motion, &[(ChartMotion::Snappy, "Snappy"), (ChartMotion::Smooth, "Smooth"), (ChartMotion::Cinematic, "Cinematic")], |motion| out.push(with(&|s| s.appearance.chart_motion = motion)));

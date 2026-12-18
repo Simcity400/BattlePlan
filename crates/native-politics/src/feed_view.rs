@@ -77,7 +77,11 @@ const OPTIONS: &[OptionSpec] = &[
     KINDS[17].0,
     KINDS[18].0,
 ];
-const READS: &[Read] = &[Read { dataset: &FEED_LOG, params: &[] }, LABELS];
+const READS: &[Read] = &[
+    Read { dataset: &FEED_LOG, params: &[] },
+    LABELS,
+    Read { dataset: &dataset::factions::FACTION_HISTORY, params: &[] },
+];
 
 pub(crate) const COUNTRY_EVENT: &str = "Country event";
 pub(crate) const NEWS_EVENT: &str = "News event";
@@ -165,6 +169,12 @@ pub fn kind_of(kind: &str) -> Option<&'static str> {
 pub const NEWS_KIND: &str = NEWS_EVENT;
 
 impl FeedEntry {
+    // War and subject relations are inferred from snapshots. At the opening hour
+    // they describe the starting position. Dispatched events have their own evidence.
+    pub fn is_event_since(&self, first: i32) -> bool {
+        self.hour > first || !matches!(self.kind, WAR_STARTED | BECAME_SUBJECT)
+    }
+
     pub fn source(&self) -> usize {
         self.source
     }
@@ -832,8 +842,8 @@ pub fn is_shown_kind(cell: &Cell) -> bool {
     words(cell).is_some_and(|kind| switch_of(kind).is_some())
 }
 
-pub fn count_occurrences<'a>(rows: impl IntoIterator<Item = &'a Occurrence>) -> Arc<[(Arc<str>, u64)]> {
-    let entries: Vec<_> = rows.into_iter().enumerate().filter_map(|(i, o)| FeedEntry::of(i, o)).collect();
+pub fn count_occurrences<'a>(first: i32, rows: impl IntoIterator<Item = &'a Occurrence>) -> Arc<[(Arc<str>, u64)]> {
+    let entries: Vec<_> = rows.into_iter().enumerate().filter_map(|(i, o)| FeedEntry::of(i, o)).filter(|entry| entry.is_event_since(first)).collect();
     let mut tally = HashMap::new();
     for group in groups(&entries) {
         *tally.entry(group.kind).or_default() += 1;
@@ -841,11 +851,28 @@ pub fn count_occurrences<'a>(rows: impl IntoIterator<Item = &'a Occurrence>) -> 
     KINDS.iter().map(|(spec, kind)| (Arc::from(spec.name), tally.get(kind).copied().unwrap_or(0))).collect()
 }
 
+fn faction_flags(moments: &mut [Moment], beside: &Beside<'_>, labels: &Labels, hour: i32) {
+    let Some(views::WindowSide::Read(slice)) = beside.window(&dataset::factions::FACTION_HISTORY) else { return };
+    let mut changes = moments.iter_mut().filter(|m| matches!(m.kind, FACTION_JOINED | FACTION_LEFT)).peekable();
+    if changes.peek().is_none() {
+        return;
+    }
+    let (runs, _) = crate::idea_timelines::replay(slice, hour);
+    for moment in changes {
+        // A departure names the faction the actor belonged to just before the change.
+        let at = if moment.kind == FACTION_LEFT { moment.hour.saturating_sub(1) } else { moment.hour };
+        let Some(actor) = moment.side else { continue };
+        let Some(member) = runs.iter().find(|run| run.key == actor && run.start <= at && run.end.is_none_or(|end| at <= end)) else { continue };
+        moment.art = crate::stability_markers::faction_flag(&runs, labels, member.lane, at);
+    }
+}
+
 fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let country = views::series::single_country_tag(options).or_else(|| options.country(views::common::FOLLOW.name));
     let mut moments = moments(page, perspective(&labels, country));
     moments.retain(|m| switch_of(m.kind).is_some_and(|spec| options.toggle(spec.name)));
+    faction_flags(&mut moments, beside, &labels, hour);
     let mut t = TableBuilder::log(hour, None);
     t.feed(look);
     let none = |why: &str| Value::NotApplicable(reason(why));

@@ -47,6 +47,7 @@ pub struct Named {
 pub struct Faction {
     pub names: Vec<Named>,
     pub members: Vec<Run>,
+    pub leaders: Vec<Run>,
     pub incomplete: Vec<(Hour, Hour)>,
 }
 
@@ -230,6 +231,28 @@ impl Memberships {
         self.factions.contains_key(&id)
     }
 
+    pub fn record_leaders(&mut self, history: &[dataset::stream_replay::Run]) {
+        for run in history.iter().filter(|run| run.id == 1) {
+            let Some(faction) = self.factions.get_mut(&run.lane) else { continue };
+            let Ok(slot) = u32::try_from(run.key) else { continue };
+            faction.leaders.extend(held(&self.holders, slot, run.start, run.end.unwrap_or(Hour::MAX)));
+        }
+    }
+
+    pub fn faction_leader(&self, id: u64, hour: Hour) -> Option<String> {
+        let faction = self.factions.get(&id)?;
+        let mut leaders = faction.leaders.iter().filter(|run| run.first <= hour && hour <= run.last);
+        let leader = leaders.next()?;
+        if leaders.any(|other| other.slot != leader.slot || other.tag != leader.tag) {
+            return None;
+        }
+        Some(if self.qualified(&leader.tag, Counted::AtHour, hour) {
+            format!("{}#{}", leader.tag, leader.slot)
+        } else {
+            leader.tag.to_string()
+        })
+    }
+
     pub fn faction_name(&self, id: u64, hour: Hour) -> String {
         let Some(faction) = self.factions.get(&id) else { return UNNAMED_FACTION.to_owned() };
         let named = |named: &&Named| named.name.is_some();
@@ -257,7 +280,7 @@ impl Memberships {
             for named in &faction.names {
                 clamp(named.first, named.last);
             }
-            for run in &faction.members {
+            for run in faction.members.iter().chain(&faction.leaders) {
                 clamp(run.first, run.last);
             }
             for &(first, last) in &faction.incomplete {

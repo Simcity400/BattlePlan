@@ -90,7 +90,7 @@ fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_
     let mut b = BarsBuilder::race(hour, "Scientist Base", Format::Number(NumberFormat::new(2)));
     b.axis(AxisChoice::Off);
     let summary = format!("{} sharing", members.len());
-    b.caption(faction.name, Some(&summary));
+    b.caption(faction.name, Some(&summary)).caption_flag(faction.flag);
     b.section("sec:base", "Research Pool");
     b.row(&header_key, Who::unpainted(known_text("Scientist Base")), base_val);
     if !members.is_empty() {
@@ -127,7 +127,7 @@ fn doctrine(options: &Options, state: &State, _: &Population, beside: &Beside<'_
     let mut b = BarsBuilder::race(hour, DOCTRINES_LABEL, Format::Integer);
     b.axis(AxisChoice::Off);
     let summary = widget_data::format::counted(doctrines.len(), "doctrine", "doctrines");
-    b.caption(faction.name, Some(&summary));
+    b.caption(faction.name, Some(&summary)).caption_flag(faction.flag);
     for (key, doc_who) in doctrines {
         b.row(key, doc_who, Value::NotApplicable(reason(DOCTRINE_NO_VALUE)));
     }

@@ -458,7 +458,7 @@ impl Look {
             let was = self.glow.iter().find(|(at, _)| *at == ctl).map_or(0.0, |(_, amount)| *amount);
             let goal = if self.hovered == Some(ctl) { 1.0 } else { 0.0 };
             let amount = if goal > was { (was + rate).min(goal) } else { (was - rate).max(goal) };
-            if amount > 0.0 {
+            if amount > 0.0 || goal > 0.0 {
                 next.push((ctl, amount));
             }
         }

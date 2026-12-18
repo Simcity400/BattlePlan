@@ -6,7 +6,7 @@ use views::common::{COUNTRIES, FOLLOW, TOP, contenders, countries};
 use views::series::{self, Lines, Look};
 use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
 use widget_models::bars::{BarsModel, Bind, Parts};
-use dataset::factions::{FACTION, FACTION_NAME, FACTIONS};
+use dataset::factions::{FACTION, FACTION_FLAG, FACTION_NAME, FACTIONS};
 use widget_data::model::{Cell, RowKey, Table, Valid};
 use widget_data::body::{Empty, Pick};
 use widget_data::{Direction, Fixed, Format, NumberFormat, TextValue, Value};
@@ -241,7 +241,7 @@ const FACTIONS_UNREAD: &str = "Faction membership was not read beside the game s
 const NO_FACTION: &str = "No faction";
 
 enum Faction {
-    Member { key: String, order: i64, name: TextValue },
+    Member { key: String, order: i64, name: TextValue, flag: Option<widget_data::Art> },
     Independent,
     Unknown(String),
 }
@@ -276,13 +276,14 @@ impl<'s> Members<'s> {
             Cell::Text(text) => text.clone(),
             _ => TextValue::from_option(Some(id.as_str()), reason(FACTIONS_UNREAD)),
         };
-        Faction::Member { key: id.as_str().to_owned(), order, name }
+        let flag = state.table.column(FACTION_FLAG.key).and_then(|c| state.table.cell(row, c).art()).cloned();
+        Faction::Member { key: id.as_str().to_owned(), order, name, flag }
     }
 }
 
 fn faction_tip(faction: &Faction) -> TipLine {
     let text = match faction {
-        Faction::Member { name, .. } => name.clone(),
+        Faction::Member { name, flag, .. } => return TipLine { divider: true, art: flag.clone(), ..TipLine::text("Faction", name.clone()) },
         Faction::Independent => TextValue::from_option(Some(NO_FACTION), label(NO_FACTION)),
         Faction::Unknown(why) => TextValue::NotRecorded(reason(why)),
     };
@@ -291,7 +292,7 @@ fn faction_tip(faction: &Faction) -> TipLine {
 
 fn faction_group(b: &mut TableBuilder, faction: &Faction) -> GroupId {
     match faction {
-        Faction::Member { key, order, name } => b.group(key, name.clone(), *order),
+        Faction::Member { key, order, name, flag } => b.group_with_art(key, name.clone(), *order, flag.clone()),
         Faction::Independent => b.group("no-faction", TextValue::from_option(Some(NO_FACTION), label(NO_FACTION)), i64::MAX),
         Faction::Unknown(why) => b.group("faction-not-recorded", TextValue::NotRecorded(reason(why)), i64::MAX - 1),
     }

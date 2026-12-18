@@ -19,7 +19,7 @@ pub fn search_hint(room: f32, width_of: impl Fn(&str) -> f32) -> &'static str {
     if width_of(SEARCH) <= room { SEARCH } else { SEARCH_SHORT }
 }
 pub const TIMELINE: &str = "Campaign Timeline";
-pub const NO_CAMPAIGN: &str = "No Campaign Open";
+pub const NO_CAMPAIGN: &str = "Welcome to BattlePlan";
 pub const NO_LIBRARY_FOLDER: &str = "No Recordings Folder";
 pub const OPENING: &str = "Opening The Campaign";
 pub const UPGRADING_SAVE_FORMAT: &str = "Upgrading save format";
@@ -711,13 +711,13 @@ impl Chrome {
                     node.set_label(text);
                 });
             }
-            crate::theme_editor::closing(&ctx, &kit, app);
+            crate::theme_editor::closing(&ctx, app);
             match app.location() {
                 Location::Settings(section) => {
                     let inputs = crate::settings_page::Inputs { diagnostics: shown.diagnostics, map: &shown.map_inputs, encoders: shown.encoders, version: shown.version };
                     crate::settings_page::modal(&ctx, &kit, app, section, &inputs, drafts, &mut acts);
                 }
-                Location::Map | Location::Analytics => crate::settings_page::closed(&ctx, &kit),
+                Location::Map | Location::Analytics => crate::settings_page::closed(&ctx),
             }
             crate::settings_page::folder_setup(&ctx, &kit, app, &mut acts);
             crate::theme_editor::panel(&ctx, &kit, app, &crate::theme_editor::Seen { refused: shown.draft_refused, fonts: shown.fonts, uses: shown.uses, inspected: shown.inspected }, &mut acts);
@@ -730,14 +730,14 @@ impl Chrome {
                 let overlay_shown = crate::overlay::Shown { app, transport: model.bar.transport.as_ref(), timeline: model.timeline.as_ref(), camera: crate::overlay::Shown::camera_of(shown.map), pop_out: false, map_inputs: &shown.map_inputs };
                 overlay.show(&ctx, &kit, &overlay_shown, &mut acts);
             }
-            crate::menu::host::cover(&ctx, kit.ink(kit.c.scrim_light_band));
+            self.menus = crate::menu::host::finish(&ctx, &kit);
+            self.previews = crate::add_widgets::previews(&ctx, &kit, &self.menus, shown.map_still);
+            crate::menu::host::cover(&ctx, &kit, &self.menus);
             crate::menu::modal::after_frame(&ctx);
         });
         self.model = Some(model);
-        self.menus = crate::menu::sheets(&self.ctx);
         self.spotlight = crate::menu::host::spotted(&self.ctx);
         (self.usage, self.inspect, self.editor) = crate::theme_editor::asks(&self.ctx);
-        self.previews = crate::add_widgets::previews(&self.ctx);
         let typing = match self.ctx.memory(|memory| memory.focused()) {
             Some(id) if id == search_id() => Some(app_state::input::Field::Search),
             Some(id) if egui::text_edit::TextEditState::load(&self.ctx, id).is_some() => Some(app_state::input::Field::Other(u32::try_from(id.value() % u64::from(u32::MAX)).unwrap_or_default())),
@@ -900,9 +900,9 @@ impl Chrome {
                 let overlay_shown = crate::overlay::Shown { app: shown.app, transport: transport.as_ref(), timeline: timeline.as_ref(), camera: crate::overlay::Shown::camera_of(shown.map), pop_out: true, map_inputs: &shown.map_inputs };
                 overlay.show(&ctx, &kit, &overlay_shown, &mut acts);
             }
-            crate::menu::host::cover(&ctx, kit.ink(kit.c.scrim_light_band));
+            self.menus = crate::menu::host::finish(&ctx, &kit);
+            crate::menu::host::cover(&ctx, &kit, &self.menus);
         });
-        self.menus = crate::menu::sheets(&self.ctx);
         self.kept = None;
         self.primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
         self.textures.append(output.textures_delta);
@@ -1130,10 +1130,6 @@ impl app_base::chrome_host::ChromeHost for Chrome {
 
     fn run_popout(&mut self, shown: &PopOutShown<'_>, events: Vec<egui::Event>, size: crate::shell::Pixels, scale: (f32, f32), focused: bool) -> Out {
         Chrome::run_popout(self, shown, events, size, scale, focused)
-    }
-
-    fn main_corner(&self) -> f32 {
-        self.frame.laid.as_ref().filter(|laid| laid.rule.is_some() && laid.edge.is_some()).map_or(0.0, |_| self.kit.c.shell_join_radius)
     }
 
     fn build_frame(&mut self, cx: &widget_core::Ctx<'_>, dt: f64, reduced: bool, s: f32, tier: scene_style::GlassTier) -> Option<app_base::chrome_host::BuiltFrame> {
@@ -1683,7 +1679,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str, archive: 
     if !troubled {
         if found.searching && found.open.is_empty() && found.library.is_empty() {
             lines.push(LibLine::Note(NO_MATCHING_RECORDINGS.to_owned(), None));
-        } else if archive && !opened && entries.is_empty() && library.unread().is_empty() {
+        } else if !opened && entries.is_empty() && library.unread().is_empty() {
             lines.push(LibLine::Note(EMPTY_FOLDER.to_owned(), folder.map(|folder| saved_in(folder))));
         }
     }
@@ -1824,6 +1820,9 @@ pub(crate) struct FrameInputs<'a> {
 }
 
 fn place_names(app: &App) -> Option<(String, String)> {
+    if app.campaigns().shown().is_none() {
+        return Some((String::new(), app_name().to_owned()));
+    }
     match app.location() {
         Location::Analytics => {
             let document = app.pages().document();
@@ -1946,7 +1945,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
             range: inputs.range,
             shown: shown_by,
             float: inputs.float,
-            campaign: Some(campaign.unwrap_or_else(|| CampaignChip { title: "Campaign".into(), mods: None, flag: None })),
+            campaign,
             tint_at: current_page(app).and(motion.tint.map(|tint| tint.value())),
             map_current: location == Location::Map,
             analytics_open: crate::frame::input::analytics_open(ctx),
@@ -1964,7 +1963,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
     });
     let breadcrumb = side.as_ref().is_none_or(Side::floating).then(|| place_names(app)).flatten();
     let sample = app.sample();
-    let transport = if open {
+    let transport = open.then(|| {
         let (first, last) = app.playback().extent().map_or((0, 0), |extent| (extent.first, extent.last));
         let hour = sample.map_or(first, |sample| sample.hour());
         let playing = sample.is_some_and(|sample| sample.playing);
@@ -1979,29 +1978,13 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
             speed_was: motion.speed.as_ref().map(|(was, fade)| (was.clone(), fade.value())),
             steps: speed_steps(app, motion.level.value()),
         }
-    } else {
-        Transport {
-            playing: false,
-            can_play: false,
-            open: false,
-            speed: "Speed".into(),
-            speed_name: crate::frame::input::SPEED,
-            speed_open: false,
-            paused_by: 0.0,
-            speed_was: None,
-            steps: Default::default(),
-        }
-    };
+    });
     let bar = Bar {
         sidebar_shown: settings.sidebar.shown,
         breadcrumb,
-        country: if open {
-            shown.header.map(|header| country_chip(header, kit_ui::popover_is_open(ctx, header_country_popover_id(header.role))))
-        } else {
-            Some(crate::frame::CountryChip { title: "Country".into(), note: None, flag: None, spoken: "Country".into(), open: false })
-        },
-        history: if open { history_shown(app) } else { Some("History".into()) },
-        transport: Some(transport),
+        country: shown.header.filter(|_| open).map(|header| country_chip(header, kit_ui::popover_is_open(ctx, header_country_popover_id(header.role)))),
+        history: history_shown(app),
+        transport,
         page_actions: page_actions(app),
         aircraft: aircraft_chip(shown),
         note: shown.page_note.clone().filter(|_| open),
@@ -2599,22 +2582,21 @@ fn grid(ui: &mut egui::Ui, page: &app_state::layout::PageId, (height, inset, win
 
 fn empty_analytics_page(ui: &mut egui::Ui, kit: &Kit, acts: &mut Vec<Act>) {
     let state = kit_ui::EmptyState { icon: crate::icons::Icon::Grid, title: EMPTY_PAGE, action: Some((Some(crate::icons::Icon::Plus), crate::arrange::ADD_WIDGET)) };
-    let centre_y = ui.max_rect().center().y;
-    if kit_ui::bare_empty_state(ui, kit, egui::Id::new("empty analytics page"), centre_y, &state, None) == Some(kit_ui::EmptyPress::Primary) {
+    if kit_ui::bare_empty_state(ui, kit, egui::Id::new("empty analytics page"), &state, None, None) == Some(kit_ui::EmptyPress::Primary) {
         acts.push(Act::app(AppEvent::Pages(PagesEvent::Picker)));
     }
 }
 
 fn no_campaign(ui: &mut egui::Ui, kit: &Kit, salt: &str, acts: &mut Vec<Act>) {
     use crate::icons::Icon;
-    let open = (Some(Icon::File), OPEN_REPLAY);
+    let open = (Some(Icon::FolderOpen), OPEN_REPLAY);
     #[cfg(windows)]
     let (primary, secondary) = ((Some(Icon::Recorder), RECORD_CAMPAIGN), Some(open));
     #[cfg(not(windows))]
     let (primary, secondary) = (open, None);
-    let state = kit_ui::EmptyState { icon: Icon::File, title: NO_CAMPAIGN, action: Some(primary) };
-    let centre_y = ui.ctx().content_rect().center().y;
-    match kit_ui::bare_empty_state(ui, kit, egui::Id::new(("empty no campaign", salt)), centre_y, &state, secondary) {
+    let state = kit_ui::EmptyState { icon: Icon::Map, title: NO_CAMPAIGN, action: Some(primary) };
+    let hint = "Drop a .battleplan file here to replay a campaign.";
+    match kit_ui::bare_empty_state(ui, kit, egui::Id::new(("empty no campaign", salt)), &state, Some(hint), secondary) {
         #[cfg(windows)]
         Some(kit_ui::EmptyPress::Primary) => acts.push(Act::OpenRecorder),
         Some(_) => acts.push(Act::PickRecording { replace_failed: None }),

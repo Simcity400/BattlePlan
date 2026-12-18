@@ -1799,7 +1799,8 @@ fn foot_content<'a>(frame: &'a FrameContent, foot: &'a frame::Foot, share: Optio
 }
 
 fn parted(foot: frame::Foot, counted: Option<&frame::Scope>, header: &[String]) -> frame::Foot {
-    frame::Foot { scope: frame::said_once(frame::counted_scope(foot.scope.as_ref(), counted), header), ..foot }
+    let unit = foot.total.as_ref().filter(|total| total.shown()).and_then(|total| total.unit.as_deref());
+    frame::Foot { scope: frame::said_once(frame::counted_scope(foot.scope.as_ref(), counted), header, unit), ..foot }
 }
 
 fn backed(frame: std::borrow::Cow<'_, FrameContent>, back: Option<crate::frame::Drill>) -> std::borrow::Cow<'_, FrameContent> {

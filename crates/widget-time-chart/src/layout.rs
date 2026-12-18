@@ -878,15 +878,21 @@ pub fn foot(model: &TimeChartModel, state: &ChartState) -> widget_core::frame::F
         return Foot::total(crate::months::total(model, state.drill, window_of(model, state.zoom)));
     }
     let unit = spec.unit.as_deref();
+    // A measure such as "Fielded Manpower" already names its unit. Use the
+    // same words as the toolbar so the frame can show them once at any width.
+    let line_unit = unit.map(|unit| match spec.measure.strip_suffix(unit) {
+        Some(prefix) if prefix.ends_with(' ') => spec.measure.as_ref(),
+        _ => unit,
+    });
     let scope = |phrases: Vec<Phrase>| (!phrases.is_empty()).then(|| Scope::of(phrases));
     if spec.split && spec.form == Form::Lines && model.has_parts() {
-        return Foot { scope: scope(unit.map(Phrase::said).into_iter().collect()), ..Foot::default() };
+        return Foot { scope: scope(line_unit.map(Phrase::said).into_iter().collect()), ..Foot::default() };
     }
     match spec.form {
         Form::Stacked if percents(&spec.format) => Foot::default(),
         Form::Stacked => Foot::total(Some(Total { value: crate::facts::stack_total(model), format: spec.format.clone(), unit: spec.unit.clone(), out: None })),
         Form::Share => Foot { scope: scope(unit.map(|u| Phrase::ShareOf(u.into())).into_iter().chain(since(model).map(Phrase::said)).collect()), ..Foot::default() },
-        Form::Lines => Foot { scope: scope(unit.into_iter().chain(log_shown(model, state.zoom).then_some(LOG_SCALE)).map(Phrase::said).collect()), ..Foot::default() },
+        Form::Lines => Foot { scope: scope(line_unit.into_iter().chain(log_shown(model, state.zoom).then_some(LOG_SCALE)).map(Phrase::said).collect()), ..Foot::default() },
     }
 }
 

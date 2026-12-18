@@ -255,6 +255,7 @@ pub enum ConfirmChoice {
 
 #[derive(Clone, Debug)]
 pub struct MenuItem<'a> {
+    pub flag: Option<widget_core::Art>,
     pub label: &'a str,
     pub icon: Option<Icon>,
     pub hint: Option<&'a str>,
@@ -273,6 +274,7 @@ impl<'a> MenuItem<'a> {
         Self {
             label,
             icon: None,
+            flag: None,
             hint: None,
             key: None,
             checked: false,
@@ -443,7 +445,7 @@ impl Kit {
     }
 
     pub fn track(&self) -> egui::Frame {
-        egui::Frame::new().fill(self.ink(self.c.tab_track_band)).corner_radius(self.radius(self.c.chip_radius)).inner_margin(Self::margin(self.c.tab_track_pad, self.c.tab_track_pad))
+        egui::Frame::new().fill(self.ink(self.c.tab_track_band)).stroke(Stroke::new(self.c.control_stroke, self.ink(self.c.control_line))).corner_radius(self.radius(self.c.control_radius)).inner_margin(Self::margin(self.c.tab_track_pad, self.c.tab_track_pad))
     }
 }
 
@@ -786,18 +788,7 @@ fn text_tooltip_placed(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str,
     let started_at = held.map_or(now, |(started, _)| started);
     ctx.data_mut(|data| data.insert_temp(fade_key, (started_at, frame_nr)));
     let fade = scene_style::Motion { duration_ms: c.text_tooltip_fade_ms, easing: kit.tokens.motion.overlay_in.easing };
-    let fade_seconds = fade.seconds();
-    let opacity = if kit.reduced || fade_seconds <= 0.0 {
-        1.0
-    } else {
-        let elapsed = (now - started_at).max(0.0) as f32;
-        if elapsed < fade_seconds {
-            ctx.request_repaint();
-            fade.progress(elapsed)
-        } else {
-            1.0
-        }
-    };
+    let opacity = crate::menu::eased(ctx, kit, fade, started_at);
     let viewport = ctx.content_rect();
     let max_width = c.text_tooltip_max_width.min((viewport.width() - c.text_tooltip_edge - c.text_tooltip_edge).max(c.text_tooltip_min_width));
     let pad_y = if compact { c.text_tooltip_compact_pad_y } else { c.text_tooltip_pad_y };
@@ -954,19 +945,8 @@ pub fn empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: EmptyState<'_>) 
     };
     ctx.data_mut(|data| data.insert_temp(rise_key, (started_at, frame_nr)));
     let motion = scene_style::Motion { duration_ms: c.empty_rise_ms, easing: kit.tokens.motion.overlay_in.easing };
-    let duration = motion.seconds();
-    let (opacity, offset_y) = if kit.reduced || duration <= 0.0 {
-        (1.0, 0.0)
-    } else {
-        let elapsed = (now - started_at).max(0.0) as f32;
-        if elapsed < duration {
-            ctx.request_repaint();
-            let eased = motion.progress(elapsed);
-            (eased, c.empty_rise_offset * (1.0 - eased))
-        } else {
-            (1.0, 0.0)
-        }
-    };
+    let opacity = crate::menu::eased(&ctx, kit, motion, started_at);
+    let offset_y = c.empty_rise_offset * (1.0 - opacity);
     let area = ui.max_rect();
     let card_w = (area.width() - c.page_pad_x).max(c.min_content_width).min(c.modal_width);
     let left_pad = f32::midpoint((area.width() - card_w).max(0.0), 0.0);
@@ -1012,64 +992,11 @@ pub fn empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: EmptyState<'_>) 
     pressed
 }
 
-#[derive(Clone)]
-struct HeldStatus {
-    tone: StatusTone,
-    title: String,
-    quantity: Option<String>,
-    action: Option<String>,
-    reason: Option<String>,
-    details: Option<String>,
-}
-
-impl HeldStatus {
-    fn of(shown: &Status<'_>) -> Self {
-        Self {
-            tone: shown.tone,
-            title: shown.title.to_owned(),
-            quantity: shown.quantity.map(str::to_owned),
-            action: shown.action.map(str::to_owned),
-            reason: shown.reason.map(str::to_owned),
-            details: shown.details.map(str::to_owned),
-        }
-    }
-
-    fn status(&self) -> Status<'_> {
-        Status { tone: self.tone, title: &self.title, quantity: self.quantity.as_deref(), action: self.action.as_deref(), reason: self.reason.as_deref(), details: self.details.as_deref() }
-    }
-}
-
 pub fn status_over(ctx: &egui::Context, kit: &Kit, id: egui::Id, area: egui::Rect, shown: Option<&Status<'_>>) -> Option<Press> {
-    let c = &kit.c;
-    let held_key = id.with("status over");
-    if let Some(shown) = shown {
-        ctx.data_mut(|data| data.insert_temp(held_key, HeldStatus::of(shown)));
-    }
-    let active = shown.is_some();
-    let enter = scene_style::Motion { duration_ms: c.empty_rise_ms, easing: kit.tokens.motion.overlay_in.easing };
-    let leave = kit.tokens.motion.overlay_out;
-    let time = match (kit.reduced, active) {
-        (true, _) => 0.0,
-        (false, true) => enter.seconds(),
-        (false, false) => leave.seconds(),
-    };
-    let faded = ctx.animate_bool_with_time(id.with("status over shown"), active, time);
-    let held = ctx.data(|data| data.get_temp::<HeldStatus>(held_key));
-    let Some(held) = held.filter(|_| faded > 0.0) else {
-        ctx.data_mut(|data| data.remove::<HeldStatus>(held_key));
-        return None;
-    };
-    let (opacity, offset_y) = if active && time > 0.0 && faded < 1.0 {
-        let eased = enter.progress(faded * time);
-        (eased, c.empty_rise_offset * (1.0 - eased))
-    } else {
-        (faded, 0.0)
-    };
-    if !area.is_positive() {
-        return None;
-    }
-    let bounds = area.translate(Vec2::new(0.0, offset_y));
-    crate::menu::host::notice(ctx, kit, id, bounds, egui::Align2::CENTER_CENTER, opacity, |m| m.status(id.with("status"), &held.status())).inner
+    let shown = shown.filter(|_| area.is_positive())?;
+    let opacity = crate::menu::host::opening(ctx, kit, id);
+    let bounds = area.translate(Vec2::new(0.0, kit.c.empty_rise_offset * (1.0 - opacity)));
+    crate::menu::host::notice(ctx, kit, id, bounds, egui::Align2::CENTER_CENTER, opacity, |m| m.status(id.with("status"), shown)).inner
 }
 
 fn turning_arc(ui: &Ui, kit: &Kit, rect: egui::Rect) {
@@ -1105,7 +1032,8 @@ pub enum EmptyPress {
     Secondary,
 }
 
-pub fn bare_empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, centre_y: f32, state: &EmptyState<'_>, secondary: Option<(Option<Icon>, &str)>) -> Option<EmptyPress> {
+pub fn bare_empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: &EmptyState<'_>, hint: Option<&str>, secondary: Option<(Option<Icon>, &str)>) -> Option<EmptyPress> {
+    use scene_style::SpaceRole;
     let c = &kit.c;
     let ctx = ui.ctx().clone();
     let now = ctx.input(|input| input.time);
@@ -1117,22 +1045,24 @@ pub fn bare_empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, centre_y: f32, sta
     };
     ctx.data_mut(|data| data.insert_temp(rise_key, (started_at, frame_nr)));
     let motion = scene_style::Motion { duration_ms: c.empty_rise_ms, easing: kit.tokens.motion.overlay_in.easing };
-    let elapsed = (now - started_at).max(0.0) as f32;
-    let (opacity, offset_y) = if kit.reduced || motion.seconds() <= 0.0 || elapsed >= motion.seconds() {
-        (1.0, 0.0)
-    } else {
-        ctx.request_repaint();
-        let eased = motion.progress(elapsed);
-        (eased, c.empty_rise_offset * (1.0 - eased))
-    };
+    let opacity = crate::menu::eased(&ctx, kit, motion, started_at);
+    let offset_y = c.empty_rise_offset * (1.0 - opacity);
     let area = ui.max_rect();
     let mut pressed = None;
     ui.scope_builder(egui::UiBuilder::new().max_rect(area).id_salt(id), |ui| {
         ui.multiply_opacity(opacity);
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            let title = egui::WidgetText::from(kit.text(state.title, c.empty_title_font, c.overlay_ink))
-                .into_galley(ui, Some(egui::TextWrapMode::Wrap), area.width(), egui::TextStyle::Body);
+            let line = |text, role, ink| {
+                egui::WidgetText::from(kit.text(text, role, ink))
+                    .into_galley(ui, Some(egui::TextWrapMode::Wrap), area.width(), egui::TextStyle::Body)
+            };
+            let title = line(state.title, c.empty_title_font, c.overlay_ink);
+            let detail = hint.map(|hint| line(hint, TypeRole::Body, c.quiet_ink));
+            let title_gap = kit.space(SpaceRole::Xl);
+            let detail_gap = kit.space(SpaceRole::Md);
+            let action_gap = kit.space(SpaceRole::Xxl);
+            let button_gap = kit.space(SpaceRole::Lg);
             let control = kit.button(Size::Regular);
             let width = |(icon, label): (Option<Icon>, &str)| {
                 let glyph = icon.map_or(0.0, |_| kit.icon_button().glyph + c.edit_button_gap);
@@ -1141,32 +1071,37 @@ pub fn bare_empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, centre_y: f32, sta
                 (control.pad_x + glyph + text.size().x + control.pad_x).max(control.height)
             };
             let row = state.action.zip(secondary)
-                .map(|(primary, other)| width(primary) + c.popover_gap + width(other))
+                .map(|(primary, other)| width(primary) + button_gap + width(other))
                 .filter(|width| *width <= area.width());
-            let mut height = c.empty_icon_tile_size + c.settings_row_pad_y + title.size().y;
+            let mut height = c.empty_icon_tile_size + title_gap + title.size().y;
+            if let Some(detail) = &detail {
+                height += detail_gap + detail.size().y;
+            }
             if state.action.is_some() {
-                height += c.settings_row_pad_x + control.height;
+                height += action_gap + control.height;
             }
             if secondary.is_some() && row.is_none() {
-                height += c.popover_gap + control.height;
+                height += button_gap + control.height;
             }
-            let room = (area.height() - height).max(0.0);
-            let margin = c.empty_page_pad_y.min(f32::midpoint(room, 0.0));
-            let top = (centre_y - area.top() - f32::midpoint(height, 0.0)).clamp(margin, room - margin);
+            let top = f32::midpoint((area.height() - height).max(0.0), 0.0);
             ui.add_space(top + offset_y);
-            let (disc, _) = ui.allocate_exact_size(Vec2::splat(c.empty_icon_tile_size), Sense::hover());
-            ui.painter().circle_filled(disc.center(), f32::midpoint(disc.width(), 0.0), kit.ink(c.button_hover_band));
-            icons::paint(ui.painter(), egui::Rect::from_center_size(disc.center(), Vec2::splat(c.empty_icon_size)), state.icon, kit.ink(c.quiet_ink));
-            ui.add_space(c.settings_row_pad_y);
+            let (tile, _) = ui.allocate_exact_size(Vec2::splat(c.empty_icon_tile_size), Sense::hover());
+            ui.painter().rect_filled(tile, kit.radius(c.overlay_radius), kit.ink(c.row_selected_band));
+            icons::paint(ui.painter(), egui::Rect::from_center_size(tile.center(), Vec2::splat(c.empty_icon_size)), state.icon, kit.ink(c.shell_tint_ink));
+            ui.add_space(title_gap);
             ui.add(egui::Label::new(title));
+            if let Some(detail) = detail {
+                ui.add_space(detail_gap);
+                ui.add(egui::Label::new(detail));
+            }
             let button = |ui: &mut Ui, kind: Kind, (icon, label): (Option<Icon>, &str)| match icon {
                 Some(icon) => button_with_icon(ui, kit, kind, Size::Regular, icon, label),
                 None => button(ui, kit, kind, Size::Regular, label),
             };
             if let (Some(row), Some(primary), Some(other)) = (row, state.action, secondary) {
-                ui.add_space(c.settings_row_pad_x);
+                ui.add_space(action_gap);
                 ui.allocate_ui_with_layout(Vec2::new(row, control.height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = c.popover_gap;
+                    ui.spacing_mut().item_spacing.x = button_gap;
                     if button(ui, Kind::Primary, primary).clicked() {
                         pressed = Some(EmptyPress::Primary);
                     }
@@ -1176,13 +1111,13 @@ pub fn bare_empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, centre_y: f32, sta
                 });
             } else {
                 if let Some(action) = state.action {
-                    ui.add_space(c.settings_row_pad_x);
+                    ui.add_space(action_gap);
                     if button(ui, Kind::Primary, action).clicked() {
                         pressed = Some(EmptyPress::Primary);
                     }
                 }
                 if let Some(action) = secondary {
-                    ui.add_space(c.popover_gap);
+                    ui.add_space(button_gap);
                     if button(ui, Kind::Secondary, action).clicked() {
                         pressed = Some(EmptyPress::Secondary);
                     }

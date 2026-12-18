@@ -352,6 +352,7 @@ pub(crate) fn frame(view: &View, chip: Option<TimeChip>, presentation: &Presenta
         time,
         editing: presentation.editing && exported.is_none(),
         measure: presentation.measure.clone(),
+        measure_flag: presentation.measure_flag.clone(),
         busy: false,
         window: presentation.window.clone(),
         back: None,
@@ -645,7 +646,7 @@ where
     fn held_controls(&self) -> (bool, bool) {
         let held = self.panel.held_options();
         let is_held = |name: &str| held.iter().any(|option| &*option.option == name);
-        let measure = self.placement.view.options.iter().any(|spec| spec.label == views::MEASURE && is_held(spec.name));
+        let measure = self.placement.view.measure().is_some_and(|spec| is_held(spec.name));
         (measure, [views::common::TOP.name, views::common::COUNTRIES.name, views::common::COUNTRY.name].into_iter().any(is_held))
     }
 

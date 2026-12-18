@@ -11,7 +11,7 @@ use crate::components::{self as kit_ui, Kind, Kit, Size};
 use crate::icons::Icon;
 use crate::menu::build::{Segments, Steps};
 use crate::menu::{Kind as Mark, Look, Menu, build};
-use crate::settings_page::{DraftRefused, eased, since};
+use crate::settings_page::DraftRefused;
 
 pub const EDIT_THEME: &str = "Edit Theme";
 pub const THEME_NOT_USABLE: &str = "Theme Not Usable";
@@ -134,7 +134,6 @@ struct State {
     inspecting: bool,
     filter: String,
     more_series: bool,
-    opened: Option<f64>,
     picker: Option<Pick>,
     still: Option<(Pos2, f64)>,
     shown: Vec<Use>,
@@ -524,11 +523,8 @@ fn colour_row(m: &mut Menu<'_>, state: &mut State, field: &Field<'_>, (theme, ha
             state.picker = None;
         }
     }
-    let ctx = m.ctx();
     let open = state.picker == Some(field.pick);
-    let (changed, before) = since(&ctx, picker_id(field.pick).with("since"), &open);
-    let progress = if before.is_some() { eased(&ctx, &m.kit, m.kit.tokens.motion.settle, changed) } else { 1.0 };
-    let shown = if open { progress } else { 1.0 - progress };
+    let shown = m.toward(picker_id(field.pick).with("reveal"), open, m.kit.tokens.motion.control);
     if shown <= 0.0 {
         return;
     }
@@ -630,7 +626,7 @@ fn colours(m: &mut Menu<'_>, state: &mut State, (theme, half, refused): (&Theme,
     let c = m.kit.c;
     m.space(m.kit.space(SpaceRole::Sm));
     let modes = [SIMPLE, ADVANCED];
-    if let Some(at) = m.segments(egui::Id::new("theme editor mode"), &Segments::new(MODE, &modes, Some(usize::from(state.advanced))).full().sliding()) {
+    if let Some(at) = m.segments(egui::Id::new("theme editor mode"), &Segments::new(MODE, &modes, Some(usize::from(state.advanced))).full()) {
         state.advanced = at == 1;
     }
     m.space(m.kit.space(SpaceRole::Sm));
@@ -1052,7 +1048,6 @@ fn remove_variant(m: &mut Menu<'_>, theme: &Theme, half: Half, acts: &mut Vec<Ac
 
 fn tabs(m: &mut Menu<'_>, state: &mut State) {
     let c = m.kit.c;
-    let ctx = m.ctx();
     let gap = m.kit.space(SpaceRole::Md);
     let row_key = egui::Id::new("theme editor tabs");
     let tab_key = |tab: Tab| row_key.with(("tab", tab == Tab::Style));
@@ -1069,11 +1064,8 @@ fn tabs(m: &mut Menu<'_>, state: &mut State) {
             (Some(row), Some(at)) => Some((at.left() - row.left(), at.width())),
             _ => None,
         };
-        let (switched, before) = since(&ctx, row_key.with("since"), &state.tab);
-        let to = place(state.tab);
-        let from = before.and_then(place).or(to);
-        if let (Some((x1, w1)), Some((x0, w0))) = (to, from) {
-            let t = if before.is_some() { eased(&ctx, &m.kit, m.kit.tokens.motion.settle, switched) } else { 1.0 };
+        let t = m.toward(row_key.with("selection"), state.tab == Tab::Style, m.kit.tokens.motion.control);
+        if let (Some((x0, w0)), Some((x1, w1))) = (place(Tab::Colours), place(Tab::Style)) {
             let (x, w) = (x0 + (x1 - x0) * t, w0 + (w1 - w0) * t);
             let stroke = c.builder_tab_stroke;
             m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(x), right: auto(), top: length(c.builder_tab_height - stroke), bottom: auto() }, size: taffy::Size { width: length(w), height: length(stroke) }, ..Default::default() }, Mark::Fill { role: c.overlay_ink, radius: 0.0, opacity: 1.0 });
@@ -1128,12 +1120,9 @@ fn inspect(ctx: &egui::Context, kit: &Kit, state: &mut State, seen: &Seen<'_>, s
     (ask, found.map(|(role, shown)| (shown, role_label(role))))
 }
 
-pub fn closing(ctx: &egui::Context, kit: &Kit, app: &App) {
+pub fn closing(ctx: &egui::Context, app: &App) {
     if matches!(app.theme(), ThemeEditor::Editing { .. }) {
         return;
-    }
-    if ctx.data(|data| data.get_temp::<State>(state_id())).is_some() {
-        crate::menu::host::ghost(ctx, kit, id());
     }
     let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|data| {
@@ -1145,20 +1134,18 @@ pub fn closing(ctx: &egui::Context, kit: &Kit, app: &App) {
 pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &mut Vec<Act>) {
     let pass = ctx.cumulative_pass_nr();
     let ThemeEditor::Editing { base, draft, half } = app.theme() else {
-        closing(ctx, kit, app);
+        closing(ctx, app);
         return;
     };
     let (theme, half) = (draft, *half);
     let c = kit.c;
     let mut state = ctx.data(|data| data.get_temp::<State>(state_id())).unwrap_or_default();
-    let now = ctx.input(|input| input.time);
-    let opened = *state.opened.get_or_insert_with(|| now + crate::menu::host::ghost_left(ctx, Some(crate::settings_page::modal_id())).unwrap_or(0.0));
     let screen = ctx.content_rect();
     let top = screen.top() + c.bar_row_height + c.popover_gap;
     let width = if state.minimised { c.builder_minimised_width } else { state.size.map_or(c.builder_width, |size| size.x).max(c.builder_min_width) };
     let most = (screen.bottom() - top - c.builder_margin).max(c.builder_min_height);
-    let rise = (1.0 - eased(ctx, kit, kit.tokens.motion.overlay_in, opened)) * c.modal_in_offset;
-    let fade = eased(ctx, kit, kit.tokens.motion.overlay_in, opened);
+    let fade = crate::menu::host::opening(ctx, kit, id());
+    let rise = (1.0 - fade) * c.modal_in_offset;
     let at = state.at.unwrap_or_else(|| Pos2::new(screen.right() - width - c.builder_margin, top));
     let at = Pos2::new(at.x.clamp(screen.left(), (screen.right() - width).max(screen.left())), at.y.clamp(screen.top(), (screen.bottom() - c.builder_header_height).max(screen.top())));
     let title = if base.is_some() { EDIT_THEME } else { CREATE_THEME };
@@ -1212,10 +1199,9 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
     let values = half_of(theme, half);
     let usage = state.selected.map(|pick| UsageAsk { paints: paints(&kit.tokens, values, pick), skip: skip.clone() });
     let visible = state.selected.is_some() && !state.inspecting;
-    let (changed, before) = since(ctx, id().with("spotlight"), &visible);
     let motion = if visible { kit.tokens.motion.overlay_in } else { kit.tokens.motion.overlay_out };
-    let progress = if before.is_some() { eased(ctx, kit, motion, changed) } else { 1.0 };
-    let opacity = if visible { progress } else { 1.0 - progress };
+    let snap = kit.reduced || !state.drawn;
+    let opacity = crate::menu::toward(ctx, id().with("spotlight"), visible, motion, snap);
     if visible {
         state.shown = seen.uses.to_vec();
     } else if opacity <= 0.0 {
@@ -1226,23 +1212,13 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
     let shape = crate::menu::Surface { id: id(), label: title, order: egui::Order::Foreground, padding: Vec2::ZERO, width: Some(width), min_width: width, max_height: Some(most), interactable: true, scrim: false, radius: Some(c.overlay_radius), material: scene_style::FloatingSurface::Dialog, elevation: Some(c.modal_elevation) };
     let scope = kit_ui::PopoverScope::opened(!state.drawn, kit_ui::keyboard_led(ctx));
     let floating = kit.floating();
-    let (min_changed, min_before) = since(ctx, id().with("minimised"), &state.minimised);
-    let folding = if min_before.is_some() { eased(ctx, kit, kit.tokens.motion.settle, min_changed) } else { 1.0 };
+    let folded = crate::menu::toward(ctx, id().with("minimised"), state.minimised, kit.tokens.motion.control, snap);
     let full = state.size.map_or(state.full.max(c.builder_header_height), |size| size.y.max(c.builder_min_height)).min(most);
-    let height = match (state.minimised, folding < 1.0) {
-        (true, true) => Some(full + (c.builder_header_height - full) * folding),
-        (true, false) => Some(c.builder_header_height),
-        (false, true) => Some(c.builder_header_height + (full - c.builder_header_height) * folding),
-        (false, false) => state.size.map(|size| size.y.max(c.builder_min_height).min(most)),
+    let height = if folded > 0.0 {
+        Some(full + (c.builder_header_height - full) * folded)
+    } else {
+        state.size.map(|size| size.y.max(c.builder_min_height).min(most))
     };
-    if now < opened {
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(opened - now));
-        ctx.data_mut(|data| {
-            data.insert_temp(asks_id(), (pass, (usage, inspect_ask, vec![panel_rect])));
-            data.insert_temp(state_id(), state);
-        });
-        return;
-    }
     let hosted = crate::menu::surface(ctx, &floating, &shape, scope, fade, |_| Pos2::new(at.x, at.y + rise), |m| {
         let outer = Style { size: taffy::Size { width: auto(), height: height.map_or_else(auto, length) }, max_size: taffy::Size { width: auto(), height: length(most) }, ..build::column(0.0) };
         m.boxed(outer, |m| {
@@ -1283,7 +1259,7 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
             if drag.dragged() && !on_button {
                 state.at = Some(at + drag.drag_delta());
             }
-            if state.minimised && folding >= 1.0 {
+            if state.minimised && folded >= 1.0 {
                 return;
             }
             hairline(m);
@@ -1329,7 +1305,7 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
         });
     });
     state.drawn = true;
-    if !state.minimised && folding >= 1.0 {
+    if !state.minimised && folded <= 0.0 {
         state.full = hosted.rect.height();
     }
     let mut own = vec![hosted.rect];

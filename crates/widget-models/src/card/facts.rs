@@ -241,13 +241,13 @@ impl HeroFacts<'_> {
 
     pub fn title(&self) -> String {
         match self.look {
-            HeroLook::Figure => self.label.to_owned(),
+            HeroLook::Figure | HeroLook::Reading(_) => self.label.to_owned(),
             HeroLook::Skill | HeroLook::Badge => format!("{} {}", self.label, self.value.text().drawn),
         }
     }
 
     pub fn tip_rows(&self) -> Vec<TipRow> {
-        if self.look != HeroLook::Figure {
+        if !matches!(self.look, HeroLook::Figure | HeroLook::Reading(_)) {
             let mut rows = Vec::new();
             if self.value.text().look.is_missing() {
                 rows.push(TipRow::of(self.label, self.value.text()).about(Of::field(FACT_HERO_FIGURE)));

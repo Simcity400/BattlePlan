@@ -648,6 +648,7 @@ fn hero_width(model: &CardModel, h: &crate::model::Hero, size: Size, cx: &Ctx<'_
             (aw + st.skill_number_gap + number, ah.max(cx.ty(st.skill_font).line_height))
         }
         HeroLook::Figure => (st.hero_min_width, st.hero_height),
+        HeroLook::Reading(_) => (st.hero_min_width, st.section_height),
     }
 }
 
@@ -740,6 +741,11 @@ fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &
     let before = prior.map(|p| &p.head);
     let parts = if profiled.is_some() {
         profile_parts(model, body, cx)
+    } else if !spec.heroes.is_empty() && spec.heroes.iter().all(|h| matches!(h.look, HeroLook::Reading(_))) {
+        let row_h = cx.styles.table.row_height.comfortable;
+        let height = row_h * spec.heroes.len() as f32;
+        let heroes = (0..spec.heroes.len()).map(|i| Rect::from_size(left, i as f32 * row_h, right - left, row_h)).collect();
+        HeadParts { height, profile: None, meter: None, heroes, narrow: false, portrait: (0.0, 0.0) }
     } else {
         let flag = crate::facts::flag_of(&model.head).filter(|_| right - left >= st.flag_column);
         let x0 = left + if flag.is_some() { st.flag_column } else { 0.0 };

@@ -890,7 +890,7 @@ impl MapStillHeld {
                 let size = [shot.width, shot.height];
                 let image = egui::ColorImage::from_rgba_unmultiplied([shot.width as usize, shot.height as usize], &shot.rgba);
                 let texture = context.load_texture("catalogue map", image, egui::TextureOptions::LINEAR);
-                let shown = crate::add_widgets::MapStill::Shown { texture: texture.id(), size, hour: self.key.hour };
+                let shown = crate::add_widgets::MapStill::Shown { texture: texture.id(), size };
                 self.texture = Some(texture);
                 shown
             }
@@ -965,8 +965,29 @@ fn wheel_owner(held: Option<(WheelOwner, u64)>, now_ms: u64, gesture_ms: u64, ov
 }
 
 #[derive(Default)]
+struct ZoomWheel {
+    widget: Option<app_state::layout::PlacementId>,
+    last_ms: u64,
+    remainder: f32,
+}
+
+impl ZoomWheel {
+    fn steps(&mut self, widget: Option<app_state::layout::PlacementId>, lines: f32, now_ms: u64, gesture_ms: u64) -> i32 {
+        if self.widget != widget || now_ms.saturating_sub(self.last_ms) > gesture_ms {
+            self.remainder = 0.0;
+        }
+        self.widget = widget;
+        self.last_ms = now_ms;
+        let turns = self.remainder + lines;
+        self.remainder = turns.fract();
+        turns.trunc() as i32
+    }
+}
+
+#[derive(Default)]
 struct Routing {
     wheel: Option<(WheelOwner, u64)>,
+    zoom: ZoomWheel,
     event: Option<egui::Event>,
     hovered: Option<Surface>,
     pointer: Option<egui::Pos2>,
@@ -1041,6 +1062,37 @@ pub(crate) struct Usage {
     pub(crate) inspected: Option<app_base::chrome_host::Inspected>,
 }
 
+struct ChoiceRows {
+    state: Arc<dataset::State>,
+    members: Option<Arc<dataset::State>>,
+    rows: Arc<[views::choices::Listed]>,
+}
+
+impl ChoiceRows {
+    fn matches(&self, state: &Arc<dataset::State>, members: &Option<Arc<dataset::State>>) -> bool {
+        Arc::ptr_eq(&self.state, state) && match (&self.members, members) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    fn new(choices: &views::Choices, state: Arc<dataset::State>, members: Option<Arc<dataset::State>>) -> Self {
+        let mut rows = views::choices::listed(choices, &state);
+        // The list retains dissolved factions. Supply flags only for leaders
+        // recorded in the membership snapshot at the displayed hour.
+        if let Some(members) = &members {
+            let labels = views::series::Labels::factions(members);
+            for row in &mut rows {
+                if let Some(id) = row.key.strip_prefix("faction#").and_then(|id| id.parse().ok()) {
+                    row.art = labels.who(id).2;
+                }
+            }
+        }
+        Self { state, members, rows: rows.into() }
+    }
+}
+
 pub struct Shell {
     pub(crate) app: App,
     pub(crate) gpu: Gpu,
@@ -1086,7 +1138,7 @@ pub struct Shell {
     watcher: Option<crate::watch::Watcher>,
     shared_known: SharedKnown,
     header_reads: Vec<Option<usize>>,
-    header_measures: Vec<Option<String>>,
+    header_measures: Vec<Option<(String, Option<widget_core::Art>)>>,
     dev: Option<crate::dev_styles::DevStyles>,
     dev_theme: Option<app_state::settings::Theme>,
     dev_theme_rev: u64,
@@ -1184,7 +1236,7 @@ pub struct Shell {
     picker_countries: Option<(CountryScope, Arc<[crate::header::Country]>)>,
     pub(crate) groups: BTreeMap<Role, (std::sync::Weak<io::Reader>, u64, crate::groups::Held)>,
     groups_asked: std::collections::BTreeSet<(Role, u64)>,
-    choice_rows: BTreeMap<(app_state::layout::PlacementId, &'static str), (Arc<dataset::State>, Arc<[views::choices::Listed]>)>,
+    choice_rows: BTreeMap<(app_state::layout::PlacementId, &'static str), ChoiceRows>,
     replace_on_open: Option<PathBuf>,
     scratch: Option<PathBuf>,
     watch_failed: Option<PathBuf>,
@@ -2808,6 +2860,15 @@ impl Shell {
         self.redraw = true;
     }
 
+    fn set_interface_scale(&mut self, next: f32) {
+        // Pointer events are in interface points. The physical cursor can stay still through a zoom.
+        if next != self.pixels_per_point && let Some(at) = &mut self.routing.pointer {
+            *at = (at.to_vec2() * (self.pixels_per_point / next)).to_pos2();
+        }
+        self.pixels_per_point = next;
+        self.art.rescale(next);
+    }
+
     fn frame(&mut self, input: FrameInput, target: Option<&wgpu::Texture>) -> FrameOutput {
         self.passes.begin();
         let _in = InFrame::enter();
@@ -2825,8 +2886,7 @@ impl Shell {
         self.window_ppp = input.pixels_per_point;
         let room = self.size.map(|side| (side as f32 / input.pixels_per_point).floor() as u32);
         self.drain([AppEvent::Room(room)].into());
-        self.pixels_per_point = input.pixels_per_point * zoom(&self.app);
-        self.art.rescale(self.pixels_per_point);
+        self.set_interface_scale(input.pixels_per_point * zoom(&self.app));
         self.follow_dev_styles();
         self.restyle();
         if !self.visible {
@@ -2856,6 +2916,11 @@ impl Shell {
         }
         for event in coalesced {
             self.route(event);
+        }
+        let scale = self.window_ppp * zoom(&self.app);
+        if scale != self.pixels_per_point {
+            self.set_interface_scale(scale);
+            self.restyle();
         }
         if std::mem::take(&mut self.refreshes) > 0 {
             self.watched += 1;
@@ -4074,10 +4139,23 @@ impl Shell {
                         if let Some(scoped) = read.as_ref().and_then(|read| views::common::scope(read, choices.choose).ok()).and_then(|scope| views::choices::within(choices, &state, &scope)) {
                             within.insert(spec.name.to_owned(), scoped);
                         }
-                        let held = self.choice_rows.get(&(placement, spec.name)).filter(|(held, _)| Arc::ptr_eq(held, &state)).map(|(_, listed)| Arc::clone(listed));
-                        let listed = held.unwrap_or_else(|| views::choices::listed(choices, &state).into());
-                        self.choice_rows.insert((placement, spec.name), (state, Arc::clone(&listed)));
-                        Ok(listed)
+                        let members = if choices.dataset.name == dataset::factions::FACTION_NAMES.name {
+                            match self.dashboard.side(placement, &dataset::factions::FACTIONS) {
+                                Some(views::Side::Read(members)) => Some(members),
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        };
+                        let key = (placement, spec.name);
+                        if let Some(held) = self.choice_rows.get(&key).filter(|held| held.matches(&state, &members)) {
+                            Ok(Arc::clone(&held.rows))
+                        } else {
+                            let held = ChoiceRows::new(choices, state, members);
+                            let rows = Arc::clone(&held.rows);
+                            self.choice_rows.insert(key, held);
+                            Ok(rows)
+                        }
                     }
                 },
                 Some(views::Side::Without(why)) => Err(why.to_string()),
@@ -4481,14 +4559,7 @@ impl Shell {
         self.map.canvas(egui::Color32::from_rgb(canvas.srgb.r, canvas.srgb.g, canvas.srgb.b));
         self.map.set_tile(matches!(at, MapAt::Tile { .. }));
         let reveal = if self.look.reduced { 0.0 } else { self.measures.page_turn };
-        let corner = match at {
-            MapAt::Page if !apart => {
-                let hairline = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).hairline();
-                (self.chrome.main_corner() * self.pixels_per_point - hairline).max(0.0)
-            }
-            _ => 0.0,
-        };
-        let frame = self.map.frame_at(embed::View { area, pixels_per_point: map_ppp, focused, sample, scrubbing, apart, reveal, corner, text: 1.0 }, self.time);
+        let frame = self.map.frame_at(embed::View { area, pixels_per_point: map_ppp, focused, sample, scrubbing, apart, reveal, corner: 0.0, text: 1.0 }, self.time);
         if let Some(delay) = frame.repaint {
             self.due_for("map repaint", delay.as_secs_f64());
         }
@@ -4889,7 +4960,7 @@ impl Shell {
         };
         let edit = crate::arrange::editing(&self.app);
         let expansion = self.chrome.expansion().filter(|expansion| edit.is_none() && base_rects.contains_key(&expansion.placement));
-        let picking = matches!(edit, Some((_, app_state::pages::Panel::Picker { .. })));
+        let picking = matches!(edit, Some((_, app_state::pages::Panel::Picker { .. }))) || !self.chrome.catalogue_previews().is_empty();
         let gliding = edit.is_some() && !picking;
         let stacks = self.app.pages().placements().iter().any(|placement| placement.stack.len() > 1);
         let mut owned_rects = (expansion.is_some() || picking || stacks).then(|| base_rects.clone());
@@ -4972,7 +5043,7 @@ impl Shell {
             for shown in self.chrome.catalogue_previews() {
                 if let Some(preview) = self.app.pages().catalogue().placement(&shown.view, shown.placement, None) {
                     list.push(preview);
-                    clips.insert(shown.placement, pixels(shown.clip, ppp));
+                    clips.insert(shown.placement, (pixels(shown.clip, ppp), shown.opacity));
                     if let Some(rects) = owned_rects.as_mut() {
                         rects.insert(shown.placement, pixels(shown.rect, ppp));
                     }
@@ -5026,35 +5097,11 @@ impl Shell {
         let held_layout = self.dashboard.holds(&shown);
         let mut same_headers = header_reads == self.header_reads;
         if held_layout && !same_headers {
-            let measures: Vec<Option<String>> = placements
-                .iter()
-                .map(|placement| {
-                    let (spec, _) = crate::catalogue::header_rows(&placement.view)?;
-                    let choices = spec.kind.choices()?;
-                    let read = match self.dashboard.side(placement.id, choices.dataset) {
-                        Some(views::Side::Read(state)) if state.missing.is_none() => Some(state),
-                        _ => None,
-                    };
-                    let listed = read.as_ref().map(|state| views::choices::listed(choices, state)).unwrap_or_default();
-                    let name_of = |key: &str| listed.iter().find(|row| row.key == key).map(|row| row.label.clone());
-                    let unset = matches!(spec.kind, views::OptionKind::Row(_)) && !matches!(placement.options.get(spec.name), Some(app_state::layout::OptionValue::Row(Some(_))));
-                    let country = self.dashboard.shown().and_then(|held| held.effective_options.get(&placement.id)).and_then(|options| {
-                        options.values().find_map(|value| match value {
-                            app_state::layout::OptionValue::Country(Some(tag)) => Some(tag.clone()),
-                            _ => None,
-                        })
-                    });
-                    let followed = match (unset, choices.unset, country, read.as_ref()) {
-                        (true, views::Unset::Follow(follow), Some(tag), Some(state)) => match follow(&tag, state) {
-                            Ok(views::Followed::Row(key)) => name_of(&key),
-                            _ => None,
-                        },
-                        _ => None,
-                    };
-                    let shown = self.dashboard.lanes_shown(placement.id);
-                    followed.or_else(|| crate::catalogue::header_rows_label(&placement.view, &placement.options, name_of, shown))
-                })
-                .collect();
+            let shown = self.dashboard.shown();
+            let measures: Vec<_> = placements.iter().map(|placement| {
+                let options = shown.and_then(|held| held.effective_options.get(&placement.id));
+                self.header_choice(placement, options)
+            }).collect();
             if measures == self.header_measures {
                 self.header_reads = header_reads.clone();
                 same_headers = true;
@@ -5091,40 +5138,14 @@ impl Shell {
                 presentation.expand_key = None;
                 presentation.views = None;
             }
-            let mut header_measures: Vec<Option<String>> = Vec::with_capacity(placements.len());
+            let mut header_measures = Vec::with_capacity(placements.len());
             for placement in placements.iter() {
-                let Some((spec, _)) = crate::catalogue::header_rows(&placement.view) else {
-                    header_measures.push(None);
-                    continue;
-                };
-                let Some(choices) = spec.kind.choices() else {
-                    header_measures.push(None);
-                    continue;
-                };
-                let read = match self.dashboard.side(placement.id, choices.dataset) {
-                    Some(views::Side::Read(state)) if state.missing.is_none() => Some(state),
-                    _ => None,
-                };
-                let listed = read.as_ref().map(|state| views::choices::listed(choices, state)).unwrap_or_default();
-                let name_of = |key: &str| listed.iter().find(|row| row.key == key).map(|row| row.label.clone());
-                let unset = matches!(spec.kind, views::OptionKind::Row(_)) && !matches!(placement.options.get(spec.name), Some(app_state::layout::OptionValue::Row(Some(_))));
-                let country = effective_options.get(&placement.id).and_then(|options| options.values().find_map(|value| match value {
-                    app_state::layout::OptionValue::Country(Some(tag)) => Some(tag.clone()),
-                    _ => None,
-                }));
-                let followed = match (unset, choices.unset, country, read.as_ref()) {
-                    (true, views::Unset::Follow(follow), Some(tag), Some(state)) => match follow(&tag, state) {
-                        Ok(views::Followed::Row(key)) => name_of(&key),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                let shown = self.dashboard.lanes_shown(placement.id);
-                let label = followed.or_else(|| crate::catalogue::header_rows_label(&placement.view, &placement.options, name_of, shown));
-                header_measures.push(label.clone());
-                if let Some(presentation) = presentations.get_mut(&placement.id) {
-                    presentation.measure = label;
+                let choice = self.header_choice(placement, effective_options.get(&placement.id));
+                if let Some((label, flag)) = &choice && let Some(presentation) = presentations.get_mut(&placement.id) {
+                    presentation.measure = Some(label.clone());
+                    presentation.measure_flag = flag.clone();
                 }
+                header_measures.push(choice);
             }
             self.header_reads = header_reads;
             self.header_measures = header_measures;
@@ -5907,9 +5928,11 @@ impl Shell {
             return crate::popout::PopOutOutput::default();
         }
         let _in = InFrame::enter();
+        let mut events = frame.events;
+        events.retain(|event| !self.zoom_wheel(event, true));
         let interface = self.interface_zoom();
         let chrome_ppp = frame.pixels_per_point * interface;
-        let events: Vec<egui::Event> = frame.events.into_iter().map(|event| in_map_points(event, 1.0 / interface)).collect();
+        let events: Vec<egui::Event> = events.into_iter().map(|event| in_map_points(event, 1.0 / interface)).collect();
         let open = self.map.is_open();
         let full_screen = self.full_screen == Some(FullScreen::PopOut);
         let text = Arc::clone(&self.text);
@@ -7122,6 +7145,46 @@ impl Shell {
         &self.routing.given
     }
 
+    fn zoom_wheel(&mut self, event: &egui::Event, popout: bool) -> bool {
+        let egui::Event::MouseWheel { unit, delta, modifiers, .. } = event else { return false };
+        if !modifiers.ctrl {
+            self.routing.zoom.remainder = 0.0;
+            return false;
+        }
+        self.routing.wheel = None;
+        let widget = self.routing.pointer.filter(|_| !popout).and_then(|at| match self.surface_at(at, true) {
+            Surface::Widget(id) => Some(crate::dashboard::stack_owner(id).unwrap_or(id)),
+            _ => None,
+        });
+        let lines = match unit {
+            egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => delta.y,
+            egui::MouseWheelUnit::Point => {
+                let scale = if popout { 1.0 } else { self.interface_zoom() };
+                delta.y * scale / app_state::export::WHEEL_PIXELS_PER_LINE
+            }
+        };
+        let now = (self.time * 1000.0) as u64;
+        let steps = self.routing.zoom.steps(widget, lines, now, self.measures.wheel_gesture_ms);
+        if steps == 0 {
+            return true;
+        }
+        if let Some(id) = widget {
+            let Some(placement) = self.app.pages().placement(id) else { return true };
+            const PERCENT_PER_STEP: i32 = 5;
+            let range = app_state::layout::ZOOMS;
+            let next = i32::from(placement.zoom).saturating_add(steps.saturating_mul(PERCENT_PER_STEP));
+            let next = next.clamp(i32::from(*range.start()), i32::from(*range.end())) as u16;
+            if next != placement.zoom {
+                self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(id, app_state::layout::Change::Zoom(next))));
+            }
+        } else if let Some(scale) = self.app.stepped_interface_scale(steps) {
+            let mut settings = self.app.settings().value().clone();
+            settings.map.interface_scale = scale;
+            self.act(AppEvent::Settings(settings));
+        }
+        true
+    }
+
     fn route(&mut self, event: egui::Event) {
         if let egui::Event::Text(text) = &event
             && let Some(typed) = self.routing.shortcut_text.take()
@@ -7130,6 +7193,9 @@ impl Shell {
             return;
         }
         self.chrome.note_input(std::slice::from_ref(&event));
+        if self.zoom_wheel(&event, false) {
+            return;
+        }
         if let egui::Event::PointerMoved(at) = &event {
             if !self.chrome.scrolling()
                 && matches!(self.routing.wheel, Some((WheelOwner::Page, _)))
@@ -7145,7 +7211,7 @@ impl Shell {
             self.routing.pointer = Some(*at);
         }
         let routed = {
-            let over = |at: egui::Pos2| self.surface_at(at);
+            let over = |at: egui::Pos2| self.surface_at(at, false);
             crate::input::route(&event, over, self.routing.pointer)
         };
         match routed {
@@ -7273,8 +7339,12 @@ impl Shell {
         }
     }
 
-    fn surface_at(&self, at: egui::Pos2) -> Surface {
-        let overlay = self.chrome.context().layer_id_at(at).is_some_and(|layer| layer.order != egui::Order::Background)
+    fn surface_at(&self, at: egui::Pos2, zooming: bool) -> Surface {
+        let editing = crate::arrange::editing(&self.app);
+        let zoom_draft = zooming && matches!(editing, Some((_, app_state::pages::Panel::Closed)));
+        let overlay = self.chrome.context().layer_id_at(at).is_some_and(|layer| {
+            layer.order != egui::Order::Background && !(zoom_draft && layer.id == app_base::chrome_host::edit_overlay_id())
+        })
             || matches!(self.app.frames(), app_state::frame::Frames::Open { .. })
             || self.icon_menu.is_some()
             || self.chrome.any_popover_open();
@@ -7288,12 +7358,12 @@ impl Shell {
         }
         match self.app.location() {
             Location::Map if self.map.is_open() && self.app.map_place() == Some(MapSurface::Page) => Surface::Map(0),
-            Location::Analytics if crate::arrange::editing(&self.app).is_some() || self.dashboard.widgets().is_empty() => Surface::Chrome,
+            Location::Analytics if (editing.is_some() && !zoom_draft) || self.dashboard.widgets().is_empty() => Surface::Chrome,
             Location::Analytics if self.app.campaigns().shown().is_some() => {
                 let px = [at.x * self.pixels_per_point, at.y * self.pixels_per_point];
                 let over = self.dashboard.widget_at(px).and_then(|index| self.dashboard.widgets().get(index));
                 match over {
-                    Some(widget) if self.map.is_open() && self.app.map_place() == Some(MapSurface::Widget(widget.placement)) && self.dashboard.map_body(widget.placement).is_some_and(|body| body.contains(scene_marks::Point::new(px[0], px[1]))) => Surface::Map(2),
+                    Some(widget) if !zooming && self.map.is_open() && self.app.map_place() == Some(MapSurface::Widget(widget.placement)) && self.dashboard.map_body(widget.placement).is_some_and(|body| body.contains(scene_marks::Point::new(px[0], px[1]))) => Surface::Map(2),
                     Some(widget) => Surface::Widget(widget.placement),
                     None if self.app.expanded().is_none() && at.x >= self.central.right() - crate::arrange::inset(self.grid) => Surface::Chrome,
                     None => Surface::Dashboard,
@@ -8840,6 +8910,45 @@ impl Shell {
 
     pub fn retry_widget(&mut self, index: usize) -> bool {
         self.dashboard.retry(index)
+    }
+
+    fn header_choice(
+        &self,
+        placement: &app_state::layout::Placement,
+        options: Option<&BTreeMap<String, app_state::layout::OptionValue>>,
+    ) -> Option<(String, Option<widget_core::Art>)> {
+        use app_state::layout::OptionValue;
+        let (spec, _) = crate::catalogue::header_rows(&placement.view)?;
+        let choices = spec.kind.choices()?;
+        let state = match self.dashboard.side(placement.id, choices.dataset) {
+            Some(views::Side::Read(state)) if state.missing.is_none() => Some(state),
+            _ => None,
+        };
+        let key = match placement.options.get(spec.name) {
+            Some(OptionValue::Row(Some(key))) => Some(key.clone()),
+            Some(OptionValue::Rows(keys)) if keys.len() == 1 => keys.first().cloned(),
+            _ if matches!(spec.kind, views::OptionKind::Row(_)) => {
+                let country = options.and_then(|opts| opts.values().find_map(|v| match v {
+                    OptionValue::Country(Some(tag)) => Some(tag),
+                    _ => None,
+                }));
+                match (choices.unset, country, state.as_ref()) {
+                    (views::Unset::Follow(follow), Some(tag), Some(state)) => match follow(tag, state) {
+                        Ok(views::Followed::Row(key)) => Some(key),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let (Some(key), Some(state)) = (key, state)
+            && let Some(row) = views::choices::listed(choices, &state).into_iter().find(|row| row.key == key)
+        {
+            return Some((row.label, row.art.filter(widget_core::Art::is_flag)));
+        }
+        let shown = self.dashboard.lanes_shown(placement.id);
+        crate::catalogue::header_rows_label(&placement.view, &placement.options, |_| None, shown).map(|label| (label, None))
     }
 
     fn header_reads(&self, placements: &[app_state::layout::Placement]) -> Vec<Option<usize>> {

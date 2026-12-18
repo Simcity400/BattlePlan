@@ -26,7 +26,7 @@ pub const UNITS_PER_DAY: &str = "Units Per Day";
 pub const IC_PER_DAY: &str = "IC Per Day";
 pub const IC_TOTAL: &str = "IC";
 
-pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: views::MEASURE, kind: OptionKind::Choice { choices: &[(UNITS, "Resources"), (IC, "IC")], default: UNITS } };
+pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: views::MEASURE, kind: OptionKind::Measure { choices: &[(UNITS, "Resources"), (IC, "IC")], default: UNITS } };
 
 const OUT_OF_RANGE: &str = "The recorded trade balance is out of range";
 const UNHELD: &str = "This country was not held at this hour.";

@@ -22,7 +22,7 @@ use crate::spending::SPENDING;
 pub const SCOPE: OptionSpec = OptionSpec {
     name: "scope",
     label: views::MEASURE,
-    kind: OptionKind::Choice { choices: &[("all", "All"), ("land", "Land"), ("air", "Air")], default: "all" },
+    kind: OptionKind::Measure { choices: &[("all", "All"), ("land", "Land"), ("air", "Air")], default: "all" },
 };
 pub const COUNT_CONVERSIONS: OptionSpec = OptionSpec { name: "refits", label: "Count Conversions", kind: OptionKind::Toggle { default: true } };
 pub const USE_DECIMALS: OptionSpec = OptionSpec { name: IC_DECIMALS.name, label: "Decimals", kind: IC_DECIMALS.kind };

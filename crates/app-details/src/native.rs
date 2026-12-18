@@ -437,12 +437,18 @@ impl Native {
         if let Some(held) = self.memberships.lock().unwrap_or_else(PoisonError::into_inner).get(&branch) {
             return held.clone();
         }
-        let facts = self.facts(branch)?;
+        use crate::details::reader::Source;
+
+        let (live, facts) = self.held(branch)?;
         let reader = self.reader().clone();
         let line = reader.line(branch, &self.choices).map_err(|refused| format!("Couldn’t read the recording’s history {branch}: {refused}"))?;
         let made: crate::groups::Held = Ok(Arc::new(self.scoped(|| {
             let occupied = dataset::holders::split_vacancies(&facts.tenures, &facts.identities);
-            recording_facts::memberships::memberships(&reader, &line, occupied.as_ref().unwrap_or(&facts.tenures), &facts.definitions)
+            let mut groups = recording_facts::memberships::memberships(&reader, &line, occupied.as_ref().unwrap_or(&facts.tenures), &facts.definitions);
+            if let Ok(history) = live.spans(&dataset::factions::FACTION_HISTORY, live.frontier().through) {
+                groups.record_leaders(&history);
+            }
+            groups
         })));
         self.memberships.lock().unwrap_or_else(PoisonError::into_inner).insert(branch, made.clone());
         made

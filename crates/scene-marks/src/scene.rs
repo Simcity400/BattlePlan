@@ -1201,6 +1201,10 @@ impl Scene {
         }
     }
 
+    pub fn opacity(&self) -> f32 {
+        self.opacity
+    }
+
     pub fn set_opacity(&mut self, opacity: f32) {
         if self.opacity != opacity {
             self.opacity = opacity;

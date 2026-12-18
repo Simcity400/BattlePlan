@@ -47,14 +47,13 @@ pub struct Segments<'a> {
     pub selected: Option<usize>,
     pub full: bool,
     pub held: &'a [usize],
-    pub slide: bool,
     pub wrap: bool,
     pub icons: &'a [Icon],
 }
 
 impl<'a> Segments<'a> {
     pub const fn new(name: &'a str, labels: &'a [&'a str], selected: Option<usize>) -> Self {
-        Self { name, labels, tips: &[], selected, full: false, held: &[], slide: false, wrap: false, icons: &[] }
+        Self { name, labels, tips: &[], selected, full: false, held: &[], wrap: false, icons: &[] }
     }
 
     pub const fn wrap(self) -> Self {
@@ -75,10 +74,6 @@ impl<'a> Segments<'a> {
 
     pub const fn held(self, held: &'a [usize]) -> Self {
         Self { held, ..self }
-    }
-
-    pub const fn sliding(self) -> Self {
-        Self { slide: true, ..self }
     }
 }
 
@@ -101,7 +96,42 @@ fn sense(availability: Availability<'_>, open: Sense) -> Sense {
     if availability.open() { open } else { Sense::hover() }
 }
 
+pub(super) fn feedback(ui: &egui::Ui, kit: &kit_ui::Kit, nodes: &mut [super::Node], prev: &super::Laid) {
+    let duration = kit.tokens.motion.hover.seconds();
+    let snap = kit.reduced || duration <= 0.0;
+    let step = if snap { 1.0 } else { ui.input(|i| i.stable_dt) / duration };
+    let mut moving = false;
+    for node in nodes {
+        let live = match &mut node.kind {
+            Kind::Hit { look: Look::Bare, .. } => continue,
+            Kind::Hit { live, .. } | Kind::Switch { live, .. } | Kind::Thumb { live, .. } => live,
+            _ => continue,
+        };
+        let was = match prev.get(node.key).map(|item| &item.kind) {
+            Some(Kind::Hit { live, .. } | Kind::Switch { live, .. } | Kind::Thumb { live, .. }) => *live,
+            _ => Live::default(),
+        };
+        let target: f32 = if live.hovered && !live.dim { 1.0 } else { 0.0 };
+        live.hover_phase = if live.dim || live.pressed || snap {
+            target
+        } else if live.hovered != was.hovered {
+            // Time before the pointer crossed this control belongs to the old state.
+            was.hover_phase
+        } else {
+            target.clamp(was.hover_phase - step, was.hover_phase + step)
+        };
+        moving |= live.hover_phase != target;
+    }
+    if moving {
+        ui.ctx().request_repaint();
+    }
+}
+
 impl Menu<'_> {
+    pub fn toward(&self, key: Id, on: bool, motion: scene_style::Motion) -> f32 {
+        super::toward(self.ui.ctx(), key, on, motion, self.kit.reduced || self.scope.just_opened)
+    }
+
     fn held_tip(&mut self, response: Response, availability: Availability<'_>) -> Response {
         match availability.reason().filter(|why| !why.is_empty()) {
             Some(why) => kit_ui::on_hover_tooltip(response, &self.kit, why, false),
@@ -115,7 +145,11 @@ impl Menu<'_> {
         let (mut response, shown) = self.hit(id, Look::Bare, sense(availability, Sense::click()), fixed(size.width, size.height), |m, response| {
             let shown = if response.clicked() { Toggle::from(value.flipped()) } else { value };
             let live = Live::from_response(response, !availability.open());
-            m.add(fixed(size.width, size.height), Kind::Switch { value: shown, live });
+            let position = match shown {
+                Toggle::Unknown => f32::midpoint(0.0, 1.0),
+                Toggle::On | Toggle::Off => m.toward(id.with("knob"), shown == Toggle::On, m.kit.tokens.motion.control),
+            };
+            m.add(fixed(size.width, size.height), Kind::Switch { value: shown, position, live });
             shown
         });
         let to = (response.clicked() && availability.open()).then(|| value.flipped());
@@ -224,6 +258,14 @@ impl Menu<'_> {
         self.held_tip(response, availability)
     }
 
+    pub fn segments_fit_row(&self, room: f32, label: &str, labels: &[&str]) -> bool {
+        let face = self.kit.segment();
+        let row = self.kit.row();
+        let options = labels.iter().map(|text| self.width(text, self.kit.c.tab_font) + face.pad_x + face.pad_x).sum::<f32>();
+        let track = face.track_pad + face.track_pad + face.gap * labels.len().saturating_sub(1) as f32;
+        self.width(label, row.label) + row.gap + options + track <= room
+    }
+
     pub fn segments(&mut self, id: Id, segments: &Segments<'_>) -> Option<usize> {
         if segments.name.is_empty() {
             return self.segment_track(id, segments);
@@ -231,38 +273,46 @@ impl Menu<'_> {
         self.named(id.with("group"), egui::accesskit::Role::RadioGroup, segments.name, |m| m.segment_track(id, segments))
     }
 
-    fn slider_place(&self, track: Id, segment: Id) -> Option<(f32, f32, f32, f32)> {
-        let (track, at) = (self.prev_rect(track)?, self.prev_rect(segment)?);
-        Some((at.left() - track.left(), at.top() - track.top(), at.width(), at.height()))
+    fn segment_slide(&self, id: Id, to: usize) -> Option<(egui::Rect, Kind)> {
+        if self.kit.reduced || self.scope.just_opened {
+            return None;
+        }
+        let track = id.with("track");
+        let Kind::SegmentTrack { selected: Some(was) } = *self.prev_kind(track)? else { return None };
+        let slider = id.with("slider");
+        let origin = self.prev_rect(track)?.min.to_vec2();
+        let relative = |key| self.prev_rect(key).map(|r| r.translate(-origin));
+        let (from, started) = if was == to {
+            let Kind::SlidingSegment { from, started } = *self.prev_kind(slider)? else { return None };
+            (from, started)
+        } else {
+            // A second click starts where the indicator was actually painted.
+            let from = relative(slider).or_else(|| relative(id.with(was)))?;
+            (from, self.ui.input(|i| i.time))
+        };
+        let target = relative(id.with(to))?;
+        if from.top() != target.top() || from.height() != target.height() {
+            return None;
+        }
+        let t = super::eased(self.ui.ctx(), &self.kit, self.kit.tokens.motion.control, started);
+        (t < 1.0).then(|| (from.lerp_towards(&target, t), Kind::SlidingSegment { from, started }))
     }
 
     fn segment_track(&mut self, id: Id, segments: &Segments<'_>) -> Option<usize> {
         let c = self.kit.c;
         let face = self.kit.segment();
-        let Segments { labels, tips, selected, full, held, slide, wrap, icons, .. } = *segments;
+        let Segments { labels, tips, selected, full, held, wrap, icons, .. } = *segments;
         let mut chosen = None;
         let track = Style { padding: pad(face.track_pad, face.track_pad), align_self: Some(if full { AlignSelf::STRETCH } else { AlignSelf::FLEX_START }), flex_wrap: if wrap { FlexWrap::Wrap } else { FlexWrap::NoWrap }, gap: Size { width: length(face.gap), height: length(face.gap) }, ..row(face.gap) };
         let track_key = id.with("track");
-        let radius = self.kit.tokens.radius.get(c.control_radius);
-        let at = self.keyed(track_key, track, Kind::Fill { role: c.tab_track_band, radius, opacity: 1.0 });
-        let slid = slide.then(|| selected.and_then(|to| {
-            let ctx = self.ctx();
-            let (changed, before) = super::since(&ctx, id.with("slide"), &to);
-            let was = before?;
-            let t = super::eased(&ctx, &self.kit, self.kit.tokens.motion.settle, changed);
-            if t >= 1.0 {
-                return None;
-            }
-            let target = self.slider_place(track_key, id.with(to))?;
-            let from = self.slider_place(track_key, id.with(was))?;
-            let mix = |a: f32, b: f32| a + (b - a) * t;
-            Some((mix(from.0, target.0), mix(from.1, target.1), mix(from.2, target.2), mix(from.3, target.3)))
-        })).flatten();
+        let at = self.keyed(track_key, track, Kind::SegmentTrack { selected });
+        let slid = selected.and_then(|to| self.segment_slide(id, to));
+        let moving = slid.is_some();
         let mut ids = Vec::new();
         self.inside(at, |m| {
-            if let Some((x, y, w, h)) = slid {
-                let radius = m.kit.tokens.radius.get(c.chip_radius);
-                m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(x), right: auto(), top: length(y), bottom: auto() }, size: Size { width: length(w), height: length(h) }, ..Default::default() }, Kind::Fill { role: c.tab_selected_band, radius, opacity: 1.0 });
+            if let Some((rect, slider)) = slid {
+                let position = Style { position: Position::Absolute, inset: taffy::Rect { left: length(rect.left()), right: auto(), top: length(rect.top()), bottom: auto() }, size: sq(rect.width(), rect.height()), ..Default::default() };
+                m.keyed(id.with("slider"), position, slider);
             }
             for (index, label) in labels.iter().enumerate() {
                 let on = selected == Some(index);
@@ -271,8 +321,12 @@ impl Menu<'_> {
                 let icon = icons.get(index).copied();
                 let width = if icon.is_some() { length(c.catalogue_switch_width) } else { auto() };
                 let base = centred(Style { size: Size { width, height: length(face.face) }, padding: pad(if icon.is_some() { 0.0 } else { face.pad_x }, 0.0), ..row(0.0) });
-                let style = if full { grow(base) } else { base };
-                let (response, ()) = m.hit(id.with(index), Look::Segment { selected: on && slid.is_none() }, sense(availability, Sense::click()), style, |m, response| {
+                let style = match (full, wrap) {
+                    (true, true) => Style { flex_grow: 1.0, ..base },
+                    (true, false) => grow(base),
+                    _ => base,
+                };
+                let (response, ()) = m.hit(id.with(index), Look::Segment { selected: on, sliding: moving }, sense(availability, Sense::click()), style, |m, response| {
                     let ink = scene::segment_ink(&c, on, Live::from_response(response, !availability.open()).scene());
                     match icon {
                         Some(icon) => m.icon(icon, c.catalogue_switch_glyph_size, ink, !availability.open()),
@@ -327,7 +381,7 @@ impl Menu<'_> {
                 let field = m.field(query_id.with("field"), &mut query, name, name, Some(Icon::Search));
                 m.scope.autofocus(&field);
                 ctx.data_mut(|data| data.insert_temp(query_id, query.clone()));
-                m.space(c.menu_item_gap);
+                m.space(c.picker_search_margin_bottom);
             }
             let wanted = query.trim().to_lowercase();
             let mut ids = Vec::new();
@@ -369,11 +423,22 @@ impl Menu<'_> {
     }
 
     pub fn select_trigger_warned(&mut self, id: Id, label: &str, shown: &str, width: Option<f32>, open: bool, warn: Option<&str>) -> Response {
+        self.select_face(id, label, shown, width, open, (warn, None))
+    }
+
+    pub fn select_flag(&mut self, id: Id, label: &str, shown: &str, flag: Option<&widget_core::Art>, open: bool) -> Response {
+        self.select_face(id, label, shown, None, open, (None, flag))
+    }
+
+    fn select_face(&mut self, id: Id, label: &str, shown: &str, width: Option<f32>, open: bool, (warn, flag): (Option<&str>, Option<&widget_core::Art>)) -> Response {
         let c = self.kit.c;
         let button = self.kit.button(ButtonSize::Small);
         let glyph = self.kit.icon_button().glyph;
         let style = Style { size: Size { width: auto(), height: length(button.height) }, min_size: Size { width: length(width.unwrap_or(0.0)), height: auto() }, padding: pad(button.pad_x, 0.0), flex_shrink: 1.0, ..row(c.edit_button_gap) };
         let (trigger, ()) = self.hit(id, Look::Button(ButtonKind::Secondary), Sense::click(), style, |m, _| {
+            if let Some(art) = flag {
+                m.flag(art.clone(), c.picker_row_flag_width, c.picker_row_flag_height);
+            }
             m.label(shown, c.button_font, c.button_ink, false);
             if warn.is_some() {
                 m.icon(Icon::Alert, glyph, c.warning_ink, false);
@@ -455,12 +520,13 @@ impl Menu<'_> {
         let state = RowState { selected: item.checked, danger: item.danger, check: item.checkable || item.checked, availability };
         let (response, ()) = self.menu_row(id, &state, style, |m, _| {
             let ink = if item.danger { c.negative_ink } else { c.overlay_quiet_ink };
-            match item.icon {
-                Some(icon) => m.icon(icon, spacing.icon, ink, item.disabled),
-                None if item.reserve_icon_slot => {
+            match (&item.flag, item.icon) {
+                (Some(flag), _) => m.flag(flag.clone(), c.picker_row_flag_width, c.picker_row_flag_height),
+                (_, Some(icon)) => m.icon(icon, spacing.icon, ink, item.disabled),
+                (_, None) if item.reserve_icon_slot => {
                     m.add(fixed(spacing.icon, spacing.icon), Kind::Box);
                 }
-                None => {}
+                (_, None) => {}
             }
             let title = if item.danger { c.negative_ink } else { c.row_ink };
             m.label(item.label, TypeRole::Body, title, item.disabled);
@@ -558,7 +624,7 @@ impl Menu<'_> {
         let glyph = self.kit.icon_button().glyph;
         let inset = if self.kit.density == kit_ui::Density::Menu { metrics.pad_x } else { 0.0 };
         let style = Style { min_size: Size { width: auto(), height: length(min) }, padding: pad(inset, 0.0), flex_grow: 1.0, flex_shrink: 1.0, ..row(metrics.gap) };
-        let (response, inner) = self.hit(id, Look::Row { checked: false, danger: false }, Sense::click(), style, |m, _| {
+        let (response, inner) = self.hit(id, Look::Row { checked: expanded, danger: false }, Sense::click(), style, |m, _| {
             m.boxed(Style { min_size: Size { width: length(0.0), height: auto() }, ..grow(row(0.0)) }, |m| m.label(label, metrics.label, c.overlay_ink, false));
             let inner = trailing(m);
             m.icon(if expanded { Icon::ChevronDown } else { Icon::ChevronRight }, glyph, c.quiet_ink, false);
@@ -612,17 +678,6 @@ impl Menu<'_> {
     pub fn setting_row<R>(&mut self, label: &str, height: Height, control: impl FnOnce(&mut Self) -> R) -> R {
         let style = self.row_style(height);
         self.boxed(style, |m| m.labelled(label, control))
-    }
-
-    pub fn setting_row_filled<R>(&mut self, label: &str, control: impl FnOnce(&mut Self) -> R) -> R {
-        let style = self.row_style(Height::Row);
-        let (role, ink, gap) = (self.kit.row().label, self.kit.c.overlay_ink, self.kit.row().gap);
-        self.boxed(style, |m| {
-            m.row(gap, |m| {
-                m.text(label, role, ink);
-                m.boxed(Style { min_size: Size { width: length(0.0), height: auto() }, ..grow(row(0.0)) }, control)
-            })
-        })
     }
 
     pub fn edited_dot(&mut self) {
@@ -765,7 +820,7 @@ impl Menu<'_> {
         let Some(cue) = cue else { return self.icon_button(id, icon, label, false, Availability::Open) };
         let size = self.kit.icon_button();
         let (response, ()) = self.hit(id, Look::Ghost { danger: false }, Sense::click(), centred(fixed(size.hit, size.hit)), |m, response| {
-            let live = chrome_controls::scene::Live { hovered: response.hovered(), pressed: response.is_pointer_button_down_on(), ring: focus::ring(response), held: false };
+            let live = chrome_controls::scene::Live { hovered: response.hovered(), pressed: response.is_pointer_button_down_on(), ring: focus::ring(response), held: false, ..Default::default() };
             let ink = chrome_controls::scene::icon_ink(&m.kit.c, false, live);
             m.icon(icon, size.glyph, ink, false);
             let dot = m.kit.c.speed_dot_size;
@@ -779,7 +834,7 @@ impl Menu<'_> {
     pub fn icon_button_sized(&mut self, id: Id, icon: Icon, label: &str, size: chrome_controls::metrics::IconButton, danger: bool, availability: Availability<'_>) -> Response {
         let open = availability.open();
         let (response, ()) = self.hit(id, Look::Ghost { danger }, sense(availability, Sense::click()), centred(fixed(size.hit, size.hit)), |m, response| {
-            let live = chrome_controls::scene::Live { hovered: response.hovered(), pressed: response.is_pointer_button_down_on(), ring: focus::ring(response), held: !open };
+            let live = chrome_controls::scene::Live { hovered: response.hovered(), pressed: response.is_pointer_button_down_on(), ring: focus::ring(response), held: !open, ..Default::default() };
             let ink = chrome_controls::scene::icon_ink(&m.kit.c, danger, live);
             m.icon(icon, size.glyph, ink, !open);
         });
@@ -803,11 +858,18 @@ impl Menu<'_> {
     }
 
     pub fn heading(&mut self, title: &str, actions: PopoverHeadingActions<'_>) -> PopoverHeadingOutcome {
+        self.heading_with(actions, |m| {
+            let inset = taffy::Rect { left: length(m.kit.menu.pad_x), right: length(0.0), top: length(0.0), bottom: length(0.0) };
+            m.boxed(grow(Style { padding: inset, ..row(0.0) }), |m| m.label(title, m.kit.c.heading_font, m.kit.c.overlay_ink, false));
+        }).0
+    }
+
+    pub fn heading_with<R>(&mut self, actions: PopoverHeadingActions<'_>, title: impl FnOnce(&mut Self) -> R) -> (PopoverHeadingOutcome, R) {
         let c = self.kit.c;
         let mut out = PopoverHeadingOutcome::default();
         let base = self.auto_id();
-        self.boxed(Style { size: Size { width: auto(), height: length(self.kit.menu.heading_height) }, padding: taffy::Rect { left: length(self.kit.menu.pad_x), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..row(c.menu_item_gap) }, |m| {
-            m.label(title, c.heading_font, c.overlay_ink, false);
+        let inner = self.boxed(Style { size: Size { width: auto(), height: length(self.kit.menu.heading_height) }, ..row(c.menu_item_gap) }, |m| {
+            let inner = title(m);
             if let Some(add) = actions.add {
                 out.add = m.icon_button(base.with("add"), Icon::Plus, add, false, Availability::Open).clicked();
             }
@@ -830,8 +892,9 @@ impl Menu<'_> {
                 out.delete = response.clicked();
             }
             out.close = m.icon_button(base.with("close"), Icon::Close, actions.close, false, Availability::Open).clicked();
+            inner
         });
-        out
+        (out, inner)
     }
 
     pub fn field(&mut self, id: Id, text: &mut String, name: &str, placeholder: &str, icon: Option<Icon>) -> Response {
@@ -839,13 +902,22 @@ impl Menu<'_> {
     }
 
     pub fn field_with(&mut self, id: Id, text: &mut String, name: &str, placeholder: &str, extras: FieldExtras<'_>) -> Response {
+        self.input(id, text, name, placeholder, extras, false)
+    }
+
+    pub fn title_field(&mut self, id: Id, text: &mut String, name: &str, placeholder: &str) -> Response {
+        self.input(id, text, name, placeholder, FieldExtras::default(), true)
+    }
+
+    fn input(&mut self, id: Id, text: &mut String, name: &str, placeholder: &str, extras: FieldExtras<'_>, heading: bool) -> Response {
         let FieldExtras { icon, unit, refused } = extras;
         let c = self.kit.c;
         let metrics = self.kit.field();
         let hit = id.with("field");
         let style = Style { size: Size { width: auto(), height: length(metrics.height) }, min_size: Size { width: length(0.0), height: auto() }, padding: pad(metrics.pad_x, 0.0), flex_grow: 1.0, flex_shrink: 1.0, ..row(self.kit.menu.gap) };
-        let at = self.keyed(hit, style, Kind::Hit { id: hit, look: if refused { Look::Refused } else { Look::Field }, live: Live::default() });
-        let font = self.kit.font(c.field_font);
+        let look = if refused { Look::Refused } else if heading { Look::TitleField } else { Look::Field };
+        let at = self.keyed(hit, style, Kind::Hit { id: hit, look, live: Live::default() });
+        let font = self.kit.font(if heading { c.heading_font } else { c.field_font });
         let ink = self.kit.ink(c.overlay_ink);
         let slot = id.with("slot");
         let width = self.prev_rect(slot).map_or(0.0, |rect| rect.width());
@@ -853,15 +925,18 @@ impl Menu<'_> {
         let response = self.put_clipped(slot, edit);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, name));
         self.reveal(&response);
-        self.set_live(at, Live { hovered: response.hovered(), pressed: false, focused: response.has_focus(), lit: false, dim: false });
+        self.set_live(at, Live { hovered: response.hovered(), pressed: false, focused: response.has_focus(), ..Live::default() });
         let empty = text.is_empty();
         let glyph = c.picker_icon_size;
         self.inside(at, |m| {
             if let Some(icon) = icon {
                 m.icon(icon, glyph, c.overlay_quiet_ink, false);
             }
-            let leaf = m.keyed(slot, grow(Style { size: Size { width: auto(), height: length(metrics.height) }, ..Default::default() }), Kind::Field { placeholder: placeholder.to_owned(), empty });
+            let leaf = m.keyed(slot, grow(Style { size: Size { width: auto(), height: length(metrics.height) }, ..Default::default() }), Kind::Field { placeholder: placeholder.to_owned(), empty, heading });
             m.inside(leaf, |_| {});
+            if heading {
+                m.icon(Icon::Edit, glyph, c.overlay_quiet_ink, false);
+            }
             if refused {
                 m.icon(Icon::Alert, glyph, c.negative_ink, false);
             }
@@ -890,13 +965,13 @@ impl Menu<'_> {
         if band.clicked() {
             field.request_focus();
         }
-        self.set_live(at, Live { hovered: band.hovered() || field.hovered(), pressed: band.is_pointer_button_down_on(), focused: focus::ring(&field), lit: false, dim: false });
+        self.set_live(at, Live { hovered: band.hovered() || field.hovered(), pressed: band.is_pointer_button_down_on(), focused: focus::ring(&field), ..Live::default() });
         let empty = text.is_empty();
         let mut cleared = false;
         self.hold_speech(|m| {
             m.inside(at, |m| {
                 m.icon(Icon::Search, c.catalogue_search_icon_size, c.overlay_quiet_ink, false);
-                let leaf = m.keyed(slot, grow(Style { size: Size { width: auto(), height: length(c.catalogue_search_height) }, ..Default::default() }), Kind::Field { placeholder: placeholder.to_owned(), empty });
+                let leaf = m.keyed(slot, grow(Style { size: Size { width: auto(), height: length(c.catalogue_search_height) }, ..Default::default() }), Kind::Field { placeholder: placeholder.to_owned(), empty, heading: false });
                 m.inside(leaf, |_| {});
                 if holding {
                     let size = c.catalogue_clear_size;
@@ -1009,7 +1084,7 @@ impl Menu<'_> {
     }
 
     pub fn segment_face(&mut self, id: Id, selected: bool, label: &str, style: Style, f: impl FnOnce(&mut Self)) -> Response {
-        let (response, ()) = self.hit(id, Look::Segment { selected }, Sense::click(), style, |m, _| f(m));
+        let (response, ()) = self.hit(id, Look::Segment { selected, sliding: false }, Sense::click(), style, |m, _| f(m));
         access::choice(&response, label, selected, Availability::Open);
         response
     }

@@ -51,19 +51,25 @@ impl Sheeted<'_> {
         let c = self.p.c;
         let chip = self.radius(c.chip_radius);
         let kit = self.kit();
-        let shown = live.scene();
-        let active = !live.dim && (live.hovered || live.focused || live.lit);
+        let shown = live.painted(kit.tokens.motion.hover);
+        let active = shown.intensity() > 0.0;
         match look {
             Look::Row { checked, danger } => scene::row(b, &kit, key, rect, checked, danger, shown),
             Look::Button(kind) => scene::button(b, &kit, key, rect, kind, shown),
-            Look::Segment { selected } => scene::segment(b, &kit, key, rect, selected, shown),
+            Look::Segment { sliding: true, .. } => {
+                if shown.ring {
+                    self.ring(b, key, rect, chip, false);
+                }
+            }
+            Look::Segment { selected, .. } => scene::segment(b, &kit, key, rect, selected, shown),
             Look::Ghost { danger } => scene::icon_button(b, &kit, key, rect, danger, shown),
             Look::Pill { open } => {
-                let face = scene::Live { hovered: true, pressed: shown.pressed || shown.hovered || open, ring: shown.ring || open, held: shown.held };
+                let face = scene::Live { hovered: true, pressed: shown.pressed || shown.hovered || open, ring: shown.ring || open, held: shown.held, ..Default::default() };
                 scene::icon_face(b, &kit, key, rect, f32::midpoint(rect.height(), 0.0), false, face);
             }
-            Look::Field => scene::field(b, &kit, key, rect, false, live.focused || live.lit, active && !live.dim),
-            Look::Refused => scene::field(b, &kit, key, rect, true, live.focused, active && !live.dim),
+            Look::TitleField if !active => {}
+            Look::TitleField | Look::Field => scene::field(b, &kit, key, rect, false, live.focused || live.lit, shown.intensity()),
+            Look::Refused => scene::field(b, &kit, key, rect, true, live.focused, shown.intensity()),
             Look::Search { holding } => scene::search(b, &kit, key, rect, holding, shown),
             Look::Nav { current } => scene::nav(b, &kit, key, rect, current, shown),
             Look::NavItem { current } => scene::nav_item(b, &kit, key, rect, current, shown),
@@ -72,7 +78,7 @@ impl Sheeted<'_> {
                 let fill = if selected {
                     Some(self.ink(c.primary_band))
                 } else if active {
-                    Some(self.ink(c.row_hover_band))
+                    Some(faded(self.ink(c.row_hover_band), shown.intensity()))
                 } else if band {
                     Some(self.ink(c.range_band))
                 } else {
@@ -98,7 +104,7 @@ impl Sheeted<'_> {
                 let style = if selected {
                     RectStyle::fill(self.ink(c.placeholder_band)).stroke(c.catalogue_card_selected_stroke * s, self.ink(c.guide_line))
                 } else {
-                    let fill = if active || live.pressed { self.ink(c.row_hover_band) } else { Color::TRANSPARENT };
+                    let fill = faded(self.ink(c.row_hover_band), shown.intensity());
                     RectStyle::fill(fill).stroke(c.control_stroke * s, self.ink(c.control_line))
                 };
                 b.rect(key, rect, &style.radius(radius));
@@ -110,14 +116,12 @@ impl Sheeted<'_> {
                 let radius = self.radius(c.overlay_radius);
                 let s = self.p.s;
                 let fill = if selected && filled {
-                    c.row_selected_band
-                } else if active || live.pressed {
-                    c.row_hover_band
+                    self.ink(c.row_selected_band)
                 } else {
-                    c.button_band
+                    kit.mix(c.button_band, c.row_hover_band, shown.intensity())
                 };
                 let (line, width) = if selected { (c.focus_line, c.settings_selected_stroke) } else { (c.divider_line, c.control_stroke) };
-                b.rect(key, rect, &RectStyle::fill(self.ink(fill)).radius(radius).stroke(width * s, self.ink(line)));
+                b.rect(key, rect, &RectStyle::fill(fill).radius(radius).stroke(width * s, self.ink(line)));
                 if shown.ring {
                     self.ring(b, key, rect, radius, false);
                 }
@@ -310,6 +314,8 @@ impl Painter<'_> {
             match &placed.kind {
                 Kind::Box | Kind::Scroll { .. } => {}
                 Kind::Hit { look, live, .. } => at.hit(&mut out.b, key, rect, *look, *live),
+                Kind::SegmentTrack { .. } => chrome_controls::scene::track(&mut out.b, &at.kit(), key, rect),
+                Kind::SlidingSegment { .. } => chrome_controls::scene::segment(&mut out.b, &at.kit(), key, rect, true, Default::default()),
                 Kind::Text { text, role, ink, lines, dim } => {
                     let colour = if *dim { faded(at.ink(*ink), c.disabled_opacity) } else { at.ink(*ink) };
                     at.text(&mut out.b, key, text, *role, *lines, rect, colour);
@@ -318,7 +324,7 @@ impl Painter<'_> {
                     let colour = if *dim { faded(at.ink(*ink), c.disabled_opacity) } else { at.ink(*ink) };
                     widget_core::icons::draw(out, key, rect, *icon, colour);
                 }
-                Kind::Art { art, radius } => widget_core::art::art(out, key, rect, art, radius * self.s, self.cx),
+                Kind::Art { art, radius } => widget_core::art::art_toned(out, key, rect, art, radius * self.s, widget_core::flag::Tone { opacity: at.opacity, ..widget_core::flag::Tone::FULL }, self.cx),
                 Kind::Fill { role, radius, opacity } => out.b.rect(key, rect, &RectStyle::fill(faded(at.ink(*role), *opacity)).radius(radius * self.s)),
                 Kind::Shape { fill, line, radius, corners } => {
                     let style = RectStyle::fill(fill.map_or(Color::TRANSPARENT, |role| at.ink(role))).radius(radius * self.s).corners(*corners);
@@ -337,10 +343,11 @@ impl Painter<'_> {
                         out.b.rect(key, crate::style::divider(rect, self.cx.hairline()), &RectStyle::fill(at.ink(c.divider_line)));
                     }
                 }
-                Kind::Switch { value, live } => chrome_controls::scene::switch(&mut out.b, &at.kit(), key, rect, *value, live.scene()),
-                Kind::Field { placeholder, empty } => {
+                Kind::Switch { value, position, live } => chrome_controls::scene::switch(&mut out.b, &at.kit(), key, rect, *value, *position, live.painted(at.p.cx.tokens.motion.hover)),
+                Kind::Field { placeholder, empty, heading } => {
                     if *empty && !placeholder.is_empty() {
-                        at.line(&mut out.b, key, placeholder, c.field_font, rect, at.ink(c.quiet_ink));
+                        let (font, ink) = if *heading { (c.heading_font, c.overlay_ink) } else { (c.field_font, c.quiet_ink) };
+                        at.line(&mut out.b, key, placeholder, font, rect, at.ink(ink));
                     }
                 }
                 Kind::Wire(wire) => at.wire(&mut out.b, key, rect, wire),
@@ -382,7 +389,7 @@ impl Painter<'_> {
                     let width = c.focus_stroke * self.s;
                     let outer = f32::midpoint(rect.width().min(rect.height()), 0.0);
                     let radii = ((outer - width).max(0.0), outer);
-                    out.b.sector(key.child("track"), centre, radii, (0.0, std::f32::consts::TAU), 0.0, at.ink(c.tab_track_band));
+                    out.b.sector(key.child("track"), centre, radii, (0.0, std::f32::consts::TAU), 0.0, at.ink(c.shell_track));
                     let start = -std::f32::consts::FRAC_PI_2;
                     out.b.sector(key, centre, radii, (start, start + std::f32::consts::TAU * left.clamp(0.0, 1.0)), 0.0, at.ink(*role));
                 }
@@ -390,7 +397,7 @@ impl Painter<'_> {
                     let kit = at.kit();
                     chrome_controls::scene::keycap_face(&mut out.b, &chrome_controls::scene::Paint { opacity: kit.opacity * opacity, ..kit }, key, rect, *lit);
                 }
-                Kind::Thumb { at: position, live } => chrome_controls::scene::slider(&mut out.b, &at.kit(), key, rect, *position, live.scene()),
+                Kind::Thumb { at: position, live } => chrome_controls::scene::slider(&mut out.b, &at.kit(), key, rect, *position, live.painted(at.p.cx.tokens.motion.hover)),
             }
             if clip.is_some() {
                 out.b.set_clip(ClipId::WIDGET);

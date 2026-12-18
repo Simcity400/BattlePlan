@@ -34,13 +34,14 @@ pub enum Sample {
 pub struct Entry {
     pub label: String,
     pub look: Sample,
+    pub art: Option<widget_core::Art>,
     pub id: Option<std::sync::Arc<str>>,
     pub hidden: bool,
 }
 
 impl Entry {
     pub fn key(label: &str, look: Sample) -> Self {
-        Self { label: label.to_owned(), look, id: None, hidden: false }
+        Self { label: label.to_owned(), look, art: None, id: None, hidden: false }
     }
 }
 
@@ -161,6 +162,7 @@ impl Legend {
 pub enum Mark {
     Ramp { rect: Rect, ramp: Ramp, reversed: bool, radius: f32 },
     Swatch { rect: Rect, look: Sample },
+    Flag { rect: Rect, art: widget_core::Art },
     Text { origin: Point, text: ShapedText, ink: Color },
     Strike { from: (f32, f32), y: f32, ink: Color },
 }
@@ -187,7 +189,10 @@ fn item_width(item: &Item<'_>, unit: Option<&str>, step: f32, cx: &Ctx<'_>) -> f
     let font = cx.ty(l.font);
     match item {
         Item::Ramp(r) => cx.text.width(&r.low.0, &font) + l.swatch_gap + ramp_bar_width(r.ramp, step, cx) + l.swatch_gap + cx.text.width(&high_label(r, unit), &font),
-        Item::Entry(e) => l.swatch + l.swatch_gap + cx.text.width(&e.label, &font),
+        Item::Entry(e) => {
+            let flag = if e.art.is_some() { cx.styles.frame.chip_flag_w + l.swatch_gap } else { 0.0 };
+            l.swatch + l.swatch_gap + flag + cx.text.width(&e.label, &font)
+        }
     }
 }
 
@@ -315,7 +320,7 @@ fn more_key(all: &[Item<'_>], shown: usize, cx: &Ctx<'_>) -> Option<widget_core:
     let rows = folded.iter().map(|item| match item {
         Item::Entry(e) => {
             let look = if e.hidden { Sample::Outline(cx.ink(cx.styles.legend.hidden_ink)) } else { e.look };
-            widget_core::paint::legend_row(&e.label, Some(sample(look, cx)), None)
+            widget_core::paint::legend_row(&e.label, Some(sample(look, cx)), e.art.clone())
         }
         Item::Ramp(ramp) => widget_core::paint::legend_row(format!("{} – {}", ramp.low.0, ramp.high.0), None, None),
     });
@@ -363,7 +368,16 @@ impl Pen<'_, '_> {
                 let hidden = self.cx.ink(l.hidden_ink);
                 let look = if e.hidden { Sample::Outline(hidden) } else { e.look };
                 let start = x;
-                let x = self.swatch(x, band, look);
+                let mut x = self.swatch(x, band, look);
+                let f = &self.cx.styles.frame;
+                if let Some(art) = &e.art
+                    && x + f.chip_flag_w + l.swatch_gap < right
+                {
+                    let y = band.0 + f32::midpoint(band.1, -f.chip_flag_h);
+                    let rect = Rect::from_size(x, y, f.chip_flag_w, f.chip_flag_h).round();
+                    self.marks.push(Mark::Flag { rect, art: art.clone() });
+                    x += f.chip_flag_w + l.swatch_gap;
+                }
                 let ink = if e.hidden { hidden } else { self.ink };
                 let end = self.text(x, band, &e.label, right - x, ink);
                 if e.hidden {
@@ -501,6 +515,7 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ct
                 Sample::Shade(ramp, t) => out.b.rect(k, *rect, &shade(*ramp, *t, cx).radius(radius)),
                 _ => draw_swatch(&mut out.b, k, *rect, sample(*look, cx), radius, cx),
             },
+            Mark::Flag { rect, art } => widget_core::art::flag(out, k, *rect, art, cx),
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),
             Mark::Strike { from: (x0, x1), y, ink } => out.b.line(k, (Point::new(*x0, *y), Point::new(*x1, *y)), cx.hairline(), *ink),
         }

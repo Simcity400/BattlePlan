@@ -7,11 +7,11 @@ use taffy::prelude::*;
 use super::build::Menu;
 use super::layout::{Bounds, Laid, Text};
 use super::Sheet;
+use crate::frame::motion::Tween;
 use crate::components::{self as kit_ui, CloseReason, Kit, PopoverConfig, PopoverResponse, PopoverScope};
 
 #[derive(Clone, Copy, Debug)]
 struct Session {
-    opened_at: f64,
     last_frame: u64,
     opening_size: Option<Vec2>,
     opener: Option<Id>,
@@ -43,55 +43,91 @@ fn reserve(ctx: &egui::Context) -> usize {
     })
 }
 
-fn last_sheet_id(id: Id) -> Id {
-    id.with("menu last sheet")
+// Retain only the painted sheet on exit. Its controls leave the focus and
+// pointer paths as soon as their owner stops building them.
+#[derive(Clone)]
+struct Fade {
+    id: Id,
+    opacity: Tween,
+    frame: u64,
+    sheet: Option<Sheet>,
 }
 
-fn ghosts_id() -> Id {
-    Id::new("menu ghosts")
+fn fades_id() -> Id {
+    Id::new("menu fades")
 }
 
-#[derive(Clone, Debug)]
-struct Ghost {
-    sheet: Sheet,
-    since: f64,
-    motion: scene_style::Motion,
-}
-
-pub fn ghost(ctx: &egui::Context, kit: &Kit, id: Id) {
-    let motion = kit.tokens.motion.overlay_out;
-    if kit.reduced || motion.seconds() <= 0.0 {
-        return;
+impl Fade {
+    fn advance(&mut self, kit: &Kit, frame: u64, dt: f32, open: bool) {
+        let motion = &kit.tokens.motion;
+        let (goal, curve) = if open { (1.0, motion.overlay_in) } else { (0.0, motion.overlay_out) };
+        if self.frame != frame && self.opacity.goal() == goal {
+            self.opacity.step(dt);
+        }
+        self.opacity.aim(goal, curve, kit.reduced);
+        self.frame = frame;
     }
-    let Some(sheet) = ctx.data(|data| data.get_temp::<Sheet>(last_sheet_id(id))) else { return };
-    let since = ctx.input(|input| input.time);
-    let ghost = Ghost { sheet: Sheet { scrim: sheet.scrim, ..sheet }, since, motion };
-    ctx.data_mut(|data| data.get_temp_mut_or_default::<Vec<Ghost>>(ghosts_id()).push(ghost));
-    ctx.request_repaint();
 }
 
-pub fn ghost_left(ctx: &egui::Context, id: Option<Id>) -> Option<f64> {
-    let now = ctx.input(|input| input.time);
-    let held = ctx.data(|data| data.get_temp::<Vec<Ghost>>(ghosts_id()))?;
-    held.iter().filter(|ghost| id.is_none_or(|id| ghost.sheet.id == id)).map(|ghost| f64::from(ghost.motion.seconds()) - (now - ghost.since)).filter(|left| *left > 0.0).reduce(f64::max)
-}
-
-fn ghosts(ctx: &egui::Context) -> Vec<Sheet> {
-    let now = ctx.input(|input| input.time);
-    let mut held = ctx.data(|data| data.get_temp::<Vec<Ghost>>(ghosts_id())).unwrap_or_default();
-    held.retain(|ghost| now - ghost.since < f64::from(ghost.motion.seconds()));
-    if held.is_empty() {
-        ctx.data_mut(|data| data.remove::<Vec<Ghost>>(ghosts_id()));
-        return Vec::new();
+pub(crate) fn opening(ctx: &egui::Context, kit: &Kit, id: Id) -> f32 {
+    let frame = ctx.cumulative_frame_nr();
+    let dt = ctx.input(|i| i.stable_dt);
+    let opacity = ctx.data_mut(|data| {
+        let fades = data.get_temp_mut_or_default::<Vec<Fade>>(fades_id());
+        let fade = match fades.iter_mut().find(|fade| fade.id == id) {
+            Some(fade) => fade,
+            None => fades.push_mut(Fade { id, opacity: Tween::at(0.0), frame, sheet: None }),
+        };
+        fade.advance(kit, frame, dt, true);
+        fade.opacity
+    });
+    if opacity.moving() {
+        ctx.request_repaint();
     }
-    ctx.request_repaint();
-    let shown = held.iter().map(|ghost| Sheet { opacity: ghost.sheet.opacity * (1.0 - ghost.motion.progress((now - ghost.since) as f32)), ..ghost.sheet.clone() }).collect();
-    ctx.data_mut(|data| data.insert_temp(ghosts_id(), held));
-    shown
+    opacity.value()
+}
+
+pub fn finish(ctx: &egui::Context, kit: &Kit) -> Vec<Sheet> {
+    let pass = ctx.cumulative_pass_nr();
+    let frame = ctx.cumulative_frame_nr();
+    let dt = ctx.input(|i| i.stable_dt);
+    let moving = ctx.data_mut(|data| {
+        let mut fades = data.remove_temp::<Vec<Fade>>(fades_id()).unwrap_or_default();
+        let shown = data.get_temp_mut_or_default::<Shown>(shown_id());
+        if shown.pass != pass {
+            shown.pass = pass;
+            shown.sheets.clear();
+        }
+        let mut closing = Vec::new();
+        fades.retain_mut(|fade| {
+            if let Some(live) = shown.sheets.iter().flatten().find(|s| s.id == fade.id) {
+                fade.sheet = Some(live.clone());
+                return true;
+            }
+            fade.advance(kit, frame, dt, false);
+            let Some(sheet) = &fade.sheet else { return false };
+            if fade.opacity.value() <= 0.0 {
+                return false;
+            }
+            closing.push(Some(Sheet { opacity: fade.opacity.value(), ..sheet.clone() }));
+            true
+        });
+        let moving = !closing.is_empty();
+        if moving {
+            shown.sheets.splice(..0, closing);
+        }
+        if !fades.is_empty() {
+            data.insert_temp(fades_id(), fades);
+        }
+        moving
+    });
+    if moving {
+        ctx.request_repaint();
+    }
+    sheets(ctx)
 }
 
 fn fill(ctx: &egui::Context, at: usize, sheet: Sheet) {
-    ctx.data_mut(|data| data.insert_temp(last_sheet_id(sheet.id), sheet.clone()));
     ctx.data_mut(|data| {
         let shown = data.get_temp_mut_or_default::<Shown>(shown_id());
         if let Some(slot) = shown.sheets.get_mut(at) {
@@ -135,10 +171,7 @@ pub(crate) fn clear_hover_backdrop(ctx: &egui::Context, id: Id) {
 
 pub fn sheets(ctx: &egui::Context) -> Vec<Sheet> {
     let pass = ctx.cumulative_pass_nr();
-    let live: Vec<Sheet> = ctx.data(|data| data.get_temp::<Shown>(shown_id())).filter(|shown| shown.pass.saturating_add(1) >= pass).map(|shown| shown.sheets.into_iter().flatten().collect()).unwrap_or_default();
-    let mut out = ghosts(ctx);
-    out.retain(|ghost| !live.iter().any(|sheet| sheet.id == ghost.id));
-    out.extend(live);
+    let mut out: Vec<Sheet> = ctx.data(|data| data.get_temp::<Shown>(shown_id())).filter(|shown| shown.pass.saturating_add(1) >= pass).map(|shown| shown.sheets.into_iter().flatten().collect()).unwrap_or_default();
     out.sort_by_key(|sheet| sheet.layer.order);
     out
 }
@@ -157,16 +190,19 @@ pub(super) fn uncovered(clip: egui::Rect, bounds: egui::Rect, cover: egui::Rect)
     sides.into_iter().filter(|side| side.is_positive()).max_by(|a, b| a.intersect(shown).area().total_cmp(&b.intersect(shown).area())).filter(|side| side.intersect(shown).is_positive()).unwrap_or(egui::Rect::NOTHING)
 }
 
-pub fn cover(ctx: &egui::Context, scrim: egui::Color32) {
-    let shown = sheets(ctx);
+pub fn cover(ctx: &egui::Context, kit: &Kit, shown: &[Sheet]) {
     if shown.is_empty() {
         return;
     }
-    let keep = 1.0 - f32::from(scrim.a()) / f32::from(u8::MAX);
+    let scrim = f32::from(kit.ink(kit.c.scrim_light_band).a()) / f32::from(u8::MAX);
     let mut layers = vec![egui::LayerId::background()];
     layers.extend(ctx.memory(|memory| memory.layer_ids().filter(|layer| *layer != egui::LayerId::background()).collect::<Vec<_>>()));
     ctx.graphics_mut(|graphics| {
         for (at, sheet) in shown.iter().enumerate() {
+            if sheet.opacity <= 0.0 {
+                continue;
+            }
+            let keep = 1.0 - scrim * sheet.opacity;
             let over = super::egui_rect(sheet.rect());
             let dim = sheet.scrim.is_some();
             let above: Vec<egui::LayerId> = shown[at..].iter().map(|later| later.layer).collect();
@@ -405,7 +441,8 @@ pub fn surface<R>(ctx: &egui::Context, kit: &Kit, surface: &Surface<'_>, scope: 
     let max_w = if surface.width.is_some() { viewport.width() } else { (viewport.width() - c.popover_edge - c.popover_edge).max(c.popover_min_size) };
     let max_h = surface.max_height.unwrap_or_else(|| (viewport.height() - c.popover_edge - c.popover_edge).max(c.popover_min_size));
     let bounds = Bounds { width: surface.width.map(|w| w.min(max_w)), min_width: surface.min_width, max: (max_w, max_h) };
-    let area = egui::Area::new(surface.id).order(surface.order).fixed_pos(origin).constrain(false).interactable(surface.interactable).show(ctx, |ui| {
+    let area = egui::Area::new(surface.id).order(surface.order).fade_in(false).fixed_pos(origin).constrain(false).interactable(surface.interactable).show(ctx, |ui| {
+        ui.multiply_opacity(opacity);
         if !surface.label.is_empty() {
             ctx.accesskit_node_builder(ui.unique_id(), |node| {
                 node.set_role(egui::accesskit::Role::Dialog);
@@ -433,7 +470,7 @@ pub fn surface<R>(ctx: &egui::Context, kit: &Kit, surface: &Surface<'_>, scope: 
     if moved || (laid.size.0 - estimated.x).abs() > 1.0 || (laid.size.1 - estimated.y).abs() > 1.0 {
         ctx.request_repaint();
     }
-    let origin = if surface.interactable && surface.order != egui::Order::Middle { origin } else { place(Vec2::new(laid.size.0, laid.size.1)) };
+    let origin = if !scope.just_opened && surface.interactable && surface.order != egui::Order::Middle { origin } else { place(Vec2::new(laid.size.0, laid.size.1)) };
     let rect = egui::Rect::from_min_size(origin, Vec2::new(laid.size.0, laid.size.1));
     ctx.data_mut(|data| data.insert_temp(laid_id(surface.id), Arc::clone(&laid)));
     let scrim = surface.scrim.then(|| super::from_egui(viewport));
@@ -476,26 +513,13 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
     let kit = kit.floating().compact();
     let c = kit.c;
     let frame_nr = ctx.cumulative_frame_nr();
-    let now = ctx.input(|input| input.time);
     let session_key = config.id.with("menu session");
     let previous = ctx.data(|data| data.get_temp::<Session>(session_key));
     let just_opened = previous.is_none_or(|s| s.last_frame.saturating_add(1) < frame_nr);
     let opener = if just_opened { config.opener.or_else(|| ctx.memory(|memory| memory.focused())) } else { previous.and_then(|s| s.opener).or(config.opener) };
-    let opened_at = if just_opened { now } else { previous.map_or(now, |s| s.opened_at) };
     let viewport = ctx.content_rect();
-    let in_seconds = f64::from(kit.tokens.motion.overlay_in.seconds());
-    let (opacity, offset_y) = if kit.reduced || in_seconds <= 0.0 {
-        (1.0, 0.0)
-    } else {
-        let elapsed = (now - opened_at).max(0.0);
-        if elapsed < in_seconds {
-            ctx.request_repaint();
-            let eased = kit.tokens.motion.overlay_in.progress(elapsed as f32);
-            (eased, -c.popover_in_offset * (1.0 - eased))
-        } else {
-            (1.0, 0.0)
-        }
-    };
+    let opacity = opening(ctx, &kit, config.id);
+    let offset_y = -c.popover_in_offset * (1.0 - opacity);
     let scope = PopoverScope::opened(just_opened, kit_ui::keyboard_led(ctx));
     let opening_size = previous.filter(|_| !just_opened).and_then(|session| session.opening_size);
     let fixed_top = opening_size.map(|size| kit_ui::popover_placement(&c, config.anchor, size, viewport, config.align).y);
@@ -552,7 +576,7 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
         }
     } else {
         let opening_size = config.expand_in_place.then(|| opening_size.unwrap_or_else(|| rect.size()));
-        ctx.data_mut(|data| data.insert_temp(session_key, Session { opened_at, last_frame: frame_nr, opening_size, opener }));
+        ctx.data_mut(|data| data.insert_temp(session_key, Session { last_frame: frame_nr, opening_size, opener }));
         kit_ui::record_active_popover(ctx, config.id, true);
     }
     PopoverResponse { inner, rect, closed, close_reason }

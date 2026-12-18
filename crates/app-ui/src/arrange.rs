@@ -528,10 +528,8 @@ fn lifted(painter: &egui::Painter, kit: &Kit, live: egui::Rect, target: egui::Re
 }
 
 pub const GRID_REVEAL: &str = "grid reveal";
-pub const EDIT_OVERLAY: &str = "edit overlay";
-
 pub fn over_edit_overlay(ctx: &egui::Context, at: egui::Pos2) -> bool {
-    ctx.layer_id_at(at) == Some(egui::LayerId::new(Order::Middle, Id::new(EDIT_OVERLAY)))
+    ctx.layer_id_at(at) == Some(egui::LayerId::new(Order::Middle, app_base::chrome_host::edit_overlay_id()))
 }
 const REVEAL: &str = "catalogue reveal";
 
@@ -592,7 +590,7 @@ pub fn own_views(kind: &str) -> Vec<(ViewRef, String, crate::icons::Icon)> {
 pub fn overlays(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], grid: egui::Rect, cells: Option<&Grid>, offer: &crate::add_widgets::Offer<'_>, chooser: &CountryChooser<'_>, icon_menu: Option<&crate::popovers::IconMenu>, acts: &mut Vec<Act>) {
     if let Some((draft, panel)) = editing(app) {
         let picking = matches!(panel, Panel::Picker { .. });
-        egui::Area::new(Id::new(EDIT_OVERLAY)).enabled(!picking).order(Order::Middle).fixed_pos(grid.min).constrain(false).show(ctx, |ui| {
+        egui::Area::new(app_base::chrome_host::edit_overlay_id()).enabled(!picking).order(Order::Middle).fixed_pos(grid.min).constrain(false).show(ctx, |ui| {
             ui.set_clip_rect(grid);
             ui.set_min_size(grid.size());
             if !picking {

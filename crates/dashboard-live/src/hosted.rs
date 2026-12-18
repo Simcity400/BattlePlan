@@ -88,6 +88,7 @@ pub struct Presentation {
     pub country: Option<CountryChip>,
     pub views: Option<ViewSwitch>,
     pub measure: Option<String>,
+    pub measure_flag: Option<widget_core::Art>,
     pub window: Option<String>,
     pub zoom: u16,
     pub editing: bool,
@@ -142,7 +143,7 @@ impl Cost {
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { title: None, short: None, icon: None, icon_ink: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, footers: true, table: None, exported: None, expand: None, expand_key: None, counted: None, campaign: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new(), pane: false, over_time: None, dated: false, room: None }
+        Self { title: None, short: None, icon: None, icon_ink: None, country: None, views: None, measure: None, measure_flag: None, window: None, zoom: 100, editing: false, time_static: false, footers: true, table: None, exported: None, expand: None, expand_key: None, counted: None, campaign: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new(), pane: false, over_time: None, dated: false, room: None }
     }
 }
 

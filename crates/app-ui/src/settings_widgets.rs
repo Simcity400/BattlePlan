@@ -29,13 +29,12 @@ pub const RESET_OVERRIDES: &str = "Reset Overrides";
 pub const RESET: &str = "Reset";
 pub const COUNTRY_COLOURS: &str = "Country Colours";
 pub const RECORDED_COLOURS: &str = "Recorded Colours";
-pub const RECORDED_COLOURS_NOTE: &str = "Raw keeps each country's lightness as the game coloured it; Adjusted lightens or darkens it until it reads on this theme. Colour Saturation applies to both.";
+pub const RECORDED_COLOURS_NOTE: &str = "Adjusted improves contrast. Raw keeps the game’s brightness.";
 pub const ADJUSTED: &str = "Adjusted";
 pub const RAW: &str = "Raw";
 pub const COLOUR_SATURATION: &str = "Colour Saturation";
-pub const COLOUR_SATURATION_NOTE: &str = "How vivid chart colours are, from muted to intense; 100% is the theme's own colours and 120% the default. Lightness stays the same, so text and contrast still read.";
+pub const COLOUR_SATURATION_NOTE: &str = "100% matches the theme. The default is 120%.";
 pub const EXPANDED_WIDGETS: &str = "Expanded Widgets";
-pub const EXPANDED_WIDGETS_NOTE: &str = "Where an expanded widget sits when its content is narrower than the screen: centred under its header, or against the left edge.";
 pub const TOP_CENTRE: &str = "Top Centre";
 pub const TOP_LEFT: &str = "Top Left";
 
@@ -124,14 +123,12 @@ pub fn page(m: &mut Menu<'_>, app: &App, settings: &Settings, countries: &[crate
                     out.push(next);
                 }
                 if *key == Key::Footers {
-                    crate::settings_page::settings_row(m, "widgets.expanded_align", false, crate::settings_page::Height::Row, |m| {
-                        m.labelled_noted(EXPANDED_WIDGETS, EXPANDED_WIDGETS_NOTE, |m| {
-                            let current = settings.appearance.expanded_align;
-                            crate::settings_page::choice(m, egui::Id::new("settings expanded align"), EXPANDED_WIDGETS, current, &[(ExpandedAlign::TopCentre, TOP_CENTRE), (ExpandedAlign::TopLeft, TOP_LEFT)], |picked| {
-                                let mut next = settings.clone();
-                                next.appearance.expanded_align = picked;
-                                out.push(next);
-                            });
+                    crate::settings_page::row(m, "widgets.expanded_align", false, EXPANDED_WIDGETS, |m| {
+                        let current = settings.appearance.expanded_align;
+                        crate::settings_page::choice(m, egui::Id::new("settings expanded align"), EXPANDED_WIDGETS, current, &[(ExpandedAlign::TopCentre, TOP_CENTRE), (ExpandedAlign::TopLeft, TOP_LEFT)], |picked| {
+                            let mut next = settings.clone();
+                            next.appearance.expanded_align = picked;
+                            out.push(next);
                         });
                     });
                 }
@@ -269,14 +266,6 @@ fn country_colours(m: &mut Menu<'_>, app: &App, countries: &[crate::header::Coun
     }
 }
 
-fn fits(m: &Menu<'_>, room: f32, label: &str, labels: &[&str]) -> bool {
-    let c = m.kit.c;
-    let count = labels.len().max(1) as f32;
-    let segments: f32 = labels.iter().map(|text| m.width(text, c.tab_font) + c.tab_pad_x + c.tab_pad_x).sum::<f32>() + c.tab_gap * (count - 1.0) + c.tab_track_pad + c.tab_track_pad;
-    let metrics = m.kit.row();
-    m.width(label, metrics.label) + metrics.gap + segments <= room
-}
-
 fn row(m: &mut Menu<'_>, app: &App, settings: &Settings, key: Key, first: bool, room: f32, acts: &mut Vec<Act>) -> Option<&'static str> {
     let c = m.kit.c;
     let metrics = m.kit.row();
@@ -300,7 +289,7 @@ fn row(m: &mut Menu<'_>, app: &App, settings: &Settings, key: Key, first: bool, 
                     if let Some(on) = m.switch(id.with("switch"), token == "on", key.label(), Availability::Open).to {
                         chosen = Some(if on { "on" } else { "off" });
                     }
-                } else if key != Key::TimeAxis && fits(m, room, key.label(), &labels) {
+                } else if key != Key::TimeAxis && m.segments_fit_row(room, key.label(), &labels) {
                     if let Some(picked) = m.segments(id.with("segments"), &Segments::new(key.label(), &labels, at))
                         && Some(picked) != at
                     {
@@ -385,7 +374,7 @@ fn overrides(m: &mut Menu<'_>, key: Key, id: egui::Id, held: &[Held], acts: &mut
     }
     if let Some(one) = picked.and_then(|at| held.get(at)) {
         kit_ui::popover_close(&ctx, menu_id, false);
-        crate::settings_page::closed(&ctx, &m.kit);
+        crate::settings_page::closed(&ctx);
         acts.push(Act::app(AppEvent::Go(Location::Analytics)));
         acts.push(Act::app(AppEvent::Pages(PagesEvent::Show(one.at.page.clone()))));
         if one.current {

@@ -165,7 +165,13 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
         let line = if laid.stacked { st.caption_height } else { c.height() };
         if let (Some(text), Some(t)) = (&spec.caption, &laid.left) {
             let missing = crate::layout::name_of(text).look.is_missing();
-            out.b.text(Key::of(("bars", "caption")), Point::new(c.x0, baseline(c.y0, line, t)), t, if missing { muted } else { ink });
+            let mut x = c.x0;
+            if let Some(art) = &spec.caption_flag {
+                let rect = Rect::from_size(x, c.y0 + f32::midpoint(line - st.flag_h, 0.0).round(), st.flag_w, st.flag_h);
+                flag(out, Key::of(("bars", "caption-flag")), rect, art, cx);
+                x = rect.x1 + st.flag_gap;
+            }
+            out.b.text(Key::of(("bars", "caption")), Point::new(x, baseline(c.y0, line, t)), t, if missing { muted } else { ink });
         }
         if let Some(t) = &laid.right {
             let at = if laid.stacked { Point::new(c.x0, baseline(c.y0 + line, line, t)) } else { Point::new((c.x1 - t.width).round(), baseline(c.y0, line, t)) };

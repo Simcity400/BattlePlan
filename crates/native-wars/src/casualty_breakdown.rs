@@ -1213,7 +1213,7 @@ impl Fold for CasualtyBreakdownFold {
 pub const MEASURE: OptionSpec = OptionSpec {
     name: "measure",
     label: views::MEASURE,
-    kind: OptionKind::Choice { choices: &[("taken", "Casualties Taken"), ("dealt", "Casualties Dealt")], default: "taken" },
+    kind: OptionKind::Measure { choices: &[("taken", "Casualties Taken"), ("dealt", "Casualties Dealt")], default: "taken" },
 };
 
 pub const SPLIT_BY: OptionSpec = OptionSpec { name: "splitBy", label: "Split By", kind: OptionKind::Choice { choices: &[("war", "War"), ("enemy", "Enemy")], default: "war" } };

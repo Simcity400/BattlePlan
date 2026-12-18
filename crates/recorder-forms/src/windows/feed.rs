@@ -52,6 +52,10 @@ impl Read<'_> {
         Ok(self.amended_rows(since + 1..=self.hour)?.is_none_or(|rows| !rows.is_empty()))
     }
 
+    fn start_hour(&self) -> i32 {
+        self.line.stretches.first().map_or(self.hour, |stretch| stretch.first)
+    }
+
     fn scan_entries_for_ask(&self, pieces: Vec<Piece>, ask: &Ask) -> Result<Vec<FeedEntry>, Refusal> {
         if pieces.is_empty() {
             return Ok(Vec::new());
@@ -63,7 +67,7 @@ impl Read<'_> {
         self.scan(pieces, |source, _, row, cells| {
             if !self.form.hidden(cells)? {
                 let o = self.form.occurrence(row, cells, self.hour, false)?;
-                if o.matches(ask.filter.as_ref()) && self.form.admits(&ask.sift, row, cells, self.hour, &o)? && let Some(entry) = FeedEntry::of(source, &o) {
+                if o.matches(ask.filter.as_ref()) && self.form.admits(&ask.sift, row, cells, self.hour, &o)? && let Some(entry) = FeedEntry::of(source, &o) && entry.is_event_since(self.start_hour()) {
                     fresh.push(entry);
                 }
             }
@@ -120,7 +124,7 @@ impl Read<'_> {
             let mut local = Vec::with_capacity(held.rows.len());
             for i in 0..held.rows.len() {
                 let (row, cells) = held.row(i).ok_or_else(|| damaged(self.form.name, "a feed row with no cells"))?;
-                if let Some(entry) = feed_entry_fast(self.form, base + i, row, cells, filter)? {
+                if let Some(entry) = feed_entry_fast(self.form, base + i, row, cells, filter)? && entry.is_event_since(self.start_hour()) {
                     local.push(entry);
                 }
             }
@@ -261,6 +265,7 @@ impl Read<'_> {
                 }
                 _ => None,
             };
+            let replacement = replacement.filter(|entry| entry.is_event_since(self.start_hour()));
             match (entries.binary_search_by_key(&source, FeedEntry::source), replacement) {
                 (Ok(at), Some(entry)) => entries[at] = entry,
                 (Ok(at), None) => {
@@ -368,7 +373,7 @@ pub fn feed_page(
     let gen_start = generation.load();
     let (ask, enabled) = request;
     let read = Read { reader, line, generation, form, hour };
-    let head = line.stretches.first().map_or(hour, |s| s.first);
+    let head = read.start_hour();
     let (births, gaps) = {
         let mut batch = reader.batch(generation);
         batch.follow(recording::Follow::Own);

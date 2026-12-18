@@ -87,6 +87,10 @@ impl Moment<'_> {
         self.title.map_or_else(|| TextValue::NotApplicable(widget_core::Reason::new("The moment names no title").expect("fixed reason")), |w| w.name.clone())
     }
 
+    fn title_flag(&self) -> Option<&Art> {
+        self.art().filter(|art| self.war() && art.is_flag())
+    }
+
     fn art(&self) -> Option<&Art> {
         self.title.and_then(|w| w.art.as_ref())
     }
@@ -258,7 +262,7 @@ fn target_cap(wide: bool, room: f32, cx: &Ctx<'_>) -> usize {
     }
     let arrow = cx.text.width(crate::cells::ARROW, &cx.ty(TypeRole::Label)) + st.feed_part_gap;
     let fits = ((room - st.feed_part_gap - arrow + st.flags_gap) / (st.flag_w + st.flags_gap)).floor().max(0.0) as usize;
-    fits.max(st.feed_target_wide_count as usize).max(1)
+    fits.min(st.feed_target_wide_count as usize).max(1)
 }
 
 fn targets_width(m: &Moment<'_>, cap: usize, cx: &Ctx<'_>) -> f32 {
@@ -266,10 +270,10 @@ fn targets_width(m: &Moment<'_>, cap: usize, cx: &Ctx<'_>) -> f32 {
     if m.targets.is_empty() {
         return 0.0;
     }
-    let shown = m.targets.len().min(cap);
+    let shown = if m.targets.len() > cap { cap - 1 } else { m.targets.len() };
     let arrow = cx.text.width(crate::cells::ARROW, &cx.ty(TypeRole::Label)) + st.feed_part_gap;
-    let more = if m.targets.len() > cap { cx.text.width(&format!("+{}", m.targets.len() - (cap - 1)), &cx.ty(TypeRole::Label)) } else { 0.0 };
-    st.feed_part_gap + arrow + shown as f32 * (st.flag_w + st.flags_gap) - st.flags_gap + more
+    let more = if m.targets.len() > cap { cx.text.width(&format!("+{}", m.targets.len() - shown), &cx.ty(TypeRole::Label)) } else { -st.flags_gap };
+    st.feed_part_gap + arrow + shown as f32 * (st.flag_w + st.flags_gap) + more
 }
 
 fn targets(pen: &mut Pen<'_, '_>, m: &Moment<'_>, x: f32, top: f32, height: f32, cap: usize) {
@@ -302,13 +306,19 @@ fn lead_mark(pen: &mut Pen<'_, '_>, m: &Moment<'_>, rect: Rect) {
     }
 }
 
-fn title_marks(pen: &mut Pen<'_, '_>, m: &Moment<'_>, x: f32, room: f32, top: f32, height: f32) -> f32 {
+fn title_marks(pen: &mut Pen<'_, '_>, m: &Moment<'_>, x: f32, room: f32, top: f32, height: f32) {
     let st = &pen.cx.styles.table;
     let title = m.title();
-    let t = pen.cx.fit_label(&words(&title), st.name_font, room.max(0.0));
+    let flag = m.title_flag().filter(|_| room >= st.flag_w + st.flag_gap);
+    let space = room - flag.map_or(0.0, |_| st.flag_w + st.flag_gap);
+    let t = pen.cx.fit_label(&words(&title), st.name_font, space.max(0.0));
     let t = pen.said(widget_core::tooltip::Of::name(), words(&title), t);
     let ink = if title.text().is_some() { pen.cx.ink(st.primary_ink) } else { pen.cx.ink(st.missing_ink) };
-    x + pen.text(x, top, height, t, ink)
+    let width = pen.text(x, top, height, t, ink);
+    if let Some(flag) = flag {
+        let rect = Rect::from_size(x + width + st.flag_gap, top + f32::midpoint(height, -st.flag_h), st.flag_w, st.flag_h);
+        pen.art(rect.round(), Some(flag), &flag.short, false);
+    }
 }
 
 fn chosen_marks(pen: &mut Pen<'_, '_>, m: &Moment<'_>, x: f32, room: f32, top: f32, height: f32) {
@@ -329,10 +339,12 @@ fn day_row(m: &Moment<'_>, band: Rect, (new_day, cued, acts): (bool, bool, bool)
     let (top, h) = (band.y0, band.height());
     let mut x = band.x0;
     let day_w = date_width(size, cx);
-    let said = date_column(m.hour, size);
-    let t = cx.fit_label(&said, TypeRole::Label, day_w);
-    let t = pen.said(widget_core::tooltip::Of::field(FACT_DAY), said, t);
-    pen.text(x, top, h, t, cx.ink(if new_day { st.secondary_ink } else { st.tertiary_ink }));
+    if new_day {
+        let said = date_column(m.hour, size);
+        let t = cx.fit_label(&said, TypeRole::Label, day_w);
+        let t = pen.said(widget_core::tooltip::Of::field(FACT_DAY), said, t);
+        pen.text(x, top, h, t, cx.ink(st.secondary_ink));
+    }
     x += day_w + st.feed_part_gap;
     lead_mark(pen, m, Rect::from_size(x, top + f32::midpoint(h, -st.flag_h), st.flag_w, st.flag_h));
     x += st.flag_w + st.feed_part_gap;
@@ -362,6 +374,7 @@ fn day_row(m: &Moment<'_>, band: Rect, (new_day, cued, acts): (bool, bool, bool)
     let cap = if m.war() { target_cap(size == Size::Wide, right - x - cx.text.width(&words(&m.title()), &cx.ty(st.name_font)), cx) } else { 0 };
     let after = if m.war() { targets_width(m, cap, cx) } else { 0.0 };
     right -= after;
+    let target_x = right;
     if size == Size::Wide && m.chosen.is_some() {
         let col = (band.width() * st.feed_chosen_ratio).round();
         let cx0 = right - col;
@@ -376,9 +389,9 @@ fn day_row(m: &Moment<'_>, band: Rect, (new_day, cued, acts): (bool, bool, bool)
             right -= spare;
         }
     }
-    let end = title_marks(pen, m, x, (right - x).max(0.0), top, h);
-    if m.war() {
-        targets(pen, m, end, top, h, cap);
+    title_marks(pen, m, x, (right - x).max(0.0), top, h);
+    if m.war() && target_x >= x {
+        targets(pen, m, target_x, top, h, cap);
     }
 }
 
@@ -394,7 +407,7 @@ fn card_row(m: &Moment<'_>, band: Rect, density: Density, pen: &mut Pen<'_, '_>)
     let top = band.y0 + st.feed_row_pad_y;
     let art_box = Rect::from_size(band.x0, band.y0 + f32::midpoint(band.height(), -ah), aw, ah);
     let mut flag_in_box = false;
-    match m.art() {
+    match m.art().filter(|_| m.title_flag().is_none()) {
         Some(art) => pen.art(art_box, Some(art), &words(&m.title()), false),
         None if m.war() => {
             let mut x = art_box.x0;
@@ -416,7 +429,7 @@ fn card_row(m: &Moment<'_>, band: Rect, density: Density, pen: &mut Pen<'_, '_>)
             lead_mark(pen, m, Rect::from_size(art_box.x0 + f32::midpoint(aw, -st.flag_w), art_box.y0 + f32::midpoint(ah, -st.flag_h), st.flag_w, st.flag_h));
         }
     }
-    let x = band.x0 + aw + cx.styles.card.gap;
+    let mut x = band.x0 + aw + cx.styles.card.gap;
     let title_lh = line_h(st.feed_title_font, cx);
     let label_lh = line_h(TypeRole::Label, cx);
     let mut right = band.x1;
@@ -430,6 +443,11 @@ fn card_row(m: &Moment<'_>, band: Rect, density: Density, pen: &mut Pen<'_, '_>)
         pen.text(right - day.width, top, title_lh, day, cx.ink(st.secondary_ink));
         pen.text(right - hour.width, top + title_lh, label_lh, hour, cx.ink(st.tertiary_ink));
         right -= date_width + st.feed_part_gap;
+    }
+    if let Some(flag) = m.title_flag().filter(|_| right - x > st.flag_w + st.flag_gap) {
+        let rect = Rect::from_size(x, top + f32::midpoint(title_lh, -st.flag_h), st.flag_w, st.flag_h);
+        pen.art(rect.round(), Some(flag), &flag.short, false);
+        x += st.flag_w + st.flag_gap;
     }
     let room = (right - x).max(0.0);
     let compact = density == Density::Compact;

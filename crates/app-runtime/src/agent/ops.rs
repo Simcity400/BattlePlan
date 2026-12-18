@@ -838,7 +838,7 @@ impl Operator<'_> {
         use app_state::layout::OptionValue;
         let none = matches!(text, "none" | "");
         Some(match kind {
-            views::OptionKind::Choice { choices, .. } => {
+            views::OptionKind::Choice { choices, .. } | views::OptionKind::Measure { choices, .. } => {
                 let found = choices.iter().find(|(key, label)| *key == text || label.eq_ignore_ascii_case(text))?;
                 OptionValue::Choice(found.0.to_owned())
             }
@@ -860,7 +860,7 @@ impl Operator<'_> {
 
     fn choices_json(kind: &views::OptionKind) -> Value {
         match kind {
-            views::OptionKind::Choice { choices, .. } => json!(choices.iter().map(|(key, _)| key).collect::<Vec<_>>()),
+            views::OptionKind::Choice { choices, .. } | views::OptionKind::Measure { choices, .. } => json!(choices.iter().map(|(key, _)| key).collect::<Vec<_>>()),
             views::OptionKind::Toggle { .. } => json!(["on", "off"]),
             views::OptionKind::Count { min, max, .. } => json!([format!("{min}..{max}"), "none"]),
             views::OptionKind::Number { min, max } => json!([format!("{min}..{max}"), "none"]),
