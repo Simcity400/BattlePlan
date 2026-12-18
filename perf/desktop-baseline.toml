@@ -2,480 +2,477 @@ schema = 2
 noise_pct = 0.10
 noise_spreads = 3.00
 mem_noise_pct = 0.05
-host_busy = 0.55
+host_busy = 0.10
 host_margin = 0.10
 
 [recording]
 size = "1920x1080"
-sha256 = "ece45ce458ffe469dba6dd7623052e9e1fe82ac17faa2c200ac919942081e2de"
+sha256 = "cea4497a00aa8e3e2d5afe0cbc0c968457e7ddaad95bb1cdda9141ff401401fe"
 pages_sha256 = "e271e2e137ff720349efd78795e265f4d938141f4e42c83253b8d98375692f12"
 
 [[operation]]
 name = "recording_first_open"
 label = "Recording settled after its first open"
-baseline_ms = 91077.25
-spread_ms = 1186.72
+baseline_ms = 85511.47
+spread_ms = 978.26
 target_ms = 500
 
 [[operation]]
 name = "dashboard_load_cold"
 label = "Dashboard page, first visit (cold: page A)"
-baseline_ms = 58.72
-spread_ms = 0.86
+baseline_ms = 58.19
+spread_ms = 1.39
 target_ms = 50
 
 [[operation]]
 name = "dashboard_page_switch_cold"
 label = "Dashboard page, first visit (cold: page B)"
-baseline_ms = 64.74
-spread_ms = 1.75
+baseline_ms = 58.48
+spread_ms = 6.30
 target_ms = 50
 
 [[operation]]
 name = "dashboard_page_switch_warm"
 label = "Dashboard page, return (warm: page A)"
-baseline_ms = 10.13
-spread_ms = 0.20
+baseline_ms = 8.37
+spread_ms = 1.07
 target_ms = 50
 
 [[operation]]
 name = "dashboard_seek_cold_p50"
 label = "Dashboard seek (cold p50)"
-baseline_ms = 89.60
-spread_ms = 8.95
+baseline_ms = 74.90
+spread_ms = 2.85
 target_ms = 50
 
 [[operation]]
 name = "dashboard_seek_warm_p50"
 label = "Dashboard seek (warm p50)"
-baseline_ms = 55.46
-spread_ms = 3.41
+baseline_ms = 47.03
+spread_ms = 0.28
 target_ms = 50
 
 [[operation]]
 name = "dashboard_play_start_cold"
 label = "Dashboard playback start (cold)"
-baseline_ms = 7.57
-spread_ms = 0.78
+baseline_ms = 6.25
+spread_ms = 0.25
 target_ms = 50
 
 [[operation]]
 name = "dashboard_play_start_warm"
 label = "Dashboard playback start (warm)"
-baseline_ms = 3.79
-spread_ms = 0.14
+baseline_ms = 3.09
+spread_ms = 0.20
 target_ms = 50
 
 [[operation]]
 name = "dashboard_play_frame_p50"
 label = "Dashboard playback frame (p50)"
-baseline_ms = 3.34
-spread_ms = 0.06
+baseline_ms = 2.60
+spread_ms = 0.15
 target_ms = 16.67
 
 [[operation]]
 name = "dashboard_play_frame_p95"
 label = "Dashboard playback frame (p95)"
-baseline_ms = 4.77
-spread_ms = 0.23
+baseline_ms = 3.80
+spread_ms = 0.44
 target_ms = 50
 
 [[operation]]
 name = "dashboard_scroll_cold_p50"
 label = "Dashboard scroll (cold p50)"
-baseline_ms = 2.89
-spread_ms = 0.25
+baseline_ms = 2.23
+spread_ms = 0.07
 target_ms = 50
 
 [[operation]]
 name = "dashboard_scroll_warm_p50"
 label = "Dashboard scroll (warm p50)"
-baseline_ms = 1.83
-spread_ms = 0.60
+baseline_ms = 1.54
+spread_ms = 0.15
 target_ms = 50
 
 [[operation]]
 name = "dashboard_zoom_cold_p50"
 label = "Dashboard chart zoom (cold p50)"
-baseline_ms = 2.70
-spread_ms = 0.34
+baseline_ms = 2.05
+spread_ms = 0.14
 target_ms = 50
 
 [[operation]]
 name = "dashboard_zoom_warm_p50"
 label = "Dashboard chart zoom (warm p50)"
-baseline_ms = 2.04
-spread_ms = 0.10
+baseline_ms = 2.18
+spread_ms = 0.45
 target_ms = 50
 
 [[operation]]
 name = "dashboard_pan_cold_p50"
 label = "Dashboard chart pan (cold p50)"
-baseline_ms = 1.39
-spread_ms = 0.21
+baseline_ms = 1.24
+spread_ms = 0.08
 target_ms = 50
 
 [[operation]]
 name = "dashboard_pan_warm_p50"
 label = "Dashboard chart pan (warm p50)"
-baseline_ms = 0.97
-spread_ms = 0.43
+baseline_ms = 0.99
+spread_ms = 0.12
 target_ms = 50
 
 [[operation]]
 name = "dashboard_drag_cold_p50"
 label = "Dashboard timeline drag (cold p50)"
-baseline_ms = 19.37
-spread_ms = 0.30
+baseline_ms = 15.68
+spread_ms = 0.57
 target_ms = 50
 
 [[operation]]
 name = "dashboard_drag_warm_p50"
 label = "Dashboard timeline drag (warm p50)"
-baseline_ms = 15.53
-spread_ms = 0.29
+baseline_ms = 14.28
+spread_ms = 0.06
 target_ms = 50
 
 [[operation]]
 name = "dashboard_drag_settle"
 label = "Dashboard timeline drag settles after release (slowest)"
-baseline_ms = 128.94
-spread_ms = 17.13
+baseline_ms = 119.28
+spread_ms = 9.98
 target_ms = 50
 
 [[operation]]
 name = "dashboard_hover_cold_p50"
 label = "Dashboard hover (cold p50)"
-baseline_ms = 3.08
-spread_ms = 0.09
+baseline_ms = 2.68
+spread_ms = 0.21
 target_ms = 50
 
 [[operation]]
 name = "dashboard_hover_warm_p50"
 label = "Dashboard hover (warm p50)"
-baseline_ms = 2.26
-spread_ms = 0.37
+baseline_ms = 1.92
+spread_ms = 0.22
 target_ms = 50
 
 [[operation]]
 name = "dashboard_expand_cold"
 label = "Dashboard expand (cold)"
-baseline_ms = 8.84
-spread_ms = 0.81
+baseline_ms = 6.32
+spread_ms = 0.66
 target_ms = 50
 
 [[operation]]
 name = "dashboard_expand_warm"
 label = "Dashboard expand (warm)"
-baseline_ms = 8.24
-spread_ms = 0.91
+baseline_ms = 5.55
+spread_ms = 0.23
 target_ms = 50
 
 [[operation]]
 name = "dashboard_drill_cold"
 label = "Dashboard drill-down (cold)"
-baseline_ms = 15.56
-spread_ms = 0.98
+baseline_ms = 11.55
+spread_ms = 1.78
 target_ms = 50
 
 [[operation]]
 name = "dashboard_drill_warm"
 label = "Dashboard drill-down (warm)"
-baseline_ms = 4.25
-spread_ms = 0.25
+baseline_ms = 3.96
+spread_ms = 0.96
 target_ms = 50
 
 [[operation]]
 name = "dashboard_storm_change"
 label = "Dashboard storm (wall time per change)"
-baseline_ms = 70.27
-spread_ms = 0.65
+baseline_ms = 63.78
+spread_ms = 0.20
 target_ms = 1
 
 [[operation]]
 name = "dashboard_storm_seek_near_p50"
 label = "Dashboard storm: seek within a day (p50)"
-baseline_ms = 67.65
-spread_ms = 0.18
+baseline_ms = 60.13
+spread_ms = 0.75
 target_ms = 1
 
 [[operation]]
 name = "dashboard_storm_seek_near_p95"
 label = "Dashboard storm: seek within a day (p95)"
-baseline_ms = 84.19
-spread_ms = 0.73
+baseline_ms = 97.79
+spread_ms = 3.25
 target_ms = 1
 
 [[operation]]
 name = "dashboard_storm_seek_far_p50"
 label = "Dashboard storm: seek anywhere (p50)"
-baseline_ms = 75.39
-spread_ms = 0.63
+baseline_ms = 72.64
+spread_ms = 1.36
 target_ms = 1
 
 [[operation]]
 name = "dashboard_storm_seek_far_p95"
 label = "Dashboard storm: seek anywhere (p95)"
-baseline_ms = 173.84
-spread_ms = 1.63
+baseline_ms = 137.21
+spread_ms = 3.45
 target_ms = 1
 
 [[operation]]
 name = "dashboard_storm_page_p50"
 label = "Dashboard storm: page switch (p50)"
-baseline_ms = 71.35
-spread_ms = 1.51
+baseline_ms = 61.96
+spread_ms = 0.92
 target_ms = 1
 
 [[operation]]
 name = "dashboard_storm_page_p95"
 label = "Dashboard storm: page switch (p95)"
-baseline_ms = 123.63
-spread_ms = 9.80
+baseline_ms = 115.39
+spread_ms = 4.32
 target_ms = 1
 
 [[operation]]
 name = "map_load_cold"
 label = "Map load (first ever, exempt from 50 ms)"
-baseline_ms = 3596.91
-spread_ms = 40.91
+baseline_ms = 3443.08
+spread_ms = 192.23
 target_ms = 500
 
 [[operation]]
 name = "map_load_repeat"
 label = "Map load (second process)"
-baseline_ms = 1770.35
-spread_ms = 48.50
+baseline_ms = 1630.73
+spread_ms = 16.18
 target_ms = 500
 
 [[operation]]
 name = "map_seek_cold_p50"
 label = "Map seek (cold p50)"
-baseline_ms = 86.83
-spread_ms = 6.93
+baseline_ms = 87.14
+spread_ms = 4.95
 target_ms = 50
 
 [[operation]]
 name = "map_seek_warm_p50"
 label = "Map seek (warm p50)"
-baseline_ms = 70.24
-spread_ms = 4.19
+baseline_ms = 70.29
+spread_ms = 1.85
 target_ms = 50
 
 [[operation]]
 name = "map_zoom_cold_p50"
 label = "Map zoom (cold p50)"
-baseline_ms = 7.63
-spread_ms = 1.37
+baseline_ms = 8.52
+spread_ms = 0.58
 target_ms = 50
 
 [[operation]]
 name = "map_zoom_warm_p50"
 label = "Map zoom (warm p50)"
-baseline_ms = 0.84
-spread_ms = 0.09
+baseline_ms = 0.76
+spread_ms = 0.05
 target_ms = 50
 
 [[operation]]
 name = "map_pan_cold_p50"
 label = "Map pan (cold p50)"
-baseline_ms = 0.62
-spread_ms = 0.02
+baseline_ms = 0.61
+spread_ms = 0.03
 target_ms = 50
 
 [[operation]]
 name = "map_pan_warm_p50"
 label = "Map pan (warm p50)"
-baseline_ms = 0.59
-spread_ms = 0.03
+baseline_ms = 0.60
+spread_ms = 0.04
 target_ms = 50
 
 [[operation]]
 name = "map_drag_cold_p50"
 label = "Map timeline drag (cold p50)"
-baseline_ms = 3.00
-spread_ms = 0.24
+baseline_ms = 2.06
+spread_ms = 0.10
 target_ms = 50
 
 [[operation]]
 name = "map_drag_warm_p50"
 label = "Map timeline drag (warm p50)"
-baseline_ms = 3.83
-spread_ms = 0.24
+baseline_ms = 3.10
+spread_ms = 0.32
 target_ms = 50
 
 [[operation]]
 name = "map_drag_settle"
 label = "Map timeline drag settles after release (slowest)"
-baseline_ms = 1283.90
-spread_ms = 20.59
+baseline_ms = 2019.99
+spread_ms = 55.70
 target_ms = 50
 
 [[operation]]
 name = "map_hover_cold_p50"
 label = "Map hover (cold p50)"
-baseline_ms = 0.71
-spread_ms = 0.09
+baseline_ms = 0.68
+spread_ms = 0.03
 target_ms = 50
 
 [[operation]]
 name = "map_hover_warm_p50"
 label = "Map hover (warm p50)"
 baseline_ms = 0.61
-spread_ms = 0.10
+spread_ms = 0.03
 target_ms = 50
 
 [[operation]]
 name = "map_click_cold"
 label = "Map click (cold)"
-baseline_ms = 1.27
-spread_ms = 0.15
+baseline_ms = 1.22
+spread_ms = 0.02
 target_ms = 50
 
 [[operation]]
 name = "map_click_warm"
 label = "Map click (warm)"
-baseline_ms = 1.11
-spread_ms = 0.08
+baseline_ms = 1.21
+spread_ms = 0.03
 target_ms = 50
 
 [[operation]]
 name = "map_storm_change"
 label = "Map storm (wall time per change)"
-baseline_ms = 86.81
-spread_ms = 3.02
+baseline_ms = 79.18
+spread_ms = 2.64
 target_ms = 1
 
 [[operation]]
 name = "map_storm_seek_near_p50"
 label = "Map storm: seek within a day (p50)"
-baseline_ms = 72.60
-spread_ms = 2.59
+baseline_ms = 65.80
+spread_ms = 2.93
 target_ms = 1
 
 [[operation]]
 name = "map_storm_seek_near_p95"
 label = "Map storm: seek within a day (p95)"
-baseline_ms = 119.92
-spread_ms = 4.08
+baseline_ms = 112.11
+spread_ms = 2.45
 target_ms = 1
 
 [[operation]]
 name = "map_storm_seek_far_p50"
 label = "Map storm: seek anywhere (p50)"
-baseline_ms = 89.01
-spread_ms = 5.40
+baseline_ms = 83.00
+spread_ms = 2.68
 target_ms = 1
 
 [[operation]]
 name = "map_storm_seek_far_p95"
 label = "Map storm: seek anywhere (p95)"
-baseline_ms = 146.68
-spread_ms = 7.35
+baseline_ms = 136.95
+spread_ms = 5.08
 target_ms = 1
 
 [[operation]]
 name = "map_storm_used_change"
 label = "Map storm after zoom, pan, click and drag (wall time per change)"
-baseline_ms = 549.45
-spread_ms = 185.50
+baseline_ms = 212.77
+spread_ms = 171.14
 target_ms = 1
 
 [[operation]]
 name = "map_storm_used_p95"
 label = "Map storm after zoom, pan, click and drag (p95)"
-baseline_ms = 486.67
-spread_ms = 13.69
+baseline_ms = 473.26
+spread_ms = 21.25
 target_ms = 1
 
 [[operation]]
 name = "analytics_return"
 label = "Back to the dashboard from the map"
-baseline_ms = 105.17
-spread_ms = 2.73
+baseline_ms = 63.56
+spread_ms = 1.83
 target_ms = 50
 
 [[operation]]
 name = "map_reopen"
 label = "Back to the map from the dashboard"
-baseline_ms = 30.33
-spread_ms = 1.82
+baseline_ms = 26.09
+spread_ms = 1.30
 target_ms = 50
 
 [[operation]]
 name = "export_preview_scrub_cold_p50"
 label = "Export preview scrub (cold p50)"
-baseline_ms = 159.35
-spread_ms = 9.22
+baseline_ms = 156.47
+spread_ms = 19.86
 target_ms = 50
 
 [[operation]]
 name = "export_preview_scrub_warm_p50"
 label = "Export preview scrub (warm p50)"
-baseline_ms = 74.48
-spread_ms = 4.37
+baseline_ms = 59.45
+spread_ms = 8.28
 target_ms = 50
 
 [[operation]]
 name = "export_preview_drag_frame_p50"
 label = "Export preview drag frame (p50)"
-baseline_ms = 8.01
-spread_ms = 1.29
+baseline_ms = 6.46
+spread_ms = 0.56
 target_ms = 50
 
 [[memory]]
 name = "library_private_ws_mib"
 label = "Memory: library Private WS"
-baseline_mib = 41.3
+baseline_mib = 41.4
 spread_mib = 0.2
 
 [[memory]]
 name = "library_commit_mib"
 label = "Memory: library Commit"
 baseline_mib = 105.0
-spread_mib = 0.2
+spread_mib = 0.7
 
 [[memory]]
 name = "analytics_idle_private_ws_mib"
 label = "Memory: analytics idle Private WS"
-baseline_mib = 391.4
-spread_mib = 0.6
+baseline_mib = 398.3
+spread_mib = 3.6
 
 [[memory]]
 name = "analytics_idle_commit_mib"
 label = "Memory: analytics idle Commit"
-baseline_mib = 505.6
-spread_mib = 4.9
+baseline_mib = 512.1
+spread_mib = 3.3
 
 [[memory]]
 name = "analytics_play_private_ws_mib"
 label = "Memory: analytics play Private WS"
-baseline_mib = 386.1
-spread_mib = 9.7
+baseline_mib = 376.7
+spread_mib = 3.3
 
 [[memory]]
 name = "analytics_play_commit_mib"
 label = "Memory: analytics play Commit"
-baseline_mib = 506.6
-spread_mib = 9.2
+baseline_mib = 497.2
+spread_mib = 3.9
 
 [[memory]]
 name = "map_open_private_ws_mib"
 label = "Memory: map open Private WS"
-baseline_mib = 773.5
-spread_mib = 11.9
-raised = "The dashboard stays as it stood while the map is shown, so going back to it builds nothing"
+baseline_mib = 775.6
+spread_mib = 9.4
 
 [[memory]]
 name = "after_map_private_ws_mib"
 label = "Memory: after map Private WS"
-baseline_mib = 721.5
-spread_mib = 27.1
-raised = "The map is parked when left instead of torn down, so going back to it costs a frame, not a load"
+baseline_mib = 736.1
+spread_mib = 31.7
 
 [[memory]]
 name = "peak_private_ws_mib"
 label = "Memory: peak Private WS"
-baseline_mib = 2507.7
-spread_mib = 55.4
-raised = "The export preview makes its own map while the open one is kept, and the dashboard stays behind both"
+baseline_mib = 2426.5
+spread_mib = 50.7
