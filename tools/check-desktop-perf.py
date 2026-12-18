@@ -1070,6 +1070,8 @@ def main(argv=None):
         timed = {entry["name"] for entry in baseline["operation"]}
         unjudged = [line for line in regressions if line.split(":", 1)[0] in timed and "missing" not in line]
         regressions = [line for line in regressions if line not in unjudged]
+        quiet = {entry["label"] for entry in baseline["operation"] if any(line.startswith(f"{entry['name']}:") for line in unjudged)}
+        rows = [("NOT JUDGED", *row[1:]) if row[0] == "FAIL" and row[1] in quiet else row for row in rows]
     gpu = measure.get("gpu") or {}
     print(f"Desktop release performance gate | GPU={gpu.get('name', '?')} ({gpu.get('deviceType', '?')}/{gpu.get('backend', '?')}) | median of {args.trials} trials")
     print(format_table(rows))
@@ -1084,6 +1086,7 @@ def main(argv=None):
             "exportDrag": measured_drag,
             "peakPrivateWsBytes": max(peaks),
             "regressions": regressions,
+            "unjudged": unjudged,
             "tightenCandidates": tighten_candidates,
         }
         Path(args.json).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")

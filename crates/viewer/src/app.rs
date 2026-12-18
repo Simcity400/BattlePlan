@@ -1558,6 +1558,7 @@ impl Viewer {
 
     pub(crate) fn park(&mut self) {
         self.release_audio();
+        self.forget_reported();
         if let Some(scene) = self.scene.as_mut() {
             scene.release_targets();
         }

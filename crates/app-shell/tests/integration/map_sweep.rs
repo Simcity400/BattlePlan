@@ -226,10 +226,11 @@ fn leaving_the_map_parks_it_coming_back_shows_it_again_and_the_dashboard_stays_a
     assert!(built > 0, "the dashboard page was built");
     assert_eq!(counts(&session), (opened, revived, destroyed, built), "leaving the map parks it: none is made and none is ended");
 
-    for visit in 1..=2 {
+    for (visit, mode) in (1..=2).zip(["states", "terrain"]) {
         session.ok(&["app", "show", "map", "--timeout", "120"]);
         session.loaded(0, &[]);
         assert_eq!(counts(&session), (opened, revived + visit, destroyed, built), "visit {visit}: coming back shows the parked map again and makes none");
+        session.ok(&["app", "map", "--mode", mode, "--timeout", "120"]);
         session.ok(&["app", "show", "analytics", "--timeout", "120"]);
         assert_eq!(counts(&session), (opened, revived + visit, destroyed, built), "visit {visit}: the map left the dashboard as it stood, and coming back builds no page again");
     }
@@ -239,4 +240,9 @@ fn leaving_the_map_parks_it_coming_back_shows_it_again_and_the_dashboard_stays_a
     session.ok(&["app", "show", "map", "--timeout", "120"]);
     session.loaded(last, &[]);
     assert_eq!(counts(&session).0, opened, "a parked map revived at another hour shows that hour, and is still the one map");
+
+    session.ok(&["app", "show", "analytics", "--timeout", "120"]);
+    session.ok(&["app", "click", "Close map"]);
+    let (opened, _, destroyed, _) = counts(&session);
+    assert_eq!(destroyed, opened, "unloading the recording ends the map parked behind the dashboard");
 }

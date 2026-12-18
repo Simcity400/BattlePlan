@@ -9091,10 +9091,6 @@ impl Shell {
             }
             AppEffect::Map(_, MapEffect::Destroy { token }) => {
                 let Some(teardown) = self.map.destroy_async(token) else { return };
-                if self.map.holds_scene() {
-                    self.gpu_recycle.run_teardown(teardown);
-                    return;
-                }
                 for reader in self.readers.values() {
                     reader.native().release_map();
                 }

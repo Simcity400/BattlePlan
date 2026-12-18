@@ -276,6 +276,10 @@ impl Map {
         }
     }
 
+    pub fn end_parked(&mut self) -> Option<MapEffect> {
+        self.parked.take().map(|token| MapEffect::Destroy { token })
+    }
+
     fn create(&mut self, showing: Showing, mut effects: Vec<MapEffect>) -> Outcome<MapEffect> {
         self.parked = None;
         let (token, camera) = (self.mint.next(), self.camera().clone());
