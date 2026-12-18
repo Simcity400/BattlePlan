@@ -1494,6 +1494,11 @@ fn append(store: &mut Store, index: usize, declared: &[usize], log: &LogAt) -> i
     Ok(())
 }
 
+enum Cells<Whole> {
+    Whole(Whole),
+    Picked(Arc<crate::rows::Prefixed>),
+}
+
 pub struct Formed {
     registration: Registration,
     decl: &'static Decl,
@@ -1501,7 +1506,7 @@ pub struct Formed {
     hour: i32,
     totals: bool,
     by_key: bool,
-    cells: Slot<CarriedView>,
+    cells: Cells<Slot<CarriedView>>,
     attrs: Slot<CarriedView>,
 }
 
@@ -1512,7 +1517,7 @@ pub struct FormedRead {
     hour: i32,
     totals: bool,
     by_key: bool,
-    cells: CarriedView,
+    cells: Cells<CarriedView>,
     attrs: CarriedView,
 }
 
@@ -1520,7 +1525,11 @@ fn unites_across_a_join(reader: &Reader, line: &recording::Line, decl: &Decl, ho
     decl.carry == recording_format::Carry::Union && place_run(reader, line, hour).is_some_and(|run| line.joins.iter().any(|join| join.child == run))
 }
 
-pub fn plan_form<'r>(batch: &mut Batch<'r>, reader: &Reader, line: &recording::Line, at: &At, decl: &'static Decl, registration: Registration, instance: &Instance) -> Result<Formed, Refusal> {
+pub fn form_ids(reader: &Reader, registration: Registration, name: &str) -> Result<(recording::FormId, recording::FormId), Refusal> {
+    Ok((form_of(reader, registration, name)?, form_of(reader, registration, &format!("{name}{TABLE}"))?))
+}
+
+pub fn plan_form<'r>(batch: &mut Batch<'r>, reader: &Reader, line: &recording::Line, at: &At, decl: &'static Decl, registration: Registration, instance: &Instance, picked: Option<Arc<crate::rows::Prefixed>>) -> Result<Formed, Refusal> {
     if !registration.chain() {
         let kind = registration.streams().map_or("table", |kind| match kind {
             Kind::Series => "series",
@@ -1530,9 +1539,7 @@ pub fn plan_form<'r>(batch: &mut Batch<'r>, reader: &Reader, line: &recording::L
         return Err(refused(NOT_ASSEMBLED, format!("{} is a {kind} stream: its form is read as a window, not at an hour", registration.name())));
     }
     names_resolve(decl, registration)?;
-    let name = form_name(instance);
-    let form = form_of(reader, registration, &name)?;
-    let attrs = form_of(reader, registration, &format!("{name}{TABLE}"))?;
+    let (form, attrs) = form_ids(reader, registration, &form_name(instance))?;
     Ok(Formed {
         registration,
         decl,
@@ -1540,7 +1547,10 @@ pub fn plan_form<'r>(batch: &mut Batch<'r>, reader: &Reader, line: &recording::L
         hour: at.hour,
         totals: kind_of(decl, registration) == FormKind::Totals,
         by_key: unites_across_a_join(reader, line, decl, at.hour),
-        cells: batch.carried_view(at, form),
+        cells: match picked {
+            Some(picked) => Cells::Picked(picked),
+            None => Cells::Whole(batch.carried_view(at, form)),
+        },
         attrs: batch.carried_view(at, attrs),
     })
 }
@@ -1592,14 +1602,14 @@ pub fn needs_countries(decl: &Decl, registration: Registration) -> bool {
     copies_countries(decl, registration) || naming_of(registration.name()).is_some_and(Naming::needs_countries)
 }
 
-fn bytes_of<'c>(cell: &'c Cell<'_>) -> Option<&'c [u8]> {
+pub(crate) fn bytes_of<'c>(cell: &'c Cell<'_>) -> Option<&'c [u8]> {
     match cell {
         Cell::Value(Scalar::Bytes(bytes)) => Some(&**bytes),
         _ => None,
     }
 }
 
-fn number_of(cell: &Cell<'_>) -> Option<i64> {
+pub(crate) fn number_of(cell: &Cell<'_>) -> Option<i64> {
     match *cell {
         Cell::Value(Scalar::Int(value)) => Some(value),
         Cell::Value(Scalar::Uint(value)) => i64::try_from(value).ok(),
@@ -1617,7 +1627,10 @@ type RowVisit<'v> = &'v mut dyn FnMut(Key, &[Cell<'_>]) -> Result<(), Refusal>;
 
 impl Formed {
     pub fn take(self, answers: &mut Answers<'_>) -> Result<FormedRead, Refusal> {
-        let cells = answers.take(self.cells)?;
+        let cells = match self.cells {
+            Cells::Whole(cells) => Cells::Whole(answers.take(cells)?),
+            Cells::Picked(picked) => Cells::Picked(picked),
+        };
         let attrs = answers.take(self.attrs)?;
         Ok(FormedRead {
             registration: self.registration,
@@ -1796,7 +1809,18 @@ pub enum CountriesSource<'a> {
 
 impl FormedRead {
     pub fn unchanged_since(&self, hour: i32) -> bool {
-        (self.hour == hour) || (self.cells.unchanged_since(hour) && self.attrs.unchanged_since(hour))
+        let cells = match &self.cells {
+            Cells::Whole(cells) => cells.unchanged_since(hour),
+            Cells::Picked(picked) => picked.unchanged(hour, self.hour),
+        };
+        (self.hour == hour) || (cells && self.attrs.unchanged_since(hour))
+    }
+
+    pub fn picked(&self) -> Option<Arc<crate::rows::Prefixed>> {
+        match &self.cells {
+            Cells::Whole(_) => None,
+            Cells::Picked(picked) => Some(Arc::clone(picked)),
+        }
     }
 
     pub fn attrs_unchanged_since(&self, hour: i32) -> bool {
@@ -1819,7 +1843,11 @@ impl FormedRead {
     }
 
     pub fn standing(&self) -> Standing {
-        match (&self.cells.standing, self.cells.note.as_ref().or(self.attrs.note.as_ref())) {
+        let (standing, note) = match &self.cells {
+            Cells::Whole(cells) => (&cells.standing, cells.note.as_ref()),
+            Cells::Picked(picked) => picked.stood(self.hour).unwrap_or((&self.attrs.standing, None)),
+        };
+        match (standing, note.or(self.attrs.note.as_ref())) {
             (Standing::Complete, Some(note)) => Standing::NotRecorded(Arc::clone(note)),
             (standing, _) => standing.clone(),
         }
@@ -1850,12 +1878,18 @@ impl FormedRead {
             _ => None,
         };
         let population = bytes_of(&attr_row[usize::from(ATTR_POPULATION)]).ok_or_else(|| damaged(name, "no population")).and_then(|bytes| cells::population_of(bytes).map_err(|why| damaged(name, format!("{why:?}"))))?;
-        let at_column: HashMap<&str, usize> = columns.iter().enumerate().map(|(at, column)| (&*column.key, at)).collect();
-        let mut ordered = if !self.totals && self.cells.width() == 2 {
+        let kept_columns = || -> Vec<usize> {
             let descriptor = self.registration.descriptor();
-            let kept_columns: Vec<usize> = columns.iter().enumerate().filter(|(_, column)| descriptor.column(&column.key).is_none_or(|spec| kept(self.decl, spec))).map(|(at, _)| at).collect();
+            columns.iter().enumerate().filter(|(_, column)| descriptor.column(&column.key).is_none_or(|spec| kept(self.decl, spec))).map(|(at, _)| at).collect()
+        };
+        let cells = match &self.cells {
+            Cells::Whole(cells) => cells,
+            Cells::Picked(picked) => return self.resolved(picked.at(self.hour, &kept_columns(), columns.len())?, columns, (missing, population), reader, countries, facts),
+        };
+        let ordered = if !self.totals && cells.width() == 2 {
+            let kept_columns = kept_columns();
             let col_count = columns.len();
-            if let Some(unpacked) = self.cells.par_map_packed_rows(
+            if let Some(unpacked) = cells.par_map_packed_rows(
                 reader,
                 usize::from(PACKED_RANK),
                 usize::from(PACKED_ROW),
@@ -1868,7 +1902,7 @@ impl FormedRead {
                 unpacked
             } else {
                 let mut out = Vec::with_capacity(256);
-                self.cells.for_each_row(|form_key, held: &[Cell<'_>]| {
+                cells.for_each_row(|form_key, held: &[Cell<'_>]| {
                     let rank = held.get(usize::from(PACKED_RANK)).and_then(number_of).ok_or_else(|| damaged(name, "a rank with no number"))? as u64;
                     let bytes = held.get(usize::from(PACKED_ROW)).and_then(bytes_of).ok_or_else(|| damaged(name, "a packed row with no bytes"))?;
                     let (key, cells, name_key) = crate::chain::unpack_row_raw(bytes, &kept_columns, col_count).map_err(|why| damaged(name, format!("a packed row that does not read: {why:?}")))?;
@@ -1878,8 +1912,14 @@ impl FormedRead {
                 out
             }
         } else {
-            form_rows_keyed(name, self.decl, self.registration, self.naming, self.totals, self.cells.width(), |row| self.cells.for_each_row(row), &columns)?
+            form_rows_keyed(name, self.decl, self.registration, self.naming, self.totals, cells.width(), |row| cells.for_each_row(row), &columns)?
         };
+        self.resolved(ordered, columns, (missing, population), reader, countries, facts)
+    }
+
+    fn resolved(&self, mut ordered: Vec<FormKeyRowRaw>, columns: Vec<Column>, (missing, population): (Option<widget_data::missing::Missing>, dataset::rows::Population), reader: &Reader, countries: CountriesSource<'_>, facts: &Facts) -> Result<(Arc<State>, FormCache, Standing), Refusal> {
+        let name = self.registration.name();
+        let at_column: HashMap<&str, usize> = columns.iter().enumerate().map(|(at, column)| (&*column.key, at)).collect();
         let nrows = ordered.len();
         if self.by_key {
             ordered.sort_by(|(_, _, a, ..), (_, _, b, ..)| a.as_ref().map(RowKey::as_str).cmp(&b.as_ref().map(RowKey::as_str)));
@@ -2249,10 +2289,14 @@ impl FormedRead {
         countries: Option<&State>,
         facts: &Facts,
     ) -> Result<(Arc<State>, FormCache, Standing), Refusal> {
+        if matches!(self.cells, Cells::Picked(_)) {
+            return self.assemble_with_cache_lazy(reader, run, CountriesSource::Ready(countries), facts);
+        }
+        let Cells::Whole(stored) = &self.cells else { unreachable!("a read by rows was assembled whole above") };
         let name = self.registration.name();
         if !prev_cache.incremental
             || self.attrs.is_log()
-            || self.cells.width() != 2
+            || stored.width() != 2
             || (self.uses_identities() && facts.identities.changes_in(prev_hour.min(self.hour), prev_hour.max(self.hour)))
         {
             return self.assemble_with_cache(reader, run, countries, facts);
@@ -2282,16 +2326,16 @@ impl FormedRead {
             (missing, population, changed)
         };
         let skip_rank = (!self.totals).then_some(usize::from(PACKED_RANK));
-        let Some(mut dirty) = self.cells.touched_keys_excluding(prev_hour, skip_rank) else {
+        let Some(mut dirty) = stored.touched_keys_excluding(prev_hour, skip_rank) else {
             return self.assemble_with_cache(reader, run, countries, facts);
         };
-        let rank_changed = !self.totals && self.cells.column_changed_since(prev_hour, usize::from(PACKED_RANK)).unwrap_or(true);
+        let rank_changed = !self.totals && stored.column_changed_since(prev_hour, usize::from(PACKED_RANK)).unwrap_or(true);
         if rank_changed {
-            let Some(rank_keys) = self.cells.column_touched_keys_since(prev_hour, usize::from(PACKED_RANK)) else {
+            let Some(rank_keys) = stored.column_touched_keys_since(prev_hour, usize::from(PACKED_RANK)) else {
                 return self.assemble_with_cache(reader, run, countries, facts);
             };
             for form_key in rank_keys {
-                if self.cells.is_live(form_key) && self.cells.column_number(form_key, usize::from(PACKED_RANK)).is_none() {
+                if stored.is_live(form_key) && stored.column_number(form_key, usize::from(PACKED_RANK)).is_none() {
                     return Err(damaged(name, "a rank with no number"));
                 }
             }
@@ -2361,7 +2405,7 @@ impl FormedRead {
             for form_key in dirty {
                 rows_resolved += 1;
                 let mut unpacked: Option<(u64, RowKey, Vec<Shown>, Option<crate::chain::RawNameKey>)> = None;
-                self.cells.visit_row(form_key, |held| -> Result<(), Refusal> {
+                stored.visit_row(form_key, |held| -> Result<(), Refusal> {
                     let rank = held.get(usize::from(PACKED_RANK)).and_then(number_of).ok_or_else(|| damaged(name, "a rank with no number"))? as u64;
                     let bytes = held.get(usize::from(PACKED_ROW)).and_then(bytes_of).ok_or_else(|| damaged(name, "a packed row with no bytes"))?;
                     let (key, cells, name_key) = crate::chain::unpack_row_raw(bytes, &kept_columns, columns.len()).map_err(|why| damaged(name, format!("a packed row that does not read: {why:?}")))?;
@@ -2437,7 +2481,7 @@ impl FormedRead {
                     for col in dirty_cols {
                         let Some(&at) = by_id.get(&col) else { continue };
                         let mut cell_out = Shown::Empty;
-                        self.cells.visit_row(cell_key(rid, col), |held| -> Result<(), Refusal> {
+                        stored.visit_row(cell_key(rid, col), |held| -> Result<(), Refusal> {
                             let status = held.get(usize::from(total_status(0))).and_then(bytes_of).ok_or_else(|| damaged(name, "a total with no status"))?;
                             cell_out = cells::joined(held.get(usize::from(total_number(0))).and_then(number_of), status).map_err(|why| damaged(name, format!("{why:?}")))?;
                             Ok(())
@@ -2452,11 +2496,11 @@ impl FormedRead {
                 let mut row_key: Option<RowKey> = None;
                 let mut raw_name_key: Option<Vec<u8>> = None;
                 let mut cells = vec![Shown::Empty; columns.len()];
-                any_live |= self.cells.visit_row(cell_key(rid, ROW), |held| -> Result<(), Refusal> {
+                any_live |= stored.visit_row(cell_key(rid, ROW), |held| -> Result<(), Refusal> {
                     rank = held.get(usize::from(total_number(0))).and_then(number_of).ok_or_else(|| damaged(name, "a rank with no number"))? as u64;
                     Ok(())
                 })?;
-                any_live |= self.cells.visit_row(cell_key(rid, NAME), |held| -> Result<(), Refusal> {
+                any_live |= stored.visit_row(cell_key(rid, NAME), |held| -> Result<(), Refusal> {
                     let status = held.get(usize::from(total_status(0))).and_then(bytes_of).ok_or_else(|| damaged(name, "a total with no status"))?;
                     match cells::joined(held.get(usize::from(total_number(0))).and_then(number_of), status).map_err(|why| damaged(name, format!("{why:?}")))? {
                         Shown::Key(text) => row_key = Some(text),
@@ -2465,14 +2509,14 @@ impl FormedRead {
                     Ok(())
                 })?;
                 if let Some(nk_col) = name_key_col {
-                    any_live |= self.cells.visit_row(cell_key(rid, nk_col), |held| -> Result<(), Refusal> {
+                    any_live |= stored.visit_row(cell_key(rid, nk_col), |held| -> Result<(), Refusal> {
                         let bytes = held.get(usize::from(total_status(0))).and_then(bytes_of).ok_or_else(|| damaged(name, "a name key with no bytes"))?;
                         raw_name_key = Some(bytes.to_vec());
                         Ok(())
                     })?;
                 }
                 for (&col_id, &at) in by_id.iter().filter(|&(&col_id, _)| Some(col_id) != name_key_col) {
-                    any_live |= self.cells.visit_row(cell_key(rid, col_id), |held| -> Result<(), Refusal> {
+                    any_live |= stored.visit_row(cell_key(rid, col_id), |held| -> Result<(), Refusal> {
                         let status = held.get(usize::from(total_status(0))).and_then(bytes_of).ok_or_else(|| damaged(name, "a total with no status"))?;
                         cells[at] = cells::joined(held.get(usize::from(total_number(0))).and_then(number_of), status).map_err(|why| damaged(name, format!("{why:?}")))?;
                         Ok(())
@@ -2537,7 +2581,7 @@ impl FormedRead {
         for (idx, &(form_key, prev_rank)) in prev_cache.slots.iter().enumerate() {
             if !updates.contains_key(&form_key) {
                 let rank = if rank_moved {
-                    self.cells.column_number(form_key, usize::from(PACKED_RANK)).ok_or_else(|| damaged(name, "a rank with no number"))? as u64
+                    stored.column_number(form_key, usize::from(PACKED_RANK)).ok_or_else(|| damaged(name, "a rank with no number"))? as u64
                 } else {
                     prev_rank
                 };
