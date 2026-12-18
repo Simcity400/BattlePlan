@@ -1,7 +1,7 @@
 use scene_marks::{Color, Point, Rect, ShapedText};
 use scene_style::{Density, RadiusRole, TypeRole};
 use widget_core::ctx::{Ctx, baseline};
-use widget_core::date::{HOUR_EPOCH, HOURS_PER_DAY, WIDEST_DAY, clock, format_day, format_time, short_month};
+use widget_core::date::{HOUR_EPOCH, HOURS_PER_DAY, clock, format_day, format_time, short_month};
 use widget_core::icons::Icon;
 use widget_core::model::RowKey;
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
@@ -117,14 +117,13 @@ fn day_words(hour: i32, year: bool) -> String {
     clock(hour).map_or_else(String::new, |d| if year { format!("{} {} {}", d.day, short_month(d.month), d.year) } else { format!("{} {}", d.day, short_month(d.month)) })
 }
 
-const WIDEST_SHORT_DAY: &str = "30 Sep '48";
-
 fn date_column(hour: i32, size: Size) -> String {
     if size >= Size::Medium { format_day(hour) } else { crate::fit::short_day(hour).unwrap_or_default() }
 }
 
 fn date_width(size: Size, cx: &Ctx<'_>) -> f32 {
-    let sample = if size >= Size::Medium { WIDEST_DAY } else { WIDEST_SHORT_DAY };
+    // In the feed's label font May takes more space than Sep, even with tabular figures.
+    let sample = if size >= Size::Medium { "30 May 1948" } else { "30 May '48" };
     cx.text.width(sample, &cx.ty(TypeRole::Label)).ceil()
 }
 
