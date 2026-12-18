@@ -1744,7 +1744,7 @@ impl Dashboard {
     }
 
     pub fn raise(&self, placement: PlacementId, renderer: &mut Renderer) {
-        if let Some(widget) = self.widgets.iter().find(|widget| widget.placement == placement) {
+        for widget in self.widgets.iter().filter(|widget| widget.placement == placement || stack_owner(widget.placement) == Some(placement)) {
             let _ = renderer.raise(widget.id);
         }
     }

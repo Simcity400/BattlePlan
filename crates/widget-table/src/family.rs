@@ -108,11 +108,6 @@ impl Family for TableFamily {
         tooltip(model, layout, target).map(|t| Tooltip { anchor: anchor.unwrap_or(t.anchor), ..t })
     }
 
-    fn resting(model: &TableModel, layout: &TableLayout, _: &TableState) -> Option<TableTarget> {
-        let rows = || layout.placed.iter().filter(|p| p.kind == crate::layout::PlacedKind::Row && !p.ghost).map(|p| p.key.clone());
-        let followed = model.spec().followed.clone().filter(|key| rows().any(|row| row == *key));
-        followed.into_iter().chain(rows()).map(TableTarget::Row).find(|target| tooltip(model, layout, target).is_some_and(|tip| tip.adds()))
-    }
 
     fn natural(_: &TableModel, layout: &TableLayout, _: &TableState) -> Option<widget_core::natural::Natural> {
         Some(layout.natural)

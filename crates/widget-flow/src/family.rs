@@ -123,9 +123,6 @@ impl Family for Flow {
         tooltip(model, layout, target).map(|t| Tooltip { anchor: posed.unwrap_or(t.anchor), ..t })
     }
 
-    fn resting(model: &FlowModel, layout: &FlowLayout, _: &FlowState) -> Option<FlowTarget> {
-        layout.nodes.iter().map(|node| node.target.clone()).find(|target| tooltip(model, layout, target).is_some_and(|tip| tip.adds()))
-    }
 }
 
 fn anchor(l: &FlowLayout, target: &FlowTarget) -> Rect {

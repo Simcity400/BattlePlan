@@ -22,6 +22,9 @@ pub struct Search {
     pub cleared: bool,
 }
 
+pub const DECREASE: &str = "Decrease";
+pub const INCREASE: &str = "Increase";
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FieldExtras<'a> {
     pub icon: Option<Icon>,
@@ -125,14 +128,53 @@ impl Menu<'_> {
     }
 
     pub fn range(&mut self, id: Id, value: &mut f64, steps: &Steps<'_>, label: &str, availability: Availability<'_>) -> Response {
-        self.range_sized(id, value, steps, label, availability, false)
+        self.range_sized(id, value, steps, label, availability, false, true)
     }
 
     pub fn range_wide(&mut self, id: Id, value: &mut f64, steps: &Steps<'_>, label: &str, availability: Availability<'_>) -> Response {
-        self.range_sized(id, value, steps, label, availability, true)
+        self.range_sized(id, value, steps, label, availability, true, true)
     }
 
-    fn range_sized(&mut self, id: Id, value: &mut f64, steps: &Steps<'_>, label: &str, availability: Availability<'_>, wide: bool) -> Response {
+    pub fn range_typed(&mut self, id: Id, value: &mut f64, steps: &Steps<'_>, label: &str, unit: &str, availability: Availability<'_>) -> Response {
+        let (low, high, step) = (steps.low, steps.high, steps.step.max(f64::EPSILON));
+        let snap = |v: f64| (low + ((v - low) / step).round() * step).clamp(low, high);
+        let before = *value;
+        let open = availability.open();
+        let held = |can: bool| if open && can { Availability::Open } else { Availability::Held("") };
+        if self.icon_button(id.with("less"), Icon::Minus, &format!("{DECREASE} {label}"), false, held(*value > low)).clicked() {
+            *value = snap(*value - step);
+        }
+        let mut response = self.range_sized(id, value, steps, label, availability, false, false);
+        if self.icon_button(id.with("more"), Icon::Plus, &format!("{INCREASE} {label}"), false, held(*value < high)).clicked() {
+            *value = snap(*value + step);
+        }
+        let typed = |v: f64| format!("{}", snap(v));
+        let field_id = id.with("typed");
+        let ctx = self.ctx();
+        let mut text = ctx.data(|data| data.get_temp::<String>(field_id)).unwrap_or_else(|| typed(*value));
+        let metrics = self.kit.field();
+        let digits = [typed(low), typed(high)].iter().map(|shown| self.width(shown, TypeRole::Data)).fold(0.0, f32::max);
+        let width = digits + self.width(unit, TypeRole::Data) + metrics.pad_x + metrics.pad_x + self.kit.menu.gap;
+        let field = self.boxed(Style { size: Size { width: length(width.ceil()), height: auto() }, flex_shrink: 0.0, ..row(0.0) }, |m| m.field_with(field_id, &mut text, label, "", FieldExtras { icon: None, unit: Some(unit), refused: false }));
+        if field.has_focus() {
+            ctx.data_mut(|data| data.insert_temp(field_id, text.clone()));
+        } else {
+            ctx.data_mut(|data| data.remove::<String>(field_id));
+        }
+        let escaped = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+        if field.lost_focus() && !escaped && open
+            && let Ok(entered) = text.trim().trim_end_matches(unit).trim().parse::<f64>()
+            && entered.is_finite()
+        {
+            *value = snap(entered);
+        }
+        if (*value - before).abs() > f64::EPSILON {
+            response.mark_changed();
+        }
+        response
+    }
+
+    fn range_sized(&mut self, id: Id, value: &mut f64, steps: &Steps<'_>, label: &str, availability: Availability<'_>, wide: bool, readout: bool) -> Response {
         let metrics = self.kit.slider();
         let (low, high, step) = (steps.low, steps.high, steps.step.max(f64::EPSILON));
         let span = (high - low).max(f64::EPSILON);
@@ -173,7 +215,7 @@ impl Menu<'_> {
         }
         let text = (steps.text)(*value);
         access::adjustable(&response, label, Range { value: *value, low, high, step }, &text, availability);
-        if !text.is_empty() {
+        if readout && !text.is_empty() {
             let widest = [(steps.text)(low), (steps.text)(high)].iter().map(|shown| self.width(shown, TypeRole::Data)).fold(metrics.readout, f32::max);
             let ink = self.kit.c.quiet_ink;
             let slot = Style { min_size: Size { width: length(widest), height: auto() }, justify_content: JustifyContent::FLEX_END, flex_shrink: 0.0, ..row(0.0) };

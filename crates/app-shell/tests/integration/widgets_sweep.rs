@@ -217,7 +217,7 @@ fn every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_las
     let unplaced = app_shell::catalogue::unplaced();
     assert!(
         unplaced.is_empty(),
-        "Every widget kind needs exactly one row in CATEGORIES in crates/app-base/src/catalogue.rs, on the page it belongs to, carrying its icon, its time choices and any view order. A kind without a row is not offered at all:\n  {}",
+        "Every widget kind needs exactly one row in CATEGORIES in crates/app-base/src/catalogue.rs, in the group it belongs to, carrying its icon, its time choices and any view order, and every default page tile must name a real view. A kind without a row is not offered at all:\n  {}",
         unplaced.join("\n  ")
     );
     let root = Dir(std::env::temp_dir().join(format!("battleplan-widgets-sweep-{}", std::process::id())));

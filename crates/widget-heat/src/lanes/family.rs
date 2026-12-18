@@ -172,15 +172,7 @@ impl Family for HeatLanes {
         tooltip(model, layout, target)
     }
 
-    fn resting(model: &LanesModel, layout: &LanesLayout, _: &LanesState) -> Option<LaneTarget> {
-        layout.visible.iter().map(|lane| LaneTarget::Lane(lane.key.clone())).find(|target| tooltip(model, layout, target).is_some())
-    }
 
-    fn details(model: &LanesModel, layout: &LanesLayout, state: &LanesState, shown: Option<&LaneTarget>, least: usize) -> Option<Tooltip> {
-        let read = |target: &LaneTarget| tooltip(model, layout, target).filter(|tip| widget_core::details::docks(tip, least));
-        let under = layout.hover.and(Self::pointed(model, state, layout)).filter(|target| matches!(target, LaneTarget::Run(..) | LaneTarget::Hole(..) | LaneTarget::Lane(_)));
-        under.and_then(|target| tooltip(model, layout, &target)).or_else(|| shown.and_then(read)).or_else(|| Self::resting(model, layout, state).as_ref().and_then(read))
-    }
 }
 
 fn reading_at(model: &LanesModel, layout: &LanesLayout, lane: &RowKey, hour: i32, label: &str, score: Option<&Score>) -> TipRow {
@@ -230,28 +222,12 @@ fn crosshair(model: &LanesModel, layout: &LanesLayout, pointed: Option<&RowKey>,
         let score = layout.scores.score_at(model, &p.key, hour);
         reading_at(model, layout, &p.key, hour, &facts::lane_name(model, p.index).drawn, score).art(facts::lane_art(model, p.index).cloned())
     };
-    let lead = pointed.and_then(|k| lanes.iter().find(|p| &p.key == k)).or(lanes.first()).copied();
-    let others: Vec<TipRow> = lanes.iter().filter(|p| lead.is_none_or(|l| l.key != p.key)).map(|p| row(p)).collect();
-    let idle = |v: &TipValue| *v == facts::idle_tip();
-    let mut shared: Vec<(TipValue, usize)> = Vec::new();
-    for r in &others {
-        match shared.iter_mut().find(|(v, _)| *v == r.value) {
-            Some((_, n)) => *n += 1,
-            None => shared.push((r.value.clone(), 1)),
-        }
-    }
-    let alone = |v: &TipValue| shared.iter().any(|(s, n)| s == v && *n == 1);
-    let mut rest: Vec<TipRow> = others.iter().filter(|r| alone(&r.value)).cloned().collect();
-    rest.sort_by_key(|r| idle(&r.value));
-    let more = rest.len().saturating_sub(layout.tip_lanes);
-    rest.truncate(layout.tip_lanes);
-    shared.retain(|(_, n)| *n > 1);
-    shared.sort_by_key(|(v, n)| (idle(v), std::cmp::Reverse(*n)));
-    rest.extend(shared.into_iter().map(|(v, n)| TipRow::new(format!("{n} {}", facts::OTHERS), v)));
-    if let Some(first) = rest.first_mut() {
-        first.divider = true;
-    }
-    let mut rows: Vec<TipRow> = lead.map(|p| row(p).strong()).into_iter().chain(rest).collect();
+    let lead = pointed.filter(|k| lanes.iter().any(|p| &p.key == *k));
+    let room = layout.tip_lanes.max(1);
+    let beyond = lead.and_then(|k| lanes.iter().position(|p| &p.key == k)).filter(|&at| at >= room);
+    let kept = |at: usize| at < room - usize::from(beyond.is_some()) || Some(at) == beyond;
+    let mut rows: Vec<TipRow> = lanes.iter().enumerate().filter(|(at, _)| kept(*at)).map(|(_, p)| if lead == Some(&p.key) { row(p).strong() } else { row(p) }).collect();
+    let more = lanes.len().saturating_sub(rows.len());
     if more > 0 {
         rows.push(TipRow::new(format!("{more} {}", widget_core::legend_toggle::MORE), TipValue::Text(String::new())).tone(widget_core::tooltip::Tone::Muted));
     }

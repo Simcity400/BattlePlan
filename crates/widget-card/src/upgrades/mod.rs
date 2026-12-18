@@ -72,9 +72,6 @@ impl Family for Upgrades {
         tooltip(model, layout, target).map(|t| Tooltip { anchor: posed.unwrap_or(t.anchor), ..t })
     }
 
-    fn resting(model: &UpgradesModel, layout: &UpgradesLayout, _: &UpgradesState) -> Option<UpgradesTarget> {
-        [UpgradesTarget::Lead, UpgradesTarget::Latest].into_iter().find(|target| tooltip(model, layout, target).is_some_and(|tip| tip.adds()))
-    }
 }
 
 fn words(text: &TextValue) -> String {

@@ -126,7 +126,7 @@ pub fn snapshot(shell: &Shell) -> Value {
         "countriesAsked": shell.countries_requests,
         "countries": shell.countries_shown().map(|((scope, list), shown)| json!({ "hour": scope.hour, "shownHour": shown, "list": list.iter().map(|c| json!({ "tag": c.tag, "slot": c.slot, "name": c.name, "art": c.art.as_deref() })).collect::<Vec<_>>() })),
         "fileFailure": match app.files().state() { app_state::files::Files::Failed { why, .. } => Some(why.clone()), _ => None },
-        "appearanceInUse": { "glass": shell.tokens.appearance.glass, "chromeGlass": shell.tokens.appearance.chrome_glass, "opacity": shell.look.theme.style.opacity, "cornerScale": shell.tokens.appearance.corners.scale },
+        "appearanceInUse": { "glass": shell.tokens.appearance.glass, "chromeGlass": shell.tokens.appearance.chrome_glass, "opacity": shell.look.theme.style.opacity, "cornerScale": shell.tokens.appearance.corners.scale, "glassDrawn": shell.glass_drawn() },
         "themeInUse": { "id": shell.look.theme.id, "name": shell.look.theme.name, "mode": format!("{:?}", shell.look.mode) },
         "colourUsage": { "asked": shell.usage.asked.as_ref().map(Vec::len), "uses": shell.usage.uses.len(), "spotlight": shell.spotlight_shown(), "inspectBox": shell.inspect_shown(), "inspected": shell.usage.inspected.map(|inspected| inspected.found.is_some()) },
         "pagesSent": shell.paged,

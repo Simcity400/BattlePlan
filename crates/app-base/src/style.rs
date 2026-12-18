@@ -171,6 +171,31 @@ pub fn reduced(settings: &Settings, system_reduced: bool) -> bool {
     }
 }
 
+pub fn glass(settings: &Settings, system_glass: bool) -> bool {
+    match settings.appearance.transparency {
+        app_state::settings::Transparency::On => true,
+        app_state::settings::Transparency::Off => false,
+        app_state::settings::Transparency::System => system_glass,
+    }
+}
+
+#[cfg(windows)]
+pub fn system_transparency() -> bool {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let key: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0".encode_utf16().collect();
+    let value: Vec<u16> = "EnableTransparency\0".encode_utf16().collect();
+    let mut data: u32 = 1;
+    let mut size = u32::try_from(std::mem::size_of::<u32>()).unwrap_or(u32::MAX);
+    // SAFETY: key and value are NUL-terminated UTF-16 buffers, data is a live u32 whose size is passed in size, and the type pointer may be null.
+    let status = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&raw mut data).cast(), &raw mut size) };
+    status != 0 || data != 0
+}
+
+#[cfg(not(windows))]
+pub fn system_transparency() -> bool {
+    true
+}
+
 #[cfg(windows)]
 pub fn system_reduced_motion() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};

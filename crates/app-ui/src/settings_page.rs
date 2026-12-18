@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use app_state::app::{App, AppEvent, Location, MapPage, Section};
-use app_state::settings::{ChartMotion, FrameRate, Half, Motion, Settings, Theme, ThemeEvent};
+use app_state::settings::{ChartMotion, FrameRate, Half, Motion, Settings, Theme, ThemeEvent, Transparency};
 use scene_style::{Mode, SpaceRole, ThemeKind, TypeRole};
 use taffy::prelude::*;
 
@@ -57,6 +57,7 @@ pub const UNCAPPED: &str = "Uncapped";
 pub const FONT_SIZE: &str = "Font Size";
 pub const WORD_WRAP: &str = "Word Wrapping";
 pub const SMOOTH_NUMBERS: &str = "Smooth Number Transitions";
+pub const TRANSPARENCY: &str = "Transparency";
 pub const LARGER_TEXT: &str = "Use Interface Scale for sizes outside 12–20 px.";
 pub const INTERFACE_SCALE: &str = "Interface Scale";
 pub const INTERFACE_NOTE: &str = "For map controls, use Map › Graphics › Map Interface Scale.";
@@ -135,6 +136,7 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "appearance.scheme", section: Section::Appearance, title: "Colour Scheme", keywords: "dark light system mode color" },
     SettingEntry { id: "appearance.themes", section: Section::Appearance, title: "Themes", keywords: "theme palette custom colours fonts corners glass backdrop opacity menus hovers popups dialogs transparency import export new" },
     SettingEntry { id: "appearance.motion", section: Section::Appearance, title: "Motion", keywords: "animation reduced transitions" },
+    SettingEntry { id: "appearance.transparency", section: Section::Appearance, title: TRANSPARENCY, keywords: "glass frosted blur translucent see through solid opaque menus hovers popups panels" },
     SettingEntry { id: "appearance.chart_motion", section: Section::Appearance, title: "Chart Motion", keywords: "snappy smooth cinematic animation" },
     SettingEntry { id: "appearance.smooth_numbers", section: Section::Appearance, title: SMOOTH_NUMBERS, keywords: "figures digits fade playback animation" },
     SettingEntry { id: "appearance.frame_rate", section: Section::Appearance, title: "Playback Frame Rate", keywords: "fps 30 60 120 uncapped refresh" },
@@ -860,6 +862,7 @@ fn appearance(m: &mut Menu<'_>, app: &App, settings: &Settings, (room, compact):
     acts.extend(asked);
     section(m, "Motion", None, |_| {}, |m| {
         row(m, "appearance.motion", true, "Motion", |m| choice(m, egui::Id::new("settings motion"), "Motion", look.motion, &[(Motion::System, "System"), (Motion::Full, "Full"), (Motion::Reduced, "Reduced")], |motion| out.push(with(&|s| s.appearance.motion = motion))));
+        row(m, "appearance.transparency", false, TRANSPARENCY, |m| choice(m, egui::Id::new("settings transparency"), TRANSPARENCY, look.transparency, &[(Transparency::System, "System"), (Transparency::On, "On"), (Transparency::Off, "Off")], |transparency| out.push(with(&|s| s.appearance.transparency = transparency))));
         row(m, "appearance.chart_motion", false, "Chart Motion", |m| {
             choice(m, egui::Id::new("settings chart motion"), "Chart Motion", look.chart_motion, &[(ChartMotion::Snappy, "Snappy"), (ChartMotion::Smooth, "Smooth"), (ChartMotion::Cinematic, "Cinematic")], |motion| out.push(with(&|s| s.appearance.chart_motion = motion)));
         });

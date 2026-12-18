@@ -943,6 +943,15 @@ enum WheelOwner {
     Page,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Glide {
+    from: scene_marks::Rect,
+    to: scene_marks::Rect,
+    drawn: scene_marks::Rect,
+    since: f64,
+    held: Option<scene_marks::Rect>,
+}
+
 fn wheel_owner(held: Option<(WheelOwner, u64)>, now_ms: u64, gesture_ms: u64, over: Option<app_state::layout::PlacementId>, page_scrolling: bool) -> Option<WheelOwner> {
     let (owner, last) = held?;
     match owner {
@@ -1070,6 +1079,7 @@ pub struct Shell {
     pub(crate) because: Vec<&'static str>,
     system_dark: bool,
     system_reduced: bool,
+    system_glass: bool,
     display_rate: Option<f64>,
     watcher: Option<crate::watch::Watcher>,
     shared_known: SharedKnown,
@@ -1078,7 +1088,7 @@ pub struct Shell {
     dev: Option<crate::dev_styles::DevStyles>,
     dev_theme: Option<app_state::settings::Theme>,
     dev_theme_rev: u64,
-    restyle_key: Option<(u64, bool, bool, u32, u64)>,
+    restyle_key: Option<(u64, bool, bool, bool, u32, u64)>,
     arrangement_version: u64,
     arrangement_cache: Option<(u64, u32, Option<crate::arrange::Lift>, u64, Arc<app_state::layout::Arrangement>)>,
     rects_cache: Option<(u64, scene_marks::Rect, u32, BTreeMap<app_state::layout::PlacementId, scene_marks::Rect>)>,
@@ -1190,6 +1200,8 @@ pub struct Shell {
     installed: Installed,
     announcement: Option<String>,
     lift: Option<crate::arrange::Lift>,
+    dragged: Option<(app_state::layout::PlacementId, [f32; 2], bool)>,
+    glides: BTreeMap<app_state::layout::PlacementId, Glide>,
     raised: Option<app_state::layout::PlacementId>,
     reserved: Option<app_state::layout::PlacementId>,
     plate: Option<(app_state::layout::PlacementId, Option<widget_core::natural::Plate>)>,
@@ -1802,6 +1814,7 @@ impl Shell {
             because: Vec::new(),
             system_dark: true,
             system_reduced,
+            system_glass: crate::style::system_transparency(),
             display_rate: None,
             watcher: None,
             shared_known,
@@ -1916,6 +1929,8 @@ impl Shell {
             installed: Installed::Unasked,
             announcement: None,
             lift: None,
+            dragged: None,
+            glides: BTreeMap::new(),
             raised: None,
             reserved: None,
             plate: None,
@@ -2477,9 +2492,9 @@ impl Shell {
     }
 
     pub fn system_theme(&mut self, dark: bool) {
-        let reduced = crate::style::system_reduced_motion();
-        if (self.system_dark, self.system_reduced) != (dark, reduced) {
-            (self.system_dark, self.system_reduced) = (dark, reduced);
+        let (reduced, glass) = (crate::style::system_reduced_motion(), crate::style::system_transparency());
+        if (self.system_dark, self.system_reduced, self.system_glass) != (dark, reduced, glass) {
+            (self.system_dark, self.system_reduced, self.system_glass) = (dark, reduced, glass);
             self.redraw = true;
         }
     }
@@ -2724,12 +2739,13 @@ impl Shell {
     }
 
     fn restyle(&mut self) {
-        let key = (self.app.changes(), self.system_dark, self.system_reduced, self.pixels_per_point.to_bits(), self.dev_theme_rev);
+        let key = (self.app.changes(), self.system_dark, self.system_reduced, self.system_glass, self.pixels_per_point.to_bits(), self.dev_theme_rev);
         if self.restyle_key == Some(key) {
             return;
         }
         self.restyle_key = Some(key);
         let settings = self.previewed();
+        self.renderer.set_tier(if crate::style::glass(&settings, self.system_glass) { scene_style::GlassTier::Full } else { scene_style::GlassTier::Solid });
         let look = crate::style::Look::of(&settings, (self.system_dark, self.system_reduced), self.pixels_per_point);
         if self.look == look {
             return;
@@ -3264,6 +3280,7 @@ impl Shell {
         }
         let mut queue = VecDeque::new();
         let mut lift = None;
+        let mut dragged = None;
         let span = self.chrome.timeline_span();
         if span != self.app.timeline_span() {
             queue.push_back(AppEvent::TimelineSpan(span));
@@ -3350,7 +3367,6 @@ impl Shell {
                         } else {
                             self.widget_tab(placement, back);
                         }
-                        self.reveal_widget(placement);
                     }
                     if let Surface::Map(_) = into {
                         self.map.enter(back);
@@ -3385,6 +3401,7 @@ impl Shell {
                     }
                 }
                 Act::Lifted(lifted) => lift = Some(lifted),
+                Act::Dragged { placement, travel, resizing } => dragged = Some((placement, travel, resizing)),
                 Act::Window(ask) => self.window_asks.push(ask),
                 Act::Announce(text) => {
                     self.announcement = Some(text);
@@ -3462,6 +3479,10 @@ impl Shell {
         }
         if lift != self.lift {
             self.lift = lift;
+            self.redraw = true;
+        }
+        if dragged != self.dragged {
+            self.dragged = dragged;
             self.redraw = true;
         }
         let width = crate::arrange::grid_width(out.central.width(), self.grid) as u32;
@@ -4772,7 +4793,7 @@ impl Shell {
         }
     }
 
-    fn expanded_plate(&mut self, expansion: Option<app_base::ui_types::Expansion>, area: scene_marks::Rect, gap: f32) {
+    fn expanded_plate(&mut self, expansion: Option<app_base::ui_types::Expansion>, area: scene_marks::Rect) {
         use widget_core::natural::{Plate, Room};
         let Some(expansion) = expansion else {
             self.plate = None;
@@ -4785,7 +4806,7 @@ impl Shell {
         let plate = if stacked {
             Some(Plate::Whole)
         } else {
-            let room = Room::of((area.width(), area.height()), gap, &self.styles);
+            let room = Room::of((area.width(), area.height()), &self.styles);
             let held = self.plate.filter(|(at, _)| *at == expansion.placement).map(|(_, plate)| plate);
             held.and_then(|held| self.dashboard.plate(expansion.placement, room).or(held))
         };
@@ -4867,12 +4888,13 @@ impl Shell {
         let edit = crate::arrange::editing(&self.app);
         let expansion = self.chrome.expansion().filter(|expansion| edit.is_none() && base_rects.contains_key(&expansion.placement));
         let picking = matches!(edit, Some((_, app_state::pages::Panel::Picker { .. })));
+        let gliding = edit.is_some() && !picking;
         let stacks = self.app.pages().placements().iter().any(|placement| placement.stack.len() > 1);
         let mut owned_rects = (expansion.is_some() || picking || stacks).then(|| base_rects.clone());
         let tile = expansion.and_then(|expansion| owned_rects.as_ref()?.get(&expansion.placement).copied());
         let (edge, offset) = (inset * ppp, self.dashboard.offset());
         let full = scene_marks::Rect::new(area.x0 + edge, area.y0 + offset, area.x1 - edge, area.y1 + offset).round();
-        self.expanded_plate(expansion.filter(|_| tile.is_some()), full, inset * ppp);
+        self.expanded_plate(expansion.filter(|_| tile.is_some()), full);
         let solo = if let Some(expansion) = expansion
             && let Some(rects) = owned_rects.as_mut()
             && let Some(tile) = tile
@@ -4883,10 +4905,6 @@ impl Shell {
             rects.insert(expansion.placement, layout);
             if self.raised != Some(expansion.placement) {
                 self.dashboard.raise(expansion.placement, &mut self.renderer);
-                let parts = self.app.pages().placement(expansion.placement).map_or(0, |placement| placement.stack.len());
-                for at in 1..parts {
-                    self.dashboard.raise(crate::dashboard::stacked(expansion.placement, at), &mut self.renderer);
-                }
             }
             Some(crate::dashboard::Solo { placement: expansion.placement, others: expansion.others, viewport })
         } else {
@@ -4894,6 +4912,13 @@ impl Shell {
         };
         self.raised = expansion.map(|expansion| expansion.placement);
         self.dashboard.set_solo(solo, &mut self.renderer);
+        if gliding {
+            let mut moving = owned_rects.take().unwrap_or_else(|| self.rects_cache.as_ref().expect("cached above").3.clone());
+            self.glide(&mut moving, ppp);
+            owned_rects = Some(moving);
+        } else {
+            self.glides.clear();
+        }
         let picked = match self.app.frames() {
             app_state::frame::Frames::Open { popover: app_state::frame::Popover::Countries, placement, .. } => self.app.pages().placement(*placement).map(|placed| placed.reads),
             _ => None,
@@ -7225,6 +7250,9 @@ impl Shell {
                 self.dashboard.input(at, &cx, dashboard_engine::Input::Focus(true)).intents
             };
             self.intents(Some(at), intents);
+            if self.chrome.keyboard_led() {
+                self.reveal_widget(next);
+            }
         }
         self.redraw = true;
     }
@@ -7434,6 +7462,47 @@ impl Shell {
             return self.map.key(egui::Key::Tab, tab);
         }
         moved
+    }
+
+    fn glide(&mut self, rects: &mut BTreeMap<app_state::layout::PlacementId, scene_marks::Rect>, ppp: f32) {
+        let now = self.time;
+        self.glides.retain(|id, _| rects.contains_key(id));
+        let mut moving = false;
+        for (id, rect) in rects.iter_mut() {
+            let target = *rect;
+            let glide = self.glides.entry(*id).or_insert(Glide { from: target, to: target, drawn: target, since: now, held: None });
+            if let Some((_, travel, resizing)) = self.dragged.filter(|(dragged, ..)| dragged == id) {
+                let origin = *glide.held.get_or_insert(glide.drawn);
+                let (dx, dy) = (travel[0] * ppp, travel[1] * ppp);
+                glide.drawn = if resizing {
+                    scene_marks::Rect::new(origin.x0, origin.y0, (origin.x1 + dx).max(origin.x0 + 1.0), (origin.y1 + dy).max(origin.y0 + 1.0)).round()
+                } else {
+                    origin.translate(dx, dy).round()
+                };
+                glide.to = target;
+                *rect = glide.drawn;
+                moving = true;
+                continue;
+            }
+            if glide.held.take().is_some() || glide.to != target {
+                *glide = Glide { from: glide.drawn, to: target, drawn: glide.drawn, since: now, held: None };
+            }
+            glide.drawn = match self.chrome.layout_glide((now - glide.since) as f32) {
+                Some(t) => {
+                    let at = |from: f32, to: f32| from + (to - from) * t;
+                    moving = true;
+                    scene_marks::Rect::new(at(glide.from.x0, target.x0), at(glide.from.y0, target.y0), at(glide.from.x1, target.x1), at(glide.from.y1, target.y1)).round()
+                }
+                None => target,
+            };
+            *rect = glide.drawn;
+        }
+        if let Some((dragged, ..)) = self.dragged {
+            self.dashboard.raise(dragged, &mut self.renderer);
+        }
+        if moving {
+            self.redraw = true;
+        }
     }
 
     fn reveal_widget(&mut self, placement: app_state::layout::PlacementId) {
@@ -9857,6 +9926,10 @@ impl Shell {
 
     pub fn data_roots(&self) -> &[PathBuf] {
         &self.folders.roots
+    }
+
+    pub(crate) fn glass_drawn(&self) -> bool {
+        self.renderer.tier().blurs()
     }
 
     pub fn renderer_memory(&self) -> scene_render::MemoryStats {

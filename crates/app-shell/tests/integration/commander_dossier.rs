@@ -59,14 +59,14 @@ fn recording_with_gap() -> Recording {
 }
 
 fn army_pages() -> (Pages, PlacementId) {
-    let mut pages = Pages::new(app_shell::catalogue::build(), None);
-    pages.step(PagesEvent::Show(PageId("army".into())));
-    let generals_id = pages
-        .placements()
-        .iter()
-        .find(|p| p.view.kind == "generals" && p.view.view == "default")
-        .expect("Army page places generals/default")
-        .id;
+    let catalogue = app_shell::catalogue::build();
+    let army = PageId("army".into());
+    let generals_id = PlacementId(1);
+    let generals = catalogue.placement(&ViewRef { kind: "generals".into(), view: "default".into() }, generals_id, None).expect("the catalogue has generals/default");
+    let mut document = catalogue.document();
+    document.pages.iter_mut().find(|page| page.id == army).expect("the Army page is a default page").layouts[0].placements = vec![generals];
+    let mut pages = Pages::new(catalogue, Some(document));
+    pages.step(PagesEvent::Show(army));
     (pages, generals_id)
 }
 
