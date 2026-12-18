@@ -26,7 +26,6 @@ egui.workspace = true
 engine-reference-values.workspace = true
 wgpu.workspace = true
 job-priority.workspace = true
-map-display-data.workspace = true
 rayon.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true

@@ -11,6 +11,7 @@ pub mod layouts;
 pub mod naval_combat_grid;
 pub mod naval_combat_occurrences;
 pub mod shards;
+pub mod task_forces;
 pub mod type_tint;
 
 use crate::combat_markers::LandCombatDefines;

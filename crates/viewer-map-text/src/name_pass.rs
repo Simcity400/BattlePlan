@@ -7,9 +7,10 @@ use std::{
     io,
 };
 use viewer_gpu::gpu_contract::DEPTH_FORMAT;
-use viewer_runtime::name_draw::{Placements, WorldName, next_generation};
+use map_display_data::landscape::{Placements, WorldName};
+use viewer_runtime::name_draw::next_generation;
 
-use viewer_map_modes::map_mode::GroupLabels;
+use map_display_data::landscape::GroupLabels;
 use wgpu;
 use content_reader_layers::ResolvedLayers;
 use content_reader_map::{adjacencies, map::{MapData, ProvinceKind}};
@@ -1526,7 +1527,7 @@ impl NamePass {
         encoder: &mut wgpu::CommandEncoder,
         targets: &Targets,
         view: Option<usize>,
-        retained: Option<&RefCell<viewer_scene_base::shader_scene::State>>,
+        retained: Option<&RefCell<viewer_gpu::shader_scene::State>>,
     ) -> io::Result<()> {
         self.validate_draw(frames, view)?;
         let draws: Vec<_> = self
@@ -1565,7 +1566,7 @@ impl NamePass {
                 draw_binding.push(idx);
             }
         }
-        let mut pass = viewer_scene_base::shader_scene::surface_pass(
+        let mut pass = viewer_gpu::shader_scene::surface_pass(
             encoder,
             targets,
             "compiled map names",

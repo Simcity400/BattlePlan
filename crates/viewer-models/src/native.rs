@@ -8,7 +8,7 @@ pub(super) mod walk;
 mod plans;
 mod plan_tail;
 use crate::mesh_pose;
-use viewer_scene_base::{mesh_shader, shader_scene};
+use viewer_gpu::{mesh_shader, shader_scene};
 use content_reader_gui::pdxshader::program::Stage;
 use shader_pipeline::{
     binding,
@@ -108,7 +108,7 @@ pub(super) fn descriptor(
     let mut records = Vec::new();
     for (shape_index, shape) in decoded.shapes.iter().enumerate() {
         for (sub_index, sub) in shape.meshes.iter().enumerate() {
-            if !viewer_scene_base::mesh_effect::candidate(sub) {
+            if !viewer_gpu::mesh_effect::candidate(sub) {
                 continue;
             }
             let geometry_key = (
@@ -192,7 +192,7 @@ impl Queue {
 pub struct ObjectConstants {
     bytes: [u8; 208],
     pixel: Option<[u8; 208]>,
-    pub retained: viewer_scene_base::shader_scene::State,
+    pub retained: viewer_gpu::shader_scene::State,
 }
 
 impl Default for ObjectConstants {
@@ -2067,7 +2067,7 @@ impl ModelPass {
             .layers
             .as_ref()
             .ok_or_else(|| invalid("mesh content stack unavailable"))?;
-        let globals = viewer_scene_base::shader_sources::globals(map, self.decode);
+        let globals = viewer_gpu::shader_sources::globals(map, self.decode);
         let recorded = layers
             .without_overlays()
             .map_or_else(|| layers.clone(), Arc::new);
@@ -2693,7 +2693,7 @@ impl ModelPass {
                                             .fold(0, |mask, slot| mask | (1 << slot));
                                         let key = native.residents.len();
                                         native.residents.push(Resident {
-                                            reads_clock: viewer_scene_base::shader_constants::reads_time(pipeline.pipeline.constant_reads(), None),
+                                            reads_clock: viewer_gpu::shader_constants::reads_time(pipeline.pipeline.constant_reads(), None),
                                             retained,
                                             geometry,
                                             pipeline,

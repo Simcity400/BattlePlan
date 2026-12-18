@@ -32,7 +32,7 @@ use replay_data::{
 use replay_frame::frame::DecodedFrame;
 
 use self::fixed::{Point, SCALE};
-use viewer_runtime::name_draw::{Placements, WorldName};
+use map_display_data::landscape::{Placements, WorldName};
 use viewer_gpu::province_map::HeightField;
 use viewer_foundation::tables as table_gate;
 

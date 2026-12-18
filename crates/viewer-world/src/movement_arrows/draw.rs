@@ -11,7 +11,7 @@ use shader_pipeline::{
     stream::NativeSubmission,
 };
 
-use viewer_scene_base::shader_scene;
+use viewer_gpu::shader_scene;
 
 fn refuse(reason: impl Into<String>) -> io::Error {
     io::Error::other(format!(

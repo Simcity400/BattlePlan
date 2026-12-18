@@ -1,5 +1,6 @@
 use crate::unit_pose::PLANE_UNRECORDED;
-use viewer_runtime::{errors::invalid, name_draw::Placements};
+use map_display_data::landscape::Placements;
+use viewer_runtime::errors::invalid;
 use crate::ribbon_fixed::Smoothing;
 use bytemuck::{Pod, Zeroable};
 use content_reader_layers::ResolvedLayers;

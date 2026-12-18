@@ -15,7 +15,6 @@ bench = false
 content-reader-defines.workspace = true
 content-reader-gui.workspace = true
 content-reader-layers.workspace = true
-content-reader-mesh.workspace = true
 content-reader-parser.workspace = true
 viewer-gpu.workspace = true
 viewer-runtime.workspace = true

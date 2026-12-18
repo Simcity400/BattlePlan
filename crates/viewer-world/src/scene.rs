@@ -57,7 +57,7 @@ use viewer_borders::{
     demilitarized::{DemilitarizedPass, Zone},
 };
 use map_display_data::landscape::Regions;
-use viewer_scene_base::{shadow::ShadowPass, line_lod::MARGIN};
+use viewer_gpu::{line_lod::MARGIN, shadow::ShadowPass};
 use viewer_terrain::water::WaterPass;
 use viewer_gpu::{
     camera::Camera,
@@ -66,7 +66,7 @@ use viewer_gpu::{
 };
 use viewer_map_text::name_pass::NamePass;
 use viewer_scene_base::post::PostPass;
-use viewer_runtime::name_draw::Placements;
+use map_display_data::landscape::Placements;
 use viewer_native_gui::sprites::{Batch, IconTextures, SpritePass};
 use viewer_terrain::rivers::{RiverAssets, RiverBuffers, RiverPass};
 use crate::mapframe::FrameAssets;
@@ -79,8 +79,8 @@ use viewer_aircraft::order_pass::{OrderPass, PlanSubmissions};
 use viewer_buildings::sprawl::Sprawl;
 use viewer_gpu::ribbon_content::Mode as ArrowMode;
 use viewer_gpu::ribbon_content::{OrderAssets, OrderField};
-use viewer_unit_models::unit_models::UnitModelAssets;
 use viewer_unit_reads::model_admission::Gates as UnitGates;
+use viewer_unit_history::unit_history::ModelSet;
 
 macro_rules! model_passes {
     ($scene:expr) => {
@@ -163,7 +163,7 @@ pub struct HourLayers<'a> {
     )>,
     pub snow_mud: Option<(&'a Arc<map_display_data::SnowMud>, Continuity)>,
     pub fog: Option<(&'a map_display_data::Paged<u8>, bool)>,
-    pub unit_models: Option<(&'a UnitModelAssets, viewer_unit_history::unit_history::Field, bool)>,
+    pub unit_models: Option<(ModelSet<'a>, viewer_unit_history::unit_history::Field, bool)>,
     pub rails: Option<(
         &'a RailAssets,
         &'a RailMesh,
@@ -194,10 +194,10 @@ struct OrderParts<'a> {
 
 struct MapBuffer(wgpu::CommandBuffer);
 
-struct ShaderFrame<'a>(&'a std::cell::RefCell<viewer_scene_base::shader_scene::State>);
+struct ShaderFrame<'a>(&'a std::cell::RefCell<viewer_gpu::shader_scene::State>);
 
 impl<'a> ShaderFrame<'a> {
-    fn new(state: &'a std::cell::RefCell<viewer_scene_base::shader_scene::State>) -> Self {
+    fn new(state: &'a std::cell::RefCell<viewer_gpu::shader_scene::State>) -> Self {
         state.borrow_mut().begin_frame();
         Self(state)
     }
@@ -248,7 +248,7 @@ pub struct Scene {
     intel_scratch: Vec<u8>,
     settled_builds: bool,
     settled_poses: bool,
-    retained_scene: RefCell<viewer_scene_base::shader_scene::State>,
+    retained_scene: RefCell<viewer_gpu::shader_scene::State>,
     fow_noise: Arc<Bound>,
     fog: bool,
     visibility: viewer_foundation::mode_visibility::Visibility,
@@ -284,7 +284,7 @@ pub struct Scene {
     pub post: PostPass,
     pub last_animation_time: Option<f32>,
     last_transition_time: Option<f32>,
-    actor_motion: viewer_scene_base::actor_motion::Motion,
+    actor_motion: viewer_gpu::actor_motion::Motion,
     poses: viewer_models::poses::Worker,
     pose_jobs: viewer_models::poses::Jobs,
     posed_tick: Option<i64>,
@@ -1427,7 +1427,7 @@ impl Scene {
 
     pub fn warm_unit_models(
         &mut self,
-        assets: &UnitModelAssets,
+        assets: ModelSet<'_>,
     ) -> io::Result<()> {
         if self.unit_models.is_none() {
             let library = assets.library();
@@ -1652,7 +1652,7 @@ impl Scene {
     pub fn set_unit_models(
         &mut self,
         device: &wgpu::Device,
-        assets: &UnitModelAssets,
+        assets: ModelSet<'_>,
         field: viewer_unit_history::unit_history::Field,
         steady: bool,
     ) -> io::Result<()> {
@@ -1676,7 +1676,7 @@ impl Scene {
             &mut viewer_unit_history::unit_history::History,
         ),
         device: &wgpu::Device,
-        assets: &UnitModelAssets,
+        assets: ModelSet<'_>,
         (field, steady): (viewer_unit_history::unit_history::Field, bool),
         (map, samples): ([u32; 2], u32),
     ) -> io::Result<()> {
@@ -2216,7 +2216,7 @@ impl Scene {
         self.city_presentation.as_ref().map(viewer_buildings::sprawl::Presentation::thresholds)
     }
 
-    pub fn holds_country_names(&self, placements: &viewer_runtime::name_draw::Placements) -> bool {
+    pub fn holds_country_names(&self, placements: &map_display_data::landscape::Placements) -> bool {
         self.name_pass.holds_placements(placements)
     }
 
@@ -2234,7 +2234,7 @@ impl Scene {
         queue: &wgpu::Queue,
         generation: u64,
         key: u64,
-        names: &[&viewer_runtime::name_draw::WorldName],
+        names: &[&map_display_data::landscape::WorldName],
     ) -> io::Result<()> {
         self.name_pass.set_keyed(device, queue, generation, key, names)
     }
@@ -3160,7 +3160,7 @@ impl Scene {
     }
 
     fn count_shown_actors(
-        motion: &mut viewer_scene_base::actor_motion::Motion,
+        motion: &mut viewer_gpu::actor_motion::Motion,
         passes: [(&'static str, Option<&ModelPass>); 6],
         camera: Camera,
         size: [u32; 2],
@@ -3169,7 +3169,7 @@ impl Scene {
         if !viewer_runtime::view_record::on() {
             return;
         }
-        let offsets = viewer_scene_base::line_lod::wrap_offsets(ground, camera.map.x());
+        let offsets = viewer_gpu::line_lod::wrap_offsets(ground, camera.map.x());
         let mut shown = Vec::new();
         motion.begin();
         for (label, pass) in passes {
@@ -3241,7 +3241,7 @@ impl Scene {
             &viewer_terrain::terrain_shader::terrain_readers(self.graphics.high_gfx_shaders),
         );
         terrain.finish();
-        let [shadow_casters, shadow_receivers] = viewer_scene_base::shadow::stages(&camera, !no_shadows);
+        let [shadow_casters, shadow_receivers] = viewer_gpu::shadow::stages(&camera, !no_shadows);
         let shadow_screen = self.shadow_screen_wanted(device);
         let mut passes = passes::Frame::new(&mut self.pass_diagnostics);
         let reset = viewer_runtime::profiling::thread_span("scene_arena_reset");
@@ -3476,7 +3476,7 @@ impl Scene {
         let (refused, free) = (self.poses.refusal().is_some(), self.poses.free());
         let stopped = self.settled_poses;
         let jobs = &mut self.pose_jobs;
-        let pose_offsets = viewer_scene_base::line_lod::wrap_offsets(seen_ground, camera.map.x());
+        let pose_offsets = viewer_gpu::line_lod::wrap_offsets(seen_ground, camera.map.x());
         let posed_layers = [
             ("poses_units", self.unit_models.as_mut(), self.graphics.unit_figures(), seen_ground),
             ("poses_buildings", self.map_buildings.as_mut(), self.graphics.buildings, seen_ground),
@@ -4021,7 +4021,7 @@ impl Scene {
                     casters.extend(trees.map(TreePass::caster_id));
                     let arrows = plans.casts_shadows();
                     repeated &= !arrows;
-                    let key = viewer_scene_base::shadow::CasterKey::new(
+                    let key = viewer_gpu::shadow::CasterKey::new(
                         shadow_prepared.view_projection,
                         camera,
                         size,
@@ -4255,9 +4255,9 @@ impl Scene {
             )
         };
         self.compiled_terrain.keep_views(&offsets);
-        let coarse_lines = viewer_scene_base::line_lod::coarse(&camera, targets.world_size());
+        let coarse_lines = viewer_gpu::line_lod::coarse(&camera, targets.world_size());
         for view in 0..offsets.len() {
-            viewer_scene_base::shader_constants::WorldPixelConstants::LightGrid(globals.light_grid)
+            viewer_gpu::shader_constants::WorldPixelConstants::LightGrid(globals.light_grid)
                 .retain(&mut retained_scene.borrow_mut());
             let view_frames = &native_frame_bytes[view..view + 1];
             let view_offsets = &offsets[view..view + 1];
@@ -4296,7 +4296,7 @@ impl Scene {
                 let animated = self.compiled_terrain.motion(mode, fog, pulses);
                 let clear = !scene_cleared;
                 scene_cleared = true;
-                let mut pass = viewer_scene_base::shader_scene::surface_pass_with_load(
+                let mut pass = viewer_gpu::shader_scene::surface_pass_with_load(
                     &mut encoder,
                     targets,
                     "map world",
@@ -4340,7 +4340,7 @@ impl Scene {
                 time: map_time,
             };
             let mut pixel_b2 =
-                viewer_scene_base::shader_constants::WorldPixelConstants::LightGrid(globals.light_grid);
+                viewer_gpu::shader_constants::WorldPixelConstants::LightGrid(globals.light_grid);
             if let Some(borders) = &self.borders
                 && let Some(value) = draw_world!(LandBorders => borders.draw(
                     arena,
@@ -5202,7 +5202,7 @@ impl Scene {
         self.shadow.drawn()
     }
 
-    pub fn shadow_screen(&self) -> Option<viewer_scene_base::shadow::Screen> {
+    pub fn shadow_screen(&self) -> Option<viewer_gpu::shadow::Screen> {
         self.shadow.screen()
     }
 
@@ -5230,7 +5230,7 @@ impl Scene {
         )
     }
 
-    fn shadow_screen_wanted(&self, device: &wgpu::Device) -> viewer_scene_base::shadow::Screen {
+    fn shadow_screen_wanted(&self, device: &wgpu::Device) -> viewer_gpu::shadow::Screen {
         let high = self.graphics.high_gfx_shaders;
         if self.graphics.water {
             self.water.warm(device, high, self.graphics.water_reflections);
@@ -5245,7 +5245,7 @@ impl Scene {
         if let Some(trees) = self.trees.as_ref().filter(|_| self.graphics.trees) {
             trees.warm(device, high);
         }
-        viewer_scene_base::shadow::Screen::Full
+        viewer_gpu::shadow::Screen::Full
     }
 
     fn shadow_texel_reads(&self, visit: &mut dyn FnMut(&str, &str)) {
@@ -5305,7 +5305,7 @@ impl Scene {
         {
             warnings.push(format!("Map shader water: {reason}"));
         }
-        if self.shadow_screen() == Some(viewer_scene_base::shadow::Screen::Full) {
+        if self.shadow_screen() == Some(viewer_gpu::shadow::Screen::Full) {
             let mut named = BTreeSet::new();
             self.shadow_texel_reads(&mut |shader, reason| {
                 named.insert(format!("Map shader {shader}: {reason}"));
@@ -5564,7 +5564,7 @@ pub fn world_size(size: [u32; 2], full_resolution: bool) -> [u32; 2] {
 pub fn target_bytes(size: [u32; 2], full_resolution: bool, samples: u32) -> u64 {
     let world = world_size(size, full_resolution);
     Targets::bytes(size, world, samples, viewer_gpu::gpu_contract::SeaBed::Full)
-        + viewer_scene_base::shadow::bytes(size, viewer_scene_base::shadow::Screen::Full)
+        + viewer_gpu::shadow::bytes(size, viewer_gpu::shadow::Screen::Full)
         + viewer_scene_base::post::chain_bytes(world)
 }
 

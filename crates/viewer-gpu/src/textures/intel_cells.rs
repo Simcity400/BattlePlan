@@ -212,8 +212,8 @@ impl IntelCells {
     pub fn patch_values(
         &self,
         previous: &IntelMap,
-        old: &viewer_foundation::perspective::values::Values<u32, u8>,
-        visibility: &viewer_foundation::perspective::values::Values<u32, u8>,
+        old: &viewer_runtime::values::Values<u32, u8>,
+        visibility: &viewer_runtime::values::Values<u32, u8>,
     ) -> io::Result<IntelMap> {
         let mut dirty = map_display_data::dirty::Dirty::<64>::default();
         visibility.changed(old, |province| {
@@ -243,7 +243,7 @@ impl IntelCells {
     }
     pub fn intel_values(
         &self,
-        visibility: &viewer_foundation::perspective::values::Values<u32, u8>,
+        visibility: &viewer_runtime::values::Values<u32, u8>,
     ) -> io::Result<IntelMap> {
         let mut fogged = 0;
         let texels = map_display_data::Paged::try_from_iter(

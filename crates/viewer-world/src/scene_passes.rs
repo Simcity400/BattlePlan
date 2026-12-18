@@ -1,4 +1,4 @@
-use viewer_scene_base::shader_scene::State;
+use viewer_gpu::shader_scene::State;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},

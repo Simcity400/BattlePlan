@@ -10,7 +10,7 @@ use viewer_unit_reads::counter_move::MovedHours;
 
 use super::ahead::LookAhead;
 use super::at_hour::{HourTables, Moved, Unread};
-use super::engaged_form::EngagedForm;
+use viewer_engagements::engaged_form::EngagedForm;
 use super::mirror::{Mirrors, Notes};
 use super::{Anchors, Clocks, MapClock, lock, step_rate};
 use crate::layers::{Layer, Read};
@@ -359,7 +359,7 @@ impl ReaderFeed {
         if !still || self.tables.hour() != Some(head) {
             self.tables.resume_following();
             if let Some(engaged) = &mut self.engaged {
-                engaged.resume_following(&self.tables);
+                engaged.resume_following(self.tables.reader(), self.tables.line());
             }
         }
         let fed = self.fed(head, applied, mirrors, notes, moving, scope)?;

@@ -9,6 +9,13 @@ use std::{
     time::Instant,
 };
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unread {
+    NotReady,
+    Outside { first: Hour, last: Hour },
+    Beyond { through: Hour },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Framed {
     Frame(Box<DecodedFrame>),
@@ -52,7 +59,7 @@ impl Frames {
         if let Some((_, line)) = lines.iter().find(|(held, _)| *held == branch) {
             return Ok(line.clone());
         }
-        let line = crate::map_source::line_of(self.reader(), &self.choices, branch).map_err(|why| format!("branch {branch} cannot be read: {why}"))?;
+        let line = line_of(self.reader(), &self.choices, branch).map_err(|why| format!("branch {branch} cannot be read: {why}"))?;
         lines.push((branch, line.clone()));
         Ok(line)
     }
@@ -85,6 +92,13 @@ impl Frames {
         let mut answers = batch.run(deadline);
         slots.into_iter().map(|(hour, slot)| (hour, framed(answers.take(slot)))).collect()
     }
+}
+
+pub fn line_of(reader: &recording::Reader, choices: &recording::Choices, branch: BranchId) -> Result<recording::Line, recording::Refused> {
+    if !reader.branches().tips(choices).iter().any(|held| held.id == branch) {
+        return Err(recording::Refused { name: "no such branch", detail: format!("branch {branch} is not one of this recording's branches").into() });
+    }
+    reader.line(branch, choices)
 }
 
 fn columns(table: TableId) -> impl Iterator<Item = recording::ColumnId> {

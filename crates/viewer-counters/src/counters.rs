@@ -1843,7 +1843,7 @@ fn prepare_with(
             layered.guns.as_deref(),
             &owner,
             &land,
-            naval,
+            *naval,
             &geography,
             &friendly,
             retained

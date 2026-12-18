@@ -6907,6 +6907,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "map-rivers"
+version = "0.1.0"
+dependencies = [
+ "map-display-data",
+]
+
+[[package]]
 name = "map-snow"
 version = "0.1.0"
 dependencies = [
@@ -7979,6 +7986,15 @@ dependencies = [
 [[package]]
 name = "playback-clock"
 version = "0.1.0"
+
+[[package]]
+name = "playback-frames"
+version = "0.1.0"
+dependencies = [
+ "recording",
+ "replay-data",
+ "replay-frame",
+]
 
 [[package]]
 name = "playhead"
@@ -11089,7 +11105,6 @@ dependencies = [
  "viewer-models",
  "viewer-runtime",
  "viewer-scene-base",
- "viewer-unit-models",
  "viewer-unit-reads",
  "wgpu",
 ]
@@ -11134,7 +11149,6 @@ dependencies = [
  "shader-pipeline",
  "viewer-foundation",
  "viewer-gpu",
- "viewer-scene-base",
  "wgpu",
 ]
 
@@ -11254,7 +11268,6 @@ dependencies = [
  "viewer-native-gui",
  "viewer-raids",
  "viewer-rail",
- "viewer-scene-base",
  "viewer-terrain",
  "viewer-unit-models",
  "viewer-weather-effects",
@@ -11318,6 +11331,7 @@ dependencies = [
  "engine-executable",
  "game-base",
  "job-priority",
+ "map-display-data",
  "replay-data",
  "replay-derive",
  "replay-frame",
@@ -11372,7 +11386,6 @@ dependencies = [
  "replay-derive",
  "replay-frame",
  "viewer-counter-kit",
- "viewer-counters-naval",
  "viewer-foundation",
  "viewer-gpu",
  "viewer-native-gui",
@@ -11417,6 +11430,8 @@ dependencies = [
  "content-reader-defines",
  "engagement-fold",
  "game-base",
+ "playback-frames",
+ "recording",
  "replay-data",
  "replay-frame",
  "viewer-foundation",
@@ -11479,6 +11494,7 @@ dependencies = [
  "game-base",
  "game-model",
  "native-land",
+ "playback-frames",
  "png",
  "pollster",
  "replay-data",
@@ -11491,7 +11507,6 @@ dependencies = [
  "viewer-foundation",
  "viewer-gpu",
  "viewer-native-gui",
- "viewer-playback-support",
  "wgpu",
 ]
 
@@ -11506,6 +11521,7 @@ dependencies = [
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-raids",
  "content-reader-settings",
@@ -11513,12 +11529,10 @@ dependencies = [
  "engine-allocation",
  "job-priority",
  "map-display-data",
- "map-snow",
  "pollster",
  "replay-data",
  "serde",
  "shader-pipeline",
- "viewer-foundation",
  "viewer-runtime",
  "wgpu",
 ]
@@ -11534,6 +11548,7 @@ dependencies = [
  "job-priority",
  "map-display-data",
  "map-products",
+ "playback-frames",
  "playhead",
  "recording",
  "replay-columnar",
@@ -11546,7 +11561,6 @@ dependencies = [
  "viewer-borders",
  "viewer-buildings",
  "viewer-counter-kit",
- "viewer-counters",
  "viewer-engagements",
  "viewer-foundation",
  "viewer-gpu",
@@ -11690,7 +11704,6 @@ dependencies = [
  "replay-frame",
  "viewer-foundation",
  "viewer-gpu",
- "viewer-map-modes",
  "viewer-native-gui",
  "viewer-runtime",
 ]
@@ -11747,7 +11760,6 @@ dependencies = [
  "shader-pipeline",
  "viewer-foundation",
  "viewer-gpu",
- "viewer-map-modes",
  "viewer-models",
  "viewer-native-gui",
  "viewer-runtime",
@@ -11773,7 +11785,6 @@ dependencies = [
  "shader-pipeline",
  "viewer-gpu",
  "viewer-runtime",
- "viewer-scene-base",
  "wgpu",
 ]
 
@@ -11798,7 +11809,6 @@ dependencies = [
  "viewer-foundation",
  "viewer-gpu",
  "viewer-runtime",
- "viewer-unit-reads",
  "wgpu",
 ]
 
@@ -11900,6 +11910,8 @@ dependencies = [
  "job-priority",
  "map-content",
  "map-snow",
+ "playback-frames",
+ "playhead",
  "recording",
  "replay-data",
  "replay-frame",
@@ -11916,7 +11928,6 @@ dependencies = [
  "viewer-engagements",
  "viewer-foundation",
  "viewer-gpu",
- "viewer-layer-core",
  "viewer-map-icons",
  "viewer-map-modes",
  "viewer-map-text",
@@ -11924,7 +11935,6 @@ dependencies = [
  "viewer-raids",
  "viewer-runtime",
  "viewer-unit-reads",
- "viewer-world",
  "windows-sys 0.61.2",
 ]
 
@@ -11983,6 +11993,7 @@ dependencies = [
  "dashboard-text",
  "engine-allocation",
  "map-display-data",
+ "map-rivers",
  "replay-data",
  "replay-frame",
  "shader-pipeline",
@@ -11991,7 +12002,6 @@ dependencies = [
  "viewer-models",
  "viewer-runtime",
  "viewer-scene-base",
- "viewer-terrain",
  "wgpu",
 ]
 
@@ -12013,7 +12023,6 @@ dependencies = [
  "engine-reference-values",
  "job-priority",
  "libc",
- "map-display-data",
  "rayon",
  "replay-data",
  "replay-frame",
@@ -12032,7 +12041,6 @@ dependencies = [
  "content-reader-gui",
  "content-reader-image",
  "content-reader-layers",
- "content-reader-mesh",
  "content-reader-parser",
  "job-priority",
  "map-display-data",
@@ -12056,7 +12064,7 @@ dependencies = [
  "content-reader-layers",
  "content-reader-mesh",
  "map-display-data",
- "map-snow",
+ "map-rivers",
  "shader-pipeline",
  "viewer-gpu",
  "viewer-runtime",
@@ -12079,7 +12087,6 @@ dependencies = [
  "bytemuck",
  "content-reader-map",
  "content-reader-mesh",
- "viewer-buildings",
  "viewer-gpu",
  "viewer-models",
  "viewer-runtime",
@@ -12199,7 +12206,6 @@ dependencies = [
  "viewer-scene-base",
  "viewer-terrain",
  "viewer-unit-history",
- "viewer-unit-models",
  "viewer-unit-reads",
  "viewer-weather-effects",
  "wgpu",

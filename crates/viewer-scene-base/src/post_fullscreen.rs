@@ -8,7 +8,7 @@ use shader_pipeline::{
     library::{Effect, Selection},
 };
 
-pub(super) use super::super::shader_sources::library;
+pub(super) use viewer_gpu::shader_sources::library;
 
 pub(super) fn select(effect: &Arc<Effect>, name: &str) -> Result<Selection, String> {
     effect

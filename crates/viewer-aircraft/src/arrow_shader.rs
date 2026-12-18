@@ -37,12 +37,12 @@ pub fn load(
     name: &str,
 ) -> io::Result<Arc<Effect>> {
     let fail = |reason| io::Error::other(format!("Map shader {name}: 1 refused pass: {reason}"));
-    let path = viewer_scene_base::shader_sources::passes(layers)?
+    let path = viewer_gpu::shader_sources::passes(layers)?
         .into_iter()
         .find(|(pass, _)| pass == name)
         .ok_or_else(|| fail(format!("maparrows.txt has no {name} effect")))?
         .1;
-    let (mut library, defines) = viewer_scene_base::shader_sources::library(layers, map, decode);
+    let (mut library, defines) = viewer_gpu::shader_sources::library(layers, map, decode);
     library.load(path.as_bytes(), &defines).map_err(fail)
 }
 
@@ -59,7 +59,7 @@ pub const SHADOW_SLOT: u32 = 2;
 
 pub struct Arrow {
     pub reads_time: bool,
-    retained: viewer_scene_base::shader_scene::Program,
+    retained: viewer_gpu::shader_scene::Program,
     pipeline: Arc<gpu::Pipeline>,
     reference: u32,
     block: u32,
@@ -123,7 +123,7 @@ impl Arrow {
             ))
         })?;
         let compiled = effect.compiled(selection.index).map_err(refuse)?;
-        let texel_reads = viewer_scene_base::shadow::texel_reads(&compiled, SHADOW_SLOT, technique);
+        let texel_reads = viewer_gpu::shadow::texel_reads(&compiled, SHADOW_SLOT, technique);
         let technique = &effect.source.techniques[selection.index];
         let mut state = gpu::State::authored(&effect.source, technique).map_err(refuse)?;
         state
@@ -171,15 +171,15 @@ impl Arrow {
             .get_pass(device, &selection, &state, &pass)
             .map_err(refuse)?;
         if mode == Mode::Shadow {
-            viewer_scene_base::shader_constants::both(&pipeline, 0, 416, &[0..348, 352..408])
+            viewer_gpu::shader_constants::both(&pipeline, 0, 416, &[0..348, 352..408])
                 .map_err(refuse)?;
         } else {
-            viewer_scene_base::shader_constants::scene(&pipeline).map_err(refuse)?;
+            viewer_gpu::shader_constants::scene(&pipeline).map_err(refuse)?;
         }
         let (block, size, written) = if symbol { (4, 48, 48) } else { (3, 128, 116) };
-        viewer_scene_base::shader_constants::both(&pipeline, block, size, std::slice::from_ref(&(0..written)))
+        viewer_gpu::shader_constants::both(&pipeline, block, size, std::slice::from_ref(&(0..written)))
             .map_err(refuse)?;
-        let retained = viewer_scene_base::shader_scene::Program::new(
+        let retained = viewer_gpu::shader_scene::Program::new(
             &selection,
             &pass.vertices,
             &state,
@@ -188,7 +188,7 @@ impl Arrow {
         );
         Ok(Self {
             retained,
-            reads_time: viewer_scene_base::shader_constants::reads_time(pipeline.constant_reads(), Some((block, if symbol { 32 } else { 48 }))),
+            reads_time: viewer_gpu::shader_constants::reads_time(pipeline.constant_reads(), Some((block, if symbol { 32 } else { 48 }))),
             pipeline,
             reference,
             block,
@@ -222,7 +222,7 @@ impl Arrow {
 
     pub fn retain(
         &self,
-        retained: &mut viewer_scene_base::shader_scene::State,
+        retained: &mut viewer_gpu::shader_scene::State,
         scene: &[u8],
         grid: &[u8],
         arrow: &[u8],

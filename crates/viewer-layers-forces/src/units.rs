@@ -1649,7 +1649,7 @@ impl Layer for Units {
             return Ok(());
         }
         let Some((field, land)) = self.staged.take() else { return Ok(()) };
-        gpu.scene.set_unit_models(gpu.device, &gpu.content.unit_models, field, false)?;
+        gpu.content.unit_models.with_set(|set| gpu.scene.set_unit_models(gpu.device, set, field, false))?;
         (self.to_upload, self.models_new, self.uploaded) = (false, false, land);
         Ok(())
     }

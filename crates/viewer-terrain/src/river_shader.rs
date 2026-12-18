@@ -16,7 +16,7 @@ fn refuse(reason: impl Into<String>) -> io::Error {
 }
 
 pub fn load(layers: &ResolvedLayers, map: [u32; 2], decode: Decode) -> io::Result<Arc<Effect>> {
-    let (mut library, defines) = viewer_scene_base::shader_sources::library(layers, map, decode);
+    let (mut library, defines) = viewer_gpu::shader_sources::library(layers, map, decode);
     library
         .load(b"gfx/FX/river.shader", &defines)
         .map_err(refuse)
@@ -30,11 +30,11 @@ pub struct Run {
 
 pub struct Inputs<'a> {
     pub fog: bool,
-    pub retained: Option<&'a RefCell<viewer_scene_base::shader_scene::State>>,
+    pub retained: Option<&'a RefCell<viewer_gpu::shader_scene::State>>,
     pub frames: &'a [&'a [u8]],
     pub shadow_matrix: &'a [[f32; 4]; 4],
     pub time: f32,
-    pub retained_pixel_b2: viewer_scene_base::shader_constants::WorldPixelConstants,
+    pub retained_pixel_b2: viewer_gpu::shader_constants::WorldPixelConstants,
     pub textures: [&'a wgpu::TextureView; 16],
 }
 
@@ -47,8 +47,8 @@ pub struct Geometry<'a> {
 pub const SHADOW_SLOT: u32 = 15;
 
 pub struct River {
-    retained: viewer_scene_base::shader_scene::Program,
-    clock: viewer_scene_base::shader_constants::SurfaceClock,
+    retained: viewer_gpu::shader_scene::Program,
+    clock: viewer_gpu::shader_constants::SurfaceClock,
     pipeline: Arc<gpu::Pipeline>,
     pub texel_reads: Option<String>,
 }
@@ -70,7 +70,7 @@ impl River {
                 .ok_or_else(|| refuse(format!("{technique} absent; retained program unavailable")))?;
             let program = &effect.source;
             let compiled = effect.compiled(selection.index).map_err(refuse)?;
-            let texel_reads = viewer_scene_base::shadow::texel_reads(&compiled, SHADOW_SLOT, technique);
+            let texel_reads = viewer_gpu::shadow::texel_reads(&compiled, SHADOW_SLOT, technique);
             let mut state =
                 gpu::State::authored(program, &program.techniques[selection.index]).map_err(refuse)?;
             state
@@ -116,10 +116,10 @@ impl River {
             let pipeline = gpu::Cache::default()
                 .get_pass(device, &selection, &state, &pass)
                 .map_err(refuse)?;
-            viewer_scene_base::shader_constants::scene(&pipeline).map_err(refuse)?;
-            viewer_scene_base::shader_constants::both(&pipeline, 1, 80, std::slice::from_ref(&(0..76)))
+            viewer_gpu::shader_constants::scene(&pipeline).map_err(refuse)?;
+            viewer_gpu::shader_constants::both(&pipeline, 1, 80, std::slice::from_ref(&(0..76)))
                 .map_err(refuse)?;
-            let retained = viewer_scene_base::shader_scene::Program::new(
+            let retained = viewer_gpu::shader_scene::Program::new(
                 &selection,
                 &pass.vertices,
                 &state,
@@ -128,7 +128,7 @@ impl River {
             );
             Ok(Self {
                 retained,
-                clock: viewer_scene_base::shader_constants::SurfaceClock::new(&compiled, 1, 64, &[]),
+                clock: viewer_gpu::shader_constants::SurfaceClock::new(&compiled, 1, 64, &[]),
                 pipeline,
                 texel_reads,
             })
@@ -189,7 +189,7 @@ impl River {
             self.clock
                 .pixel_motion(inputs.retained_pixel_b2.time_read_by(&self.pipeline)),
         );
-        let mut pass = viewer_scene_base::shader_scene::surface_pass(
+        let mut pass = viewer_gpu::shader_scene::surface_pass(
             encoder,
             targets,
             "compiled rivers",

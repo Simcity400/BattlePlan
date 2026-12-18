@@ -3,10 +3,10 @@ use std::time::Instant;
 
 use recording::{Asker, At, Cell, ColumnId, Field, Follow, FormId, Generation, Interest, Keys, Line, Reader, Standing, TableId};
 use replay_data::{BranchId, Hour};
-use viewer_engagements::engagement_history::History;
-use viewer_engagements::form::{self, AtHour};
+use playback_frames::Unread;
 
-use super::at_hour::{HourTables, Unread};
+use crate::engagement_history::History;
+use crate::form::{self, AtHour};
 
 pub struct EngagedForm {
     history: Arc<History>,
@@ -24,17 +24,17 @@ impl EngagedForm {
         &self.history
     }
 
-    pub(super) fn resume_following(&mut self, tables: &HourTables) {
+    pub fn resume_following(&mut self, reader: &Reader, line: &Line) {
         self.asker.get_or_insert_with(|| {
-            let asker = tables.reader().kept_asker();
+            let asker = reader.kept_asker();
             let table = TableId::Form(self.form);
             let interest = [Field::Alive, Field::Value(form::VALUE)].map(|field| Interest { column: ColumnId { table, field }, keys: Keys::All });
-            asker.declare(tables.line(), &interest);
+            asker.declare(line, &interest);
             asker
         });
     }
 
-    pub(super) fn stop_following(&mut self) {
+    pub fn stop_following(&mut self) {
         self.asker = None;
     }
 

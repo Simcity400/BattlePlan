@@ -1,6 +1,6 @@
 use wgpu;
 use shader_pipeline::gpu::stats::CountedPasses as _;
-use viewer_gpu::gpu_contract::Targets;
+use crate::gpu_contract::Targets;
 use shader_pipeline::{gpu, stream, vertices::NativeBuffer};
 use crate::mesh_shader::{Geometry, ModelGeometry};
 use std::sync::MutexGuard;
@@ -371,7 +371,7 @@ pub fn surface_pass<'a>(
     encoder: &'a mut wgpu::CommandEncoder,
     targets: &Targets,
     label: &str,
-    motion: viewer_gpu::surface_motion::Motion,
+    motion: crate::surface_motion::Motion,
 ) -> SurfacePass<'a> {
     surface_pass_with_load(encoder, targets, label, motion, false)
 }
@@ -380,7 +380,7 @@ pub fn surface_pass_with_load<'a>(
     encoder: &'a mut wgpu::CommandEncoder,
     targets: &Targets,
     label: &str,
-    motion: viewer_gpu::surface_motion::Motion,
+    motion: crate::surface_motion::Motion,
     clear: bool,
 ) -> SurfacePass<'a> {
     let query = targets.surface_motion.query(motion);

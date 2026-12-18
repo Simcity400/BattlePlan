@@ -40,7 +40,7 @@ use content_reader_layers::ResolvedLayers;
 use content_reader_mesh::mesh::{self, DescriptorView};
 use content_reader_image::{Rgba8Image, dds, native::Decode};
 
-use viewer_scene_base::shadow::DEPTH_MAP_FORMAT;
+use viewer_gpu::shadow::DEPTH_MAP_FORMAT;
 use viewer_gpu::{
     camera::{Camera, MapSize},
     gpu_contract::{DEPTH_FORMAT, Targets},
@@ -211,7 +211,7 @@ pub struct ModelLibrary {
     animations: BTreeMap<String, Option<Arc<mesh::Animation>>>,
     pub animation_refusals: BTreeMap<String, String>,
     rigs: Vec<Arc<Rig>>,
-    geometry_sources: BTreeMap<native::GeometryKey, Arc<viewer_scene_base::mesh_shader::ModelGeometry>>,
+    geometry_sources: BTreeMap<native::GeometryKey, Arc<viewer_gpu::mesh_shader::ModelGeometry>>,
     attachment_refusals: BTreeMap<String, usize>,
     pub failed: BTreeMap<String, String>,
     composing_visual: bool,
@@ -1280,7 +1280,7 @@ impl ModelLibrary {
                 for (_, sub) in shapes
                     .iter()
                     .flat_map(|shape| shape.meshes.iter().map(|sub| (shape.name.as_str(), sub)))
-                    .filter(|(_, sub)| viewer_scene_base::mesh_effect::candidate(sub))
+                    .filter(|(_, sub)| viewer_gpu::mesh_effect::candidate(sub))
                 {
                     if lod == 0 {
                         let mut bone_bounds: BTreeMap<i32, ([f32; 3], [f32; 3])> =
@@ -1930,7 +1930,7 @@ impl ModelField {
 const LEAN: f32 = 0.75;
 
 fn lean(height: f32) -> f32 {
-    (height.max(0.0) * LEAN - viewer_scene_base::line_lod::MARGIN).max(0.0)
+    (height.max(0.0) * LEAN - viewer_gpu::line_lod::MARGIN).max(0.0)
 }
 
 fn reach_bounds<'a>(radius: f32, instances: impl Iterator<Item = &'a ModelInstance>) -> [f32; 4] {
@@ -2114,7 +2114,7 @@ pub struct ModelPass {
     refusals: RefCell<(u64, ActorRefusals)>,
     refused: Cell<u64>,
     cast: Cell<bool>,
-    caster: viewer_scene_base::shadow::CasterId,
+    caster: viewer_gpu::shadow::CasterId,
     revision: u64,
     born: RefCell<Vec<(usize, u32, u32)>>,
     walked: RefCell<WalkedField>,
@@ -2192,7 +2192,7 @@ impl ModelPass {
         &self,
         rectangle: Option<[f32; 4]>,
         offsets: &[f32],
-        into: &mut Vec<viewer_scene_base::actor_motion::Shown>,
+        into: &mut Vec<viewer_gpu::actor_motion::Shown>,
     ) {
         for (group_at, index) in self.field.source_order() {
             let (Some(group), Some(instance)) =
@@ -2209,7 +2209,7 @@ impl ModelPass {
             };
             let (seed, identity) = instance.animation_key();
             let key = (self.drawn_slot(group.mesh), seed, identity);
-            into.push(viewer_scene_base::actor_motion::Shown {
+            into.push(viewer_gpu::actor_motion::Shown {
                 key,
                 at: [
                     instance.position[0] + offset,
@@ -3040,7 +3040,7 @@ impl ModelPass {
             refusals: Default::default(),
             refused: Cell::new(0),
             cast: Cell::new(false),
-            caster: viewer_scene_base::shadow::CasterId::next(),
+            caster: viewer_gpu::shadow::CasterId::next(),
             revision: 0,
             born: RefCell::default(),
             walked: RefCell::default(),
@@ -3594,7 +3594,7 @@ impl ModelPass {
         self.prepare_casters(arena, frame, native)
     }
 
-    pub fn caster_id(&self) -> viewer_scene_base::shadow::CasterId {
+    pub fn caster_id(&self) -> viewer_gpu::shadow::CasterId {
         self.caster
     }
 

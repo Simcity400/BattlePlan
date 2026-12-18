@@ -81,3 +81,9 @@ impl Budget {
         true
     }
 }
+
+pub trait Interleaved {
+    type Placed;
+    fn through(&mut self, province: u32, budget: &mut Budget);
+    fn finish(self, budget: &mut Budget) -> Option<Vec<Self::Placed>>;
+}

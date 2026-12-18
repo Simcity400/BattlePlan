@@ -7,7 +7,7 @@ use viewer_gpu::province_map::{HEIGHT_SCALE, WATER_HEIGHT};
 
 pub(crate) const SHADER: &str = include_str!("unknown_hatch.wgsl");
 
-const CELL: u32 = map_snow::SNOW_MUD_BLOCK;
+const CELL: u32 = map_display_data::SNOW_MUD_BLOCK;
 const PULL: f32 = 0.05;
 const TILE: u32 = SIDE;
 
@@ -375,7 +375,7 @@ impl UnknownHatch {
         shader_pipeline::gpu::stats::write_buffer(queue, blocks_buffer, first, &bytes);
         ring.used += length;
         ring.slot += 1;
-        let mut pass = viewer_scene_base::shader_scene::world_pass(encoder, targets, "unknown snow/mud hatch");
+        let mut pass = viewer_gpu::shader_scene::world_pass(encoder, targets, "unknown snow/mud hatch");
         let pass = &mut pass;
         shader_pipeline::gpu::stats::pipeline();
         pass.set_pipeline(&self.pipeline);

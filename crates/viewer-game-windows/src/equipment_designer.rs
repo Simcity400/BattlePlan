@@ -883,7 +883,7 @@ fn upgrade_stat_lines(data: &EquipmentDesignData, localisation: &Localisation, w
 }
 
 pub struct RenderContext<'a> {
-    pub frames: &'a viewer_playback_support::reader_frames::Frames,
+    pub frames: &'a playback_frames::Frames,
     pub definitions: Option<&'a dataset::definitions::Definitions>,
     pub content: &'a Arc<ResolvedContent>,
     pub layers: &'a ResolvedLayers,

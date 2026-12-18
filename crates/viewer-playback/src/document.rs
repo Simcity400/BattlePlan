@@ -64,7 +64,7 @@ use viewer_buildings::sprawl::{self, Sprawl};
 use viewer_raids::map::intel_icons;
 use viewer_raids::map::raids;
 use viewer_gpu::camera::Camera;
-use viewer_runtime::name_draw::Placements;
+use map_display_data::landscape::Placements;
 use viewer_native_gui::sprites::Batch;
 use viewer_map_icons::labels::{self, LabelContent, LabelReport};
 use viewer_map_text::name_pass::{NameContent, PlacementInputs};
@@ -248,6 +248,7 @@ pub struct Content {
         Option<std::thread::JoinHandle<io::Result<viewer_world::scene::PrebuiltScene>>>,
     >,
     scene: SceneContent,
+    pub counters: Arc<CounterContent>,
     pub combat: Arc<combat::Content>,
     pub counter_content: Arc<viewer_counter_products::map::counter_content::Content>,
 
@@ -3705,7 +3706,7 @@ impl Document {
                     map_defines,
                     assets,
                     border_meshes,
-                    counters,
+                    counters: counters.clone(),
                     radar_centers,
                     map_buildings,
                     building_shrink_distance,
@@ -3735,6 +3736,7 @@ impl Document {
                 naval_region_eligibility,
                 air_order_colors,
                 air_transfer_color,
+                counters,
                 counter_content,
                 combat,
                 visual_mods: visual_mods.map(<[content_reader_layers::content::visual::Choice]>::to_vec),

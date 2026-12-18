@@ -21,7 +21,7 @@ use content_reader_gui::gui::native::{resources, sprites};
 use content_reader_image::native::Decode;
 use shader_pipeline::gpu;
 
-use viewer_scene_base::shader_scene;
+use viewer_gpu::shader_scene;
 use viewer_gpu::{gpu_contract::Targets, province_map::HeightField, textures::{self, ColorSpace}};
 use viewer_runtime::unit_handle::Unit;
 
@@ -67,7 +67,7 @@ impl Assets {
             .map(ToString::to_string)
             .collect();
         let (mut library, shader_defines) =
-            viewer_scene_base::shader_sources::library(layers, map, decode);
+            viewer_gpu::shader_sources::library(layers, map, decode);
         let mut styles = BTreeMap::new();
         let mut orders = BTreeMap::new();
         for name in STYLES {

@@ -39,6 +39,7 @@ use viewer_models::{
     WATER_HEIGHT,
 };
 use viewer_gpu::{camera::Camera, province_admission::{Admission, province_boxes}};
+use viewer_scene_base::mesh_budget::Interleaved;
 use viewer_foundation::{perspective::Vision, tables::{core, rows}};
 
 const FLOATING_HARBOR_ENTITY: &str = "floating_harbor_entity";
@@ -464,7 +465,7 @@ impl BuildingHistory {
     }
 
     fn stream(&mut self, camera: Camera, viewport: [u32; 2]) -> Option<Vec<Placed>> {
-        let visible = camera.visible_ground(viewport, viewer_scene_base::line_lod::MARGIN);
+        let visible = camera.visible_ground(viewport, viewer_gpu::line_lod::MARGIN);
         let inside = match (self.collected, visible) {
             (Some(None), _) => true,
             (Some(Some(rect)), Some(view)) => {
@@ -674,8 +675,10 @@ pub struct BuildingFrame<'a> {
     next: usize,
 }
 
-impl BuildingFrame<'_> {
-    pub fn through(&mut self, province: u32, budget: &mut viewer_scene_base::mesh_budget::Budget) {
+impl Interleaved for BuildingFrame<'_> {
+    type Placed = Placed;
+
+    fn through(&mut self, province: u32, budget: &mut viewer_scene_base::mesh_budget::Budget) {
         let Some(prepared) = &self.prepared else {
             return;
         };
@@ -707,7 +710,7 @@ impl BuildingFrame<'_> {
         }
     }
 
-    pub fn finish(mut self, budget: &mut viewer_scene_base::mesh_budget::Budget) -> Option<Vec<Placed>> {
+    fn finish(mut self, budget: &mut viewer_scene_base::mesh_budget::Budget) -> Option<Vec<Placed>> {
         self.through(u32::MAX, budget);
         self.history.prepared = self.prepared;
         {

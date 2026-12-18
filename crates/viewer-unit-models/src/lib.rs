@@ -1,6 +1,7 @@
 
 pub mod camouflage;
 pub mod equipment_graphics;
+pub mod kept_models;
 pub mod model_labels;
 pub mod model_multi_fallback;
 pub mod model_pick;

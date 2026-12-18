@@ -17,7 +17,7 @@ pub use gui::{
 mod intel_cells;
 pub use intel_cells::{IntelCells, IntelCellsCache};
 
-pub use map_snow::SNOW_MUD_BLOCK;
+pub use map_display_data::SNOW_MUD_BLOCK;
 pub const FOW_BLOCK: u32 = 6;
 pub fn fow_size(map: MapSize) -> [u32; 2] {
     [map.width / FOW_BLOCK, map.height / FOW_BLOCK]

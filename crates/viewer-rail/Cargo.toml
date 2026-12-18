@@ -34,7 +34,7 @@ replay-frame.workspace = true
 shader-pipeline.workspace = true
 viewer-models.workspace = true
 viewer-scene-base.workspace = true
-viewer-terrain.workspace = true
+map-rivers.workspace = true
 
 [lints]
 workspace = true

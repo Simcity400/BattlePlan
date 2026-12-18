@@ -2,6 +2,8 @@ use viewer_foundation::tables::whole_rows;
 use replay_data::{rows::VariantDefinitionRow, rows::WingEquipmentRow, rows::tables};
 use replay_frame::frame::DecodedSource;
 
+pub type Selected = Result<Option<String>, String>;
+
 pub fn primary(rows: &[WingEquipmentRow], wing: u64) -> Option<u64> {
     let mut best: Option<&WingEquipmentRow> = None;
     for row in rows.iter().filter(|row| row.wing == wing) {

@@ -41,7 +41,7 @@ fn fail(reason: impl ToString) -> io::Error {
 }
 
 pub fn load(layers: &ResolvedLayers, map: [u32; 2], decode: Decode) -> io::Result<Arc<Effect>> {
-    let (mut library, defines) = super::shader_sources::library(layers, map, decode);
+    let (mut library, defines) = viewer_gpu::shader_sources::library(layers, map, decode);
     library.load(b"gfx/FX/particle.lua", &defines).map_err(fail)
 }
 

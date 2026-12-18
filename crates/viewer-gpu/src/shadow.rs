@@ -3,14 +3,14 @@ use std::cell::{Cell, RefCell};
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use viewer_gpu::gpu_contract::DEPTH_FORMAT;
+use crate::gpu_contract::DEPTH_FORMAT;
 
 use wgpu;
 
-use viewer_gpu::camera::{Camera, WATER_HEIGHT};
-use viewer_gpu::frame::FrameConstants;
-use viewer_gpu::gpu_contract::extent;
-use viewer_gpu::textures::{Content, Sampled};
+use crate::camera::{Camera, WATER_HEIGHT};
+use crate::frame::FrameConstants;
+use crate::gpu_contract::extent;
+use crate::textures::{Content, Sampled};
 
 pub const DEPTH_MAP_SIZE: u32 = 2048;
 
@@ -225,7 +225,7 @@ impl Screen {
 }
 
 pub fn bytes(size: [u32; 2], screen: Screen) -> u64 {
-    use viewer_gpu::gpu_contract::{pixels, texel_bytes};
+    use crate::gpu_contract::{pixels, texel_bytes};
     let buffers = pixels(screen.size(size)) * (2 * texel_bytes(BUFFER_FORMAT) + texel_bytes(super::shadow_blur::DEPTH_FORMAT));
     buffers + pixels([DEPTH_MAP_SIZE; 2]) * (texel_bytes(DEPTH_MAP_FORMAT) + texel_bytes(DEPTH_FORMAT))
 }

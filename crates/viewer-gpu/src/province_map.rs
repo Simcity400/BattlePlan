@@ -83,9 +83,7 @@ impl ProvinceMap<'_> {
 pub const WATER_HEIGHT: f32 = 9.5;
 pub const HEIGHT_SCALE: f32 = 0.1;
 
-pub fn world_from_pixel(map_height: u32, x: f32, y: f32) -> (f32, f32) {
-    (x, map_height as f32 - 1.0 - y)
-}
+pub use map_display_data::landscape::world_from_pixel;
 
 
 #[derive(Clone, Copy, Debug)]

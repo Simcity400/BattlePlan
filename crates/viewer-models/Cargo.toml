@@ -27,7 +27,6 @@ map-display-data.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
 shader-pipeline.workspace = true
-viewer-scene-base.workspace = true
 
 [lints]
 workspace = true

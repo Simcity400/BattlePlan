@@ -123,6 +123,12 @@ product! {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+pub struct GroupLabels {
+    pub groups: BTreeMap<u32, (u64, Result<String, String>)>,
+    pub others_named: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Placements {
     pub country: Vec<WorldName>,
     pub warnings: Vec<String>,
@@ -791,4 +797,8 @@ impl Product for CountryFacts {
             crate::retained::Retained<crate::identities::CountryKey>,
         > as Product>::schema(schema);
     }
+}
+
+pub fn world_from_pixel(map_height: u32, x: f32, y: f32) -> (f32, f32) {
+    (x, map_height as f32 - 1.0 - y)
 }

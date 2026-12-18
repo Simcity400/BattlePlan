@@ -371,12 +371,9 @@ pub fn dump_png(
                 layers.aircraft_plan.clone(),
                 Continuity::Reset,
             )?;
-            scene.set_unit_models(
-                &device,
-                layers.unit_models,
-                layers.unit_model_field.clone(),
-                true,
-            )?;
+            layers.unit_models.with_set(|set| {
+                scene.set_unit_models(&device, set, layers.unit_model_field.clone(), true)
+            })?;
         }
         if !layers.omitted.orders {
             scene.set_orders(

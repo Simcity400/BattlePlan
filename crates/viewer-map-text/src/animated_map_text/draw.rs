@@ -15,7 +15,7 @@ use shader_pipeline::{
     vertices::Declaration,
 };
 
-use viewer_scene_base::shader_scene;
+use viewer_gpu::shader_scene;
 use viewer_native_gui::native_text::{self, Font, Glyphs, IconSprite, Special};
 
 const STRIDE: usize = 28;

@@ -136,7 +136,7 @@ impl Assets {
             })
             .collect();
         let (mut library, shader_defines) =
-            viewer_scene_base::shader_sources::library(layers, map, decode);
+            viewer_gpu::shader_sources::library(layers, map, decode);
         let effect = library
             .load(b"gfx/FX/text.lua", &shader_defines)
             .map_err(|error| format!("gfx/FX/text.lua: {error}"));

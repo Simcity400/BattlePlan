@@ -21,15 +21,15 @@ fn refuse(pass: &str, reason: impl Into<String>) -> io::Error {
 }
 
 pub fn load(layers: &ResolvedLayers, map: [u32; 2], decode: Decode) -> io::Result<Arc<Effect>> {
-    let (mut library, defines) = viewer_scene_base::shader_sources::library(layers, map, decode);
+    let (mut library, defines) = viewer_gpu::shader_sources::library(layers, map, decode);
     library
         .load(b"gfx/FX/mapname.shader", &defines)
         .map_err(|error| refuse("country names", error))
 }
 
 pub struct Names {
-    pub clock: viewer_scene_base::shader_constants::SurfaceClock,
-    retained: viewer_scene_base::shader_scene::Program,
+    pub clock: viewer_gpu::shader_constants::SurfaceClock,
+    retained: viewer_gpu::shader_scene::Program,
     pass_name: &'static str,
     pipeline: Arc<gpu::Pipeline>,
     stencil_reference: u32,
@@ -160,8 +160,8 @@ impl Names {
         let pipeline = gpu::Cache::default()
             .get_pass(device, &selection, &state, &pass)
             .map_err(|error| refuse(error))?;
-        viewer_scene_base::shader_constants::scene(&pipeline).map_err(|error| refuse(error))?;
-        let retained = viewer_scene_base::shader_scene::Program::new(
+        viewer_gpu::shader_constants::scene(&pipeline).map_err(|error| refuse(error))?;
+        let retained = viewer_gpu::shader_scene::Program::new(
             &selection,
             &retained_vertices,
             &state,
@@ -169,7 +169,7 @@ impl Names {
             &effect.source.depth_stencil(technique),
         );
         Ok(Self {
-            clock: viewer_scene_base::shader_constants::SurfaceClock::scene(&compiled),
+            clock: viewer_gpu::shader_constants::SurfaceClock::scene(&compiled),
             retained,
             pass_name,
             pipeline,
@@ -207,7 +207,7 @@ impl Names {
 
     pub fn retain(
         &self,
-        retained: &mut viewer_scene_base::shader_scene::State,
+        retained: &mut viewer_gpu::shader_scene::State,
         frame: &[u8],
         alpha_offset: [f32; 2],
         page: &gpu::TextureBinding,

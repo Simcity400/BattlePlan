@@ -41,7 +41,7 @@ struct TypeResources {
 
 #[derive(Clone, Copy)]
 pub struct NativeInputs<'a> {
-    pub retained: Option<&'a RefCell<viewer_scene_base::shader_scene::State>>,
+    pub retained: Option<&'a RefCell<viewer_gpu::shader_scene::State>>,
     pub scene: &'a [u8],
     pub grid: &'a [u8],
     pub textures: [&'a wgpu::TextureView; 9],
@@ -245,7 +245,7 @@ impl OrderPass {
                                 &tech,
                                 if mode == Mode::Shadow { 1 } else { samples },
                                 if mode == Mode::Shadow {
-                                    viewer_scene_base::shadow::DEPTH_MAP_FORMAT
+                                    viewer_gpu::shadow::DEPTH_MAP_FORMAT
                                 } else {
                                     SCENE_FORMAT
                                 },

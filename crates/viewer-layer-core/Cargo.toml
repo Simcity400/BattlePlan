@@ -32,7 +32,6 @@ shader-pipeline = { path = "../shader-pipeline" }
 viewer-aircraft = { workspace = true }
 viewer-borders = { workspace = true }
 viewer-buildings = { workspace = true }
-viewer-counters.workspace = true
 viewer-engagements = { workspace = true }
 viewer-foundation = { workspace = true }
 viewer-gpu = { workspace = true }
@@ -44,6 +43,7 @@ viewer-unit-models = { workspace = true }
 viewer-unit-reads = { workspace = true }
 viewer-weather-effects = { workspace = true }
 viewer-world = { workspace = true }
+playback-frames.workspace = true
 
 [lints]
 workspace = true

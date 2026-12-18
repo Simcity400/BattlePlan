@@ -7,7 +7,7 @@ use viewer_gpu::province_map::HeightField;
 
 pub enum SceneInput<'a> {
     WarmTrains(&'a Arc<TrainAssets>),
-    WarmUnitModels(&'a UnitModelAssets),
+    WarmUnitModels(viewer_unit_history::unit_history::ModelSet<'a>),
     WarmAircraft(&'a Arc<AircraftAssets>),
     WarmMapBuildings(&'a MapBuildingAssets),
     WarmBridges(&'a Bridges),
