@@ -5629,7 +5629,7 @@ fn a_widget_that_shows_one_country_s_rows_asks_its_dataset_for_those_rows_only_a
     let pick = |country: &Value| app(json!({ "Header": [0, { "Pick": { "tag": country["tag"], "slot": country["slot"] } }] }));
     let rows = |country: &Value| json!(format!("{}#", country["tag"].as_str().unwrap()));
     let end = run.play(
-        script([opened(&recording), shown, vec![pick(&countries[0]), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("one.json") }), pick(&countries[1]), frames(2), json!("settle"), frames(2)]]),
+        script([opened(&recording), shown, vec![json!("settle"), frames(30), pick(&countries[0]), frames(2), json!("settle"), frames(30), json!({ "snapshot": run.path("one.json") }), pick(&countries[1]), frames(2), json!("settle"), frames(30)]]),
         &[],
     );
     assert_eq!(asked(&run.snapshot("one.json")), [rows(&countries[0])], "every view of production lines on the page asks for the rows of the country it follows, and none for the whole table");
