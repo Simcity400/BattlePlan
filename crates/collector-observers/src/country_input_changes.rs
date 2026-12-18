@@ -814,8 +814,6 @@ fn status_forward(site: usize) -> Option<Forward> {
     }
 }
 
-// These sites are constants at each hook. Only construct and drop the two
-// sets of guards for a site that actually forwards a country change.
 #[inline]
 pub fn forwarded_status(site: usize, first: usize) -> Option<Marks<'static>> {
     status_forward(site).map(|forward| forwarded(forward, first, 0))

@@ -566,7 +566,6 @@ impl File {
     }
 
     fn load_log_block(&self, run: RunId, table: TableId, block: &LogBlockEntry) -> io::Result<Arc<recording_format::LogRows>> {
-        // Several blocks in this table can share one packed extent.
         let key = (run, table, block.first_row);
         let gen_before = self.release_gen.load(Ordering::Acquire);
         if let Some(rows) = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner).get(key) {

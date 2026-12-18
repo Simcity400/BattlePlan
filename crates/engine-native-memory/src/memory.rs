@@ -75,7 +75,6 @@ impl<'a> RecordLayout<'a> {
         self.fields.len()
     }
 
-    /// Half-open source offsets covering all nonempty fields, if representable.
     pub const fn source_envelope(&self) -> Option<(usize, usize)> {
         self.envelope
     }
@@ -374,8 +373,6 @@ pub fn is_canonical_range(addr: usize, len: usize) -> bool {
         return true;
     }
     const LOW_END: usize = 1 << 47;
-    // With a fixed width the common lower-half check folds to one bound.
-    // The upper half ends at usize::MAX, so only wraparound can leave it.
     LOW_END.checked_sub(len).is_some_and(|last| addr <= last)
         || (addr >= !(LOW_END - 1) && addr.checked_add(len - 1).is_some())
 }

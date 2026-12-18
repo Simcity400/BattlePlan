@@ -2241,9 +2241,6 @@ fn allowed_cpus() -> Option<usize> {
 
 fn worker_count_for_topology(available: usize, physical: Option<usize>) -> usize {
     let allowed = available.saturating_sub(2).clamp(1, MAX_WORKERS);
-    // The cached core count fixes the largest team either capture pace can
-    // use. Extra reserves would wake on every hurry and immediately sleep.
-    // Without that topology the pace follows live affinity, which can grow.
     physical.map_or(allowed, |cores| allowed.min(hurried_for_cores(cores)))
 }
 

@@ -1145,9 +1145,6 @@ pub(crate) const OBSERVATION_OVERLAP: &str =
     "Event feed observation overlapped another acquisition";
 
 fn retained() -> bool {
-    // Escaped flights publish retention in the gate word even when they used a
-    // thread slot. Counting live slots here would flush every game thread twice
-    // on the quiet path through each decision pass.
     FAULT.load(Ordering::SeqCst) != 0
         || FLIGHT.load(Ordering::SeqCst) & RETAIN != 0
         || crate::war_provenance::retained()

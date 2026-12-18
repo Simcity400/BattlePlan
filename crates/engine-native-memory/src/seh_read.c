@@ -706,8 +706,6 @@ static __forceinline size_t build_prefetch_offsets(const RecordField *fields,
         size_t start_line = fields[fi].source_offset & ~(size_t)63;
         size_t end_line = (fields[fi].source_offset + len - 1) & ~(size_t)63;
         for (size_t line = start_line; line <= end_line && count < cap; line += 64) {
-            // Most layouts are in source order. Only a backwards step can
-            // require searching earlier lines, even after a previous reversal.
             if (count == 0 || line > highest) {
                 highest = line;
                 out[count++] = line;

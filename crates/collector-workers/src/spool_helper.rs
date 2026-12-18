@@ -203,8 +203,6 @@ impl SpoolHelper {
 
     fn wait(&self, round: Round) -> bool {
         let mut state = self.shared.lock();
-        // The worker claims the borrowed job by setting running under this
-        // same lock. A claimed job must finish before its caller can return.
         if matches!(round, Round::SharedQueue) && !state.running {
             state.job = None;
         }
@@ -328,7 +326,6 @@ mod tests {
 
     #[test]
     fn draining_a_shared_queue_retracts_only_unclaimed_jobs() {
-        // No worker can claim this job before the caller finishes its share.
         let idle = SpoolHelper {
             shared: Arc::default(),
             thread: None,

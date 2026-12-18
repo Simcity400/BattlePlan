@@ -2724,8 +2724,6 @@ impl Captured {
         {
             return None;
         }
-        // A design writer can affect a different shard. Check this shard's unique
-        // designs once, then recheck the global revision after the live reads.
         if !self
             .store
             .variants
@@ -2758,9 +2756,6 @@ impl Captured {
         }
 
         let vtable = engine_sites::at(base, engine_native::ctask_force::VTABLE_RVA)? as u64;
-        // The held tasks were sorted when the preceding capture committed.
-        // Use that order for both gathers. Each ship still has to match its
-        // task and terms below before any row can be republished.
         self.unique_tasks.clear();
         self.unique_night_addrs.clear();
         if self.store.tasks.is_empty() || self.store.tasks.len() > count {
@@ -2816,7 +2811,6 @@ impl Captured {
             {
                 return None;
             }
-            // The fleet certificate already checked this leader's tree.
             if terms.0.leader() != fleet.leader || terms.1 != fleet.certificate.1 {
                 return None;
             }

@@ -16,8 +16,6 @@ impl<K, V, const N: usize> Default for Recent<K, V, N> {
 impl<K: PartialEq, V: Copy, const N: usize> Recent<K, V, N> {
     #[inline]
     pub fn get(&self, key: &K) -> Option<V> {
-        // Inserts fill a prefix until the first wrap. After that every slot is
-        // occupied. Keep the original slot order for duplicate keys.
         for entry in &self.entries {
             let (stored, value) = entry.as_ref()?;
             if stored == key {

@@ -998,8 +998,6 @@ impl FrameWriter {
                     }
                 });
             }
-            // The lanes have joined. The caller owns the entire remaining suffix,
-            // including every table when the hour ran on a single thread.
             for &index in order.iter().skip(next.into_inner()) {
                 commit(index);
             }

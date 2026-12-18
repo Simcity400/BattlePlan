@@ -1796,9 +1796,6 @@ impl Shared {
             }
             let needs_ahead = || {
                 let free = self.frames.free_unparked();
-                // Above the retention threshold a second spare would be evicted
-                // as soon as the spool returned a frame. Still unpark existing
-                // frames and build immediately when the last spare is taken.
                 let can_reuse = self.frames.len() > free;
                 let need_growth = free == 0 || self.frames.live() < crate::frame_pool::SURPLUS_CAP;
                 crate::frame_pool::builds_ahead(free, self.frames.spool_stalled())

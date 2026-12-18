@@ -374,7 +374,6 @@ unsafe extern "system-unwind" fn country_candidate(
 ) -> usize {
     type Original = unsafe extern "system-unwind" fn(usize, usize, usize, usize) -> usize;
     let original: Original = unsafe { std::mem::transmute(ORIGINAL[9].load(Ordering::Acquire)) };
-    // Only the enclosing update keeps a flight across both the call and its return.
     if feed::decisions::in_hourly() && !collector_timing::capture_gate::is_running() {
         let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
         if let Some(count_addr) = header.checked_add(12)

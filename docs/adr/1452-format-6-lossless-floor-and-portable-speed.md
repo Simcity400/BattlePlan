@@ -36,6 +36,10 @@ Bump `recording_format::FORMAT` from 5 to 6 and land the strictly lossless stora
    - Group order and ship work by existing cost estimates and ship count. After a design change, validate the unique designs used in a ship group and recheck the global revision after reading. A failed certificate sends the group through the full reader.
    - Gate `FrameWriter::apply` helper wakeup on `active_work >= 2`, skip `NoForms` double sweeps in `recording-writer`, iterate only dirty `HourLog::present()` tables in `Transposer::hour_streaming`, gate live background compaction on `length - from >= 4 MiB`, gate `!tight` `store.trim_tables()` on `>= 96 MiB`, and gate `recorder-derive-framework` `store.settle()` on actual changes.
 
+The reader identifies a log block by run, table and first row. Two blocks from the same table can occupy different slots of one packed extent. The sparse encoder keeps the smallest candidate found and limits shifted patches to the decoder's 128 MiB output bound.
+
+The worker pool reserves enough readers for either capture pace. The hourly decision update holds a flight across nested calls so detaching the collector waits for the outer return. Calls outside that update hold their own flight. The benchmark reads the writer PID and status location from the active session to account for the process doing the work.
+
 ## Consequences
 
 - Initial 30 s measurements with external weather definitions, before the embedded weather and helper changes:

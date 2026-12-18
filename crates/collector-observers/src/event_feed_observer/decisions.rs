@@ -51,8 +51,6 @@ const DEFERRED_PASSES: usize = 8;
 
 struct PendingPassStack {
     len: usize,
-    // A write flushes the whole open stack, so the flushed passes always
-    // form a prefix. Quiet calls need only push and pop the small descriptors.
     flushed: usize,
     items: [PendingPass; DEFERRED_PASSES],
     anchors: [Option<PassAnchor>; DEFERRED_PASSES],

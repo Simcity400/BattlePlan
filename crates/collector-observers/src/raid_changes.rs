@@ -181,8 +181,6 @@ impl Watches {
         };
         let before = kind();
         let result = original();
-        // A nested repath already dirtied this origin's owner. Still count the
-        // completed refresh so a concurrent route take loses its certificate.
         if !REFRESHING_ORIGIN.get().is_some_and(|r| r.marked.is_some()) {
             let after = kind();
             if before.is_none() || after.is_none() || before != after {

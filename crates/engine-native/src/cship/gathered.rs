@@ -1195,8 +1195,6 @@ impl<M: Memory, F: Served> Memory for GatheredMemory<'_, M, F> {
         let gathered = match (self.fields.bounds(), layout.source_envelope()) {
             (Some((lo, hi)), _) if lo == hi => false,
             (Some((lo, hi)), Some((start, end))) => {
-                // For a half-open overlap the row pointer must be in this
-                // interval. Compute it once even for a whole page of ships.
                 let after = lo.saturating_sub(end);
                 let before = hi.saturating_sub(start);
                 (0..sources.len()).any(|row| {
@@ -1273,8 +1271,6 @@ impl<M: Memory, F: Served> Memory for GatheredMemory<'_, M, F> {
 
 const SWITCHED_BATCH_MAX: usize = 64;
 
-/// Shared by all pages of a fleet or task-force walk. The index identifies
-/// the field, so a read spanning two adjacent fields still uses the source.
 pub struct SwitchedLayout<const N: usize, const END: usize> {
     spans: [(usize, usize); N],
     records: [RecordField; N],

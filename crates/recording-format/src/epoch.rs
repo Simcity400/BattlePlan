@@ -910,7 +910,6 @@ impl Prior {
             }
             let mut part = Bytes::new(raw_chunk);
             let flags = part.u8()?;
-            // Format 6 assigns all eight bits. Validate the combinations below.
             if flags & DELTA_NUMS != 0 && flags & VARINT_NUMS == 0 {
                 return Err(Refused::damaged("an epoch's snapshot", "uses delta flag without varint"));
             }
@@ -2870,7 +2869,6 @@ fn encode_sparse_patch(prev: &[u8], next: &[u8], fbm_slice: &[u8], scratch: &mut
     if prev.len() >= 16 && (16..=MAX_VDICT_BYTES).contains(&next.len()) && limit >= 24
         && (scratch.best_buf.bytes.is_empty() || limit.saturating_mul(8) > next.len())
     {
-        // A shifted patch must fit the same output limit enforced by apply_sparse_patch.
         let mut best: Option<(usize, usize, usize, usize)> = None;
         for p_off in 0..=5usize {
             if p_off + 8 > prev.len() {

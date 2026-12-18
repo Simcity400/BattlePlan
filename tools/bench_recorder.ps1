@@ -736,11 +736,9 @@ function Read-JsonSafe([string]$Path) {
                 $se = $recErrTask.GetAwaiter().GetResult()
                 throw "battleplan-cli.exe dev record exited early (code $($recProc.ExitCode)): stdout=$so stderr=$se"
             }
-            # The recording session identifies its writer across CLI and app versions.
             if (Test-Path -LiteralPath $activePath -PathType Leaf) {
                 $active = Read-JsonSafe $activePath
                 if (!$active.session_dir -or !$active.recorder_pid) { continue }
-                # Keep the local output path for PowerShell cmdlets, which reject extended drive paths.
                 $sessionName = [IO.Path]::GetFileName($active.session_dir)
                 $statusPath = Join-Path $recOutDir "sessions\$sessionName\status.json"
                 $st = Read-JsonSafe $statusPath
@@ -819,7 +817,6 @@ function Read-JsonSafe([string]$Path) {
             $now = $clockReader.Sample()
             if ($now -and $now.hour -ge $ThroughHour) { break }
             if ($now -and $now.hour -gt $clkStart.hour) {
-                # Shorten only the final polling interval to match campaign lengths on busy hosts.
                 $elapsedMs = ([Diagnostics.Stopwatch]::GetTimestamp() - $qpcStart) * 1000.0 / [Diagnostics.Stopwatch]::Frequency
                 $msPerHour = $elapsedMs / ($now.hour - $clkStart.hour)
                 $remainingMs = ($ThroughHour - $now.hour) * $msPerHour
@@ -834,7 +831,6 @@ function Read-JsonSafe([string]$Path) {
         if ($gp.PeakWsMb -gt $gameOsPeakWsMb) { $gameOsPeakWsMb = $gp.PeakWsMb }
         if ($recProc) {
             if ($recProc.HasExited) { throw 'battleplan-cli.exe dev record exited during measurement!' }
-            # Compaction can leave a small tail at detach even after a large backlog.
             $snapshot = Read-JsonSafe $statusPath
             if ($null -ne $snapshot.spool_bytes -and $snapshot.spool_bytes -gt $spoolPeakBytes) {
                 $spoolPeakBytes = [long]$snapshot.spool_bytes

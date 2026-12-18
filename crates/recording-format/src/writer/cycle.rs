@@ -1017,7 +1017,6 @@ impl Laying<'_, '_> {
                         }
                     }
 
-                    // Same-table Pack: group unbundled Role::Final epochs (all Bytes columns + remaining Numbers)
                     let mut pack_items: Vec<(usize, Loc, ColumnKind, u64)> = Vec::new();
                     for (pidx, (col, _, page)) in pages.iter().enumerate() {
                         if col_tail[*col] || closed != Role::Final {

@@ -418,8 +418,6 @@ impl Table {
             &entry.calls[index]
         };
         let previous = bump(count, shared, 1);
-        // Count and label every call. Only sampled calls need the original's
-        // elapsed time and the counters used to publish it.
         let sample = (previous & (family.period() - 1) == 0 || forced())
             .then(|| Sample::start(&entry.samples[index], shared, returning));
         Span {
