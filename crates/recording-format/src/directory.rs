@@ -459,6 +459,7 @@ pub struct KeyBlockEntry {
     pub first: Ordinal,
     pub count: u32,
     pub extent: Extent,
+    pub slot: Option<u16>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -468,6 +469,7 @@ pub struct LogBlockEntry {
     pub first: Hour,
     pub last: Hour,
     pub extent: Extent,
+    pub slot: Option<u16>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1193,10 +1195,18 @@ fn write_key_block(out: &mut Out, block: &KeyBlockEntry) {
     out.varint(u64::from(block.first));
     out.varint(u64::from(block.count));
     block.extent.write(out);
+    out.varint(block.slot.map_or(0, |s| u64::from(s) + 1));
 }
 
 fn read_key_block(bytes: &mut Bytes<'_>) -> Result<KeyBlockEntry, Refused> {
-    Ok(KeyBlockEntry { first: bytes.varint_u32()?, count: bytes.varint_u32()?, extent: Extent::read(bytes)? })
+    let first = bytes.varint_u32()?;
+    let count = bytes.varint_u32()?;
+    let extent = Extent::read(bytes)?;
+    let slot = match bytes.varint_u32()? {
+        0 => None,
+        n => Some(u16::try_from(n - 1).map_err(|_| Refused::damaged("a key block", "names a pack slot out of range"))?),
+    };
+    Ok(KeyBlockEntry { first, count, extent, slot })
 }
 
 fn write_log_block(out: &mut Out, block: &LogBlockEntry) {
@@ -1205,10 +1215,20 @@ fn write_log_block(out: &mut Out, block: &LogBlockEntry) {
     out.zigzag(i64::from(block.first));
     out.zigzag(i64::from(block.last));
     block.extent.write(out);
+    out.varint(block.slot.map_or(0, |s| u64::from(s) + 1));
 }
 
 fn read_log_block(bytes: &mut Bytes<'_>) -> Result<LogBlockEntry, Refused> {
-    Ok(LogBlockEntry { first_row: bytes.varint()?, rows: bytes.varint_u32()?, first: bytes.hour()?, last: bytes.hour()?, extent: Extent::read(bytes)? })
+    let first_row = bytes.varint()?;
+    let rows = bytes.varint_u32()?;
+    let first = bytes.hour()?;
+    let last = bytes.hour()?;
+    let extent = Extent::read(bytes)?;
+    let slot = match bytes.varint_u32()? {
+        0 => None,
+        n => Some(u16::try_from(n - 1).map_err(|_| Refused::damaged("a log block", "names a pack slot out of range"))?),
+    };
+    Ok(LogBlockEntry { first_row, rows, first, last, extent, slot })
 }
 
 fn write_amend(out: &mut Out, amend: &AmendEntry) {

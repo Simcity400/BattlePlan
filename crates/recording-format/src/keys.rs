@@ -6,9 +6,12 @@ use crate::envelope::{SectionKind, open_section, section};
 use crate::ids::{Key, Ordinal};
 use crate::refused::Refused;
 
-pub(crate) fn write_keys_split(keys: &[Key], out: &mut Out) {
+const KEY_ROTS: [u32; 5] = [0, 1, 8, 16, 24];
+
+fn split_lane_mask(keys: &[Key], rot: u32) -> u8 {
     let mut mask = 0u8;
-    for &key in keys {
+    for &raw in keys {
+        let key = raw.rotate_right(rot);
         if (key as u32) != 0 {
             mask |= 1;
         }
@@ -25,17 +28,57 @@ pub(crate) fn write_keys_split(keys: &[Key], out: &mut Out) {
             break;
         }
     }
-    out.u8(mask);
-    let mut deltas = Vec::with_capacity(keys.len());
+    mask
+}
+
+fn split_encoded_size(keys: &[Key], rot: u32, mask: u8) -> usize {
+    let mut total = 0usize;
     for lane in 0..4u32 {
         if (mask & (1u8 << lane)) == 0 {
             continue;
         }
         let shift = lane * 32;
+        let mut prev = 0u32;
+        let mut lane_bytes = 0usize;
+        for &raw in keys {
+            let word = (raw.rotate_right(rot) >> shift) as u32;
+            let d = i64::from(word.wrapping_sub(prev) as i32);
+            prev = word;
+            let zz = ((d << 1) ^ (d >> 63)) as u64;
+            lane_bytes += Out::varint_len(zz);
+        }
+        total += lane_bytes + Out::varint_len(lane_bytes as u64);
+    }
+    total
+}
+
+pub(crate) fn write_keys_split(keys: &[Key], out: &mut Out) {
+    let mut best_rot_idx = 0u8;
+    let mut best_mask = split_lane_mask(keys, 0);
+    if keys.len() >= 4 && (best_mask & !1u8) != 0 {
+        let mut best_size = split_encoded_size(keys, 0, best_mask);
+        for (idx, &rot) in KEY_ROTS.iter().enumerate().skip(1) {
+            let mask = split_lane_mask(keys, rot);
+            let size = split_encoded_size(keys, rot, mask);
+            if size < best_size {
+                best_size = size;
+                best_rot_idx = idx as u8;
+                best_mask = mask;
+            }
+        }
+    }
+    let rot = KEY_ROTS[usize::from(best_rot_idx)];
+    out.u8((best_rot_idx << 4) | best_mask);
+    let mut deltas = Vec::with_capacity(keys.len());
+    for lane in 0..4u32 {
+        if (best_mask & (1u8 << lane)) == 0 {
+            continue;
+        }
+        let shift = lane * 32;
         deltas.clear();
         let mut prev = 0u32;
-        for &key in keys {
-            let word = (key >> shift) as u32;
+        for &raw in keys {
+            let word = (raw.rotate_right(rot) >> shift) as u32;
             deltas.push(i64::from(word.wrapping_sub(prev) as i32));
             prev = word;
         }
@@ -50,10 +93,13 @@ pub(crate) fn read_keys_split(
     keys: &mut Vec<Key>,
     what: &'static str,
 ) -> Result<(), Refused> {
-    let mask = bytes.u8()?;
-    if (mask & !0x0F) != 0 {
+    let header = bytes.u8()?;
+    let rot_idx = usize::from(header >> 4);
+    if rot_idx >= KEY_ROTS.len() {
         return Err(Refused::damaged(what, "holds an unknown key lane mask"));
     }
+    let rot = KEY_ROTS[rot_idx];
+    let mask = header & 0x0F;
     if mask == 0 {
         if unique && count > 1 {
             return Err(Refused::damaged(what, "holds duplicate zero keys"));
@@ -80,6 +126,11 @@ pub(crate) fn read_keys_split(
             let word = prev.wrapping_add(step as u32);
             prev = word;
             *dst |= u128::from(word) << shift;
+        }
+    }
+    if rot != 0 {
+        for dst in &mut keys[start..] {
+            *dst = dst.rotate_left(rot);
         }
     }
     Ok(())

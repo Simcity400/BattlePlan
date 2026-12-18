@@ -48,6 +48,10 @@ pub trait Forms: Send {
 
     fn set_finalizing(&mut self, _finalizing: bool) {}
 
+    fn is_noop(&self) -> bool {
+        false
+    }
+
     fn supports_batch(&self) -> bool {
         false
     }
@@ -79,6 +83,10 @@ pub trait Forms: Send {
 pub struct NoForms;
 
 impl Forms for NoForms {
+    fn is_noop(&self) -> bool {
+        true
+    }
+
     fn begin_run(&mut self, _begin: &RunBegin<'_>, _tables: &mut FormTables<'_>) -> io::Result<()> {
         Ok(())
     }

@@ -38,6 +38,10 @@ static int copy_fault(EXCEPTION_POINTERS *ep, const unsigned char *src,
 static __forceinline void copy_other_bytes(unsigned char *dst,
                                           const unsigned char *src, size_t len) {
     if (len >= 16) {
+        if (len == 16) {
+            _mm_storeu_si128((__m128i *)dst, _mm_loadu_si128((const __m128i *)src));
+            return;
+        }
         if (len <= 32) {
             __m128i head = _mm_loadu_si128((const __m128i *)src);
             __m128i tail = _mm_loadu_si128((const __m128i *)(src + len - 16));
@@ -152,6 +156,12 @@ static __forceinline void copy_bytes(unsigned char *dst,
         memcpy(dst, src, 8);
     } else if (len == 4) {
         memcpy(dst, src, 4);
+    } else if (len == 16) {
+        _mm_storeu_si128((__m128i *)dst, _mm_loadu_si128((const __m128i *)src));
+    } else if (len == 1) {
+        *dst = *src;
+    } else if (len == 2) {
+        memcpy(dst, src, 2);
     } else {
         copy_other_bytes(dst, src, len);
     }
@@ -162,6 +172,16 @@ int seh_guarded_copy8(unsigned char *dst, const unsigned char *src) {
         memcpy(dst, src, 8);
         return 1;
     } __except (copy_fault(GetExceptionInformation(), src, 8, dst)
+                    ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        return 0;
+    }
+}
+
+int seh_guarded_copy16(unsigned char *dst, const unsigned char *src) {
+    __try {
+        _mm_storeu_si128((__m128i *)dst, _mm_loadu_si128((const __m128i *)src));
+        return 1;
+    } __except (copy_fault(GetExceptionInformation(), src, 16, dst)
                     ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
         return 0;
     }
@@ -677,6 +697,7 @@ static __forceinline size_t build_prefetch_offsets(const RecordField *fields,
                                                    size_t field_count,
                                                    size_t *out, size_t cap) {
     size_t count = 0;
+    size_t highest = 0;
     for (size_t fi = 0; fi < field_count && count < cap; ++fi) {
         size_t len = fields[fi].len;
         if (len == 0) {
@@ -685,15 +706,17 @@ static __forceinline size_t build_prefetch_offsets(const RecordField *fields,
         size_t start_line = fields[fi].source_offset & ~(size_t)63;
         size_t end_line = (fields[fi].source_offset + len - 1) & ~(size_t)63;
         for (size_t line = start_line; line <= end_line && count < cap; line += 64) {
-            int seen = 0;
-            for (size_t j = 0; j < count; ++j) {
-                if (out[j] == line) {
-                    seen = 1;
-                    break;
-                }
-            }
-            if (!seen) {
+            if (count == 0 || line > highest) {
+                highest = line;
                 out[count++] = line;
+            } else if (line < highest) {
+                size_t j = 0;
+                while (j < count && out[j] != line) {
+                    ++j;
+                }
+                if (j == count) {
+                    out[count++] = line;
+                }
             }
             if (line > SIZE_MAX - 64) {
                 break;

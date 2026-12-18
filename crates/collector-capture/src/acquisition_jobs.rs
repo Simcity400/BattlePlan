@@ -1353,10 +1353,6 @@ pub(crate) static VARIANT_DRAIN_TICKS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
 impl Job {
-    fn callback_help(&self) -> bool {
-        self.role().callback_help()
-    }
-
     pub(crate) fn worker_only(&self) -> bool {
         match self {
             Self::ChildFronts(request) => request.plans.child_fronts_allocate(),
@@ -3804,7 +3800,6 @@ impl Pool {
                 run,
             )
         }?;
-        executor.set_callback_help(Job::callback_help);
         executor.set_on_completed(presentation::completed);
         executor.reserve_worker_slots(WORKER_ONLY_JOBS)?;
         let executor = Arc::new(executor);

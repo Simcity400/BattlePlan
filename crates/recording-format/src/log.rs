@@ -9,8 +9,9 @@ const VALUE: u8 = State::Value as u8;
 const LOG_NUM_PACKED: u8 = 0;
 const LOG_NUM_VARINT: u8 = 1;
 const LOG_NUM_DELTA: u8 = 2;
+const LOG_NUM_SCALED_BIT: u8 = 0x80;
 
-fn write_log_numbers(out: &mut Out, numbers: &[i64], allow_delta: bool) {
+fn write_log_numbers_inner(out: &mut Out, numbers: &[i64], allow_delta: bool, flag_bit: u8) {
     let packed_len = Out::pack_signed_size(numbers);
     let varint_len = Out::zigzag_varint_size(numbers);
     let varint_total = varint_len + Out::varint_len(varint_len as u64);
@@ -24,35 +25,113 @@ fn write_log_numbers(out: &mut Out, numbers: &[i64], allow_delta: bool) {
         let delta_len = Out::zigzag_varint_size(&deltas);
         let delta_total = delta_len + Out::varint_len(delta_len as u64);
         if delta_total < varint_total && delta_total < packed_len {
-            out.u8(LOG_NUM_DELTA);
+            out.u8(LOG_NUM_DELTA | flag_bit);
             out.pack_zigzag_varint(&deltas);
             return;
         }
     }
     if varint_total < packed_len {
-        out.u8(LOG_NUM_VARINT);
+        out.u8(LOG_NUM_VARINT | flag_bit);
         out.pack_zigzag_varint(numbers);
     } else {
-        out.u8(LOG_NUM_PACKED);
+        out.u8(LOG_NUM_PACKED | flag_bit);
         out.pack_signed(numbers);
     }
 }
 
+fn log_numbers_size(numbers: &[i64], allow_delta: bool) -> usize {
+    let packed_len = Out::pack_signed_size(numbers);
+    let varint_len = Out::zigzag_varint_size(numbers);
+    let mut best = packed_len.min(varint_len + Out::varint_len(varint_len as u64));
+    if allow_delta && numbers.len() >= 4 {
+        let mut prev = 0i64;
+        let mut dl = 0usize;
+        for &v in numbers {
+            let d = v.wrapping_sub(prev);
+            prev = v;
+            let zz = ((d << 1) ^ (d >> 63)) as u64;
+            dl += Out::varint_len(zz);
+        }
+        best = best.min(dl + Out::varint_len(dl as u64));
+    }
+    best
+}
+
+fn write_log_numbers(out: &mut Out, numbers: &[i64], allow_delta: bool) {
+    if allow_delta
+        && let Some((base, scale)) = crate::epoch::affine_scale_of(numbers)
+    {
+        let raw_cost = log_numbers_size(numbers, allow_delta);
+        let base_i128 = i128::from(base);
+        let scale_i128 = i128::from(scale);
+        let mut scaled = Vec::with_capacity(numbers.len());
+        let mut fits = true;
+        for &v in numbers {
+            match i64::try_from((i128::from(v) - base_i128) / scale_i128) {
+                Ok(q) => scaled.push(q),
+                Err(_) => {
+                    fits = false;
+                    break;
+                }
+            }
+        }
+        if fits {
+            let zz_base = ((base << 1) ^ (base >> 63)) as u64;
+            let hdr_cost = Out::varint_len(zz_base) + Out::varint_len(scale);
+            if hdr_cost + log_numbers_size(&scaled, allow_delta) < raw_cost {
+                let mode_pos = out.bytes.len();
+                out.u8(0);
+                out.zigzag(base);
+                out.varint(scale);
+                let inner_pos = out.bytes.len();
+                write_log_numbers_inner(out, &scaled, allow_delta, LOG_NUM_SCALED_BIT);
+                let mode = out.bytes.remove(inner_pos);
+                out.bytes[mode_pos] = mode;
+                return;
+            }
+        }
+    }
+    write_log_numbers_inner(out, numbers, allow_delta, 0);
+}
+
 fn read_log_numbers(bytes: &mut Bytes<'_>, count: usize, out: &mut Vec<i64>, what: &'static str) -> Result<(), Refused> {
-    match bytes.u8()? {
-        LOG_NUM_PACKED => bytes.unpack_signed(count, out),
-        LOG_NUM_VARINT => bytes.unpack_zigzag_varint(count, out),
+    let raw_mode = bytes.u8()?;
+    let scaled = (raw_mode & LOG_NUM_SCALED_BIT) != 0;
+    let mode = raw_mode & !LOG_NUM_SCALED_BIT;
+    let affine = if scaled {
+        let base = bytes.zigzag()?;
+        let scale = bytes.varint()?;
+        if scale <= 1 {
+            return Err(Refused::damaged(what, "holds an invalid affine scale"));
+        }
+        Some((i128::from(base), i128::from(scale)))
+    } else {
+        None
+    };
+    let start = out.len();
+    match mode {
+        LOG_NUM_PACKED => bytes.unpack_signed(count, out)?,
+        LOG_NUM_VARINT => bytes.unpack_zigzag_varint(count, out)?,
         LOG_NUM_DELTA => {
             bytes.unpack_zigzag_varint(count, out)?;
             let mut prev = 0i64;
-            for v in out.iter_mut() {
+            for v in &mut out[start..] {
                 prev = prev.wrapping_add(*v);
                 *v = prev;
             }
-            Ok(())
         }
-        _ => Err(Refused::damaged(what, "names an unknown number encoding")),
+        _ => return Err(Refused::damaged(what, "names an unknown number encoding")),
     }
+    if let Some((base, scale)) = affine {
+        for v in &mut out[start..] {
+            *v = i128::from(*v)
+                .checked_mul(scale)
+                .and_then(|p| base.checked_add(p))
+                .and_then(|r| i64::try_from(r).ok())
+                .ok_or_else(|| Refused::damaged(what, "scaled log number overflows i64"))?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

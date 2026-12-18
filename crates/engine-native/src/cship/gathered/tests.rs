@@ -66,6 +66,40 @@ fn model_comparison_excludes_only_organisation_inputs_and_requires_complete_obse
 }
 
 #[test]
+fn switched_pages_keep_field_boundaries_and_faults_when_switching_rows() {
+    static LAYOUT: SwitchedLayout<3, 20> = SwitchedLayout::new([(0, 4), (4, 4), (12, 8)]);
+    let bytes = std::array::from_fn::<_, 60, _>(|i| i as u8);
+    let slice = SliceMemory { base: IMAGE, bytes: &bytes };
+    let ships = [IMAGE, IMAGE + 20, IMAGE + 40];
+    let mut batch = SwitchedBatch::new(&LAYOUT);
+    assert!(batch.gather(&slice, &ships));
+    for completed in 0..=9 {
+        batch.total_copied = completed;
+        for row in [1, 0, 2] {
+            let pointer = ships[row];
+            let Some(remaining) = completed.checked_sub(row * 3) else {
+                assert!(!batch.select(pointer));
+                continue;
+            };
+            assert!(batch.select(pointer));
+            let mut reference = Object::<3>::gather(&slice, pointer, LAYOUT.spans);
+            reference.completed = remaining.min(3);
+            for offset in 0..=20 {
+                for len in 0..=9 {
+                    let address = pointer + offset;
+                    let expected = reference.lookup(&LAYOUT.spans, address, len);
+                    match (expected, batch.lookup(address, len)) {
+                        (Lookup::Served(a), Lookup::Served(b)) => assert_eq!(a, b),
+                        (Lookup::Failed, Lookup::Failed) | (Lookup::Source, Lookup::Source) => {}
+                        _ => panic!("prefix {completed}, row {row}, offset {offset}, len {len}"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn worker_power_fields_invalidate_variant_reuse_without_widening_ordinary_gathers() {
     let pointer = 0x1000;
     let mut bytes = vec![0; 0x2000];

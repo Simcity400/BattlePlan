@@ -35,10 +35,14 @@ static ORIGINAL: [AtomicUsize; SITES] = [const { AtomicUsize::new(0) }; SITES];
 static DAILY_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static DAILY_FLIGHTS: collector_primitives::asymmetric::FlightGate =
     collector_primitives::asymmetric::FlightGate::new(0);
+#[derive(Clone, Copy)]
+struct OriginRefresh {
+    origin: usize,
+    marked: Option<Target>,
+}
+
 std::thread_local! {
-    static REFRESHING_ORIGIN: Cell<Option<usize>> = const { Cell::new(None) };
-    static REFRESHING_ORIGIN_OWNER: Cell<Option<(usize, Result<Option<u32>, raid_mutations::Unreadable>)>> =
-        const { Cell::new(None) };
+    static REFRESHING_ORIGIN: Cell<Option<OriginRefresh>> = const { Cell::new(None) };
 }
 
 const VER_SITES: usize = 0;
@@ -161,7 +165,7 @@ impl Watches {
     ) -> R {
         struct Flight<'a> {
             _guard: collector_primitives::asymmetric::FlightGuard<'a>,
-            previous_origin: Option<usize>,
+            previous_origin: Option<OriginRefresh>,
         }
         impl Drop for Flight<'_> {
             fn drop(&mut self) {
@@ -170,19 +174,21 @@ impl Watches {
         }
         let _flight = Flight {
             _guard: self.origin_flights.0.enter(true),
-            previous_origin: REFRESHING_ORIGIN.with(|current| current.replace(Some(origin))),
+            previous_origin: REFRESHING_ORIGIN.replace(Some(OriginRefresh {
+                origin,
+                marked: None,
+            })),
         };
         let before = kind();
         let result = original();
-        let after = kind();
-        drop(self.notify(
-            ORIGIN_ROUTE_SITE,
+        if !REFRESHING_ORIGIN.get().is_some_and(|r| r.marked.is_some()) {
+            let after = kind();
             if before.is_none() || after.is_none() || before != after {
-                target()
-            } else {
-                Target::Nothing
-            },
-        ));
+                drop(self.notify(ORIGIN_ROUTE_SITE, target()));
+                return result;
+            }
+        }
+        self.origin_calls.increment(0);
         result
     }
 
@@ -308,6 +314,7 @@ fn target(receiver: Receiver, first: usize, second: usize, third: usize) -> Targ
     target_in(&memory, receiver, first, second, third)
 }
 
+#[inline(always)]
 fn target_in(
     memory: &impl Memory,
     receiver: Receiver,
@@ -328,32 +335,29 @@ fn target_in(
         }
         Receiver::EveryCountry => Target::EverySite,
         Receiver::Route | Receiver::RouteSender | Receiver::OriginRoute => {
-            let (receiver, first) = if matches!(receiver, Receiver::Route) {
-                REFRESHING_ORIGIN
-                    .with(Cell::get)
-                    .filter(|origin| {
-                        origin.checked_add(engine_resources::cresource_origin::DELIVERY_ROUTE)
-                            == Some(first)
-                    })
-                    .map_or((receiver, first), |origin| (Receiver::OriginRoute, origin))
-            } else {
-                (receiver, first)
-            };
-            if matches!(receiver, Receiver::OriginRoute)
-                && let Some((cached_origin, cached)) = REFRESHING_ORIGIN_OWNER.with(Cell::get)
-                && cached_origin == first
-            {
-                return match cached {
-                    Ok(Some(raw)) => Target::Route(Some(raw as usize)),
-                    Ok(None) => Target::Nothing,
-                    Err(raid_mutations::Unreadable) => Target::Route(None),
-                };
-            }
-            match raid_mutations::route_country(memory, receiver, first, second) {
+            let route = |receiver, first| match raid_mutations::route_country(
+                memory, receiver, first, second,
+            ) {
                 Ok(Some(raw)) => Target::Route(Some(raw as usize)),
                 Ok(None) => Target::Nothing,
                 Err(raid_mutations::Unreadable) => Target::Route(None),
+            };
+            if matches!(receiver, Receiver::Route)
+                && let Some(mut refresh) = REFRESHING_ORIGIN.get()
+                && refresh
+                    .origin
+                    .checked_add(engine_resources::cresource_origin::DELIVERY_ROUTE)
+                    == Some(first)
+            {
+                if let Some(marked) = refresh.marked {
+                    return marked;
+                }
+                let owner = route(Receiver::OriginRoute, refresh.origin);
+                refresh.marked = Some(owner);
+                REFRESHING_ORIGIN.set(Some(refresh));
+                return owner;
             }
+            route(receiver, first)
         }
         Receiver::EveryRoute => Target::EveryRoute,
         _ => match raid_mutations::state(memory, receiver, first, third) {
@@ -718,22 +722,10 @@ unsafe extern "system" fn refresh_origin_trade_route(
     let original: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
         unsafe { std::mem::transmute(ORIGINAL[ORIGIN_ROUTE_SITE].load(Ordering::Acquire)) };
     let memory = unsafe { LiveMemory::new() };
-    let cached_owner = raid_mutations::route_country(&memory, Receiver::OriginRoute, first, second);
-    struct OwnerGuard(Option<(usize, Result<Option<u32>, raid_mutations::Unreadable>)>);
-    impl Drop for OwnerGuard {
-        fn drop(&mut self) {
-            REFRESHING_ORIGIN_OWNER.with(|slot| slot.set(self.0));
-        }
-    }
-    let _owner_guard = OwnerGuard(REFRESHING_ORIGIN_OWNER.with(|slot| slot.replace(Some((first, cached_owner)))));
     WATCHES.refresh_origin(
         first,
         || raid_mutations::origin_route_kind(&memory, first),
-        || match cached_owner {
-            Ok(Some(raw)) => Target::Route(Some(raw as usize)),
-            Ok(None) => Target::Nothing,
-            Err(raid_mutations::Unreadable) => Target::Route(None),
-        },
+        || target_in(&memory, Receiver::OriginRoute, first, second, third),
         || timing.original(|| unsafe { original(first, second, third, fourth) }),
     )
 }
@@ -1215,6 +1207,7 @@ mod tests {
         let unrelated = unrelated.as_ptr() as usize;
         for repath in [false, true] {
             let kind = Cell::new(Some(2));
+            let before = watches.origin_calls.total(0);
             assert_eq!(
                 watches.refresh_origin(
                     origin,
@@ -1240,7 +1233,8 @@ mod tests {
                 123
             );
             assert_eq!(take(&watches, Family::Routes), (epoch, vec![11]));
-            assert_eq!(REFRESHING_ORIGIN.with(Cell::get), None);
+            assert_eq!(watches.origin_calls.total(0), before + 1);
+            assert!(REFRESHING_ORIGIN.get().is_none());
             assert_eq!(target(Receiver::Route, route, 0, 0), Target::Route(Some(6)));
         }
     }
@@ -1259,15 +1253,15 @@ mod tests {
                         200,
                         || Some(2),
                         || unreachable!(),
-                        || assert_eq!(REFRESHING_ORIGIN.with(Cell::get), Some(200)),
+                        || assert_eq!(REFRESHING_ORIGIN.get().unwrap().origin, 200),
                     );
-                    assert_eq!(REFRESHING_ORIGIN.with(Cell::get), Some(100));
+                    assert_eq!(REFRESHING_ORIGIN.get().unwrap().origin, 100);
                     panic!("synthetic original unwinds");
                 },
             );
         }));
         assert!(result.is_err());
-        assert_eq!(REFRESHING_ORIGIN.with(Cell::get), None);
+        assert!(REFRESHING_ORIGIN.get().is_none());
         assert_eq!(take(&watches, Family::Routes), (epoch, vec![]));
     }
 

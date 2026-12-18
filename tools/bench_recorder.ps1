@@ -5,6 +5,7 @@ param(
     [string]$Manifest = '',
     [ValidateSet('baseline', 'record')][string]$Mode = 'record',
     [int]$Seconds = 30,
+    [int]$ThroughHour = 0,
     [int]$WarmupSeconds = 4,
     [ValidateRange(0, 4)][int]$Speed = 4,
     [string]$Tag = '',
@@ -606,15 +607,6 @@ function Get-ProcCpuSeconds([int]$ProcessId) {
     }
 }
 
-function Find-StatusJson([string]$OutDir) {
-    $sessions = Join-Path $OutDir 'sessions'
-    if (-not (Test-Path -LiteralPath $sessions)) { return $null }
-    $found = Get-ChildItem -LiteralPath $sessions -Filter 'status.json' -Recurse -ErrorAction SilentlyContinue |
-        Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
-    if ($found) { return $found.FullName }
-    return $null
-}
-
 function Read-JsonSafe([string]$Path) {
     for ($i = 0; $i -lt 20; $i++) {
         try {
@@ -736,6 +728,7 @@ function Read-JsonSafe([string]$Path) {
         Write-Host "[$Tag] Started battleplan-cli.exe dev record PID=$($recProc.Id), waiting for attach..."
 
         $attachDeadline = [DateTime]::UtcNow.AddSeconds(120)
+        $activePath = Join-Path $recOutDir 'active.json'
         $attached = $false
         while ([DateTime]::UtcNow -lt $attachDeadline) {
             if ($recProc.HasExited) {
@@ -743,10 +736,14 @@ function Read-JsonSafe([string]$Path) {
                 $se = $recErrTask.GetAwaiter().GetResult()
                 throw "battleplan-cli.exe dev record exited early (code $($recProc.ExitCode)): stdout=$so stderr=$se"
             }
-            $statusPath = Find-StatusJson $recOutDir
-            if ($statusPath) {
+            if (Test-Path -LiteralPath $activePath -PathType Leaf) {
+                $active = Read-JsonSafe $activePath
+                if (!$active.session_dir -or !$active.recorder_pid) { continue }
+                $sessionName = [IO.Path]::GetFileName($active.session_dir)
+                $statusPath = Join-Path $recOutDir "sessions\$sessionName\status.json"
                 $st = Read-JsonSafe $statusPath
                 if ($st -and $st.state -eq 'recording') {
+                    $writerPid = [int]$active.recorder_pid
                     $attached = $true
                     break
                 }
@@ -756,6 +753,7 @@ function Read-JsonSafe([string]$Path) {
         if (-not $attached) {
             throw 'Collector did not reach state=recording within 120s.'
         }
+        Write-Host "[$Tag] Measuring recorder PID=$writerPid"
         Write-Host "[$Tag] Collector attached and recording! status=$statusPath"
     }
 
@@ -777,7 +775,7 @@ function Read-JsonSafe([string]$Path) {
 
     $sysStart = [BenchSysCpuTimes]::Read()
     $gameCpuStart = Get-ProcCpuSeconds $gamePid
-    $recCpuStart = if ($recProc) { Get-ProcCpuSeconds $recProc.Id } else { $null }
+    $recCpuStart = if ($recProc) { Get-ProcCpuSeconds $writerPid } else { $null }
     $clkStart = $clockReader.Sample()
     $qpcStart = [Diagnostics.Stopwatch]::GetTimestamp()
     $statusStartDest = Join-Path $runDir 'status_start.json'
@@ -795,7 +793,12 @@ function Read-JsonSafe([string]$Path) {
         }
     }
 
-    Write-Host "[$Tag] Measuring for ${Seconds}s from hour=$($clkStart.hour)..."
+    if ($ThroughHour -gt 0) {
+        if ($ThroughHour -le $clkStart.hour) { throw 'ThroughHour must be after the warmup.' }
+        Write-Host "[$Tag] Measuring through game hour $ThroughHour from $($clkStart.hour) for up to ${Seconds}s..."
+    } else {
+        Write-Host "[$Tag] Measuring for ${Seconds}s from hour=$($clkStart.hour)..."
+    }
     if ($Mode -eq 'baseline') {
         $mods = (Get-Process -Id $gamePid).Modules | Where-Object { $_.ModuleName -ieq 'collector.dll' }
         if ($mods) { throw "Baseline contaminated: collector.dll is loaded in PID $gamePid!" }
@@ -804,11 +807,23 @@ function Read-JsonSafe([string]$Path) {
     $recPeakMb = 0.0
     $recPeakPrivateMb = 0.0
     $recOsPeakWsMb = 0.0
+    $spoolPeakBytes = $null
     $gamePeakMb = 0.0
     $gamePeakPrivateMb = 0.0
     $gameOsPeakWsMb = 0.0
     while ([DateTime]::UtcNow -lt $endAt) {
-        Start-Sleep -Milliseconds 1000
+        $delayMs = 1000
+        if ($ThroughHour -gt 0) {
+            $now = $clockReader.Sample()
+            if ($now -and $now.hour -ge $ThroughHour) { break }
+            if ($now -and $now.hour -gt $clkStart.hour) {
+                $elapsedMs = ([Diagnostics.Stopwatch]::GetTimestamp() - $qpcStart) * 1000.0 / [Diagnostics.Stopwatch]::Frequency
+                $msPerHour = $elapsedMs / ($now.hour - $clkStart.hour)
+                $remainingMs = ($ThroughHour - $now.hour) * $msPerHour
+                $delayMs = [math]::Max(10.0, [math]::Min(1000.0, $remainingMs / 2))
+            }
+        }
+        Start-Sleep -Milliseconds $delayMs
         $gp = Get-ProcCpuSeconds $gamePid
         if (-not $gp) { throw "Game process $gamePid exited during measurement!" }
         if ($gp.WsMb -gt $gamePeakMb) { $gamePeakMb = $gp.WsMb }
@@ -816,7 +831,11 @@ function Read-JsonSafe([string]$Path) {
         if ($gp.PeakWsMb -gt $gameOsPeakWsMb) { $gameOsPeakWsMb = $gp.PeakWsMb }
         if ($recProc) {
             if ($recProc.HasExited) { throw 'battleplan-cli.exe dev record exited during measurement!' }
-            $rp = Get-ProcCpuSeconds $recProc.Id
+            $snapshot = Read-JsonSafe $statusPath
+            if ($null -ne $snapshot.spool_bytes -and $snapshot.spool_bytes -gt $spoolPeakBytes) {
+                $spoolPeakBytes = [long]$snapshot.spool_bytes
+            }
+            $rp = Get-ProcCpuSeconds $writerPid
             if ($rp) {
                 if ($rp.WsMb -gt $recPeakMb) { $recPeakMb = $rp.WsMb }
                 if ($rp.PrivateMb -gt $recPeakPrivateMb) { $recPeakPrivateMb = $rp.PrivateMb }
@@ -828,7 +847,7 @@ function Read-JsonSafe([string]$Path) {
     $qpcEnd = [Diagnostics.Stopwatch]::GetTimestamp()
     $clkEnd = $clockReader.Sample()
     $gameCpuEnd = Get-ProcCpuSeconds $gamePid
-    $recCpuEnd = if ($recProc) { Get-ProcCpuSeconds $recProc.Id } else { $null }
+    $recCpuEnd = if ($recProc) { Get-ProcCpuSeconds $writerPid } else { $null }
     $sysEnd = [BenchSysCpuTimes]::Read()
 
     if ($clkEnd.paused -eq 0) {
@@ -884,7 +903,7 @@ function Read-JsonSafe([string]$Path) {
         $recTimedOut = $true
         $waitEnd = [DateTime]::UtcNow.AddMilliseconds(120000)
         while ([DateTime]::UtcNow -lt $waitEnd) {
-            $rpFin = Get-ProcCpuSeconds $recProc.Id
+            $rpFin = Get-ProcCpuSeconds $writerPid
             if ($rpFin) {
                 if ($rpFin.WsMb -gt $recFinalizePeakWsMb) { $recFinalizePeakWsMb = $rpFin.WsMb }
                 if ($rpFin.PrivateMb -gt $recFinalizePeakPrivateMb) { $recFinalizePeakPrivateMb = $rpFin.PrivateMb }
@@ -917,6 +936,9 @@ function Read-JsonSafe([string]$Path) {
 
     if ($hoursAdvanced -le 0) {
         throw "Game clock did not advance during measurement (start=$($clkStart.hour), end=$($clkEnd.hour))."
+    }
+    if ($ThroughHour -gt 0 -and $clkEnd.hour -lt $ThroughHour) {
+        throw "Measurement timed out at hour $($clkEnd.hour) before reaching $ThroughHour."
     }
     if ($Mode -eq 'record') {
         $stStartObj = Read-JsonSafe $statusStartDest
@@ -964,6 +986,7 @@ function Read-JsonSafe([string]$Path) {
         rec_peak_ws_mb = $recPeakMb
         rec_peak_private_mb = $recPeakPrivateMb
         rec_os_peak_ws_mb = $recOsPeakWsMb
+        spool_sampled_peak_bytes = $spoolPeakBytes
         rec_finalize_peak_ws_mb = if ($recFinalizePeakWsMb -gt 0) { $recFinalizePeakWsMb } else { $null }
         rec_finalize_peak_private_mb = if ($recFinalizePeakPrivateMb -gt 0) { $recFinalizePeakPrivateMb } else { $null }
         sys_busy_cores = [math]::Round($sysBusyCores, 3)
