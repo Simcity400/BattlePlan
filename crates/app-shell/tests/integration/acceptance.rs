@@ -5622,7 +5622,18 @@ fn a_widget_that_shows_one_country_s_rows_asks_its_dataset_for_those_rows_only_a
         rows.dedup();
         rows
     };
-    let shown = vec![app(json!({ "Pages": { "Show": "economy" } })), frames(2), json!("settle"), frames(2)];
+    let shown = vec![
+        app(json!({ "Pages": { "Show": "economy" } })),
+        app(json!({ "Pages": "Edit" })),
+        app(json!({ "Pages": "Picker" })),
+        app(json!({ "Pages": { "Add": { "kind": "production-lines", "view": "default" } } })),
+        app(json!({ "Pages": { "Add": { "kind": "military-factory-spending", "view": "parts" } } })),
+        app(json!({ "Pages": "Back" })),
+        app(json!({ "Pages": "Done" })),
+        frames(2),
+        json!("settle"),
+        frames(2),
+    ];
     let first = run.play(script([opened(&recording), shown.clone(), vec![json!("settle"), frames(30)]]), &[]);
     let countries: Vec<Value> = first["countries"]["list"].as_array().cloned().unwrap_or_default();
     assert!(countries.len() >= 2, "the recording names two countries to follow: {countries:?}");
