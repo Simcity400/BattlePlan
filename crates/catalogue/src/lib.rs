@@ -56,6 +56,10 @@ pub fn views() -> impl Iterator<Item = &'static View> {
     all.into_iter()
 }
 
+pub fn read_by_rows(dataset: &str) -> bool {
+    BATCHES.iter().flat_map(|b| b.views.iter()).flat_map(|view| view.reads).any(|read| read.dataset.name == dataset && read.params.iter().any(|(_, param)| matches!(param, views::Param::Owned(_))))
+}
+
 static BY_KIND: std::sync::LazyLock<std::collections::HashMap<&'static str, Vec<&'static View>>> = std::sync::LazyLock::new(|| {
     let mut by_kind: std::collections::HashMap<&'static str, Vec<&'static View>> = std::collections::HashMap::new();
     for view in BATCHES.iter().flat_map(|b| b.views.iter().copied()) {

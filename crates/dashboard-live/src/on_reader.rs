@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -5,6 +6,7 @@ use std::time::Instant;
 use dataset::stream::Kind;
 use dataset::{Facts, Instance, Registration, Seed, State};
 use recorder_forms::back::{self, Asked, Assembled, Followed, FormCache, Formed, FormedRead, Route, Rows, Work};
+use recorder_forms::rows::{FormRows, Prefixed};
 use recording::{ColumnId, Interest, Keys, Line, Reader, Revision, RunId};
 
 use crate::live::{ANOTHER_LINE, Answer, Ask, At, Frontier, Generation, NOT_LIVE, Place, Refusal, UNREADABLE};
@@ -18,6 +20,7 @@ pub struct Counts {
     pub forms_cached: u64,
     pub forms_incremental: u64,
     pub forms_full: u64,
+    pub forms_by_rows: u64,
     pub form_rows_resolved: u64,
     pub work: Work,
 }
@@ -31,6 +34,7 @@ struct Counting {
     forms_cached: AtomicU64,
     forms_incremental: AtomicU64,
     forms_full: AtomicU64,
+    forms_by_rows: AtomicU64,
     form_rows_resolved: AtomicU64,
     work: Mutex<Work>,
 }
@@ -54,7 +58,10 @@ struct KeptForm {
     cache: Option<FormCache>,
     tick: u64,
     bytes: usize,
+    picked: Option<Arc<Prefixed>>,
 }
+
+type RowsFiles = Mutex<HashMap<String, Option<Arc<FormRows>>>>;
 
 struct WeakForm {
     instance: Instance,
@@ -160,6 +167,8 @@ pub struct OnReader {
     counting: Counting,
     walks: crate::walked::Walks,
     kept: Mutex<Kept>,
+    rows: Arc<RowsFiles>,
+    rows_in: Option<std::path::PathBuf>,
     release_gen: AtomicU64,
 }
 
@@ -226,8 +235,18 @@ impl OnReader {
             counting: Counting::default(),
             walks: crate::walked::Walks::default(),
             kept: Mutex::new(Kept::default()),
+            rows: Arc::new(RowsFiles::default()),
+            rows_in: None,
             release_gen: AtomicU64::new(0),
         }
+    }
+
+    pub fn keeping_rows_in(self, folder: Option<std::path::PathBuf>) -> Self {
+        Self { rows_in: folder, ..self }
+    }
+
+    pub fn keeping_rows_of(self, other: &OnReader) -> Self {
+        Self { rows: Arc::clone(&other.rows), rows_in: other.rows_in.clone(), ..self }
     }
 
     pub fn standings(&self, table: recording::TableId, from: i32, through: i32, generation: &Generation) -> Result<recording::Standings, recording::Refusal> {
@@ -288,6 +307,28 @@ impl OnReader {
         drop(kept);
         self.walks.clear_walks();
         self.facts.scripted.release_caches();
+    }
+
+    fn picked(&self, decl: &'static recorder_forms::decl::Decl, registration: Registration, instance: &Instance, prefix: &str) -> Option<Arc<Prefixed>> {
+        let held = self.kept.lock().unwrap_or_else(PoisonError::into_inner).formed.iter().find(|entry| entry.instance == *instance).and_then(|entry| entry.picked.clone());
+        held.or_else(|| self.form_rows(decl, registration, instance)?.prefixed(prefix).ok().map(Arc::new))
+    }
+
+    pub fn rows_kept(&self, instance: &Instance) -> Option<bool> {
+        self.rows.lock().unwrap_or_else(PoisonError::into_inner).get(&recorder_forms::form_name(instance)).map(Option::is_some)
+    }
+
+    fn form_rows(&self, decl: &'static recorder_forms::decl::Decl, registration: Registration, instance: &Instance) -> Option<Arc<FormRows>> {
+        let name = recorder_forms::form_name(instance);
+        let mut held = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(kept) = held.get(&name) {
+            return kept.clone();
+        }
+        let dir = self.rows_in.as_deref()?;
+        let forms = back::form_ids(&self.reader, registration, &name).ok()?;
+        let kept = recorder_forms::rows::held(&self.reader, &Generation::new(0), &self.line, forms, decl, registration, &name, dir).map(Arc::new);
+        held.insert(name, kept.clone());
+        kept
     }
 
     pub fn clear_all_caches(&self) {
@@ -434,6 +475,7 @@ impl OnReader {
             forms_cached: self.counting.forms_cached.load(Ordering::Relaxed),
             forms_incremental: self.counting.forms_incremental.load(Ordering::Relaxed),
             forms_full: self.counting.forms_full.load(Ordering::Relaxed),
+            forms_by_rows: self.counting.forms_by_rows.load(Ordering::Relaxed),
             form_rows_resolved: self.counting.form_rows_resolved.load(Ordering::Relaxed),
             work: *self.counting.work.lock().unwrap_or_else(PoisonError::into_inner),
         }
@@ -724,7 +766,14 @@ impl OnReader {
                 Err(said) => Err(before_stopped(hour, &said)),
             }
         });
-        let formed: Vec<(usize, Result<Formed, recording::Refusal>)> = forms.iter().map(|&(position, decl, registration)| (position, back::plan_form(&mut batch, &self.reader, &self.line, &reading, decl, registration, &asks[at[position]].instance))).collect();
+        let formed: Vec<(usize, Result<Formed, recording::Refusal>)> = forms
+            .iter()
+            .map(|&(position, decl, registration)| {
+                let ask = &asks[at[position]];
+                let picked = ask.instance.rows().and_then(|prefix| self.picked(decl, registration, &ask.instance, prefix));
+                (position, back::plan_form(&mut batch, &self.reader, &self.line, &reading, decl, registration, &ask.instance, picked))
+            })
+            .collect();
         let planned_tables = countries_plan.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, Rows::tables_planned)
             + other_plan.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, Rows::tables_planned)
             + formed.iter().filter(|(_, f)| f.is_ok()).count() as u64;
@@ -877,7 +926,7 @@ impl OnReader {
         }
         let run_forms = |formed_reads: Vec<(usize, Result<FormedRead, recording::Refusal>)>, countries_state: &mut Option<Arc<State>>, lazy_countries: Option<&LazyCountries>| -> Vec<(usize, Result<(Arc<State>, crate::live::Standing), Refusal>)> {
             let mut form_out: Vec<(usize, Result<(Arc<State>, crate::live::Standing), Refusal>)> = Vec::new();
-            type PendingForm = (Vec<usize>, Instance, FormedRead, Option<(Arc<State>, FormCache, i32)>, Option<Arc<State>>);
+            type PendingForm = (Vec<usize>, Instance, FormedRead, Option<(Arc<State>, FormCache, i32)>, Option<Arc<State>>, Option<Arc<Prefixed>>);
             let mut to_assemble: Vec<PendingForm> = Vec::new();
             let mut countries_digest = countries_state.as_deref().map(back::countries_identity_digest);
             {
@@ -899,8 +948,10 @@ impl OnReader {
                             let mut prev_for_inc: Option<(Arc<State>, FormCache, i32)> = None;
                             let mut prev_state_for_dedup: Option<Arc<State>> = None;
                             if lazy_countries.is_none() {
+                                let by_rows = read.picked().is_some();
                                 let matched = kept.formed.iter_mut().find(|entry| {
                                     entry.instance == *instance
+                                        && entry.picked.is_some() == by_rows
                                         && entry.run == run
                                         && entry.standing == standing
                                         && (!read.uses_identities() || !self.facts.identities.changes_in(entry.hour.min(hour), entry.hour.max(hour)))
@@ -919,7 +970,8 @@ impl OnReader {
                                         prev_for_inc = Some((Arc::clone(&entry.state), cache, entry.hour));
                                     }
                                 } else if let Some(weak) = kept.weak_formed.iter_mut().find(|entry| {
-                                    entry.instance == *instance
+                                    !by_rows
+                                        && entry.instance == *instance
                                         && entry.run == run
                                         && entry.standing == standing
                                         && (!entry.has_varying || entry.hour == hour)
@@ -935,7 +987,8 @@ impl OnReader {
                                     continue;
                                 }
                             }
-                            to_assemble.push((vec![position], instance.clone(), read, prev_for_inc, prev_state_for_dedup));
+                            let picked = read.picked();
+                            to_assemble.push((vec![position], instance.clone(), read, prev_for_inc, prev_state_for_dedup, picked));
                         }
                     }
                 }
@@ -943,7 +996,7 @@ impl OnReader {
             if !to_assemble.is_empty() {
                 let tables = self.tables;
                 let countries_ref = countries_state.as_deref();
-                let results = self.reader.spread(to_assemble, |(positions, instance, read, prev, prev_dedup)| {
+                let results = self.reader.spread(to_assemble, |(positions, instance, read, prev, prev_dedup, picked)| {
                     let needs = read.needs_countries();
                     let res = tables
                         .run(|| {
@@ -963,7 +1016,7 @@ impl OnReader {
                             };
                             (state, cache, standing)
                         });
-                    (positions, instance, needs, res)
+                    (positions, instance, needs, res, picked)
                 });
                 if let Some(lazy) = lazy_countries {
                     countries_digest = lazy.wait_digest();
@@ -974,7 +1027,7 @@ impl OnReader {
                 let formed_cache_cap = kept.formed_cache_cap;
                 kept.tick += 1;
                 let tick = kept.tick;
-                for (positions, instance, needs, res) in results {
+                for (positions, instance, needs, res, picked) in results {
                     let res = match res {
                         Ok((state, cache, standing)) => {
                             if cache.last_incremental() {
@@ -983,6 +1036,7 @@ impl OnReader {
                                 self.counting.forms_full.fetch_add(1, Ordering::Relaxed);
                             }
                             self.counting.form_rows_resolved.fetch_add(cache.last_rows_resolved(), Ordering::Relaxed);
+                            self.counting.forms_by_rows.fetch_add(u64::from(picked.is_some()), Ordering::Relaxed);
                             if allow_commit {
                                 let digest = needs.then_some(countries_digest).flatten();
                                 let has_varying = cache.has_varying();
@@ -991,6 +1045,7 @@ impl OnReader {
                                 if bytes <= formed_cap {
                                     kept.weak_formed.retain(|entry| entry.instance != instance);
                                     if let Some(entry) = kept.formed.iter_mut().find(|entry| entry.instance == instance) {
+                                        entry.picked = picked;
                                         entry.revision = reading.revision;
                                         entry.run = run;
                                         entry.hour = hour;
@@ -1014,9 +1069,10 @@ impl OnReader {
                                             cache: held_cache,
                                             tick,
                                             bytes,
+                                            picked,
                                         });
                                     }
-                                } else {
+                                } else if instance.rows().is_none() {
                                     kept.formed.retain(|entry| entry.instance != instance);
                                     kept.push_weak_formed(WeakForm {
                                         instance,
@@ -1053,7 +1109,7 @@ impl OnReader {
                         let Some(idx) = victim else { break };
                         let evicted = kept.formed.swap_remove(idx);
                         total_bytes = total_bytes.saturating_sub(evicted.bytes);
-                        if Arc::strong_count(&evicted.state) > 1 {
+                        if evicted.instance.rows().is_none() && Arc::strong_count(&evicted.state) > 1 {
                             kept.push_weak_formed(WeakForm {
                                 instance: evicted.instance,
                                 revision: evicted.revision,

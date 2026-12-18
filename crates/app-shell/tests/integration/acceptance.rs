@@ -5611,3 +5611,38 @@ fn a_widget_showing_two_views_stacks_them_in_its_tile_by_weight_under_one_header
     let headers = labels(&probe).into_iter().filter(|label| label.starts_with("Configure ")).count();
     assert_eq!(headers, 1, "one header carries the widget's controls; the stacked view has none of its own");
 }
+
+#[test]
+fn a_widget_that_shows_one_country_s_rows_asks_its_dataset_for_those_rows_only_and_asks_again_when_the_country_changes() {
+    app_shell::install();
+    let run = Run::new("rows-asked");
+    let recording = run.recording("campaign");
+    let asked = |snapshot: &Value| -> Vec<Value> {
+        let mut rows: Vec<Value> = snapshot["dashboard"]["sources"].as_array().unwrap().iter().filter(|source| source["instance"] == "production.lines").map(|source| source["rows"].clone()).collect();
+        rows.dedup();
+        rows
+    };
+    let shown = vec![
+        app(json!({ "Pages": { "Show": "economy" } })),
+        app(json!({ "Pages": "Edit" })),
+        app(json!({ "Pages": "Picker" })),
+        app(json!({ "Pages": { "Add": { "kind": "production-lines", "view": "default" } } })),
+        app(json!({ "Pages": { "Add": { "kind": "military-factory-spending", "view": "parts" } } })),
+        app(json!({ "Pages": "Back" })),
+        app(json!({ "Pages": "Done" })),
+        frames(2),
+        json!("settle"),
+        frames(2),
+    ];
+    let first = run.play(script([opened(&recording), shown.clone(), vec![json!("settle"), frames(30)]]), &[]);
+    let countries: Vec<Value> = first["countries"]["list"].as_array().cloned().unwrap_or_default();
+    assert!(countries.len() >= 2, "the recording names two countries to follow: {countries:?}");
+    let pick = |country: &Value| app(json!({ "Header": [0, { "Pick": { "tag": country["tag"], "slot": country["slot"] } }] }));
+    let rows = |country: &Value| json!(format!("{}#", country["tag"].as_str().unwrap()));
+    let end = run.play(
+        script([opened(&recording), shown, vec![json!("settle"), frames(30), pick(&countries[0]), frames(2), json!("settle"), frames(30), json!({ "snapshot": run.path("one.json") }), pick(&countries[1]), frames(2), json!("settle"), frames(30)]]),
+        &[],
+    );
+    assert_eq!(asked(&run.snapshot("one.json")), [rows(&countries[0])], "every view of production lines on the page asks for the rows of the country it follows, and none for the whole table");
+    assert_eq!(asked(&end), [rows(&countries[1])], "and for the other country's rows once that one is followed");
+}

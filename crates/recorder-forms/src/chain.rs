@@ -182,7 +182,7 @@ pub(crate) fn pack_row_with(out: &mut Vec<u8>, key: &str, name_key_bytes: Option
     *out = w.bytes;
 }
 
-pub(crate) enum RawNameKey {
+pub enum RawNameKey {
     Inline { buf: [u8; 32], len: u8 },
     Heap(Box<[u8]>),
 }
