@@ -3328,8 +3328,6 @@ impl Shell {
             app_state::frame::Frames::Open { placement, popover: app_state::frame::Popover::View, .. } => Some(*placement),
             _ => None,
         });
-        // Advance before laying out edit controls so their outlines and the
-        // dashboard below them use the same rectangle on every frame.
         for glide in self.glides.values_mut() {
             if glide.held.is_none() && glide.drawn != glide.to {
                 glide.advance(self.chrome.layout_glide((self.time - glide.since) as f32));

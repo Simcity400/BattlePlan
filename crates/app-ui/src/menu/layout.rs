@@ -290,8 +290,6 @@ pub fn lay_out(nodes: &[Node], bounds: Bounds, text: &Text<'_>, offsets: &dyn Fn
             let offset_across = if sideways { offsets(across_id(id)).clamp(0.0, (across - l.size.width).max(0.0)) } else { 0.0 };
             shift[at] = -offset;
             shift_x[at] = -offset_across;
-            // The outer menu has padding for focus rings. Clip only the edges
-            // with more content to scroll through, leaving nested lists bounded.
             let mut view = rect;
             if node.parent == Some(0) && let Some(outer) = clip {
                 if !sideways {

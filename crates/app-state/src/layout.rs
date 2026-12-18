@@ -1082,7 +1082,6 @@ impl Room {
     }
 
     pub fn stops(self, others: &[Cell]) -> Vec<Share> {
-        // Keep placement precision independent of how many whole widgets fit.
         let across = self.across();
         let columns = match across {
             1 => 1,
@@ -1309,8 +1308,6 @@ pub(crate) fn arrange(draft: &[Placement], visible: &[Placement], id: PlacementI
     if to == from {
         return None;
     }
-    // Exchange the saved slots by identity. Different desktop widths can
-    // occupy identical slots in a wrapped row.
     let at = draft.iter().position(|p| p.id == id)?;
     if from.w == to.w && from.h == to.h
         && let Some(other) = visible.iter().find(|p| p.cell == to)
@@ -1330,7 +1327,6 @@ pub(crate) fn arrange(draft: &[Placement], visible: &[Placement], id: PlacementI
     let mut next = visible.to_vec();
     next.iter_mut().find(|p| p.id == id)?.cell = to;
     let next = settle(next, id);
-    // Compaction can reorder the vector without moving any widget.
     let moved = next.iter().any(|p| !visible.iter().any(|old| old.id == p.id && old.cell == p.cell));
     moved.then_some(next)
 }

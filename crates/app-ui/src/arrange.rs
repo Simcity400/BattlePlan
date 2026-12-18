@@ -227,8 +227,6 @@ fn card(ui: &mut Ui, kit: &Kit, app: &App, spot: &Spot, placement: &Placement, g
     let response = held.response();
     crate::access::edit_node(&held, &format!("{MOVE_OR_RESIZE} “{title}”"), Some(&placed_at(placement.cell)), false);
     drop(held);
-    // The header owns drags. Buttons registered above it take clicks while
-    // egui waits for the pointer to cross its normal drag threshold.
     let mut header = spot.rect;
     header.set_height(kit.bar.min(header.height()));
     let grip = interactive(ui, Id::new((GRIP, id.0)), header, egui::Sense::click_and_drag(), region);
@@ -378,7 +376,6 @@ fn drag_geometry(grid: &Grid, cells: &[Cell], held: Held, moved: Vec2, resizing:
     let base = grid.rect(cell);
     let previous = grid.rect(held.target);
     let right = grid.origin.x + grid.page.width;
-    // A new stop must be closer by one gutter before the preview changes.
     let keep = |at: f32, old: f32, new: f32| (at - old).abs() <= (at - new).abs() + grid.page.metrics.gap;
     if resizing {
         let minimum = grid.rect(Cell { w: grid.page.reach(cells, cell.x, 0.0), h: rows, ..cell });
@@ -411,8 +408,6 @@ fn drag_geometry(grid: &Grid, cells: &[Cell], held: Held, moved: Vec2, resizing:
 }
 
 fn swap_target(grid: &Grid, cells: &[Cell], from: Cell, nearest: Cell, at: egui::Pos2) -> Cell {
-    // Crossing a row of interchangeable slots should move just the two cards.
-    // Keep the finer column stops when the destination is free.
     let rect = grid.rect(nearest);
     let mut best = from;
     let mut occupied = false;
@@ -491,13 +486,9 @@ fn edit_spot(ui: &mut Ui, kit: &Kit, app: &App, spots: &[Spot], mut grid: Grid, 
     let held = drawn.iter().find_map(|(id, state)| state.live.map(|live| (*id, live, state.cell)));
     let covered: Vec<_> = drawn.iter().map(|(id, state)| (*id, state.live.unwrap_or(state.shown))).collect();
     dots(&painter, kit, &grid, &grid_cells(&draft), &covered);
-    // Focus, reveal and drag strokes extend into the existing dashboard gutter.
-    // Only the painter needs that room. Hit testing and edge scrolling use the viewport.
     painter.set_clip_rect(ui.clip_rect().expand2(Vec2::new(0.0, grid.page.metrics.gap)));
     let revealed = revealing(ui, kit, &grid, &rects);
     let radius = kit.radius(scene_style::RadiusRole::Panel);
-    // During a swap or undo, the other widget's border can pass through
-    // the focused widget until both arrive in their new slots.
     let front = held.map(|(id, rect, _)| (id, rect)).or_else(|| drawn.iter().find(|(_, state)| state.focused).map(|(id, state)| (*id, state.shown)));
     let mut shapes: Vec<egui::Shape> = Vec::new();
     for (id, state) in &drawn {
