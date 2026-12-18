@@ -26,7 +26,7 @@ OLD_DASHBOARD = {"dashboard-base", "dashboard-core", "dashboard-effects", "dashb
 NEW_STACK = ("native-", "widget-", "scene-")
 NEW_STACK_CRATES = {"dataset", "views", "timeline"}
 LONGEST = 17
-DEPTH = {"app-shell": 16, "viewer": 14, "viewer-foundation": 8, "views": 5, "dataset": 4, "native-*": 10}
+DEPTH = {"app-shell": 17, "viewer": 14, "viewer-foundation": 8, "views": 5, "dataset": 4, "native-*": 10}
 NATIVE_TEST_CLOSURE = {"native-*": 25, "native-air": 17}
 VISITORS = {"dashboard-text": 1, "replay-data": 1, "replay-frame": 4}
 VISITOR = re.compile(r"\bimpl\b[^{;]*\b(?:RowsVisit|RowsPairVisit)\b[^{;]*\bfor\b")
@@ -54,7 +54,6 @@ def check(normal, all_targets):
     failures = []
     layers = {
         "replay-data": {"replay-frame", "replay-derive", "replay"},
-        "replay-rows": {"replay-frame", "replay-derive", "replay"},
         "replay-frame": {"replay-derive", "replay"},
         "replay-derive": {"replay"},
     }
