@@ -17,6 +17,7 @@ pub mod log;
 pub mod marks;
 pub mod read_at;
 pub mod refused;
+pub mod rows;
 pub mod scan;
 pub mod spatial;
 pub mod standing;
