@@ -964,13 +964,16 @@ unsafe extern "system-unwind" fn add_hq_manpower(
     third: usize,
     fourth: usize,
 ) -> usize {
+    let original: NativeFunction =
+        unsafe { std::mem::transmute(ORIGINAL[HQ_MANPOWER_SITE].load(Ordering::Acquire)) };
+    if (second as i32) <= 0 && !collector_timing::capture_gate::is_running() {
+        return unsafe { original(first, second, third, fourth) };
+    }
     let timing = collector_timing::hook_timing::enter(
         collector_timing::hook_timing::Family::TemplateChanges,
     );
     let notification =
         ManuallyDrop::new(((second as i32) > 0).then(|| WATCHES.notify(first, HQ_MANPOWER_SITE)));
-    let original: NativeFunction =
-        unsafe { std::mem::transmute(ORIGINAL[HQ_MANPOWER_SITE].load(Ordering::Acquire)) };
     let result = timing.original(|| unsafe { original(first, second, third, fourth) });
     drop(ManuallyDrop::into_inner(notification));
     result

@@ -442,7 +442,7 @@ impl<S: Sink> HourWriter<S> {
             return Err(invalid(format!("hour {hour} is written where hour {} is next", open.at.next)));
         }
         let at = open.at;
-        let check_period = if self.tight_memory { 12 } else { 6 };
+        let check_period = if self.tight_memory { 24 } else { 48 };
         if hour == at.first || (hour - at.first) % check_period == 0 {
             self.refresh_memory_pressure();
         }
@@ -478,6 +478,13 @@ impl<S: Sink> HourWriter<S> {
             if buffered >= self.batch_hours {
                 batch_due = true;
             }
+        } else if self.forms.is_noop() {
+            {
+                let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("file_writer"), engine_allocation::labels::Kind::Seal);
+                self.file.end_hour(at.run, hour)?;
+            }
+            let open = self.open.as_mut().expect("open run checked");
+            open.at.next = hour + 1;
         } else {
             {
                 let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("file_writer"), engine_allocation::labels::Kind::Seal);
@@ -634,6 +641,7 @@ impl<S: Sink> HourWriter<S> {
         self.flush_forms_batch()?;
         if let Some(open) = &self.open
             && !self.batched()
+            && self.tight_memory
         {
             let run = open.at.run;
             self.file.flush_open_runs(run, 0)?;

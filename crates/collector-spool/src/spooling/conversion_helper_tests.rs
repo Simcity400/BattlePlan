@@ -184,7 +184,6 @@ fn the_conversion_helpers_reproduce_single_thread_conversion_whatever_the_plan()
                 let (split, costs) = convert(Some(HelperSplit {
                     helpers: collector_workers::spool_helper::Helpers {
                         pool: &pool,
-                        backlogged: helpers % 2 == 0,
                     },
                     plan,
                 }));

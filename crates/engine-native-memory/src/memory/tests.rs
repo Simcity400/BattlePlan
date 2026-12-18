@@ -605,7 +605,7 @@ fn native_copy_widths_stop_at_exact_page_boundaries_and_keep_field_prefixes() {
         assert!(!memory.copy(crossing, &mut exact[1..1 + width]));
         assert_eq!(exact[0], 0xa5);
         assert!(exact[1 + width..].iter().all(|&byte| byte == 0xa5));
-        if matches!(width, 4 | 8) {
+        if matches!(width, 4 | 8 | 16) {
             for (address, expected) in [(valid, 1), (valid - 1, 1), (crossing, 0)] {
                 exact.fill(0xa5);
                 let result = unsafe {
@@ -618,6 +618,12 @@ fn native_copy_widths_stop_at_exact_page_boundaries_and_keep_field_prefixes() {
                 assert_eq!(exact[0], 0xa5);
                 assert!(exact[1 + width..].iter().all(|&byte| byte == 0xa5));
             }
+        }
+        if width == 16 {
+            for address in [valid, valid - 1] {
+                assert_eq!(read::<[u8; 16]>(&memory, address), Some([0x6d; 16]));
+            }
+            assert_eq!(read::<[u8; 16]>(&memory, crossing), None);
         }
         if width == 4 {
             for address in [valid, valid - 1] {

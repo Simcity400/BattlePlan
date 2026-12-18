@@ -821,6 +821,8 @@ impl FrameWriter {
             let quiet_streak = Disjoint::new(quiet_streak);
             let freeze_thaws = Disjoint::new(freeze_thaws);
             let wall_slots = Disjoint::new(walls);
+            let parallel = lanes.count() > 1
+                && hours.iter().filter(|hour| hour.prepared.is_some()).nth(1).is_some();
             let hours = Disjoint::new(hours);
             let shared = Disjoint::new(shared);
             let slices = Disjoint::new(slices);
@@ -986,7 +988,7 @@ impl FrameWriter {
                     *wall = 0;
                 }
             };
-            if lanes.count() > 1 {
+            if parallel {
                 lanes.run(&|| {
                     while lanes.proceeds() {
                         let Some(&index) = order.get(next.fetch_add(1, Ordering::Relaxed)) else {
@@ -996,7 +998,7 @@ impl FrameWriter {
                     }
                 });
             }
-            while let Some(&index) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
+            for &index in order.iter().skip(next.into_inner()) {
                 commit(index);
             }
         }

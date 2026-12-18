@@ -35,10 +35,11 @@ pub(crate) const SETTLED_WINDOW_LOG: u32 = 22;
 const SETTLED_LDM_WINDOW_LOG: u32 = 24;
 const SETTLED_LDM_MIN: usize = 4 << 20;
 
-pub const ZSTD_FINAL_LEVEL: i32 = 16;
+pub const ZSTD_FINAL_LEVEL: i32 = 12;
+const ZSTD_BACKGROUND_SETTLED_LEVEL: i32 = 19;
 
-pub(crate) fn settled_compressor() -> Option<Compressor> {
-    new_compressor(&ZSTD_WRITE, ZSTD_FINAL_LEVEL, SETTLED_WINDOW_LOG)
+pub(crate) fn background_settled_compressor() -> Option<Compressor> {
+    new_compressor(&ZSTD_WRITE, ZSTD_BACKGROUND_SETTLED_LEVEL, SETTLED_WINDOW_LOG)
 }
 
 fn compress_with(c: &mut Compressor, raw: &[u8]) -> Option<Vec<u8>> {

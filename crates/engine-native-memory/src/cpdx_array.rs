@@ -13,11 +13,13 @@ pub struct Array {
 }
 
 impl Array {
+    #[inline]
     pub fn read(memory: &impl Memory, address: usize, stride: usize) -> Option<Self> {
         let header = read::<[u8; 16]>(memory, address)?;
         Self::from_header(header, stride)
     }
 
+    #[inline]
     pub fn from_header(header: [u8; 16], stride: usize) -> Option<Self> {
         let data =
             usize::try_from(u64::from_le_bytes(header[DATA..CAPACITY].try_into().ok()?)).ok()?;
@@ -48,6 +50,7 @@ impl Array {
         })
     }
 
+    #[inline]
     pub fn element(self, index: u32, stride: usize) -> Option<usize> {
         if index >= self.count {
             return None;

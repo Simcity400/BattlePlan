@@ -64,8 +64,8 @@ fn level(free: usize) -> u32 {
 }
 fn priority(level: u32) -> i32 {
     match level {
-        0 | 1 | 2 => THREAD_PRIORITY_BELOW_NORMAL,
-        TICK_PRESSED => THREAD_PRIORITY_NORMAL,
+        0 | 1 => THREAD_PRIORITY_BELOW_NORMAL,
+        2 | TICK_PRESSED => THREAD_PRIORITY_NORMAL,
         _ => THREAD_PRIORITY_LOWEST,
     }
 }

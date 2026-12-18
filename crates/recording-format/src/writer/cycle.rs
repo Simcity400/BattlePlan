@@ -38,6 +38,14 @@ const STAGE_RAM_LIMIT: u64 = 4 << 20;
 
 const BUNDLE_MAX_RAW: u64 = 4 << 20;
 
+const PACK_SAME_TABLE_MAX_RAW: u64 = 512 << 10;
+const PACK_CROSS_TABLE_MAX_ITEM: u64 = 64 << 10;
+const PACK_CROSS_TABLE_MAX_RAW: u64 = 256 << 10;
+const PACK_KEY_MAX_ITEM: u64 = 128 << 10;
+const PACK_KEY_MAX_RAW: u64 = 256 << 10;
+const PACK_LOG_MAX_ITEM: u64 = 64 << 10;
+const PACK_LOG_MAX_RAW: u64 = 256 << 10;
+
 static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 struct StagingFile {
@@ -397,12 +405,27 @@ fn page_extents(page: &mut YearPage, mut each: impl FnMut(&mut Extent)) {
     }
 }
 
+enum PackRawSource {
+    Extent(Extent, Option<u16>),
+    Raw(Vec<u8>),
+}
+
 enum Work {
     Copy(Extent),
     Recompress(Extent),
+    ExtractRaw(Extent, u16),
     Merge { kind: ColumnKind, head: bool, first: Hour, keys: u32, parts: Vec<(Extent, Option<u16>)> },
-    Bundle { first: Hour, through: Hour, keys: u32, members: Vec<Vec<(Extent, Option<u16>)>> },
+    Bundle { first: Hour, keys: u32, members: Vec<(Hour, Vec<(Extent, Option<u16>)>)> },
+    Pack { members: Vec<PackMember> },
+    PackRaw { items: Vec<PackRawSource> },
     Raw(Vec<u8>),
+}
+
+struct PackMember {
+    kind: ColumnKind,
+    first: Hour,
+    keys: u32,
+    parts: Vec<(Extent, Option<u16>)>,
 }
 
 fn prepared(input: &RecordingFile, codec: Codec, settled: bool, work: Work, spent: Option<&Spent>) -> io::Result<Item> {
@@ -468,10 +491,10 @@ fn prepared(input: &RecordingFile, codec: Codec, settled: bool, work: Work, spen
                 raw_item(codec, settled, encoded_raw, spent)
             }
         }
-        Work::Bundle { first, through, keys, members } => {
+        Work::Bundle { first, keys, members } => {
             let mut cols = Vec::with_capacity(members.len());
             let mut raw = Vec::new();
-            for parts in &members {
+            for (col_through, parts) in &members {
                 let mut joined = None;
                 let mut snap = Vec::new();
                 for (at, &(extent, slot)) in parts.iter().enumerate() {
@@ -494,14 +517,93 @@ fn prepared(input: &RecordingFile, codec: Codec, settled: bool, work: Work, spen
                     }
                 }
                 let joined = joined.ok_or_else(|| io::Error::other("a bundle of no parts"))?;
-                if joined.kind != ColumnKind::Number || joined.after != first || joined.through > through {
+                if joined.kind != ColumnKind::Number || joined.after != first || joined.through != *col_through {
                     return Err(Refused::damaged("a table bundle", "combines mismatched epochs").into());
                 }
-                cols.push((snap, joined.run));
+                cols.push((*col_through, snap, joined.run));
             }
             drop(raw);
-            let encoded = crate::bundle::encode_bundle(first, through, keys, &cols);
+            let encoded = crate::bundle::encode_bundle(first, keys, &cols);
             drop(cols);
+            raw_item(codec, settled, encoded, spent)
+        }
+        Work::Pack { members } => {
+            let mut items: Vec<Vec<u8>> = Vec::with_capacity(members.len());
+            let mut raw = Vec::new();
+            for member in &members {
+                if member.parts.len() == 1 {
+                    let (extent, slot) = member.parts[0];
+                    let mut buf = Vec::new();
+                    input.read_part_extent_into(&extent, slot, &mut buf)?;
+                    if let Some(spent) = spent {
+                        spent.decoded.fetch_add(buf.len() as u64, Ordering::Relaxed);
+                    }
+                    items.push(buf);
+                } else {
+                    let mut joined = None;
+                    let mut head_raw = None;
+                    let mut snap_range = 0..0;
+                    for (at, &(extent, slot)) in member.parts.iter().enumerate() {
+                        raw.clear();
+                        input.read_part_extent_into(&extent, slot, &mut raw)?;
+                        if let Some(spent) = spent {
+                            spent.decoded.fetch_add(raw.len() as u64, Ordering::Relaxed);
+                        }
+                        let run = stored_run(&raw)?;
+                        if at == 0 {
+                            snap_range = head_snapshot_range(&raw)?;
+                            head_raw = Some(std::mem::take(&mut raw));
+                            joined = Some(run);
+                        } else if let Some(held) = joined.as_mut() {
+                            if run.after != held.through || run.kind != member.kind {
+                                return Err(Refused::damaged("an epoch's part", format!("does not continue its epoch from hour {}", held.through)).into());
+                            }
+                            held.through = run.through;
+                            held.run.append(run.run);
+                        }
+                    }
+                    let joined = joined.ok_or_else(|| io::Error::other("a pack member of no parts"))?;
+                    let head_bytes = head_raw.take().ok_or_else(|| io::Error::other("a pack member of no parts"))?;
+                    let (header, run_bytes) = encode_epoch_parts(member.kind, member.first, joined.through, member.keys as usize, &head_bytes[snap_range.clone()], &joined.run);
+                    let mut merged = Vec::with_capacity(header.len() + snap_range.len() + run_bytes.len());
+                    merged.extend_from_slice(&header);
+                    merged.extend_from_slice(&head_bytes[snap_range]);
+                    merged.extend_from_slice(&run_bytes);
+                    items.push(merged);
+                }
+            }
+            drop(raw);
+            let slices: Vec<&[u8]> = items.iter().map(Vec::as_slice).collect();
+            let encoded = crate::bundle::encode_pack(&slices);
+            drop(items);
+            raw_item(codec, settled, encoded, spent)
+        }
+        Work::ExtractRaw(extent, slot) => {
+            let mut buf = Vec::new();
+            input.read_part_extent_into(&extent, Some(slot), &mut buf)?;
+            if let Some(spent) = spent {
+                spent.decoded.fetch_add(buf.len() as u64, Ordering::Relaxed);
+            }
+            raw_item(codec, settled, buf, spent)
+        }
+        Work::PackRaw { items } => {
+            let mut bufs: Vec<Vec<u8>> = Vec::with_capacity(items.len());
+            for src in items {
+                match src {
+                    PackRawSource::Raw(buf) => bufs.push(buf),
+                    PackRawSource::Extent(extent, slot) => {
+                        let mut buf = Vec::new();
+                        input.read_part_extent_into(&extent, slot, &mut buf)?;
+                        if let Some(spent) = spent {
+                            spent.decoded.fetch_add(buf.len() as u64, Ordering::Relaxed);
+                        }
+                        bufs.push(buf);
+                    }
+                }
+            }
+            let slices: Vec<&[u8]> = bufs.iter().map(Vec::as_slice).collect();
+            let encoded = crate::bundle::encode_pack(&slices);
+            drop(bufs);
             raw_item(codec, settled, encoded, spent)
         }
         Work::Raw(raw) => raw_item(codec, settled, raw, spent),
@@ -663,7 +765,7 @@ impl Laying<'_, '_> {
             && role == Role::Final
             && self.how.codec == Codec::Zstd
             && extent.codec == Codec::Zstd
-            && extent.raw >= 512;
+            && extent.raw >= 256;
         if recompress { Work::Recompress(extent) } else { Work::Copy(extent) }
     }
 
@@ -716,7 +818,10 @@ impl Laying<'_, '_> {
         let from = self.from;
         let forms = &self.input.root().forms;
         let run_rest = if finished { Role::Final } else { Role::Block };
-        for table in &mut dir.tables {
+        let mut cross_pack: Vec<(usize, usize, usize, ColumnKind, u32, u64)> = Vec::new();
+        let mut key_pack: Vec<(usize, usize, u32, u64, PackRawSource)> = Vec::new();
+        let mut log_pack: Vec<(usize, usize, u64, PackRawSource)> = Vec::new();
+        for (tidx, table) in dir.tables.iter_mut().enumerate() {
             let recovery = !finished
                 && matches!(
                     table.spec.table,
@@ -805,7 +910,7 @@ impl Laying<'_, '_> {
                         Page(usize, usize),
                         Recent(usize, usize),
                     }
-                    let mut groups: BTreeMap<(Hour, Hour, u32), Vec<(u32, usize, Loc, u64, Hour)>> = BTreeMap::new();
+                    let mut groups: BTreeMap<(Hour, u32), Vec<(u32, usize, Loc, u64, Hour)>> = BTreeMap::new();
                     for (pidx, (col, _, page)) in pages.iter().enumerate() {
                         if col_tail[*col] || kinds[*col] != ColumnKind::Number {
                             continue;
@@ -820,7 +925,7 @@ impl Laying<'_, '_> {
                                     let through = entry.parts.last().expect("non-empty").through;
                                     let changes: u32 = entry.parts.iter().map(|p| p.changes).sum();
                                     groups
-                                        .entry((entry.first, entry.last, entry.keys))
+                                        .entry((entry.first, entry.keys))
                                         .or_default()
                                         .push((changes, *col, Loc::Page(pidx, eidx), raw_sum, through));
                                 }
@@ -843,7 +948,7 @@ impl Laying<'_, '_> {
                                     let through = entry.parts.last().expect("non-empty").through;
                                     let changes: u32 = entry.parts.iter().map(|p| p.changes).sum();
                                     groups
-                                        .entry((entry.first, entry.last, entry.keys))
+                                        .entry((entry.first, entry.keys))
                                         .or_default()
                                         .push((changes, col, Loc::Recent(col, eidx), raw_sum, through));
                                 }
@@ -857,42 +962,39 @@ impl Laying<'_, '_> {
                     }
                     let mut bundled_recent: Vec<Vec<bool>> = table.columns.iter().map(|c| vec![false; c.recent.len()]).collect();
 
-                    for ((first, _last, keys), mut items) in groups {
+                    for ((first, keys), mut items) in groups {
                         if items.len() < 2 {
                             continue;
                         }
                         items.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-                        let mut batches: Vec<(Hour, Vec<Loc>)> = Vec::new();
-                        let mut cur_batch: Vec<Loc> = Vec::new();
+                        let mut batches: Vec<Vec<(Loc, Hour)>> = Vec::new();
+                        let mut cur_batch: Vec<(Loc, Hour)> = Vec::new();
                         let mut cur_raw = 0u64;
-                        let mut cur_through = first;
                         for (_, _, loc, raw_sum, through) in items {
                             if !cur_batch.is_empty() && (cur_batch.len() >= crate::bundle::MAX_BUNDLE_COLS || cur_raw + raw_sum > BUNDLE_MAX_RAW) {
-                                batches.push((cur_through, std::mem::take(&mut cur_batch)));
+                                batches.push(std::mem::take(&mut cur_batch));
                                 cur_raw = 0;
-                                cur_through = first;
                             }
-                            cur_batch.push(loc);
+                            cur_batch.push((loc, through));
                             cur_raw += raw_sum;
-                            cur_through = cur_through.max(through);
                         }
                         if !cur_batch.is_empty() {
-                            batches.push((cur_through, cur_batch));
+                            batches.push(cur_batch);
                         }
-                        for (through, batch) in batches {
+                        for batch in batches {
                             if batch.len() < 2 {
                                 continue;
                             }
                             let mut members = Vec::with_capacity(batch.len());
-                            for &loc in &batch {
+                            for &(loc, col_through) in &batch {
                                 let entry = match loc {
                                     Loc::Page(pidx, eidx) => &pages[pidx].2.epochs[eidx],
                                     Loc::Recent(col, eidx) => &table.columns[col].recent[eidx],
                                 };
-                                members.push(entry.parts.iter().map(|p| (p.extent, p.slot)).collect());
+                                members.push((col_through, entry.parts.iter().map(|p| (p.extent, p.slot)).collect()));
                             }
-                            let extent = self.work(Role::Final, Work::Bundle { first, through, keys, members });
-                            for (slot_idx, &loc) in batch.iter().enumerate() {
+                            let extent = self.work(Role::Final, Work::Bundle { first, keys, members });
+                            for (slot_idx, &(loc, col_through)) in batch.iter().enumerate() {
                                 let entry = match loc {
                                     Loc::Page(pidx, eidx) => {
                                         bundled_pages[pidx][eidx] = true;
@@ -906,11 +1008,110 @@ impl Laying<'_, '_> {
                                 let changes: u32 = entry.parts.iter().map(|p| p.changes).sum();
                                 entry.parts = crate::directory::EpochParts::from_one(EpochPart {
                                     after: first,
-                                    through,
+                                    through: col_through,
                                     changes,
                                     extent,
                                     slot: Some(slot_idx as u16),
                                 });
+                            }
+                        }
+                    }
+
+                    let mut pack_items: Vec<(usize, Loc, ColumnKind, u64)> = Vec::new();
+                    for (pidx, (col, _, page)) in pages.iter().enumerate() {
+                        if col_tail[*col] || closed != Role::Final {
+                            continue;
+                        }
+                        for (eidx, entry) in page.epochs.iter().enumerate() {
+                            if !bundled_pages[pidx][eidx]
+                                && !entry.parts.is_empty()
+                                && entry.parts.iter().all(|part| part.extent.offset >= from)
+                                && !(entry.parts.len() == 1 && entry.parts[0].slot.is_some())
+                            {
+                                let raw_sum: u64 = entry.parts.iter().map(|p| u64::from(p.extent.raw)).sum();
+                                if raw_sum <= PACK_SAME_TABLE_MAX_RAW {
+                                    pack_items.push((*col, Loc::Page(pidx, eidx), kinds[*col], raw_sum));
+                                }
+                            }
+                        }
+                    }
+                    for (col, held) in table.columns.iter().enumerate() {
+                        if col_tail[col] {
+                            continue;
+                        }
+                        for (eidx, entry) in held.recent.iter().enumerate() {
+                            let role = if entry.closed { closed } else { open };
+                            if !bundled_recent[col][eidx]
+                                && role == Role::Final
+                                && !entry.parts.is_empty()
+                                && entry.parts.iter().all(|part| part.extent.offset >= from)
+                                && !(entry.parts.len() == 1 && entry.parts[0].slot.is_some())
+                            {
+                                let raw_sum: u64 = entry.parts.iter().map(|p| u64::from(p.extent.raw)).sum();
+                                if raw_sum <= PACK_SAME_TABLE_MAX_RAW {
+                                    pack_items.push((col, Loc::Recent(col, eidx), kinds[col], raw_sum));
+                                }
+                            }
+                        }
+                    }
+                    if pack_items.len() >= 2 {
+                        let total_pack_raw: u64 = pack_items.iter().map(|&(_, _, _, r)| r).sum();
+                        let any_page = pack_items.iter().any(|&(_, loc, _, _)| matches!(loc, Loc::Page(..)));
+                        if total_pack_raw >= PACK_CROSS_TABLE_MAX_ITEM || any_page {
+                            pack_items.sort_unstable_by_key(|&(col, _, kind, _)| (kind.tag(), col));
+                            let mut batches: Vec<Vec<(Loc, ColumnKind)>> = Vec::new();
+                            let mut cur_batch: Vec<(Loc, ColumnKind)> = Vec::new();
+                            let mut cur_raw = 0u64;
+                            for (_, loc, kind, raw_sum) in pack_items {
+                                if !cur_batch.is_empty() && (cur_batch.len() >= crate::bundle::MAX_PACK_SLOTS || cur_raw + raw_sum > PACK_SAME_TABLE_MAX_RAW) {
+                                    batches.push(std::mem::take(&mut cur_batch));
+                                    cur_raw = 0;
+                                }
+                                cur_batch.push((loc, kind));
+                                cur_raw += raw_sum;
+                            }
+                            if !cur_batch.is_empty() {
+                                batches.push(cur_batch);
+                            }
+                            for batch in batches {
+                                if batch.len() < 2 {
+                                    continue;
+                                }
+                                let mut members = Vec::with_capacity(batch.len());
+                                for &(loc, kind) in &batch {
+                                    let entry = match loc {
+                                        Loc::Page(pidx, eidx) => &pages[pidx].2.epochs[eidx],
+                                        Loc::Recent(col, eidx) => &table.columns[col].recent[eidx],
+                                    };
+                                    members.push(PackMember {
+                                        kind,
+                                        first: entry.first,
+                                        keys: entry.keys,
+                                        parts: entry.parts.iter().map(|p| (p.extent, p.slot)).collect(),
+                                    });
+                                }
+                                let extent = self.work(Role::Final, Work::Pack { members });
+                                for (slot_idx, &(loc, _)) in batch.iter().enumerate() {
+                                    let entry = match loc {
+                                        Loc::Page(pidx, eidx) => {
+                                            bundled_pages[pidx][eidx] = true;
+                                            &mut pages[pidx].2.epochs[eidx]
+                                        }
+                                        Loc::Recent(col, eidx) => {
+                                            bundled_recent[col][eidx] = true;
+                                            &mut table.columns[col].recent[eidx]
+                                        }
+                                    };
+                                    let through = entry.parts.last().expect("non-empty").through;
+                                    let changes: u32 = entry.parts.iter().map(|p| p.changes).sum();
+                                    entry.parts = crate::directory::EpochParts::from_one(EpochPart {
+                                        after: entry.first,
+                                        through,
+                                        changes,
+                                        extent,
+                                        slot: Some(slot_idx as u16),
+                                    });
+                                }
                             }
                         }
                     }
@@ -930,6 +1131,17 @@ impl Laying<'_, '_> {
                         for (eidx, entry) in held.recent.iter_mut().enumerate() {
                             if !bundled_recent[column][eidx] {
                                 let role = if col_tail[column] { Role::Tail } else if entry.closed { closed } else { open };
+                                if role == Role::Final
+                                    && !entry.parts.is_empty()
+                                    && entry.parts.iter().all(|part| part.extent.offset >= from)
+                                    && !(entry.parts.len() == 1 && entry.parts[0].slot.is_some())
+                                {
+                                    let raw_sum: u64 = entry.parts.iter().map(|p| u64::from(p.extent.raw)).sum();
+                                    if raw_sum <= PACK_CROSS_TABLE_MAX_ITEM {
+                                        cross_pack.push((tidx, column, eidx, kind, entry.keys, raw_sum));
+                                        continue;
+                                    }
+                                }
                                 self.entry(kind, entry, role)?;
                             }
                         }
@@ -956,8 +1168,19 @@ impl Laying<'_, '_> {
                             let sealed_prefix = (!after.is_empty() || has_after) && first.first.saturating_add(first.count) % chunk_len == 0;
                             if aligned_full || sealed_prefix {
                                 let role = if recovery { Role::Tail } else { Role::Final };
-                                let extent = self.work(role, self.copy_or_recompress(role, first.extent));
-                                table.key_blocks.push(KeyBlockEntry { first: first.first, count: first.count, extent });
+                                let raw_est = u64::from(first.extent.raw);
+                                if finished && role == Role::Final && (first.slot.is_some() || raw_est <= PACK_KEY_MAX_ITEM) {
+                                    let bidx = table.key_blocks.len();
+                                    table.key_blocks.push(KeyBlockEntry { first: first.first, count: first.count, extent: first.extent, slot: None });
+                                    key_pack.push((tidx, bidx, first.count, if first.slot.is_some() { 0 } else { raw_est }, PackRawSource::Extent(first.extent, first.slot)));
+                                } else {
+                                    let work = match first.slot {
+                                        Some(s) => Work::ExtractRaw(first.extent, s),
+                                        None => self.copy_or_recompress(role, first.extent),
+                                    };
+                                    let extent = self.work(role, work);
+                                    table.key_blocks.push(KeyBlockEntry { first: first.first, count: first.count, extent, slot: None });
+                                }
                                 rest_tail = after;
                             } else {
                                 break;
@@ -972,15 +1195,27 @@ impl Laying<'_, '_> {
                             } else {
                                 tail_role
                             };
-                            let extent = self.work(role, self.copy_or_recompress(role, first.extent));
-                            table.key_blocks.push(KeyBlockEntry { first: first.first, count: first.count, extent });
+                            let raw_est = u64::from(first.extent.raw);
+                            if finished && role == Role::Final && (first.slot.is_some() || raw_est <= PACK_KEY_MAX_ITEM) {
+                                let bidx = table.key_blocks.len();
+                                table.key_blocks.push(KeyBlockEntry { first: first.first, count: first.count, extent: first.extent, slot: None });
+                                key_pack.push((tidx, bidx, first.count, if first.slot.is_some() { 0 } else { raw_est }, PackRawSource::Extent(first.extent, first.slot)));
+                            } else {
+                                let work = match first.slot {
+                                    Some(s) => Work::ExtractRaw(first.extent, s),
+                                    None => self.copy_or_recompress(role, first.extent),
+                                };
+                                let extent = self.work(role, work);
+                                table.key_blocks.push(KeyBlockEntry { first: first.first, count: first.count, extent, slot: None });
+                            }
                         } else if let Some(first) = rest_tail.first() {
                             let mut base = first.first;
                             let mut keys = Vec::new();
+                            let mut raw_buf = Vec::new();
                             for block in rest_tail {
-                                let raw = self.input.section(&block.extent)?;
-                                self.decoded(raw.len() as u64);
-                                let (start, held) = decode_keys(&raw)?;
+                                self.input.read_part_extent_into(&block.extent, block.slot, &mut raw_buf)?;
+                                self.decoded(raw_buf.len() as u64);
+                                let (start, held) = decode_keys(&raw_buf)?;
                                 if start as usize != base as usize + keys.len() {
                                     return Err(Refused::damaged("a key block", format!("starts at ordinal {start}, not where the one before it ends")));
                                 }
@@ -995,8 +1230,16 @@ impl Laying<'_, '_> {
                                         break;
                                     }
                                     let raw = encode_keys(base, &keys[..take]);
-                                    let extent = self.block(if recovery { Role::Tail } else { Role::Final }, raw)?;
-                                    table.key_blocks.push(KeyBlockEntry { first: base, count: take as u32, extent });
+                                    let role = if recovery { Role::Tail } else { Role::Final };
+                                    if finished && role == Role::Final && (raw.len() as u64) <= PACK_KEY_MAX_ITEM {
+                                        let bidx = table.key_blocks.len();
+                                        let rlen = raw.len() as u64;
+                                        table.key_blocks.push(KeyBlockEntry { first: base, count: take as u32, extent: Extent { offset: 0, stored: 0, raw: 0, codec: Codec::Packed, check: 0 }, slot: None });
+                                        key_pack.push((tidx, bidx, take as u32, rlen, PackRawSource::Raw(raw)));
+                                    } else {
+                                        let extent = self.block(role, raw)?;
+                                        table.key_blocks.push(KeyBlockEntry { first: base, count: take as u32, extent, slot: None });
+                                    }
                                     keys.drain(..take);
                                     base = base.saturating_add(take as u32);
                                 }
@@ -1004,8 +1247,15 @@ impl Laying<'_, '_> {
                             if !keys.is_empty() {
                                 let count = keys.len() as u32;
                                 let raw = encode_keys(base, &keys);
-                                let extent = self.block(tail_role, raw)?;
-                                table.key_blocks.push(KeyBlockEntry { first: base, count, extent });
+                                if finished && tail_role == Role::Final && (raw.len() as u64) <= PACK_KEY_MAX_ITEM {
+                                    let bidx = table.key_blocks.len();
+                                    let rlen = raw.len() as u64;
+                                    table.key_blocks.push(KeyBlockEntry { first: base, count, extent: Extent { offset: 0, stored: 0, raw: 0, codec: Codec::Packed, check: 0 }, slot: None });
+                                    key_pack.push((tidx, bidx, count, rlen, PackRawSource::Raw(raw)));
+                                } else {
+                                    let extent = self.block(tail_role, raw)?;
+                                    table.key_blocks.push(KeyBlockEntry { first: base, count, extent, slot: None });
+                                }
                             }
                         }
                     }
@@ -1016,8 +1266,19 @@ impl Laying<'_, '_> {
                     let mut rest_tail = tail.as_slice();
                     while let Some((first, after)) = rest_tail.split_first() {
                         if first.rows == LOG_BLOCK_ROWS as u32 {
-                            let extent = self.work(closed, self.copy_or_recompress(closed, first.extent));
-                            table.log_blocks.push(LogBlockEntry { extent, ..*first });
+                            let raw_est = u64::from(first.extent.raw);
+                            if finished && closed == Role::Final && (first.slot.is_some() || raw_est <= PACK_LOG_MAX_ITEM) {
+                                let bidx = table.log_blocks.len();
+                                table.log_blocks.push(LogBlockEntry { slot: None, ..*first });
+                                log_pack.push((tidx, bidx, if first.slot.is_some() { 0 } else { raw_est }, PackRawSource::Extent(first.extent, first.slot)));
+                            } else {
+                                let work = match first.slot {
+                                    Some(s) => Work::ExtractRaw(first.extent, s),
+                                    None => self.copy_or_recompress(closed, first.extent),
+                                };
+                                let extent = self.work(closed, work);
+                                table.log_blocks.push(LogBlockEntry { extent, slot: None, ..*first });
+                            }
                             rest_tail = after;
                         } else {
                             break;
@@ -1026,8 +1287,19 @@ impl Laying<'_, '_> {
                     if rest_tail.len() == 1 && rest_tail[0].rows <= LOG_BLOCK_ROWS as u32 {
                         let first = rest_tail[0];
                         let role = if first.rows >= LOG_BLOCK_ROWS as u32 { closed } else { short };
-                        let extent = self.work(role, self.copy_or_recompress(role, first.extent));
-                        table.log_blocks.push(LogBlockEntry { extent, ..first });
+                        let raw_est = u64::from(first.extent.raw);
+                        if finished && role == Role::Final && (first.slot.is_some() || raw_est <= PACK_LOG_MAX_ITEM) {
+                            let bidx = table.log_blocks.len();
+                            table.log_blocks.push(LogBlockEntry { slot: None, ..first });
+                            log_pack.push((tidx, bidx, if first.slot.is_some() { 0 } else { raw_est }, PackRawSource::Extent(first.extent, first.slot)));
+                        } else {
+                            let work = match first.slot {
+                                Some(s) => Work::ExtractRaw(first.extent, s),
+                                None => self.copy_or_recompress(role, first.extent),
+                            };
+                            let extent = self.work(role, work);
+                            table.log_blocks.push(LogBlockEntry { extent, slot: None, ..first });
+                        }
                     } else if let Some(first) = rest_tail.first() {
                         let mut block = LogBlockWriter::new(first.first_row, kinds.clone());
                         for entry in rest_tail {
@@ -1037,13 +1309,13 @@ impl Laying<'_, '_> {
                                 block.push(rows.born[row], rows.keys[row], &cells);
                                 if block.rows() >= LOG_BLOCK_ROWS {
                                     let full = std::mem::replace(&mut block, LogBlockWriter::new(rows.first_row + row as u64 + 1, kinds.clone()));
-                                    self.log_block(&mut table.log_blocks, full, closed)?;
+                                    self.log_block(&mut table.log_blocks, full, closed, finished.then_some((tidx, &mut log_pack)))?;
                                 }
                             }
                             self.decoded(u64::from(entry.extent.raw));
                         }
                         if block.rows() > 0 {
-                            self.log_block(&mut table.log_blocks, block, short)?;
+                            self.log_block(&mut table.log_blocks, block, short, finished.then_some((tidx, &mut log_pack)))?;
                         }
                     }
                     let at = table.amendments.iter().position(|block| block.extent.offset >= from).unwrap_or(table.amendments.len());
@@ -1110,15 +1382,161 @@ impl Laying<'_, '_> {
             let extent = self.block(run_rest, section(SectionKind::Lexicon, &out.bytes))?;
             dir.lexicon.push(extent);
         }
+        if !cross_pack.is_empty() {
+            cross_pack.sort_unstable_by_key(|&(tidx, col, _, kind, keys, _)| (kind.tag(), keys, tidx, col));
+            let mut batches: Vec<Vec<(usize, usize, usize, ColumnKind)>> = Vec::new();
+            let mut cur_batch: Vec<(usize, usize, usize, ColumnKind)> = Vec::new();
+            let mut cur_raw = 0u64;
+            for (tidx, col, eidx, kind, _, raw_sum) in cross_pack {
+                if !cur_batch.is_empty() && (cur_batch.len() >= crate::bundle::MAX_PACK_SLOTS || cur_raw + raw_sum > PACK_CROSS_TABLE_MAX_RAW) {
+                    batches.push(std::mem::take(&mut cur_batch));
+                    cur_raw = 0;
+                }
+                cur_batch.push((tidx, col, eidx, kind));
+                cur_raw += raw_sum;
+            }
+            if !cur_batch.is_empty() {
+                batches.push(cur_batch);
+            }
+            for batch in batches {
+                if batch.len() < 2 {
+                    let (tidx, col, eidx, kind) = batch[0];
+                    self.entry(kind, &mut dir.tables[tidx].columns[col].recent[eidx], Role::Final)?;
+                    continue;
+                }
+                let mut members = Vec::with_capacity(batch.len());
+                for &(tidx, col, eidx, kind) in &batch {
+                    let entry = &dir.tables[tidx].columns[col].recent[eidx];
+                    members.push(PackMember {
+                        kind,
+                        first: entry.first,
+                        keys: entry.keys,
+                        parts: entry.parts.iter().map(|p| (p.extent, p.slot)).collect(),
+                    });
+                }
+                let extent = self.work(Role::Final, Work::Pack { members });
+                for (slot_idx, &(tidx, col, eidx, _)) in batch.iter().enumerate() {
+                    let entry = &mut dir.tables[tidx].columns[col].recent[eidx];
+                    let through = entry.parts.last().expect("non-empty").through;
+                    let changes: u32 = entry.parts.iter().map(|p| p.changes).sum();
+                    entry.parts = crate::directory::EpochParts::from_one(EpochPart {
+                        after: entry.first,
+                        through,
+                        changes,
+                        extent,
+                        slot: Some(slot_idx as u16),
+                    });
+                }
+            }
+        }
+        if !key_pack.is_empty() {
+            key_pack.sort_unstable_by_key(|&(tidx, bidx, count, _, _)| (count, tidx, bidx));
+            let mut batches: Vec<Vec<(usize, usize, PackRawSource)>> = Vec::new();
+            let mut cur_batch: Vec<(usize, usize, PackRawSource)> = Vec::new();
+            let mut cur_raw = 0u64;
+            for (tidx, bidx, _, raw_est, src) in key_pack {
+                if !cur_batch.is_empty() && (cur_batch.len() >= crate::bundle::MAX_PACK_SLOTS || cur_raw + raw_est > PACK_KEY_MAX_RAW) {
+                    batches.push(std::mem::take(&mut cur_batch));
+                    cur_raw = 0;
+                }
+                cur_batch.push((tidx, bidx, src));
+                cur_raw += raw_est;
+            }
+            if !cur_batch.is_empty() {
+                batches.push(cur_batch);
+            }
+            for mut batch in batches {
+                if batch.len() < 2 {
+                    let (tidx, bidx, src) = batch.pop().expect("single");
+                    let extent = match src {
+                        PackRawSource::Raw(raw) => self.block(Role::Final, raw)?,
+                        PackRawSource::Extent(ext, Some(s)) => self.work(Role::Final, Work::ExtractRaw(ext, s)),
+                        PackRawSource::Extent(ext, None) => self.work(Role::Final, self.copy_or_recompress(Role::Final, ext)),
+                    };
+                    dir.tables[tidx].key_blocks[bidx].extent = extent;
+                    dir.tables[tidx].key_blocks[bidx].slot = None;
+                    continue;
+                }
+                let mut targets = Vec::with_capacity(batch.len());
+                let mut items = Vec::with_capacity(batch.len());
+                for (tidx, bidx, src) in batch {
+                    targets.push((tidx, bidx));
+                    items.push(src);
+                }
+                let extent = self.work(Role::Final, Work::PackRaw { items });
+                for (slot_idx, (tidx, bidx)) in targets.into_iter().enumerate() {
+                    dir.tables[tidx].key_blocks[bidx].extent = extent;
+                    dir.tables[tidx].key_blocks[bidx].slot = Some(slot_idx as u16);
+                }
+            }
+        }
+        if !log_pack.is_empty() {
+            log_pack.sort_unstable_by_key(|&(tidx, bidx, _, _)| (tidx, bidx));
+            let mut batches: Vec<Vec<(usize, usize, PackRawSource)>> = Vec::new();
+            let mut cur_batch: Vec<(usize, usize, PackRawSource)> = Vec::new();
+            let mut cur_raw = 0u64;
+            for (tidx, bidx, raw_est, src) in log_pack {
+                if !cur_batch.is_empty() && (cur_batch.len() >= crate::bundle::MAX_PACK_SLOTS || cur_raw + raw_est > PACK_LOG_MAX_RAW) {
+                    batches.push(std::mem::take(&mut cur_batch));
+                    cur_raw = 0;
+                }
+                cur_batch.push((tidx, bidx, src));
+                cur_raw += raw_est;
+            }
+            if !cur_batch.is_empty() {
+                batches.push(cur_batch);
+            }
+            for mut batch in batches {
+                if batch.len() < 2 {
+                    let (tidx, bidx, src) = batch.pop().expect("single");
+                    let extent = match src {
+                        PackRawSource::Raw(raw) => self.raw(Role::Final, raw)?,
+                        PackRawSource::Extent(ext, Some(s)) => self.work(Role::Final, Work::ExtractRaw(ext, s)),
+                        PackRawSource::Extent(ext, None) => self.work(Role::Final, self.copy_or_recompress(Role::Final, ext)),
+                    };
+                    dir.tables[tidx].log_blocks[bidx].extent = extent;
+                    dir.tables[tidx].log_blocks[bidx].slot = None;
+                    continue;
+                }
+                let mut targets = Vec::with_capacity(batch.len());
+                let mut items = Vec::with_capacity(batch.len());
+                for (tidx, bidx, src) in batch {
+                    targets.push((tidx, bidx));
+                    items.push(src);
+                }
+                let extent = self.work(Role::Final, Work::PackRaw { items });
+                for (slot_idx, (tidx, bidx)) in targets.into_iter().enumerate() {
+                    dir.tables[tidx].log_blocks[bidx].extent = extent;
+                    dir.tables[tidx].log_blocks[bidx].slot = Some(slot_idx as u16);
+                }
+            }
+        }
         Ok(dir)
     }
 
 
-    fn log_block(&mut self, blocks: &mut Vec<LogBlockEntry>, block: LogBlockWriter, role: Role) -> Result<(), Refused> {
+    fn log_block(
+        &mut self,
+        blocks: &mut Vec<LogBlockEntry>,
+        block: LogBlockWriter,
+        role: Role,
+        pack: Option<(usize, &mut Vec<(usize, usize, u64, PackRawSource)>)>,
+    ) -> Result<(), Refused> {
         let (Some(first), Some(last)) = (block.first_hour(), block.last_hour()) else { return Ok(()) };
         let (first_row, rows) = (block.first_row(), block.rows() as u32);
-        let extent = self.raw(role, block.encode())?;
-        blocks.push(LogBlockEntry { first_row, rows, first, last, extent });
+        let raw = block.encode();
+        if role == Role::Final
+            && (raw.len() as u64) <= PACK_LOG_MAX_ITEM
+            && let Some((tidx, log_pack)) = pack
+        {
+            let bidx = blocks.len();
+            let rlen = raw.len() as u64;
+            blocks.push(LogBlockEntry { first_row, rows, first, last, extent: Extent { offset: 0, stored: 0, raw: 0, codec: Codec::Packed, check: 0 }, slot: None });
+            log_pack.push((tidx, bidx, rlen, PackRawSource::Raw(raw)));
+            return Ok(());
+        }
+        let extent = self.raw(role, raw)?;
+        blocks.push(LogBlockEntry { first_row, rows, first, last, extent, slot: None });
         Ok(())
     }
 }
@@ -1129,7 +1547,7 @@ pub fn layout_background(input: &RecordingFile, from: u64, how: &Layout<'_>, spa
     if how.codec != Codec::Zstd || !spare() {
         return Ok(image);
     }
-    let Some(mut compressor) = crate::codec::settled_compressor() else { return Ok(image) };
+    let Some(mut compressor) = crate::codec::background_settled_compressor() else { return Ok(image) };
     let mut raw = Vec::new();
     for at in 0..image.items.len() {
         if image.roles[at] != Role::Final {
@@ -1140,7 +1558,7 @@ pub fn layout_background(input: &RecordingFile, from: u64, how: &Layout<'_>, spa
             Some(Item::Copy(extent)) if extent.codec == Codec::Zstd => (extent.raw, extent.stored as usize),
             _ => continue,
         };
-        if !(16 << 10..=1 << crate::codec::SETTLED_WINDOW_LOG).contains(&size) || previous >= size as usize {
+        if !(256..=1 << crate::codec::SETTLED_WINDOW_LOG).contains(&size) || previous >= size as usize {
             continue;
         }
         if !spare() {
@@ -1414,6 +1832,12 @@ fn identical_data(reader: &dyn ReadAt, left: Extent, right: Extent, buffer: &mut
 fn encoded(codec: Codec, raw: Vec<u8>) -> io::Result<(Vec<u8>, u32, Codec)> {
     let length = u32::try_from(raw.len()).map_err(|_| io::Error::other("a recording section of 4 GiB or more"))?;
     let (codec, stored) = codec.compress(raw);
+    Ok((stored, length, codec))
+}
+
+fn encoded_settled(codec: Codec, raw: Vec<u8>) -> io::Result<(Vec<u8>, u32, Codec)> {
+    let length = u32::try_from(raw.len()).map_err(|_| io::Error::other("a recording section of 4 GiB or more"))?;
+    let (codec, stored) = codec.compress_settled(raw);
     Ok((stored, length, codec))
 }
 
@@ -1881,7 +2305,12 @@ impl<S: Sink> FileWriter<S> {
                         None => RunDir::decode(&extent.read_from(&reader, length)?)?,
                     };
                     each_extent(&mut dir, |held| remap(held, &map));
-                    let (stored, raw, codec) = encoded(codec, dir.encode())?;
+                    let raw_bytes = dir.encode();
+                    let (stored, raw, codec) = if self.runs.is_empty() {
+                        encoded_settled(codec, raw_bytes)?
+                    } else {
+                        encoded(codec, raw_bytes)?
+                    };
                     let placed = Extent { offset, stored: stored.len() as u32, raw, codec, check: check(&stored) };
                     cursor += stored.len() as u64;
                     store_meta(extent.offset, stored, &mut meta, &mut meta_staging, &mut meta_ram)?;
@@ -1931,9 +2360,14 @@ impl<S: Sink> FileWriter<S> {
         let new = Settled { settled: from + finals_len, pieces: from + pieces_len, hours: settled.hours, revision: self.revision + 1, moving: None };
         let tail_start = from + cursor;
         let mut tail = Vec::new();
+        let all_finished = self.runs.is_empty();
         let put_tail = |raw: Vec<u8>, tail: &mut Vec<u8>| -> io::Result<Extent> {
             let offset = tail_start + tail.len() as u64;
-            let (stored, raw, codec) = encoded(codec, raw)?;
+            let (stored, raw, codec) = if all_finished {
+                encoded_settled(codec, raw)?
+            } else {
+                encoded(codec, raw)?
+            };
             tail.extend_from_slice(&stored);
             Ok(Extent { offset, stored: stored.len() as u32, raw, codec, check: check(&stored) })
         };

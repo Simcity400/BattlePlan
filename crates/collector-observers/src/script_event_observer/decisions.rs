@@ -7,21 +7,21 @@ use std::cell::Cell;
 static ORIGINAL: [AtomicUsize; 27] = [const { AtomicUsize::new(0) }; 27];
 static CALL: [AtomicUsize; 17] = [const { AtomicUsize::new(0) }; 17];
 static TAP_CALLS: [AtomicU64; sites::TAPS.len()] = [const { AtomicU64::new(0) }; sites::TAPS.len()];
-static HOURLY_CALLS: AtomicU64 = AtomicU64::new(0);
+static HOURLY_CALLS: crate::hook_timing::CallCounters<1> = crate::hook_timing::CallCounters::new();
 static CANDIDATE_FINALIZATION_CALLS: AtomicU64 = AtomicU64::new(0);
 static CLEANUP_CALLS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
-pub(super) fn hook_calls() -> impl Iterator<Item = (engine_sites::Rva, &'static AtomicU64)> + Clone {
+pub(super) fn hook_calls() -> impl Iterator<Item = (engine_sites::Rva, u64)> + Clone {
     sites::TAPS
         .into_iter()
         .zip(&TAP_CALLS)
         .filter(|(site, _)| site.rva != sites::CLEAR_CANDIDATES.rva)
-        .map(|(site, count)| (site.rva, count))
+        .map(|(site, count)| (site.rva, count.load(Ordering::Relaxed)))
         .chain([
-            (sites::HOURLY_UPDATE.rva, &HOURLY_CALLS),
-            (sites::CANDIDATE_FINALIZATION.rva, &CANDIDATE_FINALIZATION_CALLS),
-            (sites::CLEAN_TARGETED.rva, &CLEANUP_CALLS[0]),
-            (sites::CLEAN_TARGETED_TIMED.rva, &CLEANUP_CALLS[1]),
+            (sites::HOURLY_UPDATE.rva, HOURLY_CALLS.total(0)),
+            (sites::CANDIDATE_FINALIZATION.rva, CANDIDATE_FINALIZATION_CALLS.load(Ordering::Relaxed)),
+            (sites::CLEAN_TARGETED.rva, CLEANUP_CALLS[0].load(Ordering::Relaxed)),
+            (sites::CLEAN_TARGETED_TIMED.rva, CLEANUP_CALLS[1].load(Ordering::Relaxed)),
         ])
 }
 #[doc = " [`sites::ENTRIES`] from the first enclosing detour of a pre-store writer."]
@@ -30,7 +30,10 @@ const DETOURS: usize = 20;
 const EXTEND_MISSION_TIMEOUT: usize = 14;
 const EXTEND_DECISION_REMOVAL: usize = 15;
 const REPLACE_EVENT_RETIREMENT: usize = 16;
-std::thread_local! {static REENABLE:Cell<usize>=const {Cell::new(0)};static REACTIVATION:Cell<(usize,i32)>=const {Cell::new((0,0))};}
+std::thread_local! {
+    static REENABLE: Cell<usize> = const { Cell::new(0) };
+    static REACTIVATION: Cell<(usize, i32)> = const { Cell::new((0, 0)) };
+}
 fn count(status: usize, container: u8) -> Result<u32, &'static str> {
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
     let offset = *runtime::HEADERS
@@ -80,58 +83,50 @@ impl Drop for Anchor {
 /// every object they reach stays valid for the reads its site makes; one the original destroys
 /// is an identity only once it returns.
 unsafe fn pass(status: usize, arg: usize, index: usize, container: u8) -> usize {
-    let timing = crate::hook_timing::enter(crate::hook_timing::Family::EventFeedProvenance);
-    let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
-    let count_res = if container != rows::REMOVAL {
-        count(status, container)
-    } else if let (Some(active_addr), Some(count_addr)) = (
-        status.checked_add(runtime::REMOVAL_PASS_ACTIVE),
-        runtime::HEADERS
-            .get(container as usize)
-            .and_then(|offset| status.checked_add(offset + engine_native_memory::cpdx_array::COUNT)),
-    ) {
-        let mut active_byte = [0_u8; 1];
-        let mut count_bytes = [0_u8; 4];
-        if memory.copy_scattered(
-            [active_addr, count_addr],
-            &mut [&mut active_byte[..], &mut count_bytes[..]],
-        ) == 2
-        {
-            if active_byte[0] != 0 {
-                Ok(0)
-            } else {
-                u32::try_from(i32::from_le_bytes(count_bytes))
-                    .map_err(|_| "decision pass count is negative")
-            }
-        } else {
-            match field::<u8>(&memory, status, runtime::REMOVAL_PASS_ACTIVE) {
-                Ok(0) => count(status, container),
-                Ok(_) => Ok(0),
-                Err(reason) => Err(reason),
-            }
-        }
-    } else {
-        match field::<u8>(&memory, status, runtime::REMOVAL_PASS_ACTIVE) {
-            Ok(0) => count(status, container),
-            Ok(_) => Ok(0),
-            Err(reason) => Err(reason),
-        }
-    };
     type Original = unsafe extern "system-unwind" fn(usize, usize) -> usize;
     let original: Original =
         unsafe { std::mem::transmute(ORIGINAL[index].load(Ordering::Acquire)) };
+    let in_hourly = feed::decisions::in_hourly();
+    let fast_check = in_hourly || !collector_timing::capture_gate::is_running();
+    let pre_count = if fast_check {
+        let c = count(status, container);
+        if let Ok(0) = c {
+            return unsafe { original(status, arg) };
+        }
+        Some(c)
+    } else {
+        None
+    };
+    let timing = crate::hook_timing::enter(crate::hook_timing::Family::EventFeedProvenance);
+    let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
+    let base_count = pre_count.unwrap_or_else(|| count(status, container));
+    let count_res = if container != rows::REMOVAL {
+        base_count
+    } else {
+        match base_count {
+            Ok(0) => Ok(0),
+            Ok(n) => match field::<u8>(&memory, status, runtime::REMOVAL_PASS_ACTIVE) {
+                Ok(0) => Ok(n),
+                Ok(_) => Ok(0),
+                Err(reason) => Err(reason),
+            },
+            Err(reason) => Err(reason),
+        }
+    };
     let n = match count_res {
         Ok(0) => return timing.original(|| unsafe { original(status, arg) }),
         Ok(n) => n,
         Err(reason) => {
-            let mut flight = Flight::enter();
+            let mut flight = (!in_hourly).then(Flight::enter);
             feed::refuse(reason);
             let result = timing.original(|| unsafe { original(status, arg) });
-            flight.returned();
+            if let Some(flight) = flight.as_mut() {
+                flight.returned();
+            }
             return result;
         }
     };
-    let mut flight = Flight::enter();
+    let mut flight = (!in_hourly).then(Flight::enter);
     let pass_guard = feed::decisions::pass_begin_deferred(status, container, n);
     let mut anchor = Anchor {
         guard: Some(pass_guard),
@@ -142,7 +137,9 @@ unsafe fn pass(status: usize, arg: usize, index: usize, container: u8) -> usize 
         feed::decisions::pass_end_deferred(status, container, n, guard);
     }
     anchor.completed = true;
-    flight.returned();
+    if let Some(flight) = flight.as_mut() {
+        flight.returned();
+    }
     result
 }
 macro_rules! pass_entry {
@@ -291,11 +288,21 @@ fn appended_candidates_for(
     owner: Option<(usize, u8)>,
 ) {
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
+    let array =
+        engine_native_memory::cpdx_array::Array::read(&memory, header, runtime::CANDIDATE_STRIDE)
+            .ok_or("decision candidate result header unreadable");
+    appended_candidates_array(&memory, header, before, array, owner);
+}
+fn appended_candidates_array(
+    memory: &impl Memory,
+    header: usize,
+    before: Result<u32, &'static str>,
+    array: Result<engine_native_memory::cpdx_array::Array, &'static str>,
+    owner: Option<(usize, u8)>,
+) {
     let result = (|| {
         let before = before?;
-        let array =
-            engine_native_memory::cpdx_array::Array::read(&memory, header, runtime::CANDIDATE_STRIDE)
-                .ok_or("decision candidate result header unreadable")?;
+        let array = array?;
         if before > array.count {
             return Err("decision candidate append shrank its destination");
         }
@@ -304,7 +311,7 @@ fn appended_candidates_for(
         }
         let (status, kind) = match owner {
             Some(known) => known,
-            None => candidate_owner(&memory, header)?,
+            None => candidate_owner(memory, header)?,
         };
         const BATCH: usize = 32;
         let mut raw = [0_u8; BATCH * runtime::CANDIDATE_STRIDE];
@@ -315,7 +322,7 @@ fn appended_candidates_for(
             let span = array
                 .slice(first, count as u32, runtime::CANDIDATE_STRIDE)
                 .map_err(|_| "decision candidate result ordinal differs")?;
-            if engine_native_memory::read_slice(&memory, span.data, &mut raw[..count * runtime::CANDIDATE_STRIDE]) {
+            if engine_native_memory::read_slice(memory, span.data, &mut raw[..count * runtime::CANDIDATE_STRIDE]) {
                 for (index, rec) in raw[..count * runtime::CANDIDATE_STRIDE]
                     .chunks_exact(runtime::CANDIDATE_STRIDE)
                     .enumerate()
@@ -338,9 +345,9 @@ fn appended_candidates_for(
                     let at = array
                         .element(first + index as u32, runtime::CANDIDATE_STRIDE)
                         .ok_or("decision candidate result ordinal differs")?;
-                    let definition = field::<u64>(&memory, at, runtime::CANDIDATE_DEFINITION)? as usize;
-                    let target = field::<u32>(&memory, at, 0)?;
-                    let root = field::<u32>(&memory, at, runtime::CANDIDATE_ROOT)?;
+                    let definition = field::<u64>(memory, at, runtime::CANDIDATE_DEFINITION)? as usize;
+                    let target = field::<u32>(memory, at, 0)?;
+                    let root = field::<u32>(memory, at, runtime::CANDIDATE_ROOT)?;
                     items[index] = (definition, target, root);
                 }
             }
@@ -365,11 +372,26 @@ unsafe extern "system-unwind" fn country_candidate(
     definition: usize,
     target: usize,
 ) -> usize {
+    type Original = unsafe extern "system-unwind" fn(usize, usize, usize, usize) -> usize;
+    let original: Original = unsafe { std::mem::transmute(ORIGINAL[9].load(Ordering::Acquire)) };
+    if feed::decisions::in_hourly() && !collector_timing::capture_gate::is_running() {
+        let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
+        if let Some(count_addr) = header.checked_add(12)
+            && let Some(before) = engine_native_memory::read::<u32>(&memory, count_addr)
+        {
+            let result = unsafe { original(header, root, definition, target) };
+            if engine_native_memory::read::<u32>(&memory, count_addr) == Some(before) {
+                return result;
+            }
+            let _timing =
+                crate::hook_timing::enter(crate::hook_timing::Family::EventFeedProvenance);
+            appended_candidates(header, Ok(before));
+            return result;
+        }
+    }
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::EventFeedProvenance);
     let mut flight = Flight::enter();
     let before = candidate_count(header);
-    type Original = unsafe extern "system-unwind" fn(usize, usize, usize, usize) -> usize;
-    let original: Original = unsafe { std::mem::transmute(ORIGINAL[9].load(Ordering::Acquire)) };
     let result = timing.original(|| unsafe { original(header, root, definition, target) });
     appended_candidates(header, before);
     flight.returned();
@@ -468,10 +490,10 @@ unsafe extern "system-unwind" fn filter(status: usize) -> usize {
     if let (Ok(b0), Ok(b1), Some([a0, a1])) = (before[0], before[1], filter_headers(&memory, headers))
     {
         if b0 != a0.count {
-            appended_candidates_for(headers[0], Ok(b0), Some((status, 2)));
+            appended_candidates_array(&memory, headers[0], Ok(b0), Ok(a0), Some((status, 2)));
         }
         if b1 != a1.count {
-            appended_candidates_for(headers[1], Ok(b1), Some((status, 3)));
+            appended_candidates_array(&memory, headers[1], Ok(b1), Ok(a1), Some((status, 3)));
         }
     } else {
         for ((header, kind), before) in headers.into_iter().zip([2u8, 3u8]).zip(before) {
@@ -540,7 +562,7 @@ unsafe fn update(status: usize, b: usize, index: usize) -> usize {
     result
 }
 unsafe extern "system-unwind" fn hourly(a: usize, b: usize) -> usize {
-    HOURLY_CALLS.fetch_add(1, Ordering::Relaxed);
+    HOURLY_CALLS.increment(0);
     unsafe { update(a, b, 18) }
 }
 
@@ -845,6 +867,9 @@ unsafe extern "system-unwind" fn tap_timed_selection_postern(r: &Registers, inde
 
 fn observe_tap(r: &Registers, index: usize, timed_selection: usize) {
     TAP_CALLS[index].fetch_add(1, Ordering::Relaxed);
+    if index == 0 && REENABLE.get() == 0 && matches!(count(r.rbp, rows::REENABLE), Ok(0)) {
+        return;
+    }
     let _timing = crate::hook_timing::enter(crate::hook_timing::Family::EventFeedProvenance);
     match index {
         0 | 1 => {

@@ -194,7 +194,6 @@ mod tests {
             let expected = whole.encode_bytes(input.clone(), force).unwrap();
             let helpers = collector_workers::spool_helper::Helpers {
                 pool: &pool[..if hour % 2 == 0 { 2 } else { 1 }],
-                backlogged: false,
             };
             let before = steps.entries(Phase::Encode);
             let mut segments = encode_with_steps(&split, &input, (1, hour, force), helpers, &steps);

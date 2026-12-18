@@ -3310,6 +3310,12 @@ pub struct HourLog {
     unsettled_marks: Vec<bool>,
 }
 
+impl HourLog {
+    pub fn present(&self) -> &[usize] {
+        &self.present
+    }
+}
+
 pub struct Store {
     tables: Vec<TableState>,
     kinds: Vec<Vec<Kind>>,

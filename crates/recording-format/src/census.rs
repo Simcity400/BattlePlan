@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use crate::directory::DirectoryPage;
 use crate::envelope::{Extent, FOOTER_BYTES, read_footer};
@@ -84,26 +84,82 @@ impl Census {
 }
 
 struct Tally {
-    seen: HashSet<u64>,
+    extents: BTreeMap<u64, (Extent, Vec<(Place, Part, Option<u16>)>)>,
     held: BTreeMap<(Place, Part), u64>,
 }
 
 impl Tally {
     fn add(&mut self, place: &Place, part: Part, extent: &Extent) {
-        if extent.stored > 0 && self.seen.insert(extent.offset) {
-            *self.held.entry((place.clone(), part)).or_default() += u64::from(extent.stored);
+        self.add_slot(place, part, extent, None);
+    }
+
+    fn add_slot(&mut self, place: &Place, part: Part, extent: &Extent, slot: Option<u16>) {
+        if extent.stored == 0 {
+            return;
         }
+        let entry = self.extents.entry(extent.offset).or_insert_with(|| (*extent, Vec::new()));
+        entry.1.push((place.clone(), part, slot));
     }
 
     fn bytes(&mut self, place: Place, part: Part, bytes: u64) {
         *self.held.entry((place, part)).or_default() += bytes;
+    }
+
+    fn resolve(mut self, file: &RecordingFile) -> BTreeMap<(Place, Part), u64> {
+        for (_, (extent, refs)) in self.extents {
+            let total = u64::from(extent.stored);
+            if refs.len() == 1 {
+                let (place, part, _) = refs.into_iter().next().unwrap();
+                *self.held.entry((place, part)).or_default() += total;
+                continue;
+            }
+            let slot_weights = refs
+                .iter()
+                .any(|(_, _, s)| s.is_some())
+                .then(|| file.section(&extent).ok().and_then(|raw| crate::bundle::slot_weights(&raw).ok()))
+                .flatten();
+            let weights: Vec<u64> = refs
+                .iter()
+                .map(|(_, _, slot)| {
+                    slot_weights
+                        .as_ref()
+                        .and_then(|ws| slot.and_then(|s| ws.get(usize::from(s)).copied()))
+                        .unwrap_or(1)
+                        .max(1) as u64
+                })
+                .collect();
+            let sum_w: u128 = weights.iter().map(|&w| u128::from(w)).sum();
+            let mut assigned = 0u64;
+            let mut shares: Vec<(usize, u64, u128)> = Vec::with_capacity(refs.len());
+            for (idx, &w) in weights.iter().enumerate() {
+                let num = u128::from(total) * u128::from(w);
+                let q = (num / sum_w) as u64;
+                let r = num % sum_w;
+                assigned += q;
+                shares.push((idx, q, r));
+            }
+            let rem = (total - assigned) as usize;
+            if rem > 0 {
+                let mut order: Vec<usize> = (0..shares.len()).collect();
+                order.sort_by(|&a, &b| shares[b].2.cmp(&shares[a].2).then_with(|| a.cmp(&b)));
+                for idx in order.into_iter().take(rem) {
+                    shares[idx].1 += 1;
+                }
+            }
+            for ((place, part, _), (_, share, _)) in refs.into_iter().zip(shares) {
+                if share > 0 {
+                    *self.held.entry((place, part)).or_default() += share;
+                }
+            }
+        }
+        self.held
     }
 }
 
 impl RecordingFile {
     pub fn census(&self) -> Result<Census, Refused> {
         let length = self.revision().length;
-        let mut tally = Tally { seen: HashSet::new(), held: BTreeMap::new() };
+        let mut tally = Tally { extents: BTreeMap::new(), held: BTreeMap::new() };
         tally.bytes(Place::default(), Part::Header, HEADER_BYTES as u64);
         let mut footer = [0u8; FOOTER_BYTES];
         self.reader().read_at(length - FOOTER_BYTES as u64, &mut footer)?;
@@ -136,10 +192,10 @@ impl RecordingFile {
             for table in &dir.tables {
                 let place = Place { table: Some(table.spec.table), ..place.clone() };
                 for block in &table.key_blocks {
-                    tally.add(&place, Part::Keys, &block.extent);
+                    tally.add_slot(&place, Part::Keys, &block.extent, block.slot);
                 }
                 for block in &table.log_blocks {
-                    tally.add(&place, Part::LogRows, &block.extent);
+                    tally.add_slot(&place, Part::LogRows, &block.extent, block.slot);
                 }
                 for entry in &table.amendments {
                     tally.add(&place, Part::LogAmendments, &entry.extent);
@@ -153,15 +209,21 @@ impl RecordingFile {
                     }
                     for entry in &epochs {
                         for (part, held) in entry.parts.iter().enumerate() {
-                            tally.add(&place, if part == 0 { Part::Snapshots } else { Part::Changes }, &held.extent);
+                            tally.add_slot(
+                                &place,
+                                if part == 0 { Part::Snapshots } else { Part::Changes },
+                                &held.extent,
+                                held.slot,
+                            );
                         }
                     }
                 }
             }
         }
-        let counted: u64 = tally.held.values().sum();
-        tally.bytes(Place::default(), Part::Superseded, length.saturating_sub(counted));
-        let parts = tally.held.into_iter().map(|((place, part), bytes)| Counted { place, part, bytes }).collect();
+        let mut held = tally.resolve(self);
+        let counted: u64 = held.values().sum();
+        *held.entry((Place::default(), Part::Superseded)).or_default() += length.saturating_sub(counted);
+        let parts = held.into_iter().map(|((place, part), bytes)| Counted { place, part, bytes }).collect();
         Ok(Census { length, parts })
     }
 }

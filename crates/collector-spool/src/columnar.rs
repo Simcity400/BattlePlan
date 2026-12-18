@@ -73,7 +73,7 @@ impl native_frame::Lanes for Lanes<'_> {
             engine_allocation::advisory(job);
         };
         // SAFETY: The spool owns this conversion round and uses no helper in a competing round.
-        unsafe { helpers.join_each(&helper, job) };
+        unsafe { helpers.drain_queue(&helper, job) };
     }
 
     fn proceeds(&self) -> bool {

@@ -81,8 +81,6 @@ macro_rules! callback {
             fifth: usize,
             sixth: usize,
         ) -> usize {
-            let timing = crate::hook_timing::enter(crate::hook_timing::Family::ArmyStatChanges);
-            let _mark = changes::notify(first);
             let original: unsafe extern "system" fn(
                 usize,
                 usize,
@@ -91,6 +89,16 @@ macro_rules! callback {
                 usize,
                 usize,
             ) -> usize = unsafe { std::mem::transmute(ORIGINAL[$index].load(Ordering::Acquire)) };
+            if !collector_timing::capture_gate::is_running() {
+                let notification = changes::notify(first);
+                if !notification.has_mark() {
+                    return unsafe { original(first, second, third, fourth, fifth, sixth) };
+                }
+                let timing = crate::hook_timing::enter(crate::hook_timing::Family::ArmyStatChanges);
+                return timing.original(|| unsafe { original(first, second, third, fourth, fifth, sixth) });
+            }
+            let timing = crate::hook_timing::enter(crate::hook_timing::Family::ArmyStatChanges);
+            let _mark = changes::notify(first);
             timing.original(|| unsafe { original(first, second, third, fourth, fifth, sixth) })
         }
     };

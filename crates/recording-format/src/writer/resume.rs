@@ -1,5 +1,5 @@
 use super::{DiskReader, EpochSnapshot, FileWriter, LogTable, OpenEpoch, RunWriter, StateTable, TableWriter};
-use crate::cell::{Cell, ColumnKind};
+use crate::cell::{Cell, ColumnKind, Value};
 use crate::close::{CloseRule, CloseRules};
 use crate::codec::Codec;
 use crate::directory::{DirectoryPage, RunDir, RunRef, Shape, TableDir, decode_run_list};
@@ -54,7 +54,13 @@ impl EpochSink for ResumeSink<'_> {
             self.writer.freeze_chunk_if_dense(prev);
         }
         if self.track_applied {
-            self.applied += CloseRule::cost_of(cell);
+            self.applied += match cell {
+                Cell::Value(Value::Bytes(now)) => {
+                    self.writer.ensure_chunk_thawed(ordinal);
+                    ChangeRun::byte_edit_cost(now, self.writer.current(ordinal), None)
+                }
+                _ => CloseRule::cost_of(cell),
+            };
         }
         if hour <= self.through {
             self.writer.store(ordinal, cell);

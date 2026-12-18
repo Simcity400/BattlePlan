@@ -26,9 +26,12 @@ static MISSION_REACTIVATED_CALLS: AtomicU64 = AtomicU64::new(0);
 pub fn decision_hook_calls() -> impl serde::Serialize {
     collector_status::status::map(
         decisions::hook_calls()
-            .chain(lifecycle::hook_calls())
-            .chain([(native::MISSION_REACTIVATED.rva, &MISSION_REACTIVATED_CALLS)])
-            .map(|(site, calls)| (engine_sites::name(site), calls.load(Ordering::Relaxed))),
+            .chain(
+                lifecycle::hook_calls()
+                    .chain([(native::MISSION_REACTIVATED.rva, &MISSION_REACTIVATED_CALLS)])
+                    .map(|(site, calls)| (site, calls.load(Ordering::Relaxed))),
+            )
+            .map(|(site, calls)| (engine_sites::name(site), calls)),
     )
 }
 
@@ -63,6 +66,9 @@ impl Drop for Flight {
 }
 pub fn active() -> usize {
     FLIGHT_GATE.active()
+}
+pub(crate) fn retained() -> bool {
+    FLIGHT_GATE.is_retained()
 }
 pub(crate) fn quiet_epoch() -> Option<u64> {
     FLIGHT_GATE.quiet_epoch()

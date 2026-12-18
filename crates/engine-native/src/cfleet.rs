@@ -615,8 +615,12 @@ fn walk_named_observed(
     let start = now(0);
     let mut read_ticks = [0_u64; 3];
     let source = memory;
-    let fleet_view = cship::SwitchedObject::new(source, FLEET_FIELDS);
-    let view = cship::SwitchedObject::new(&fleet_view, TASK_CENSUS_FIELDS);
+    static FLEETS: cship::SwitchedLayout<7, { NAME + engine_native_memory::msvc_string::STRIDE }> =
+        cship::SwitchedLayout::new(FLEET_FIELDS);
+    static TASKS: cship::SwitchedLayout<12, { ctask_force::ATTACHED_HEADQUARTERS + 16 }> =
+        cship::SwitchedLayout::new(TASK_CENSUS_FIELDS);
+    let fleet_view = cship::SwitchedObject::new(source, &FLEETS);
+    let view = cship::SwitchedObject::new(&fleet_view, &TASKS);
     let memory = &view;
     let mut ship_output = Output::from_buffer(ships);
     let mut run = ShipRun::new();

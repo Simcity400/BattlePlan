@@ -618,7 +618,11 @@ impl Captured {
         self.terrains.begin(holds.world);
         self.fleet_leaders.begin();
         self.combats.clear();
-        let tasks = engine_native::cship::SwitchedObject::new(memory, ctask_force::TASK_FIELDS);
+        const FIELDS: [(usize, usize); 30] = ctask_force::TASK_FIELDS;
+        const LAST: (usize, usize) = FIELDS[FIELDS.len() - 1];
+        static TASKS: engine_native::cship::SwitchedLayout<{ FIELDS.len() }, { LAST.0 + LAST.1 }> =
+            engine_native::cship::SwitchedLayout::new(FIELDS);
+        let tasks = engine_native::cship::SwitchedObject::new(memory, &TASKS);
         let memory = &tasks;
         let (mut visited, missions_ticks, motion_ticks) = (0_u64, 0_u64, 0_u64);
         self.censuses.prepare();

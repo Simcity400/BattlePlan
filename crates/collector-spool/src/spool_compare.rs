@@ -467,7 +467,7 @@ pub(crate) fn compare_frame(
             // SAFETY: The spool owns this conversion round and uses no helper in a competing
             // round.
             unsafe {
-                helpers.join_each(&job, || {
+                helpers.drain_queue(&job, || {
                     work();
                     span.switch(Phase::HelperWait)
                 })
@@ -667,7 +667,6 @@ mod tests {
                     &mut input,
                     (helpers != 0).then_some(collector_workers::spool_helper::Helpers {
                         pool: &pool[..helpers],
-                        backlogged: hour % 2 == 0,
                     }),
                     &counters,
                 );

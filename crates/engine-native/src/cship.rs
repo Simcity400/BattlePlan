@@ -24,7 +24,7 @@ mod naval_power;
 pub use air_capacity::{MODULE_PREDICATE, air_capacity_kind};
 pub use gathered::{
     GatheredMemory, GatheredObject, HeldShip, HeldVariant, Lookup, Served, ShipFields,
-    SwitchedObject, TaskForceFields,
+    SwitchedLayout, SwitchedObject, TaskForceFields,
 };
 pub use hull_variant::{HullVariantInputs, read_hull_variant};
 pub use naval_power::{NavalPowerCache, read_naval_power};
@@ -794,9 +794,9 @@ impl WeatherCache {
     fn clear(&mut self) {
         self.manager = None;
         self.provinces = None;
-        self.country_penalty = Recent::default();
-        self.region = Recent::default();
-        self.province = Recent::default();
+        self.country_penalty.clear();
+        self.region.clear();
+        self.province.clear();
     }
 }
 
@@ -829,16 +829,16 @@ impl OrganisationMemo {
         self.last = None;
         self.owner = None;
         self.country = None;
-        self.pride = Recent::default();
+        self.pride.clear();
         self.support = None;
-        self.influences = Recent::default();
-        self.terrain = Recent::default();
+        self.influences.clear();
+        self.terrain.clear();
         self.location = None;
         self.ocean = None;
-        self.terrain_class = Recent::default();
+        self.terrain_class.clear();
         self.fleet = None;
-        self.leader_class = Recent::default();
-        self.doctrine_keys = crate::cship::modifier_sources::DoctrineKeys::default();
+        self.leader_class.clear();
+        self.doctrine_keys.clear();
         self.weather = None;
         self.weather_cache.clear();
         self.own = None;

@@ -44,6 +44,7 @@ impl Watches {
         }
     }
 
+    #[inline]
     pub fn notify(&self, receiver: usize, site: usize) -> Notification<'_> {
         self.calls.bump(site);
         if site == REGION_WEATHER {
@@ -455,15 +456,15 @@ impl Drop for Hooks {
 /// # Safety
 /// Only `site`'s detour calls this, on the native thread running the hooked call, with its four
 /// register arguments. None of the writers takes a stack argument.
-unsafe fn forward(site: usize, arguments: [usize; 4]) -> usize {
+unsafe fn forward<const SITE: usize>(arguments: [usize; 4]) -> usize {
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::ShipModelChanges);
-    let _notification = WATCHES.notify(arguments[RECEIVER_ARGUMENT[site]], site);
-    let _history = (site == 5).then(|| crate::unit_history_changes::notify(arguments[0]));
-    let _capacity = (site == 1).then(|| WATCHES.capacity_refit(arguments[0]));
-    let _carry = (site == DESTROY_AIR_BASE)
+    let _notification = WATCHES.notify(arguments[RECEIVER_ARGUMENT[SITE]], SITE);
+    let _history = (SITE == 5).then(|| crate::unit_history_changes::notify(arguments[0]));
+    let _capacity = (SITE == 1).then(|| WATCHES.capacity_refit(arguments[0]));
+    let _carry = (SITE == DESTROY_AIR_BASE)
         .then(|| crate::air_base_carry_changes::base_destroyed(arguments[0]));
     let original: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
-        unsafe { std::mem::transmute(ORIGINAL[site].load(Ordering::Acquire)) };
+        unsafe { std::mem::transmute(ORIGINAL[SITE].load(Ordering::Acquire)) };
     let [first, second, third, fourth] = arguments;
     timing.original(|| unsafe { original(first, second, third, fourth) })
 }
@@ -476,7 +477,7 @@ macro_rules! detours {
             third: usize,
             fourth: usize,
         ) -> usize {
-            unsafe { forward($site, [first, second, third, fourth]) }
+            unsafe { forward::<$site>([first, second, third, fourth]) }
         }
     )*};
 }

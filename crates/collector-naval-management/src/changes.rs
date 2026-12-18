@@ -197,14 +197,36 @@ fn register(registers: &Registers, register: Register) -> usize {
     }
 }
 unsafe extern "system-unwind" fn changed(registers: &Registers, tag: usize) {
-    let _timing = hook_timing::enter(Family::NavalManagementChanges);
     let site = &SITES[tag];
     let Some(receiver) = register(registers, site.register).checked_add_signed(site.adjustment)
     else {
         REFUSED.fetch_add(1, Ordering::Relaxed);
         return;
     };
-    if let Some(write) = &site.write {
+    if let Some(write) = &site.write
+        && !collector_timing::capture_gate::is_running()
+    {
+        let Some(address) = receiver.checked_add(write.offset) else {
+            return;
+        };
+        let value = write
+            .value
+            .map_or(write.literal, |value| register(registers, value) as u64);
+        let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
+        let same = match write.bytes {
+            1 => engine_native_memory::read::<u8>(&memory, address).map(|old| old == value as u8),
+            4 => engine_native_memory::read::<u32>(&memory, address).map(|old| old == value as u32),
+            8 => engine_native_memory::read::<u64>(&memory, address).map(|old| old == value),
+            _ => None,
+        };
+        if same == Some(true) {
+            return;
+        }
+    }
+    let _timing = hook_timing::enter(Family::NavalManagementChanges);
+    if let Some(write) = &site.write
+        && collector_timing::capture_gate::is_running()
+    {
         let Some(address) = receiver.checked_add(write.offset) else {
             return;
         };

@@ -1145,6 +1145,7 @@ impl Writers {
                 .map(|read| store.view(read.table.index()).status())
                 .find(|status| *status != Status::Complete);
             let (mut landings, mut appended) = (landings.into_iter(), appended.into_iter());
+            let mut any_landed = false;
             for output in tables {
                 let index = output.table().index();
                 let (landing, log): (Option<Landing>, Option<Appends>) = match output {
@@ -1168,17 +1169,20 @@ impl Writers {
                 let sampled = if read { Some(hour) } else { held_sampled };
                 let sectioned = read && (landing.as_ref().is_some_and(Landing::named) || log.as_ref().is_some_and(Appends::named));
                 let _label = self.store_label();
+                any_landed |= status != held_status;
                 store.status(index, status, read, sampled, sectioned)?;
                 if read {
                     if let Some(landing) = landing {
+                        any_landed |= landing.named();
                         store.land(landing)?;
                     }
                     if let Some(log) = log {
+                        any_landed |= log.named();
                         log.land(store)?;
                     }
                 }
             }
-            if !idle || blocked.is_some() {
+            if any_landed || blocked.is_some() {
                 let _label = self.store_label();
                 store.settle();
             }

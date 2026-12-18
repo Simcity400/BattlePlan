@@ -2448,11 +2448,10 @@ unsafe fn entry_forward(
     caller: usize,
     _native_rbp: usize,
 ) -> usize {
-    let timing = crate::hook_timing::enter(crate::hook_timing::Family::PoliticsCapture);
     let scope = index.checked_sub(10).map(|scope| SCOPE_ORDER[scope]);
     let original: NativeFunction =
         unsafe { std::mem::transmute(ORIGINAL[index].load(Ordering::Acquire)) };
-    if matches!(
+    let skip_untracked = matches!(
         scope,
         Some(
             Scope::ImproveRelationDaily
@@ -2461,10 +2460,15 @@ unsafe fn entry_forward(
                 | Scope::MioProductionDaily
         )
     ) && DAILY.get().is_none()
-        || scope == Some(Scope::AbilityCost) && PENDING.get().is_none()
-    {
+        || scope == Some(Scope::AbilityCost) && PENDING.get().is_none();
+    if skip_untracked {
+        if !collector_timing::capture_gate::is_running() {
+            return unsafe { original(a, b, c, d, fifth) };
+        }
+        let timing = crate::hook_timing::enter(crate::hook_timing::Family::PoliticsCapture);
         return timing.original(|| unsafe { original(a, b, c, d, fifth) });
     }
+    let timing = crate::hook_timing::enter(crate::hook_timing::Family::PoliticsCapture);
     let _active = Call::enter();
     let _status = forwarded_status(index, a);
     if index == RESET_COUNTRY_ENTRY {
@@ -2931,6 +2935,12 @@ pub const TAPS: [native::HookSite; 10] = [
     native::PP_SIGNAL_NO_DEFICIT,
 ];
 unsafe extern "system-unwind" fn tap(registers: &Registers, index: usize) {
+    if (index == 8 || index == 9)
+        && PENDING.get().is_none()
+        && !collector_timing::capture_gate::is_running()
+    {
+        return;
+    }
     let _timing = crate::hook_timing::enter(crate::hook_timing::Family::PoliticsCaptureTaps);
     let _active = Call::enter();
     if !ENABLED.load(Ordering::Acquire) {
@@ -3033,39 +3043,89 @@ unsafe extern "system-unwind" fn tap(registers: &Registers, index: usize) {
             }
         }
         6 => {
-            if !daily_cost_caller(at(registers.rbp, 0x358).and_then(operand::<u64>)) {
+            let mut caller_bytes = [0_u8; 8];
+            let mut cost_bytes = [0_u8; 8];
+            let (caller, cost) = match (at(registers.rbp, 0x358), registers.rbp.checked_sub(0x38)) {
+                (Some(c_addr), Some(k_addr))
+                    if operand_memory().copy_scattered(
+                        [c_addr, k_addr],
+                        &mut [&mut caller_bytes[..], &mut cost_bytes[..]],
+                    ) == 2 =>
+                {
+                    (
+                        Some(u64::from_le_bytes(caller_bytes)),
+                        Some(i64::from_le_bytes(cost_bytes)),
+                    )
+                }
+                (c_addr, k_addr) => (
+                    c_addr.and_then(operand::<u64>),
+                    k_addr.and_then(operand::<i64>),
+                ),
+            };
+            if !daily_cost_caller(caller) {
                 return;
             }
-            DAILY.set(None);
-            let owner = observed_owner(native::status_owner(
-                &operand_memory(),
-                base(),
-                registers.r13,
-            ));
-            let cost = registers.rbp.checked_sub(0x38).and_then(operand::<i64>);
+            let reused = DAILY.replace(None).filter(|prev| {
+                registers.r13 != 0 && prev.politics == Some(registers.r13)
+            });
+            let owner = reused.or_else(|| {
+                observed_owner(native::status_owner(
+                    &operand_memory(),
+                    base(),
+                    registers.r13,
+                ))
+            });
             if let (Some(owner), Some(cost)) = (owner, cost) {
                 daily(owner, registers.rdi as i64, cost, registers.rax as i64);
-                let current_base = base();
-                if let Some(define) = cached_sites(current_base)
-                    .and_then(|s| s.blockade_cost_define)
-                    .or_else(|| engine_sites::at(current_base, native::BLOCKADE_COST_DEFINE_RVA))
-                    .and_then(operand::<i64>)
-                {
+                if (registers.r15 as i32) == 0 {
                     component(
                         owner,
                         PowerDailyCostKind::Blockade,
-                        native::blockade_cost(registers.r15, define),
+                        0,
                         Identity::default(),
                     );
                 } else {
-                    failed("politics blockade cost define unreadable or overflowed");
+                    let current_base = base();
+                    if let Some(define) = cached_sites(current_base)
+                        .and_then(|s| s.blockade_cost_define)
+                        .or_else(|| engine_sites::at(current_base, native::BLOCKADE_COST_DEFINE_RVA))
+                        .and_then(operand::<i64>)
+                    {
+                        component(
+                            owner,
+                            PowerDailyCostKind::Blockade,
+                            native::blockade_cost(registers.r15, define),
+                            Identity::default(),
+                        );
+                    } else {
+                        failed("politics blockade cost define unreadable or overflowed");
+                    }
                 }
             } else if owner.is_some() {
                 failed("politics daily political cost output unreadable or overflowed");
             }
         }
         7 => {
-            if !daily_cost_caller(at(registers.rbp, 0x358).and_then(operand::<u64>)) {
+            let mut caller_bytes = [0_u8; 8];
+            let mut cost_bytes = [0_u8; 8];
+            let (caller, cost) = match (at(registers.rbp, 0x358), registers.rbp.checked_sub(0x38)) {
+                (Some(c_addr), Some(k_addr))
+                    if operand_memory().copy_scattered(
+                        [c_addr, k_addr],
+                        &mut [&mut caller_bytes[..], &mut cost_bytes[..]],
+                    ) == 2 =>
+                {
+                    (
+                        Some(u64::from_le_bytes(caller_bytes)),
+                        Some(i64::from_le_bytes(cost_bytes)),
+                    )
+                }
+                (c_addr, k_addr) => (
+                    c_addr.and_then(operand::<u64>),
+                    k_addr.and_then(operand::<i64>),
+                ),
+            };
+            if !daily_cost_caller(caller) {
                 return;
             }
             DAILY.set(None);
@@ -3074,7 +3134,7 @@ unsafe extern "system-unwind" fn tap(registers: &Registers, index: usize) {
                 base(),
                 registers.r13,
             )) {
-                if let Some(cost) = registers.rbp.checked_sub(0x38).and_then(operand::<i64>) {
+                if let Some(cost) = cost {
                     DAILY.set(Some(owner));
                     component(
                         owner,

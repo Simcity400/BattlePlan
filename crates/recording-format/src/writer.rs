@@ -37,11 +37,12 @@ fn read_key_chunk_from_disk(disk: &dyn ReadAt, blocks: &[KeyBlockEntry], base: O
     let mut raw = Vec::with_capacity(count as usize * if wide { 16 } else { 8 });
     let start_idx = blocks.partition_point(|b| b.first.saturating_add(b.count) <= base);
     let mut cur = base;
+    let mut bytes = Vec::new();
     for block in &blocks[start_idx..] {
         if cur >= end || block.first >= end {
             break;
         }
-        let bytes = block.extent.read_from(disk, u64::MAX).expect("key block reads from disk");
+        read_disk_part(disk, block.extent, block.slot, &mut bytes).expect("key block reads from disk");
         let (first, keys) = decode_keys(&bytes).expect("key block decodes");
         let lo = cur.saturating_sub(first) as usize;
         let hi = (end.saturating_sub(first) as usize).min(keys.len());
@@ -80,7 +81,7 @@ fn read_disk_part(disk: &dyn ReadAt, extent: Extent, slot: Option<u16>, buf: &mu
         None => extent.read_into(disk, u64::MAX, buf).map_err(io::Error::from),
         Some(slot) => {
             let bundle = extent.read_from(disk, u64::MAX).map_err(io::Error::from)?;
-            crate::bundle::extract_epoch(&bundle, slot, buf).map_err(io::Error::from)
+            crate::bundle::extract_slot(&bundle, slot, buf).map_err(io::Error::from)
         }
     }
 }
@@ -247,7 +248,7 @@ fn close_before_last_hour<S: Sink>(entry: &mut EpochEntry, sink: &mut S, codec: 
         None => part.extent.read_into(&SinkRead(sink), sink.len(), &mut raw)?,
         Some(slot) => {
             let bundle = part.extent.read_from(&SinkRead(sink), sink.len())?;
-            crate::bundle::extract_epoch(&bundle, slot, &mut raw)?;
+            crate::bundle::extract_slot(&bundle, slot, &mut raw)?;
         }
     }
     let mut stored = stored_run(&raw)?;
@@ -2773,8 +2774,7 @@ impl ColumnWriter {
                     if let Some(open) = &mut self.open {
                         let cidx = (ordinal as usize) >> COL_CHUNK_SHIFT;
                         let prior = self.chunks.get(cidx).map_or(Cell::Absent, |c| c.get((ordinal as usize & COL_CHUNK_MASK) as u16));
-                        open.run.push(hour, ordinal, cell, prior);
-                        open.applied += CloseRule::cost_of(cell);
+                        open.applied += open.run.push(hour, ordinal, cell, prior);
                     }
                     self.store(ordinal, cell);
                 }
@@ -4297,7 +4297,7 @@ impl RunWriter {
                 self.track_delta(table, |delta| delta.continued.push(Continued { column, first, part, through, closed }));
             }
             Pending::Keys { table, first, count, .. } => {
-                let entry = KeyBlockEntry { first, count, extent };
+                let entry = KeyBlockEntry { first, count, extent, slot: None };
                 let held = &mut self.dir.tables[table as usize];
                 held.key_blocks.push(entry);
                 held.keys = first + count;
@@ -4307,7 +4307,7 @@ impl RunWriter {
                 });
             }
             Pending::Rows { table, first_row, rows, first, last, .. } => {
-                let entry = LogBlockEntry { first_row, rows, first, last, extent };
+                let entry = LogBlockEntry { first_row, rows, first, last, extent, slot: None };
                 self.dir.tables[table as usize].log_blocks.push(entry);
                 self.track_delta(table, |delta| delta.log_blocks.push(entry));
             }
@@ -4349,6 +4349,9 @@ impl RunWriter {
             }
             let TableWriter::State(writer) = table else { continue };
             for (column, held) in self.dir.tables[at].columns.iter().enumerate() {
+                if finish && held.years.iter().all(Option::is_none) && held.recent.len() <= 2 {
+                    continue;
+                }
                 let current = if finish { u32::MAX } else { year_of(first, writer.columns[column].open_first().unwrap_or(next)) };
                 let mut years: Vec<u32> = held.recent.iter().map(|entry| year_of(first, entry.first)).filter(|&year| year < current).collect();
                 years.dedup();
@@ -4404,6 +4407,9 @@ impl ShardSink<'_> {
 
 fn place_year_pages(table: &mut TableDir, first: Hour, mut place: impl FnMut(usize, usize, Vec<u8>) -> io::Result<Option<Extent>>) -> io::Result<()> {
     for (col_idx, col) in table.columns.iter_mut().enumerate() {
+        if col.years.iter().all(Option::is_none) && col.recent.len() <= 2 {
+            continue;
+        }
         let mut by_year: std::collections::BTreeMap<usize, Vec<EpochEntry>> = std::collections::BTreeMap::new();
         for entry in std::mem::take(&mut col.recent) {
             by_year.entry(year_of(first, entry.first) as usize).or_default().push(entry);
@@ -5205,7 +5211,7 @@ impl<S: Sink> FileWriter<S> {
             self.place(at, pending)?;
             placed_any = true;
         }
-        let check_step = if self.tight_memory { 8 } else { 16 };
+        let check_step = if self.tight_memory { 16 } else { 64 };
         if hour > first && (hour == first + 1 || (hour - first) % check_step == 0) {
             let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_budget"), engine_allocation::labels::Kind::Seal);
             let (open_b, open_t, dense_b, dense_t) = if self.tight_memory {
@@ -5749,7 +5755,7 @@ impl<S: Sink> FileWriter<S> {
             self.place(at, pending)?;
             placed_any = true;
         }
-        let check_step = if self.tight_memory { 8 } else { 16 };
+        let check_step = if self.tight_memory { 16 } else { 64 };
         if hour > first && (hour == first + 1 || (hour - first) % check_step == 0) {
             let (open_b, open_t, dense_b, dense_t) = if self.tight_memory {
                 (24 << 20, 12 << 20, 48 << 20, 32 << 20)
@@ -6152,10 +6158,18 @@ impl<S: Sink> FileWriter<S> {
             log_blocks: Vec::with_capacity(table.log_blocks.len()),
             amendments: Vec::with_capacity(table.amendments.len()),
         };
-        for block in &table.key_blocks {
-            out.key_blocks.push(KeyBlockEntry { first: block.first, count: block.count, extent: self.copy_extent_buf(src, &block.extent, buf)? });
-        }
         let mut copied_extents: HashMap<Extent, Extent> = HashMap::new();
+        for block in &table.key_blocks {
+            let extent = match copied_extents.get(&block.extent) {
+                Some(&copied) => copied,
+                None => {
+                    let copied = self.copy_extent_buf(src, &block.extent, buf)?;
+                    copied_extents.insert(block.extent, copied);
+                    copied
+                }
+            };
+            out.key_blocks.push(KeyBlockEntry { first: block.first, count: block.count, extent, slot: block.slot });
+        }
         for (col_idx, col) in table.columns.iter().enumerate() {
             let years = vec![None; col.years.len()];
             for (year_idx, year) in col.years.iter().enumerate() {
@@ -6194,12 +6208,21 @@ impl<S: Sink> FileWriter<S> {
             out.columns.push(crate::directory::ColumnDir { years, recent });
         }
         for block in &table.log_blocks {
+            let extent = match copied_extents.get(&block.extent) {
+                Some(&copied) => copied,
+                None => {
+                    let copied = self.copy_extent_buf(src, &block.extent, buf)?;
+                    copied_extents.insert(block.extent, copied);
+                    copied
+                }
+            };
             out.log_blocks.push(LogBlockEntry {
                 first_row: block.first_row,
                 rows: block.rows,
                 first: block.first,
                 last: block.last,
-                extent: self.copy_extent_buf(src, &block.extent, buf)?,
+                extent,
+                slot: block.slot,
             });
         }
         for amend in &table.amendments {
