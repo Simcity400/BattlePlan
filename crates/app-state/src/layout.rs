@@ -1083,12 +1083,13 @@ impl Room {
 
     pub fn stops(self, others: &[Cell]) -> Vec<Share> {
         // Keep placement precision independent of how many whole widgets fit.
-        let columns = match self.across() {
+        let across = self.across();
+        let columns = match across {
             1 => 1,
             2 => GRID_COLUMNS / 2,
             across => GRID_COLUMNS.max(across),
         };
-        let divisions = (0..=columns).map(|k| Share::new(k, columns));
+        let divisions = [columns, across].into_iter().flat_map(|n| (0..=n).map(move |k| Share::new(k, n)));
         let mut all: Vec<Share> = divisions.chain(others.iter().flat_map(|cell| [cell.x, cell.right()])).filter(|at| *at <= Share::WHOLE).collect();
         all.sort();
         all.dedup();
@@ -1155,10 +1156,6 @@ pub struct Arrangement {
     pub derived: bool,
     pub widgets: Vec<Arranged>,
     pub height: f32,
-}
-
-pub fn drawn(placements: &[Placement], width: u32, metrics: GridMetrics) -> Arrangement {
-    laid(placements.iter().map(|placement| (placement.id, placement.cell)).collect(), false, Room::new(width as f32, metrics))
 }
 
 pub fn arranged(placements: &[Placement], width: u32, metrics: GridMetrics, least: impl Fn(&Placement) -> u16) -> Arrangement {
@@ -1304,23 +1301,38 @@ pub fn add_beside(mut placements: Vec<Placement>, mut placement: Placement, sour
     placements
 }
 
-pub fn arrange(mut placements: Vec<Placement>, id: PlacementId, cell: Cell, least_rows: u16) -> Option<Vec<Placement>> {
-    let at = placements.iter().position(|placement| placement.id == id)?;
-    let from = placements[at].cell;
+pub(crate) fn arrange(draft: &[Placement], visible: &[Placement], id: PlacementId, cell: Cell, least: impl Fn(&Placement) -> u16) -> Option<Vec<Placement>> {
+    let placed = visible.iter().find(|p| p.id == id)?;
+    let from = placed.cell;
     let w = whole_width(cell.w);
-    let to = Cell { x: cell.x.min(Share::WHOLE.minus(w)), y: cell.y, w, h: cell.h.max(least_rows.max(1)) };
+    let to = Cell { x: cell.x.min(Share::WHOLE.minus(w)), y: cell.y, w, h: cell.h.max(least(placed).max(1)) };
     if to == from {
-        return Some(placements);
+        return None;
     }
+    // Exchange the saved slots by identity. Different desktop widths can
+    // occupy identical slots in a wrapped row.
+    let at = draft.iter().position(|p| p.id == id)?;
     if from.w == to.w && from.h == to.h
-        && let Some(other) = placements.iter().position(|placement| placement.cell == to)
+        && let Some(other) = visible.iter().find(|p| p.cell == to)
+        && let Some(dest) = draft.iter().position(|p| p.id == other.id)
+        && draft[dest].cell.h >= least(placed) && draft[at].cell.h >= least(other)
     {
-        placements[other].cell = from;
-        placements[at].cell = to;
-        return Some(placements);
+        let mut next = draft.to_vec();
+        next[at].cell = draft[dest].cell;
+        next[dest].cell = draft[at].cell;
+        return Some(next);
     }
-    placements[at].cell = to;
-    Some(settle(placements, id))
+    if (from.x, from.y, from.w) == (to.x, to.y, to.w) {
+        let mut next = draft.to_vec();
+        next[at].cell.h = to.h;
+        return Some(settle(next, id));
+    }
+    let mut next = visible.to_vec();
+    next.iter_mut().find(|p| p.id == id)?.cell = to;
+    let next = settle(next, id);
+    // Compaction can reorder the vector without moving any widget.
+    let moved = next.iter().any(|p| !visible.iter().any(|old| old.id == p.id && old.cell == p.cell));
+    moved.then_some(next)
 }
 
 pub fn remove(placements: Vec<Placement>, id: PlacementId) -> Option<Vec<Placement>> {

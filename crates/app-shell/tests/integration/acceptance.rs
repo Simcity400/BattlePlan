@@ -2571,14 +2571,24 @@ fn editing_a_wrapped_page_keeps_the_visible_grid_and_respects_the_resize_minimum
     use app_shell::arrange::*;
     let run = Run::new("edit-wrapped");
     let recording = run.recording("campaign");
-    fixture::install(&run);
+    let mut doc = fixture::document();
+    let widgets = &mut doc.pages[0].layout_mut().placements;
+    widgets.truncate(5);
+    widgets[3].cell.w = app_state::layout::Share::new(2, 3);
+    widgets[4].cell = fixture::cell(5);
+    pages_file(&run, &doc);
     let probe = run.play(script([opened(&recording), vec![json!({ "snapshot": run.path("wide.json") }), json!({ "resize": [820, 680] }), frames(20)]]), &[]);
     let wide = run.snapshot("wide.json");
     let name = widget(&probe, 1)["name"].as_str().unwrap();
     let pitch = entry(&probe, 2)["rect"]["x"].as_f64().unwrap() - entry(&probe, 1)["rect"]["x"].as_f64().unwrap();
     let end = run.play(script([opened(&recording), vec![
-        json!({ "resize": [820, 680] }), frames(20), json!({ "press": EDIT }), frames(20),
+        json!({ "resize": [820, 1200] }), frames(20), json!({ "press": EDIT }), frames(20),
+        app(json!({ "Pages": { "Move": [2, "1/2", 8] } })), frames(18),
         json!({ "snapshot": run.path("edit.json") }),
+        json!({ "down-on": format!("{RESIZE} “{name}”") }), frames(1),
+        json!({ "move-by": { "dx": 0, "dy": 32 } }), frames(18), json!({ "snapshot": run.path("preview.json") }),
+        json!("up-here"), frames(18), json!({ "snapshot": run.path("resized.json") }),
+        json!({ "key": { "name": "Z", "ctrl": true } }), frames(18),
         json!({ "down-on": format!("{MOVE} “{name}”") }), frames(1),
         json!({ "move-by": { "dx": pitch, "dy": 0 } }), frames(15), json!("up-here"), frames(18),
         json!({ "press": DONE }), frames(18), json!("settle"), json!({ "snapshot": run.path("swapped.json") }),
@@ -2592,7 +2602,13 @@ fn editing_a_wrapped_page_keeps_the_visible_grid_and_respects_the_resize_minimum
     let edit = run.snapshot("edit.json");
     let dropped = run.snapshot("dropped.json");
     assert_eq!(edit["app"]["page"]["widgets"], probe["app"]["page"]["widgets"]);
-    assert_eq!(edit["app"]["page"]["unsaved"], false);
+    assert_eq!(edit["app"]["page"]["unsaved"], false, "a drop compacted back to its original slot leaves the desktop grid clean");
+    let preview = run.snapshot("preview.json");
+    let resized = run.snapshot("resized.json");
+    assert_eq!(entry(&resized, 1)["cell"]["h"], 9);
+    for id in 1..=5 {
+        assert_eq!(widget(&preview, id)["shown"], widget(&resized, id)["shown"], "widget {id} stays at its preview position on release");
+    }
     let swapped = run.snapshot("swapped.json");
     let restored = run.snapshot("restored.json");
     for (id, slot) in [(1, 2), (2, 1), (3, 3), (4, 4)] {

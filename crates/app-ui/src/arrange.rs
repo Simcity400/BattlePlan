@@ -162,7 +162,7 @@ fn step_to(app: &App, grid: &Grid, placement: &Placement, step: Step) -> Option<
     use app_state::layout::Share;
     let draft = app.pages().fitted(grid.page);
     let (id, cell) = (placement.id, placement.cell);
-    let changed = |target: Cell| app.pages().arranged_with(&draft, id, target).filter(|next| next != &*draft).map(|next| (target, next));
+    let changed = |target: Cell| app.pages().preview(grid.page, &draft, id, target).map(|next| (target, next));
     let stops = grid.page.stops(&grid_cells(&draft));
     let last = Share::WHOLE.minus(cell.w);
     let lefts = || stops.iter().copied().filter(|x| *x <= last).chain([last]);
@@ -485,7 +485,7 @@ fn edit_spot(ui: &mut Ui, kit: &Kit, app: &App, spots: &[Spot], mut grid: Grid, 
     }
     focus_trash(ui, app);
     let mut painter = ui.painter().clone();
-    let preview = lift.and_then(|lift| app.pages().arranged_with(&draft, lift.placement, lift.cell));
+    let preview = lift.and_then(|lift| app.pages().preview(grid.page, &draft, lift.placement, lift.cell));
     let layout = preview.as_deref().unwrap_or(&draft);
     let rects: Vec<_> = layout.iter().map(|placement| (placement.id, grid.rect(placement.cell))).collect();
     let held = drawn.iter().find_map(|(id, state)| state.live.map(|live| (*id, live, state.cell)));
@@ -653,7 +653,7 @@ pub fn own_views(kind: &str) -> Vec<(ViewRef, String, crate::icons::Icon)> {
 pub fn overlays(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], grid: egui::Rect, cells: Option<&Grid>, offer: &crate::add_widgets::Offer<'_>, chooser: &CountryChooser<'_>, icon_menu: Option<&crate::popovers::IconMenu>, acts: &mut Vec<Act>) {
     if let Some((_, panel)) = editing(app) {
         let picking = matches!(panel, Panel::Picker { .. });
-        if *panel == Panel::Closed && !app.input().typing() && !kit_ui::any_popover_open(ctx) && icon_menu.is_none()
+        if *panel == Panel::Closed && !app.input().typing() && !kit_ui::any_popover_except(ctx, Some(Id::new(crate::popovers::UNDO_TOAST))) && icon_menu.is_none()
             && !matches!(app.frames(), app_state::frame::Frames::Open { .. })
             && app.pages().task() == &app_state::pages::PageTask::Idle
             && !ctx.input(|input| input.pointer.any_down())

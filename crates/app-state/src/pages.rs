@@ -90,18 +90,6 @@ pub const KEEP_A_PAGE: &str = "Keep at least one page";
 pub const NO_PAGE: &str = "That page no longer exists.";
 pub const NO_WIDGET: &str = "That widget is no longer on this layout.";
 
-// A wrapped slot identifies a widget even when its on-screen coordinates
-// differ from the saved ones. Keep swaps and height edits on the saved grid.
-fn saved_target(draft: &[Placement], visible: &[Placement], id: PlacementId, from: Cell, to: Cell) -> Option<Cell> {
-    let original = draft.iter().find(|p| p.id == id)?.cell;
-    if (from.x, from.y, from.w) == (to.x, to.y, to.w) {
-        return Some(Cell { h: to.h, ..original });
-    }
-    let other = visible.iter().find(|p| p.cell == to)?;
-    let slot = draft.iter().find(|p| p.id == other.id)?.cell;
-    (original.w == slot.w && original.h == slot.h).then_some(slot)
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 struct History {
     undo: Vec<Vec<Placement>>,
@@ -289,36 +277,27 @@ impl Pages {
         layout::fitted(self.placements(), room, |p| self.catalogue.least_rows(&p.view))
     }
 
-    pub fn arranged_with(&self, draft: &[Placement], id: PlacementId, cell: Cell) -> Option<Vec<Placement>> {
-        let placement = draft.iter().find(|p| p.id == id)?;
-        layout::arrange(draft.to_vec(), id, cell, self.catalogue.least_rows(&placement.view))
+    pub fn preview(&self, room: layout::Room, visible: &[Placement], id: PlacementId, cell: Cell) -> Option<Vec<Placement>> {
+        let least = |p: &Placement| self.catalogue.least_rows(&p.view);
+        let next = layout::arrange(self.placements(), visible, id, cell, least)?;
+        Some(match layout::fitted(&next, room, least) {
+            Cow::Borrowed(_) => next,
+            Cow::Owned(wrapped) => wrapped,
+        })
     }
 
     fn arranged(&mut self, room: Option<layout::Room>, id: PlacementId, target: impl FnOnce(Cell) -> Option<Cell>) -> Outcome<PagesEffect> {
         let Some(Edit::Editing { draft, panel: Panel::Closed }) = self.edits.get_mut(&self.doc.shown) else { return Outcome::Ignored(Ignored::NotNow) };
-        let visible = room.map_or(Cow::Borrowed(draft.as_slice()), |room| layout::fitted(draft, room, |p| self.catalogue.least_rows(&p.view)));
+        let least = |p: &Placement| self.catalogue.least_rows(&p.view);
+        let visible = room.map_or(Cow::Borrowed(draft.as_slice()), |room| layout::fitted(draft, room, least));
         let Some(placement) = visible.iter().find(|p| p.id == id) else { return Outcome::refuse(NO_WIDGET) };
-        let from = placement.cell;
-        let rows = self.catalogue.least_rows(&placement.view);
-        let next = match target(from) {
+        let next = match target(placement.cell) {
             None => layout::remove(draft.clone(), id),
-            Some(to) if to == from => return Outcome::Ignored(Ignored::Unchanged),
-            Some(to) => {
-                if let Cow::Owned(wrapped) = &visible && let Some(slot) = saved_target(draft, wrapped, id, from, to) {
-                    layout::arrange(draft.clone(), id, slot, rows)
-                } else {
-                    layout::arrange(visible.to_vec(), id, to, rows)
-                }
-            }
+            Some(to) => layout::arrange(draft, &visible, id, to, least),
         };
-        match next {
-            None => Outcome::refuse(NO_WIDGET),
-            Some(next) if next == *draft || next == *visible => Outcome::Ignored(Ignored::Unchanged),
-            Some(next) => {
-                *draft = next;
-                Outcome::none()
-            }
-        }
+        let Some(next) = next else { return Outcome::Ignored(Ignored::Unchanged) };
+        *draft = next;
+        Outcome::none()
     }
 
     fn page_event(&mut self, event: PagesEvent) -> Outcome<PagesEffect> {

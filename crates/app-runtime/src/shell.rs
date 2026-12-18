@@ -4269,7 +4269,8 @@ impl Shell {
         }
         let previewed = self.lift.as_ref().and_then(|lift| {
             let pages = self.app.pages();
-            pages.arranged_with(&pages.fitted(self.app.page_room()), lift.placement, lift.cell)
+            let room = self.app.page_room();
+            pages.preview(room, &pages.fitted(room), lift.placement, lift.cell)
         });
         let built = Arc::new(previewed.map_or_else(|| self.app.arrangement(), |placements| self.app.arranged(&placements)));
         self.arrangement_version = self.arrangement_version.wrapping_add(1);
