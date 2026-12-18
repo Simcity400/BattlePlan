@@ -1,6 +1,6 @@
 use content_reader_key_names::key_name_products::KeyNamesExt as _;
 
-use crate::catalogue::Catalogue;
+use dashboard_text::catalogue::Catalogue;
 use content_reader_key_names::equipment::Database;
 use dataset::definitions::{Continent, ContinentFact, IconPlace, RecordedIcon, VariantIconQuery};
 use dataset::variant_icons::{IconFacts, Original, Variant};
@@ -247,14 +247,14 @@ pub fn resolve_image(
     catalogue: &Catalogue,
     icon: &Icon,
     max_edge: u32,
-) -> super::artwork::ArtResolution {
-    super::artwork::resolve_equipment_icon(catalogue, icon, max_edge)
+) -> crate::resolver::ArtResolution {
+    crate::resolver::resolve_equipment_icon(catalogue, icon, max_edge)
 }
 
 pub fn image(catalogue: &Catalogue, icon: &Icon, max_edge: u32) -> io::Result<String> {
     resolve_image(catalogue, icon, max_edge)
         .into_io_result()?
-        .ok_or_else(|| crate::invalid("equipment icon unavailable"))
+        .ok_or_else(|| dashboard_text::invalid("equipment icon unavailable"))
 }
 
 
@@ -291,7 +291,7 @@ impl LazyGeography {
                     layers
                         .cached_serde_lazy("equipment-graphics", "context", 1, key, |layers| {
                             let provinces = content_reader_map::map::load_definitions(layers)?;
-                            let defines = crate::catalogue::defines_for_layers(layers)?;
+                            let defines = dashboard_text::catalogue::defines_for_layers(layers)?;
                             equipment_graphics::context::Content::load(layers, default_map, &provinces, &defines)
                         })
                         .map_err(|e| e.to_string())
@@ -525,7 +525,7 @@ fn load_enablers(
                         .map_err(Clone::clone)?;
                     scripted
                         .unrecorded_trigger_world()?
-                        .evaluate(limit, crate::triggers::Scopes::empty())
+                        .evaluate(limit, dashboard_text::triggers::Scopes::empty())
                         .decided()
                 })
             },
@@ -598,7 +598,7 @@ impl IconContent {
     ) -> io::Result<Self> {
         let default_map = content_reader_key_names::terrain::read_default_map(&layers)?;
         let provinces = content_reader_map::map::load_definitions(&layers)?;
-        let defines = crate::catalogue::defines_for_layers(&layers)?;
+        let defines = dashboard_text::catalogue::defines_for_layers(&layers)?;
         let mut warnings = Vec::new();
         let names = equipment_graphics::Names::read(&layers, &default_map, &mut warnings)?;
         let (enablers, pools, geography) = std::thread::scope(|scope| {
@@ -617,7 +617,7 @@ impl IconContent {
                     .as_ref()
                     .map_err(Clone::clone)?
                     .unrecorded_trigger_world()?
-                    .evaluate(limit, crate::triggers::Scopes::empty())
+                    .evaluate(limit, dashboard_text::triggers::Scopes::empty())
                     .decided()
             });
             (enablers, join(t_pools), join(t_geo))
@@ -734,7 +734,7 @@ impl IconContent {
                                 })
                                 .as_ref()
                                 .map_err(Clone::clone)?
-                                .evaluate(limit, crate::triggers::Scopes::empty())
+                                .evaluate(limit, dashboard_text::triggers::Scopes::empty())
                                 .decided()
                         })
                     }))

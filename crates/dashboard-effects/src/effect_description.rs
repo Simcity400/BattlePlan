@@ -567,6 +567,14 @@ pub fn effect_describer() -> Box<dyn EffectDescriber> {
     Box::new(Describer::default())
 }
 
+pub fn read_scripted_content(
+    content: Arc<content_reader_layers::content::ResolvedContent>,
+    recorded_language: String,
+) -> Result<ScriptedContent, String> {
+    ScriptedContent::read(content, recorded_language)
+        .map(|scripted| scripted.with_effect_describer(effect_describer))
+}
+
 impl EffectDescriber for Describer {
     fn describe<'f>(
         &self,

@@ -1,7 +1,7 @@
 use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
-use widget_core::icons::{Part, grid, stroke_width};
+use widget_data::icons::{Part, grid, stroke_width};
 
-pub use widget_core::icons::Icon;
+pub use widget_data::icons::Icon;
 
 pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
     let g = grid();

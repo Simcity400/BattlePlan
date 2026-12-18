@@ -38,10 +38,10 @@ pub fn first(name: &str) {
 }
 
 fn timed<T>(name: &str, once: bool, work: impl FnOnce() -> T) -> T {
-    let (began, cpu) = (Instant::now(), platform::meter::thread_cpu_ns());
+    let (began, cpu) = (Instant::now(), crate::meter::thread_cpu_ns());
     let out = work();
     let took = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
-    keep(name, began, took, platform::meter::thread_cpu_ns().saturating_sub(cpu), once);
+    keep(name, began, took, crate::meter::thread_cpu_ns().saturating_sub(cpu), once);
     out
 }
 
@@ -56,12 +56,12 @@ pub struct Began {
 }
 
 pub fn began() -> Began {
-    Began { at: Instant::now(), cpu_ns: platform::meter::thread_cpu_ns() }
+    Began { at: Instant::now(), cpu_ns: crate::meter::thread_cpu_ns() }
 }
 
 pub fn ended(name: &str, began: Began) {
     let took = u64::try_from(began.at.elapsed().as_nanos()).unwrap_or(u64::MAX);
-    keep(name, began.at, took, platform::meter::thread_cpu_ns().saturating_sub(began.cpu_ns), false);
+    keep(name, began.at, took, crate::meter::thread_cpu_ns().saturating_sub(began.cpu_ns), false);
 }
 
 

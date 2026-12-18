@@ -1107,7 +1107,7 @@ dependencies = [
  "scene-controls",
  "scene-marks",
  "scene-style",
- "widget-core",
+ "widget-data",
 ]
 
 [[package]]
@@ -3982,6 +3982,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "content-art"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "content-reader-equipment-graphics",
+ "content-reader-gfx",
+ "content-reader-gui",
+ "content-reader-image",
+ "content-reader-key-names",
+ "content-reader-layers",
+ "content-reader-localisation",
+ "content-reader-map",
+ "content-reader-military",
+ "content-reader-parser",
+ "content-reader-script",
+ "dashboard-text",
+ "dataset",
+ "engine-executable",
+ "recording-facts",
+ "replay-data",
+ "replay-frame",
+ "replay-spool",
+ "serde",
+]
+
+[[package]]
 name = "content-reader-abilities"
 version = "0.1.0"
 dependencies = [
@@ -4552,16 +4578,14 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 name = "dashboard-base"
 version = "0.1.0"
 dependencies = [
- "blake3",
+ "content-art",
  "content-reader-defines",
- "content-reader-equipment-graphics",
  "content-reader-gfx",
  "content-reader-gui",
  "content-reader-image",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-localisation",
- "content-reader-map",
  "content-reader-military",
  "content-reader-parser",
  "content-reader-script",
@@ -4569,7 +4593,6 @@ dependencies = [
  "dashboard-core",
  "dashboard-effects",
  "dashboard-text",
- "dataset",
  "engine-executable",
  "platform",
  "recorder-derive",
@@ -4578,7 +4601,6 @@ dependencies = [
  "replay-data",
  "replay-frame",
  "replay-live",
- "replay-spool",
  "serde",
  "uuid",
 ]
@@ -4743,7 +4765,6 @@ dependencies = [
  "rayon",
  "replay-columnar",
  "replay-data",
- "replay-recording",
  "scene-marks",
  "scene-style",
  "timeline",
@@ -9514,6 +9535,7 @@ name = "replay-recording"
 version = "0.1.0"
 dependencies = [
  "engine-allocation",
+ "game-base",
  "replay-columnar",
  "replay-data",
  "replay-frame",
@@ -11048,7 +11070,6 @@ dependencies = [
  "content-reader-map",
  "content-reader-politics",
  "content-reader-settings",
- "dashboard-base",
  "dashboard-core",
  "eframe",
  "egui-winit",
@@ -11224,6 +11245,7 @@ dependencies = [
 name = "viewer-combat"
 version = "0.1.0"
 dependencies = [
+ "content-art",
  "content-reader-country-names",
  "content-reader-defines",
  "content-reader-division-names",
@@ -11240,7 +11262,6 @@ dependencies = [
  "content-reader-regions",
  "content-reader-script",
  "content-reader-weather",
- "dashboard-base",
  "dashboard-effects",
  "dashboard-text",
  "engine-executable",
@@ -11284,8 +11305,8 @@ dependencies = [
  "content-reader-sound",
  "content-reader-states",
  "content-reader-weather",
- "dashboard-base",
  "dashboard-core",
+ "dashboard-effects",
  "dashboard-text",
  "engine-executable",
  "job-priority",
@@ -11507,6 +11528,7 @@ name = "viewer-game-windows"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "content-art",
  "content-reader-defines",
  "content-reader-equipment-graphics",
  "content-reader-gui",
@@ -11518,7 +11540,6 @@ dependencies = [
  "content-reader-parser",
  "content-reader-script",
  "content-reader-settings",
- "dashboard-base",
  "dashboard-effects",
  "dashboard-text",
  "dataset",
@@ -11867,8 +11888,8 @@ dependencies = [
  "content-reader-settings",
  "content-reader-state-categories",
  "content-reader-states",
- "dashboard-base",
  "dashboard-core",
+ "dashboard-effects",
  "dashboard-text",
  "egui",
  "egui-wgpu",
@@ -11881,6 +11902,7 @@ dependencies = [
  "png",
  "pollster",
  "recording",
+ "recording-facts",
  "replay",
  "replay-columnar",
  "replay-data",
@@ -11938,8 +11960,8 @@ dependencies = [
  "content-reader-localisation",
  "content-reader-map",
  "content-reader-regions",
- "dashboard-base",
  "dashboard-core",
+ "dashboard-text",
  "egui",
  "engagement-fold",
  "engine-executable",
