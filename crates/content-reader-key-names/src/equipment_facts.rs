@@ -10,8 +10,8 @@ pub fn gather_awaiting_verdict(_: &ResolvedLayers) -> Result<Vec<u8>, String> {
     Err(AWAITING_VERDICT.to_owned())
 }
 
-pub fn gather(layers: &ResolvedLayers) -> Result<Vec<u8>, String> {
-    let database = Database::load_complete(layers)
+pub fn gather(layers: &ResolvedLayers, defines: crate::key_name_products::DefinesRead) -> Result<Vec<u8>, String> {
+    let database = Database::load_complete(layers, defines)
         .map_err(|error| format!("the equipment database cannot be read: {error}"))?;
     let needs = SubUnitNeeds::read(layers, &database)
         .map_err(|error| format!("the sub-unit needs cannot be read: {error}"))?;
@@ -42,14 +42,14 @@ pub fn unproven_unit_definitions(layers: &ResolvedLayers) -> Option<String> {
     ))
 }
 
-pub fn sub_unit_needs(pack: &facts::Pack, layers: &ResolvedLayers) -> Result<SubUnitNeeds, String> {
+pub fn sub_unit_needs(pack: &facts::Pack, layers: &ResolvedLayers, defines: crate::key_name_products::DefinesRead) -> Result<SubUnitNeeds, String> {
     if let Some(why) = unproven_unit_definitions(layers) {
         return Err(why);
     }
     let section = match pack.equipment_section() {
         Err(why) if why == AWAITING_VERDICT => {
             let tables = pack.tables()?;
-            engine_executable::executable_tables::scope(Some(tables), || gather(layers))?
+            engine_executable::executable_tables::scope(Some(tables), || gather(layers, defines))?
         }
         section => section?,
     };

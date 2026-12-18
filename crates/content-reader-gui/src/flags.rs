@@ -1,7 +1,7 @@
 
 use std::io;
 
-use content_reader_defines::defines::Defines;
+use content_reader_define_values::Defines;
 use content_reader_image::Rgba8Image;
 
 fn invalid(message: String) -> io::Error {

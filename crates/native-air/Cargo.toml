@@ -24,6 +24,8 @@ replay-data.workspace = true
 views.workspace = true
 widget-data.workspace = true
 widget-models.workspace = true
+content-reader-defines.workspace = true
+content-reader-map.workspace = true
 
 [lints]
 workspace = true

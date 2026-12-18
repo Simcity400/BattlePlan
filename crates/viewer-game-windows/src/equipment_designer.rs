@@ -929,7 +929,7 @@ pub(super) fn designer_database(
             "The designer for '{equipment_key}' cannot be shown: equipment scripts are read through the recording's executable tables, and {withheld}."
         ))
     })?;
-    Database::shared(layers).map_err(|error| {
+    Database::shared(layers, content_reader_defines::defines::read).map_err(|error| {
         GameWindowError::failed(format!(
             "Could not load recorded equipment definitions: {error}"
         ))
@@ -4839,7 +4839,7 @@ fn cached_technologies(layers: &ResolvedLayers) -> Result<Arc<content_reader_mil
         .derived::<Cached>()
         .0
         .get_or_init(|| {
-            let names = content_reader_key_names::key_name_products::KeyNamesExt::key_names(layers).map_err(|error| error.to_string())?;
+            let names = content_reader_key_names::key_name_products::KeyNamesExt::key_names(layers, content_reader_defines::defines::read).map_err(|error| error.to_string())?;
             content_reader_military::technology::Catalog::read(layers, &names)
                 .map(Arc::new)
                 .map_err(|error| error.to_string())

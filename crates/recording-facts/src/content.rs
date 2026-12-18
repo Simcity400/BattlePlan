@@ -470,7 +470,7 @@ impl Holder for Content {
                 let (ideas, advisors, _) = content_reader_politics::ideas::read(layers, &officers)?;
                 let _ = heavy.static_ideas.get_or_init(|| Ok(Arc::new(ideas.to_static_lookup())));
                 drop(ideas);
-                let per_file = characters::read_files(layers)?;
+                let per_file = characters::read_files(layers, content_reader_defines::defines::read)?;
                 let (merged, _) = characters::merge_files(advisors, per_file);
                 Ok::<_, std::io::Error>(Arc::new(merged.to_static_lookup()))
             })

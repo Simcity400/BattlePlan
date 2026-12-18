@@ -116,5 +116,5 @@ pub fn parse(bytes: &[u8]) -> io::Result<Vec<Adjacency>> {
 }
 
 pub fn read(layers: &content_reader_layers::ResolvedLayers) -> io::Result<Vec<Adjacency>> {
-    parse(&layers.read(&content_reader_key_names::terrain::read_default_map(layers)?.file("adjacencies")?)?)
+    parse(&layers.read(&crate::terrain::read_default_map(layers)?.file("adjacencies")?)?)
 }

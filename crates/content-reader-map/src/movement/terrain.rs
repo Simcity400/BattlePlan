@@ -2,7 +2,7 @@
 use std::{borrow::Cow, io};
 
 use content_reader_layers::ResolvedLayers;
-use content_reader_key_names::terrain::TerrainDefinitions;
+use crate::terrain::TerrainDefinitions;
 
 #[derive(Debug, Default)]
 pub struct TerrainDatabase<'a> {
@@ -12,7 +12,7 @@ pub struct TerrainDatabase<'a> {
 impl<'a> TerrainDatabase<'a> {
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
         Ok(Self {
-            definitions: Cow::Owned(content_reader_key_names::terrain::read_definitions(layers)?),
+            definitions: Cow::Owned(crate::terrain::read_definitions(layers)?),
         })
     }
 

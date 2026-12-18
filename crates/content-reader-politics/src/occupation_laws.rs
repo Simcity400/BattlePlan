@@ -152,7 +152,7 @@ impl Laws {
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Laws> {
     let mut laws = Laws::default();
-    let names = layers.key_names()?;
+    let names = layers.key_names(content_reader_defines::defines::read)?;
     for path in script_files::paths(layers, "common/occupation_laws/", Some(".txt"))? {
         match parse(&path.read(layers)?, &names) {
             Ok(items) => {

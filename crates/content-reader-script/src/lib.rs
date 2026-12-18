@@ -1,3 +1,4 @@
+pub mod autonomy_definitions;
 pub mod color_reads;
 pub mod effect_keys;
 pub mod effect_names;
@@ -8,10 +9,12 @@ pub mod localization_binding;
 pub mod modifiers;
 pub mod scope;
 pub mod scoped_variable;
+pub mod script_constants;
 pub mod scripted_keys;
 pub mod scripted_trigger_grammar;
 pub mod native;
 pub mod sub_units;
+pub mod terrain;
 #[cfg(feature = "test-support")]
 pub mod test_game;
 pub mod trigger_grammar;

@@ -176,11 +176,7 @@ impl Database {
 }
 
 pub fn seed_component(id: &[u8]) -> i32 {
-    parser::c_string(id)
-        .iter()
-        .fold(0x811C9DC5_u32, |hash, byte| {
-            (hash ^ u32::from(byte.to_ascii_lowercase())).wrapping_mul(0x01000193)
-        }) as i32
+    parser::folded_hash(id) as i32
 }
 
 #[derive(Clone, Copy)]
@@ -678,7 +674,7 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<Database> {
 
 
 fn read_sources(layers: &ResolvedLayers, parse: bool) -> io::Result<Database> {
-    let names = layers.key_names()?;
+    let names = layers.key_names(content_reader_defines::defines::read)?;
     let mut database = Database::default();
     for path in layers.directory_files("common/decisions/categories", ".txt")? {
         let bytes = path.read(layers)?;

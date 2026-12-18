@@ -222,7 +222,7 @@ pub fn equipment_types(texts: &[&[u8]]) -> std::io::Result<content_reader_key_na
         .zip(&texts)
         .map(|(path, text)| (path.as_str(), text.as_str()))
         .collect();
-    let (database, _) = content_reader_key_names::equipment::fixture::load(&files);
+    let (database, _) = content_reader_key_names::equipment::fixture::load(&files, content_reader_defines::defines::read);
     match &database.lost {
         Some(reason) => Err(std::io::Error::other(reason.clone())),
         None => Ok(database),

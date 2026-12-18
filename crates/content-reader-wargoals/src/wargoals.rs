@@ -305,7 +305,7 @@ pub fn parse(input: &[u8], names: &KeyNames) -> io::Result<Database> {
 }
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Database> {
-    let names = layers.key_names()?;
+    let names = layers.key_names(content_reader_defines::defines::read)?;
     let mut database = Database::default();
     for path in script_files::paths(layers, "common/wargoals/", Some(".txt"))? {
         match parse(&path.read(layers)?, &names) {

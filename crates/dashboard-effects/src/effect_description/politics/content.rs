@@ -47,7 +47,7 @@ impl PoliticsContent {
                 notes.extend(db.warnings.iter().cloned());
             })
             .map_err(|why| why.to_string());
-        let triggers = content_reader_key_names::scripted_triggers::read_descriptions(layers)
+        let triggers = content_reader_key_names::scripted_triggers::read_descriptions(layers, content_reader_defines::defines::read)
             .inspect(|db| {
                 notes.extend(db.logged.iter().cloned());
             })
@@ -60,7 +60,7 @@ impl PoliticsContent {
             tokens,
             sharing,
             triggers,
-            continents: content_reader_key_names::terrain::read_default_map(layers)
+            continents: content_reader_map::terrain::read_default_map(layers)
                 .and_then(|map| layers.read(&map.file("continent")?))
                 .and_then(|bytes| {
                     content_reader_equipment_graphics::equipment_graphics::context::continent_names(

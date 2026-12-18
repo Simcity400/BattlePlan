@@ -851,7 +851,7 @@ fn parse(
 }
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Catalog> {
-    let names = layers.key_names()?;
+    let names = layers.key_names(content_reader_defines::defines::read)?;
     let mut result = Catalog::default();
     let mut seen = BTreeSet::new();
     let paths = script_files::paths(

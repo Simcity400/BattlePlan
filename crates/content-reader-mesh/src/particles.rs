@@ -21,11 +21,11 @@ pub(crate) fn object_file_order(
         .map(|path| ScriptPath::from(*path))
         .collect();
     files.extend(
-        content_reader_defines::defines::load_order("interface/", "gfx", interface)
+        content_reader_layers::script_files::load_order("interface/", "gfx", interface)
             .into_iter()
             .filter(|path| !STARTUP_GFX.iter().any(|startup| path == startup)),
     );
-    files.extend(content_reader_defines::defines::load_order("gfx/", "gfx", gfx));
+    files.extend(content_reader_layers::script_files::load_order("gfx/", "gfx", gfx));
     files
 }
 

@@ -659,3 +659,17 @@ impl ScanFailures {
         }
     }
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub file: String,
+    pub modifier: String,
+    pub key: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Identifiers {
+    pub identifiers: Vec<Result<Option<String>, Refusal>>,
+    pub notes: Vec<String>,
+}

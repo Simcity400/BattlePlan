@@ -243,7 +243,7 @@ pub fn read(
         io::Error::new(io::ErrorKind::InvalidData, format!("power balances are not read: {why}"))
     })?;
     let mut database = Database::default();
-    let names = layers.key_names()?;
+    let names = layers.key_names(content_reader_defines::defines::read)?;
     let paths = layers.directory_files("common/bop", ".txt")?;
     let parsed: Vec<io::Result<_>> =
         content_reader_layers::parallel::map(&paths, |path| {
@@ -341,6 +341,6 @@ pub fn read(
 }
 
 pub fn read_descriptions(layers: &ResolvedLayers) -> io::Result<Database> {
-    let names = layers.key_names()?;
+    let names = layers.key_names(content_reader_defines::defines::read)?;
     read(layers, &|key| modifiers::registered(key, Some(&names)))
 }

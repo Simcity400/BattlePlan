@@ -199,7 +199,7 @@ fn append(database: &mut Database, bytes: &[u8], source: &str, names: &KeyNames)
 }
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Database> {
-    let names = layers.key_names()?;
+    let names = layers.key_names(content_reader_defines::defines::read)?;
     let mut database = Database::default();
     for path in layers.directory_files("common/doctrines/folders", ".txt")? {
         append(&mut database, &path.read(layers)?, &path.text(), &names);

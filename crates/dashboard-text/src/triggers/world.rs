@@ -604,7 +604,7 @@ impl<'a> GeographyInputs<'a> {
         self.neighbors
             .get_or_init(|| match self.state_error {
                 Some(why) => Err(why.to_owned()),
-                None => content_reader_map::province_graph::ProvinceGraph::read(self.layers)
+                None => content_reader_map::province_graph::ProvinceGraph::read(self.layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))
                     .and_then(|(graph, _)| graph.neighbor_states(self.state_provinces))
                     .map_err(|error| error.to_string()),
             })

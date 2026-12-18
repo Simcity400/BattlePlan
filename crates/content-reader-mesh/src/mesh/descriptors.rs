@@ -1221,7 +1221,7 @@ impl Roster {
             .collect();
         let mut animations = BTreeMap::<String, Vec<AnimationDefinition>>::new();
         let mut entities = Entities::default();
-        for file in content_reader_defines::defines::load_order("gfx/", ".asset", &gfx) {
+        for file in content_reader_layers::script_files::load_order("gfx/", ".asset", &gfx) {
             let Some(parsed) = roster.parse(
                 layers,
                 &file,
@@ -1721,7 +1721,7 @@ pub struct TextureIndex {
 impl TextureIndex {
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
         let paths = layers.descriptor_paths("gfx/models", &[".dds", ".tga"])?;
-        Ok(Self::new(content_reader_defines::defines::load_order("gfx/models/", "", &paths)))
+        Ok(Self::new(content_reader_layers::script_files::load_order("gfx/models/", "", &paths)))
     }
 
     pub fn new(paths: impl IntoIterator<Item = ScriptPath>) -> Self {

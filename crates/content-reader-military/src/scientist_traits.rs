@@ -163,7 +163,7 @@ fn parse(input: &[u8], names: &KeyNames, earlier: &BTreeSet<Token>) -> TraitFile
 }
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<(ScientistTraits, Vec<content_reader_parser::Diagnostic>)> {
-    let names = layers.key_names()?;
+    let names = layers.key_names(content_reader_defines::defines::read)?;
     let mut result = ScientistTraits::default();
     let mut notes = Vec::new();
     let mut earlier = BTreeSet::new();

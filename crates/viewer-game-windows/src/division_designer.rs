@@ -1720,7 +1720,7 @@ struct Adjusted {
 }
 
 fn adjusters_of(art: &Art, template: &Template, layout: Option<&TemplateLayout>, recorded: Result<(Rows<'_>, u32), String>, sheets: &Result<Arc<SubUnitSheets>, GameWindowError>) -> Adjusters {
-    let (terrains, unread) = match content_reader_key_names::terrain::read_definitions(&art.layers) {
+    let (terrains, unread) = match content_reader_map::terrain::read_definitions(&art.layers) {
         Ok(definitions) => (definitions.categories.iter().map(|category| String::from_utf8_lossy(&category.name).into_owned()).collect::<Vec<_>>(), None),
         Err(why) => (Vec::new(), Some(format!("{NO_TERRAIN}: {why}"))),
     };

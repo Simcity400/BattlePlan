@@ -38,7 +38,7 @@ impl ScriptedContent {
             .prepared
             .buildings
             .get_or_init(|| {
-                content_reader_key_names::buildings::read(&self.layers.layers)
+                content_reader_key_names::buildings::read(&self.layers.layers, content_reader_defines::defines::read)
                     .map_err(|error| error.to_string())
             })
             .as_ref()
@@ -189,7 +189,7 @@ impl PreparedContent for ScriptedContent {
             .prepared
             .continents
             .get_or_init(|| {
-                content_reader_key_names::terrain::read_default_map(&self.layers.layers)
+                content_reader_map::terrain::read_default_map(&self.layers.layers)
                     .and_then(|map| self.layers.layers.read(&map.file("continent")?))
                     .and_then(|bytes| {
                         content_reader_equipment_graphics::equipment_graphics::context::continent_names(
@@ -214,7 +214,7 @@ impl PreparedContent for ScriptedContent {
             .triggers
             .get_or_init(|| {
                 let buildings = self.prepared_buildings();
-                let scripted = content_reader_key_names::scripted_triggers::read(&self.layers.layers)
+                let scripted = content_reader_key_names::scripted_triggers::read(&self.layers.layers, content_reader_defines::defines::read)
                     .map_err(|error| error.to_string())?;
                 let counts = buildings.ok().and_then(|buildings| {
                     let ideologies = environment.ideologies().ok()?;
@@ -239,7 +239,7 @@ impl PreparedContent for ScriptedContent {
             .count_triggers
             .get_or_init(|| {
                 use content_reader_key_names::key_name_products::KeyNamesExt as _;
-                if let Ok(tn) = self.layers.layers.trigger_key_names()
+                if let Ok(tn) = self.layers.layers.trigger_key_names(content_reader_defines::defines::read)
                     && (!tn.counts.buildings.is_empty() || self.prepared_buildings().is_ok())
                 {
                     return Some(tn.counts.clone());
@@ -271,7 +271,7 @@ impl PreparedContent for ScriptedContent {
             .lazy_scripted_triggers
             .get_or_init(|| {
                 content_reader_key_names::scripted_triggers::LazyScriptedTriggers::load(
-                    &self.layers.layers,
+                    &self.layers.layers, content_reader_defines::defines::read,
                 )
                 .map_err(|error| error.to_string())
             })
@@ -287,7 +287,7 @@ impl PreparedContent for ScriptedContent {
             .lazy_scripted_triggers
             .get_or_init(|| {
                 content_reader_key_names::scripted_triggers::LazyScriptedTriggers::load(
-                    &self.layers.layers,
+                    &self.layers.layers, content_reader_defines::defines::read,
                 )
                 .map_err(|error| error.to_string())
             })

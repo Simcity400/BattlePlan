@@ -633,7 +633,7 @@ impl ScriptedContent {
         let (env_res, tag_aliases, names_res) = std::thread::scope(|scope| {
             use content_reader_layers::parallel::{join, spawn};
             let t_aliases = spawn(scope, || {
-                content_reader_key_names::tag_aliases::read(layers)
+                content_reader_key_names::tag_aliases::read(layers, content_reader_defines::defines::read)
                     .map_err(|error| format!("common/country_tag_aliases is unreadable: {error}"))
             });
             let t_names = allow_names.then(|| {

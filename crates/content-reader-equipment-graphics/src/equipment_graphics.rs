@@ -592,7 +592,7 @@ impl Content {
                     }
                 }
                 if !retries.is_empty() {
-                    let kn = layers.key_names()?;
+                    let kn = layers.key_names(content_reader_defines::defines::read)?;
                     let retried: Vec<io::Result<(usize, Self)>> =
                         content_reader_layers::parallel::map(&retries, |(idx, bytes)| {
                             let path = &paths[*idx];

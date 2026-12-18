@@ -102,7 +102,7 @@ pub struct UpgradeXpRules {
     pub licensed_factor: i64,
 }
 impl UpgradeXpRules {
-    pub fn load(defines: &content_reader_defines::defines::Defines) -> std::io::Result<Self> {
+    pub fn load(defines: &content_reader_define_values::Defines) -> std::io::Result<Self> {
         Ok(Self {
             base: [
                 defines.int32("NMilitary", "LAND_EQUIPMENT_BASE_COST")?,
@@ -389,7 +389,7 @@ pub struct ModuleXpRules {
     pub remove: i64,
 }
 impl ModuleXpRules {
-    pub fn load(defines: &content_reader_defines::defines::Defines) -> std::io::Result<Self> {
+    pub fn load(defines: &content_reader_define_values::Defines) -> std::io::Result<Self> {
         let value = |key| defines.fixed5("NProduction", key);
         Ok(Self {
             add: value("EQUIPMENT_MODULE_ADD_XP_COST")?,

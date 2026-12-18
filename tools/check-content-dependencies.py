@@ -12,6 +12,7 @@ import tomllib
 
 ROW_READERS = {
     "content-reader-country-names",
+    "content-reader-country-tags",
     "content-reader-equipment-graphics",
     "content-reader-raids",
     "content-reader-save",

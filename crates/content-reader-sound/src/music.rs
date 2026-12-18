@@ -42,7 +42,7 @@ impl Music {
                     .note(format!("{path}: unreadable music asset ({error})")),
             }
         }
-        let names = layers.key_names()?;
+        let names = layers.key_names(content_reader_defines::defines::read)?;
         let lists = layers.descriptor_paths("music", &[".txt"])?;
         for file in defines::load_order("music/", ".txt", &lists) {
             let bytes = file.read_uncovered(layers)?;

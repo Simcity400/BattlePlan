@@ -40,7 +40,7 @@ pub(super) fn read(layers: &ResolvedLayers, language: &str) -> io::Result<serde_
     let templates = if modes.modes.is_empty() {
         Default::default()
     } else {
-        content_reader_key_names::scripted_triggers::read(layers)?
+        content_reader_key_names::scripted_triggers::read(layers, content_reader_defines::defines::read)?
     };
     let mut sharing_roster = false;
     let mut all_controllers = false;

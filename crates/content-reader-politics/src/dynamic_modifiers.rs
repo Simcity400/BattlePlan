@@ -248,7 +248,7 @@ fn verify_values(
 }
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Database> {
-    let names = layers.key_names()?;
+    let names = layers.key_names(content_reader_defines::defines::read)?;
     let mut database = Database::default();
     for path in layers.directory_files("common/dynamic_modifiers", ".txt")? {
         match parse_with_notes(&path.read(layers)?, &names) {

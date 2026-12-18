@@ -1538,7 +1538,7 @@ fn content_state_history(
 )> {
     let provinces = content_reader_map::map::load_definitions(layers)?;
     let defines = content_reader_defines::defines::read(layers)?;
-    let (states, notes) = content_reader_states::states::read(layers, &defines, &provinces)?;
+    let (states, notes) = content_reader_states::states::read(layers, &defines, &provinces, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))?;
     if states.definitions().is_empty() {
         return Err(invalid("verified content contains no state history"));
     }

@@ -166,7 +166,7 @@ fn apply(catalogue: &mut Catalog, items: &[Item]) {
 }
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Catalog> {
-    let names = layers.key_names()?;
+    let names = layers.key_names(content_reader_defines::defines::read)?;
     let mut result = Catalog::default();
     for path in script_files::paths(layers, "common/factions/templates/", Some(".txt"))? {
         result.names.next_file();

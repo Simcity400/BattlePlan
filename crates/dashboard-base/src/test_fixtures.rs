@@ -101,7 +101,7 @@ fn facts_pack(
         Ok(engine_executable::executable_tables::recorded::encode(tables)),
         &options.options.cache_dir,
         &|| false,
-        content_reader_key_names::equipment_facts::gather,
+        |layers| content_reader_key_names::equipment_facts::gather(layers, content_reader_defines::defines::read),
     )
     .unwrap();
     pack

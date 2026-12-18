@@ -10,4 +10,5 @@ pub mod province_graph;
 pub mod railways;
 pub mod scripted_map_modes;
 pub mod strategic_locations;
+pub mod terrain;
 pub mod terrain_images;

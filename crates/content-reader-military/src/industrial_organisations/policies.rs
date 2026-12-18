@@ -144,7 +144,7 @@ impl Catalog {
                     for group in field.value.items().unwrap_or_default() {
                         let token = c_string(group.key.as_deref().unwrap_or_default()).to_vec();
                         let key = (
-                            content_reader_politics::decisions::seed_component(&token) as u32,
+                            content_reader_parser::parser::folded_hash(&token),
                             token.to_ascii_lowercase(),
                         );
                         groups.entry(key).or_insert_with(|| {

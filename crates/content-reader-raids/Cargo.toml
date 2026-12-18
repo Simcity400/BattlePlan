@@ -19,7 +19,7 @@ content-reader-parser.workspace = true
 content-reader-script.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
-content-reader-country-names.workspace = true
+content-reader-country-tags.workspace = true
 content-reader-division-names.workspace = true
 serde = { workspace = true, features = ["derive"] }
 [lints]

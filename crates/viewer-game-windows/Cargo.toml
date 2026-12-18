@@ -47,6 +47,7 @@ viewer-gpu.workspace = true
 viewer-native-gui.workspace = true
 viewer-playback-support.workspace = true
 wgpu.workspace = true
+content-reader-map.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.36.2", default-features = false, features = ["wayland", "x11"] }

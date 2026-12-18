@@ -75,13 +75,13 @@ impl Content {
         sub_units: Result<SubUnits, String>,
         leader_traits: Result<Arc<LeaderTraits>, String>,
     ) -> io::Result<(Self, Skills)> {
-        let (terrain, _) = content_reader_key_names::terrain::read(layers)?;
+        let (terrain, _) = content_reader_map::terrain::read(layers)?;
         let terrain: Vec<String> = terrain
             .categories
             .iter()
             .map(|category| String::from_utf8_lossy(&category.name).into_owned())
             .collect();
-        let leaders = Leaders::load(layers, &|name| spelling(&terrain, name))?;
+        let leaders = Leaders::load(layers, content_reader_defines::defines::read, &|name| spelling(&terrain, name))?;
         let skills = leaders.skills.clone();
         let advisor_ranks = int_defines(
             defines,

@@ -89,7 +89,7 @@ impl Content {
                 .iter()
                 .map(|(&id, s)| (id, s.name_key.clone()))
                 .collect(),
-            terrain_names: content_reader_key_names::terrain::read_definitions(layers)
+            terrain_names: content_reader_map::terrain::read_definitions(layers)
                 .map_err(|e| e.to_string())
                 .and_then(|d| {
                     d.categories

@@ -58,7 +58,7 @@ impl FrameAssets {
         facts: dashboard_text::triggers::ContentFacts<'_>,
         warnings: &mut Vec<String>,
     ) -> io::Result<Self> {
-        let default = content_reader_key_names::terrain::read_default_map(layers)?;
+        let default = content_reader_map::terrain::read_default_map(layers)?;
         let heights = content_reader_map::terrain_images::read_indexed_image(
             layers,
             &format!("map/{}", default.heightmap),
@@ -73,7 +73,7 @@ impl FrameAssets {
         heights: &IndexedImage,
         warnings: &mut Vec<String>,
     ) -> io::Result<Self> {
-        let (types, refused_scripts) = ambient::read(layers)?;
+        let (types, refused_scripts) = ambient::read(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))?;
         warnings.extend(refused_scripts.into_iter().map(|note| format!("Map frame ambient objects: {note}")));
         let triggers = facts.triggers.map_err(io::Error::other)?;
         let world =

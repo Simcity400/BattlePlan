@@ -1,6 +1,4 @@
-use content_reader_key_names::key_name_products::KeyNamesExt as _;
-
-use content_reader_script::key_names::KeyNames;
+use content_reader_script::key_names::{KeyNames, KeyNamesSource};
 use std::{
     collections::{BTreeMap, HashMap},
     io,
@@ -266,7 +264,7 @@ fn apply_autonomy_colors(
     input: &[u8],
     names: &KeyNames,
 ) -> io::Result<()> {
-    for item in content_reader_key_names::autonomy_definitions::settled_definitions(input, names)? {
+    for item in content_reader_script::autonomy_definitions::settled_definitions(input, names)? {
         let Some(items) = item.value.items() else {
             continue;
         };
@@ -296,17 +294,17 @@ fn apply_autonomy_colors(
     Ok(())
 }
 
-pub fn read_country_colors(layers: &ResolvedLayers) -> io::Result<CountryColors> {
+pub fn read_country_colors(layers: &ResolvedLayers, names: KeyNamesSource<'_, ResolvedLayers>) -> io::Result<CountryColors> {
     let mut colors = CountryColors::default();
-    let names = layers.key_names()?;
+    let names = names(layers)?;
     for path in content_reader_layers::script_files::paths(layers, "common/autonomous_states/", Some(".txt"))? {
-        apply_autonomy_colors(&mut colors, &path.read(layers)?, &names)?;
+        apply_autonomy_colors(&mut colors, &path.read(layers)?, &**names)?;
     }
     Ok(colors)
 }
 
 pub fn load_definitions(layers: &ResolvedLayers) -> io::Result<BTreeMap<u32, ProvinceDefinition>> {
-    let files = content_reader_key_names::terrain::read_default_map(layers)?;
+    let files = crate::terrain::read_default_map(layers)?;
     let mut definitions = read_definitions(&layers.read(&files.file("definitions")?)?)?;
     let bitmap = NativeBitmap::decode(&layers.read(&files.file("provinces")?)?)?;
     bitmap.require_rgb()?;
@@ -314,8 +312,8 @@ pub fn load_definitions(layers: &ResolvedLayers) -> io::Result<BTreeMap<u32, Pro
     Ok(definitions.provinces)
 }
 
-pub fn load(layers: &ResolvedLayers) -> io::Result<MapData> {
-    let files = content_reader_key_names::terrain::read_default_map(layers)?;
+pub fn load(layers: &ResolvedLayers, names: KeyNamesSource<'_, ResolvedLayers>) -> io::Result<MapData> {
+    let files = crate::terrain::read_default_map(layers)?;
     let mut definitions = read_definitions(&layers.read(&files.file("definitions")?)?)?;
     let image = decode_provinces_bmp(&layers.read(&files.file("provinces")?)?, &mut definitions)?;
     Ok(MapData {
@@ -323,6 +321,6 @@ pub fn load(layers: &ResolvedLayers) -> io::Result<MapData> {
         height: image.height,
         province_ids: image.province_ids,
         definitions: definitions.provinces,
-        country_colors: read_country_colors(layers)?,
+        country_colors: read_country_colors(layers, names)?,
     })
 }

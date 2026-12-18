@@ -24,7 +24,7 @@ pub enum FlagSearch {
 
 pub fn flag_cells(layers: &content_reader_layers::ResolvedLayers) -> io::Result<[[u32; 2]; 3]> {
     let recorded = crate::catalogue::defines_for_layers(layers)?;
-    let graphics = recorded.graphics_for(layers);
+    let graphics = content_reader_defines::defines::graphics_for(&recorded, layers);
     layers.graphics_define("flag cells", &graphics, &recorded, |defines| {
         Ok::<_, io::Error>([
             FlagSet::Normal.cell(defines)?,

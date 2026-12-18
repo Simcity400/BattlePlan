@@ -377,7 +377,7 @@ impl crate::ProductContent {
 }
 fn read_snow(loader: &crate::loader::Loader, map: &content_reader_map::map::MapData) -> io::Result<SnowContent> {
     loader.reads.load_retryable(|layers| {
-        let (definitions, defaults) = content_reader_key_names::terrain::read(layers)?;
+        let (definitions, defaults) = content_reader_map::terrain::read(layers)?;
         let terrain = content_reader_image::bmp::decode_indexed(
             &layers.read(&format!("map/{}", defaults.terrain))?,
         )?;

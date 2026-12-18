@@ -104,3 +104,50 @@ pub fn database_paths(layers: &ResolvedLayers, folder: &str) -> io::Result<Vec<S
     paths.sort_by(|a, b| a.0[folder.len()..].cmp(&b.0[folder.len()..]));
     Ok(paths)
 }
+
+pub fn load_order<'a>(
+    root: &str,
+    filter: &str,
+    paths: impl IntoIterator<Item = &'a ScriptPath>,
+) -> Vec<ScriptPath> {
+    load_order_paths(
+        root.as_bytes(),
+        filter.as_bytes(),
+        paths.into_iter().map(ScriptPath::as_bytes),
+    )
+    .into_iter()
+    .map(ScriptPath::new)
+    .collect()
+}
+
+pub fn load_order_paths<'a>(
+    root: &[u8],
+    filter: &[u8],
+    paths: impl Iterator<Item = &'a [u8]>,
+) -> Vec<Vec<u8>> {
+    let mut paths: Vec<&[u8]> = paths
+        .filter(|path| {
+            path.len() > root.len()
+                && path[..root.len()].eq_ignore_ascii_case(root)
+                && path.ends_with(filter)
+        })
+        .map(|path| &path[root.len()..])
+        .collect();
+    paths.sort_by(|a, b| {
+        let (a, b) = (
+            a.split(|byte| *byte == b'/').collect::<Vec<_>>(),
+            b.split(|byte| *byte == b'/').collect::<Vec<_>>(),
+        );
+        for (index, (x, y)) in a.iter().zip(&b).enumerate() {
+            let (x_file, y_file) = (index + 1 == a.len(), index + 1 == b.len());
+            if x != y || x_file != y_file {
+                return y_file.cmp(&x_file).then_with(|| x.cmp(y));
+            }
+        }
+        a.len().cmp(&b.len())
+    });
+    paths
+        .into_iter()
+        .map(|path| [root, path].concat())
+        .collect()
+}

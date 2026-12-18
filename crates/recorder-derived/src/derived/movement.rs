@@ -22,7 +22,7 @@ impl Content {
     pub fn read(layers: &content_reader_layers::ResolvedLayers) -> std::io::Result<Self> {
         let defines = content_reader_defines::defines::read(layers)?;
         let movement = content_reader_map::movement::MovementDefines::read(&defines)?;
-        let terrain = content_reader_key_names::terrain::read_definitions(layers)?;
+        let terrain = content_reader_map::terrain::read_definitions(layers)?;
         let regions = content_reader_regions::regions::read(layers)?;
         Ok(Self {
             map: MovementMap::read(layers, &defines)?,

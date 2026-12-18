@@ -731,7 +731,7 @@ impl LazyEvents {
                             let file = Observed::new(|| {
                                 let bytes = raw.get().as_ref().map_err(Clone::clone)?;
                                 let names =
-                                    self.layers.key_names().map_err(|error| error.to_string())?;
+                                    self.layers.key_names(content_reader_defines::defines::read).map_err(|error| error.to_string())?;
                                 Ok::<_, String>(read_events(bytes, &names, None))
                             });
                             file.get().as_ref().map_err(Clone::clone)?;
@@ -805,7 +805,7 @@ impl LazyEvents {
                 let bytes = path
                     .read(&self.layers)
                     .map_err(|error| format!("{path}: {error}"))?;
-                let names = self.layers.key_names().map_err(|error| error.to_string())?;
+                let names = self.layers.key_names(content_reader_defines::defines::read).map_err(|error| error.to_string())?;
                 Ok::<_, String>((bytes, names))
             });
             let walks = if apart {
