@@ -2046,7 +2046,6 @@
   "editLineOpacity": 0.52,
   "editScrollEdge": 56,
   "editScrollSpeed": 1400,
-  "editLeastSize": 96,
   "placeholderGlideMs": 120,
   "dashLength": 4,
   "dashGap": 3,

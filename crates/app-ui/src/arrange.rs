@@ -424,7 +424,7 @@ fn swap_target(grid: &Grid, cells: &[Cell], from: Cell, nearest: Cell, at: egui:
             best = other;
         }
     }
-    let centre = at + rect.size() * 0.5;
+    let centre = egui::Rect::from_min_size(at, rect.size()).center();
     if occupied && grid.rect(best).expand(grid.page.metrics.gap).contains(centre) { best } else { nearest }
 }
 
