@@ -233,8 +233,8 @@ def run_bench(exe, recording, page, size, out_dir, game=None, user=None, judged=
     _run_script(exe, out_dir / "warmup", warmup_steps, size, game=game, user=user)
     _seed_startup_caches(out_dir / "warmup" / "data", out_dir / "library" / "data")
     _seed_startup_caches(out_dir / "warmup" / "data", out_dir / "campaign" / "data")
-    if pages is not None:
-        _seed_pages(out_dir / "warmup" / "data", out_dir / "campaign" / "data", pages)
+    for run in ("library", "campaign") if pages is not None else ():
+        _seed_pages(out_dir / "warmup" / "data", out_dir / run / "data", pages)
 
     library_steps = [
         {"scratch": str(out_dir / "library")},

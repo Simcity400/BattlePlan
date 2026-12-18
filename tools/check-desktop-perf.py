@@ -749,7 +749,7 @@ def keep_trial(folder, trial, out_dir):
         return
     kept = Path(folder) / f"trial-{trial + 1}"
     kept.mkdir(parents=True, exist_ok=True)
-    found = [path for pattern in ("*-measure.json", "*-stderr.log", "*-end.json") for path in (out_dir / "timing").glob(pattern)]
+    found = [path for pattern in ("*-measure.json", "*-stdout.log", "*-stderr.log", "*-end.json") for path in (out_dir / "timing").glob(pattern)]
     for path in found + [out_dir / "memory" / "summary.json"]:
         if path.is_file():
             shutil.copy2(path, kept / path.name)
@@ -946,8 +946,11 @@ def main(argv=None):
         all_ops, all_mem, all_drags, peaks, busy = [], [], [], [], []
         measure = None
         for trial in range(args.trials):
+            shutil.rmtree(out_dir / "memory", ignore_errors=True)
             try:
                 measure = run_timing_pass(exe, work_recording, pages, size, out_dir, game=game_dir, user=user_dir)
+                ops_i, timing_peak = extract_timing_metrics(measure)
+                mem_i, mem_peak = run_memory_pass(exe, work_recording, pages[1], size, out_dir, game=game_dir, user=user_dir)
             except LookupError as why:
                 if args.init:
                     print(f"FAIL cannot initialize baseline: {why}", file=sys.stderr)
@@ -955,18 +958,16 @@ def main(argv=None):
                 print(f"not run here: timed release gate ({why})")
                 return 0
             except Exception as error:
-                keep_trial(args.keep, trial, out_dir)
                 print(f"FAIL timed release pass: {error}", file=sys.stderr)
                 return 1
-            ops_i, timing_peak = extract_timing_metrics(measure)
+            finally:
+                keep_trial(args.keep, trial, out_dir)
             all_ops.append(ops_i)
             all_drags.append(extract_export_drag(measure))
             busy.append(host_busy(measure))
-            mem_i, mem_peak = run_memory_pass(exe, work_recording, pages[1], size, out_dir, game=game_dir, user=user_dir)
             mem_i["peak_private_ws_mib"] = max(timing_peak, mem_peak) / MIB
             all_mem.append(mem_i)
             peaks.append(max(timing_peak, mem_peak))
-            keep_trial(args.keep, trial, out_dir)
 
         measured_ops = {name: reading([trial.get(name) for trial in all_ops]) for name, _, _ in TIMING_OPERATIONS}
         measured_mem = {name: reading([trial.get(name) for trial in all_mem]) for name, _ in MEMORY_METRICS}

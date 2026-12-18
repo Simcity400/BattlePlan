@@ -424,14 +424,14 @@ target_ms = 50
 [[memory]]
 name = "library_private_ws_mib"
 label = "Memory: library Private WS"
-baseline_mib = 41.7
-spread_mib = 0.1
+baseline_mib = 41.3
+spread_mib = 0.2
 
 [[memory]]
 name = "library_commit_mib"
 label = "Memory: library Commit"
-baseline_mib = 105.6
-spread_mib = 0.0
+baseline_mib = 105.0
+spread_mib = 0.2
 
 [[memory]]
 name = "analytics_idle_private_ws_mib"
