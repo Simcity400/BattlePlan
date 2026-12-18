@@ -34,7 +34,7 @@ impl SupplyNodeRow {
 }
 typed_codec!(SupplyNodeRow, 64, |row| (row.country as u128) << 32 | row.index as u128,
  |key| Self { country: (key >> 32) as u32, index: key as u32, ..Default::default() },
- { 0 => (province): U32, 1 => (kind): U32, 2 => (flag): U8, 3 => (available): I64, 4 => (consumed): I64, 5 => (parent): I32, 6 => (route_from): U16, 7 => (route_to): U16, 8 => (break_after): U8, 9 => (path): U32List }, |_row| Ok(()));
+ { 0 => (province): U32, 1 => (kind): U32, 2 => (flag): U8, 3 => (available): I64 @ DivisionStatusRow::WHOLE_STEP, 4 => (consumed): I64 @ DivisionStatusRow::WHOLE_STEP, 5 => (parent): I32, 6 => (route_from): U16, 7 => (route_to): U16, 8 => (break_after): U8, 9 => (path): U32List }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -470,7 +470,7 @@ impl DivisionMovementRow {
 }
 typed_codec!(DivisionMovementRow, 64, |row| row.division as u128,
  |key| Self { division: key as u64, ..Default::default() },
- { 0 => (source): U32, 1 => (target): U32, 2 => (numerator): I64, 3 => (retreat): U8, 4 => (strategic_redeployment): U8, 5 => (naval_transfer): U8, 6 => (combat_count): U32, 7 => (path_total): U32, 8 => (path): U32List, 9 => (alternate_total): U32, 10 => (alternate_path): U32List, 11 => (combat_role): U8, 12 => (combat_province): U32, 13 => (map_entity): U8, 14 => (strategic_action): Opaque, 15 => (withdrawal): Opaque, 16 => (movement_priority): OptionalI32, 17 => (order_transport): Opaque, 18 => (combat_references): Opaque, 19 => (fuel): OptionalI64, 20 => (transport_speed): OptionalI64, 21 => (own_base_speed): Opaque, 22 => (queued_actions): OptionalI32 }, |row| {
+ { 0 => (source): U32, 1 => (target): U32, 2 => (numerator): I64 @ DivisionStatusRow::PROGRESS_STEP, 3 => (retreat): U8, 4 => (strategic_redeployment): U8, 5 => (naval_transfer): U8, 6 => (combat_count): U32, 7 => (path_total): U32, 8 => (path): U32List, 9 => (alternate_total): U32, 10 => (alternate_path): U32List, 11 => (combat_role): U8, 12 => (combat_province): U32, 13 => (map_entity): U8, 14 => (strategic_action): Opaque, 15 => (withdrawal): Opaque, 16 => (movement_priority): OptionalI32, 17 => (order_transport): Opaque, 18 => (combat_references): Opaque, 19 => (fuel): OptionalI64 @ DivisionStatusRow::FIVE_PERCENT_STEP, 20 => (transport_speed): OptionalI64 @ DivisionStatusRow::MAXIMUM_STEP, 21 => (own_base_speed): Opaque, 22 => (queued_actions): OptionalI32 }, |row| {
  check_unit_combat_references(&row.combat_references, row.combat_count)?;
  let reached = (row.path_total as i32) > 0 && row.target == 0
      && row.retreat == 0 && row.strategic_redeployment != 0;
@@ -541,7 +541,7 @@ pub struct UnitSupplyInputs {
 }
 impl UnitSupplyInputs {
     pub const STEP: replay_rows::display::Step =
-        replay_rows::display::Step::fixed5(1_000, replay_rows::display::Rounding::HalfAwayFromZeroNonzero);
+        replay_rows::display::Step::fixed5(10_000, replay_rows::display::Rounding::HalfAwayFromZeroNonzero);
 }
 value_struct!(UnitSupplyInputs {
     asked @ Self::STEP: i64,
@@ -1091,6 +1091,16 @@ impl DivisionStatusRow {
     ];
     pub const MAXIMUM_STEP: replay_rows::display::Step =
         replay_rows::display::Step::fixed5(10_000, replay_rows::display::Rounding::TowardZeroNonzero);
+    pub const WHOLE_STEP: replay_rows::display::Step =
+        replay_rows::display::Step::fixed5(100_000, replay_rows::display::Rounding::HalfAwayFromZero);
+    pub const TENTH_STEP: replay_rows::display::Step =
+        replay_rows::display::Step::fixed5(100_000, replay_rows::display::Rounding::TowardZero);
+    pub const HUNDREDTH_STEP: replay_rows::display::Step =
+        replay_rows::display::Step::fixed5(5_000, replay_rows::display::Rounding::HalfAwayFromZero);
+    pub const FIVE_PERCENT_STEP: replay_rows::display::Step =
+        replay_rows::display::Step::fixed5(5_000, replay_rows::display::Rounding::TowardZero);
+    pub const PROGRESS_STEP: replay_rows::display::Step =
+        replay_rows::display::Step::fixed5(1_000_000, replay_rows::display::Rounding::TowardZero);
     pub const SUPPLY_RATIO_STEP: replay_rows::display::Step =
         replay_rows::display::Step::fixed5(1_000, replay_rows::display::Rounding::TowardZero);
     pub const SUPPLY_GRACE_STEP: replay_rows::display::Step =
@@ -1175,11 +1185,11 @@ impl DivisionPanelStatsRow {
 }
 typed_codec!(DivisionPanelStatsRow, 64, |row| row.division as u128,
  |key| Self { division: key as u64, ..Default::default() },
- { 0 => (panel_stats[0]): OptionalI64, 1 => (panel_stats[1]): OptionalI64, 2 => (panel_stats[2]): OptionalI64, 3 => (panel_stats[3]): OptionalI64, 4 => (panel_stats[4]): OptionalI64, 5 => (panel_stats[5]): OptionalI64, 6 => (panel_stats[6]): OptionalI64, 7 => (panel_stats[7]): OptionalI64, 8 => (panel_stats[8]): OptionalI64, 9 => (panel_stats[9]): OptionalI64, 10 => (panel_stats[10]): OptionalI64, 11 => (panel_stats[11]): OptionalI64, 12 => (panel_stats[12]): OptionalI64, 13 => (panel_stats[13]): OptionalI64, 14 => (panel_stats[14]): OptionalI64, 15 => (panel_stats[15]): OptionalI64, 16 => (panel_stats[16]): OptionalI64, 17 => (panel_stats[17]): OptionalI64, 18 => (panel_stats[18]): OptionalI64, 19 => (panel_stats[19]): OptionalI64, 20 => (panel_stats[20]): OptionalI64, 21 => (panel_stats[21]): OptionalI64, 22 => (suppression): OptionalI64, 23 => (status_maxima[0]): OptionalI64 @ DivisionStatusRow::MAXIMUM_STEP, 24 => (status_maxima[1]): OptionalI64 @ DivisionStatusRow::MAXIMUM_STEP }, |_row| Ok(()));
+ { 0 => (panel_stats[0]): OptionalI64 @ DivisionStatusRow::HUNDREDTH_STEP, 1 => (panel_stats[1]): OptionalI64 @ DivisionStatusRow::HUNDREDTH_STEP, 2 => (panel_stats[2]): OptionalI64 @ DivisionStatusRow::HUNDREDTH_STEP, 3 => (panel_stats[3]): OptionalI64 @ DivisionStatusRow::HUNDREDTH_STEP, 4 => (panel_stats[4]): OptionalI64 @ DivisionStatusRow::HUNDREDTH_STEP, 5 => (panel_stats[5]): OptionalI64 @ DivisionStatusRow::HUNDREDTH_STEP, 6 => (panel_stats[6]): OptionalI64 @ DivisionStatusRow::HUNDREDTH_STEP, 7 => (panel_stats[7]): OptionalI64 @ DivisionStatusRow::HUNDREDTH_STEP, 8 => (panel_stats[8]): OptionalI64 @ DivisionStatusRow::HUNDREDTH_STEP, 9 => (panel_stats[9]): OptionalI64 @ DivisionStatusRow::HUNDREDTH_STEP, 10 => (panel_stats[10]): OptionalI64 @ DivisionStatusRow::HUNDREDTH_STEP, 11 => (panel_stats[11]): OptionalI64 @ DivisionStatusRow::HUNDREDTH_STEP, 12 => (panel_stats[12]): OptionalI64 @ DivisionStatusRow::HUNDREDTH_STEP, 13 => (panel_stats[13]): OptionalI64 @ DivisionStatusRow::HUNDREDTH_STEP, 14 => (panel_stats[14]): OptionalI64 @ DivisionStatusRow::HUNDREDTH_STEP, 15 => (panel_stats[15]): OptionalI64 @ DivisionStatusRow::HUNDREDTH_STEP, 16 => (panel_stats[16]): OptionalI64 @ DivisionStatusRow::HUNDREDTH_STEP, 17 => (panel_stats[17]): OptionalI64 @ DivisionStatusRow::HUNDREDTH_STEP, 18 => (panel_stats[18]): OptionalI64 @ DivisionStatusRow::HUNDREDTH_STEP, 19 => (panel_stats[19]): OptionalI64 @ DivisionStatusRow::HUNDREDTH_STEP, 20 => (panel_stats[20]): OptionalI64 @ DivisionStatusRow::HUNDREDTH_STEP, 21 => (panel_stats[21]): OptionalI64 @ DivisionStatusRow::HUNDREDTH_STEP, 22 => (suppression): OptionalI64 @ DivisionStatusRow::HUNDREDTH_STEP, 23 => (status_maxima[0]): OptionalI64 @ DivisionStatusRow::MAXIMUM_STEP, 24 => (status_maxima[1]): OptionalI64 @ DivisionStatusRow::MAXIMUM_STEP }, |_row| Ok(()));
 
 typed_codec!(DivisionStatusRow, 64, |row| row.division as u128,
  |key| Self { division: key as u64, ..Default::default() },
- { 0 => (entrenchment): I64, 1 => (entrenchment_cap): I64, 2 => (supply_ratio): OptionalI64 @ Self::SUPPLY_RATIO_STEP, 3 => (attrition_value): I64, 4 => (attrition_threshold): I64, 5 => (exercising): U8, 6 => (has_order): U8, 7 => (invalid_orders): U8, 8 => (strength_factor): I64, 9 => (model_number): I32, 10 => (acclimatization_maximum): OptionalI64, 11 => (acclimatization): Opaque, 12 => (move_flags): U8, 13 => (border_combat_stats): Opaque, 14 => (naming): Opaque, 15 => (supply_grace_maximum): I64, 16 => (supply_grace_remaining): I64 @ Self::SUPPLY_GRACE_STEP, 17 => (country_ordinal): OptionalU32, 18 => (invalid_orders_reason): OptionalI32, 19 => (supply): Opaque, 20 => (dig_in_factor): OptionalI64, 21 => (name): Opaque, 22 => (attack): Opaque, 23 => (camouflage): Opaque, 24 => (attack_stats): Opaque, 25 => (weather_factor): OptionalI64, 26 => (name_template): Opaque, 27 => (movement_stats): Opaque, 28 => (out_of_supply_days): OptionalI32, 29 => (commander_modifiers): Opaque, 30 => (supply_ratio_exact): OptionalI64, 31 => (supply_grace_exact): OptionalI64, 32 => (experience): OptionalI64, 33 => (pending_template): OptionalU64, 34 => (officer_experience): OptionalI64, 35 => (career_counter): OptionalI32, 36 => (panel_source): Opaque, 37 => (combat_movement): Opaque, 38 => (organisation_exact): OptionalI64, 39 => (maximum_organisation_exact): OptionalI64, 40 => (commander_width_factor): OptionalI64 }, |_row| Ok(()));
+ { 0 => (entrenchment): I64 @ Self::TENTH_STEP, 1 => (entrenchment_cap): I64 @ Self::TENTH_STEP, 2 => (supply_ratio): OptionalI64 @ Self::SUPPLY_RATIO_STEP, 3 => (attrition_value): I64, 4 => (attrition_threshold): I64, 5 => (exercising): U8, 6 => (has_order): U8, 7 => (invalid_orders): U8, 8 => (strength_factor): I64 @ Self::HUNDREDTH_STEP, 9 => (model_number): I32, 10 => (acclimatization_maximum): OptionalI64 @ Self::HUNDREDTH_STEP, 11 => (acclimatization): Opaque, 12 => (move_flags): U8, 13 => (border_combat_stats): Opaque, 14 => (naming): Opaque, 15 => (supply_grace_maximum): I64, 16 => (supply_grace_remaining): I64 @ Self::SUPPLY_GRACE_STEP, 17 => (country_ordinal): OptionalU32, 18 => (invalid_orders_reason): OptionalI32, 19 => (supply): Opaque, 20 => (dig_in_factor): OptionalI64 @ Self::HUNDREDTH_STEP, 21 => (name): Opaque, 22 => (attack): Opaque, 23 => (camouflage): Opaque, 24 => (attack_stats): Opaque, 25 => (weather_factor): OptionalI64 @ Self::HUNDREDTH_STEP, 26 => (name_template): Opaque, 27 => (movement_stats): Opaque, 28 => (out_of_supply_days): OptionalI32, 29 => (commander_modifiers): Opaque, 30 => (supply_ratio_exact): OptionalI64, 31 => (supply_grace_exact): OptionalI64, 32 => (experience): OptionalI64 @ Self::HUNDREDTH_STEP, 33 => (pending_template): OptionalU64, 34 => (officer_experience): OptionalI64 @ Self::HUNDREDTH_STEP, 35 => (career_counter): OptionalI32, 36 => (panel_source): Opaque, 37 => (combat_movement): Opaque, 38 => (organisation_exact): OptionalI64, 39 => (maximum_organisation_exact): OptionalI64, 40 => (commander_width_factor): OptionalI64 @ Self::HUNDREDTH_STEP }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]

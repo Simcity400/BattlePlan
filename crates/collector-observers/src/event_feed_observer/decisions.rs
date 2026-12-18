@@ -634,30 +634,64 @@ fn prefetch_status_world<'a, M: Memory>(
             let mut id_bytes = [0_u8; 4];
             let mut target_bytes = [0_u8; 4];
             let mut hour_bytes = [0_u8; 4];
-            let all_ok = memory.copy_scattered_prefetched(
-                [
-                    singleton_addr,
-                    status,
-                    country_addr,
-                    countries_hdr_addr,
-                    cached.slot_addr,
-                    cached.country_ptr,
-                    id_addr,
-                    target_addr,
-                    hour_addr,
-                ],
-                &mut [
-                    &mut state_bytes[..],
-                    &mut status_vtable_bytes[..],
-                    &mut status_country_bytes[..],
-                    &mut countries_hdr_bytes[..],
-                    &mut slot_bytes[..],
-                    &mut country_vtable_bytes[..],
-                    &mut id_bytes[..],
-                    &mut target_bytes[..],
-                    &mut hour_bytes[..],
-                ],
-            ) == 9
+            let mut seed_bytes = [0_u8; 4];
+            let mut ov_bytes = [0_u8; 1];
+            let copied = if need_rebuild {
+                memory.copy_scattered_prefetched(
+                    [
+                        singleton_addr,
+                        status,
+                        country_addr,
+                        countries_hdr_addr,
+                        cached.slot_addr,
+                        cached.country_ptr,
+                        id_addr,
+                        target_addr,
+                        hour_addr,
+                        seed_addr,
+                        override_addr,
+                    ],
+                    &mut [
+                        &mut state_bytes[..],
+                        &mut status_vtable_bytes[..],
+                        &mut status_country_bytes[..],
+                        &mut countries_hdr_bytes[..],
+                        &mut slot_bytes[..],
+                        &mut country_vtable_bytes[..],
+                        &mut id_bytes[..],
+                        &mut target_bytes[..],
+                        &mut hour_bytes[..],
+                        &mut seed_bytes[..],
+                        &mut ov_bytes[..],
+                    ],
+                ) == 11
+            } else {
+                memory.copy_scattered_prefetched(
+                    [
+                        singleton_addr,
+                        status,
+                        country_addr,
+                        countries_hdr_addr,
+                        cached.slot_addr,
+                        cached.country_ptr,
+                        id_addr,
+                        target_addr,
+                        hour_addr,
+                    ],
+                    &mut [
+                        &mut state_bytes[..],
+                        &mut status_vtable_bytes[..],
+                        &mut status_country_bytes[..],
+                        &mut countries_hdr_bytes[..],
+                        &mut slot_bytes[..],
+                        &mut country_vtable_bytes[..],
+                        &mut id_bytes[..],
+                        &mut target_bytes[..],
+                        &mut hour_bytes[..],
+                    ],
+                ) == 9
+            };
+            let all_ok = copied
                 && u64::from_le_bytes(state_bytes) == cached.state as u64
                 && u64::from_le_bytes(status_vtable_bytes) == status_vtable_expected as u64
                 && u64::from_le_bytes(status_country_bytes) == cached.country_ptr as u64
@@ -672,21 +706,8 @@ fn prefetch_status_world<'a, M: Memory>(
                 && u32::from_le_bytes(target_bytes) == cached.owner.instance;
             if all_ok {
                 let hour = i32::from_le_bytes(hour_bytes);
-                let rebuild = if need_rebuild {
-                    let mut seed_bytes = [0_u8; 4];
-                    let mut ov_bytes = [0_u8; 1];
-                    if memory.copy_scattered_prefetched(
-                        [seed_addr, override_addr],
-                        &mut [&mut seed_bytes[..], &mut ov_bytes[..]],
-                    ) == 2
-                    {
-                        Some((i32::from_le_bytes(seed_bytes), i32::from(ov_bytes[0] != 0)))
-                    } else {
-                        return Err("decision rebuild fields unreadable");
-                    }
-                } else {
-                    None
-                };
+                let rebuild = need_rebuild
+                    .then(|| (i32::from_le_bytes(seed_bytes), i32::from(ov_bytes[0] != 0)));
                 let world =
                     native::provenance::World::from_prefetched(memory, base, cached.state, None)?;
                 return Ok(StatusWorld {

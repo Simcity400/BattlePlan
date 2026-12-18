@@ -288,10 +288,21 @@ fn justification(vtable: u64) -> bool {
 macro_rules! callback {
     ($name:ident,$site:expr) => {
         unsafe extern "system" fn $name(a: usize, b: usize, c: usize, d: usize) -> usize {
+            let site = &mutations::SITES[$site];
+            let original: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
+                unsafe { std::mem::transmute(ORIGINAL[$site].load(Ordering::Acquire)) };
+            let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
+            if matches!(site.receiver, Receiver::ActivityPrune)
+                && !collector_timing::capture_gate::is_running()
+                && a.checked_add(input::ACTIVITIES + 12)
+                    .and_then(|p| engine_native_memory::read::<u32>(&memory, p))
+                    == Some(0)
+            {
+                CALLS[$site].fetch_add(1, Ordering::Relaxed);
+                return unsafe { original(a, b, c, d) };
+            }
             let timing = crate::hook_timing::enter(crate::hook_timing::Family::CountryInputChanges);
             CALLS[$site].fetch_add(1, Ordering::Relaxed);
-            let site = &mutations::SITES[$site];
-            let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
             let interested = !matches!(site.receiver, Receiver::Activity)
                 || engine_native_memory::read::<u64>(&memory, a).is_none_or(justification)
                 || site.name == "read_activity";
@@ -304,8 +315,6 @@ macro_rules! callback {
                         != Some(0));
             let _guard = interested
                 .then(|| notify_country(named(site.receiver, a, c), site.receiver.part()));
-            let original: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
-                unsafe { std::mem::transmute(ORIGINAL[$site].load(Ordering::Acquire)) };
             timing.original(|| unsafe { original(a, b, c, d) })
         }
     };

@@ -2462,6 +2462,20 @@ impl Captured {
         memory: &impl Memory,
         context: CaptureContext,
     ) -> u64 {
+        let keep_oracle = {
+            #[cfg(test)]
+            {
+                true
+            }
+            #[cfg(not(test))]
+            {
+                static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                *KEEP.get_or_init(|| std::env::var_os("BATTLEPLAN_KEEP_ORACLE_TABLES").is_some())
+            }
+        };
+        if !keep_oracle {
+            return 0;
+        }
         let active_contrib = !self.left_out[CONTRIBUTIONS_SLOT]
             && replay_data::cadence::should_walk(
                 TABLES[CONTRIBUTIONS_SLOT],

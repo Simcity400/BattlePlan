@@ -51,8 +51,12 @@ impl ProductionLineRow {
         Some(game_base::production::efficiency_average(sum, count))
     }
 }
+const PRODUCTION_SPEED_STEP: replay_rows::display::Step =
+    replay_rows::display::Step::fixed5(10_000, replay_rows::display::Rounding::HalfAwayFromZero);
+const PRODUCTION_EFFICIENCY_STEP: replay_rows::display::Step =
+    replay_rows::display::Step::fixed5(1_000, replay_rows::display::Rounding::HalfAwayFromZero);
 typed_codec!(ProductionLineRow, 64, |row| row.handle as u128, |key| Self { handle: key as u64, ..Default::default() },
- { 0 => (country): U32, 1 => (kind): U8, 2 => (variant): U64, 3 => (mio): U64, 4 => (active_factories): I32, 5 => (requested_factories): I32, 6 => (cost_raw): I64, 7 => (speed_raw): I64, 8 => (produced_raw): I64, 9 => (priority): I32, 10 => (amount): I32, 11 => (max_factories): I32, 12 => (efficiency_raw): I64 }, |_row| Ok(()));
+ { 0 => (country): U32, 1 => (kind): U8, 2 => (variant): U64, 3 => (mio): U64, 4 => (active_factories): I32, 5 => (requested_factories): I32, 6 => (cost_raw): I64, 7 => (speed_raw): I64 @ PRODUCTION_SPEED_STEP, 8 => (produced_raw): I64 @ WHOLE_EQUIPMENT_STEP, 9 => (priority): I32, 10 => (amount): I32, 11 => (max_factories): I32, 12 => (efficiency_raw): I64 @ PRODUCTION_EFFICIENCY_STEP }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -187,7 +191,7 @@ pub struct StockpileRow {
     pub amount_raw: i64,
 }
 typed_codec!(StockpileRow, 64, |row| (row.country as u128) << 32 | row.ordinal as u128, |key| Self { country: (key >> 32) as u32, ordinal: key as u32, variant_handle: Default::default(), amount_raw: Default::default() },
- { 0 => (variant_handle): U64, 1 => (amount_raw): I64 }, |_row| Ok(()));
+ { 0 => (variant_handle): U64, 1 => (amount_raw): I64 @ WHOLE_EQUIPMENT_STEP }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -199,8 +203,10 @@ pub struct DivisionEquipmentRow {
     pub variant_handle: u64,
     pub amount_raw: i64,
 }
+const WHOLE_EQUIPMENT_STEP: replay_rows::display::Step =
+    replay_rows::display::Step::fixed5(100_000, replay_rows::display::Rounding::HalfAwayFromZeroNonzero);
 typed_codec!(DivisionEquipmentRow, 96, |row| (row.division as u128) << 32 | row.ordinal as u128, |key| Self { division: (key >> 32) as u64, ordinal: key as u32, template: Default::default(), country: Default::default(), variant_handle: Default::default(), amount_raw: Default::default() },
- { 0 => (template): U64, 1 => (country): U32, 2 => (variant_handle): U64, 3 => (amount_raw): I64 }, |_row| Ok(()));
+ { 0 => (template): U64, 1 => (country): U32, 2 => (variant_handle): U64, 3 => (amount_raw): I64 @ WHOLE_EQUIPMENT_STEP }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -1009,7 +1015,7 @@ pub struct DeploymentEquipmentRow {
     pub amount_raw: i64,
 }
 typed_codec!(DeploymentEquipmentRow, 96, |row| (row.line as u128) << 32 | row.ordinal as u128, |key| Self { line: (key >> 32) as u64, ordinal: key as u32, variant_handle: Default::default(), amount_raw: Default::default() },
- { 0 => (variant_handle): U64, 1 => (amount_raw): I64 }, |_row| Ok(()));
+ { 0 => (variant_handle): U64, 1 => (amount_raw): I64 @ WHOLE_EQUIPMENT_STEP }, |_row| Ok(()));
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]

@@ -2981,6 +2981,8 @@ impl Captured {
         let mut last_task = 0usize;
         let mut last_terms_identity = 0u64;
         let mut last_modifier_guard = None;
+        let mut pride_cache: [(usize, Option<[u8; 8]>); 16] = [(0, None); 16];
+        let mut pride_cache_len = 0usize;
         let mut ok = true;
         for i in 0..count {
             let hot = self.store.hot[i];
@@ -3049,7 +3051,20 @@ impl Captured {
                     self.doctrine.hold_location(loc, definition, terrain);
                     carrying.counts.task_terms_carried += 2;
                 }
-                if self.doctrine.read_pride(memory, held_task.country) != Some(terms.0.pride()) {
+                let pride = if let Some(&(_, cached)) = pride_cache[..pride_cache_len]
+                    .iter()
+                    .find(|&&(c, _)| c == held_task.country)
+                {
+                    cached
+                } else {
+                    let read = self.doctrine.read_pride(memory, held_task.country);
+                    if pride_cache_len < pride_cache.len() {
+                        pride_cache[pride_cache_len] = (held_task.country, read);
+                        pride_cache_len += 1;
+                    }
+                    read
+                };
+                if pride != Some(terms.0.pride()) {
                     ok = false;
                     break;
                 }

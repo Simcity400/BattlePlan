@@ -13,6 +13,18 @@ pub use divisions::{copy_divisions_refresh, divisions_test_kit};
 use crate::acquisition_factions;
 use crate::acquisition_jobs as acquisition;
 use crate::decode;
+
+fn keep_oracle_tables() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        true
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *KEEP.get_or_init(|| std::env::var_os("BATTLEPLAN_KEEP_ORACLE_TABLES").is_some())
+    }
+}
 use crate::extended;
 pub use collector_extended_support::hourly::BUFFERS;
 use collector_extended_support::hourly;
@@ -5258,15 +5270,16 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                                     .then_some("division input acquisition could not complete")),
                             }))
                         });
-                        province_unit_order_pending =
-                            Some(queue!(acquisition::Job::ProvinceUnitOrder(
+                        province_unit_order_pending = keep_oracle_tables().then(|| {
+                            queue!(acquisition::Job::ProvinceUnitOrder(
                                 frame.extended.take_province_unit_order_request(
                                     shared.base,
                                     state,
                                     inputs.clone(),
                                     unsafe { (*shared.province_unit_store.get()).take() },
                                 )
-                            )));
+                            ))
+                        });
                         release!();
                         if let Some(pending) = pending {
                             if split {
@@ -6014,8 +6027,8 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
             let speed_terms_pending =
                 status_recorded.then(|| speed_terms_pending.expect("speed terms dispatch"));
             let intel_pending = intel_recorded.then(|| intel_pending.expect("intel dispatch"));
-            let province_unit_order_pending =
-                province_unit_order_pending.expect("province order dispatch");
+            let province_unit_order_pending = keep_oracle_tables()
+                .then(|| province_unit_order_pending.expect("province order dispatch"));
             let ordinary_pending = ordinary_pending.expect("ordinary dispatch");
             let provinces_pending = provinces_pending.expect("provinces dispatch");
             let states_pending = states_pending.expect("states dispatch");
@@ -6223,28 +6236,31 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                     .extended
                     .restore_character_portraits_request(request, report);
             }
-            let (province_order_request, province_order_report) =
-                collected!(province_unit_order_pending, ProvinceUnitOrder);
+            let province_order_done = province_unit_order_pending.map(|pending| {
+                collected!(pending, ProvinceUnitOrder)
+            });
             if let Some(pending) = model_inputs_pending {
                 let (request, _, failure) = completed!(pending, DivisionModelInputs);
                 frame
                     .extended
                     .restore_division_model_inputs_request(request, failure.is_none());
             }
-            let province_unit_store = frame
-                .extended
-                .restore_province_unit_order_request(province_order_request, province_order_report);
-            if let Some(store) = province_unit_store {
-                let bytes = store.allocated_bytes() as u64;
-                let previous = shared
-                    .province_unit_store_bytes
-                    .swap(bytes, Ordering::Relaxed);
-                shared
-                    .pool_bytes
-                    .fetch_add(bytes.wrapping_sub(previous), Ordering::Relaxed);
-                // SAFETY: the ProvinceUnitOrder job has joined; no worker
-                // retains this store, and only this callback returns it.
-                unsafe { *shared.province_unit_store.get() = Some(store) };
+            if let Some((province_order_request, province_order_report)) = province_order_done {
+                let province_unit_store = frame
+                    .extended
+                    .restore_province_unit_order_request(province_order_request, province_order_report);
+                if let Some(store) = province_unit_store {
+                    let bytes = store.allocated_bytes() as u64;
+                    let previous = shared
+                        .province_unit_store_bytes
+                        .swap(bytes, Ordering::Relaxed);
+                    shared
+                        .pool_bytes
+                        .fetch_add(bytes.wrapping_sub(previous), Ordering::Relaxed);
+                    // SAFETY: the ProvinceUnitOrder job has joined; no worker
+                    // retains this store, and only this callback returns it.
+                    unsafe { *shared.province_unit_store.get() = Some(store) };
+                }
             }
             out_of_line(|| {
                 let (templates_request, _, templates_failure) =

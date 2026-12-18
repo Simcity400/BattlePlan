@@ -332,7 +332,7 @@ impl FrameEncoder {
             })
     }
 
-    fn can_carry_unencoded(
+    pub fn can_carry_unencoded(
         &self,
         table: TableId,
         branch: BranchId,
@@ -346,7 +346,10 @@ impl FrameEncoder {
             && self.state.tables[table.index()].as_ref().is_some_and(|(_, rows)| {
                 matches!(
                     rows,
-                    BaselineRows::Owned(_) | BaselineRows::Shared(_) | BaselineRows::Cold(_)
+                    BaselineRows::Owned(_)
+                        | BaselineRows::Shared(_)
+                        | BaselineRows::Cold(_)
+                        | BaselineRows::Meta { .. }
                 )
             })
     }

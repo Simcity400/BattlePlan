@@ -58,6 +58,7 @@ replay_rows::value::value_struct!(ShipNamingOperands {
 
 impl ShipRow {
     pub const EXPERIENCE_STEP: Step = Step::fixed5(1_000, Rounding::TowardZero);
+    pub const STATUS_STEP: Step = Step::fixed5(10_000, Rounding::TowardZeroNonzero);
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -87,7 +88,7 @@ row_codec!(FleetRow, 64, |row| row.id as u128, |key| { id: key as u64 }, {0 => o
 
 row_codec!(TaskForceRow, 64, |row| row.id as u128, |key| { id: key as u64 }, {0 => fleet: U64, 1 => roster_owner: U32, 2 => logical_owner: U32, 3 => expeditionary_owner: U32, 4 => province: U32, 5 => mission: U32, 6 => route_count: I32, 7 => combat_references: I32}, |_row| Ok(()));
 
-row_codec!(ShipRow, 64, |row| row.id as u128, |key| { id: key as u64 }, {0 => task_force: U64, 1 => strength: I64, 2 => organisation: I64, 3 => experience: I64 @ Self::EXPERIENCE_STEP, 4 => category: U32, 5 => sunk_convoys: I32, 6 => class_id: I32, 7 => acquired_manpower: OptionalI32, 8 => required_manpower: OptionalI32, 9 => name: Opaque, 10 => naming: Opaque}, |_row| Ok(()));
+row_codec!(ShipRow, 64, |row| row.id as u128, |key| { id: key as u64 }, {0 => task_force: U64, 1 => strength: I64 @ Self::STATUS_STEP, 2 => organisation: I64 @ Self::STATUS_STEP, 3 => experience: I64 @ Self::EXPERIENCE_STEP, 4 => category: U32, 5 => sunk_convoys: I32, 6 => class_id: I32, 7 => acquired_manpower: OptionalI32, 8 => required_manpower: OptionalI32, 9 => name: Opaque, 10 => naming: Opaque}, |_row| Ok(()));
 
 row_codec!(NavalCombatRow, 64, |row| row.id as u128, |key| { id: key as u64 }, {0 => province: U32, 1 => attacker_positioning: I64, 2 => defender_positioning: I64, 3 => attacker_anti_air: I64, 4 => defender_anti_air: I64, 5 => registry_ordinal: U32}, |_row| Ok(()));
 

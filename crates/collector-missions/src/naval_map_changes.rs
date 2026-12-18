@@ -369,10 +369,12 @@ fn event_slice(index: usize, navy: usize, second: usize) -> Option<usize> {
     #[cfg(all(windows, target_env = "msvc", target_arch = "x86_64"))]
     {
         let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
-        let count = mines::event_count(&memory, navy)?;
         if index == 2 {
-            mines::event_decay_slice(&memory, BASE.load(Ordering::Acquire))
+            (navy != 0)
+                .then(|| mines::event_decay_slice(&memory, BASE.load(Ordering::Acquire)))
+                .flatten()
         } else {
+            let count = mines::event_count(&memory, navy)?;
             let region = if index == 0 {
                 engine_native_memory::read::<u32>(
                     &memory,

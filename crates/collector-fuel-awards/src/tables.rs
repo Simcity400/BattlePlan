@@ -593,6 +593,18 @@ pub fn day_sum_refusals() -> u64 {
     DAY_SUM_REFUSALS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+fn keep_oracle_tables() -> bool {
+    #[cfg(test)]
+    {
+        true
+    }
+    #[cfg(not(test))]
+    {
+        static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *KEEP.get_or_init(|| std::env::var_os("BATTLEPLAN_KEEP_ORACLE_TABLES").is_some())
+    }
+}
+
 fn sum_day_into(
     hours: &VecDeque<HourRecord>,
     country: u32,
@@ -659,7 +671,7 @@ fn sum_day_into(
     } else {
         FuelAwardDayHour::Stamped(last)
     };
-    if total_recipients == 0 {
+    if total_recipients == 0 || (split_into_rows && !keep_oracle_tables()) {
         return Ok(Some(FuelAwardDay {
             last_hour,
             gains_raw,

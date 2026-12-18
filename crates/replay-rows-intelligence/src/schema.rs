@@ -602,8 +602,10 @@ pub struct CountryIntelRow {
     pub civilian: i64,
     pub navy: i64,
 }
+const INTEL_PERCENT_STEP: replay_rows::display::Step =
+    replay_rows::display::Step::fixed5(1_000, replay_rows::display::Rounding::TowardZero);
 typed_codec!(CountryIntelRow, 64, |row| (row.owner_country as u128) << 32 | row.target_index as u128, |key| Self { owner_country: (key >> 32) as u32, target_index: key as u32, army: Default::default(), air: Default::default(), civilian: Default::default(), navy: Default::default() },
- { 0 => (army): I64, 1 => (air): I64, 2 => (civilian): I64, 3 => (navy): I64 }, |_row| Ok(()));
+ { 0 => (army): I64 @ INTEL_PERCENT_STEP, 1 => (air): I64 @ INTEL_PERCENT_STEP, 2 => (civilian): I64 @ INTEL_PERCENT_STEP, 3 => (navy): I64 @ INTEL_PERCENT_STEP }, |_row| Ok(()));
 
 impl CountryIntelRow {
     pub fn native_counts<'a>(

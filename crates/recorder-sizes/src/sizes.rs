@@ -4,16 +4,18 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::{ffi::OsString, path::Path, sync::Arc};
 
-pub const USAGE: &str = "battleplan-cli dev sizes <campaign.battleplan> [--json]";
+pub const USAGE: &str = "battleplan-cli dev sizes <campaign.battleplan> [--json] [--columns]";
 
 pub const HIDDEN: &str = "recorder.";
 
 pub fn command(args: Vec<OsString>) -> Result<(), String> {
     let mut path = None;
     let mut as_json = false;
+    let mut with_columns = false;
     for arg in args {
         match arg.to_str() {
             Some("--json") => as_json = true,
+            Some("--columns") => with_columns = true,
             _ if path.is_none() => path = Some(arg),
             _ => return Err(USAGE.into()),
         }
@@ -22,7 +24,7 @@ pub fn command(args: Vec<OsString>) -> Result<(), String> {
     let file = std::fs::File::open(Path::new(&path)).map_err(|error| error.to_string())?;
     let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(file);
     let recording = RecordingFile::open(read).map_err(|error| error.to_string())?;
-    let report = report(&recording).map_err(|error| error.to_string())?;
+    let report = report_with(&recording, with_columns).map_err(|error| error.to_string())?;
     if as_json {
         println!("{report}");
     } else {
@@ -69,16 +71,54 @@ pub(crate) fn summed(census: &Census, recording: &RecordingFile) -> (BTreeMap<Pa
 }
 
 pub(crate) fn report(recording: &RecordingFile) -> Result<Value, recording_format::Refused> {
+    report_with(recording, false)
+}
+
+pub(crate) fn report_with(recording: &RecordingFile, with_columns: bool) -> Result<Value, recording_format::Refused> {
     let census = recording.census()?;
     let hours = hours(recording);
     let (parts, tables, hidden) = summed(&census, recording);
+    let mut col_names: BTreeMap<(String, u32), String> = BTreeMap::new();
+    let mut col_bytes: BTreeMap<String, BTreeMap<u32, u64>> = BTreeMap::new();
+    if with_columns {
+        for held in recording.runs() {
+            let dir = recording.run_dir(held.run)?;
+            for table in &dir.tables {
+                let tname = table_name(recording, table.spec.table);
+                for (at, col) in table.spec.columns.iter().enumerate() {
+                    col_names.entry((tname.clone(), at as u32)).or_insert_with(|| format!("{:?}:{:?}", col.field, col.kind));
+                }
+            }
+        }
+        for counted in &census.parts {
+            if let (Some(table), Some(col)) = (counted.place.table, counted.place.column) {
+                let tname = table_name(recording, table);
+                *col_bytes.entry(tname).or_default().entry(col).or_default() += counted.bytes;
+            }
+        }
+    }
     let kinds: Map<String, Value> = parts.iter().map(|(part, bytes)| (part.name().to_owned(), json!(bytes))).collect();
     let mut by_table: Vec<Value> = tables
         .iter()
         .map(|(name, parts)| {
             let total: u64 = parts.values().sum();
             let kinds: Map<String, Value> = parts.iter().map(|(part, bytes)| (part.name().to_owned(), json!(bytes))).collect();
-            json!({ "table": name, "bytes": total, "bytes_per_hour": per_hour(total, hours), "parts": kinds })
+            let mut obj = json!({ "table": name, "bytes": total, "bytes_per_hour": per_hour(total, hours), "parts": kinds });
+            if with_columns {
+                let mut cols: Vec<(String, u64)> = col_bytes
+                    .get(name)
+                    .into_iter()
+                    .flatten()
+                    .map(|(&idx, &bytes)| {
+                        let cname = col_names.get(&(name.clone(), idx)).cloned().unwrap_or_else(|| format!("col{idx}"));
+                        (cname, bytes)
+                    })
+                    .collect();
+                cols.sort_by_key(|(_, b)| std::cmp::Reverse(*b));
+                let cmap: Map<String, Value> = cols.into_iter().map(|(k, v)| (k, json!(v))).collect();
+                obj["columns"] = Value::Object(cmap);
+            }
+            obj
         })
         .collect();
     by_table.sort_by_key(|table| std::cmp::Reverse(table["bytes"].as_u64().unwrap_or(0)));

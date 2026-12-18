@@ -6654,6 +6654,21 @@ impl<S: Sink> FileWriter<S> {
         found
     }
 
+    pub fn find_recorded_tables(&self, run: RunId, tables: &[replay_data::rows::TableId]) -> Vec<u32> {
+        let Some(at) = self.runs.iter().position(|held| held.run() == run) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for (idx, table) in self.runs[at].dir.tables.iter().enumerate() {
+            if let Some(id) = table.spec.table.recorded()
+                && tables.contains(&id)
+            {
+                found.push(idx as u32);
+            }
+        }
+        found
+    }
+
     pub fn finish_run(&mut self, run: RunId) -> io::Result<Revision> {
         self.finish_run_dropping(run, &[])
     }
@@ -6674,7 +6689,7 @@ impl<S: Sink> FileWriter<S> {
 
     pub fn close_run_dropping(&mut self, run: RunId, drop_tables: &[u32]) -> io::Result<()> {
         let at = self.at(run)?;
-        let floor = self.settled()?.from(true).max(self.facts_floor());
+        let floor = self.facts_floor();
         let droppable: Vec<u32> = if drop_tables.is_empty() {
             Vec::new()
         } else {

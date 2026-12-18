@@ -3458,7 +3458,11 @@ impl ChangeRun {
             key_spans.push((k, start, pos - start));
         }
         let active_keys = key_spans.len();
-        if count < active_keys.saturating_mul(2) || num_chunks > active_keys.saturating_mul(2).max(16) {
+        let has_snapshot = snapshot.is_some();
+        if (!has_snapshot && count < active_keys.saturating_mul(2))
+            || count < 4
+            || num_chunks > active_keys.saturating_mul(2).max(16)
+        {
             return false;
         }
 
@@ -3553,8 +3557,9 @@ impl ChangeRun {
                 }
             }
 
-            if replay_ok && n_val >= 16 {
-                let txor_ok = same_len_small.saturating_mul(10) >= n_val.saturating_mul(8)
+            if replay_ok && n_val >= 4 {
+                let txor_ok = n_val >= 16
+                    && same_len_small.saturating_mul(10) >= n_val.saturating_mul(8)
                     && same_len_bytes > 0
                     && same_len_diff_bytes.saturating_mul(100) <= same_len_bytes.saturating_mul(35);
                 let txor_est = if txor_ok {
@@ -3563,7 +3568,7 @@ impl ChangeRun {
                     usize::MAX
                 };
                 let mut vdict_est = usize::MAX;
-                if vdict_alive && !vdict_set.is_empty() && vdict_set.len().saturating_mul(2) < n_val {
+                if n_val >= 16 && vdict_alive && !vdict_set.is_empty() && vdict_set.len().saturating_mul(2) < n_val {
                     vdict_sorted = vdict_set.into_keys().collect();
                     vdict_sorted.sort_unstable();
                     let mut dict_bytes = 0usize;
@@ -3603,6 +3608,9 @@ impl ChangeRun {
                     vdict_sorted.clear();
                 }
             }
+        }
+        if sub_codec == BYTES_KM_FBM && count < active_keys.saturating_mul(2) {
+            return false;
         }
         if sub_codec != BYTES_KM_SPARSE {
             sparse_cached = false;

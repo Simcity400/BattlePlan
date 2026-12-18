@@ -654,7 +654,9 @@ impl Captured {
             holds.fleets,
             crate::naval_tree_changes::sequence,
         );
-        if let Some(hour) = hour {
+        if keep_oracle_tables()
+            && let Some(hour) = hour
+        {
             motion = motion.with_fresh_hour(hour);
         }
         let mut missions = ctask_force::MissionCollector::new(
@@ -1332,6 +1334,7 @@ impl Captured {
                 "task force appears in more than one fleet roster",
             ));
         }
+        let keep_oracle = keep_oracle_tables();
         collector_projection::projection::project_table::<tables::TaskForceMapMotion, _>(
             projection,
             self.motion.outcome,
@@ -1339,26 +1342,35 @@ impl Captured {
             |r| u128::from(r.id),
             |r, prev| {
                 let alternate = r.ordinary_start + r.ordinary_len;
+                let expected_alt: &[u32] = if keep_oracle {
+                    &paths[alternate..alternate + r.alternate_len]
+                } else {
+                    &[]
+                };
+                let expected_fresh = if keep_oracle {
+                    Recorded::Value(r.fresh.map(|fresh| FreshTaskForceCounterEta {
+                        sample_hour: replay_data::rows::PacketHour::Host,
+                        base_speed: fresh.base_speed.ok(),
+                        speed_modifier: fresh.speed_modifier.ok(),
+                        terrain_class: fresh.terrain_class.ok(),
+                        modified_range: fresh.modified_range.ok(),
+                        exiled: fresh.exiled.ok(),
+                        strategic_redeployment: fresh.strategic_redeployment.ok(),
+                    }))
+                } else {
+                    Recorded::Value(None)
+                };
                 prev.task_force == r.id
                     && prev.target == r.target
                     && prev.combat_role == r.combat_role
                     && prev.path.as_slice() == &paths[r.ordinary_start..alternate]
-                    && prev.alternate_path.as_slice() == &paths[alternate..alternate + r.alternate_len]
+                    && prev.alternate_path.as_slice() == expected_alt
                     && prev.movement_numerator == Recorded::Value(r.movement_numerator)
                     && prev.retreat == Recorded::Value(r.retreat)
                     && prev.withdrawal == Recorded::Value(r.withdrawal)
                     && prev.naval_transfer == Recorded::Value(r.naval_transfer)
                     && prev.combat_links == Recorded::Value(r.combat_links)
-                    && prev.fresh
-                        == Recorded::Value(r.fresh.map(|fresh| FreshTaskForceCounterEta {
-                            sample_hour: replay_data::rows::PacketHour::Host,
-                            base_speed: fresh.base_speed.ok(),
-                            speed_modifier: fresh.speed_modifier.ok(),
-                            terrain_class: fresh.terrain_class.ok(),
-                            modified_range: fresh.modified_range.ok(),
-                            exiled: fresh.exiled.ok(),
-                            strategic_redeployment: fresh.strategic_redeployment.ok(),
-                        }))
+                    && prev.fresh == expected_fresh
             },
             |r| {
                 let alternate = r.ordinary_start + r.ordinary_len;
@@ -1367,23 +1379,31 @@ impl Captured {
                     target: r.target,
                     combat_role: r.combat_role,
                     path: owned_vec(copy_vec(&paths[r.ordinary_start..alternate])),
-                    alternate_path: owned_vec(copy_vec(
-                        &paths[alternate..alternate + r.alternate_len],
-                    )),
+                    alternate_path: if keep_oracle {
+                        owned_vec(copy_vec(
+                            &paths[alternate..alternate + r.alternate_len],
+                        ))
+                    } else {
+                        Vec::new()
+                    },
                     movement_numerator: Recorded::Value(r.movement_numerator),
                     retreat: Recorded::Value(r.retreat),
                     withdrawal: Recorded::Value(r.withdrawal),
                     naval_transfer: Recorded::Value(r.naval_transfer),
                     combat_links: Recorded::Value(r.combat_links),
-                    fresh: Recorded::Value(r.fresh.map(|fresh| FreshTaskForceCounterEta {
-                        sample_hour: replay_data::rows::PacketHour::Host,
-                        base_speed: fresh.base_speed.ok(),
-                        speed_modifier: fresh.speed_modifier.ok(),
-                        terrain_class: fresh.terrain_class.ok(),
-                        modified_range: fresh.modified_range.ok(),
-                        exiled: fresh.exiled.ok(),
-                        strategic_redeployment: fresh.strategic_redeployment.ok(),
-                    })),
+                    fresh: if keep_oracle {
+                        Recorded::Value(r.fresh.map(|fresh| FreshTaskForceCounterEta {
+                            sample_hour: replay_data::rows::PacketHour::Host,
+                            base_speed: fresh.base_speed.ok(),
+                            speed_modifier: fresh.speed_modifier.ok(),
+                            terrain_class: fresh.terrain_class.ok(),
+                            modified_range: fresh.modified_range.ok(),
+                            exiled: fresh.exiled.ok(),
+                            strategic_redeployment: fresh.strategic_redeployment.ok(),
+                        }))
+                    } else {
+                        Recorded::Value(None)
+                    },
                 }
             },
         )
@@ -1394,6 +1414,18 @@ impl Captured {
             replay_frame::frame::TableInput::Sampled(view) => view,
             _ => unreachable!("no projection supplied"),
         }
+    }
+}
+
+fn keep_oracle_tables() -> bool {
+    #[cfg(test)]
+    {
+        true
+    }
+    #[cfg(not(test))]
+    {
+        static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *KEEP.get_or_init(|| std::env::var_os("BATTLEPLAN_KEEP_ORACLE_TABLES").is_some())
     }
 }
 

@@ -73,6 +73,42 @@ pub(crate) fn extract_slot(section_raw: &[u8], slot: u16, out: &mut Vec<u8>) -> 
     }
 }
 
+pub(crate) fn slot_weights(section_raw: &[u8]) -> Result<Vec<usize>, Refused> {
+    if section_raw.first().copied() == Some(SectionKind::Pack.tag()) {
+        let mut bytes = open_section(SectionKind::Pack, section_raw)?;
+        let count = bytes.count()?;
+        if !(2..=MAX_PACK_SLOTS).contains(&count) {
+            return Err(Refused::damaged("a section pack", "invalid slot count"));
+        }
+        let mut lengths = Vec::with_capacity(count);
+        for _ in 0..count {
+            lengths.push(bytes.count()?.max(1));
+        }
+        Ok(lengths)
+    } else {
+        let mut bytes = open_section(SectionKind::Bundle, section_raw)?;
+        let _first = bytes.zigzag()?;
+        let _max_span = bytes.varint_u32()?;
+        let _keys = bytes.varint_u32()?;
+        let num_cols = bytes.count()?;
+        if !(2..=MAX_BUNDLE_COLS).contains(&num_cols) {
+            return Err(Refused::damaged("a column bundle", "invalid column count"));
+        }
+        let mut weights = Vec::with_capacity(num_cols);
+        for _ in 0..num_cols {
+            let _col_span = bytes.varint_u32()?;
+            let changes = bytes.count()?;
+            let snap_len = bytes.count()?;
+            let mode = bytes.u8()?;
+            if mode == COL_MODE_D1_SCALED || mode == COL_MODE_D2_SCALED {
+                let _scale = bytes.varint()?;
+            }
+            weights.push((snap_len + changes.saturating_mul(4)).max(1));
+        }
+        Ok(weights)
+    }
+}
+
 pub(crate) fn encode_bundle(first: Hour, keys: u32, columns: &[(Hour, Vec<u8>, ChangeRun)]) -> Vec<u8> {
     let num_cols = columns.len();
     debug_assert!((2..=MAX_BUNDLE_COLS).contains(&num_cols));

@@ -184,6 +184,30 @@ impl Watches {
     }
 
     #[inline]
+    pub fn try_notify_watched(
+        &self,
+        receiver: usize,
+        site: usize,
+    ) -> Option<(Notification<'_>, Option<Notification<'_>>)> {
+        let primary = if site == engine_mutations::army_stat_mutations::EXPERIENCE_TEMPLATE_SITE {
+            self.experience.try_notify_watched(receiver)?
+        } else if site >= engine_mutations::army_stat_mutations::HISTORY_FIRST {
+            return Some(self.notify(receiver, site));
+        } else if site >= engine_mutations::army_stat_mutations::EXPERIENCE_FIRST {
+            self.experience.try_notify_watched(receiver)?
+        } else {
+            self.registry.try_notify_watched(receiver)?
+        };
+        self.calls.increment(site);
+        let progression = matches!(
+            site,
+            6 | 7 | engine_mutations::army_stat_mutations::EXPERIENCE_TEMPLATE_SITE
+        )
+        .then(|| self.progression.notify(receiver));
+        Some((primary, progression))
+    }
+
+    #[inline]
     pub fn notify(
         &self,
         receiver: usize,
@@ -531,10 +555,18 @@ unsafe extern "system" fn update_active_stats(
     third: usize,
     fourth: usize,
 ) -> usize {
-    let timing = crate::hook_timing::enter(crate::hook_timing::Family::ArmyStatChanges);
-    let _notification = WATCHES.notify(army, 0);
     let original: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
         unsafe { std::mem::transmute(ORIGINAL[0].load(Ordering::Acquire)) };
+    if !collector_timing::capture_gate::is_running() {
+        let Some(_notification) = WATCHES.try_notify_watched(army, 0) else {
+            WATCHES.calls.increment(0);
+            return unsafe { original(army, second, third, fourth) };
+        };
+        let timing = crate::hook_timing::enter(crate::hook_timing::Family::ArmyStatChanges);
+        return timing.original(|| unsafe { original(army, second, third, fourth) });
+    }
+    let timing = crate::hook_timing::enter(crate::hook_timing::Family::ArmyStatChanges);
+    let _notification = WATCHES.notify(army, 0);
     timing.original(|| unsafe { original(army, second, third, fourth) })
 }
 
@@ -544,10 +576,18 @@ unsafe extern "system" fn refresh_cached_name(
     third: usize,
     fourth: usize,
 ) -> usize {
-    let timing = crate::hook_timing::enter(crate::hook_timing::Family::ArmyStatChanges);
-    let _notification = WATCHES.notify(member, 1);
     let original: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
         unsafe { std::mem::transmute(ORIGINAL[1].load(Ordering::Acquire)) };
+    if !collector_timing::capture_gate::is_running() {
+        let Some(_notification) = WATCHES.try_notify_watched(member, 1) else {
+            WATCHES.calls.increment(1);
+            return unsafe { original(member, second, third, fourth) };
+        };
+        let timing = crate::hook_timing::enter(crate::hook_timing::Family::ArmyStatChanges);
+        return timing.original(|| unsafe { original(member, second, third, fourth) });
+    }
+    let timing = crate::hook_timing::enter(crate::hook_timing::Family::ArmyStatChanges);
+    let _notification = WATCHES.notify(member, 1);
     timing.original(|| unsafe { original(member, second, third, fourth) })
 }
 

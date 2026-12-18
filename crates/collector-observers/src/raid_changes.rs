@@ -39,6 +39,7 @@ std::thread_local! {
     static REFRESHING_ORIGIN: Cell<Option<usize>> = const { Cell::new(None) };
     static REFRESHING_ORIGIN_OWNER: Cell<Option<(usize, Result<Option<u32>, raid_mutations::Unreadable>)>> =
         const { Cell::new(None) };
+    static REFRESHING_ORIGIN_MARKED: Cell<bool> = const { Cell::new(false) };
 }
 
 const VER_SITES: usize = 0;
@@ -162,27 +163,32 @@ impl Watches {
         struct Flight<'a> {
             _guard: collector_primitives::asymmetric::FlightGuard<'a>,
             previous_origin: Option<usize>,
+            previous_marked: bool,
         }
         impl Drop for Flight<'_> {
             fn drop(&mut self) {
                 REFRESHING_ORIGIN.with(|current| current.set(self.previous_origin));
+                REFRESHING_ORIGIN_MARKED.with(|m| m.set(self.previous_marked));
             }
         }
         let _flight = Flight {
             _guard: self.origin_flights.0.enter(true),
             previous_origin: REFRESHING_ORIGIN.with(|current| current.replace(Some(origin))),
+            previous_marked: REFRESHING_ORIGIN_MARKED.with(|m| m.replace(false)),
         };
         let before = kind();
         let result = original();
-        let after = kind();
-        drop(self.notify(
-            ORIGIN_ROUTE_SITE,
-            if before.is_none() || after.is_none() || before != after {
-                target()
-            } else {
-                Target::Nothing
-            },
-        ));
+        if !REFRESHING_ORIGIN_MARKED.with(Cell::get) {
+            let after = kind();
+            drop(self.notify(
+                ORIGIN_ROUTE_SITE,
+                if before.is_none() || after.is_none() || before != after {
+                    target()
+                } else {
+                    Target::Nothing
+                },
+            ));
+        }
         result
     }
 
@@ -343,6 +349,7 @@ fn target_in(
                 && let Some((cached_origin, cached)) = REFRESHING_ORIGIN_OWNER.with(Cell::get)
                 && cached_origin == first
             {
+                REFRESHING_ORIGIN_MARKED.with(|m| m.set(true));
                 return match cached {
                     Ok(Some(raw)) => Target::Route(Some(raw as usize)),
                     Ok(None) => Target::Nothing,
