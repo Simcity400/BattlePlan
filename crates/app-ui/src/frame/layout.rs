@@ -654,8 +654,8 @@ impl Builder<'_> {
         match bar.page_actions {
             super::PageActions::None => {}
             super::PageActions::View => {
-                actions.push(action(Ctl::Edit, Icon::Edit));
                 actions.push(action(Ctl::ExportPage, Icon::Upload));
+                actions.push(action(Ctl::Edit, Icon::Edit));
             }
             super::PageActions::Arranging { dirty, reset } => {
                 actions.push(action(Ctl::AddWidget, Icon::Plus));

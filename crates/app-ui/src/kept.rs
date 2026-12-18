@@ -398,7 +398,7 @@ fn spots_same(kept: &[crate::arrange::Spot], shown: &[crate::arrange::Spot], hov
     kept.len() == shown.len()
         && kept.iter().zip(shown).all(|(kept, shown)| {
             let (a, b) = (&kept.controls, &shown.controls);
-            let rects = [a.grip, a.menu, a.country, a.time, a.view_menu, a.icon] == [b.grip, b.menu, b.country, b.time, b.view_menu, b.icon];
+            let rects = [a.menu, a.country, a.time, a.view_menu, a.icon] == [b.menu, b.country, b.time, b.view_menu, b.icon];
             let hovered = hover.is_some_and(|at| [b.menu, b.country, b.time, b.view_menu].iter().flatten().any(|rect| rect.contains(at)));
             kept.placement == shown.placement && kept.title == shown.title && kept.rect == shown.rect && kept.table == shown.table && rects && (!hovered || (a.time_label == b.time_label && a.country_label == b.country_label && a.view_label == b.view_label))
         })

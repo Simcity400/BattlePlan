@@ -592,7 +592,11 @@ pub fn popover_opener(ctx: &egui::Context, id: egui::Id) -> Option<egui::Id> {
 }
 
 pub fn any_popover_open(ctx: &egui::Context) -> bool {
-    !active(ctx).is_empty() || managed_map(ctx).into_iter().any(|(_, state)| state.open)
+    any_popover_except(ctx, None)
+}
+
+pub(crate) fn any_popover_except(ctx: &egui::Context, except: Option<egui::Id>) -> bool {
+    active(ctx).iter().any(|entry| Some(entry.id) != except) || managed_map(ctx).into_iter().any(|(id, state)| state.open && Some(id) != except)
 }
 
 pub fn menu_keys(ctx: &egui::Context, enabled_ids: &[egui::Id]) {

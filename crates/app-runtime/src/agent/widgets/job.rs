@@ -329,7 +329,12 @@ impl Job<'_> {
         }
         let events = if self.plan.least { super::arranging(&target) } else { vec![PagesEvent::Edit, PagesEvent::Reset, PagesEvent::Done] };
         self.turn(events.into_iter().map(AppEvent::Pages).collect())?;
-        let now = self.frames.view().app.pages().placements_of(page).map(cells).unwrap_or_default();
+        let app = &self.frames.view().app;
+        let now = if self.plan.least {
+            cells(&app.pages().fitted(app.page_room()))
+        } else {
+            app.pages().placements_of(page).map(cells).unwrap_or_default()
+        };
         if now != cells(&target) {
             let what = if self.plan.least { "every widget at its least size" } else { "its default layout" };
             return Err(Failure::failed("widgets.layout", format!("Page {} didn't take {what}.", page.0)));

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -51,6 +52,8 @@ pub enum PagesEvent {
     ResetPages,
     ResetOverrides(crate::widget_defaults::Key),
     Edit,
+    Undo,
+    Redo,
     Done,
     Discard,
     Reset,
@@ -87,16 +90,17 @@ pub const KEEP_A_PAGE: &str = "Keep at least one page";
 pub const NO_PAGE: &str = "That page no longer exists.";
 pub const NO_WIDGET: &str = "That widget is no longer on this layout.";
 
-fn rearranged(draft: Vec<Placement>, catalogue: &Catalogue, id: PlacementId, target: impl FnOnce(Cell) -> Cell) -> Option<Vec<Placement>> {
-    let placement = draft.iter().find(|placement| placement.id == id)?;
-    let (cell, rows) = (target(placement.cell), catalogue.least_rows(&placement.view));
-    layout::arrange(draft, id, cell, rows)
+#[derive(Clone, Debug, Default, PartialEq)]
+struct History {
+    undo: Vec<Vec<Placement>>,
+    redo: Vec<Vec<Placement>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pages {
     doc: PagesDocument,
     edits: BTreeMap<PageId, Edit>,
+    history: BTreeMap<PageId, History>,
     eras: BTreeMap<PageId, u32>,
     task: PageTask,
     catalogue: Catalogue,
@@ -121,7 +125,7 @@ impl Pages {
             }
         }
         let static_presets = catalogue.presets.len();
-        Pages { doc: document, edits: BTreeMap::new(), eras: BTreeMap::new(), task: PageTask::Idle, catalogue, static_presets }
+        Pages { doc: document, edits: BTreeMap::new(), history: BTreeMap::new(), eras: BTreeMap::new(), task: PageTask::Idle, catalogue, static_presets }
     }
 
     pub fn document(&self) -> &PagesDocument {
@@ -269,27 +273,31 @@ impl Pages {
         }
     }
 
-    pub fn arranged_with(&self, id: PlacementId, cell: Cell) -> Option<Vec<Placement>> {
-        match self.edit(self.shown()) {
-            Edit::Editing { draft, .. } => rearranged(draft.clone(), &self.catalogue, id, |_| cell),
-            Edit::Viewing => None,
-        }
+    pub fn fitted(&self, room: layout::Room) -> Cow<'_, [Placement]> {
+        layout::fitted(self.placements(), room, |p| self.catalogue.least_rows(&p.view))
     }
 
-    fn arranged(&mut self, rearrange: impl FnOnce(Vec<Placement>, &Catalogue) -> Option<Vec<Placement>>) -> Outcome<PagesEffect> {
-        let catalogue = self.catalogue.clone();
-        let Some((draft, panel)) = self.draft_mut() else { return Outcome::Ignored(Ignored::NotNow) };
-        if *panel != Panel::Closed {
-            return Outcome::Ignored(Ignored::NotNow);
-        }
-        match rearrange(draft.clone(), &catalogue) {
-            None => Outcome::refuse(NO_WIDGET),
-            Some(next) if next == *draft => Outcome::Ignored(Ignored::Unchanged),
-            Some(next) => {
-                *draft = next;
-                Outcome::none()
-            }
-        }
+    pub fn preview(&self, room: layout::Room, visible: &[Placement], id: PlacementId, cell: Cell) -> Option<Vec<Placement>> {
+        let least = |p: &Placement| self.catalogue.least_rows(&p.view);
+        let next = layout::arrange(self.placements(), visible, id, cell, least)?;
+        Some(match layout::fitted(&next, room, least) {
+            Cow::Borrowed(_) => next,
+            Cow::Owned(wrapped) => wrapped,
+        })
+    }
+
+    fn arranged(&mut self, room: Option<layout::Room>, id: PlacementId, target: impl FnOnce(Cell) -> Option<Cell>) -> Outcome<PagesEffect> {
+        let Some(Edit::Editing { draft, panel: Panel::Closed }) = self.edits.get_mut(&self.doc.shown) else { return Outcome::Ignored(Ignored::NotNow) };
+        let least = |p: &Placement| self.catalogue.least_rows(&p.view);
+        let visible = room.map_or(Cow::Borrowed(draft.as_slice()), |room| layout::fitted(draft, room, least));
+        let Some(placement) = visible.iter().find(|p| p.id == id) else { return Outcome::refuse(NO_WIDGET) };
+        let next = match target(placement.cell) {
+            None => layout::remove(draft.clone(), id),
+            Some(to) => layout::arrange(draft, &visible, id, to, least),
+        };
+        let Some(next) = next else { return Outcome::Ignored(Ignored::Unchanged) };
+        *draft = next;
+        Outcome::none()
     }
 
     fn page_event(&mut self, event: PagesEvent) -> Outcome<PagesEffect> {
@@ -593,14 +601,7 @@ impl Machine for Pages {
     type Effect = PagesEffect;
 
     fn step(&mut self, event: PagesEvent) -> Outcome<PagesEffect> {
-        let (editing, reset) = (self.edits.keys().cloned().collect::<std::collections::BTreeSet<_>>(), event == PagesEvent::ResetPages);
-        let outcome = self.act(event);
-        if outcome.applied() {
-            let now: std::collections::BTreeSet<PageId> = self.edits.keys().cloned().collect();
-            let rebuilt = if reset { self.doc.pages.iter().map(|page| page.id.clone()).collect() } else { editing.symmetric_difference(&now).cloned().collect() };
-            self.new_era(rebuilt);
-        }
-        outcome
+        self.step_in(event, None)
     }
 
     fn kind(&self) -> &'static str {
@@ -624,7 +625,44 @@ impl Machine for Pages {
 }
 
 impl Pages {
-    fn act(&mut self, event: PagesEvent) -> Outcome<PagesEffect> {
+    pub(crate) fn step_in(&mut self, event: PagesEvent, room: Option<layout::Room>) -> Outcome<PagesEffect> {
+        let editing = self.edits.keys().cloned().collect::<std::collections::BTreeSet<_>>();
+        let page = self.shown().clone();
+        let reset = event == PagesEvent::ResetPages;
+        let reset_overrides = matches!(event, PagesEvent::ResetOverrides(_));
+        let remember = editing.contains(&page) && matches!(event,
+            PagesEvent::Move(..) | PagesEvent::Resize(..) | PagesEvent::Remove(_) | PagesEvent::Change(..)
+            | PagesEvent::Add(_) | PagesEvent::AddPreset(_) | PagesEvent::AddDrawn(_) | PagesEvent::AddRooted { .. }
+            | PagesEvent::Collect { .. } | PagesEvent::Reset | PagesEvent::Confirm
+        );
+        let before = remember.then(|| self.placements().to_vec());
+        let outcome = self.act(event, room);
+        if outcome.applied() {
+            let now: std::collections::BTreeSet<PageId> = self.edits.keys().cloned().collect();
+            let rebuilt = if reset { self.doc.pages.iter().map(|page| page.id.clone()).collect() } else { editing.symmetric_difference(&now).cloned().collect() };
+            self.new_era(rebuilt);
+            self.history.retain(|id, _| !reset_overrides && now.contains(id));
+            if let Some(before) = before && let Some(Edit::Editing { draft, .. }) = self.edits.get(&page) && before != *draft {
+                let history = self.history.entry(page).or_default();
+                history.undo.push(before);
+                history.redo.clear();
+            }
+        }
+        outcome
+    }
+
+    fn restore_draft(&mut self, redo: bool) -> Outcome<PagesEffect> {
+        let page = self.shown().clone();
+        let Some(Edit::Editing { draft, panel: Panel::Closed }) = self.edits.get_mut(&page) else { return Outcome::Ignored(Ignored::NotNow) };
+        let Some(history) = self.history.get_mut(&page) else { return Outcome::Ignored(Ignored::Unchanged) };
+        let (from, to) = if redo { (&mut history.redo, &mut history.undo) } else { (&mut history.undo, &mut history.redo) };
+        let Some(previous) = from.pop() else { return Outcome::Ignored(Ignored::Unchanged) };
+        to.push(std::mem::replace(draft, previous));
+        self.new_era(vec![page]);
+        Outcome::none()
+    }
+
+    fn act(&mut self, event: PagesEvent, room: Option<layout::Room>) -> Outcome<PagesEffect> {
         let page = self.shown().clone();
         let saved = self.document().shown().layout().placements.clone();
         let dirty = self.dirty(&page);
@@ -658,6 +696,8 @@ impl Pages {
             (_, PagesEvent::AddDrawn(drawn)) => self.added_drawn(*drawn),
             (_, PagesEvent::Collect { source, kind, option, key }) => self.collected(source, &kind, option, key),
             (_, PagesEvent::Change(id, change)) => self.changed(id, change),
+            (_, PagesEvent::Undo) => self.restore_draft(false),
+            (_, PagesEvent::Redo) => self.restore_draft(true),
             (Edit::Viewing, PagesEvent::Edit) => self.set_edit(Edit::Editing { draft: saved, panel: Panel::Closed }),
             (Edit::Viewing, PagesEvent::Picker) => self.set_edit(Edit::Editing { draft: saved, panel: Panel::Picker { query: String::new(), chosen: None } }),
             (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Done) if dirty => self.saved_as(SaveAs::Update),
@@ -691,9 +731,9 @@ impl Pages {
             }
             (Edit::Viewing | Edit::Editing { panel: Panel::Closed | Panel::Picker { .. }, .. }, PagesEvent::Add(view)) => self.added_view(view),
             (Edit::Editing { panel: Panel::Picker { .. }, .. }, PagesEvent::AddPreset(id)) => self.added_preset(id),
-            (Edit::Editing { .. }, PagesEvent::Move(id, x, y)) => self.arranged(|draft, catalogue| rearranged(draft, catalogue, id, |cell| Cell { x, y, ..cell })),
-            (Edit::Editing { .. }, PagesEvent::Resize(id, w, h)) => self.arranged(|draft, catalogue| rearranged(draft, catalogue, id, |cell| Cell { w, h, ..cell })),
-            (Edit::Editing { .. }, PagesEvent::Remove(id)) => self.arranged(|draft, _| layout::remove(draft, id)),
+            (Edit::Editing { .. }, PagesEvent::Move(id, x, y)) => self.arranged(room, id, |cell| Some(Cell { x, y, ..cell })),
+            (Edit::Editing { .. }, PagesEvent::Resize(id, w, h)) => self.arranged(room, id, |cell| Some(Cell { w, h, ..cell })),
+            (Edit::Editing { .. }, PagesEvent::Remove(id)) => self.arranged(None, id, |_| None),
             _ => Outcome::Ignored(Ignored::NotNow),
         }
     }

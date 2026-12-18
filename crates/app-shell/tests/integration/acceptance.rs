@@ -2499,6 +2499,156 @@ fn a_widget_drags_to_a_cell_and_resizes_by_its_corner_with_one_change_each_and_e
 }
 
 #[test]
+fn dragging_by_the_title_swaps_matching_widgets_and_undo_restores_the_row() {
+    app_shell::install();
+    use app_shell::arrange::*;
+    let run = Run::new("edit-swap");
+    let recording = run.recording("campaign");
+    fixture::install(&run);
+    let edit = vec![opened(&recording), vec![json!({ "press": EDIT }), frames(18)]];
+    let probe = run.play(script(edit.clone()), &[]);
+    let bounds = |id| {
+        let name = widget(&probe, id)["name"].as_str().unwrap();
+        rect(find(&probe, &format!("{MOVE_OR_RESIZE} “{name}”")).unwrap()).unwrap()
+    };
+    let [left, top, ..] = bounds(1);
+    let x = left + 90.0;
+    let y = top + 22.0;
+    let pitch = bounds(2)[0] - left;
+    let half = (pitch / 2.0).floor();
+    let moved = run.play(script(edit.into_iter().chain([vec![
+        json!({ "down": { "x": x, "y": y } }), frames(1),
+        json!({ "move": { "x": x + half, "y": y } }), frames(18),
+        json!({ "move": { "x": x + half + 1.0, "y": y } }), frames(18), json!({ "snapshot": run.path("threshold.json") }),
+        json!({ "move": { "x": x + pitch, "y": y } }), frames(18),
+        json!({ "up": { "x": x + pitch, "y": y } }), frames(18), json!({ "snapshot": run.path("swap.json") }),
+        json!({ "key": { "name": "Z", "ctrl": true } }), frames(18), json!({ "snapshot": run.path("undo.json") }),
+        json!({ "key": { "name": "Z", "ctrl": true, "shift": true } }), frames(18),
+    ]])), &[]);
+    let threshold = run.snapshot("threshold.json");
+    assert_eq!(widget(&threshold, 2)["shown"], widget(&probe, 2)["shown"], "one pixel at the midpoint does not change slots");
+    assert_eq!(entry(&moved, 1)["cell"], entry(&probe, 2)["cell"]);
+    assert_eq!(entry(&moved, 2)["cell"], entry(&probe, 1)["cell"]);
+    assert_eq!(entry(&moved, 4)["cell"], entry(&probe, 4)["cell"], "the row below stays put");
+    assert_eq!(run.snapshot("swap.json")["app"]["page"], moved["app"]["page"]);
+    assert_eq!(run.snapshot("undo.json")["app"]["page"], probe["app"]["page"]);
+}
+
+#[test]
+fn the_entire_widget_header_drags_and_its_buttons_still_take_clicks() {
+    app_shell::install();
+    use app_shell::arrange::*;
+    let run = Run::new("edit-header");
+    let recording = run.recording("campaign");
+    fixture::install(&run);
+    let edit = vec![opened(&recording), vec![json!({ "press": EDIT }), frames(18)]];
+    let probe = run.play(script(edit.clone()), &[]);
+    let title = widget(&probe, 1)["name"].as_str().unwrap();
+    let (x, y) = centre(&probe, &format!("Configure {title}"));
+    let [left, top, right, _] = rect(find(&probe, &format!("{MOVE_OR_RESIZE} “{title}”")).unwrap()).unwrap();
+    let pitch = entry(&probe, 2)["rect"]["x"].as_f64().unwrap() - entry(&probe, 1)["rect"]["x"].as_f64().unwrap();
+    let drag = |x: f64, y: f64, dx: f64| vec![
+        json!({ "down": { "x": x, "y": y } }), frames(1),
+        json!({ "move": { "x": x + dx, "y": y } }), frames(2),
+        json!({ "up": { "x": x + dx, "y": y } }), frames(18),
+    ];
+    let clicked = run.play(script(edit.into_iter().chain([
+        drag(x, y, pitch), vec![json!({ "snapshot": run.path("from-button.json") })],
+        drag(right + pitch - 3.0, top + 3.0, -pitch), vec![json!({ "snapshot": run.path("from-edge.json") })],
+        drag(left + 30.0, top + 80.0, pitch), vec![json!({ "click": { "x": x, "y": y } }), frames(18)],
+    ])), &[]);
+    let moved = run.snapshot("from-button.json");
+    assert_eq!(entry(&moved, 1)["cell"], entry(&probe, 2)["cell"]);
+    assert!(moved["popover"].is_null());
+    assert_eq!(entry(&run.snapshot("from-edge.json"), 1)["cell"], entry(&probe, 1)["cell"]);
+    assert_eq!(entry(&clicked, 1)["cell"], entry(&probe, 1)["cell"], "dragging the body leaves the widget in place");
+    assert_eq!(entry(&clicked, 1)["popover"], "Settings");
+}
+
+#[test]
+fn editing_a_wrapped_page_keeps_the_visible_grid_and_respects_the_resize_minimum() {
+    app_shell::install();
+    use app_shell::arrange::*;
+    let run = Run::new("edit-wrapped");
+    let recording = run.recording("campaign");
+    let mut doc = fixture::document();
+    let widgets = &mut doc.pages[0].layout_mut().placements;
+    widgets.truncate(5);
+    widgets[3].cell.w = app_state::layout::Share::new(2, 3);
+    widgets[4].cell = fixture::cell(5);
+    pages_file(&run, &doc);
+    let probe = run.play(script([opened(&recording), vec![json!({ "snapshot": run.path("wide.json") }), json!({ "resize": [820, 680] }), frames(20)]]), &[]);
+    let wide = run.snapshot("wide.json");
+    let name = widget(&probe, 1)["name"].as_str().unwrap();
+    let pitch = entry(&probe, 2)["rect"]["x"].as_f64().unwrap() - entry(&probe, 1)["rect"]["x"].as_f64().unwrap();
+    let end = run.play(script([opened(&recording), vec![
+        json!({ "resize": [820, 1200] }), frames(20), json!({ "press": EDIT }), frames(20),
+        app(json!({ "Pages": { "Move": [2, "1/2", 8] } })), frames(18),
+        json!({ "snapshot": run.path("edit.json") }),
+        json!({ "down-on": format!("{RESIZE} “{name}”") }), frames(1),
+        json!({ "move-by": { "dx": 0, "dy": 32 } }), frames(18), json!({ "snapshot": run.path("preview.json") }),
+        json!("up-here"), frames(18), json!({ "snapshot": run.path("resized.json") }),
+        json!({ "key": { "name": "Z", "ctrl": true } }), frames(18),
+        json!({ "down-on": format!("{MOVE} “{name}”") }), frames(1),
+        json!({ "move-by": { "dx": pitch, "dy": 0 } }), frames(15), json!("up-here"), frames(18),
+        json!({ "press": DONE }), frames(18), json!("settle"), json!({ "snapshot": run.path("swapped.json") }),
+        json!({ "resize": [1280, 800] }), frames(20), json!({ "snapshot": run.path("restored.json") }),
+        json!({ "resize": [820, 680] }), frames(20), json!({ "press": EDIT }), frames(20),
+        json!({ "down-on": format!("{RESIZE} “{name}”") }), frames(1),
+        json!({ "move-by": { "dx": -300, "dy": -180 } }), frames(15), json!({ "snapshot": run.path("held.json") }),
+        json!("up-here"), frames(18), json!({ "snapshot": run.path("dropped.json") }),
+        json!({ "press": DONE }), frames(18), json!("settle"),
+    ]]), &[]);
+    let edit = run.snapshot("edit.json");
+    let dropped = run.snapshot("dropped.json");
+    assert_eq!(edit["app"]["page"]["widgets"], probe["app"]["page"]["widgets"]);
+    assert_eq!(edit["app"]["page"]["unsaved"], false, "a drop compacted back to its original slot leaves the desktop grid clean");
+    let preview = run.snapshot("preview.json");
+    let resized = run.snapshot("resized.json");
+    assert_eq!(entry(&resized, 1)["cell"]["h"], 9);
+    for id in 1..=5 {
+        assert_eq!(widget(&preview, id)["shown"], widget(&resized, id)["shown"], "widget {id} stays at its preview position on release");
+    }
+    let swapped = run.snapshot("swapped.json");
+    let restored = run.snapshot("restored.json");
+    for (id, slot) in [(1, 2), (2, 1), (3, 3), (4, 4)] {
+        assert_eq!(entry(&swapped, id)["cell"], entry(&probe, slot)["cell"]);
+        assert_eq!(entry(&restored, id)["cell"], entry(&wide, slot)["cell"], "a swap in a narrow window preserves the desktop grid");
+    }
+    assert_eq!(widget(&run.snapshot("held.json"), 1)["shown"], widget(&dropped, 1)["shown"], "the live minimum is a valid drop size");
+    assert_eq!(dropped["app"]["page"]["widgets"], end["app"]["page"]["widgets"]);
+}
+
+#[test]
+fn the_first_widget_and_its_settings_actions_have_a_complete_focus_ring() {
+    app_shell::install();
+    use app_shell::arrange::*;
+    let run = Run::new("widget-focus-ring");
+    let recording = run.recording("campaign");
+    fixture::install(&run);
+    let probe = run.play(script([opened(&recording)]), &[]);
+    let name = widget(&probe, 1)["name"].as_str().unwrap();
+    let label = format!("{MOVE_OR_RESIZE} “{name}”");
+    let settings = run.play(script([opened(&recording), vec![
+        json!({ "press": EDIT }), frames(16), json!({ "press": label }), frames(3),
+        json!({ "snapshot": run.path("focused.json") }), json!({ "shot": run.path("card.png") }),
+        json!({ "key": { "name": "Delete" } }), frames(20), json!({ "shot": run.path("action.png") }),
+    ]]), &[]);
+    let check_top = |picture: &str, snapshot: &Value, label: &str| {
+        let [left, top, right, _] = rect(find(snapshot, label).unwrap()).unwrap();
+        let shot = app_capture::Shot::read_png(&run.dir.join(picture)).unwrap();
+        let x = ((left + right) / 2.0) as u32;
+        let accent = (top as u32 - 6..top as u32).any(|y| {
+            let i = ((y * shot.width + x) * 4) as usize;
+            shot.rgba[i + 2].saturating_sub(shot.rgba[i]) > 80
+        });
+        assert!(accent, "the top of the focus ring is visible above {label}");
+    };
+    check_top("card.png", &run.snapshot("focused.json"), &label);
+    check_top("action.png", &settings, REMOVE);
+}
+
+#[test]
 fn a_title_typed_in_the_popover_over_several_frames_takes() {
     app_shell::install();
     use app_shell::arrange::*;
@@ -2586,6 +2736,7 @@ fn in_edit_mode_a_card_is_one_named_node_with_a_grip_in_its_header_and_a_corner_
     assert!(!tree.iter().any(|n| n["label"].as_str().is_some_and(|l| l.starts_with(REMOVE))), "no Remove button covers a widget; removing is in the settings popover");
     let shown: Vec<&Value> = end["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["hidden"] == false).collect();
     assert!(!shown.is_empty());
+    let header_height = f64::from(scene_style::FamilyStyles::at(scene_style::Scale::ONE).frame.header_height);
     for widget in shown {
         let r: Vec<f64> = widget["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
         let name = widget["name"].as_str().unwrap();
@@ -2595,7 +2746,7 @@ fn in_edit_mode_a_card_is_one_named_node_with_a_grip_in_its_header_and_a_corner_
         let value = placed_at(cell_of(cell));
         assert_eq!((card["role"].as_str(), card["value"].as_str()), (Some("Button"), Some(value.as_str())), "{name}");
         let grip = rect(named(format!("{MOVE} “{name}”"))).unwrap();
-        assert!(grip[1] >= r[1] && grip[3] <= r[1] + 40.0 && grip[0] < r[0] + 40.0, "the grip sits at the left of {name}'s header: {grip:?} in {r:?}");
+        assert_eq!(grip, [r[0], r[1], r[2], r[1] + header_height], "the whole header moves {name}");
         let corner = named(format!("{RESIZE} “{name}”"));
         let c = rect(corner).unwrap();
         assert!(c[2] >= r[2] - 1.0 && c[3] >= r[3] - 1.0, "the resize corner sits at {name}'s bottom right: {c:?} in {r:?}");
@@ -2604,7 +2755,7 @@ fn in_edit_mode_a_card_is_one_named_node_with_a_grip_in_its_header_and_a_corner_
             assert!(actions.contains(&"Increment") && actions.contains(&"Decrement"), "{actions:?}");
         }
         for control in tree.iter().filter(|n| n["role"] == "Button" && !n["label"].as_str().is_some_and(|l| l.starts_with(MOVE_OR_RESIZE) || l.starts_with(RESIZE))).filter_map(rect) {
-            let inside_body = control[1] > r[1] + 40.0 && control[3] < r[3] - 16.0 && control[0] > r[0] && control[2] < r[2];
+            let inside_body = control[1] > r[1] + header_height && control[3] < r[3] - 16.0 && control[0] > r[0] && control[2] < r[2];
             assert!(!inside_body, "no control sits over {name}'s rows: {control:?}");
         }
     }

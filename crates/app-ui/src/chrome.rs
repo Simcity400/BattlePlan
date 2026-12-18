@@ -1925,7 +1925,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
             id: page.id.clone(),
             icon: crate::icon_style::drawn(&crate::icon_style::Target::Sidebar(crate::icon_style::page(&page.id)).style(settings), crate::catalogue::page_icon(&page.id)),
             label: app.pages().label(page).to_owned(),
-            count: page.layouts.iter().find(|layout| layout.id == page.current).map_or(0, |layout| layout.placements.len()),
+            count: app.pages().placements_of(&page.id).map_or(0, |placements| placements.len()),
             unsaved: unsaved_page(app, page),
             current: location == Location::Analytics && document.shown == page.id,
             renaming: renaming == Some(&page.id),
