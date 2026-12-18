@@ -115,7 +115,10 @@ def check_segment(words, text):
     tool = words[2:3]
     implicit = name == "battleplan-recorder" and not (tool and not tool[0].startswith("-"))
     standalone = name in ("battleplan-cli", "battleplan", "battleplan-recorder") and lowered[1:2] == ["dev"] and (lowered[2:3] == ["record"] or implicit)
-    if standalone and not {"--help", "-h"} & set(lowered) and not names_output(words[2:] if implicit else words[3:]):
+    options = words[2:] if implicit else words[3:]
+    if name != "battleplan-recorder":
+        options = [word for word in options if word not in ("--confirm", "--pretty")]
+    if standalone and not {"--help", "-h"} & set(lowered) and not names_output(options):
         refusals.append(("recorder-out", "Pass your own --out: standalone recording writes only into --out, and without one it is refused."))
     if name == "battleplan-recorder" and lowered[1:2] in (["record"], ["attach"]) and "--out" not in lowered:
         refusals.append(("recorder-out", "Pass your own --out: the default writes into the user's replay library."))

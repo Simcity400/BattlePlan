@@ -83,6 +83,7 @@ class Refusals(unittest.TestCase):
         self.assertEqual(rules("battleplan-recorder.exe dev record --once --confirm"), ["recorder-out"])
         self.assertEqual(rules("battleplan-recorder.exe dev record --cache-dir --out --once"), ["recorder-out"], "--cache-dir takes --out as its folder")
         self.assertEqual(rules("battleplan-cli.exe dev record --cache-dir --out --once --confirm"), ["recorder-out"])
+        self.assertEqual(rules("battleplan-cli.exe dev record --user-dir --confirm --out --once"), ["recorder-out"], "the command line drops --confirm before the recorder reads options")
         self.assertEqual(rules("battleplan-recorder.exe dev --once"), ["recorder-out"], "a dev call that names no tool records")
         self.assertEqual(rules("battleplan-recorder.exe dev clock --pid 12"), [])
         self.assertEqual(rules(r"& .\target\debug\battleplan-recorder.exe dev record --once"), ["recorder-out"])
