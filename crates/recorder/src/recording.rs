@@ -950,6 +950,7 @@ unsafe extern "system" fn console_control(kind: u32) -> i32 {
 
 struct Options {
     output: PathBuf,
+    named_output: bool,
     cache: PathBuf,
     user: Option<PathBuf>,
     once: bool,
@@ -1075,6 +1076,7 @@ const COMPRESSION_REMOVED: &str = "--compression was removed: recordings always 
 fn parse_options(command: &str, args: Vec<OsString>) -> Result<Options, String> {
     let mut options = Options {
         output: default_capture_directory(),
+        named_output: false,
         cache: crate::directories::cache_directory(),
         user: None,
         once: false,
@@ -1086,7 +1088,10 @@ fn parse_options(command: &str, args: Vec<OsString>) -> Result<Options, String> 
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.to_str() {
-            Some("--out") => options.output = PathBuf::from(args.next().ok_or_else(usage)?),
+            Some("--out") => {
+                options.output = PathBuf::from(args.next().ok_or_else(usage)?);
+                options.named_output = true;
+            }
             Some("--cache-dir") if command == "record" => {
                 options.cache = PathBuf::from(args.next().filter(|path| !path.is_empty()).ok_or_else(usage)?);
             }
@@ -1110,6 +1115,10 @@ fn parse_options(command: &str, args: Vec<OsString>) -> Result<Options, String> 
         }
     }
     Ok(options)
+}
+
+pub fn record_output(args: &[OsString]) -> Result<Option<PathBuf>, String> {
+    parse_options("record", args.to_vec()).map(|options| options.named_output.then_some(options.output))
 }
 
 pub fn command(mut args: Vec<OsString>) -> Result<(), String> {

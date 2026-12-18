@@ -110,10 +110,10 @@ class DevVisual(unittest.TestCase):
         self.assertIn("native-world -> adapter: keep visual leaves out of heavy crates",
                       "\n".join(check(graph, {"adapter", "leaf"}, profile)))
 
-    def test_app_side_crates_reach_engine_crates_only_through_the_leaves_or_the_app_shell_recorder(self):
+    def test_app_side_crates_reach_engine_crates_only_through_the_leaves(self):
         graph = defaultdict(set, {
             "viewer-app": {"viewer"}, "viewer": {"replay-derive", "engine-executable"},
-            "replay-derive": {"engine-native"}, "app-shell": {"recorder", "viewer"},
+            "replay-derive": {"engine-native"}, "app-shell": {"viewer"},
             "recorder": {"engine-native"}, "engine-native": set(), "engine-executable": set(),
         })
         errors = "\n".join(build["check"](graph, graph))
@@ -121,6 +121,8 @@ class DevVisual(unittest.TestCase):
         self.assertIn("app-shell -> viewer -> replay-derive -> engine-native", errors)
         graph["replay-derive"].clear()
         self.assertNotIn("engine crates only through", "\n".join(build["check"](graph, graph)))
+        graph["app-shell"].add("recorder")
+        self.assertIn("app-shell -> recorder -> engine-native", "\n".join(build["check"](graph, graph)))
 
     def test_manifest_graph_includes_renamed_build_and_conditional_edges_but_excludes_test_only_reach(self):
         with tempfile.TemporaryDirectory() as temp:

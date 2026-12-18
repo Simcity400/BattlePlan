@@ -3,6 +3,7 @@ dir = "target/nextest"
 
 [profile.default]
 fail-fast = false
+archive.include = [{ path = "x86_64-pc-windows-msvc/debug/battleplan-recorder.exe", relative-to = "target" }]
 slow-timeout = { period = "60s", terminate-after = 60 }
 
 [[profile.default.overrides]]

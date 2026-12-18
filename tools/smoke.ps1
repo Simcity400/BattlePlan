@@ -4,7 +4,7 @@ Full live recording/save/oracle/render smoke and guarded game-driving actions.
 .DESCRIPTION
 Smoke uses receipt-verified final binaries with an explicit save, calibrated UiConfig,
 and a new Out directory. An explicit Checkpoint runs the workspace checks
-before building the three release artifacts.
+before building the five release programs.
 It preserves the input save and restores the isolated user
 profile selection/settings after normal exit. Explicit actions remain available. Baseline reads only the game's clock,
 through battleplan-cli.exe's dev clock command on any game build; it sends no input and does not inject.
@@ -70,8 +70,8 @@ Live advance in game hours at top speed. The smoke then requests a full refresh 
 refresh) and steps one hour at speed 1 to the saved hour, whose full sample is taken as the
 next hourly update is entered, and compares that sample with the save.
 .PARAMETER BuildReceipt
-JSON with the current source_commit and exactly three binaries entries
-(name, sha256, bytes) for battleplan-cli.exe, collector.dll and viewer.exe. A checkpoint
+JSON with the current source_commit and exactly five binaries entries
+(name, sha256, bytes) for battleplan.exe, battleplan-cli.exe, battleplan-recorder.exe, collector.dll and viewer.exe. A checkpoint
 writes build-receipt.json in Out; existing smoke-result.json has the same fields.
 .PARAMETER BinaryDirectory
 Directory of those binaries; defaults to this checkout's target/release.
@@ -1029,7 +1029,7 @@ public static class SmokeAtomicLock {
     }
     function Read-Binaries([string]$directory,[object[]]$expected=@()) {
         $binaries=@()
-        foreach ($name in @('battleplan-cli.exe','collector.dll','viewer.exe')) {
+        foreach ($name in @('battleplan.exe','battleplan-cli.exe','battleplan-recorder.exe','collector.dll','viewer.exe')) {
             $path=Join-Path $directory $name
             if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing smoke binary: $name" }
             $item=Get-Item -LiteralPath $path
@@ -1200,7 +1200,7 @@ public static class SmokeAtomicLock {
             $null=Run-Tool $python @($entry,'--local','nextest','run','--workspace') 'checkpoint' 2400
             $summary=[regex]::Match([IO.File]::ReadAllText((Join-Path $output 'checkpoint.log')),'\d+ tests run: (\d+) passed')
             $report.tests_passed=[int]$summary.Groups[1].Value
-            $null=Run-Tool $python @($entry,'--local','build','-p','recorder','-p','collector','-p','viewer','--release') 'release' 600
+            $null=Run-Tool $python @($entry,'--local','build','-p','app-shell','-p','battleplan-cli','-p','recorder-app','-p','collector','-p','viewer-app','--release') 'release' 600
         } else {
             $receiptPath=(Resolve-Path -LiteralPath $BuildReceipt -ErrorAction Stop).ProviderPath
             if (-not (Test-Path -LiteralPath $receiptPath -PathType Leaf)) { throw 'BuildReceipt must identify an existing JSON file.' }
@@ -1209,8 +1209,8 @@ public static class SmokeAtomicLock {
                 $receipt.source_commit -cne $report.source_commit) {
                 throw 'BuildReceipt source_commit does not match the exact current HEAD.'
             }
-            if (-not $receipt.PSObject.Properties['binaries'] -or @($receipt.binaries).Count -ne 3) {
-                throw 'BuildReceipt must contain exactly the three smoke binaries.'
+            if (-not $receipt.PSObject.Properties['binaries'] -or @($receipt.binaries).Count -ne 5) {
+                throw 'BuildReceipt must contain exactly the five smoke binaries.'
             }
             $expectedBinaries=@($receipt.binaries)
             if ($BinaryDirectory) { $binarySource=(Resolve-Path -LiteralPath $BinaryDirectory -ErrorAction Stop).ProviderPath }

@@ -375,6 +375,7 @@ class Routing(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": folder}), \
                 mock.patch.object(ci, "fetch_shader_compiler", return_value=0), \
+                mock.patch.object(cargo, "recorder_build", return_value=None), \
                 mock.patch.object(cargo, "git_directory", return_value=Path(folder)), \
                 mock.patch.object(cargo, "load_installed", return_value=older):
             os.environ.pop(ci.SHADER_COMPILER_ENV, None)
@@ -384,6 +385,52 @@ class Routing(unittest.TestCase):
             seen.clear()
             self.assertEqual(cargo.main(["clippy", "-p", "app-shell"]), 0)
             self.assertEqual(seen, [(["clippy", "-p", "app-shell"], None)])
+
+    def test_a_windows_test_run_of_the_app_builds_the_recorder_its_dev_tools_start(self):
+        import ci
+        build = list(ci.RECORDER_BUILD[1:])
+        target = {"CARGO_TARGET_DIR": "somewhere"}
+        debug, release = (Path("somewhere") / "debug").resolve(), (Path("somewhere") / "release").resolve()
+        self.assertEqual(cargo.recorder_build(["test", "-p", "app-shell", "--", "dev_finalize"], target, windows=True), (build, debug))
+        self.assertEqual(cargo.recorder_build(["test", "--package=app-shell", "--release"], target, windows=True), ([*build, "--profile", "release"], release))
+        self.assertEqual(cargo.recorder_build(["test", "--workspace"], target, windows=True), (build, debug))
+        self.assertEqual(cargo.recorder_build(["test"], target, windows=True), (build, debug))
+        self.assertEqual(cargo.recorder_build(["t", "-p", "app-shell", "a_recorder_stopped"], target, windows=True), (build, debug))
+        self.assertEqual(cargo.recorder_build(["nextest", "run", "--profile", "hosted", "-p", "app-shell", "a_recorder_stopped"], target, windows=True),
+                         (build, debug), "nextest's --profile picks its runner's settings, not the target folder")
+        self.assertEqual(cargo.recorder_build(["nextest", "r", "--cargo-profile", "release", "-p", "app-shell"], target, windows=True),
+                         ([*build, "--profile", "release"], release))
+        self.assertEqual(cargo.recorder_build(["nextest", "run", "--workspace", "--release"], target, windows=True), ([*build, "--profile", "release"], release))
+        self.assertIsNone(cargo.recorder_build(["nextest", "list", "-p", "app-shell"], target, windows=True))
+        for args, environ, windows in [(["test", "-p", "app-shell"], target, False), (["test", "-p", "dataset", "--", "-p", "app-shell"], target, True),
+                                       (["clippy", "-p", "app-shell"], target, True), (["test", "-p", "app-shell"], {ci.RECORDER_DIR_ENV: "named"}, True)]:
+            with self.subTest(args=args, environ=environ, windows=windows):
+                self.assertIsNone(cargo.recorder_build(args, environ, windows=windows))
+
+    def test_the_recorder_is_built_once_before_the_tests_and_its_folder_reaches_an_installed_scheduler(self):
+        import ci
+        seen = []
+        older = mock.Mock(main=lambda args: seen.append((args, os.environ.get(ci.RECORDER_DIR_ENV))) or 0)
+        real = cargo.recorder_build
+        tests = ["--local", "test", "-p", "app-shell"]
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": folder}), \
+                mock.patch.object(cargo, "shader_compiler", return_value=None), \
+                mock.patch.object(cargo, "recorder_build", lambda args: real(args, windows=True)), \
+                mock.patch.object(cargo, "git_directory", return_value=Path(folder)), \
+                mock.patch.object(cargo, "load_installed", return_value=older):
+            os.environ.pop(ci.RECORDER_DIR_ENV, None)
+            debug = str((Path(folder) / "debug").resolve())
+            self.assertEqual(cargo.main(tests), 0)
+            self.assertEqual(seen, [(["--local", *ci.RECORDER_BUILD[1:]], None), (tests, debug)])
+            seen.clear()
+            self.assertEqual(cargo.main(tests), 0)
+            self.assertEqual(seen, [(tests, debug)], "a named folder is not built again")
+            os.environ.pop(ci.RECORDER_DIR_ENV)
+            seen.clear()
+            older.main = lambda args: seen.append(args) or (7 if "build" in args else 0)
+            self.assertEqual(cargo.main(tests), 7)
+            self.assertEqual(seen, [["--local", *ci.RECORDER_BUILD[1:]]], "the tests do not run without the recorder they start")
 
     def test_clippy_changed_expands_only_touched_crates(self):
         with mock.patch.object(cargo, "changed_crates", return_value=["viewer", "widget-bars"]) as changed:
