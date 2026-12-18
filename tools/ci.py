@@ -54,6 +54,7 @@ DRAFT_SKIPS = {"rust-test", "rust-linux"}
 WINDOWS_SHADER_COMPILER = ("dxcompiler.dll", "dxil.dll")
 SHADER_COMPILER = WINDOWS_SHADER_COMPILER if sys.platform == "win32" else ("libdxcompiler.so",)
 SHADER_COMPILER_ENV = "BATTLEPLAN_SHADER_COMPILER_DIR"
+CARGO_ENV = "BATTLEPLAN_CI_CARGO"
 OS_CONDITIONAL_RE = re.compile(
     r'(?:cfg!?|cfg_attr)\s*\([^)]*(?:windows|unix|target_os|target_family)|\bstd::os::(?:windows|unix|linux)\b'
 )
@@ -892,10 +893,16 @@ def not_run_here(log_text):
 
 
 def scheduled_command(command):
-    if not os.environ.get("GITHUB_ACTIONS") and "cargo" in command:
+    """A Cargo build command as this machine runs it: here through tools/cargo.py, which takes a
+    slot; on a CI runner through the program `CARGO_ENV` names, when it names one, so the compile
+    cache sees the build."""
+    if "cargo" in command:
         index = command.index("cargo")
         if len(command) > index + 1 and command[index + 1] in {"build", "test", "clippy", "run", "rustc", "nextest"}:
-            return [*command[:index], sys.executable, str(ROOT / "tools/cargo.py"), "--local", *command[index + 1:]]
+            if not os.environ.get("GITHUB_ACTIONS"):
+                return [*command[:index], sys.executable, str(ROOT / "tools/cargo.py"), "--local", *command[index + 1:]]
+            if os.environ.get(CARGO_ENV):
+                return [*command[:index], os.environ[CARGO_ENV], *command[index + 1:]]
     return command
 
 

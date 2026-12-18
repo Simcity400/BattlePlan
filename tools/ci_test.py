@@ -837,6 +837,9 @@ class Local(unittest.TestCase):
                                  [*prefix, sys.executable, str(ROOT / "tools/cargo.py"), "--local", *command[len(prefix) + 1:]])
             with patch.dict(ci.os.environ, {"GITHUB_ACTIONS": "true"}):
                 self.assertEqual(ci.scheduled_command(command), command)
+            with patch.dict(ci.os.environ, {"GITHUB_ACTIONS": "true", ci.CARGO_ENV: "mbx"}):
+                self.assertEqual(ci.scheduled_command(command), [*prefix, "mbx", *command[len(prefix) + 1:]])
+                self.assertEqual(ci.scheduled_command(["cargo", "metadata"]), ["cargo", "metadata"])
 
     def test_every_job_that_compiles_or_tests_is_left_to_ci(self):
         ctx = context([])
