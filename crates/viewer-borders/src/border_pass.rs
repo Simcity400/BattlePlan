@@ -505,6 +505,7 @@ pub(super) fn draw_indices(draw: &BorderDraw, fine: &mut Vec<u16>, coarse: &mut 
 pub(super) fn joined(mut fine: Vec<u16>, coarse: Vec<u16>) -> (u32, Vec<u16>) {
     let count = fine.len() as u32;
     fine.extend(coarse);
+    fine.shrink_to_fit();
     (count, fine)
 }
 
@@ -657,7 +658,7 @@ impl ClassPlan {
         } else {
             chunks.iter().map(|&chunk| build_chunk(chunk)).collect()
         };
-        for (chunk, mut fines, coarses) in built {
+        for (chunk, mut fines, mut coarses) in built {
             for (slot, target) in targets.iter().enumerate() {
                 let runs = &mut self.runs[target.bucket()];
                 let fine_len = fines[slot].len() as u32;
@@ -678,8 +679,7 @@ impl ClassPlan {
                     {
                         continue;
                     }
-                    let mut combined = std::mem::take(&mut fines[slot]);
-                    combined.extend_from_slice(&coarses[slot]);
+                    let (_, combined) = joined(std::mem::take(&mut fines[slot]), std::mem::take(&mut coarses[slot]));
                     runs[idx] = PlannedRun {
                         source: BorderClass::Province.bucket(),
                         chunk,
@@ -687,8 +687,7 @@ impl ClassPlan {
                         indices: Arc::new(combined),
                     };
                 } else if let Err(place) = pos {
-                    let mut combined = std::mem::take(&mut fines[slot]);
-                    combined.extend_from_slice(&coarses[slot]);
+                    let (_, combined) = joined(std::mem::take(&mut fines[slot]), std::mem::take(&mut coarses[slot]));
                     runs.insert(
                         place,
                         PlannedRun {
