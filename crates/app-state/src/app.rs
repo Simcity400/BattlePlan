@@ -726,10 +726,7 @@ impl App {
     }
 
     pub fn arranged(&self, placements: &[crate::layout::Placement]) -> crate::layout::Arrangement {
-        match self.pages.edit(self.pages.shown()) {
-            crate::pages::Edit::Editing { .. } => crate::layout::drawn(placements, self.width, self.grid),
-            crate::pages::Edit::Viewing => crate::layout::arranged(placements, self.width, self.grid, |placement| self.pages.catalogue().least_rows(&placement.view)),
-        }
+        crate::layout::arranged(placements, self.width, self.grid, |placement| self.pages.catalogue().least_rows(&placement.view))
     }
 
     pub fn room(&self) -> [u32; 2] {
@@ -1662,7 +1659,7 @@ impl App {
     }
 
     fn paged(&mut self, event: PagesEvent) -> Outcome<AppEffect> {
-        let effects = match self.pages.step(event).split() {
+        let effects = match self.pages.step_in(event, Some(self.page_room())).split() {
             Ok(effects) => effects,
             Err(outcome) => return outcome,
         };

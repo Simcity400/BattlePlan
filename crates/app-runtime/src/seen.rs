@@ -49,7 +49,6 @@ fn shift_controls(controls: &mut SpotControls, delta: egui::Vec2) {
     };
     shift(&mut controls.menu);
     shift(&mut controls.expand);
-    shift(&mut controls.grip);
     shift(&mut controls.country);
     shift(&mut controls.time);
     shift(&mut controls.view_menu);
@@ -64,7 +63,6 @@ fn points(rect: scene_marks::Rect, ppp: f32) -> egui::Rect {
 fn controls(semantics: &[scene_marks::Node], rect: egui::Rect, title: &str, ppp: f32, header_height: f32) -> SpotControls {
     let mut controls = SpotControls::default();
     let menu_name = format!("Configure {title}");
-    let grip_name = format!("Move {title}");
     let country_name = format!("{title}: choose countries");
     let time_prefix = format!("{title}: time, ");
     let view_prefix = format!("{title} view: ");
@@ -81,8 +79,6 @@ fn controls(semantics: &[scene_marks::Node], rect: egui::Rect, title: &str, ppp:
                     controls.menu = Some(mapped);
                 } else if expand_names.contains(&node.name) {
                     controls.expand = Some(mapped);
-                } else if node.name == grip_name {
-                    controls.grip = Some(mapped);
                 } else if node.name == country_name {
                     controls.country = Some(mapped);
                     controls.country_label = node.value.as_ref().map(|v| v.spoken.clone());
@@ -115,8 +111,8 @@ fn controls(semantics: &[scene_marks::Node], rect: egui::Rect, title: &str, ppp:
 }
 
 impl Seen {
-    pub fn follow(&mut self, dashboard: &Dashboard, app: &App, ppp: f32, header_height: f32, feed_counts: Option<&std::sync::Arc<[(std::sync::Arc<str>, u64)]>>, scrolling: bool) {
-        let scale = (ppp, header_height);
+    pub fn follow(&mut self, dashboard: &Dashboard, app: &App, scale: (f32, f32), feed_counts: Option<&std::sync::Arc<[(std::sync::Arc<str>, u64)]>>, scrolling: bool, shown_rect: impl Fn(&crate::dashboard::Widget) -> scene_marks::Rect) {
+        let (ppp, header_height) = scale;
         let generation = dashboard.generation();
         let widgets = dashboard.widgets();
         self.rebuilt = 0;
@@ -126,7 +122,7 @@ impl Seen {
         for (at, widget) in widgets.iter().enumerate().filter(|(_, widget)| !widget.excluded) {
             live_count += 1;
             let epoch = dashboard.semantics_epoch(at);
-            let shown = dashboard.shown_rect(widget);
+            let shown = shown_rect(widget);
             if self.widgets.get(&widget.placement).is_some_and(|held| held.holds(epoch, shown, widget, scale)) {
                 continue;
             }

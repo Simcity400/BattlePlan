@@ -163,7 +163,6 @@ pub struct RowChoices {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SpotControls {
-    pub grip: Option<egui::Rect>,
     pub menu: Option<egui::Rect>,
     pub country: Option<egui::Rect>,
     pub time: Option<egui::Rect>,

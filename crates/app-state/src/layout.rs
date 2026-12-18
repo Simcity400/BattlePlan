@@ -10,7 +10,7 @@ use crate::widget_defaults::{bound, Key};
 
 pub use crate::share::Share;
 
-const V1_COLUMNS: u32 = 12;
+const GRID_COLUMNS: u32 = 12;
 pub const ZOOMS: std::ops::RangeInclusive<u16> = 50..=200;
 pub const COUNTRY_OPTION: &str = "country";
 pub const FOLLOW_OPTION: &str = "follow";
@@ -945,7 +945,7 @@ impl Document for PagesDocument {
         for cell in placements.filter_map(|placement| placement.get_mut("cell").and_then(serde_json::Value::as_object_mut)) {
             for key in ["x", "w"] {
                 if let Some(twelfths) = cell.get(key).and_then(serde_json::Value::as_u64).and_then(|n| u32::try_from(n).ok()) {
-                    cell.insert(key.to_owned(), serde_json::Value::String(Share::new(twelfths, V1_COLUMNS).to_string()));
+                    cell.insert(key.to_owned(), serde_json::Value::String(Share::new(twelfths, GRID_COLUMNS).to_string()));
                 }
             }
         }
@@ -1083,7 +1083,12 @@ impl Room {
 
     pub fn stops(self, others: &[Cell]) -> Vec<Share> {
         let across = self.across();
-        let divisions = (1..=across).flat_map(|n| (0..=n).map(move |k| Share::new(k, n)));
+        let columns = match across {
+            1 => 1,
+            2 => GRID_COLUMNS / 2,
+            across => GRID_COLUMNS.max(across),
+        };
+        let divisions = [columns, across].into_iter().flat_map(|n| (0..=n).map(move |k| Share::new(k, n)));
         let mut all: Vec<Share> = divisions.chain(others.iter().flat_map(|cell| [cell.x, cell.right()])).filter(|at| *at <= Share::WHOLE).collect();
         all.sort();
         all.dedup();
@@ -1109,7 +1114,7 @@ impl Room {
 
     pub fn reach(self, others: &[Cell], x: Share, at: f32) -> Share {
         let widths = self.stops(others).into_iter().filter(|right| *right > x).map(|right| right.minus(x)).filter(|w| self.holds(*w));
-        nearest(widths.map(|w| (w, x.plus(w))), at).map_or_else(|| self.least(), |(w, _)| w)
+        nearest(widths.map(|w| (w, x.plus(w))), at).map_or_else(|| Share::WHOLE.minus(x), |(w, _)| w)
     }
 
     pub fn least(self) -> Share {
@@ -1152,19 +1157,21 @@ pub struct Arrangement {
     pub height: f32,
 }
 
-pub fn drawn(placements: &[Placement], width: u32, metrics: GridMetrics) -> Arrangement {
-    laid(placements.iter().map(|placement| (placement.id, placement.cell)).collect(), false, Room::new(width as f32, metrics))
-}
-
 pub fn arranged(placements: &[Placement], width: u32, metrics: GridMetrics, least: impl Fn(&Placement) -> u16) -> Arrangement {
     let page = Room::new(width as f32, metrics);
+    let fitted = fitted(placements, page, least);
+    let derived = matches!(fitted, Cow::Owned(_));
+    laid(fitted.iter().map(|placement| (placement.id, placement.cell)).collect(), derived, page)
+}
+
+pub fn fitted(placements: &[Placement], page: Room, least: impl Fn(&Placement) -> u16) -> Cow<'_, [Placement]> {
     let tall = |placement: &Placement| placement.cell.h.max(least(placement));
-    if placements.iter().all(|placement| page.holds(placement.cell.w)) {
+    if placements.iter().all(|placement| placement.cell.w == Share::WHOLE || page.holds(placement.cell.w)) {
         if placements.iter().all(|placement| placement.cell.h >= tall(placement)) {
-            return drawn(placements, width, metrics);
+            return Cow::Borrowed(placements);
         }
         let lifted = placements.iter().map(|placement| Placement { cell: Cell { h: tall(placement), ..placement.cell }, ..placement.clone() }).collect();
-        return laid(pushed(lifted).into_iter().map(|placement| (placement.id, placement.cell)).collect(), true, page);
+        return Cow::Owned(pushed(lifted));
     }
     let across = page.across();
     let mut order: Vec<&Placement> = placements.iter().collect();
@@ -1184,7 +1191,7 @@ pub fn arranged(placements: &[Placement], width: u32, metrics: GridMetrics, leas
             Placement { cell, ..placement.clone() }
         })
         .collect();
-    laid(compact(wrapped).into_iter().map(|placement| (placement.id, placement.cell)).collect(), true, page)
+    Cow::Owned(compact(wrapped))
 }
 
 fn laid(cells: Vec<(PlacementId, Cell)>, derived: bool, page: Room) -> Arrangement {
@@ -1293,12 +1300,35 @@ pub fn add_beside(mut placements: Vec<Placement>, mut placement: Placement, sour
     placements
 }
 
-pub fn arrange(placements: Vec<Placement>, id: PlacementId, cell: Cell, least_rows: u16) -> Option<Vec<Placement>> {
-    let mut placements = placements;
-    let placement = placements.iter_mut().find(|placement| placement.id == id)?;
+pub(crate) fn arrange(draft: &[Placement], visible: &[Placement], id: PlacementId, cell: Cell, least: impl Fn(&Placement) -> u16) -> Option<Vec<Placement>> {
+    let placed = visible.iter().find(|p| p.id == id)?;
+    let from = placed.cell;
     let w = whole_width(cell.w);
-    placement.cell = Cell { x: cell.x.min(Share::WHOLE.minus(w)), y: cell.y, w, h: cell.h.max(least_rows.max(1)) };
-    Some(settle(placements, id))
+    let to = Cell { x: cell.x.min(Share::WHOLE.minus(w)), y: cell.y, w, h: cell.h.max(least(placed).max(1)) };
+    if to == from {
+        return None;
+    }
+    let at = draft.iter().position(|p| p.id == id)?;
+    if from.w == to.w && from.h == to.h
+        && let Some(other) = visible.iter().find(|p| p.cell == to)
+        && let Some(dest) = draft.iter().position(|p| p.id == other.id)
+        && draft[dest].cell.h >= least(placed) && draft[at].cell.h >= least(other)
+    {
+        let mut next = draft.to_vec();
+        next[at].cell = draft[dest].cell;
+        next[dest].cell = draft[at].cell;
+        return Some(next);
+    }
+    if (from.x, from.y, from.w) == (to.x, to.y, to.w) {
+        let mut next = draft.to_vec();
+        next[at].cell.h = to.h;
+        return Some(settle(next, id));
+    }
+    let mut next = visible.to_vec();
+    next.iter_mut().find(|p| p.id == id)?.cell = to;
+    let next = settle(next, id);
+    let moved = next.iter().any(|p| !visible.iter().any(|old| old.id == p.id && old.cell == p.cell));
+    moved.then_some(next)
 }
 
 pub fn remove(placements: Vec<Placement>, id: PlacementId) -> Option<Vec<Placement>> {
