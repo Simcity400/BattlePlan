@@ -204,7 +204,17 @@ STATIC_TESTS_ENV = "BATTLEPLAN_STATIC_TESTS"
 TEST_LINK = ("--profile", TEST_PROFILE, "--features", "app-shell/link")
 
 
-def linked_test(args, environ=None, windows=os.name == "nt"):
+def has_test_profile(start):
+    """Whether the workspace around `start` defines the test-app profile: an installed scheduler also serves
+    checkouts from before it existed."""
+    for folder in (start, *start.parents):
+        manifest = folder / "Cargo.toml"
+        if manifest.is_file() and "[workspace]" in (text := manifest.read_text(encoding="utf-8")):
+            return f"[profile.{TEST_PROFILE}]" in text
+    return False
+
+
+def linked_test(args, environ=None, windows=os.name == "nt", start=None):
     """A local Windows `test` (or `t`) of app-shell alone, as the same command under the test-app profile with
     app-shell's `link` feature: the test program and the app it starts then link the dev dylibs (ADR 1416) instead of
     statically linking the whole app twice on every edit, and find them on the PATH Cargo gives the tests. Any other
@@ -212,6 +222,8 @@ def linked_test(args, environ=None, windows=os.name == "nt"):
     BATTLEPLAN_STATIC_TESTS set build as they did."""
     base = os.environ if environ is None else environ
     if not windows or base.get("GITHUB_ACTIONS") or base.get(STATIC_TESTS_ENV) or args[:1] not in (["test"], ["t"]):
+        return args
+    if not has_test_profile(Path.cwd() if start is None else start):
         return args
     flags = args[:args.index("--")] if "--" in args else args
     named = {flags[at + 1] for at, flag in enumerate(flags[:-1]) if flag in {"-p", "--package"}}

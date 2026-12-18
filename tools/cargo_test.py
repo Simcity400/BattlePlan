@@ -370,12 +370,16 @@ class Routing(unittest.TestCase):
 
     def test_a_local_windows_test_of_app_shell_links_the_dev_dylibs_and_nothing_else_is_rewritten(self):
         plain = ["test", "-p", "app-shell", "--test", "integration", "--", "name"]
-        self.assertEqual(cargo.linked_test(plain, environ={}, windows=True), ["test", *cargo.TEST_LINK, *plain[1:]])
+        here = Path(cargo.__file__).resolve().parents[1]
+        self.assertEqual(cargo.linked_test(plain, environ={}, windows=True, start=here), ["test", *cargo.TEST_LINK, *plain[1:]])
+        with tempfile.TemporaryDirectory() as older:
+            Path(older, "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            self.assertEqual(cargo.linked_test(plain, environ={}, windows=True, start=Path(older)), plain, "a checkout from before the profile is left alone")
         for environ, windows, args in [({}, False, plain), ({"GITHUB_ACTIONS": "true"}, True, plain), ({cargo.STATIC_TESTS_ENV: "1"}, True, plain),
                                        ({}, True, ["test", "-p", "app-shell", "--release"]), ({}, True, ["test", "-p", "dataset"]),
                                        ({}, True, ["nextest", "run", "-p", "app-shell"])]:
             with self.subTest(environ=environ, windows=windows, args=args):
-                self.assertEqual(cargo.linked_test(args, environ=environ, windows=windows), args)
+                self.assertEqual(cargo.linked_test(args, environ=environ, windows=windows, start=here), args)
 
     def test_the_shader_compiler_reaches_an_installed_scheduler_that_knows_nothing_of_it(self):
         import ci
