@@ -2016,7 +2016,10 @@ impl App {
         if !wanted {
             effects.extend(self.map.step(MapEvent::Close).effects().into_iter().map(|effect| AppEffect::Map(left, effect)));
         }
-        let Some(showing) = showing else { return };
+        let Some(showing) = showing else {
+            effects.extend(self.map.end_parked().map(|effect| AppEffect::Map(left, effect)));
+            return;
+        };
         let key = self.map_key();
         let aircraft = self.notes.value().of(&showing.recording).and_then(|notes| notes.aircraft.clone());
         if !self.map.same_history(&showing) {

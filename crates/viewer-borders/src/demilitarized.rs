@@ -181,6 +181,7 @@ impl ZonePlan {
                 continue;
             }
             let (fine, indices) = joined(fine, coarse);
+            let indices: Arc<[u16]> = Arc::from(indices);
             plan.runs.push(PlannedRun {
                 class: BorderClass::ALL[bucket],
                 source,
