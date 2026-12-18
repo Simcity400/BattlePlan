@@ -67,7 +67,7 @@ impl Scratch {
 
     fn recording(&self) -> PathBuf {
         let path = self.0.join("campaign.battleplan");
-        common::cached_fixture_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
+        common::cached_fixture_recording(&path, dashboard_base::test_fixtures::CAMPAIGN, 48);
         path
     }
 
@@ -248,7 +248,7 @@ fn an_export_never_says_when_counting_began() {
     let _serial = common::recording_readers();
     let dir = Scratch::new("counted");
     let path = dir.0.join("late.battleplan");
-    let start = common::player_campaign(&path, dashboard_core::test_fixtures::CAMPAIGN, "1939.4.14", 801);
+    let start = common::player_campaign(&path, dashboard_base::test_fixtures::CAMPAIGN, "1939.4.14", 801);
     let (recording, reader) = admit(&path);
     let mut document = document();
     let catalogue = app_shell::catalogue::build();
@@ -715,7 +715,7 @@ fn a_recording_gap_draws_dated_cards_on_maps_and_pages_and_the_export_resumes() 
     let _serial = common::recording_readers();
     let dir = Scratch::new("gap");
     let path = dir.0.join("campaign.battleplan");
-    dashboard_base::test_fixtures::fixture_loads(&path, dashboard_core::test_fixtures::CAMPAIGN, &[(0..13, 0), (15..30, 1)]);
+    dashboard_base::test_fixtures::fixture_loads(&path, dashboard_base::test_fixtures::CAMPAIGN, &[(0..13, 0), (15..30, 1)]);
     let (recording, reader) = admit(&path);
     let document = document();
     let gpu = app_shell::shell::Gpu::new(&viewer::embed::instance(), None, None).expect("offscreen graphics device");

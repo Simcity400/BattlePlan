@@ -1,10 +1,10 @@
 
 use replay_data::{FORMAT_VERSION, codec::invalid_static};
+pub use replay_data::MAX_RECORD_BYTES;
 use std::io;
 
 pub const RECORD_MAGIC: [u8; 4] = *b"H4SV";
 pub const RECORD_HEADER_BYTES: usize = 4 + 2 + 4 + 4;
-pub const MAX_RECORD_BYTES: usize = 1 << 30;
 
 pub fn seal_record(mut out: Vec<u8>) -> io::Result<Vec<u8>> {
     let length = out

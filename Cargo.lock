@@ -4618,6 +4618,7 @@ dependencies = [
  "replay-frame",
  "replay-live",
  "serde",
+ "synthetic-game",
  "uuid",
 ]
 
@@ -4625,22 +4626,15 @@ dependencies = [
 name = "dashboard-core"
 version = "0.1.0"
 dependencies = [
- "content-reader-defines",
- "content-reader-key-names",
  "content-reader-layers",
  "content-reader-parser",
- "content-reader-script",
  "content-reader-settings",
  "engine-allocation",
  "engine-executable",
  "platform",
- "replay-capture-spool",
- "replay-data",
- "replay-frame",
  "replay-settings",
  "serde",
  "serde_json",
- "synthetic-game",
 ]
 
 [[package]]
@@ -9400,6 +9394,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "replay-branches"
+version = "0.1.0"
+dependencies = [
+ "engine-allocation",
+ "replay-rows",
+]
+
+[[package]]
 name = "replay-capture-spool"
 version = "0.1.0"
 dependencies = [
@@ -9481,6 +9483,7 @@ dependencies = [
  "engine-allocation",
  "job-priority",
  "libc",
+ "replay-branches",
  "replay-columnar",
  "replay-data",
  "replay-spool",
@@ -9547,9 +9550,9 @@ version = "0.1.0"
 dependencies = [
  "engine-allocation",
  "game-base",
+ "replay-branches",
  "replay-columnar",
  "replay-data",
- "replay-frame",
  "serde",
 ]
 

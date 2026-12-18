@@ -55,6 +55,7 @@ pub use replay_rows::value;
 pub mod witness;
 
 pub use replay_rows::{BranchId, FORMAT_VERSION, Hour, SessionId};
+pub const MAX_RECORD_BYTES: usize = 1 << 30;
 
 pub mod country_stability;
 pub mod war_participation;

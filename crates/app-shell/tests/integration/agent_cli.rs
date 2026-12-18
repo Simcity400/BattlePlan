@@ -23,7 +23,7 @@ impl Dir {
 
     fn recording(&self) -> PathBuf {
         let path = self.path.join("campaign.battleplan");
-        common::cached_fixture_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
+        common::cached_fixture_recording(&path, dashboard_base::test_fixtures::CAMPAIGN, 48);
         path
     }
 }

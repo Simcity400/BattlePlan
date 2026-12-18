@@ -386,6 +386,7 @@ platform = { path = "crates/platform" }
 replay = { path = "crates/replay" }
 replay-live = { path = "crates/replay-live" }
 replay-settings = { path = "crates/replay-settings" }
+replay-branches = { path = "crates/replay-branches" }
 replay-recording = { path = "crates/replay-recording" }
 replay-journal = { path = "crates/replay-journal" }
 replay-capture-spool = { path = "crates/replay-capture-spool" }

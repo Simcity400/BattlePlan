@@ -1,5 +1,5 @@
 
-use replay_frame::branches::{BranchStart, Gap};
+use replay_branches::{BranchStart, Gap};
 use replay_data::{codec::{Decoder, invalid, put_bytes, put_string}, format::FormatVersion, identity::{IdentityCodec, SessionStart}};
 use crate::control::ControlRecord;
 use std::io;
