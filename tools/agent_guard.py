@@ -20,6 +20,7 @@ COPIERS = {"cp", "copy", "copy-item", "robocopy", "xcopy"}
 CARGO_VALUE_FLAGS = {"-p", "--package", "-F", "--features", "--target", "--profile", "--cargo-profile", "--manifest-path",
                      "--color", "-Z", "--config", "--exclude", "-E", "--filterset", "--partition"}
 SELECTED_TARGETS = {"--test", "--bin", "--example", "--bench"}
+RECORD_VALUES = {"--out", "--cache-dir", "--user-dir", "--alloc-fault"}
 
 
 def tokens(segment):
@@ -64,6 +65,20 @@ def filters(arguments):
     return found
 
 
+def names_output(options):
+    """Whether a standalone recording's options name its --out folder as the recorder reads them:
+    each option that takes a value takes the next word, whatever it is."""
+    at = 0
+    while at < len(options):
+        if options[at] in RECORD_VALUES:
+            if options[at] == "--out" and at + 1 < len(options):
+                return True
+            at += 2
+        else:
+            at += 1
+    return False
+
+
 def check_segment(words, text):
     if not words:
         return []
@@ -97,8 +112,10 @@ def check_segment(words, text):
             refusals.append(("test-suite", "Run only the test you added or changed: python tools/cargo.py test -p <crate> -- <name>. CI runs suites."))
     if name in ("battleplan-recorder-cli", "recorder"):
         refusals.append(("recorder-cli-gone", "battleplan-recorder-cli.exe is gone: the recorder's tools are `battleplan-cli dev …`, and standalone recording is `battleplan-cli dev record --out DIR --confirm`."))
-    standalone = name in ("battleplan-cli", "battleplan") and lowered[1:3] == ["dev", "record"] and not {"--help", "-h"} & set(lowered)
-    if standalone and "--out" not in lowered:
+    tool = words[2:3]
+    implicit = name == "battleplan-recorder" and not (tool and not tool[0].startswith("-"))
+    standalone = name in ("battleplan-cli", "battleplan", "battleplan-recorder") and lowered[1:2] == ["dev"] and (lowered[2:3] == ["record"] or implicit)
+    if standalone and not {"--help", "-h"} & set(lowered) and not names_output(words[2:] if implicit else words[3:]):
         refusals.append(("recorder-out", "Pass your own --out: standalone recording writes only into --out, and without one it is refused."))
     if name == "battleplan-recorder" and lowered[1:2] in (["record"], ["attach"]) and "--out" not in lowered:
         refusals.append(("recorder-out", "Pass your own --out: the default writes into the user's replay library."))

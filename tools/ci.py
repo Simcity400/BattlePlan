@@ -70,6 +70,14 @@ LINUX_SHADER_COMPILER = (
     "be01593d3ff635fca6f20b044aa49c777f6409e50a28fb0242a0c87272620b62",
 )
 SHADER_COMPILER_JOB = {"win32": "rust-test", "linux": "rust-linux"}
+RECORDER_BUILD = ("cargo", "build", "-p", "recorder-app", "--bin", "battleplan-recorder")
+RECORDER_DIR_ENV = "BATTLEPLAN_RECORDER_DIR"
+
+
+def builds_recorder(job, crates):
+    """Whether a leg of `job` over `crates`, or the cache it restores, builds the recorder app first:
+    the Windows test job's does when it tests app-shell, whose dev tools start it."""
+    return sys.platform == "win32" and job.name == SHADER_COMPILER_JOB["win32"] and "app-shell" in crates
 
 
 def cargo_target_dir(root, env):
@@ -460,7 +468,9 @@ def crates_from_manifests(root):
     a `tests` folder. The dev-dependencies that
     `tools/check-feature-unification.py` generates under its `cfg(all(..))` tables are not edges, bar `test-unify`
     which they alone reach: the rest only set features on crates the member's tests already build
-    through its own dependencies."""
+    through its own dependencies. The members a `runs` list names, in `[package.metadata.battleplan]`
+    or its `target.<target>` tables, are edges of the tests alone: the tests start their binaries,
+    which Cargo does not build for them; a name that is no member is refused by name."""
     root = Path(root)
     key = lambda path: os.path.normcase(os.path.normpath(str(path)))
     try:
@@ -501,6 +511,13 @@ def crates_from_manifests(root):
                 found = shared.get(name) if spec.get("workspace") else path / spec["path"] if "path" in spec else None
                 if found is not None:
                     edges.add((platform, names.get(key(found)), kind != "dev-dependencies"))
+        declared = data["package"].get("metadata", {}).get("battleplan", {})
+        for platform, table in [("", declared), *declared.get("target", {}).items()]:
+            for run in table.get("runs", []):
+                if run not in names.values():
+                    raise SystemExit(f"{path.relative_to(root).as_posix()}/Cargo.toml: package.metadata.battleplan runs {run!r}, which is not a workspace crate")
+                edges.add((platform, run, False))
+                os_target_deps = os_target_deps or bool(platform)
         name = names[folder]
         edges = frozenset(edge for edge in edges if edge[1] not in (None, name))
         library = "lib" in data or (path / "src" / "lib.rs").is_file()
@@ -960,6 +977,10 @@ class Runner:
                 if stage_code != 0:
                     return Outcome(job.name, "fail", f"staging pinned shader compiler failed, exit {stage_code}", time.monotonic() - started, str(log))
                 extra_env = {SHADER_COMPILER_ENV: str(cache)}
+            if not self.local and builds_recorder(job, decision.crates):
+                build_code = self.execute(list(RECORDER_BUILD), log)
+                if build_code != 0:
+                    return Outcome(job.name, "fail", f"building battleplan-recorder.exe, which app-shell's dev tools start, failed, exit {build_code}", time.monotonic() - started, str(log))
             if extra_env:
                 code = self.execute(expand(command, values), log, extra_env=extra_env)
             else:
@@ -1468,7 +1489,8 @@ def rust_unchanged(source, pipeline, jobs):
 
 def warm(name, target, github_output=None):
     """Fills a target folder for the cache `name`: runs the `warm` command of each job that
-    restores it, one after another, a test job's once for each of its `test_shapes`, and, when
+    restores it, one after another, a test job's once for each of its `test_shapes`, then the
+    recorder app's build where its legs build it first (`builds_recorder`), and, when
     all succeed, prunes the units none of them used and names HEAD as the commit the folder was
     built from. A failed build saves nothing: its folder mixes units rebuilt at HEAD with the
     commit it named before. A folder that neither a Rust input nor a definition of those jobs
@@ -1493,8 +1515,10 @@ def warm(name, target, github_output=None):
             if tested(job) and "{packages}" in job.warm:
                 shapes = test_shapes(job, job_graph(crates, pipeline, job), names)
                 print(f"warming {job.name}: {', '.join(f'{shape[0]} alone' if len(shape) == 1 else f'{len(shape)} crates together' for shape in shapes)}", flush=True)
-            for shape in shapes:
-                command = job.warm if shape is None else expand(job.warm, {"packages": [arg for name in shape for arg in ("-p", name)]})
+            commands = [job.warm if shape is None else expand(job.warm, {"packages": [arg for name in shape for arg in ("-p", name)]}) for shape in shapes]
+            if builds_recorder(job, names):
+                commands.append(list(RECORDER_BUILD))
+            for command in commands:
                 if tuple(command[:2]) == ("cargo", "metadata"):
                     code = subprocess.run(scheduled_command(command), cwd=ROOT, stdout=subprocess.DEVNULL,
                                           stdin=subprocess.DEVNULL).returncode

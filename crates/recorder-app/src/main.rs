@@ -5,6 +5,7 @@ static ALLOCATOR: engine_heap::SegmentHeap = engine_heap::SegmentHeap;
 
 mod agent;
 mod commands;
+mod dev;
 mod fault;
 mod flags;
 mod host;
@@ -595,6 +596,10 @@ impl ApplicationHandler<AppEvent> for App {
 }
 
 fn main() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|first| first == "dev") {
+        std::process::exit(i32::from(dev::run(args.collect())));
+    }
     engine_heap::return_freed_memory_promptly();
     let _ = rayon::ThreadPoolBuilder::new().num_threads(2).build_global();
     let first = std::env::args_os().nth(1);

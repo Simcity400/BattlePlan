@@ -110,11 +110,9 @@ def check(normal, all_targets):
             if path:
                 failures.append(" -> ".join(path) + ": row contracts must not compile native readers")
     engines = {name for name in normal if name.startswith("engine-")} - ENGINE_LEAVES
-    without_recorder = {name: dependencies - ({"recorder"} if name == "app-shell" else set())
-                        for name, dependencies in normal.items()}
     for name in sorted(normal):
         if name in APP_SIDE or name.startswith(APP_SIDE_PREFIXES):
-            path = path_to(without_recorder, name, engines)
+            path = path_to(normal, name, engines)
             if path:
                 failures.append(" -> ".join(path) + ": the app, map and dashboards reach engine crates only through "
                                 + ", ".join(sorted(ENGINE_LEAVES)))
