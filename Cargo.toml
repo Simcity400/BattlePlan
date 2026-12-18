@@ -90,6 +90,7 @@ rayon = "1.11"
 engine-sites = { path = "crates/engine-sites" }
 product-codec = { path = "crates/product-codec" }
 content-witness = { path = "crates/content-witness" }
+content-art = { path = "crates/content-art" }
 map-products = { path = "crates/map-products" }
 map-content = { path = "crates/map-content" }
 viewer-counter-kit = { path = "crates/viewer-counter-kit" }

@@ -16,6 +16,7 @@ test-support = []
 
 [dependencies]
 engine-allocation = { workspace = true, features = ["zstd"] }
+game-base.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true

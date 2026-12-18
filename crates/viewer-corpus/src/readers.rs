@@ -279,7 +279,7 @@ pub fn run(
         ),
     }
     log.read("dashboard.scripted_content", || {
-        let content = dashboard_base::catalogue::read_scripted_content(Arc::clone(&resolved), language.clone())
+        let content = dashboard_effects::read_scripted_content(Arc::clone(&resolved), language.clone())
             .map_err(io::Error::other)?;
         let names = content_reader_scripted_localisation::scripted_localisation::names(&resolved.layers)?;
         Ok((
